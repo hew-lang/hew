@@ -474,6 +474,10 @@ impl Checker {
                 let prev_in_generator = self.in_generator;
                 let prev_return_type = self.current_return_type.take();
                 let previous_defer = self.deferred_body.take();
+                // A generator body runs on its own resumptions: `break` and
+                // `continue` inside it cannot reach a loop around the block.
+                let previous_loop_depth = std::mem::take(&mut self.loop_depth);
+                let previous_loop_labels = std::mem::take(&mut self.loop_labels);
                 let prev_failure_edge = self.current_failure_edge.take();
                 let prev_failure_edge_inferred =
                     std::mem::replace(&mut self.failure_edge_inferred, false);
@@ -502,6 +506,8 @@ impl Checker {
                 self.in_generator = prev_in_generator;
                 self.current_return_type = prev_return_type;
                 self.deferred_body = previous_defer;
+                self.loop_depth = previous_loop_depth;
+                self.loop_labels = previous_loop_labels;
                 self.current_failure_edge = prev_failure_edge;
                 self.failure_edge_inferred = prev_failure_edge_inferred;
                 self.inferred_lambda = previous_inferred;
@@ -1785,7 +1791,9 @@ impl Checker {
         {
             let rt = self.synthesize(&right.0, &right.1);
             let rt_resolved = self.normalize_for_use(&rt);
-            if self.fixes_literal_operand(&rt_resolved) {
+            if self.fixes_literal_operand(&rt_resolved)
+                && self.constant_fits(&left.0, &left.1, &rt_resolved)
+            {
                 let lt = self.check_against(&left.0, &left.1, &rt_resolved);
                 (lt, rt)
             } else {
@@ -1795,7 +1803,9 @@ impl Checker {
         } else if right_is_coercible && !left_is_coercible {
             let lt = self.synthesize_binary_left(left);
             let lt_resolved = self.normalize_for_use(&lt);
-            if self.fixes_literal_operand(&lt_resolved) {
+            if self.fixes_literal_operand(&lt_resolved)
+                && self.constant_fits(&right.0, &right.1, &lt_resolved)
+            {
                 let rt = self.check_against(&right.0, &right.1, &lt_resolved);
                 (lt, rt)
             } else {
@@ -1886,6 +1896,20 @@ impl Checker {
                     || left_resolved.is_timestamp()
                     || right_resolved.is_timestamp()
                 {
+                    let scaled = if right_resolved.is_duration() && op == BinaryOp::Multiply {
+                        Some((left.span(), &left_ty))
+                    } else if left_resolved.is_duration()
+                        && matches!(op, BinaryOp::Multiply | BinaryOp::Divide)
+                    {
+                        Some((&right.1, &right_ty))
+                    } else {
+                        None
+                    };
+                    if let Some((span, count)) = scaled {
+                        if !self.settle_duration_count(op, span, count) {
+                            return Ty::Error;
+                        }
+                    }
                     return self.check_duration_arithmetic(
                         op,
                         &left_resolved,
@@ -1911,7 +1935,7 @@ impl Checker {
                             TypeErrorKind::BinaryOperandTypes,
                             left.span(),
                             format!(
-                                "cannot implicitly coerce `{}` and `{}` in arithmetic; use an explicit conversion",
+                                "cannot mix `{}` and `{}` in arithmetic; convert one operand with `as`",
                                 left_resolved.user_facing(),
                                 right_resolved.user_facing()
                             ),
@@ -1919,22 +1943,6 @@ impl Checker {
                         Ty::Error
                     }
                 } else if left_resolved.is_numeric() && right_resolved.is_numeric() {
-                    if Self::concrete_integer_float_mismatch(
-                        &left_resolved,
-                        &right_resolved,
-                        self.pointer_width(),
-                    ) {
-                        self.report_error(
-                            TypeErrorKind::BinaryOperandTypes,
-                            left.span(),
-                            format!(
-                                "cannot implicitly coerce `{}` and `{}` in arithmetic; use an explicit conversion",
-                                left_resolved.user_facing(),
-                                right_resolved.user_facing()
-                            ),
-                        );
-                        return Ty::Error;
-                    }
                     if let Some(common_ty) =
                         common_numeric_type(&left_resolved, &right_resolved, self.pointer_width())
                     {
@@ -1949,7 +1957,7 @@ impl Checker {
                             TypeErrorKind::BinaryOperandTypes,
                             left.span(),
                             format!(
-                                "cannot implicitly coerce `{}` and `{}` in arithmetic; use an explicit conversion",
+                                "cannot mix `{}` and `{}` in arithmetic; convert one operand with `as`",
                                 left_resolved.user_facing(),
                                 right_resolved.user_facing()
                             ),
@@ -2065,29 +2073,13 @@ impl Checker {
                             TypeErrorKind::BinaryOperandTypes,
                             left.span(),
                             format!(
-                                "cannot implicitly coerce `{}` and `{}` for comparison; use an explicit conversion",
+                                "cannot compare `{}` with `{}`; convert one operand with `as`",
                                 left_resolved.user_facing(),
                                 right_resolved.user_facing()
                             ),
                         );
                     }
                 } else if left_resolved.is_numeric() && right_resolved.is_numeric() {
-                    if Self::concrete_integer_float_mismatch(
-                        &left_resolved,
-                        &right_resolved,
-                        self.pointer_width(),
-                    ) {
-                        self.report_error(
-                            TypeErrorKind::BinaryOperandTypes,
-                            left.span(),
-                            format!(
-                                "cannot implicitly coerce `{}` and `{}` for comparison; use an explicit conversion",
-                                left_resolved.user_facing(),
-                                right_resolved.user_facing()
-                            ),
-                        );
-                        return Ty::Bool;
-                    }
                     if let Some(common_ty) =
                         common_numeric_type(&left_resolved, &right_resolved, self.pointer_width())
                     {
@@ -2101,7 +2093,7 @@ impl Checker {
                             TypeErrorKind::BinaryOperandTypes,
                             left.span(),
                             format!(
-                                "cannot implicitly coerce `{}` and `{}` for comparison; use an explicit conversion",
+                                "cannot compare `{}` with `{}`; convert one operand with `as`",
                                 left_resolved.user_facing(),
                                 right_resolved.user_facing()
                             ),
@@ -2126,7 +2118,6 @@ impl Checker {
                         self.reject_record_comparison(
                             op,
                             &left_resolved,
-                            &right_resolved,
                             left.span(),
                             &right.1,
                             expr_span,
@@ -2166,6 +2157,11 @@ impl Checker {
                         );
                         Ty::Error
                     }
+                } else if self.refuse_non_integer_range_bounds(
+                    (&left_ty, left.span(), left.operand().map(|l| &l.0)),
+                    (&right_ty, &right.1, Some(&right.0)),
+                ) {
+                    Ty::Error
                 } else {
                     self.expect_type(&left_ty, &right_ty, &right.1);
                     Ty::range(left_ty)

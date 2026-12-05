@@ -15,7 +15,9 @@
 //! - **pop**: `Acquire` on loading `next` (sees producer's writes).
 
 use std::ptr;
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::Ordering;
+
+use crate::runtime_sync::AtomicPtr;
 
 /// Intrusive MPSC node.
 ///
@@ -31,7 +33,15 @@ pub struct MpscNode {
 impl MpscNode {
     /// Creates a new node with `next` set to null.
     #[must_use]
+    #[cfg(not(hew_protocol_host))]
     pub const fn new() -> Self {
+        Self {
+            next: AtomicPtr::new(ptr::null_mut()),
+        }
+    }
+
+    #[cfg(hew_protocol_host)]
+    pub fn new() -> Self {
         Self {
             next: AtomicPtr::new(ptr::null_mut()),
         }
@@ -266,7 +276,7 @@ impl Default for MpscQueue {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(hew_protocol_host)))]
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
@@ -274,8 +284,6 @@ impl Default for MpscQueue {
 )]
 mod tests {
     use super::*;
-    use std::sync::Arc;
-    use std::thread;
 
     /// Test node wrapping an `MpscNode` with a value.
     #[repr(C)]
@@ -447,101 +455,6 @@ mod tests {
         assert!(q.is_empty());
 
         for node in nodes {
-            // SAFETY: each node was allocated by TestNode::new_boxed (Box::into_raw).
-            unsafe {
-                drop(Box::from_raw(node)); // ALLOCATOR-PAIRING: GlobalAlloc
-            }
-        }
-    }
-
-    /// Shared queue wrapper to allow safe multi-threaded push.
-    ///
-    /// The `MpscQueue` itself is not `Sync` because `tail` is a raw pointer.
-    /// For testing, we wrap it so producers can call push (which only touches
-    /// the atomic `head`) while the consumer thread owns the `&mut` for pop.
-    #[derive(Debug)]
-    struct SharedQueue {
-        inner: MpscQueue,
-    }
-
-    // SAFETY: Only `push` is called from non-consumer threads, and `push`
-    // only touches `self.head` (an atomic) plus the node's `next` field.
-    // The consumer (pop/flush) is called from a single thread after joining.
-    unsafe impl Sync for SharedQueue {}
-    // SAFETY: The queue can be sent between threads.
-    unsafe impl Send for SharedQueue {}
-
-    #[test]
-    fn concurrent_producers() {
-        use crate::send_ptr::SendPtr;
-
-        const NUM_PRODUCERS: usize = 8;
-        const PER_PRODUCER: usize = 5_000;
-        let total = NUM_PRODUCERS * PER_PRODUCER;
-
-        let q = Arc::new(SharedQueue {
-            inner: MpscQueue::new(),
-        });
-
-        // Allocate all nodes up front.
-        let all_nodes: Vec<*mut TestNode> =
-            (0..total).map(|i| TestNode::new_boxed(i as i32)).collect();
-
-        // Distribute nodes to producer threads.
-        let mut handles = Vec::new();
-        for chunk in all_nodes.chunks(PER_PRODUCER) {
-            let q = Arc::clone(&q);
-            let ptrs: Vec<SendPtr<MpscNode>> = chunk
-                .iter()
-                .map(|&p| {
-                    // SAFETY: Each pointer is exclusively owned by one
-                    // producer thread; no other thread has a reference to
-                    // the node until it is pushed onto the queue.
-                    unsafe { SendPtr::new(p.cast::<MpscNode>()) }
-                })
-                .collect();
-
-            handles.push(thread::spawn(move || {
-                for sp in ptrs {
-                    let node = sp.as_ptr();
-                    // SAFETY: push is safe for concurrent producers.
-                    unsafe {
-                        q.inner.push(node);
-                    }
-                }
-            }));
-        }
-
-        for h in handles {
-            h.join().expect("producer thread panicked");
-        }
-
-        // Now consume from the single consumer thread (this one).
-        let q = Arc::try_unwrap(q).expect("arc still shared");
-        let mut q = q.inner;
-        let mut consumed = 0;
-        let mut spins = 0;
-        loop {
-            // SAFETY: single consumer after all producers joined.
-            match unsafe { q.pop() } {
-                PopResult::Success(_) => {
-                    consumed += 1;
-                    spins = 0;
-                }
-                PopResult::Inconsistent => {
-                    spins += 1;
-                    if spins > 1000 {
-                        break;
-                    }
-                }
-                PopResult::Empty => break,
-            }
-        }
-
-        assert_eq!(consumed, total, "lost messages");
-
-        // Free all nodes.
-        for node in all_nodes {
             // SAFETY: each node was allocated by TestNode::new_boxed (Box::into_raw).
             unsafe {
                 drop(Box::from_raw(node)); // ALLOCATOR-PAIRING: GlobalAlloc

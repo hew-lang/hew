@@ -1,0 +1,38 @@
+// A compound assignment on a time value stores `x op v` in `x` wherever the
+// binary operation applies and gives the target's type.
+fn durations() {
+    var d = 10s;
+    d *= 3;
+    println(d.secs());
+    d /= 4;
+    println(d.millis());
+    d %= 2s;
+    println(d.millis());
+    d += 250ms;
+    d -= 1s;
+    println(d.millis());
+    let k: i32 = 2;
+    d *= k;
+    println(d.millis());
+}
+
+fn instants() {
+    var t = instant.now();
+    let start = t;
+    t += 5ms;
+    t -= 2ms;
+    println((t - start).millis());
+}
+
+fn timestamps() {
+    var t = timestamp.from_unix_secs(100);
+    t += 2s;
+    t -= 500ms;
+    println(t.unix_secs_floor());
+}
+
+fn main() {
+    durations();
+    instants();
+    timestamps();
+}

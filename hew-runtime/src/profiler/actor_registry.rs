@@ -85,15 +85,7 @@ pub fn lookup_dispatch_type_owned(dispatch_fn: Option<HewDispatchFn>) -> String 
 /// the `access` closure rather than at the call site.
 #[must_use]
 pub fn lookup_dispatch_type_by_ptr_owned(dispatch_ptr: usize) -> String {
-    if dispatch_ptr == 0 {
-        return "Actor".to_owned();
-    }
-    DISPATCH_TYPE_REGISTRY.access(|guard| {
-        guard
-            .as_ref()
-            .and_then(|m| m.get(&dispatch_ptr).cloned())
-            .unwrap_or_else(|| "Actor".to_owned())
-    })
+    lookup_registered_dispatch_type_by_ptr_owned(dispatch_ptr).unwrap_or_else(|| "Actor".to_owned())
 }
 
 /// Look up a registered Hew type name without inventing a fallback.
@@ -105,13 +97,16 @@ pub fn lookup_dispatch_type_by_ptr_owned(dispatch_ptr: usize) -> String {
 /// the registry lock, preserving the same clear/reset race safety.
 #[must_use]
 pub(crate) fn lookup_registered_dispatch_type_by_ptr_owned(dispatch_ptr: usize) -> Option<String> {
+    copy_dispatch_type(dispatch_ptr, str::to_owned)
+}
+
+fn copy_dispatch_type(dispatch_ptr: usize, copy: impl FnOnce(&str) -> String) -> Option<String> {
     if dispatch_ptr == 0 {
         return None;
     }
     DISPATCH_TYPE_REGISTRY.access(|guard| {
-        guard
-            .as_ref()
-            .and_then(|map| map.get(&dispatch_ptr).cloned())
+        let name = guard.as_ref()?.get(&dispatch_ptr)?;
+        Some(copy(name))
     })
 }
 
@@ -1061,73 +1056,25 @@ mod tests {
         std::ptr::null_mut()
     }
 
-    /// Regression for the lookup-to-copy TOCTOU use-after-free:
-    /// `lookup_dispatch_type_by_ptr_owned` must copy the type name *under* the
-    /// `DISPATCH_TYPE_REGISTRY` lock, so a concurrent `clear_dispatch_registry`
-    /// cannot free the backing allocation between the lookup and the copy.
-    ///
-    /// The original fix owned the name in `ActorSnapshot` (closing the
-    /// *retained-snapshot-across-clear* dangle) but still copied via
-    /// `lookup_dispatch_type(d).to_owned()` — the `&'static str` was handed back
-    /// after `PoisonSafe::access` released the lock, so the `.to_owned()` raced
-    /// the reclaim. The owned helper closes that window by copying inside the
-    /// `access` closure.
-    ///
-    /// This hammers `lookup_dispatch_type_by_ptr_owned` from reader threads while
-    /// a writer thread register/clears the same key in a tight loop. Under
-    /// `AddressSanitizer` (`make asan`) a copy that read freed memory would be
-    /// reported as a heap-use-after-free; the owned-under-lock helper reads clean.
-    /// Every observed name is either the registered string or the `"Actor"`
-    /// fallback — never a torn or freed value.
+    /// Regression for reset reclaiming a dispatch name between lookup and copy.
     #[test]
     fn lookup_owned_is_safe_against_concurrent_clear() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::Arc;
-
         let _guard = TEST_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-
         clear_dispatch_registry();
-
         let key = fake_dispatch_race as *const () as usize;
-        let stop = Arc::new(AtomicBool::new(false));
+        register_dispatch_type(Some(fake_dispatch_race), "RacedActor".to_owned());
 
-        // Writer: register then clear the same key in a tight loop. Each register
-        // leaks one `Box<str>`; each clear reclaims it. The readers race exactly
-        // the post-lookup copy against this reclaim.
-        let writer_stop = Arc::clone(&stop);
-        let writer = std::thread::spawn(move || {
-            while !writer_stop.load(Ordering::Relaxed) {
-                register_dispatch_type(Some(fake_dispatch_race), "RacedActor".to_owned());
-                clear_dispatch_registry();
-            }
+        let name = copy_dispatch_type(key, |borrowed| {
+            // Try the reset writer precisely while the copier holds the
+            // registry's borrowed name. An unlocked copy admits this writer.
+            let writer = std::thread::spawn(|| DISPATCH_TYPE_REGISTRY.try_access(|_| ()));
+            assert_eq!(writer.join().unwrap(), None, "reset acquired the copy lock");
+            borrowed.to_owned()
         });
-
-        // Readers: copy the name under the lock via the owned helper. Any value
-        // returned must be a valid, fully-formed string — either the registered
-        // name or the unregistered fallback, never freed bytes.
-        let readers: Vec<_> = (0..4)
-            .map(|_| {
-                std::thread::spawn(move || {
-                    for _ in 0..20_000 {
-                        let name = lookup_dispatch_type_by_ptr_owned(key);
-                        assert!(
-                            name == "RacedActor" || name == "Actor",
-                            "owned lookup returned an unexpected value: {name:?}"
-                        );
-                    }
-                })
-            })
-            .collect();
-
-        for r in readers {
-            r.join().expect("reader thread panicked (likely a UAF)");
-        }
-        stop.store(true, Ordering::Relaxed);
-        writer.join().expect("writer thread panicked");
-
-        // Leave the registry empty for the next test.
         clear_dispatch_registry();
+        assert_eq!(name.as_deref(), Some("RacedActor"));
+        assert_eq!(lookup_dispatch_type_by_ptr_owned(key), "Actor");
     }
 }

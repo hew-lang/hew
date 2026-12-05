@@ -13,32 +13,39 @@ const LEGACY_QUOTE_MAX: usize = 160;
 impl<'src> Parser<'src> {
     #[must_use]
     pub fn new(source: &'src str) -> Self {
-        Self::new_with_offset(source, 0)
+        Self::from_tokens(source, 0, Arc::default(), &hew_lexer::lex(source))
     }
 
-    /// Build a parser whose every token span is shifted by `offset` bytes.
-    ///
-    /// Used when parsing a sub-expression extracted from an interpolated string:
-    /// the lexer produces 0-based spans over the extracted text, but all spans
-    /// must refer to the original source.  Shifting at construction time means
-    /// that every AST node span — including deeply nested sub-nodes — and every
-    /// parse error emitted by this parser is already absolute on return.
-    pub(crate) fn new_with_offset(source: &'src str, offset: usize) -> Self {
-        Self::with_contexts(source, offset, Arc::default())
-    }
-
-    /// Parse generated source with the contexts assigned by its expander.
+    /// Parse text from inside a file (generated source, a macro fragment or
+    /// an f-string interpolation) with the contexts assigned by its expander.
+    /// Every token span is shifted by `offset`, so spans and errors refer to
+    /// the original source.
     #[must_use]
     pub fn with_contexts(source: &'src str, offset: usize, contexts: Arc<TokenContexts>) -> Self {
-        let raw_tokens = hew_lexer::lex(source);
+        Self::from_tokens(source, offset, contexts, &hew_lexer::lex_fragment(source))
+    }
+
+    /// A parser over `raw_tokens`, lexed from `source`: a whole file for
+    /// [`Parser::new`], text from inside one otherwise.
+    fn from_tokens(
+        source: &'src str,
+        offset: usize,
+        contexts: Arc<TokenContexts>,
+        raw_tokens: &[(Token<'src>, hew_lexer::Span)],
+    ) -> Self {
         let mut errors = Vec::new();
         let mut tokens = Vec::new();
         let mut line_bounds = (0usize, 0usize);
         for (index, (mut t, s)) in raw_tokens.iter().cloned().enumerate() {
             let span = (s.start + offset)..(s.end + offset);
-            if matches!(t, Token::Error) {
-                push_rejected_character(&mut errors, span);
-                continue;
+            if let Token::Error(reason) = t {
+                push_lex_refusal(&mut errors, reason, &source[s.start..s.end], span.clone());
+                // A refused literal still stands where a literal was written,
+                // so the rest of the statement parses without a cascade.
+                match recovery_literal(reason) {
+                    Some(stand_in) => t = stand_in,
+                    None => continue,
+                }
             }
 
             if matches!(t, Token::DoubleColon)
@@ -80,6 +87,7 @@ impl<'src> Parser<'src> {
         Self {
             tokens,
             pos: 0,
+            plain_doc_until: 0,
             errors,
             contextual_keyword_starts: Vec::new(),
             depth: Rc::new(Cell::new(0)),
@@ -167,10 +175,7 @@ impl<'src> Parser<'src> {
         {
             return Some(self.last_token_end..self.last_token_end);
         }
-        let found = match self.peek() {
-            Some(tok) => format!("{tok}"),
-            None => "end of file".to_string(),
-        };
+        let found = self.found_text();
         // Add a hint when a semicolon is expected but a statement keyword follows
         if matches!(expected, Token::Semicolon) && self.peek_starts_stmt() {
             self.error_unexpected_token_with_hint(
@@ -182,6 +187,12 @@ impl<'src> Parser<'src> {
             self.error_unexpected_token(format!("{expected}"), &found);
         }
         None
+    }
+
+    /// The current token as a diagnostic names it.
+    pub(crate) fn found_text(&self) -> String {
+        self.peek()
+            .map_or_else(|| "end of file".to_string(), ToString::to_string)
     }
 
     /// Whether the parser stands where an unfinished call was reported.
@@ -542,6 +553,18 @@ impl<'src> Parser<'src> {
         self.error_at_with_hint(message, span, hint);
     }
 
+    /// A tuple has no one-element form: `(x,)` would otherwise read as `x`
+    /// while looking like a tuple whose `.0` does not exist.
+    pub(crate) fn refuse_one_element_tuple(&mut self, trailing_comma: Option<Span>, what: &str) {
+        if let Some(span) = trailing_comma {
+            self.error_at_with_hint(
+                "a tuple has two or more elements; there is no one-element tuple".to_string(),
+                span,
+                format!("remove the `,` to write the {what} in parentheses"),
+            );
+        }
+    }
+
     pub(crate) fn error_at_with_hint(
         &mut self,
         message: String,
@@ -692,6 +715,32 @@ impl<'src> Parser<'src> {
         });
     }
 
+    /// The value of the float literal `written` at `span`. A value beyond
+    /// `f64`, or one too small to be a normal `f64` (it would round towards
+    /// zero), is refused here but still returned, so parsing goes on.
+    pub(crate) fn float_literal_value(&mut self, written: &str, span: Span) -> Option<f64> {
+        let cleaned: String = written.chars().filter(|c| *c != '_').collect();
+        let parsed = cleaned.parse::<f64>();
+        let mantissa = cleaned.split(['e', 'E']).next().unwrap_or_default();
+        let nonzero = mantissa.bytes().any(|b| matches!(b, b'1'..=b'9'));
+        let message = match parsed {
+            Err(_) => format!("invalid float literal '{written}'"),
+            Ok(value) if value.is_infinite() || (nonzero && value.abs() < f64::MIN_POSITIVE) => {
+                format!("float literal `{written}` does not fit in `f64`")
+            }
+            Ok(value) => return Some(value),
+        };
+        self.push_error(ParseError {
+            fixes: Vec::new(),
+            message,
+            span,
+            hint: None,
+            severity: Severity::Error,
+            kind: ParseDiagnosticKind::InvalidLiteral,
+        });
+        parsed.ok()
+    }
+
     pub(crate) fn error_missing_expression(&mut self, got: impl Into<String>) {
         let got = got.into();
         let span = self.peek_span();
@@ -757,82 +806,19 @@ impl<'src> Parser<'src> {
         });
     }
 
-    pub(crate) fn parse_char_escape(&mut self, s: &str) -> Option<char> {
-        let mut chars = s.chars();
-        let Some(c) = chars.next() else {
-            self.error_invalid_literal("invalid char literal".to_string());
-            return None;
-        };
-        let result = if c == '\\' {
-            let Some(escaped) = chars.next() else {
-                self.error_invalid_literal("invalid escape sequence".to_string());
-                return None;
-            };
-            match escaped {
-                'n' => '\n',
-                't' => '\t',
-                'r' => '\r',
-                '0' => '\0',
-                '\\' => '\\',
-                '\'' => '\'',
-                'x' => {
-                    // \xHH — exactly two hex digits → a byte (ASCII scalar).
-                    let hi = chars.next();
-                    let lo = chars.next();
-                    let (Some(hi), Some(lo)) = (hi, lo) else {
-                        self.error_invalid_literal("invalid escape sequence".to_string());
-                        return None;
-                    };
-                    let Ok(byte) = u8::from_str_radix(&format!("{hi}{lo}"), 16) else {
-                        self.error_invalid_literal("invalid escape sequence".to_string());
-                        return None;
-                    };
-                    byte as char
-                }
-                'u' => {
-                    // \u{H...} — 1–6 hex digits forming a Unicode scalar value.
-                    if chars.next() != Some('{') {
-                        self.error_invalid_literal("invalid escape sequence".to_string());
-                        return None;
-                    }
-                    let mut hex = String::new();
-                    let mut closed = false;
-                    for ch in chars.by_ref() {
-                        if ch == '}' {
-                            closed = true;
-                            break;
-                        }
-                        hex.push(ch);
-                    }
-                    if !closed || hex.is_empty() || hex.len() > 6 {
-                        self.error_invalid_literal("invalid Unicode escape".to_string());
-                        return None;
-                    }
-                    let Ok(codepoint) = u32::from_str_radix(&hex, 16) else {
-                        self.error_invalid_literal("invalid Unicode escape".to_string());
-                        return None;
-                    };
-                    let Some(decoded) = char::from_u32(codepoint) else {
-                        self.error_invalid_literal(
-                            "invalid Unicode escape: not a valid scalar value".to_string(),
-                        );
-                        return None;
-                    };
-                    decoded
-                }
-                _ => {
-                    self.error_invalid_literal("invalid escape sequence".to_string());
-                    return None;
-                }
+    /// The value of the string token at the cursor, in a position that takes
+    /// a plain string such as an attribute argument or an import path. A
+    /// string literal's escapes are decoded; a raw string is taken as written.
+    /// The cursor does not move.
+    pub(crate) fn peek_string_value(&mut self) -> Option<String> {
+        let start = self.peek_span().start;
+        match self.peek()?.clone() {
+            Token::StringLit(text) => {
+                Some(decode_text(unquote_str(text), start + 1, &mut self.errors))
             }
-        } else {
-            c
-        };
-        if chars.next().is_some() {
-            self.error_invalid_literal("invalid char literal".to_string());
-            return None;
+            Token::RawString(text) => Some(unquote_str(text).to_string()),
+            _ => None,
         }
-        Some(result)
     }
 
     pub(crate) fn warning_at(&mut self, message: String, span: Span) {
@@ -1060,36 +1046,22 @@ impl<'src> Parser<'src> {
         }
     }
 
-    /// Skip tokens until the next actor-body item boundary (`receive`, `fn`,
-    /// `let`, `var`, or the actor's closing `}`) or end-of-file.  Nested
-    /// brace groups (`{…}`) are consumed wholesale so we stop only at the
-    /// actor-level boundary, not inside a method body.
-    ///
-    /// Used for error recovery after a bad item name inside an actor body so
-    /// a single bad declaration does not cascade into dozens of errors.
-    pub(crate) fn skip_to_actor_item_boundary(&mut self) {
+    /// Skip a body member the parser could not read: tokens up to the next
+    /// one that `starts_member` accepts, or the body's closing `}`, at the
+    /// body's own level. Nested brace groups (`{…}`) are consumed whole, so
+    /// the skip never stops inside a method body, and one bad declaration
+    /// does not cascade into an error per token.
+    pub(crate) fn skip_to_body_member(&mut self, starts_member: impl Fn(&Token<'_>) -> bool) {
         let mut depth: usize = 0;
-        while !self.at_end() {
-            match self.peek() {
-                Some(Token::LeftBrace) => {
-                    depth += 1;
-                    self.advance();
-                }
-                Some(Token::RightBrace) => {
-                    if depth == 0 {
-                        // This is the actor-body closing brace — stop here.
-                        break;
-                    }
-                    depth -= 1;
-                    self.advance();
-                }
-                Some(Token::Receive | Token::Fn | Token::Let | Token::Var) if depth == 0 => {
-                    break;
-                }
-                _ => {
-                    self.advance();
-                }
+        while let Some(token) = self.peek() {
+            match token {
+                Token::LeftBrace => depth += 1,
+                Token::RightBrace if depth == 0 => break,
+                Token::RightBrace => depth -= 1,
+                token if depth == 0 && starts_member(token) => break,
+                _ => {}
             }
+            self.advance();
         }
     }
 
@@ -1400,24 +1372,86 @@ impl<'src> Parser<'src> {
             _ => None,
         })
     }
+
+    /// Treat every `///` line inside the block whose `{` was just consumed as
+    /// a plain comment: statements document nothing, so the lines are dropped
+    /// from the token stream before the block's statements are parsed. Only
+    /// the outermost block scans; the blocks inside it are already clean.
+    pub(crate) fn plain_doc_comments_in_block(&mut self) {
+        if self.pos <= self.plain_doc_until {
+            return;
+        }
+        let mut depth = 1usize;
+        let mut close = self.tokens.len();
+        let mut has_doc = false;
+        for (index, (token, _)) in self.tokens.iter().enumerate().skip(self.pos) {
+            match token {
+                Token::LeftBrace => depth += 1,
+                Token::RightBrace => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = index;
+                        break;
+                    }
+                }
+                Token::DocComment(_) => has_doc = true,
+                _ => {}
+            }
+        }
+        if has_doc {
+            let body: Vec<_> = self
+                .tokens
+                .drain(self.pos..close)
+                .filter(|(token, _)| !matches!(token, Token::DocComment(_)))
+                .collect();
+            close = self.pos + body.len();
+            self.tokens.splice(self.pos..self.pos, body);
+        }
+        self.plain_doc_until = close;
+    }
 }
 
-/// Record a character the lexer rejects, extending the previous report when
-/// it covers the character just before: a run is one diagnostic.
-fn push_rejected_character(errors: &mut Vec<ParseError>, span: Span) {
+/// The literal that stands in for a refused one after its diagnostic.
+fn recovery_literal(reason: LexError) -> Option<Token<'static>> {
+    match reason {
+        LexError::NumericSuffix | LexError::InvalidRadixDigit => Some(Token::Integer("0")),
+        LexError::ExponentWithoutFraction => Some(Token::Float("0.0")),
+        LexError::UnterminatedString => Some(Token::StringLit("\"\"")),
+        LexError::UnterminatedChar => Some(Token::CharLit("' '")),
+        LexError::UnexpectedCharacter | LexError::UnterminatedBlockComment => None,
+    }
+}
+
+/// Record a span the lexer refuses, with the reason the lexer names. A run of
+/// unexpected characters is one diagnostic.
+fn push_lex_refusal(errors: &mut Vec<ParseError>, reason: LexError, slice: &str, span: Span) {
+    let kind = match reason {
+        LexError::UnexpectedCharacter | LexError::UnterminatedBlockComment => {
+            ParseDiagnosticKind::InvalidToken
+        }
+        LexError::UnterminatedString
+        | LexError::UnterminatedChar
+        | LexError::NumericSuffix
+        | LexError::ExponentWithoutFraction
+        | LexError::InvalidRadixDigit => ParseDiagnosticKind::InvalidLiteral,
+    };
+    let unexpected = reason == LexError::UnexpectedCharacter;
     if let Some(run) = errors.last_mut().filter(|e| {
-        matches!(e.kind, ParseDiagnosticKind::InvalidLiteral) && e.span.end == span.start
+        unexpected
+            && matches!(e.kind, ParseDiagnosticKind::InvalidToken)
+            && e.span.end == span.start
     }) {
         run.span.end = span.end;
         return;
     }
+    let (message, hint) = reason.describe(slice);
     errors.push(ParseError {
         fixes: Vec::new(),
-        message: "unexpected character".to_string(),
+        message,
         span,
-        hint: None,
+        hint: hint.map(str::to_string),
         severity: Severity::Error,
-        kind: ParseDiagnosticKind::InvalidLiteral,
+        kind,
     });
 }
 

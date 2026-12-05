@@ -1,0 +1,18 @@
+// A duration literal is a pattern and matches the duration of equal length,
+// whatever unit spells it.
+
+fn pace(d: duration) -> string {
+    match d {
+        100ms => "brisk",
+        1s | 2s => "steady",
+        _ => "other",
+    }
+}
+
+fn main() {
+    println(pace(100ms));
+    println(pace(100_000us));
+    println(pace(1000ms));
+    println(pace(2s));
+    println(pace(3s));
+}

@@ -1218,6 +1218,52 @@ example, `private: i64;` declares an ordinary field named `private`.
 - **Actor references**: an actor handle is sendable.
 - **Pipe halves**: `Stream<T>` (readable) and `Sink<T>` (writable) — move-only handles, `Send` when `T` is (§6.4).
 
+#### Tuples, fixed arrays and vectors (normative)
+
+A tuple type lists two or more element types in parentheses, `(string, i64)`,
+and a tuple value lists its elements the same way, `("width", 40)`. `t.0`
+reads an element (§12), and a tuple pattern destructures one. There is no
+one-element tuple: `(x)` is `x` in parentheses, and `(x,)`, in a type, value
+or pattern, is an error. `()` is the unit type and its only value. Tuples
+compare element by element, in order.
+
+A fixed array `[T; N]` holds exactly `N` values of `T`; `N` is an integer
+literal and part of the type. It is written `[a, b, c]` or `[seed; N]` where
+the expected type is `[T; N]`. A bracket literal with no such expected type is
+a `Vec<T>`, so `let xs = [1, 2, 3];` and `var ys = [0; 4];` are growable
+vectors; the bare type spelling `[T]` is `Vec<T>` too (§3.3.1). A fixed array
+has no `==` and no ordering: compare its elements one by one. A `Vec`
+compares element by element with `==` and has no ordering either.
+
+Indexing with `v[i]` reads element `i` of a `Vec`, fixed array, `bytes` or
+`string`. An index is an `i64`; a narrower signed integer is accepted there
+and widens, as an operand does (§12.1, Numeric conversions). The same holds for each bound of a
+range selector `v[a..b]` and for the index argument of `get`, `set`, `remove`
+and `swap`. An unsigned index needs `as i64`. An index outside `0`
+to `len() - 1` faults with `IndexOutOfBounds` at run time; a literal index outside a fixed array's length is a compile
+error. On a `Vec`, `bytes` or `string`, `v.get(i)` is the non-faulting read
+and returns an `Option`; check `i < a.len()` before indexing a fixed array.
+
+```hew
+fn sum3(cells: [i64; 3]) -> i64 {
+    cells[0] + cells[1] + cells[2]
+}
+
+fn main() {
+    let pair: (string, i64) = ("width", 40);
+    let (name, value) = pair;
+    var cells: [i64; 3] = [1, 2, 3];
+    cells[1] = 20;
+    var list = [1, 2, 3];
+    list.push(4);
+    println(f"{name} {value} {pair.1} {sum3(cells)} {list.len()}");
+    println(list.get(9).is_none());
+}
+// Output:
+// width 40 40 24 4
+// true
+```
+
 #### Variant spelling (normative)
 
 One spelling serves both positions and every enum. A variant is written
@@ -1323,7 +1369,8 @@ is, including a machine transition body (§3.11.3).
 The same dots spell the rest of a record pattern, `Point { x, .. }`: on the
 pattern side they stand for the fields the pattern does not name, as on the
 expression side they stand for the fields or elements the literal does not
-write.
+write. A record or struct-variant pattern names every field or ends with `..`
+(§12.12).
 
 #### Field-init shorthand (normative)
 
@@ -1333,8 +1380,8 @@ wherever fields are named by an initializer — record literals, enum struct
 variants (`Type.Variant { … }` and contextual `.Variant { … }`), record
 update, `spawn` keys and supervisor child keys, and machine `emit` and
 transition field lists — and
-mirrors the record pattern, where `.Circle { radius }` binds the field
-`radius` to a name of the same spelling. Bare and explicit fields mix in any
+mirrors the field list of a pattern, where `.Circle { radius }` and
+`Point { x, .. }` bind a field to a name of the same spelling. Bare and explicit fields mix in any
 order, and a bare field is a named field: it overrides `..base` and counts
 toward "names a field more than once".
 
@@ -1375,9 +1422,10 @@ field as written.
 Where an expression is followed by a block, a lone shorthand field does not
 open a literal. In an `if`/`while` condition or a `match` scrutinee no bare
 record literal opens at all. After an `if let` or `while let` scrutinee or a
-`for` iterable, `{ name }` is the body block; a literal there with two or more
-fields, or any explicit field, still reads as a literal, and a one-field
-shorthand literal is written in parentheses: `for x in (Window { end }) { … }`.
+`for` iterable, `{}` and `{ name }` are the body block, so `for x in xs {}`
+loops with an empty body; a literal there with two or more fields, or any
+explicit field, still reads as a literal, and an empty or one-field shorthand
+literal is written in parentheses: `for x in (Window { end }) { … }`.
 A machine transition body `{ name }` is the expression body (§3.11.3); a field
 list there needs two fields or an explicit one.
 
@@ -1532,7 +1580,9 @@ The compiler automatically determines `Send` and `Frozen` for user-defined types
 
 `bytes` is a built-in compiler type with stdlib-registered methods: a growable,
 heap-allocated byte buffer — semantically a `Vec<u8>` — with its own type name
-and value semantics.
+and value semantics. It holds any sequence of bytes, including `0` and bytes
+that are not valid UTF-8: `b"a\x00\xff"` has length 3. A `string` is always
+valid UTF-8 and may also contain `\0`.
 
 ```hew
 fn main() {
@@ -1710,6 +1760,31 @@ fn main() {
     // q.x = 10;     // compile error — q is let-bound
     println(f"{p.x} {q.x}");
 }
+```
+
+**Collections are values (normative).** A `Vec`, `HashMap`, `HashSet`,
+`string`, `bytes`, record or enum passed to a function, assigned to another
+binding or stored in a field is an independent value. A `var` parameter is the
+callee's own copy, so changing it never changes the caller's value; a function
+that changes a collection for its caller returns the new value. Copies share
+storage until one side writes, so passing a collection does not copy its
+elements.
+
+```hew
+fn with_item(var items: Vec<i64>, item: i64) -> Vec<i64> {
+    items.push(item);
+    items
+}
+
+fn main() {
+    let original = [1, 2, 3];
+    let grown = with_item(original, 4);
+    var copy = original;
+    copy[0] = 100;
+    println(f"{original.len()} {grown.len()} {original[0]} {copy[0]}");
+}
+// Output:
+// 3 4 1 100
 ```
 
 **Type field syntax:**
@@ -2031,6 +2106,12 @@ selective import, and its private items stay private to it. A `fn main` in an
 imported file is one of those private items; only the root file's `main` is the
 program entry. The file is also reachable as a module named by its file stem
 (`helpers.name`).
+
+The path is a string literal: `"..."` with the escapes listed under *Lexical
+structure* (§12), or `r"..."` taken as written. `/` separates directories on
+every platform, so `import "codecs/huffman.hew";` names the same file on
+Linux, macOS and Windows. A `\` in the path is refused with
+`E_IMPORT_PATH_SEPARATOR`, whose message gives the `/` spelling.
 
 An aliased quoted import (`import "codecs/huffman.hew" as huffman;`) binds the
 file only as the module `huffman`, like `import path as alias;`; none of its
@@ -2401,7 +2482,9 @@ partial order preserve incomparability instead of defining a non-strict result
 by negating the reverse strict comparison.
 
 - Records and enums are `Eq` and `Hash` structurally: field by field, variant by
-  variant, with no declaration.
+  variant, with no declaration. Two enum values are equal when they are the
+  same variant and their payloads are equal: `.Circle(1.5) == .Circle(1.5)`,
+  while `.Circle(1.5) != .Circle(2.0)` and no `Circle` equals a `Rect`.
 - `bytes` is ordinary data and carries `Eq` and `Hash` like `string` (D451):
   both are valid `HashMap` keys on their own, and a record or enum with a
   `bytes` field derives `Eq`/`Hash` over it structurally like any other field.
@@ -2421,7 +2504,10 @@ by negating the reverse strict comparison.
   is the operator that does (§12.2).
 
 Records, enums, tuples, `Option` and `Result` compare lexicographically when
-their members derive ordering. Every predicate preserves partial-order
+their members derive ordering. `string` orders by code point and `bool` with
+`false` before `true`. A `Vec`, a fixed array, `bytes`, a `HashMap` and a
+`HashSet` have no ordering: `<`, `<=`, `>` and `>=` on one are refused at
+compile time; compare the elements one by one. Every predicate preserves partial-order
 incomparability; in particular, a NaN member makes `<`, `<=`, `>` and `>=`
 false at the first field where it is encountered.
 
@@ -2806,6 +2892,31 @@ fn main() {
     assert(original == ["first"]);
     assert(extended == ["first", "last"]);
 }
+```
+
+**`consume` on copyable values (normative).** For an integer, float, `bool`
+or `char`, and for any other value that is not affine, `consume` changes
+nothing a caller can observe: the callee receives its own value and the
+caller's binding stays usable. The mode remains part of the function's type,
+so a function taking `consume n: i64` has the callable type
+`fn(consume i64) -> R`, which is not a `fn(i64) -> R`. Like any parameter, a
+`consume` parameter is immutable; `consume var n: i64` lets the body assign
+to it.
+
+```hew
+fn doubled(consume n: i64) -> i64 { n * 2 }
+
+fn bumped(consume var n: i64) -> i64 {
+    n += 1;
+    n
+}
+
+fn main() {
+    let x = 5;
+    println(f"{doubled(x)} {bumped(x)} {x}");
+}
+// Output:
+// 10 6 5
 ```
 
 **Owning access is declared, never inferred (normative).** The checker never
@@ -4720,6 +4831,13 @@ fn main() {
 }
 ```
 
+**HashMap equality.** `a == b` holds when both maps have the same length and
+every key of `a` is present in `b` with an equal value, whatever order either
+was built in; it needs `V: Eq` beside the key's `Hash + Eq`. A `HashSet` is
+equal to another of the same length whose every element it contains. A record,
+tuple, `Option`, `Vec` or enum holding a map or set compares through it. Maps
+and sets have no hash and no ordering, so neither is a map key or set element.
+
 **HashMap value ownership.** Keys must satisfy `Hash` and `Eq` as well as the
 supported layout contract. Values need a release contract. `get` may borrow a
 clone-free value, and `remove` transfers it; operations that return independent
@@ -4887,6 +5005,31 @@ fn main() {
 
 F-strings are the sole string interpolation syntax in Hew.
 
+**Number display.** `print`, `println` and `{}` in an f-string show an
+integer in decimal, with a leading `-` when it is negative. A float, `f32` or
+`f64`, shows at most six significant digits, with trailing zeros and a
+trailing point dropped. The digits are the float's exact binary value rounded
+to nearest, and a value exactly halfway between two six-digit results takes
+the one whose last digit is even: `100000.5` shows `100000` and `100001.5`
+shows `100002`. It takes exponent form, such as `1e+06` or `1.5e-05`, when its
+magnitude rounded to six digits is below `0.0001` or at least `1000000`.
+`{x:?}` shows a float the same way.
+
+```hew
+fn main() {
+    println(f"{1.0} {2.5} {0.1 + 0.2} {1000.0005} {123456789.125}");
+    println(f"{100000.0} {1000000.0} {0.0001} {0.000015} {-0.0}");
+    println(f"{100000.5} {100001.5} {1234565.0}");
+    let zero = 0.0;
+    println(f"{1.0 / zero} {-1.0 / zero} {zero / zero}");
+}
+// Output:
+// 1 2.5 0.3 1000 1.23457e+08
+// 100000 1e+06 0.0001 1.5e-05 -0
+// 100000 100002 1.23456e+06
+// inf -inf nan
+```
+
 **One string surface (normative).** String operations are methods on `string`.
 The `string_*` builtin family — the `string_*`-prefixed names, `substring`,
 the free `len`, and the four `*_to_string` conversions — is deleted, together
@@ -4906,8 +5049,9 @@ such as `s[a..=b]` copies the selected scalars in O(result length) time;
 `get(range)` returns `None` for invalid bounds and `Some("")` for a valid empty
 range. Negative bounds, reversed ranges and inclusive endpoints that cannot
 name a scalar are invalid; an inclusive maximum integer is a bounds failure,
-not an arithmetic overflow. Signed narrow indices widen to `i64` through the
-ordinary parameter coercion. Unsigned indices require an explicit cast.
+not an arithmetic overflow. An index or range bound narrower than `i64` widens
+as §3.1 (Tuples, fixed arrays and vectors) describes; an unsigned index
+needs `as i64`.
 
 Strings have value semantics. `s += suffix` and `s.push(c)` update a writable
 string and preserve earlier copies and iterators as snapshots. Unique storage
@@ -9005,6 +9149,153 @@ extra terminator. Supervisor child clauses such as `restart:` and
 
 Directly bound closure literals can infer generic signatures, as in `let identity = |value| value;`. Explicit type parameters use `|<T: Bound> value: T| -> R { body }`, and quantified function types use `fn[qualifiers]<T: Bound>(T) -> R` (see §3.8.6). The retired `<T>(params) => body` spelling remains invalid.
 
+### Lexical structure
+
+**Source text (normative).** A source file is UTF-8. A byte-order mark
+(U+FEFF) as its first character is ignored, and `hew fmt` removes it. Anywhere
+else between tokens, including inside an `f"..."` interpolation, U+FEFF is an
+error. Inside a string, raw string, `f"..."`,
+character or regex literal it is the character itself, inside a byte-string
+literal it is its three UTF-8 bytes, and inside a comment it draws a warning,
+as other invisible characters there do. Spaces, tabs, carriage
+returns and newlines separate tokens and are otherwise insignificant; a
+newline never ends a statement or member. A line ends at a newline (LF). A
+carriage return is whitespace, so a CR LF ending reads as a newline, and a
+lone CR ends neither a `//` comment nor a character literal. Inside the body
+of a string, raw string, byte-string, `f"..."` or regex literal a carriage
+return is part of the value: a string literal that spans a CR LF line end
+holds both characters.
+
+**Comments.** `//` starts a comment that runs to the end of its line. `/*`
+starts a block comment that ends at its matching `*/`; block comments nest, so
+`/* a /* b */ c */` is one comment, and an unclosed `/*` is an error at the
+comment.
+
+`///` starts a doc comment for what follows it: an item, or a field, variant
+or member inside a type, enum, trait, `impl`, actor or supervisor body.
+Machine bodies, `extern` blocks and the fields of a struct variant take none.
+`//!` starts a module doc comment, written at the top level of a file, outside
+any item and not between a doc comment and its item. Both run to the end of
+the line. Four or more slashes, as in a `////////` rule, make an ordinary
+comment. Inside a block of statements, such as a function body, a `match` arm
+or a closure, a `///` line is an ordinary comment too: statements are not
+documented. Elsewhere a doc comment that documents nothing, such as one before
+a parameter, after the last member of a body or with nothing after it at the
+end of a file, is an error, as is a `//!` inside an item. Write `//` there.
+
+**Identifiers.** An identifier is an ASCII letter or `_` followed by ASCII
+letters, digits and `_`. The keywords below are not identifiers. A loop label
+is `@` followed by an identifier (§12.4).
+
+**Integer literals.** An integer literal is decimal digits, or digits of
+another radix after a prefix: `0x` or `0X` for hexadecimal, `0o` or `0O` for
+octal, and `0b` or `0B` for binary. After the first digit, which follows any
+prefix, `_` may appear anywhere and any number of times and is ignored:
+`1_000_000`, `0xFF_FF`, `1__0` and `1_` are literals, and `0x_FF` is an
+error. A sign is not part of a literal; `-5` applies unary minus to `5`. A
+literal directly under unary minus, parenthesized or not, is range-checked as
+the negated value, so `-9223372036854775808` is the least `i64` although
+`9223372036854775808` alone does not fit; literal types (§12.1) give the type
+a literal takes. A digit outside the literal's radix, such as `0xFG` or
+`0b102`, is an error at the literal.
+
+**Float literals.** A float literal is digits, a `.`, at least one digit, and
+an optional exponent: `e` or `E`, an optional `+` or `-`, and decimal digits.
+`1.5`, `1_000.000_5`, `2.5E-2` and `6.02e+23` are float literals. Both sides of
+the point need a digit, so `.5` and `5.` are not literals, nor are `.5e3` and
+`5.e3`; each is an error whose hint gives the literal, such as `0.5`, `5.0`
+or `5.0e3`. An exponent
+needs the fractional part: `1e10` is an error at the literal, written
+`1.0e10`. The digits before the point and those after it each take `_` after
+their first digit, as an integer literal's do, so `1_.5`, `1.5_` and
+`1.0__5` are literals. A `_` directly after the point is not part of a
+number: `1._5` names the field `_5` of `1`. The exponent's digits take no
+`_`, so `1.5e1_0` and `1.5e_1` are errors at the literal.
+
+**No suffixes.** Numeric literals take no type suffix. `1u8` and `2.0f32` are
+errors at the literal; annotate the binding (`let x: u8 = 1;`) or cast
+(`1 as u8`) instead. A literal's type comes from its context; with none, an
+integer literal is an `i64` and a float literal an `f64` (§12.1). Duration
+literals (§12.3) are the one unit-bearing numeric form.
+
+**Escapes (normative).** String, byte-string, character and `f"..."` literals
+share one escape table:
+
+| Escape | Meaning |
+| --- | --- |
+| `\n`, `\r`, `\t` | newline, carriage return, tab |
+| `\0` | NUL (U+0000), an ordinary character: `"a\0b"` holds three characters |
+| `\\`, `\"`, `\'` | backslash, double quote, single quote |
+| `\xHH` | exactly two hexadecimal digits: any byte `00` to `FF` in `b"..."`; elsewhere the ASCII character U+00HH, `00` to `7F` only |
+| `\u{H}` … `\u{HHHHHH}` | one to six hexadecimal digits naming a Unicode scalar value |
+| `\{`, `\}` | a literal brace, in `f"..."` only |
+
+Any other backslash sequence is an error at the escape, as is a `\u{...}` that
+names a surrogate (U+D800–U+DFFF) or a value above U+10FFFF. Outside
+`b"..."`, `\x80` through `\xFF` are errors too: there the byte and the
+character U+0080–U+00FF differ, so `"caf\xE9"` is refused with a hint to
+write `"caf\u{E9}"`. A backslash cannot continue a line; join two literals
+with `+` to split a long one.
+
+**Literal forms.**
+
+- `"..."` is a `string`. Its body may span lines; a newline in the body is
+  part of the value.
+- `f"..."` is an interpolated `string`: `{expr}` embeds an expression. The
+  expression is read by the ordinary lexical rules: a quoted literal inside
+  the braces, a nested `f"..."` included, keeps its own quoting, and a `//`
+  comment runs to the end of its line and a `/* */` comment to its close, so
+  a brace or quote in any of them belongs to it: `f"{'}'}"` is `}`. Outside an
+  interpolation `{` always opens one, so a literal `{` is written `\{` and
+  `{{` is an error; a `}` there is literal text, so `f"a } b"` and
+  `f"a \} b"` are the same string.
+- `r"..."` is a raw `string`: its body is taken verbatim with no escapes, so
+  it cannot contain `"`.
+- `b"..."` is a `bytes` value: `\xHH` is one byte, and every other character
+  or escape contributes its UTF-8 encoding.
+- `'c'` is a `char`: exactly one character or escape, on one line.
+- `re"..."` is a regex literal. Only `\"` is decoded; every other backslash
+  reaches the regex engine as written, so `re"\d+"` matches digits.
+
+Every other place that takes quoted text, such as an import path (§3.5), an
+attribute argument, an `extern` ABI name or a wire name, takes a `"..."`
+literal with its escapes decoded or an `r"..."` literal taken as written.
+
+**Tuple indexes.** `t.0` reads a tuple element, and `t.0.1` reads element `1`
+of element `0`, although `0.1` elsewhere is a float literal. An index is `0`
+or decimal digits without a leading zero; `t.00`, `t.01`, `t.0x1` and `t.1_0`
+are errors at the index. A tuple has no named fields, so `t.name` is an error
+at the access, as is an index past the last element.
+
+```hew
+fn main() {
+    /* block comments /* nest */ until the matching close */
+    println(f"{0xFF} {0o17} {0b1010} {1_000_000} {-0x10}");
+    println(f"{2.5e-1} {1_000.5} {6.02E+23}");
+    let newline = '\n';
+    let nul = '\0';
+    let byte = '\x41';
+    let scalar = '\u{e9}';
+    println(f"{newline as u32} {nul as u32} {byte as u32} {scalar as u32}");
+    let bytes = b"A\xFF\0";
+    println(f"{bytes.len()}");
+    println("quote \" and backslash \\");
+    println(r"raw \n {kept}");
+    println(f"\{braces\} {1 + 1}");
+    let nested = ((1, 2), 3);
+    println(f"{nested.0.1}");
+}
+// Output:
+// 255 15 10 1000000 -16
+// 0.25 1000.5 6.02e+23
+// 10 0 65 233
+// 3
+// quote " and backslash \
+// raw \n {kept}
+// {braces} 2
+// 2
+```
+
 ### Keywords
 
 The keyword set is closed. A word in the reserved list below may not be used
@@ -9088,11 +9379,19 @@ not make them recommended alternatives.
 | ------------------------- | ------------- | ----------------------- |
 | `i8`, `i16`, `i32`, `i64` | 1/2/4/8 bytes | Signed integers (fixed-width) |
 | `u8`, `u16`, `u32`, `u64` | 1/2/4/8 bytes | Unsigned integers (fixed-width) |
-| `isize`                   | platform      | Platform-sized signed integer: 32-bit on WASM32, 64-bit on native. Distinct from any fixed-width integer type. |
-| `usize`                   | platform      | Platform-sized unsigned integer: 32-bit on WASM32, 64-bit on native. Distinct from any fixed-width integer type. |
+| `isize`                   | 4/8 bytes     | Pointer-width signed integer: 64-bit on 64-bit native targets and in the sandbox, 32-bit on `wasm32-wasi`. Distinct from any fixed-width integer type. |
+| `usize`                   | 4/8 bytes     | Pointer-width unsigned integer: 64-bit on 64-bit native targets and in the sandbox, 32-bit on `wasm32-wasi`. Distinct from any fixed-width integer type. |
 | `f32`, `f64`              | 4/8 bytes     | IEEE 754 floating point |
 | `bool`                    | 1 byte        | Boolean (true/false)    |
 | `char`                    | 4 bytes       | Unicode scalar value    |
+
+A literal checked against `isize` or `usize` must fit the width of the target
+being compiled, so `let n: isize = 9223372036854775807;` builds natively and
+is refused for `wasm32-wasi`.
+
+A `char` holds one Unicode scalar value: `U+0000` to `U+D7FF` or `U+E000` to
+`U+10FFFF`. A surrogate code point is not a `char`, so `'\u{D800}'` is
+refused. `char` values order by scalar value.
 
 **Type aliases** (compile-time synonyms only — the aliased type is what the checker sees):
 
@@ -9104,14 +9403,25 @@ through every binding, aggregate, call, closure, generator and task that carries
 it; the width fixed there is the width of every other use. An open integer
 literal may become any integer or float type, an open float literal any float
 type. A literal no use constrains is an `i64` or an `f64`. A value that does
-not fit the type its literal ends with is refused at the literal.
+not fit the type its literal ends with is refused at the literal. A float
+literal is rounded to the nearest value of its type, and it fits unless it
+rounds to infinity or, being non-zero, rounds below the type's smallest normal
+value. So `1.0e309`, `1.0e-400` and the subnormal `4.9e-324` are errors for
+any float type, `1.0e39` and `1.0e-39` are errors for `f32`, and the usual
+spellings of the limits, such as `3.40282347e38` and `1.17549435e-38` for
+`f32` or `1.7976931348623158e308` for `f64`, round to them and are accepted.
 
 Integer arithmetic and bitwise operators on open literals are integer arithmetic
 whatever their context: the result takes an integer width, and where a float is
 expected the integer result is converted, so `let half: f64 = 7 / 2;` is `3.0`.
 Selecting a method or a `dyn` conversion by the receiver's width, and inferring
 a `-> _` result, fix an open literal at its default. A constant declared `i64`
-or `f64` from a literal converts to a contextual type its value fits.
+or `f64` from a literal converts to a contextual type its value fits, as its
+literal would: with `a: i32`, `a + LIMIT` is an `i32` when `LIMIT`'s value
+fits `i32`, and `if c { a } else { LIMIT }` is an `i32` in either order, as it
+is in a `match`. When it does not fit, the constant keeps its declared type and
+meets the operand beside it by the operand rule of **Numeric conversions**
+below, so with `const BIG: i64 = 5000000000;`, `a + BIG` is an `i64`.
 
 ```hew
 type Cell<T> {
@@ -9130,15 +9440,48 @@ fn main() {
 }
 ```
 
-**Mixed-width arithmetic requires an explicit cast.** The type checker rejects expressions
-that mix distinct integer widths without a cast. Example:
+**Numeric conversions (normative).** A value keeps its numeric type when it
+is bound, assigned, passed as an argument or returned, even where the target
+is wider: an `i32` is not accepted where an `i64` or `f64` is expected. The conversion is
+written with `as`, or with a `try_to_*` method when it must be exact.
+
+An operator's two operands meet at one type. Integers of the same signedness
+and different widths meet at the wider type, and an `f32` meets an `f64` at
+`f64`, so with `a: i32` and `b: i64`, `a + b` and `a << b` are `i64` and
+`a < b` compares as `i64`; the two bounds of a range meet the same way. The
+narrower operand is converted exactly, so no value is lost. The same rule
+gives the two places where a value meets a fixed type as an operand: the
+right side of a compound assignment `x op= v`, which is `x = x op v` and must
+give `x`'s type, so `wide += small` is accepted and `small += wide` is not;
+and an index, which meets `i64`. Widening applies where the narrower type is
+known at the operation. A value whose type is not yet settled there, such as
+an element of a `Vec.new()` that nothing has been pushed to yet, takes the
+other operand's type, as an untyped literal does, and its later uses must
+agree: after `var zs = Vec.new(); let q = v[zs[0]];` the elements are `i64`,
+so a later `zs.push(small)` with `small: i16` is refused, while the same push
+before the index is accepted and widens. The values of an
+`if` or `match` are not operands: like a binding they keep their types, so
+two concrete numeric types must be equal there, and only a literal value, or
+a constant declared from one, takes the type of the others. Signed with
+unsigned integers, an integer with a float, and `isize` or `usize` with any
+other integer type do not meet: `a + b` with an `i32` and a `u32`, or `x < y`
+with an `i64` and an `f64`, is an error. A literal adapts to its context, as
+**Literal types** above describes; one that no use constrains is an `i64` or
+an `f64`. Example:
 
 ```hew
 fn main() {
     let x: i32 = 1;
-    // let y: i64 = x + 1;       // ERROR: i32 vs i64 width mismatch; use x as i64 + 1
+    let wide: i64 = 2;
+    let sum = x + wide;          // i64: the operands meet at the wider type
+    // let y: i64 = x + 1;       // ERROR: `x + 1` is an i32 and a binding does not widen
     let z: i64 = x as i64 + 1;   // OK
-    println(f"{z}");
+    // let u: u32 = 3; x + u;    // ERROR: signed and unsigned do not meet
+    var total: i64 = 10;
+    total += x;                  // OK: `total + x` is an i64
+    // x += wide;                // ERROR: `x + wide` is an i64, `x` an i32
+    let v = [5, 6, 7];
+    println(f"{sum} {z} {total} {v[x]}");   // an i32 index widens to i64
 }
 ```
 
@@ -9164,19 +9507,20 @@ fn main() {
 
     // Float → integer (saturating)
     let pi: f64 = 3.14;
-    let n: i32 = pi as i32;       // 3 (truncates toward zero for in-range values)
+    let n: i32 = pi as i32;       // 3: truncates toward zero
 
-    // Out-of-range and non-finite values are meant to saturate instead of
-    // producing poison (see the known-bug note below the table):
+    // Out-of-range and non-finite values saturate.
     let big: f64 = 1.0e30;
-    let clamped: i32 = big as i32;      // intended: positive overflow clamps to 2147483647
+    let clamped: i32 = big as i32;          // 2147483647
     let neg_big: f64 = -1.0e30;
-    let neg_clamped: i32 = neg_big as i32; // negative overflow clamps to -2147483648
+    let neg_clamped: i32 = neg_big as i32;  // -2147483648
     let nan: f64 = 0.0 / 0.0;
-    let nan_as_int: i32 = nan as i32;       // intended: NaN converts to zero
+    let nan_as_int: i32 = nan as i32;       // 0
 
     println(f"{f} {n} {clamped} {neg_clamped} {nan_as_int}");
 }
+// Output:
+// 42 3 2147483647 -2147483648 0
 ```
 
 **`as` conversion semantics:**
@@ -9189,6 +9533,12 @@ fn main() {
 | Float → wider float | Extends precision. |
 | Float → narrower float | Rounds to the nearest representable value for the target float type. |
 | Float → integer | Truncates toward zero for in-range finite values, then saturates for out-of-range and non-finite values as specified below. |
+| `char` → integer | The scalar value, to `u32`, `i32`, `u64`, `i64`, `usize` or `isize`. A narrower target does not hold every scalar and is refused; write `c.as_u32().try_to_u8()`. |
+| integer → `char` | Refused, because most integers are not scalars; `n.try_to_char()` returns `Option<char>`. |
+| `bool` → integer | `true` is `1`, `false` is `0`. |
+| integer → `bool` | Zero is `false`; every other value is `true`. |
+
+Floats do not convert to or from `char` or `bool`.
 
 **Float-to-integer `as` semantics:**
 
@@ -9233,16 +9583,16 @@ The methods `.try_to_i8()`, `.try_to_i16()`, `.try_to_i32()`, `.try_to_i64()`, `
 8. Bitwise XOR: `^`
 9. Bitwise OR: `|`
 10. Relational: `<`, `<=`, `>`, `>=`
-11. Equality: `==`, `!=`, `is` (`is` is **handle identity only** — it admits the pid, counted, opaque, and resource handle categories of §3.4.3 and answers whether two names denote the same actor, count, or resource. Every value-category and callable-category operand is rejected with `E_IS_VALUE_TYPE`, including scalars, `string`, `bytes`, tuples, records, enums, `Vec`, `HashMap`, and `HashSet`: these are copy-on-write values with no identity to compare, so `==` is their comparison. On an actor reference `==` and `!=` compare that same handle identity, so `a == b` agrees with `a is b`, and a record, option, tuple or result that carries actor references compares them by identity; an actor's state is never compared. There is no `expr is TypeName` form; regex matching is via `Pattern.is_match`)
+11. Equality: `==`, `!=`, `is` (`is` is **handle identity only** — it admits the pid, counted, opaque, and resource handle categories of §3.4.3 and answers whether two names denote the same actor, count, or resource. Every value-category and callable-category operand is rejected with `E_IS_VALUE_TYPE`, including scalars, `string`, `bytes`, tuples, records, enums, `Vec`, `HashMap`, and `HashSet`: these are copy-on-write values with no identity to compare, so `==` is their comparison. Two `HashMap`s are equal when they have the same length and every key of one is present in the other with an equal value, which needs `V: Eq`; two `HashSet`s are equal when they have the same length and every element of one is in the other. Iteration and insertion order never matter. A fixed array has no `==`; compare its elements. On an actor reference `==` and `!=` compare that same handle identity, so `a == b` agrees with `a is b`, and a record, option, tuple or result that carries actor references compares them by identity; an actor's state is never compared. There is no `expr is TypeName` form; regex matching is via `Pattern.is_match`)
 12. Logical AND: `&&`
 13. Logical OR: `||`
-14. Range: `..`, `..=`. Bounded integer ranges are ordinary `Range<T>` values that can be stored, passed to functions and iterated. `.rev()` and `.step_by(positive_step)` transform their selected sequence in source order. The `.start` and `.end` properties expose the original bounds and are read-only; construct a new range to change its bounds. Open endpoints are admitted for range selectors, including indexing and string `get(range)`. At the start of a literal item, `..expr` is the spread of §3.1
+14. Range: `..`, `..=`. A range's bounds are integers, which meet at one type as an arithmetic operator's operands do (§12.1, Numeric conversions); a `char`, float, generic type parameter or other bound is an error, so `'a'..='e'` and `1.0..2.5` are not range values, although `'a'..='z'` is a range pattern (§12.12). Bounded integer ranges are ordinary `Range<T>` values that can be stored, passed to functions and iterated. `.rev()` and `.step_by(positive_step)` transform their selected sequence in source order. The `.start` and `.end` properties expose the original bounds and are read-only; construct a new range to change its bounds. Open endpoints are admitted for range selectors, including indexing and string `get(range)`. At the start of a literal item, `..expr` is the spread of §3.1
 15. Coalescing: `??`
-16. Assignment: `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`. A compound assignment `x op= v` updates `x` with `op` and `v`. It applies to these targets: every operator to an integer; `+=`, `-=`, `*=`, `/=` and `%=` to a float, `duration` or `instant`; `&=`, `|=` and `^=` to a `bool`; and `+=` alone to a `string` or `bytes`. Any other target is refused at compile time
+16. Assignment: `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`. A compound assignment `x op= v` stores `x op v` in `x`: its operands meet as an operator's do (§12.1, Numeric conversions), so `v` may be a narrower integer of `x`'s signedness, or an `f32` where `x` is an `f64`, and the result must have `x`'s type. It applies to these targets: every operator to an integer; `+=`, `-=`, `*=`, `/=` and `%=` to a float; `&=`, `|=` and `^=` to a `bool`; and `+=` alone to a `string` or `bytes`. On a `duration`, `instant` or `timestamp` an operator applies when `x op v` is defined for the two types (§12.3) and gives `x`'s type: `d += 1s`, `d %= 1s`, `d *= 2` and `d /= 2` on a `duration`, and `t += 5ms` and `t -= 5ms` on an `instant` or `timestamp`; `d *= 2s` and `d /= 2s` are refused, since `d * 2s` has no meaning and `d / 2s` is an `i64`. Any other target is refused at compile time
 
 > **Prefix operators and casts:** a prefix operator applies before `as`, so `-x as i64` is `(-x) as i64`, `-1.5 as u32` is `(-1.5) as u32`, and `!flag as i32` is `(!flag) as i32`. Postfix forms still bind first: `-v.len() as i32` is `(-(v.len())) as i32`. A cast applies to the operand next to it, so `a * b as i64` is `a * (b as i64)`. Write `-(x as i64)` to negate after widening: with `x: i8 = -128`, `-x as i64` traps on the `i8` negation while `-(x as i64)` yields `128`.
 
-> **Bool bitwise operators:** `&`, `^` and `|` take two integers of one type, or two `bool`s. On `bool` they are logical operators that always evaluate both operands and yield `bool`; `&&` and `||` are the short-circuiting forms. A `bool` mixed with an integer is refused.
+> **Bool bitwise operators:** `&`, `^` and `|` take two integers that meet at one type (§12.1, Numeric conversions), or two `bool`s. On `bool` they are logical operators that always evaluate both operands and yield `bool`; `&&` and `||` are the short-circuiting forms. A `bool` mixed with an integer is refused.
 
 > **Overflow behaviour:** the plain `+`, `-`, `*` operators on integer types are checked — they lower to the `llvm.{s,u}{add,sub,mul}.with.overflow.iN` intrinsics and trap with `TrapKind::IntegerOverflow` on overflow. `&+`, `&-`, `&*` are the two's-complement **wrapping** versions of `+`, `-`, `*`: they lower directly to the plain `IntAdd`/`IntSub`/`IntMul` instructions (no overflow check; LLVM integers wrap by default) and exist as explicit source forms for opting into wraparound. All three wrapping operators have the same precedence as their plain counterparts. `.checked_*`/`.saturating_*`/`.wrapping_*` methods (see the language guide) provide the same three overflow policies as callable methods.
 
@@ -9314,11 +9664,19 @@ arithmetic results are also `duration`.
 ```
 duration + duration → duration
 duration - duration → duration
-duration * i64      → duration
+duration * i64      → duration      i64 * duration → duration
 duration / i64      → duration
+duration / duration → i64 (the ratio)
 duration % duration → duration
+duration * duration → COMPILE ERROR
 duration + i64      → COMPILE ERROR (type mismatch — enforced)
 ```
+
+The count that scales a duration is an `i64`: a literal takes that type and a
+narrower signed integer widens to it, as an operand does (§12.1, Numeric
+conversions), while an unsigned count needs `as i64`. A compound assignment on
+a `duration` applies the same table and must give a `duration`: `d *= 2` and
+`d /= 2` are accepted, `d *= 2s` and `d /= 2s` are refused.
 
 **Accessor methods** (return `i64`): `.nanos()`, `.micros()`, `.millis()`,
 `.secs()`, `.mins()`, `.hours()` truncate toward zero. `.millis_ceil()` rounds
@@ -9379,7 +9737,9 @@ The deadline covers the region; its structured failure is separate from an
 ordinary Result returned by `calculate` (§4.2).
 
 ```ebnf
-DurationLit = IntLit ("ns" | "us" | "ms" | "s" | "m" | "h") ;
+DurationLit = Digits [ "." Digits ] ( "ns" | "us" | "ms" | "s" | "m" | "h" ) ;
+Digits      = Digit { Digit | "_" } ;
+Digit       = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
 ```
 
 ### 12.4 Labelled Loops
@@ -9424,7 +9784,68 @@ fn main() {
 }
 ```
 
+**Loop evaluation (normative).**
 
+- `for x in a..b` evaluates `a`, then `b`, once each, before the first
+  iteration. Assigning to a variable a bound read does not change the
+  iterations. `a..b` stops before `b` and is empty when `a >= b`; `a..=b`
+  includes `b`, also when `b` is the largest value of its type.
+- `for x in values` visits the items `values` held when the loop started;
+  changing the collection in the body does not change the items visited.
+- `while condition` evaluates its condition before every iteration, the
+  first included.
+- Each iteration binds a fresh variable, so a closure that captures it keeps
+  that iteration's value.
+- `continue` ends the current iteration: a `for` loop moves to its next item
+  and a `while` loop evaluates its condition again. `break` leaves the loop.
+  `continue @label` and `break @label` do the same for the enclosing loop with
+  that label and leave every loop nested inside it. When two enclosing loops
+  carry the same label, the innermost one is the target.
+- `break` or `continue` outside a loop, or naming a label that no enclosing
+  loop carries, is a compile error. `return` leaves the function from any
+  depth.
+- A closure, a `gen` block and a `fork` body are bodies of their own. A loop
+  around one does not enclose its body, so `break` and `continue` inside it
+  reach only loops in that body; one that names or needs an outer loop is
+  outside a loop.
+
+```hew
+fn bound(label: string, value: i64) -> i64 {
+    println(label);
+    value
+}
+
+fn main() {
+    var limit = 3;
+    for i in bound("start", 0)..bound("end", limit) {
+        limit = 10;
+        println(f"i={i} limit={limit}");
+    }
+
+    var values = [1, 2];
+    for value in values {
+        values.push(value * 10);
+    }
+    println(f"{values.len()}");
+
+    @rows: for row in 0..3 {
+        for column in 0..3 {
+            if column == 1 { continue @rows; }
+            if row == 2 { break @rows; }
+            println(f"{row},{column}");
+        }
+    }
+}
+// Output:
+// start
+// end
+// i=0 limit=10
+// i=1 limit=10
+// i=2 limit=10
+// 4
+// 0,0
+// 1,0
+```
 
 **Loops are statements, not expressions.**
 
@@ -9523,18 +9944,38 @@ fn describe_chain(first: Option<i64>, second: Result<string, string>) {
 }
 ```
 
+**Value and scope (normative).** An `if let` with an `else` arm has the
+type both arms share, like `if … else`. Without `else` it has type `()`: when
+the pattern does not match nothing runs, and a value left at the end of its
+block is discarded, so `let v = if let .Some(n) = o { n };` binds `()`. Write
+the `else` arm, or `o ?? fallback`, to get a value either way. The names a
+pattern binds are in scope only in the block it guards: the then block of
+`if let` and the body of `while let`, never the `else` arm or the code after
+the statement.
+
 **`while let`** — loop as long as the condition holds; the same chaining rules
-apply:
+apply. The scrutinee is evaluated again before every iteration, and the loop
+ends the first time the pattern does not match:
 
 ```hew
-fn main() {
-    let m: HashMap<string, i64> = {"a": 1, "b": 2};
+fn next(count: i64) -> Option<i64> {
+    println(f"check {count}");
+    if count < 2 { .Some(count * 10) } else { .None }
+}
 
-    while let .Some(v) = m.get("a") {
-        println(f"{v}");
-        break;
+fn main() {
+    var count = 0;
+    while let .Some(value) = next(count) {
+        println(f"got {value}");
+        count += 1;
     }
 }
+// Output:
+// check 0
+// got 0
+// check 1
+// got 10
+// check 2
 ```
 
 **`let … else` (normative).** A `let` statement with a refutable pattern takes
@@ -9558,7 +9999,7 @@ fn port(config: HashMap<string, string>) -> Result<i64, string> {
 ```
 
 **Patterns (normative).** Every pattern `match` accepts is accepted here:
-payload and unit variants, records, tuples, literals, or-patterns and `_`, with
+payload and unit variants, records, tuples, literals, ranges, or-patterns and `_`, with
 the variant spelling rule of §3.1 (a bare `Some(x)` pattern is
 `E_BARE_VARIANT_PATTERN`). A refutable pattern in a plain `let` without `else`
 is `E_REFUTABLE_LET`. All three forms lower through the same pattern path as
@@ -9877,6 +10318,239 @@ formats them before publication. The formatter preserves marked files. The LSP
 analyses them normally and reports their provenance and stale stamps; it runs
 generation only for an explicit editor command. Browser and VM compilation
 accept supplied generated source without executing generators.
+
+### 12.11 Evaluation order
+
+**Left to right (normative).** Hew evaluates the operands of an expression
+left to right as written, each exactly once. Precedence (§12.2) groups
+operands; it does not reorder them, so `a() + b() * c()` calls `a`, `b` and
+`c` in that order.
+
+- A binary operator evaluates its left operand, then its right.
+- `&&` and `||` evaluate the right operand only when the left one does not
+  decide the result. `&` and `|` on `bool` always evaluate both.
+- `a ?? b` evaluates `b` only when `a` is `None`.
+- A call evaluates the callee, or the receiver of a method call, then the
+  arguments left to right as written (§12.7): `pick()(note())` calls `pick`
+  before `note`.
+- Tuple, array and `Vec` literal elements, record literal fields and the
+  parts of an `f"..."` string are evaluated left to right as written, whatever
+  order the record type declares its fields in.
+- An assignment evaluates the target's index and field expressions, then the
+  right-hand side, then stores. A compound assignment reads its target before
+  the right-hand side, as its expansion does: `v[i] += x` evaluates `i`, reads
+  `v[i]`, evaluates `x` and stores, like `v[i] = v[i] + x` with `i` evaluated
+  once. Its operands meet as the expansion's do (§12.1, Numeric conversions), and the result must
+  have the target's type.
+- `if` evaluates its condition, then exactly one branch; `match` evaluates
+  its scrutinee once, before any arm (§12.12).
+
+**Faults stop evaluation (normative).** An operation that traps, such as an
+integer overflow, an integer division or remainder by zero or an index out of
+bounds, traps after its own operands are evaluated and before anything to its
+right. `v[i] = x` evaluates `i` and `x` before the bounds check of its store,
+while `v[i] += x` checks the bounds when it reads `v[i]`, before `x`. Effects
+that happened before the trap remain; the trap then ends the program as §5.8
+describes, unless a supervisor recovers it. Float arithmetic does not trap:
+`1.0 / 0.0` is `inf`, `-1.0 / 0.0` is `-inf`, and `0.0 / 0.0` and `x % 0.0`
+are `nan`.
+
+```hew
+type Pair { first: i64; second: i64; }
+
+fn note(label: string, value: i64) -> i64 {
+    println(label);
+    value
+}
+
+fn main() {
+    let sum = note("a", 1) + note("b", 2) * note("c", 3);
+    let pair = Pair { second: note("second", 2), first: note("first", 1) };
+    var slots = [0, 0];
+    slots[note("index", 1)] = note("value", 5);
+    let skipped = note("left", 0) > 0 && note("right", 1) > 0;
+    println(f"{sum} {pair.first} {slots[1]} {skipped}");
+}
+// Output:
+// a
+// b
+// c
+// second
+// first
+// index
+// value
+// left
+// 7 1 5 false
+```
+
+### 12.12 `match`
+
+**Selection (normative).** `match` evaluates its scrutinee exactly once, then
+tests the arms from top to bottom and runs the first arm whose pattern
+matches and whose guard, if any, is true. A guard is evaluated only when its
+arm's pattern matches, at most once, and a false guard moves on to the next
+arm. No later arm is tested once one is selected. Patterns may overlap; where
+a literal and a range, or two ranges, both match a value, the earlier arm
+takes it. An arm written after an unguarded wildcard or binding arm can never
+be selected, and the compiler warns that it is unreachable.
+
+```hew
+fn note(value: i64) -> i64 {
+    println("scrutinee");
+    value
+}
+
+fn check(label: string, result: bool) -> bool {
+    println(f"guard {label}");
+    result
+}
+
+fn main() {
+    let text = match note(2) {
+        1 => "one",
+        2 if check("first", false) => "two, first guard",
+        2 if check("second", true) => "two, second guard",
+        2 => "two, unguarded",
+        _ => "other",
+    };
+    println(text);
+}
+// Output:
+// scrutinee
+// guard first
+// guard second
+// two, second guard
+```
+
+**Patterns.** An arm's pattern is one of:
+
+- `_`, which matches anything and binds nothing, or a name, which matches
+  anything and binds it;
+- a literal: an integer (including a negative one), float, `bool`, `char`,
+  string or duration literal;
+- a range of integers or `char`s: `lo..=hi` includes both bounds and
+  `lo..hi` stops before `hi`, as in `1..=5`, `-10..0` and `'a'..='z'`. Both
+  bounds are integer or character literals of the scrutinee's type, not
+  floats, strings, names or constants, and the range must hold at least one
+  value: `5..=5` holds one, while `5..=1` and `3..3` are errors. `1..`, `..5`,
+  `1...5` and `1..=5..=9` are not patterns, and `...` is no operator in an
+  expression either. A range stands wherever a literal
+  may;
+- an enum variant, `.Variant`, `.Variant(p, ...)` or `.Variant { field: p, ... }`,
+  or the same qualified by its type (§3.1), as described below;
+- a tuple `(p, ...)` or a record `Type { field: p, ... }`, with the nesting
+  limits below;
+- an or-pattern `p | q`, which matches when either side does; both sides
+  bind the same names;
+- a regex literal `re"..."` against a `string`.
+
+```hew
+fn grade(score: u8) -> string {
+    match score {
+        90..=100 => "A",
+        80..90 => "B",
+        0..80 => "C",
+        _ => "invalid",
+    }
+}
+
+fn class(c: char) -> string {
+    match c {
+        'a'..='z' | 'A'..='Z' => "letter",
+        '0'..='9' => "digit",
+        _ => "other",
+    }
+}
+
+fn main() {
+    println(grade(95));
+    println(grade(80));
+    println(grade(200));
+    println(class('q'));
+    println(class('7'));
+    if let 1..=9 = 4 {
+        println("one digit");
+    }
+}
+// Output:
+// A
+// B
+// invalid
+// letter
+// digit
+// one digit
+```
+
+**Variant and record patterns (normative).** A variant written without a
+payload, `.Hop`, matches that variant whatever it carries and binds nothing.
+A written payload follows the variant's declaration:
+
+- A tuple variant's `.Hop(p, ...)` lists one subpattern for each value the
+  variant carries. On `Hop(i64, i64)`, `.Hop(a, _)` matches, while `.Hop(a)`
+  and `.Hop(a, b, c)` are errors.
+- A unit variant takes no payload: `.Stay(_)` is an error.
+- A struct variant's `.Moved { field: p, ... }` names every declared field or
+  ends with `..`, as a record pattern does: on `Moved { to: i64; tint: Tint; }`,
+  `.Moved { tint, .. }` matches every `Moved` and binds its `tint`, while
+  `.Moved { tint }` is an error. Naming a field the variant does not declare is
+  an error. A machine state's pattern names only the fields the state
+  declares; state the compiler keeps for `history` is not part of it.
+- Braces on a tuple or unit variant, and parentheses on a struct variant, are
+  errors.
+
+A record pattern `Type { field: p, ... }` names a record type, the
+scrutinee's own. It names every field or ends with `..`: on
+`type Point { x: i64; y: i64; }`, `Point { x }` is an error and
+`Point { x, .. }` matches. An enum's name written as a record pattern, as in
+`Shape { .. }`, is an error; match its variants.
+
+**Exhaustiveness (normative).** Every `match` must cover every value of its
+scrutinee's type; a match that does not is a compile error naming a missing
+case. `bool` is covered by `true` and `false`, an enum by each of its
+variants, `Option` by `.Some(_)` and `.None`, and `Result` by `.Ok(_)` and
+`.Err(_)`. Integer, float, `char` and string scrutinees have too many values
+to list. A float or string match needs a wildcard or binding arm. An integer
+or `char` match is also covered by literals and ranges that together span
+every value of the type, as `0..=127` and `128..=255` do for `u8`; when they
+leave a gap, the error names it, as in `missing 6..=255`. The values of `char`
+are the Unicode scalars, `'\u{0}'..='\u{D7FF}'` and `'\u{E000}'..='\u{10FFFF}'`.
+Tuples, records and variant payloads are covered position by position; a
+variant written without a payload and a `..` rest cover every value in their
+place. An arm with a guard
+covers nothing, because its guard may be false. Since every match is
+exhaustive, a compiled program never reaches a `match` that no arm takes.
+
+**Current implementation limitation.** Tuple and record patterns nest freely
+in `let` and `for` bindings, which admit only patterns that cannot fail. In a
+`match` arm, `if let`, `while let` or `let … else` pattern, nesting is limited
+as below. A record pattern may name its type bare or qualified by its module,
+as in `geo.Point { x, y }`. Each refused form is a compile error at the nested
+part; test that part with a guard instead.
+
+- A tuple variant's payload (`.Some(p)`) holds a binding, `_`, a literal, a
+  constructor such as `.Some(.Red)`, or a tuple or record destructure such as
+  `.Some((n, flag))` or `.Some(Point { x, y })`.
+- A struct variant's field (`.Moved { to: p }`) holds the same, whether the
+  variant is written `.Moved` or `Move.Moved`: `.Moved { tint: .Red, .. }`
+  matches.
+- A destructure inside a payload holds only bindings, `_` and further
+  destructures: `.Some((n, (a, b)))` matches, while `.Some((1, flag))` and
+  `.Some((.Red, n))` are refused. Write `.Some((n, flag)) if n == 1` instead.
+- A constructor nested in a payload, as in `.Some(.Some(p))`, holds a binding,
+  `_`, a literal or another constructor, but no destructure:
+  `.Some(.Some((a, b)))` is refused.
+- At the top of a pattern, a tuple element or record field holds a binding,
+  `_`, a literal or a constructor, but no tuple or record: `(a, (b, c)) =>` is
+  refused. Bind the inner value and destructure it with `let`.
+- An or-pattern or a regex literal stands only at the top of a pattern, never
+  inside a payload, tuple or field: `.Some(1 | 2)` and `(n, re"^a")` are
+  refused. Write `.Some(n) if n == 1 || n == 2` instead.
+- Record shorthand `{ x, y }` stands only where a binding cannot fail: in a
+  `let` or `for` binding, at the top or nested inside a tuple or record
+  destructure there, as in `for { x, y } in points` and
+  `let (n, { x, y }) = pair;`. It is refused at the top of a `match` arm,
+  `if let`, `while let` or `let … else` pattern and in any nested position
+  there. Name the type, as in `Point { x, y } =>` or `.Some(Point { x, y })`.
 
 [1]: https://tutorial.ponylang.io/index.html "Pony Tutorial"
 [2]: https://www.erlang.org/docs/17/design_principles/sup_princ "Supervisor Behaviour - Restart Strategy"

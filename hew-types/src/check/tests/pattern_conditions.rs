@@ -190,7 +190,7 @@ fn main() {
 fn pattern_condition_diagnostic_codes_match_the_spec() {
     assert_eq!(
         TypeErrorKind::RefutableLetPattern {
-            kind_label: "enum variant".to_string(),
+            kind_label: "enum variant pattern".to_string(),
         }
         .as_kind_str(),
         "E_REFUTABLE_LET"

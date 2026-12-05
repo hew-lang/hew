@@ -1,0 +1,17 @@
+// A float shows six significant digits of its exact binary value, rounded to
+// nearest; a value exactly halfway takes the even last digit on every engine.
+fn main() {
+    println(f"{100000.5} {100001.5} {123456.5} {262144.5}");
+    println(f"{1234565.0} {1234575.0} {0.001953125} {-262144.5}");
+    let narrow: f32 = 100000.5;
+    println(narrow);
+    let values = [100000.5, 0.5, 2.5];
+    println(f"{values:?}");
+    let label = "v=" + f"{131072.5}";
+    println(label);
+    if f"{262144.5}" == "262144" {
+        println("even");
+    } else {
+        println("away");
+    }
+}

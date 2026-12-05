@@ -1,0 +1,10 @@
+[[case]]
+id = "interpolation-comments"
+intent = "A comment or nested f-string inside an interpolation keeps its own braces, and a bare closing brace outside one is literal text."
+source = "cases/interpolation-comments.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "1\n1 2\n} [1]\na } b 1 }} }\n"
+exit = 0

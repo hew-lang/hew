@@ -1,0 +1,10 @@
+[[case]]
+id = "evaluation-order-fault-store"
+intent = "An indexed store evaluates its index and value before the bounds check traps, and nothing after it runs."
+source = "cases/evaluation-order-fault-store.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "eval index\neval value\n"
+exit = 1

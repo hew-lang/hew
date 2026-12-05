@@ -9,5 +9,5 @@ timeout_seconds = 30
 HEW_WORKERS = "4"
 
 [case.expected]
-stdout = "contains beta:  true\ncontains zeta:  false\nslice length:   2\nslice[0]:       beta\nslice[1]:       gamma\ncontains 20:    true\ncontains 99:    false\nnum slice len:  2\nnum slice[0]:   10\n"
+stdout_file = "../../examples/playground/types/vec_operations.expected"
 exit = 0

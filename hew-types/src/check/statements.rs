@@ -88,6 +88,56 @@ impl Checker {
         self.recheck_materialized_defers(defers);
     }
 
+    /// Check a `break` or `continue`: it must sit in a loop, and a label must
+    /// name an enclosing one. Only an exit that reaches a loop carries that
+    /// loop's deferred cleanup and move state.
+    fn check_loop_exit(&mut self, label: Option<&Ident>, span: &Span, edge: crate::env::LoopEdge) {
+        let label_name = label.map(|ident| ident.name.as_str());
+        if self.reject_deferred_loop_exit(label_name, span) {
+            return;
+        }
+        let keyword = match edge {
+            crate::env::LoopEdge::Break => "break",
+            crate::env::LoopEdge::Continue => "continue",
+        };
+        if self.loop_depth == 0 {
+            self.errors.push(TypeError::new(
+                TypeErrorKind::InvalidOperation,
+                span.clone(),
+                format!("{keyword} used outside of a loop"),
+            ));
+            return;
+        }
+        if let Some(lbl) = label {
+            if !self
+                .loop_labels
+                .iter()
+                .any(|label| label == lbl.name.as_str())
+            {
+                self.errors.push(TypeError::new(
+                    TypeErrorKind::InvalidOperation,
+                    span.clone(),
+                    format!("unknown loop label `@{lbl}`"),
+                ));
+                return;
+            }
+        }
+        self.recheck_loop_edge_defers(label_name, span);
+        self.env.record_loop_exit(label_name, edge);
+    }
+
+    /// The error for assigning to an immutable binding. A consuming parameter
+    /// keeps its mode in the suggested declaration.
+    fn immutable_assignment(&self, span: &Span, name: Ident) -> TypeError {
+        let (ownership, receiver) = self
+            .env
+            .lookup_ref(name)
+            .map_or((crate::ParameterOwnership::Borrow, false), |binding| {
+                (binding.parameter_ownership, binding.is_receiver())
+            });
+        TypeError::mutability_error(span.clone(), name.name.as_str(), ownership, receiver)
+    }
+
     /// The declared type of an annotated `let`/`var`, given the annotation and
     /// the type synthesised for the initialiser.
     ///
@@ -110,6 +160,11 @@ impl Checker {
             return actual;
         }
         let resolved_expected = self.subst.resolve(expected);
+        // An initializer that always leaves produces no value, so the binding
+        // keeps the type it declares.
+        if matches!(self.subst.resolve(&actual), Ty::Never) {
+            return resolved_expected;
+        }
         if let (Ty::Generator { producers, .. }, Some((yields, returns))) =
             (&actual, resolved_expected.as_generator())
         {
@@ -545,9 +600,10 @@ impl Checker {
     /// inferred storage width rather than adopting one operand's width as if
     /// the assignment were a fresh direct write.
     /// `x op= v` applies to: every operator on an integer, arithmetic on a
-    /// float, `duration` and `instant`, `&= |= ^=` on `bool`, and `+=` alone
-    /// to join a `string` or `bytes`. Any other target has no compound
-    /// assignment.
+    /// float, `&= |= ^=` on `bool`, and `+=` alone to join a `string` or
+    /// `bytes`. A time value (`duration`, `instant`, `timestamp`) is checked
+    /// against its value by `check_time_compound`. Any other target has no
+    /// compound assignment.
     fn check_compound_operator(
         &mut self,
         op: hew_parser::ast::CompoundAssignOp,
@@ -565,36 +621,76 @@ impl Checker {
             Ty::Bool => matches!(op, Op::BitAnd | Op::BitOr | Op::BitXor),
             Ty::String | Ty::Bytes => op == Op::Add,
             ty if ty.is_integer() => true,
-            ty if ty.is_timestamp() => matches!(op, Op::Add | Op::Subtract),
             ty => {
                 arithmetic
-                    && (ty.is_numeric_literal()
-                        || ty.is_float()
-                        || self.is_numeric_parameter(ty)
-                        || ty.is_duration()
-                        || ty.is_instant())
+                    && (ty.is_numeric_literal() || ty.is_float() || self.is_numeric_parameter(ty))
             }
         };
         if admitted {
             return;
         }
-        let spelling = match op {
-            Op::Add => "+=",
-            Op::Subtract => "-=",
-            Op::Multiply => "*=",
-            Op::Divide => "/=",
-            Op::Modulo => "%=",
-            Op::BitAnd => "&=",
-            Op::BitOr => "|=",
-            Op::BitXor => "^=",
-            Op::Shl => "<<=",
-            Op::Shr => ">>=",
-        };
         self.report_error(
             TypeErrorKind::BinaryOperandTypes,
             span,
-            format!("cannot apply `{spelling}` to `{}`", resolved.user_facing()),
+            format!(
+                "cannot apply `{}=` to `{}`",
+                op.binary(),
+                resolved.user_facing()
+            ),
         );
+    }
+
+    /// `x op= v` on a `duration`, `instant` or `timestamp` stores `x op v`
+    /// in `x`: the operation must apply to the two types, as it does in the
+    /// binary form, and give back the target's type.
+    fn check_time_compound(
+        &mut self,
+        op: hew_parser::ast::CompoundAssignOp,
+        target_ty: &Ty,
+        value: &Spanned<Expr>,
+        span: &Span,
+    ) {
+        let value_ty = self.synthesize(&value.0, &value.1);
+        let value_ty = self.normalize_for_use(&value_ty);
+        if matches!(value_ty, Ty::Error) {
+            return;
+        }
+        let binary = op.binary();
+        if target_ty.is_duration()
+            && matches!(
+                binary,
+                hew_parser::ast::BinaryOp::Multiply | hew_parser::ast::BinaryOp::Divide
+            )
+            && !self.settle_duration_count(binary, &value.1, &value_ty)
+        {
+            return;
+        }
+        match super::expressions::synthesize::duration_arithmetic_result(
+            binary, target_ty, &value_ty,
+        ) {
+            Some(result) if result == *target_ty => {}
+            Some(result) => self.report_error(
+                TypeErrorKind::BinaryOperandTypes,
+                span,
+                format!(
+                    "cannot apply `{binary}=` to `{}` and `{}`: `{} {binary} {}` is `{}`",
+                    target_ty.user_facing(),
+                    value_ty.user_facing(),
+                    target_ty.user_facing(),
+                    value_ty.user_facing(),
+                    result.user_facing()
+                ),
+            ),
+            None => self.report_error(
+                TypeErrorKind::BinaryOperandTypes,
+                span,
+                format!(
+                    "cannot apply `{binary}=` to `{}` and `{}`",
+                    target_ty.user_facing(),
+                    value_ty.user_facing()
+                ),
+            ),
+        }
     }
 
     fn stream_source_actor_handler(&mut self, iterable: &Expr) -> Option<crate::DefId> {
@@ -1161,17 +1257,30 @@ impl Checker {
                 // A required optional binding is the existing Some-pattern
                 // bind-or-diverge operation. Preserve the user's binder span
                 // so resolution and HIR use its ordinary binding identity.
-                let required_pattern;
-                let pattern = if required_optional {
+                let val_ty = if required_optional {
                     let resolved = self.subst.resolve(&val_ty);
                     if resolved.as_option().is_none() && !matches!(resolved, Ty::Var(_) | Ty::Error)
                     {
                         self.report_error(
                             TypeErrorKind::InvalidOperation,
                             &pattern.1,
-                            "a required binding with `else` requires Option; handle Result errors explicitly".to_string(),
+                            format!(
+                                "a required binding with `else` requires Option, found \
+                                 `{}`; handle Result errors explicitly",
+                                resolved.user_facing()
+                            ),
                         );
+                        // The binder takes the error type, so the `.Some`
+                        // pattern built below raises no second error.
+                        Ty::Error
+                    } else {
+                        val_ty
                     }
+                } else {
+                    val_ty
+                };
+                let required_pattern;
+                let pattern = if required_optional {
                     required_pattern = (
                         Pattern::ContextVariant(hew_parser::ast::ContextVariantPattern {
                             name: Ident::new("Some"),
@@ -1299,16 +1408,16 @@ impl Checker {
                     let maybe_refutable_kind =
                         self.binding_refutable_kind(&pattern.0, &resolved_val_ty);
                     match (maybe_refutable_kind, else_block) {
-                        // Refutable pattern WITH an `else` clause: this is a
-                        // let-else. The refutable pattern is admitted because
-                        // the else clause supplies the failure path. The else
-                        // block must diverge — it runs when the pattern fails
-                        // and there is no value to bind, so control must not
-                        // fall through to the binding. Check the else block
-                        // BEFORE binding the pattern so the Ok-path binders are
-                        // not visible inside it (they are bound only on the
-                        // success path).
-                        (Some(_), Some(else_blk)) => {
+                        // A let-else. A refutable pattern is admitted because
+                        // the else clause supplies the failure path; an
+                        // irrefutable one lowers the same way and its else
+                        // block never runs. The else block must diverge — it
+                        // runs when the pattern fails and there is no value to
+                        // bind, so control must not fall through to the
+                        // binding. Check the else block BEFORE binding the
+                        // pattern so the success-path binders are not visible
+                        // inside it.
+                        (_, Some(else_blk)) => {
                             // The else block is the failure arm of a two-way
                             // branch whose success arm is the binding path that
                             // continues below. It must diverge, so whatever it
@@ -1368,18 +1477,12 @@ impl Checker {
                                     },
                                     &pattern.1,
                                     format!(
-                                        "refutable {kind_label} pattern is not allowed in a \
+                                        "refutable {kind_label} is not allowed in a \
                                          plain `let`; add an `else {{ … }}` clause (it \
                                          must diverge), or use `if let`/`match`"
                                     ),
                                 );
                             }
-                        }
-                        // Irrefutable pattern with an `else` clause: the else can
-                        // never run, so divergence is not required. Type-check it
-                        // for error coverage only.
-                        (None, Some(else_blk)) => {
-                            let _ = self.check_block(else_blk, None);
                         }
                         (None, None) => {}
                     }
@@ -1403,7 +1506,7 @@ impl Checker {
                             collection_borrow.clone(),
                         );
                     }
-                    if maybe_refutable_kind.is_some() && else_block.is_some() {
+                    if else_block.is_some() {
                         // Record the success arm after binding so payload
                         // origins name the same definitions as later captures.
                         // The failure block above cannot see these bindings.
@@ -1726,8 +1829,7 @@ impl Checker {
                                 error.fixes.extend(field.mutable_fix.clone());
                                 self.errors.push(error);
                             } else {
-                                let mut error =
-                                    TypeError::mutability_error(span.clone(), name.name.as_str());
+                                let mut error = self.immutable_assignment(span, name);
                                 if let Some(fix) = self
                                     .env
                                     .lookup_ref(name)
@@ -1756,11 +1858,22 @@ impl Checker {
                         self.env.mark_written(name);
                     }
                 }
-                if let Some(op) = op {
-                    self.check_compound_operator(*op, &target_ty, span);
+                let resolved_target = self.subst.resolve(&target_ty);
+                let time_target = resolved_target.is_duration()
+                    || resolved_target.is_instant()
+                    || resolved_target.is_timestamp();
+                if let Some(op) = (*op).filter(|_| !time_target) {
+                    self.check_compound_operator(op, &target_ty, span);
                 }
-                if op.is_some() && self.subst.resolve(&target_ty).is_timestamp() {
-                    self.check_against(&value.0, &value.1, &Ty::Duration);
+                if let (Some(op), true) = (*op, time_target) {
+                    self.check_time_compound(op, &resolved_target, value, span);
+                } else if op.is_some()
+                    && resolved_target.is_numeric()
+                    && !resolved_target.is_numeric_literal()
+                {
+                    // `x op= v` is `x = x op v`: the operands meet as they do
+                    // there, and the result must be the target's type.
+                    self.check_widening_operand(&value.0, &value.1, &resolved_target);
                 } else if self
                     .rebind_inferred_closure_binding(&target.0, value, &target_ty)
                     .is_none()
@@ -1794,8 +1907,7 @@ impl Checker {
                                 .lookup_ref(*name)
                                 .is_some_and(|binding| !binding.is_mutable)
                             {
-                                let mut error =
-                                    TypeError::mutability_error(span.clone(), name.name.as_str());
+                                let mut error = self.immutable_assignment(span, *name);
                                 if let Some(fix) = self
                                     .env
                                     .lookup_ref(*name)
@@ -2211,66 +2323,10 @@ impl Checker {
                 self.pop_scope_with_cleanup();
             }
             Stmt::Break { label } => {
-                if self.reject_deferred_loop_exit(label.map(|ident| ident.name.as_str()), span) {
-                    return;
-                }
-                if self.loop_depth == 0 {
-                    self.errors.push(TypeError::new(
-                        TypeErrorKind::InvalidOperation,
-                        span.clone(),
-                        "break used outside of a loop",
-                    ));
-                } else if let Some(lbl) = label {
-                    if !self
-                        .loop_labels
-                        .iter()
-                        .any(|label| label == lbl.name.as_str())
-                    {
-                        self.errors.push(TypeError::new(
-                            TypeErrorKind::InvalidOperation,
-                            span.clone(),
-                            format!("unknown loop label `@{lbl}`"),
-                        ));
-                    }
-                }
-                if self.loop_depth > 0 {
-                    self.recheck_loop_edge_defers(label.map(|ident| ident.name.as_str()), span);
-                    self.env.record_loop_exit(
-                        label.map(|ident| ident.name.as_str()),
-                        crate::env::LoopEdge::Break,
-                    );
-                }
+                self.check_loop_exit(label.as_ref(), span, crate::env::LoopEdge::Break);
             }
             Stmt::Continue { label } => {
-                if self.reject_deferred_loop_exit(label.map(|ident| ident.name.as_str()), span) {
-                    return;
-                }
-                if self.loop_depth == 0 {
-                    self.errors.push(TypeError::new(
-                        TypeErrorKind::InvalidOperation,
-                        span.clone(),
-                        "continue used outside of a loop",
-                    ));
-                } else if let Some(lbl) = label {
-                    if !self
-                        .loop_labels
-                        .iter()
-                        .any(|label| label == lbl.name.as_str())
-                    {
-                        self.errors.push(TypeError::new(
-                            TypeErrorKind::InvalidOperation,
-                            span.clone(),
-                            format!("unknown loop label `@{lbl}`"),
-                        ));
-                    }
-                }
-                if self.loop_depth > 0 {
-                    self.recheck_loop_edge_defers(label.map(|ident| ident.name.as_str()), span);
-                    self.env.record_loop_exit(
-                        label.map(|ident| ident.name.as_str()),
-                        crate::env::LoopEdge::Continue,
-                    );
-                }
+                self.check_loop_exit(label.as_ref(), span, crate::env::LoopEdge::Continue);
             }
             Stmt::Match { scrutinee, arms } => {
                 let scr_ty = self.synthesize(&scrutinee.0, &scrutinee.1);

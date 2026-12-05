@@ -327,7 +327,11 @@ impl Validator<'_> {
                     .find(|node| self.hierarchy.name(self.machine, *node) == pattern.name)
                     .expect("pattern variant belongs to scrutinee");
                 if let Some(payload) = &pattern.payload {
-                    let NominalPatternPayload::Record { fields, rest: None } = payload else {
+                    let NominalPatternPayload::Record {
+                        fields,
+                        rest: Some(_),
+                    } = payload
+                    else {
                         panic!("machine verifier: unexpected focus payload")
                     };
                     for field in fields {

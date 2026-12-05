@@ -29,6 +29,7 @@ import type {
 import {
   UNIT,
   cloneValue,
+  compareUtf8,
   releaseVector,
   byteVectorValue,
   vectorStorage,
@@ -1509,6 +1510,15 @@ class ExecutorV1 {
     if (!act.trivial.has(id)) invalidateRef(this.refOf(act, id));
   }
 
+  /// The value an operation stores into a place, a container or a captured
+  /// environment. A trivial value stays live after the transfer, so the store
+  /// receives its own copy: a later projected store through the place must
+  /// not reach the SSA value or another copy of it.
+  private stored(act: Activation, id: number): VmValue {
+    const value = this.read(act, id);
+    return act.trivial.has(id) ? cloneValue(value) : value;
+  }
+
   /// Where a place currently lives. Only a `local` is a cell of its own; a
   /// projected place is a `(container, field)` reference through the storage
   /// its base already holds, so a store through it is visible in the container
@@ -1678,12 +1688,12 @@ class ExecutorV1 {
         });
         return;
       case "store.init":
-        writeRef(this.placeRef(act, op.place), this.read(act, op.value));
+        writeRef(this.placeRef(act, op.place), this.stored(act, op.value));
         this.invalidate(act, op.value);
         return;
       case "store.assign": {
         const ref = this.placeRef(act, op.place);
-        const replacement = this.read(act, op.value);
+        const replacement = this.stored(act, op.value);
         const previous = liveRef(ref) ? readRef(ref) : UNIT;
         const type = act.fn.places[op.place]?.managed_type;
         const cleanup =
@@ -1732,7 +1742,7 @@ class ExecutorV1 {
         this.define(act, op.dst, {
           kind: "record",
           typeId: "",
-          fields: op.elements.map((id) => this.read(act, id)),
+          fields: op.elements.map((id) => this.stored(act, id)),
         });
         op.elements.forEach((id) => this.invalidate(act, id));
         return;
@@ -1748,7 +1758,7 @@ class ExecutorV1 {
           kind: "record",
           typeId: op.shape === null ? "" : this.aggregateName(op.shape),
           shape: op.shape ?? undefined,
-          fields: op.fields.map((id) => this.read(act, id)),
+          fields: op.fields.map((id) => this.stored(act, id)),
         });
         op.fields.forEach((id) => this.invalidate(act, id));
         return;
@@ -1774,12 +1784,12 @@ class ExecutorV1 {
         this.define(act, op.dst, {
           kind: "vector",
           elementType: "",
-          items: op.elements.map((id) => this.read(act, id)),
+          items: op.elements.map((id) => this.stored(act, id)),
         });
         op.elements.forEach((id) => this.invalidate(act, id));
         return;
       case "array.repeat": {
-        const seed = this.read(act, op.value);
+        const seed = this.stored(act, op.value);
         const count = this.arrayRepeatLength(op);
         this.define(act, op.dst, {
           kind: "vector",
@@ -1798,7 +1808,7 @@ class ExecutorV1 {
           typeId: this.variantName(op.shape),
           shape: op.shape,
           tag: op.variant,
-          payload: op.fields.map((id) => this.read(act, id)),
+          payload: op.fields.map((id) => this.stored(act, id)),
         });
         op.fields.forEach((id) => this.invalidate(act, id));
         return;
@@ -1884,7 +1894,7 @@ class ExecutorV1 {
           environment: {
             kind: "record",
             typeId: "",
-            fields: op.fields.map((id) => this.read(act, id)),
+            fields: op.fields.map((id) => this.stored(act, id)),
           },
         });
         op.fields.forEach((id) => this.invalidate(act, id));
@@ -1916,7 +1926,7 @@ class ExecutorV1 {
         this.define(act, op.dst, {
           kind: "dyn",
           vtable: op.vtable,
-          value: this.read(act, op.value),
+          value: this.stored(act, op.value),
         });
         this.invalidate(act, op.value);
         return;
@@ -9487,18 +9497,20 @@ function equals(lhs: VmValue, rhs: VmValue): boolean {
 }
 
 function ordered(op: string, lhs: VmValue, rhs: VmValue): boolean {
-  const left =
-    lhs.kind === "string"
-      ? lhs.value
-      : lhs.kind === "f64"
-        ? lhs.value
-        : asInt(lhs);
-  const right =
-    rhs.kind === "string"
-      ? rhs.value
-      : rhs.kind === "f64"
-        ? rhs.value
-        : asInt(rhs);
+  // A `char` or string orders by Unicode scalar, which is UTF-8 byte order;
+  // JavaScript's own string comparison orders UTF-16 code units instead.
+  if (lhs.kind === "string" && rhs.kind === "string") {
+    const order = compareUtf8(lhs.value, rhs.value);
+    return op === "Less"
+      ? order < 0
+      : op === "LessEqual"
+        ? order <= 0
+        : op === "Greater"
+          ? order > 0
+          : order >= 0;
+  }
+  const left = lhs.kind === "f64" ? lhs.value : asInt(lhs);
+  const right = rhs.kind === "f64" ? rhs.value : asInt(rhs);
   switch (op) {
     case "Less":
       return left < right;

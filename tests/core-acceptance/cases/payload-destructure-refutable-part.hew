@@ -1,0 +1,67 @@
+// A tuple or record destructure inside a variant payload binds every part, so
+// a literal, constructor, or-pattern or regex inside it is refused at compile
+// time rather than lowered; a guard tests such a part instead.
+
+enum Colour { Red; Green; }
+
+type Point { x: i64; y: i64; }
+
+enum Shape {
+    Pair((i64, i64));
+    Boxed(Point);
+    Field { pair: (i64, i64); }
+}
+
+fn literal_in_tuple(v: Option<(i64, bool)>) -> i64 {
+    match v {
+        .Some((1, true)) => 1,
+        _ => 0,
+    }
+}
+
+fn constructor_in_tuple(v: Option<(Option<i64>, Colour)>) -> i64 {
+    match v {
+        .Some((.Some(n), _)) => n,
+        .Some((_, .Red)) => 1,
+        _ => 0,
+    }
+}
+
+fn literal_in_record(v: Option<Point>) -> i64 {
+    match v {
+        .Some(Point { x: 1, y }) => y,
+        _ => 0,
+    }
+}
+
+fn literal_in_variant_payload(s: Shape) -> i64 {
+    match s {
+        .Pair((1, b)) => b,
+        .Boxed(Point { x: 1, y }) => y,
+        .Field { pair: (1, b) } => b,
+        _ => 0,
+    }
+}
+
+fn string_and_or_pattern(v: Result<(i64, string), string>, w: Option<(i64, i64)>) -> i64 {
+    let first = match v {
+        .Ok((n, "a")) => n,
+        _ => 0,
+    };
+    let second = match w {
+        .Some((1 | 2, b)) => b,
+        _ => 0,
+    };
+    first + second
+}
+
+fn in_if_let(v: Option<(i64, bool)>) -> i64 {
+    if let .Some((1, true)) = v { 1 } else { 0 }
+}
+
+fn main() {
+    let total = literal_in_tuple(.None) + constructor_in_tuple(.None) + literal_in_record(.None)
+        + literal_in_variant_payload(Shape.Pair((1, 2)))
+        + string_and_or_pattern(.Err("e"), .None) + in_if_let(.None);
+    println(total);
+}

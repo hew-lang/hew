@@ -1,0 +1,22 @@
+[[case]]
+id = "loop-label-unknown"
+intent = "A break or continue naming no enclosing loop, or outside any loop, is one diagnostic per statement."
+source = "cases/loop-label-unknown.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 6
+column = 21
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 7
+column = 21
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 9
+column = 5

@@ -1372,7 +1372,7 @@ fn collect_pattern_names(pattern: &Pattern, locals: &mut Vec<CompletionItem>) {
                 locals.push(local_completion(capture.name.name.as_str()));
             }
         }
-        Pattern::Literal(_) | Pattern::Wildcard => {}
+        Pattern::Literal(_) | Pattern::Range { .. } | Pattern::Wildcard => {}
     }
 }
 

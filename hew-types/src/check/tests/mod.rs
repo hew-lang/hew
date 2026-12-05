@@ -39,6 +39,7 @@ mod lints;
 mod machines;
 mod modules;
 mod mut_receiver;
+mod numeric_meeting;
 mod opaque_resources;
 mod option_none;
 mod optional_control_flow;
@@ -47,6 +48,7 @@ mod pattern_conditions;
 mod patterns;
 mod projection_bounds;
 mod race;
+mod range_patterns;
 mod records;
 mod result_drop;
 mod supervisor;
@@ -522,6 +524,24 @@ fn tuple_numeric_field_access_out_of_bounds_is_rejected() {
         "expected tuple index out-of-range UndefinedField error, got: {:#?}",
         output.errors
     );
+}
+
+/// A named field on a tuple is a source error, reported once, and an index
+/// too large for any tuple is out of range rather than unknown.
+#[test]
+fn tuple_named_field_access_is_one_undefined_field_error() {
+    for access in ["t.r", "t.0.x", "t.99999999999999999999"] {
+        let output = check_source(&format!(
+            "fn main() -> i64 {{ let t = ((1, 2), 3); {access}; 0 }}"
+        ));
+        assert_eq!(output.errors.len(), 1, "{access}: {:#?}", output.errors);
+        assert_eq!(
+            output.errors[0].kind,
+            TypeErrorKind::UndefinedField,
+            "{access}: {:#?}",
+            output.errors
+        );
+    }
 }
 
 #[test]

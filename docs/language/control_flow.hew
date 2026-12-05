@@ -36,25 +36,97 @@
 //! elements, or calling a `var self` method. Compound assignments include
 //! `+=`, `-=`, `*=`, and `/=`. Hew does not use `let mut`.
 //!
+//! ## Evaluation order
+//!
+//! Operands evaluate left to right as written, each once: both sides of an
+//! operator, a method's receiver and then its arguments, and the elements and
+//! fields of a literal in the order they are written. Precedence groups
+//! operands without reordering them. `&&`, `||` and `??` evaluate their right
+//! side only when the left side does not decide the result. An assignment
+//! evaluates its target's index, then the value, then stores. A trap such as
+//! an overflow or an out-of-bounds index stops evaluation where it happens.
+//!
 //! ## Branches and patterns
 //!
-//! `match` must cover every value. Enum matches can omit a wildcard so the
-//! compiler reports newly added variants. Patterns can bind tuple positions,
-//! enum payloads, and record fields; `if let` and `while let` use the same
-//! pattern language when only one case matters. A guard follows a pattern as
-//! `pattern if condition => value`; guarded arms do not count as exhaustive.
-//! Conditions may chain boolean expressions and `let` patterns with `&&`.
-//! `let pattern = value else { ... };` binds a successful pattern for the
-//! surrounding block; its `else` branch must leave that block.
+//! `match` evaluates its scrutinee once and runs the first arm, from the top,
+//! whose pattern matches and whose guard is true. Arms may overlap, and the
+//! earlier arm takes a value both match. An arm after an unguarded `_` or
+//! binding arm can never run, and the compiler warns about it. A guard follows
+//! a pattern as `pattern if condition => value` and is evaluated only when the
+//! pattern matches; a false guard moves on to the next arm.
+//!
+//! `match` must cover every value. Enum, `Option` and `Result` matches can
+//! list every variant and omit a wildcard, so the compiler reports newly added
+//! variants. Float and string matches need a `_` or binding arm; integer and
+//! character matches need one too unless their literals and ranges cover
+//! every value, as `0..=127` and `128..=255` do for `u8`. Guarded arms do not
+//! count toward coverage. Patterns are literals, ranges, `_`, bindings,
+//! variants, tuples, records, regex literals and or-patterns `a | b`. A range
+//! of integers or characters includes its end with `..=` and stops before it
+//! with `..`, as in `1..=5`, `0..10` and `'a'..='z'`. Its bounds are integer
+//! or character literals, not floats, strings or constants.
+//!
+//! A variant written without its payload, as in `.Some`, matches that variant
+//! whatever it carries. A written payload follows the declaration: a tuple
+//! variant lists one subpattern per value, as in `.Some(n)`. Record patterns
+//! and struct-variant braces name every field or end with `..`, as in
+//! `Point { x, .. }` and `.Moved { tint, .. }`.
+//!
+//! ```hew
+//! fn describe(code: u8) -> string {
+//!     match code {
+//!         0 => "zero",
+//!         1..=9 => "single digit",
+//!         10..100 => "two digits",
+//!         _ => "large",
+//!     }
+//! }
+//!
+//! fn main() {
+//!     println(describe(7));
+//!     println(describe(42));
+//!     println(describe(200));
+//! }
+//! ```
+//!
+//! Nesting inside a `match`, `if let`, `while let` or `let ... else` pattern
+//! is not yet free. A destructure inside a variant payload takes only
+//! bindings, wildcards and further destructures: match
+//! `.Some((n, flag)) if n == 1` rather than `.Some((1, flag))`. A constructor
+//! nested in a payload, as in `.Some(.Some(n))`, takes no destructure. At the
+//! top of a pattern, a tuple or record cannot hold another tuple or record, as
+//! in `(a, (b, c))`; bind the inner value and destructure it with `let`, where
+//! nesting is allowed. Or-patterns and regex literals stand only at the top of
+//! a pattern, and record shorthand `{ x, y }` only in a `let` or `for`
+//! binding. The language specification (§12.12) lists each case.
+//!
+//! `if let` and `while let` use the same pattern language when only one case
+//! matters. Conditions may chain boolean expressions and `let` patterns with
+//! `&&`. The names a pattern binds exist only in the block it guards. An
+//! `if let` without `else` has unit value, so write the `else` arm when the
+//! result is needed. `while let` evaluates its scrutinee again before every
+//! iteration and stops the first time the pattern fails.
+//! `let pattern = value else { ... };` binds a successful pattern for
+//! the surrounding block; its `else` branch must leave that block.
 //!
 //! ## Loops and ranges
 //!
-//! `for value in start..end` excludes `end`; `start..=end` includes it.
-//! `while condition` repeats while its condition is true, and `loop` repeats
-//! until `break`, `return`, or failure leaves it. `break` and `continue` work
-//! in `for`, `while`, and `loop` bodies. Prefix a loop with a label such as
-//! `@outer:` and write `break @outer` or `continue @outer` to target it from a
-//! nested loop.
+//! `for value in start..end` excludes `end`; `start..=end` includes it. The
+//! bounds are integers: `'a'..='e'` is a pattern but not a range to loop over.
+//! Both bounds are evaluated once, start first, before the first iteration, and a
+//! `for` loop over a collection visits the items it held when the loop
+//! started. Each iteration binds a fresh variable, and `{}` is an empty body,
+//! as in `for _ in items {}`. `while condition` checks
+//! its condition before every iteration, and `loop` repeats until `break`,
+//! `return`, or failure leaves it. Loops are statements and produce no value:
+//! assign to a `var` declared before the loop to carry a result out.
+//!
+//! `break` and `continue` work in `for`, `while`, and `loop` bodies;
+//! `continue` moves a `for` loop to its next item and makes a `while` loop
+//! check its condition again. Prefix a loop with a label such as `@outer:` and
+//! write `break @outer` or `continue @outer` to target it from a nested loop.
+//! A closure, `gen` block or `fork` body is its own body, so `break` and
+//! `continue` inside one cannot leave a loop around it.
 //!
 //! ## Cleanup
 //!

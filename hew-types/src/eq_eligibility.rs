@@ -131,11 +131,12 @@ fn eq_ineligibility_inner(
             eq_ineligibility(arg, types, walk)
                 .map(|failure| failure.at_member(member))
         }),
-        Ty::Named { head: crate::TypeHead::Builtin(BuiltinType::Vec), args, .. } if args.len() == 1 => eq_ineligibility(&args[0], types, walk)
+        Ty::Named { head: crate::TypeHead::Builtin(BuiltinType::Vec | BuiltinType::HashSet), args, .. } if args.len() == 1 => eq_ineligibility(&args[0], types, walk)
             .map(|failure| failure.at_member("element")),
-        Ty::Named { head: crate::TypeHead::Builtin(BuiltinType::HashMap
-                    | BuiltinType::HashSet
-                    | BuiltinType::Rc
+        Ty::Named { head: crate::TypeHead::Builtin(BuiltinType::HashMap), args, .. } if args.len() == 2 => args.iter().zip(["key", "value"]).find_map(|(arg, member)| {
+            eq_ineligibility(arg, types, walk).map(|failure| failure.at_member(member))
+        }),
+        Ty::Named { head: crate::TypeHead::Builtin(BuiltinType::Rc
                     | BuiltinType::Weak
                     | BuiltinType::JsonValue
                     | BuiltinType::YamlValue

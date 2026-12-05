@@ -22,3 +22,6 @@ stacker.workspace = true
 
 [dev-dependencies]
 walkdir = "2"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+proptest = "1"

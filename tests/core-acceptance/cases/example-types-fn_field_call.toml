@@ -9,5 +9,5 @@ timeout_seconds = 30
 HEW_WORKERS = "4"
 
 [case.expected]
-stdout = "double 5: 10\ntriple 5: 15\nformat 42: value=42\n"
+stdout_file = "../../examples/playground/types/fn_field_call.expected"
 exit = 0

@@ -13,6 +13,7 @@
 //! allocating, locking or touching thread-locals, so the signal path can use it.
 
 use crate::pid::hew_pid_serial;
+use crate::runtime_sync::publication::SnapshotPublication;
 use std::ffi::{c_char, CStr};
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -811,8 +812,8 @@ impl LastFaultStorage {
 )]
 pub struct LastFault(std::cell::UnsafeCell<LastFaultStorage>);
 
-// SAFETY: writers serialize on `LAST_FAULT_WRITER`; readers are debuggers and
-// [`last_fault`], which copies under the same flag.
+// SAFETY: writers serialize through LAST_FAULT. Debuggers stop the writers,
+// and last_fault copies under the same exclusive claim.
 unsafe impl Sync for LastFault {}
 
 /// The most recent failure raised in this process. A debugger reads it from a
@@ -821,45 +822,33 @@ unsafe impl Sync for LastFault {}
 pub static hew_last_fault_record: LastFault =
     LastFault(std::cell::UnsafeCell::new(LastFaultStorage::EMPTY));
 
-static LAST_FAULT_WRITER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static LAST_FAULT_PRESENT: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static LAST_FAULT: SnapshotPublication = SnapshotPublication::new();
 
 /// Publish `record` as the last failure. Async-signal-safe: a writer that
 /// finds another write in progress drops its update rather than wait.
 pub fn publish_last_fault(record: &FailureRecord) {
-    if LAST_FAULT_WRITER
-        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-        .is_err()
-    {
-        return;
-    }
-    // SAFETY: the writer flag gives exclusive access, and the caller retains
-    // the originating image for the duration of publication.
-    unsafe { (*hew_last_fault_record.0.get()).update(record) };
-    LAST_FAULT_PRESENT.store(record.code != 0, Ordering::Release);
-    LAST_FAULT_WRITER.store(false, Ordering::Release);
+    LAST_FAULT.try_publish(|| {
+        // SAFETY: the writer flag gives exclusive access, and the caller retains
+        // the originating image for the duration of publication.
+        unsafe { (*hew_last_fault_record.0.get()).update(record) };
+        record.code != 0
+    });
 }
 
 /// A copy of the last failure, if one was raised. Image-derived text pointers
 /// are omitted because another publication may replace their storage.
 #[must_use]
 pub fn last_fault() -> Option<FailureRecord> {
-    while LAST_FAULT_WRITER
-        .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-        .is_err()
-    {
-        std::hint::spin_loop();
-    }
-    // SAFETY: the writer flag excludes concurrent writes during the copy.
-    let mut record = unsafe { (*hew_last_fault_record.0.get()).record };
-    record.site.file = std::ptr::null();
-    for frame in &mut record.frames {
-        frame.hew_fn = std::ptr::null();
-        frame.file = std::ptr::null();
-    }
-    LAST_FAULT_WRITER.store(false, Ordering::Release);
-    (record.code != 0).then_some(record)
+    LAST_FAULT.snapshot(|| {
+        // SAFETY: the writer flag excludes concurrent writes during the copy.
+        let mut record = unsafe { (*hew_last_fault_record.0.get()).record };
+        record.site.file = std::ptr::null();
+        for frame in &mut record.frames {
+            frame.hew_fn = std::ptr::null();
+            frame.file = std::ptr::null();
+        }
+        (record.code != 0).then_some(record)
+    })
 }
 
 /// The last failure's storage, or null if no failure was raised.
@@ -869,15 +858,7 @@ pub fn last_fault() -> Option<FailureRecord> {
 /// [`last_fault`] instead.
 #[must_use]
 pub fn last_fault_ptr() -> *const FailureRecord {
-    if LAST_FAULT_PRESENT.load(Ordering::Acquire) && !LAST_FAULT_WRITER.load(Ordering::Acquire) {
-        hew_last_fault_record
-            .0
-            .get()
-            .cast::<FailureRecord>()
-            .cast_const()
-    } else {
-        std::ptr::null()
-    }
+    LAST_FAULT.published_ptr(hew_last_fault_record.0.get().cast::<FailureRecord>())
 }
 
 // ── Origin capture ───────────────────────────────────────────────────────
@@ -1626,22 +1607,6 @@ mod tests {
             unsafe { static_str(storage.record.frames[0].hew_fn) },
             Some("loaded.handler")
         );
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn debugger_pointer_query_is_safe_during_publication() {
-        let writer = std::thread::spawn(|| {
-            for _ in 0..10_000 {
-                publish_last_fault(&FailureRecord::new(212));
-            }
-        });
-        for _ in 0..10_000 {
-            // A pointer is only a query here; dereferencing it requires the
-            // debugger to stop the publishing threads first.
-            let _ = last_fault_ptr();
-        }
-        writer.join().unwrap();
     }
 
     #[cfg(not(target_arch = "wasm32"))]

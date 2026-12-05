@@ -1763,10 +1763,17 @@ fn assert_native_manifest_options(
         }));
         options["argv"] = serde_json::json!(argv);
     }
+    // A case states its stdout inline or shares an example's `.expected`
+    // file, resolved like `source`.
+    let expected_stdout = match case["expected"].get("stdout_file") {
+        Some(path) => std::fs::read_to_string(root.join(path.as_str().unwrap()))
+            .expect("shared expected output"),
+        None => case["expected"]["stdout"].as_str().unwrap().to_string(),
+    };
     let trace = execute_options(&source, status, &options.to_string(), inputs);
     assert_eq!(
         stdout(&trace),
-        case["expected"]["stdout"].as_str().unwrap(),
+        expected_stdout,
         "{name}: {:?}",
         trace["final_state"]["stderr"]
     );

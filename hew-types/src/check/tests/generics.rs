@@ -3432,10 +3432,10 @@ fn same<T>(a: Option<T>, b: Option<T>) -> bool {
 }
 
 fn main() -> i64 {
-    let left: HashMap<string, i64> = HashMap.new();
-    let right: HashMap<string, i64> = HashMap.new();
-    let boxed_left: Option<HashMap<string, i64>> = .Some(left);
-    let boxed_right: Option<HashMap<string, i64>> = .Some(right);
+    let left: [i64; 2] = [1, 2];
+    let right: [i64; 2] = [1, 2];
+    let boxed_left: Option<[i64; 2]> = .Some(left);
+    let boxed_right: Option<[i64; 2]> = .Some(right);
     if same(boxed_left, boxed_right) { 0 } else { 1 }
 }
 ";
@@ -3444,7 +3444,7 @@ fn main() -> i64 {
         output.errors.iter().any(|e| {
             e.kind == TypeErrorKind::InvalidOperation
                 && e.message.contains("has no selected Eq implementation")
-                && e.message.contains("HashMap<string, i64>")
+                && e.message.contains("[i64; 2]")
         }),
         "the checker must name the concrete type without Eq at the instantiation; got: {:?}",
         output.errors
@@ -3463,10 +3463,10 @@ fn same_twice<U>(a: Option<U>, b: Option<U>) -> bool {
 }
 
 fn main() -> i64 {
-    let left: HashMap<string, i64> = HashMap.new();
-    let right: HashMap<string, i64> = HashMap.new();
-    let boxed_left: Option<HashMap<string, i64>> = .Some(left);
-    let boxed_right: Option<HashMap<string, i64>> = .Some(right);
+    let left: [i64; 2] = [1, 2];
+    let right: [i64; 2] = [1, 2];
+    let boxed_left: Option<[i64; 2]> = .Some(left);
+    let boxed_right: Option<[i64; 2]> = .Some(right);
     if same_twice(boxed_left, boxed_right) { 0 } else { 1 }
 }
 ";
@@ -3475,7 +3475,7 @@ fn main() -> i64 {
         output.errors.iter().any(|e| {
             e.kind == TypeErrorKind::InvalidOperation
                 && e.message.contains("has no selected Eq implementation")
-                && e.message.contains("HashMap<string, i64>")
+                && e.message.contains("[i64; 2]")
         }),
         "the requirement must propagate through a generic caller; got: {:?}",
         output.errors
@@ -3707,8 +3707,8 @@ impl<T> Holder<T> {
 }
 
 fn main() -> i64 {
-    let a: HashMap<string, i64> = HashMap.new();
-    let b: HashMap<string, i64> = HashMap.new();
+    let a: [i64; 2] = [1, 2];
+    let b: [i64; 2] = [1, 2];
     let holder = Holder { left: .Some(a), right: .Some(b) };
     match holder.same() {
         true => 0,
@@ -3722,7 +3722,7 @@ fn main() -> i64 {
             e.message.contains("`Holder::same`")
                 && e.kind == TypeErrorKind::InvalidOperation
                 && e.message.contains("has no selected Eq implementation")
-                && e.message.contains("HashMap<string, i64>")
+                && e.message.contains("[i64; 2]")
         }),
         "a method instantiation must be refused by the checker, not by codegen; got: {:?}",
         output.errors
@@ -3785,10 +3785,10 @@ fn generic_forwarder_chain(hops: usize) -> String {
     write!(
         source,
         "fn main() -> i64 {{\n    \
-         let left: HashMap<string, i64> = HashMap.new();\n    \
-         let right: HashMap<string, i64> = HashMap.new();\n    \
-         let boxed_left: Option<HashMap<string, i64>> = .Some(left);\n    \
-         let boxed_right: Option<HashMap<string, i64>> = .Some(right);\n    \
+         let left: [i64; 2] = [1, 2];\n    \
+         let right: [i64; 2] = [1, 2];\n    \
+         let boxed_left: Option<[i64; 2]> = .Some(left);\n    \
+         let boxed_right: Option<[i64; 2]> = .Some(right);\n    \
          match hop_{hops}(boxed_left, boxed_right) {{\n        \
          true => 0,\n        false => 1,\n    }}\n}}\n"
     )
@@ -3803,7 +3803,7 @@ fn generic_instantiation_chain_within_the_hop_budget_still_checks_eq() {
         output.errors.iter().any(|e| {
             e.kind == TypeErrorKind::InvalidOperation
                 && e.message.contains("has no selected Eq implementation")
-                && e.message.contains("HashMap<string, i64>")
+                && e.message.contains("[i64; 2]")
         }),
         "a chain inside the budget must be discharged normally; got: {:?}",
         output.errors
@@ -3852,7 +3852,7 @@ fn generic_structural_eq_dedup_distinguishes_equal_spans_in_different_modules() 
         }],
     );
     let span = Span::from(10..20);
-    let ineligible = Ty::builtin_named(crate::BuiltinType::HashMap, vec![Ty::String, Ty::I64]);
+    let ineligible = Ty::Array(Box::new(Ty::I64), 2);
     for module in ["alpha", "beta"] {
         checker.generic_fn_instantiation_sites.push(
             crate::check::types::GenericFnInstantiationSite {
@@ -3943,10 +3943,10 @@ fn generic_receive_call_with_ineligible_instantiation_is_refused_by_checker() {
         "{GENERIC_RECEIVE_ACTOR}
 fn main() -> i64 {{
     let store: Store = spawn Store;
-    let a: HashMap<string, i64> = HashMap.new();
-    let b: HashMap<string, i64> = HashMap.new();
-    let left: Option<HashMap<string, i64>> = Some(a);
-    let right: Option<HashMap<string, i64>> = Some(b);
+    let a: [i64; 2] = [1, 2];
+    let b: [i64; 2] = [1, 2];
+    let left: Option<[i64; 2]> = Some(a);
+    let right: Option<[i64; 2]> = Some(b);
     let out = await store.keep(left, right);
     match out {{
         .Ok(v) => match v {{ true => 0, false => 1 }}
@@ -3961,7 +3961,7 @@ fn main() -> i64 {{
             e.message.contains("`Store::keep`")
                 && e.kind == TypeErrorKind::InvalidOperation
                 && e.message.contains("has no selected Eq implementation")
-                && e.message.contains("HashMap<string, i64>")
+                && e.message.contains("[i64; 2]")
         }),
         "an actor receive call is an application like any other and must discharge its \
          obligations; got: {:?}",
@@ -3990,8 +3990,8 @@ type MapBox {
 }
 
 impl Carrier for MapBox {
-    type Item = HashMap<string, i64>;
-    fn peek(self) -> Option<HashMap<string, i64>> {
+    type Item = [i64; 2];
+    fn peek(self) -> Option<[i64; 2]> {
         .None
     }
 }
@@ -4060,9 +4060,9 @@ fn main() -> i64 {{
         output.errors.iter().any(|e| {
             e.kind == TypeErrorKind::InvalidOperation
                 && e.message.contains("has no selected Eq implementation")
-                && e.message.contains("HashMap<string, i64>")
+                && e.message.contains("[i64; 2]")
         }),
-        "`MapBox::Item = HashMap<string, i64>` has no structural equality path; got: {:?}",
+        "`MapBox::Item = [i64; 2]` has no structural equality path; got: {:?}",
         output.errors
     );
 }
@@ -4448,14 +4448,12 @@ fn selected_eq_inferred_generic_vector_is_checked_at_instantiation() {
             right.push(value);
             result
         }
-        fn compare(value: HashMap<string, i64>) -> bool { same(value) }
+        fn compare(value: [i64; 2]) -> bool { same(value) }
     ";
     let output = check_source(source);
     assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
     assert_eq!(output.errors[0].kind, TypeErrorKind::InvalidOperation);
-    assert!(output.errors[0]
-        .message
-        .contains("Vec<HashMap<string, i64>>"));
+    assert!(output.errors[0].message.contains("Vec<[i64; 2]>"));
     assert_eq!(source[output.errors[0].span.clone()].trim(), "same(value)");
 }
 
@@ -4533,7 +4531,7 @@ fn selected_eq_demand_in_an_implicit_generic_close_is_discharged() {
         }
         fn discard<T>(consume value: T) {}
         fn main() {
-            let value: HashMap<string, i64> = HashMap.new();
+            let value: [i64; 2] = [1, 2];
             discard(Checked { value: value });
         }
     ";
@@ -4542,15 +4540,12 @@ fn selected_eq_demand_in_an_implicit_generic_close_is_discharged() {
         output
             .errors
             .iter()
-            .any(|error| error.message.contains("HashMap<string, i64>")
+            .any(|error| error.message.contains("[i64; 2]")
                 && error.message.contains("has no selected Eq implementation")),
         "implicit close must discover and discharge its generic body's Eq demand: {:?}",
         output.errors
     );
-    let accepted = check_source(&source.replace(
-        "let value: HashMap<string, i64> = HashMap.new();",
-        "let value = 7;",
-    ));
+    let accepted = check_source(&source.replace("let value: [i64; 2] = [1, 2];", "let value = 7;"));
     assert!(accepted.errors.is_empty(), "{:?}", accepted.errors);
 }
 
@@ -4567,20 +4562,14 @@ fn selected_eq_generic_bound_composes_through_an_abstract_caller() {
 }
 
 #[test]
-fn selected_eq_generic_bound_does_not_grant_eq_to_a_containing_map() {
+fn selected_eq_generic_bound_grants_eq_to_a_containing_map() {
     let source = r"
         fn require<T: Eq>(value: T) {}
         fn forward<U: Eq>(value: HashMap<string, U>) { require(value); }
         fn use_value(value: HashMap<string, i64>) { forward(value); }
     ";
     let output = check_source(source);
-    assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
-    assert_eq!(output.errors[0].kind, TypeErrorKind::InvalidOperation);
-    assert!(output.errors[0].message.contains("HashMap<string, i64>"));
-    assert_eq!(
-        source[output.errors[0].span.clone()].trim(),
-        "forward(value)"
-    );
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
 }
 
 #[test]

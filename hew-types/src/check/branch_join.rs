@@ -160,44 +160,60 @@ enum BranchValue {
     Typed,
 }
 
-fn expr_value(expr: &Expr) -> BranchValue {
-    hew_parser::stack::ensure_sufficient_stack(|| expr_value_inner(expr))
+/// Whether an expression names a numeric constant declared at its literal's
+/// default width. Such a constant joins like its literal: it takes the type
+/// of the join's typed branches when its value fits.
+type IsConstant<'c> = &'c mut dyn FnMut(&Expr, &Span) -> bool;
+
+fn expr_value(expr: &Expr, span: &Span, constant: IsConstant<'_>) -> BranchValue {
+    hew_parser::stack::ensure_sufficient_stack(|| expr_value_inner(expr, span, &mut *constant))
 }
 
-fn expr_value_inner(expr: &Expr) -> BranchValue {
+fn expr_value_inner(expr: &Expr, span: &Span, constant: IsConstant<'_>) -> BranchValue {
     match expr {
         Expr::ContextVariant(_) => BranchValue::Contextual,
         Expr::Call { function, .. } if matches!(function.0, Expr::ContextVariant(_)) => {
             BranchValue::Contextual
         }
+        Expr::Ident(_) | Expr::FieldAccess { .. } if constant(expr, span) => {
+            BranchValue::Contextual
+        }
         Expr::Return(_) | Expr::ReturnError(_) => BranchValue::Diverges,
-        Expr::Block(block) => block_value(block),
+        Expr::Block(block) => block_value(block, &mut *constant),
         Expr::If {
             then_block,
             else_block: Some(else_block),
             ..
-        } => join_value([expr_value(&then_block.0), expr_value(&else_block.0)]),
+        } => join_value([
+            expr_value(&then_block.0, &then_block.1, &mut *constant),
+            expr_value(&else_block.0, &else_block.1, &mut *constant),
+        ]),
         Expr::IfLet {
             body,
             else_body: Some(else_body),
             ..
-        } => join_value([block_value(body), expr_value(&else_body.0)]),
-        Expr::Match { arms, .. } => join_value(arms.iter().map(|arm| expr_value(&arm.body.0))),
+        } => join_value([
+            block_value(body, &mut *constant),
+            expr_value(&else_body.0, &else_body.1, &mut *constant),
+        ]),
+        Expr::Match { arms, .. } => join_value(
+            arms.iter()
+                .map(|arm| expr_value(&arm.body.0, &arm.body.1, &mut *constant)),
+        ),
         _ => BranchValue::Typed,
     }
 }
 
-fn block_value(block: &Block) -> BranchValue {
+fn block_value(block: &Block, constant: IsConstant<'_>) -> BranchValue {
     if let Some(tail) = &block.trailing_expr {
-        return expr_value(&tail.0);
+        return expr_value(&tail.0, &tail.1, &mut *constant);
     }
-    block
-        .stmts
-        .last()
-        .map_or(BranchValue::Typed, |(stmt, _)| stmt_value(stmt))
+    block.stmts.last().map_or(BranchValue::Typed, |(stmt, _)| {
+        stmt_value(stmt, &mut *constant)
+    })
 }
 
-fn stmt_value(stmt: &Stmt) -> BranchValue {
+fn stmt_value(stmt: &Stmt, constant: IsConstant<'_>) -> BranchValue {
     match stmt {
         Stmt::Return(_) | Stmt::Break { .. } | Stmt::Continue { .. } => BranchValue::Diverges,
         Stmt::If {
@@ -206,18 +222,24 @@ fn stmt_value(stmt: &Stmt) -> BranchValue {
             ..
         } => {
             let else_value = match (&else_block.if_stmt, &else_block.block) {
-                (Some(if_stmt), _) => stmt_value(&if_stmt.0),
-                (None, Some(block)) => block_value(block),
+                (Some(if_stmt), _) => stmt_value(&if_stmt.0, &mut *constant),
+                (None, Some(block)) => block_value(block, &mut *constant),
                 (None, None) => BranchValue::Typed,
             };
-            join_value([block_value(then_block), else_value])
+            join_value([block_value(then_block, &mut *constant), else_value])
         }
         Stmt::IfLet {
             body,
             else_body: Some(else_body),
             ..
-        } => join_value([block_value(body), expr_value(&else_body.0)]),
-        Stmt::Match { arms, .. } => join_value(arms.iter().map(|arm| expr_value(&arm.body.0))),
+        } => join_value([
+            block_value(body, &mut *constant),
+            expr_value(&else_body.0, &else_body.1, &mut *constant),
+        ]),
+        Stmt::Match { arms, .. } => join_value(
+            arms.iter()
+                .map(|arm| expr_value(&arm.body.0, &arm.body.1, &mut *constant)),
+        ),
         _ => BranchValue::Typed,
     }
 }
@@ -235,19 +257,6 @@ fn join_value(branches: impl IntoIterator<Item = BranchValue>) -> BranchValue {
     value
 }
 
-/// Whether this branch value waits for its typed siblings.
-pub(super) fn expr_needs_context(expr: &Expr) -> bool {
-    expr_value(expr) == BranchValue::Contextual
-}
-
-pub(super) fn block_needs_context(block: &Block) -> bool {
-    block_value(block) == BranchValue::Contextual
-}
-
-pub(super) fn stmt_needs_context(stmt: &Stmt) -> bool {
-    stmt_value(stmt) == BranchValue::Contextual
-}
-
 /// The value position of one branch of a join.
 #[derive(Clone, Copy)]
 pub(super) enum BranchBody<'a> {
@@ -257,17 +266,23 @@ pub(super) enum BranchBody<'a> {
     Stmt(&'a Spanned<Stmt>),
 }
 
-impl BranchBody<'_> {
-    fn needs_context(self) -> bool {
-        match self {
-            Self::Expr(expr) => expr_needs_context(&expr.0),
-            Self::Block(block) => block_needs_context(block),
-            Self::Stmt(stmt) => stmt_needs_context(&stmt.0),
-        }
-    }
-}
-
 impl Checker {
+    /// Whether this branch value waits for its typed siblings.
+    pub(super) fn expr_needs_context(&mut self, expr: &Spanned<Expr>) -> bool {
+        let mut constant = |expr: &Expr, span: &Span| self.numeric_constant(expr, span).is_some();
+        expr_value(&expr.0, &expr.1, &mut constant) == BranchValue::Contextual
+    }
+
+    fn branch_needs_context(&mut self, body: BranchBody<'_>) -> bool {
+        let mut constant = |expr: &Expr, span: &Span| self.numeric_constant(expr, span).is_some();
+        let value = match body {
+            BranchBody::Expr(expr) => expr_value(&expr.0, &expr.1, &mut constant),
+            BranchBody::Block(block) => block_value(block, &mut constant),
+            BranchBody::Stmt(stmt) => stmt_value(&stmt.0, &mut constant),
+        };
+        value == BranchValue::Contextual
+    }
+
     /// The join type an expectation fixes, if it fixes one: an unresolved
     /// variable leaves the join to its branches.
     pub(super) fn concrete_join_expectation(&self, expected: Option<&Ty>) -> Option<Ty> {
@@ -323,7 +338,7 @@ impl Checker {
         expected: Option<&Ty>,
     ) -> [(Ty, BranchArmExit); 2] {
         let open = self.concrete_join_expectation(expected).is_none();
-        if open && first.needs_context() && !second.needs_context() {
+        if open && self.branch_needs_context(first) && !self.branch_needs_context(second) {
             let first_start = self.env.ownership_snapshot();
             let scope = first_scoped.then(|| self.env.suspend_scope());
             self.env.restore_ownership(entry);
@@ -344,7 +359,7 @@ impl Checker {
             self.pop_scope_with_cleanup();
         }
         self.env.restore_ownership(entry);
-        let sibling = (open && second.needs_context())
+        let sibling = (open && self.branch_needs_context(second))
             .then(|| Self::sibling_type(&first_ty))
             .flatten();
         let second_checked = self.checked_branch(second, sibling.as_ref().or(expected));

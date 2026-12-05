@@ -124,7 +124,6 @@ impl Checker {
         &mut self,
         op: BinaryOp,
         left_resolved: &Ty,
-        right_resolved: &Ty,
         left_span: &Span,
         right_span: &Span,
         expr_span: &Span,
@@ -174,29 +173,35 @@ impl Checker {
                 return;
             }
         }
-        let Some(type_name) = [left_resolved, right_resolved].into_iter().find_map(|ty| {
-            let aggregate = match ty {
-                Ty::Tuple(_)
-                | Ty::Named {
-                    head: crate::TypeHead::Builtin(BuiltinType::Option | BuiltinType::Result),
-                    ..
-                } => true,
-                Ty::Named { head, .. } => self.head_type_def(*head).is_some_and(|definition| {
-                    matches!(
-                        definition.kind,
-                        TypeDefKind::Struct | TypeDefKind::Record | TypeDefKind::Enum
-                    )
-                }),
-                _ => false,
-            };
-            aggregate.then(|| ty.user_facing().to_string())
-        }) else {
+        // A bare type parameter is checked by `reject_unbounded_generic_ordering`;
+        // an unsettled type has nothing to check yet.
+        if matches!(left_resolved, Ty::Var(_) | Ty::Error | Ty::Never)
+            || Self::bare_param(left_resolved).is_some()
+            || left_resolved.has_inference_var()
+        {
             return;
-        };
-        let span = left_span.start..right_span.end;
-        if !self
+        }
+        if self
             .registry
             .implements_marker(left_resolved, MarkerTrait::PartialOrd)
+        {
+            return;
+        }
+        let span = left_span.start..right_span.end;
+        let type_name = left_resolved.user_facing().to_string();
+        let user_declared = matches!(
+            left_resolved,
+            Ty::Named { head, .. } if self.head_type_def(*head).is_some_and(|definition| {
+                matches!(
+                    definition.kind,
+                    TypeDefKind::Struct | TypeDefKind::Record | TypeDefKind::Enum
+                )
+            })
+        );
+        if user_declared
+            || matches!(left_resolved, Ty::Tuple(_))
+            || matches!(left_resolved, Ty::Named { head, .. }
+                if matches!(head.builtin(), Some(BuiltinType::Option | BuiltinType::Result)))
         {
             self.report_error(
                 TypeErrorKind::InvalidOperation,
@@ -208,7 +213,20 @@ impl Checker {
             );
             return;
         }
-        let _ = (capability, type_name, span);
+        let message = format!("`{type_name}` has no ordering; `{op}` does not apply to it");
+        let element_wise = matches!(left_resolved, Ty::Array(..) | Ty::Bytes)
+            || matches!(left_resolved, Ty::Named { head, .. }
+                if head.builtin().is_some_and(BuiltinType::is_collection));
+        if element_wise {
+            self.report_error_with_suggestions(
+                TypeErrorKind::InvalidOperation,
+                &span,
+                message,
+                vec!["compare its elements one by one".to_string()],
+            );
+        } else {
+            self.report_error(TypeErrorKind::InvalidOperation, &span, message);
+        }
     }
 
     /// Record that the binary expression at `span` must dispatch to a user
@@ -657,11 +675,25 @@ impl Checker {
                         &requirement.ty, concrete, pending,
                     ));
                 }
-                TypeError::new(
+                let error = TypeError::new(
                     TypeErrorKind::InvalidOperation,
                     span.clone(),
                     format!("`{}` has no selected Eq implementation for equality comparison", concrete.user_facing()),
-                )
+                );
+                match Self::component_without_eq(service, concrete) {
+                    Some(component) => {
+                        let how = "a fixed array has no `==`; compare its elements one by one";
+                        if component == *concrete {
+                            error.with_suggestion(how.to_string())
+                        } else {
+                            error.with_suggestion(format!(
+                                "it holds a `{}`, and {how}",
+                                component.user_facing()
+                            ))
+                        }
+                    }
+                    None => error,
+                }
             }
             GenericRequirementKind::BorrowedTransfer { root }
                 if self.place_read_transfers_ownership(concrete) =>
@@ -696,6 +728,32 @@ impl Checker {
         };
         error.source_module.clone_from(module);
         Some(error)
+    }
+
+    /// The fixed array that leaves `ty` without `==`, found through the
+    /// components structural equality compares.
+    fn component_without_eq(service: &mut TypeFactService, ty: &Ty) -> Option<Ty> {
+        let root = ResolvedTy::from_ty(ty).ok()?;
+        // A polymorphically recursive type (`Nest(Vec<Grow<Vec<T>>>)`) has
+        // no finite set of components to search.
+        if !crate::check::declaration_walk_terminates(&root, service.context().types()) {
+            return None;
+        }
+        let mut pending = vec![root];
+        let mut seen = Vec::new();
+        while let Some(current) = pending.pop() {
+            if matches!(current, ResolvedTy::Array(..)) {
+                return Some(current.to_ty());
+            }
+            if seen.contains(&current) {
+                continue;
+            }
+            if let Ok(Some(members)) = service.derived_eq_members(&current) {
+                pending.extend(members.into_iter().rev());
+            }
+            seen.push(current);
+        }
+        None
     }
 
     fn resource_close_pending(

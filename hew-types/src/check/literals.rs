@@ -135,9 +135,10 @@ impl Checker {
                 ))
             }
             ConstValue::Float(value) if ty.is_float() && !float_fits_type(value, ty) => {
+                let spelled = float_spelling(value);
                 let subject = constant.map_or_else(
-                    || format!("float literal `{value}`"),
-                    |constant| format!("constant `{constant}` (value {value})"),
+                    || format!("float literal `{spelled}`"),
+                    |constant| format!("constant `{constant}` (value {spelled})"),
                 );
                 Some(format!("{subject} does not fit in `{name}`"))
             }
@@ -191,6 +192,42 @@ impl Checker {
         };
         let value = self.source_constants.get(&id)?.value.clone()?;
         Some((name, value))
+    }
+
+    /// Check `expr` as an operand whose other side is fixed at `target`: the
+    /// right side of a compound assignment, or an index. A concrete numeric
+    /// value that meets `target` at `target` (a narrower integer of the same
+    /// signedness, or an `f32` beside an `f64`) widens to it exactly; any
+    /// other value must already have the type.
+    pub(super) fn check_widening_operand(&mut self, expr: &Expr, span: &Span, target: &Ty) -> Ty {
+        if self.is_coercible_numeric(expr, span) {
+            return self.check_against(expr, span, target);
+        }
+        let actual = self.synthesize(expr, span);
+        let resolved = self.subst.resolve(&actual);
+        if resolved.is_numeric()
+            && !resolved.is_numeric_literal()
+            && resolved != *target
+            && super::coerce::common_numeric_type(&resolved, target, self.pointer_width()).as_ref()
+                == Some(target)
+        {
+            self.numeric_operand_coercions.insert(
+                SpanKey::in_module(span, self.current_module_idx),
+                target.clone(),
+            );
+            return target.clone();
+        }
+        self.expect_type(target, &actual, span);
+        actual
+    }
+
+    /// Whether `expr`, when it names a default-width numeric constant, holds a
+    /// value that fits `ty`. Beside an operand of a type its value does not
+    /// fit, a constant keeps its declared type and meets that operand by the
+    /// ordinary operand rule. Anything else is not a constant and passes.
+    pub(super) fn constant_fits(&mut self, expr: &Expr, span: &Span, ty: &Ty) -> bool {
+        self.numeric_constant(expr, span)
+            .is_none_or(|(name, value)| self.numeric_misfit(&value, Some(name), ty).is_none())
     }
 
     /// Check a default-width numeric constant against a concrete numeric type.
@@ -250,6 +287,43 @@ impl Checker {
                 self.expect_type(common_ty, operand_ty, span);
             }
         }
+    }
+
+    /// Settle the integer that scales a `duration` (`d * n`, `n * d`,
+    /// `d / n`) at `i64`, the duration's count type: a literal takes it and a
+    /// narrower signed integer widens to it as an operand does. Any other
+    /// integer is refused, and `false` returned.
+    pub(super) fn settle_duration_count(
+        &mut self,
+        op: hew_parser::ast::BinaryOp,
+        span: &Span,
+        count: &Ty,
+    ) -> bool {
+        let resolved = self.subst.resolve(count);
+        if !resolved.is_integer() || resolved == Ty::I64 {
+            return true;
+        }
+        if resolved.is_integer_literal() {
+            self.expect_type(&Ty::I64, count, span);
+            return true;
+        }
+        if super::coerce::common_integer_type(&resolved, &Ty::I64, self.pointer_width())
+            == Some(Ty::I64)
+        {
+            self.numeric_operand_coercions
+                .insert(SpanKey::in_module(span, self.current_module_idx), Ty::I64);
+            return true;
+        }
+        self.report_error(
+            TypeErrorKind::BinaryOperandTypes,
+            span,
+            format!(
+                "cannot apply `{op}` to `duration` and `{}`; a duration is scaled by an \
+                 `i64`, so convert with `as i64`",
+                resolved.user_facing()
+            ),
+        );
+        false
     }
 
     /// Convert the integer result of literal arithmetic where a float is
@@ -446,5 +520,18 @@ impl Checker {
         } else {
             ty.for_each_child(&mut |child| self.commit_resolved_literals(child));
         }
+    }
+}
+
+/// The shortest Hew spelling that reads back as `value`: an exponent where
+/// the plain form would be long, with the fractional part Hew requires
+/// before it (`1.0e-39`, not `1e-39`).
+fn float_spelling(value: f64) -> String {
+    let shortest = format!("{value:?}");
+    match shortest.split_once('e') {
+        Some((mantissa, exponent)) if !mantissa.contains('.') => {
+            format!("{mantissa}.0e{exponent}")
+        }
+        _ => shortest,
     }
 }

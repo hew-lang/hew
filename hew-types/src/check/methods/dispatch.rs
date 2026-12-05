@@ -738,7 +738,7 @@ impl Checker {
                     self.check_arity(args, 1, "pool `get`", span);
                     if let Some(arg) = args.first() {
                         let (expr, sp) = arg.expr();
-                        self.check_against(expr, sp, &Ty::I64);
+                        self.check_widening_operand(expr, sp, &Ty::I64);
                     }
                     Ty::option(child_ty.clone())
                 }

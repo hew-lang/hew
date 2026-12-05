@@ -74,14 +74,14 @@ impl Parser<'_> {
                             } else {
                                 self.eat(&Token::LeftParen)
                             };
-                            let key = match self.peek() {
-                                Some(Token::StringLit(s) | Token::RawString(s)) if named => {
-                                    let key = unquote_str(s).to_string();
-                                    self.advance();
-                                    Some(key)
-                                }
-                                _ => None,
+                            let key = if named {
+                                self.peek_string_value()
+                            } else {
+                                None
                             };
+                            if key.is_some() {
+                                self.advance();
+                            }
                             if named && !legacy.ends_with("_name") {
                                 let _ = self.expect(&Token::RightParen);
                             }

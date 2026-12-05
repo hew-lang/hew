@@ -126,8 +126,10 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::Ordering;
+
+use super::scheduler;
+use crate::runtime_sync::{AtomicBool, AtomicUsize, Mutex, MutexGuard};
 
 /// Opaque host handle to a Hew runtime. The host holds `*mut HewRuntime` and
 /// never inspects the fields.
@@ -158,6 +160,7 @@ pub struct HewRuntime {
     shut: AtomicBool,
 }
 
+#[cfg(not(hew_protocol_host))]
 impl HewRuntime {
     /// The const-constructible zero-owner state for the static singleton.
     const fn new_singleton() -> HewRuntime {
@@ -175,6 +178,7 @@ impl HewRuntime {
 /// Being static, it is never freed: the last `release` tombstones it (count
 /// zero, `shut` set) instead of `Box::from_raw`-ing it, which is what makes an
 /// over-release a safe no-op rather than a use-after-free.
+#[cfg(not(hew_protocol_host))]
 static DEFAULT_HANDLE: HewRuntime = HewRuntime::new_singleton();
 
 /// Serializes the singleton's runtime init and teardown so the two can never
@@ -198,11 +202,22 @@ static DEFAULT_HANDLE: HewRuntime = HewRuntime::new_singleton();
 /// recovered with `into_inner`: the lifecycle must keep serializing across a
 /// panic rather than wedge every later `new`/`release`, matching how the
 /// runtime's other process-lifecycle locks treat poison.
+#[cfg(not(hew_protocol_host))]
 static LIFECYCLE: Mutex<()> = Mutex::new(());
+
+// Loom creates fresh singleton state for each explored schedule.
+#[cfg(hew_protocol_host)]
+loom::lazy_static! {
+    static ref DEFAULT_HANDLE: HewRuntime = HewRuntime {
+        strong: AtomicUsize::new(0),
+        shut: AtomicBool::new(false),
+    };
+    static ref LIFECYCLE: Mutex<()> = Mutex::new(());
+}
 
 /// Acquire [`LIFECYCLE`], recovering from poison. A panic in a prior critical
 /// section must not wedge the lifecycle for the rest of the process.
-fn lifecycle_lock() -> std::sync::MutexGuard<'static, ()> {
+fn lifecycle_lock() -> MutexGuard<'static, ()> {
     LIFECYCLE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -213,7 +228,7 @@ fn lifecycle_lock() -> std::sync::MutexGuard<'static, ()> {
 /// about are the interior atomics, which are mutated through shared `&` via
 /// atomic ops), and the static outlives every handle.
 fn default_handle_ptr() -> *mut HewRuntime {
-    std::ptr::addr_of!(DEFAULT_HANDLE).cast_mut()
+    std::ptr::from_ref::<HewRuntime>(&DEFAULT_HANDLE).cast_mut()
 }
 
 /// Retain the existing process owner for a generated asynchronous invocation.
@@ -267,13 +282,13 @@ unsafe fn teardown_once(handle: *mut HewRuntime) {
 /// Split out from [`teardown_once`] so the handle's refcount / leak-on-close /
 /// idempotence contracts can be exercised in unit tests without driving the
 /// real global teardown against the shared default runtime the test harness
-/// installs (which would race other serialized tests). The `#[cfg(test)]`
+/// installs (which would race other serialized tests). The unit-test
 /// variant records that teardown was reached and returns; the production
 /// variant runs the real sequence.
-#[cfg(not(test))]
+#[cfg(any(not(test), hew_protocol_host))]
 fn run_runtime_teardown() {
-    crate::scheduler::hew_sched_shutdown();
-    crate::scheduler::hew_runtime_cleanup();
+    scheduler::hew_sched_shutdown();
+    scheduler::hew_runtime_cleanup();
 }
 
 /// Test-only teardown: record the invocation instead of tearing down the
@@ -292,7 +307,7 @@ fn run_runtime_teardown() {
 /// can deterministically drive a concurrent revive+release while this body is
 /// still in flight (see `teardown_lock_blocks_concurrent_revive_teardown`),
 /// rather than relying on a probabilistic spin window.
-#[cfg(test)]
+#[cfg(all(test, not(hew_protocol_host)))]
 fn run_runtime_teardown() {
     let overlap = tests::IN_TEARDOWN.fetch_add(1, Ordering::SeqCst);
     assert_eq!(
@@ -326,9 +341,8 @@ fn run_runtime_teardown() {
 ///
 /// The returned handle must be released with [`hew_runtime_release`] (balanced
 /// against this `new` and any [`hew_runtime_retain`]).
-#[no_mangle]
+#[cfg_attr(not(hew_protocol_host), no_mangle)]
 pub extern "C" fn hew_runtime_new() -> *mut HewRuntime {
-    // SAFETY: the static is always live; `addr_of!` yields a valid pointer.
     let h = &DEFAULT_HANDLE;
     // The whole owner-take + (re-)init runs under LIFECYCLE so it serializes
     // against a last-release teardown and against any other `new`. `new` is a
@@ -371,7 +385,7 @@ pub extern "C" fn hew_runtime_new() -> *mut HewRuntime {
     // Bring the process default runtime up if it is not already (idempotent CAS:
     // a no-op when an owner already installed it). Under the lock this never
     // races a teardown's detach or another `new`'s install.
-    let _ = crate::scheduler::hew_sched_init();
+    let _ = scheduler::hew_sched_init();
     default_handle_ptr()
 }
 
@@ -385,7 +399,7 @@ pub extern "C" fn hew_runtime_new() -> *mut HewRuntime {
 /// `handle`, if non-null, must be a valid `*mut HewRuntime` from
 /// [`hew_runtime_new`]. The handle is the process-static singleton and is never
 /// freed, so it stays valid to pass after a prior teardown.
-#[no_mangle]
+#[cfg_attr(not(hew_protocol_host), no_mangle)]
 pub unsafe extern "C" fn hew_runtime_retain(handle: *mut HewRuntime) {
     if handle.is_null() {
         return;
@@ -417,7 +431,7 @@ pub unsafe extern "C" fn hew_runtime_retain(handle: *mut HewRuntime) {
 /// `handle`, if non-null, must be a valid `*mut HewRuntime` from
 /// [`hew_runtime_new`]. The handle is never freed, so it remains valid to pass
 /// after a last release (where it is a no-op).
-#[no_mangle]
+#[cfg_attr(not(hew_protocol_host), no_mangle)]
 pub unsafe extern "C" fn hew_runtime_release(handle: *mut HewRuntime) {
     if handle.is_null() {
         return;
@@ -459,7 +473,7 @@ pub unsafe extern "C" fn hew_runtime_release(handle: *mut HewRuntime) {
     // is the exact window a reviving `new` can slip into (grab LIFECYCLE first,
     // bump the count back to 1). A test installs a hook here to force that
     // interleaving deterministically and prove the under-lock re-read aborts.
-    #[cfg(test)]
+    #[cfg(all(test, not(hew_protocol_host)))]
     tests::run_pre_teardown_lock_hook();
     // Last owner dropped (we drove the count 1→0): tear the runtime down under
     // LIFECYCLE. Holding the lock across the whole teardown — through
@@ -480,7 +494,7 @@ pub unsafe extern "C" fn hew_runtime_release(handle: *mut HewRuntime) {
     // outcome is decided atomically with respect to revival because both this
     // check and the reviver's re-init run under LIFECYCLE.
     if h.strong.load(Ordering::Acquire) != 0 {
-        #[cfg(test)]
+        #[cfg(all(test, not(hew_protocol_host)))]
         tests::ABORTED_TEARDOWNS.fetch_add(1, Ordering::SeqCst);
         return;
     }
@@ -512,7 +526,7 @@ pub unsafe extern "C" fn hew_runtime_release(handle: *mut HewRuntime) {
 /// `handle`, if non-null, must be a valid `*mut HewRuntime` from
 /// [`hew_runtime_new`]. The handle is never freed, so it stays valid to pass
 /// after teardown (where the teardown half is a no-op).
-#[no_mangle]
+#[cfg_attr(not(hew_protocol_host), no_mangle)]
 pub unsafe extern "C" fn hew_runtime_shutdown(handle: *mut HewRuntime) {
     if handle.is_null() {
         return;
@@ -556,6 +570,7 @@ pub unsafe extern "C" fn hew_runtime_shutdown(handle: *mut HewRuntime) {
 /// `handle`, if non-null, must be a valid `*mut HewRuntime` from
 /// [`hew_runtime_new`]. The handle is the process-static singleton and is never
 /// freed, so it stays valid to pass after a prior teardown.
+#[cfg(not(hew_protocol_host))]
 #[no_mangle]
 pub unsafe extern "C" fn hew_runtime_id_of(handle: *mut HewRuntime) -> u64 {
     if handle.is_null() {
@@ -591,6 +606,7 @@ pub unsafe extern "C" fn hew_runtime_id_of(handle: *mut HewRuntime) -> u64 {
 ///   [`hew_runtime_new`]. The handle is the process-static singleton and is
 ///   never freed, so it stays valid to pass after a prior teardown.
 /// - `name`, if non-null, must be a valid NUL-terminated C string.
+#[cfg(not(hew_protocol_host))]
 #[no_mangle]
 pub unsafe extern "C" fn hew_registry_lookup_with_runtime(
     handle: *mut HewRuntime,
@@ -608,7 +624,12 @@ pub unsafe extern "C" fn hew_registry_lookup_with_runtime(
     unsafe { crate::registry::hew_registry_lookup(name) }
 }
 
-#[cfg(test)]
+#[cfg(any(test, hew_protocol_host))]
+pub(super) fn owner_count() -> usize {
+    DEFAULT_HANDLE.strong.load(Ordering::Acquire)
+}
+
+#[cfg(all(test, not(hew_protocol_host)))]
 mod tests {
     use super::*;
 
@@ -627,10 +648,7 @@ mod tests {
     /// threads in the concurrency test.
     pub(super) static IN_TEARDOWN: AtomicUsize = AtomicUsize::new(0);
 
-    /// Count of last-release teardowns that aborted under the lock because a
-    /// reviving `new` reappeared (the count re-read found a live owner). The
-    /// stress test records this to confirm the abort branch — the residual race
-    /// the under-lock re-read closes — is actually exercised, not dead code.
+    /// Last releases that found a revived owner when they took the lock.
     pub(super) static ABORTED_TEARDOWNS: AtomicUsize = AtomicUsize::new(0);
 
     use std::sync::{Arc, Condvar};
@@ -757,11 +775,6 @@ mod tests {
         *PRE_TEARDOWN_LOCK_GATE
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-    }
-
-    /// Read the singleton's current owner count.
-    fn owner_count() -> usize {
-        DEFAULT_HANDLE.strong.load(Ordering::Acquire)
     }
 
     /// A retain/release pair brackets a single owner against the real singleton
@@ -1180,84 +1193,7 @@ mod tests {
         assert_eq!(owner_count(), 0, "owner balanced");
     }
 
-    /// Concurrency proving gate for the 0↔1 boundary. Many host threads hammer
-    /// balanced `new`/`release` pairs against the one singleton, driving the
-    /// count across 1→0 (last release → teardown) and 0→1 (revive) repeatedly
-    /// and concurrently. The serialization invariant is:
-    ///
-    /// - **No double-teardown.** Two teardown bodies never run at once — the
-    ///   `IN_TEARDOWN` gauge (incremented under a widened window in the
-    ///   `cfg(test)` teardown) asserts it stayed ≤ 1. Without the [`LIFECYCLE`]
-    ///   lock a revive could clear `shut` mid-teardown and a following release
-    ///   would start a second teardown; the gauge assert trips on that.
-    /// - **No torn-down handle revived under an in-flight teardown.** A reviving
-    ///   `new` clears `shut`/re-inits only under the same lock the teardown
-    ///   holds, so it cannot observe the count-0 state until teardown finished.
-    ///
-    /// The `runtime_test_guard` keeps a worker-less runtime installed, so every
-    /// `hew_sched_init` is a CAS no-op and the `cfg(test)` teardown only records
-    /// (no real scheduler is spawned or torn down). What is exercised is purely
-    /// the handle's count/lock state machine — which is exactly what races.
-    ///
-    /// Run this under TSan/ASan (`RUSTFLAGS="-Zsanitizer=thread"` /
-    /// `-Zsanitizer=address`) to catch a data race on the count/flag in addition
-    /// to the logical double-teardown the gauge already fails on.
-    #[test]
-    fn concurrent_new_release_never_double_teardown_or_revive_torn_down() {
-        const THREADS: usize = 8;
-        const ITERS: usize = 2_000;
-
-        let _lock = HANDLE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _guard = crate::runtime_test_guard();
-        reset_singleton();
-
-        let start = std::sync::Arc::new(std::sync::Barrier::new(THREADS));
-        let handles: Vec<_> = (0..THREADS)
-            .map(|_| {
-                let start = std::sync::Arc::clone(&start);
-                std::thread::spawn(move || {
-                    // Release the barrier so every thread piles onto the 0↔1
-                    // boundary at once, maximising the chance of an overlap.
-                    start.wait();
-                    for _ in 0..ITERS {
-                        let h = hew_runtime_new();
-                        // SAFETY: `h` is the live process-static singleton.
-                        unsafe { hew_runtime_release(h) };
-                    }
-                })
-            })
-            .collect();
-        for t in handles {
-            t.join().expect(
-                "a worker thread panicked — a concurrent teardown overlap tripped the \
-                 IN_TEARDOWN gauge assert",
-            );
-        }
-
-        // Every owner was balanced: the count is back to zero and no teardown is
-        // mid-flight.
-        assert_eq!(owner_count(), 0, "all owners released → count 0");
-        assert_eq!(
-            IN_TEARDOWN.load(Ordering::SeqCst),
-            0,
-            "no teardown body left in flight"
-        );
-        // The boundary was actually crossed: balanced new/release pairs must have
-        // driven the count to zero (and thus run teardown) many times, proving
-        // the test exercised the revive/teardown transitions rather than a
-        // perpetually-non-zero count that never tests the lock.
-        assert!(
-            TEARDOWN_INVOCATIONS.load(Ordering::SeqCst) > 0,
-            "the 0↔1 boundary was crossed at least once (teardown ran)"
-        );
-    }
-
-    /// Deterministic proof that the [`LIFECYCLE`] lock serializes a teardown
-    /// against a concurrent revive+release — the exact double-teardown /
-    /// revive-under-teardown race the independent review found. Unlike the
-    /// probabilistic stress test, this forces the dangerous interleaving:
+    /// Hold a teardown open while a second owner attempts a revive and release.
     ///
     /// 1. Main thread holds one owner (count 1) and installs a teardown gate.
     /// 2. Main thread `release`s the last owner → count 1→0, the last-release

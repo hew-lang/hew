@@ -1,0 +1,124 @@
+// Range bounds evaluate once, start first; a collection loop visits the items
+// it held at the start; labelled exits reach the innermost loop with the label.
+
+fn bound(label: string, value: i64) -> i64 {
+    println(f"bound {label}");
+    value
+}
+
+fn condition(k: i64) -> bool {
+    println(f"condition {k}");
+    k < 2
+}
+
+fn range_bounds() {
+    var limit = 3;
+    for i in bound("start", 0)..bound("end", limit) {
+        limit = 10;
+        println(f"i={i} limit={limit}");
+    }
+    for i in 3..1 {
+        println(f"empty range ran {i}");
+    }
+    for i in 1..=1 {
+        println(f"inclusive {i}");
+    }
+}
+
+fn inclusive_to_the_maximum() {
+    let top: u8 = 255;
+    var small = 0;
+    for i in 250..=top {
+        small += 1;
+        if i == top {
+            println("reached 255");
+        }
+    }
+    let big: i64 = 9223372036854775807;
+    var wide = 0;
+    for j in (big - 2) ..= big {
+        wide += 1;
+    }
+    println(f"u8 {small} i64 {wide}");
+}
+
+fn while_condition_each_time() {
+    var k = 0;
+    while condition(k) {
+        k += 1;
+    }
+}
+
+fn snapshot_iteration() {
+    var values = [1, 2, 3];
+    for value in values {
+        values.push(value * 10);
+        println(f"value {value}");
+    }
+    println(f"len {values.len()}");
+}
+
+fn fresh_binding_per_iteration() {
+    var readers: Vec<fn() -> i64> = Vec.new();
+    for i in 0..3 {
+        readers.push(|| i);
+    }
+    for reader in readers {
+        println(f"captured {reader()}");
+    }
+}
+
+fn labelled_exits() {
+    @rows: for row in 0..3 {
+        for column in 0..3 {
+            if column == 1 {
+                continue @rows;
+            }
+            if row == 2 {
+                break @rows;
+            }
+            println(f"for {row},{column}");
+        }
+    }
+    var i = 0;
+    @outer: while i < 3 {
+        i += 1;
+        var j = 0;
+        while j < 3 {
+            j += 1;
+            if j == 2 {
+                continue @outer;
+            }
+            println(f"while {i},{j}");
+        }
+    }
+    @a: for x in 0..2 {
+        @a: for y in 0..3 {
+            if y == 1 {
+                break @a;
+            }
+            println(f"shadowed {x},{y}");
+        }
+    }
+}
+
+fn first_even(values: Vec<i64>) -> i64 {
+    for value in values {
+        for _ in 0..2 {
+            if value % 2 == 0 {
+                return value;
+            }
+        }
+    }
+    -1
+}
+
+fn main() {
+    range_bounds();
+    inclusive_to_the_maximum();
+    while_condition_each_time();
+    snapshot_iteration();
+    fresh_binding_per_iteration();
+    labelled_exits();
+    println(f"first even {first_even([3, 5, 8, 10])}");
+}

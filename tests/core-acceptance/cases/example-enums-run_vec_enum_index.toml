@@ -1,0 +1,13 @@
+[[case]]
+id = "example-enums-run_vec_enum_index"
+intent = "The published example compiles, runs and prints exactly what it advertises."
+source = "../../examples/enums/run_vec_enum_index.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.env]
+HEW_WORKERS = "4"
+
+[case.expected]
+stdout_file = "../../examples/enums/run_vec_enum_index.expected"
+exit = 0

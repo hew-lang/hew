@@ -1,0 +1,50 @@
+// `consume` on a value that is not affine leaves the caller's binding usable;
+// `consume var` lets the callee assign to its own copy.
+
+type Point {
+    x: i64;
+    y: i64;
+}
+
+fn doubled(consume n: i64) -> i64 {
+    n * 2
+}
+
+fn halved(consume f: f64) -> f64 {
+    f / 2.0
+}
+
+fn negated(consume b: bool) -> bool {
+    !b
+}
+
+fn upper(consume c: char) -> u32 {
+    c as u32
+}
+
+fn length(consume s: string) -> i64 {
+    s.len()
+}
+
+fn shifted(consume var p: Point) -> Point {
+    p.x += 10;
+    p
+}
+
+fn bumped(consume var n: i64) -> i64 {
+    n += 1;
+    n
+}
+
+fn main() {
+    let n = 5;
+    let f = 3.0;
+    let b = true;
+    let c = 'A';
+    let s = "text";
+    let p = Point { x: 1, y: 2 };
+    println(f"{doubled(n)} {halved(f)} {negated(b)} {upper(c)} {length(s)}");
+    let moved = shifted(p);
+    println(f"{bumped(n)} {moved.x} {moved.y}");
+    println(f"caller keeps {n} {f} {b} {c} {s} {p.x} {p.y}");
+}

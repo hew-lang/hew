@@ -626,6 +626,110 @@ mod tests {
         s
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    mod properties {
+        use super::*;
+        use crate::json::tests::toml_value_tree;
+        use proptest::prelude::*;
+        use serde_json::Value;
+
+        fn build(value: &Value) -> *mut HewTomlValue {
+            // SAFETY: each parent is live and each child owner transfers once.
+            unsafe {
+                match value {
+                    Value::Null => unreachable!("TOML has no null"),
+                    Value::Bool(b) => hew_toml_from_bool(i32::from(*b)),
+                    Value::Number(n) if n.is_i64() => hew_toml_from_int(n.as_i64().unwrap()),
+                    Value::Number(n) => hew_toml_from_float(n.as_f64().unwrap()),
+                    Value::String(s) => hew_toml_from_string(ManagedString::new(s).as_ptr()),
+                    Value::Array(items) => {
+                        let array = hew_toml_array_new();
+                        for item in items {
+                            hew_toml_array_push(array, build(item));
+                        }
+                        array
+                    }
+                    Value::Object(fields) => {
+                        let table = hew_toml_object_new();
+                        for (key, item) in fields {
+                            set(table, key, build(item));
+                        }
+                        table
+                    }
+                }
+            }
+        }
+
+        /// Read and release a value received from a parser or child getter.
+        unsafe fn read_owned(value: *mut HewTomlValue) -> Value {
+            // SAFETY: the caller transfers one owner; getters borrow it and hand back
+            // independent child owners which are consumed by recursive calls.
+            unsafe {
+                let decoded = match hew_toml_type(value) {
+                    1 => match hew_toml_get_bool(value) {
+                        0 => Value::Bool(false),
+                        1 => Value::Bool(true),
+                        other => panic!("invalid boolean {other}"),
+                    },
+                    2 => Value::from(hew_toml_get_int(value)),
+                    3 => Value::from(hew_toml_get_float(value)),
+                    4 => Value::String(read_and_free_string(hew_toml_get_string(value))),
+                    5 => {
+                        let len = hew_toml_array_len(value);
+                        assert!(len >= 0);
+                        assert!(hew_toml_array_get(value, len).is_null());
+                        Value::Array(
+                            (0..len)
+                                .map(|i| read_owned(hew_toml_array_get(value, i)))
+                                .collect(),
+                        )
+                    }
+                    6 => {
+                        let keys = read_owned(hew_toml_object_keys(value));
+                        let mut fields = serde_json::Map::new();
+                        for entry in keys.as_array().unwrap() {
+                            let name = entry.as_str().unwrap();
+                            let key = ManagedString::new(name);
+                            let child = hew_toml_get_field(value, key.as_ptr());
+                            assert!(fields.insert(name.to_owned(), read_owned(child)).is_none());
+                        }
+                        Value::Object(fields)
+                    }
+                    tag => panic!("unexpected TOML type tag {tag}"),
+                };
+                hew_toml_free(value);
+                decoded
+            }
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(64))]
+
+            #[test]
+            fn table_roundtrips_through_builders_and_readers(tree in toml_value_tree()) {
+                // A TOML document must have a table at its root.
+                let expected = if tree.is_object() { tree } else { serde_json::json!({"value": tree}) };
+                let root = build(&expected);
+                // SAFETY: root and parsed are independently owned values. Text borrows
+                // its managed owner until parsing and the independent decode finish.
+                unsafe {
+                    let encoded = hew_toml_stringify(root);
+                    assert!(read_and_free_string(hew_toml_last_error()).is_empty());
+                    let wire: Value = toml::from_str(string_as_str(encoded)).unwrap();
+                    let parsed = hew_toml_parse(encoded);
+                    string_release(encoded);
+                    assert!(!parsed.is_null());
+                    assert_eq!(hew_toml_eq(root, parsed), 1);
+                    let built = read_owned(root);
+                    let decoded = read_owned(parsed);
+                    prop_assert_eq!(&built, &expected);
+                    prop_assert_eq!(&wire, &expected);
+                    prop_assert_eq!(decoded, expected);
+                }
+            }
+        }
+    }
+
     #[test]
     fn child_transfer_is_unconditional_and_deep_clone_is_independent() {
         let baseline = live_value_boxes();
@@ -675,110 +779,6 @@ mod tests {
         // SAFETY: clone remains live and has not otherwise been released.
         unsafe { hew_toml_free(clone) };
         assert_eq!(live_value_boxes(), baseline);
-    }
-
-    #[test]
-    fn test_parse_and_get_string() {
-        let input = ManagedString::new("name = \"hew\"");
-        // SAFETY: input is a live managed string handle.
-        let root = unsafe { hew_toml_parse(input.as_ptr()) };
-        assert!(!root.is_null());
-
-        let key = ManagedString::new("name");
-        // SAFETY: root is valid and key is a live managed string handle.
-        let field = unsafe { hew_toml_get_field(root, key.as_ptr()) };
-        assert!(!field.is_null());
-        // SAFETY: field is valid.
-        assert_eq!(unsafe { hew_toml_type(field) }, 4); // string
-
-        // SAFETY: field is a string value.
-        let result = unsafe { read_and_free_string(hew_toml_get_string(field)) };
-        assert_eq!(result, "hew");
-
-        // SAFETY: field and root were allocated by this module.
-        unsafe {
-            hew_toml_free(field);
-            hew_toml_free(root);
-        }
-    }
-
-    #[test]
-    fn test_parse_numeric_types() {
-        let input = ManagedString::new("port = 8080\npi = 3.14\nenabled = true");
-        // SAFETY: input is a live managed string handle.
-        let root = unsafe { hew_toml_parse(input.as_ptr()) };
-        assert!(!root.is_null());
-
-        let key_port = ManagedString::new("port");
-        // SAFETY: root is valid and key_port is a live managed string handle.
-        let port = unsafe { hew_toml_get_field(root, key_port.as_ptr()) };
-        assert!(!port.is_null());
-        // SAFETY: port is valid.
-        assert_eq!(unsafe { hew_toml_type(port) }, 2); // integer
-                                                       // SAFETY: port is a valid integer TOML value.
-        assert_eq!(unsafe { hew_toml_get_int(port) }, 8080);
-
-        let key_pi = ManagedString::new("pi");
-        // SAFETY: root is valid and key_pi is a live managed string handle.
-        let pi = unsafe { hew_toml_get_field(root, key_pi.as_ptr()) };
-        assert!(!pi.is_null());
-        // SAFETY: pi is valid.
-        assert_eq!(unsafe { hew_toml_type(pi) }, 3); // float
-                                                     // SAFETY: pi is a valid float TOML value.
-        let pi_val = unsafe { hew_toml_get_float(pi) };
-        assert!((pi_val - 3.14).abs() < f64::EPSILON);
-
-        let key_en = ManagedString::new("enabled");
-        // SAFETY: root is valid and key_en is a live managed string handle.
-        let en = unsafe { hew_toml_get_field(root, key_en.as_ptr()) };
-        assert!(!en.is_null());
-        // SAFETY: en is valid.
-        assert_eq!(unsafe { hew_toml_type(en) }, 1); // boolean
-                                                     // SAFETY: en is a valid boolean TOML value.
-        assert_eq!(unsafe { hew_toml_get_bool(en) }, 1);
-
-        // SAFETY: all pointers were allocated by this module.
-        unsafe {
-            hew_toml_free(en);
-            hew_toml_free(pi);
-            hew_toml_free(port);
-            hew_toml_free(root);
-        }
-    }
-
-    #[test]
-    fn test_array_access() {
-        let input = ManagedString::new("ports = [80, 443, 8080]");
-        // SAFETY: input is a live managed string handle.
-        let root = unsafe { hew_toml_parse(input.as_ptr()) };
-        assert!(!root.is_null());
-
-        let key = ManagedString::new("ports");
-        // SAFETY: root is valid and key is a live managed string handle.
-        let arr = unsafe { hew_toml_get_field(root, key.as_ptr()) };
-        assert!(!arr.is_null());
-        // SAFETY: arr is valid.
-        assert_eq!(unsafe { hew_toml_type(arr) }, 5); // array
-                                                      // SAFETY: arr is a valid array TOML value.
-        assert_eq!(unsafe { hew_toml_array_len(arr) }, 3);
-
-        // SAFETY: arr is a valid array value.
-        let elem = unsafe { hew_toml_array_get(arr, 1) };
-        assert!(!elem.is_null());
-        // SAFETY: elem is valid.
-        assert_eq!(unsafe { hew_toml_get_int(elem) }, 443);
-
-        // Out-of-bounds returns null.
-        // SAFETY: arr is valid.
-        let oob = unsafe { hew_toml_array_get(arr, 10) };
-        assert!(oob.is_null());
-
-        // SAFETY: all pointers were allocated by this module.
-        unsafe {
-            hew_toml_free(elem);
-            hew_toml_free(arr);
-            hew_toml_free(root);
-        }
     }
 
     #[test]
@@ -844,22 +844,6 @@ mod tests {
         unsafe { hew_toml_free(root) };
     }
 
-    #[test]
-    fn test_stringify_roundtrip() {
-        let input = ManagedString::new("key = \"value\"");
-        // SAFETY: input is a live managed string handle.
-        let root = unsafe { hew_toml_parse(input.as_ptr()) };
-        assert!(!root.is_null());
-
-        // SAFETY: root is valid.
-        let roundtrip = unsafe { read_and_free_string(hew_toml_stringify(root)) };
-        assert!(roundtrip.contains("key"));
-        assert!(roundtrip.contains("value"));
-
-        // SAFETY: root was allocated by this module.
-        unsafe { hew_toml_free(root) };
-    }
-
     // -----------------------------------------------------------------------
     // Builder tests
     // -----------------------------------------------------------------------
@@ -881,56 +865,6 @@ mod tests {
             let text = read_and_free_string(hew_toml_get_string(child));
             hew_toml_free(child);
             text
-        }
-    }
-
-    #[test]
-    fn test_table_set_value_child() {
-        // Build a nested structure: { server = { host = "localhost", port = 9090 } }
-        // SAFETY: all pointers come from this module's builder functions.
-        unsafe {
-            let inner = hew_toml_object_new();
-            assert_eq!(hew_toml_type(inner), 6);
-            let host = ManagedString::new("localhost");
-            set(inner, "host", hew_toml_from_string(host.as_ptr()));
-            set(inner, "port", hew_toml_from_int(9090));
-
-            let outer = hew_toml_object_new();
-            set(outer, "server", inner);
-
-            let k_server = ManagedString::new("server");
-            let server = hew_toml_get_field(outer, k_server.as_ptr());
-            assert!(!server.is_null());
-            assert_eq!(hew_toml_type(server), 6);
-            assert_eq!(field_string(server, "host"), "localhost");
-            let k_port = ManagedString::new("port");
-            let port = hew_toml_get_field(server, k_port.as_ptr());
-            assert_eq!(hew_toml_get_int(port), 9090);
-            hew_toml_free(port);
-            hew_toml_free(server);
-            hew_toml_free(outer);
-        }
-    }
-
-    #[test]
-    fn test_array_push_value_child() {
-        // Push sub-tables into an array: [[servers]] equivalent.
-        // SAFETY: all pointers come from this module's builder functions.
-        unsafe {
-            let arr = hew_toml_array_new();
-            assert_eq!(hew_toml_array_len(arr), 0);
-            for name in ["alpha", "beta"] {
-                let table = hew_toml_object_new();
-                let host = ManagedString::new(name);
-                set(table, "host", hew_toml_from_string(host.as_ptr()));
-                hew_toml_array_push(arr, table);
-            }
-            assert_eq!(hew_toml_array_len(arr), 2);
-            let elem = hew_toml_array_get(arr, 0);
-            assert_eq!(hew_toml_type(elem), 6);
-            assert_eq!(field_string(elem, "host"), "alpha");
-            hew_toml_free(elem);
-            hew_toml_free(arr);
         }
     }
 
@@ -969,35 +903,6 @@ mod tests {
             assert_eq!(hew_toml_type(empty), 4);
             assert!(hew_toml_get_string(empty).is_null());
             hew_toml_free(empty);
-        }
-    }
-
-    #[test]
-    fn test_builder_stringify_roundtrip() {
-        // Build { name = "hew", version = 1, tags = ["fast", "safe"] }, then
-        // stringify and re-parse.
-        // SAFETY: all pointers come from this module's builder functions.
-        unsafe {
-            let tbl = hew_toml_object_new();
-            let name = ManagedString::new("hew");
-            set(tbl, "name", hew_toml_from_string(name.as_ptr()));
-            set(tbl, "version", hew_toml_from_int(1));
-            let tags = hew_toml_array_new();
-            for tag in ["fast", "safe"] {
-                let tag = ManagedString::new(tag);
-                hew_toml_array_push(tags, hew_toml_from_string(tag.as_ptr()));
-            }
-            set(tbl, "tags", tags);
-
-            let toml_str = read_and_free_string(hew_toml_stringify(tbl));
-            assert!(hew_toml_last_error().is_null());
-            let reparsed_input = ManagedString::new(&toml_str);
-            let reparsed = hew_toml_parse(reparsed_input.as_ptr());
-            assert!(!reparsed.is_null());
-            assert_eq!(hew_toml_eq(reparsed, tbl), 1);
-            assert_eq!(field_string(reparsed, "name"), "hew");
-            hew_toml_free(reparsed);
-            hew_toml_free(tbl);
         }
     }
 

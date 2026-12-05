@@ -1640,6 +1640,202 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    mod properties {
+        use super::*;
+        use proptest::prelude::*;
+
+        #[derive(Clone, Debug)]
+        enum Op {
+            Push(u8),
+            Append(Vec<u8>),
+            Pop,
+            Set(u8, u8),
+            Clear,
+            Clone,
+            Slice(u8, u8),
+            Concat,
+        }
+
+        fn operation() -> impl Strategy<Value = Op> {
+            prop_oneof![
+                any::<u8>().prop_map(Op::Push),
+                prop::collection::vec(any::<u8>(), 0..33).prop_map(Op::Append),
+                Just(Op::Pop),
+                (any::<u8>(), any::<u8>()).prop_map(|(i, b)| Op::Set(i, b)),
+                Just(Op::Clear),
+                Just(Op::Clone),
+                (any::<u8>(), any::<u8>()).prop_map(|(a, b)| Op::Slice(a, b)),
+                Just(Op::Concat),
+            ]
+        }
+
+        struct Owner {
+            value: BytesTriple,
+            model: Vec<u8>,
+        }
+
+        impl Drop for Owner {
+            fn drop(&mut self) {
+                // SAFETY: each Owner holds one retained reference or the empty triple.
+                unsafe { hew_bytes_drop(self.value.ptr) };
+            }
+        }
+
+        impl Owner {
+            fn copy_ref(&self) -> Self {
+                // SAFETY: value owns the reference we retain for the new header.
+                unsafe { hew_bytes_clone_ref(self.value.ptr) };
+                Self {
+                    value: self.value,
+                    model: self.model.clone(),
+                }
+            }
+
+            fn check(&self, other: &Self) {
+                let value = &self.value;
+                assert_eq!(value.len as usize, self.model.len());
+                // SAFETY: both headers are live. The model supplies only indices
+                // below the active length checked above.
+                unsafe {
+                    assert_eq!(hew_bytes_len(value), i64::from(value.len));
+                    assert_eq!(active(value), self.model);
+                    for (index, byte) in (0_i64..).zip(&self.model) {
+                        assert_eq!(
+                            hew_bytes_index(value.ptr, value.offset, value.len, index),
+                            *byte
+                        );
+                    }
+                    if !value.ptr.is_null() {
+                        let owners = if value.ptr == other.value.ptr { 2 } else { 1 };
+                        assert_eq!(refcount(value.ptr).load(Ordering::Relaxed), owners);
+                    }
+                    assert_eq!(
+                        hew_bytes_starts_with(value, &raw const other.value),
+                        self.model.starts_with(&other.model)
+                    );
+                    assert_eq!(
+                        hew_bytes_ends_with(value, &raw const other.value),
+                        self.model.ends_with(&other.model)
+                    );
+                }
+            }
+
+            fn apply(&mut self, other: &mut Self, op: Op) {
+                let value = &mut self.value;
+                let model = &mut self.model;
+                let must_detach = !value.ptr.is_null()
+                    && value.ptr == other.value.ptr
+                    && match &op {
+                        Op::Push(_) => true,
+                        Op::Append(bytes) => !bytes.is_empty(),
+                        Op::Set(_, _) | Op::Pop => !model.is_empty(),
+                        _ => false,
+                    };
+                // SAFETY: both owners stay live throughout the operation. Bounds
+                // come from the independently checked model, and append uses
+                // separate initialized source storage.
+                unsafe {
+                    match op {
+                        Op::Push(byte) => {
+                            hew_bytes_push(value, byte);
+                            model.push(byte);
+                        }
+                        Op::Append(bytes) => {
+                            hew_bytes_append(value, bytes.as_ptr(), 0, bytes.len() as u32);
+                            model.extend(bytes);
+                        }
+                        Op::Pop => {
+                            let expected = model.pop().map_or(-1, i64::from);
+                            assert_eq!(hew_bytes_pop(value), expected);
+                        }
+                        Op::Set(index, byte) if !model.is_empty() => {
+                            let i = usize::from(index) % model.len();
+                            hew_bytes_set(value, i64::try_from(i).unwrap(), byte);
+                            model[i] = byte;
+                        }
+                        Op::Set(_, _) => {}
+                        Op::Clear => {
+                            hew_bytes_clear(value);
+                            model.clear();
+                            assert!(value.ptr.is_null());
+                            assert_eq!(value.offset, 0);
+                        }
+                        Op::Clone => *other = self.copy_ref(),
+                        Op::Slice(a, b) => {
+                            let a = usize::from(a) % (model.len() + 1);
+                            let b = usize::from(b) % (model.len() + 1);
+                            let range = a.min(b)..a.max(b);
+                            let slice = hew_bytes_slice(
+                                value.ptr,
+                                value.offset,
+                                value.len,
+                                i64::try_from(range.start).unwrap(),
+                                i64::try_from(range.end).unwrap(),
+                            );
+                            if range.is_empty() {
+                                assert!(slice.ptr.is_null());
+                            } else {
+                                assert_eq!(slice.ptr, value.ptr);
+                                assert_eq!(slice.offset, value.offset + range.start as u32);
+                            }
+                            *other = Self {
+                                value: slice,
+                                model: model[range].to_vec(),
+                            };
+                        }
+                        Op::Concat => {
+                            let mut out = std::mem::MaybeUninit::uninit();
+                            hew_bytes_concat_owned(value, &raw const other.value, out.as_mut_ptr());
+                            let result = Self {
+                                value: out.assume_init(),
+                                model: [model.as_slice(), &other.model].concat(),
+                            };
+                            assert_eq!(result.value.offset, 0);
+                            if result.model.is_empty() {
+                                assert!(result.value.ptr.is_null());
+                            } else {
+                                assert_ne!(result.value.ptr, value.ptr);
+                                assert_ne!(result.value.ptr, other.value.ptr);
+                            }
+                            result.check(self);
+                        }
+                    }
+                }
+                if must_detach {
+                    assert_ne!(
+                        self.value.ptr, other.value.ptr,
+                        "mutation must detach a shared owner"
+                    );
+                }
+            }
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(64))]
+            #[test]
+            fn bytes_histories_match_vec(
+                initial in prop::collection::vec(any::<u8>(), 0..33),
+                steps in prop::collection::vec((any::<bool>(), operation()), 1..41),
+            ) {
+                // SAFETY: the source owns all bytes passed to the constructor.
+                let value = unsafe { hew_bytes_from_static(initial.as_ptr(), initial.len() as u32) };
+                assert_eq!(value.offset, 0);
+                let mut current = Owner { value, model: initial };
+                let mut other = current.copy_ref();
+                current.check(&other);
+                for (swap, op) in steps {
+                    if swap {
+                        std::mem::swap(&mut current, &mut other);
+                    }
+                    current.apply(&mut other, op);
+                    current.check(&other);
+                    other.check(&current);
+                }
+            }
+        }
+    }
+
     #[test]
     fn new_and_drop() {
         let ptr = hew_bytes_new(32);
@@ -1650,73 +1846,6 @@ mod tests {
             assert_eq!(capacity(ptr), 32);
             hew_bytes_drop(ptr);
         }
-    }
-
-    #[test]
-    fn clone_ref_and_drop() {
-        let ptr = hew_bytes_new(16);
-        // SAFETY: ptr is valid.
-        unsafe {
-            assert_eq!(refcount(ptr).load(Ordering::Relaxed), 1);
-
-            hew_bytes_clone_ref(ptr);
-            assert_eq!(refcount(ptr).load(Ordering::Relaxed), 2);
-
-            hew_bytes_drop(ptr);
-            assert_eq!(refcount(ptr).load(Ordering::Relaxed), 1);
-
-            hew_bytes_drop(ptr);
-            // ptr is now freed — cannot read refcount.
-        }
-    }
-
-    #[test]
-    fn push_and_read() {
-        let mut triple = BytesTriple {
-            ptr: std::ptr::null_mut(),
-            offset: 0,
-            len: 0,
-        };
-
-        // SAFETY: triple is a valid empty BytesTriple.
-        unsafe {
-            hew_bytes_push(&mut triple, b'H');
-            hew_bytes_push(&mut triple, b'e');
-            hew_bytes_push(&mut triple, b'w');
-        }
-
-        assert_eq!(triple.len, 3);
-        assert!(!triple.ptr.is_null());
-
-        // Read back.
-        // SAFETY: triple.ptr + offset is valid for triple.len bytes.
-        let data = unsafe {
-            std::slice::from_raw_parts(triple.ptr.add(triple.offset as usize), triple.len as usize)
-        };
-        assert_eq!(data, b"Hew");
-
-        // SAFETY: triple.ptr is valid.
-        unsafe { hew_bytes_drop(triple.ptr) };
-    }
-
-    #[test]
-    fn from_static() {
-        let data = b"hello bytes";
-        // SAFETY: data is valid for data.len() bytes.
-        let triple = unsafe { hew_bytes_from_static(data.as_ptr(), data.len() as u32) };
-
-        assert!(!triple.ptr.is_null());
-        assert_eq!(triple.offset, 0);
-        assert_eq!(triple.len, data.len() as u32);
-
-        // SAFETY: triple.ptr + offset is valid for triple.len bytes.
-        let slice = unsafe {
-            std::slice::from_raw_parts(triple.ptr.add(triple.offset as usize), triple.len as usize)
-        };
-        assert_eq!(slice, b"hello bytes");
-
-        // SAFETY: triple.ptr is valid.
-        unsafe { hew_bytes_drop(triple.ptr) };
     }
 
     #[test]
@@ -1843,103 +1972,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(
-        clippy::undocumented_unsafe_blocks,
-        reason = "test code: every unsafe call is a direct FFI invocation with arguments \
-                  explicitly visible inline"
-    )]
-    fn bytes_len_reads_active_length() {
-        // Non-empty triple: len is the active byte count. The runtime entry
-        // takes the triple by pointer.
-        let data = b"hello bytes";
-        let triple = unsafe { hew_bytes_from_static(data.as_ptr(), data.len() as u32) };
-        assert_eq!(
-            unsafe { hew_bytes_len(std::ptr::addr_of!(triple)) },
-            i64::try_from(data.len()).expect("len fits in i64")
-        );
-        unsafe { hew_bytes_drop(triple.ptr) };
-
-        // A slice reports its sliced length, not the underlying buffer length.
-        let base = unsafe { hew_bytes_from_static(b"abcdefgh".as_ptr(), 8) };
-        let slice = unsafe { hew_bytes_slice(base.ptr, base.offset, base.len, 2, 5) };
-        assert_eq!(unsafe { hew_bytes_len(std::ptr::addr_of!(slice)) }, 3);
-        unsafe {
-            hew_bytes_drop(slice.ptr);
-            hew_bytes_drop(base.ptr);
-        }
-
-        // Empty triple (null ptr, len 0) reports 0.
-        let empty = BytesTriple {
-            ptr: std::ptr::null_mut(),
-            offset: 0,
-            len: 0,
-        };
-        assert_eq!(unsafe { hew_bytes_len(std::ptr::addr_of!(empty)) }, 0);
-    }
-
-    #[test]
-    fn concat_owned_copies_both_inputs_into_a_fresh_owner() {
-        let none = BytesTriple {
-            ptr: std::ptr::null_mut(),
-            offset: 0,
-            len: 0,
-        };
-        // SAFETY: every triple comes from the runtime constructors and stays
-        // live until its single release at the end; each `out` is distinct
-        // uninitialized storage written once by the call.
-        unsafe {
-            let a = hew_bytes_from_static(b"foo".as_ptr(), 3);
-            let b = hew_bytes_from_static(b"xbar".as_ptr(), 4);
-            let tail = hew_bytes_slice(b.ptr, b.offset, b.len, 1, 4);
-            let mut out = std::mem::MaybeUninit::<BytesTriple>::uninit();
-            hew_bytes_concat_owned(&raw const a, &raw const tail, out.as_mut_ptr());
-            let result = out.assume_init();
-            assert_eq!(result.offset, 0);
-            assert_eq!(active(&result), b"foobar");
-            assert_eq!(active(&a), b"foo");
-            assert_eq!(active(&tail), b"bar");
-            let mut out = std::mem::MaybeUninit::<BytesTriple>::uninit();
-            hew_bytes_concat_owned(&raw const none, &raw const none, out.as_mut_ptr());
-            let empty = out.assume_init();
-            assert!(empty.ptr.is_null());
-            assert_eq!(empty.len, 0);
-            hew_bytes_drop(result.ptr);
-            hew_bytes_drop(tail.ptr);
-            hew_bytes_drop(b.ptr);
-            hew_bytes_drop(a.ptr);
-        }
-    }
-
-    #[test]
-    fn starts_and_ends_with_compare_active_runs() {
-        let none = BytesTriple {
-            ptr: std::ptr::null_mut(),
-            offset: 0,
-            len: 0,
-        };
-        // SAFETY: every triple comes from the runtime constructors and stays
-        // live until its single release at the end.
-        unsafe {
-            let base = hew_bytes_from_static(b"\x00abcz".as_ptr(), 5);
-            let view = hew_bytes_slice(base.ptr, base.offset, base.len, 1, 4);
-            let ab = hew_bytes_from_static(b"ab".as_ptr(), 2);
-            let bc = hew_bytes_from_static(b"bc".as_ptr(), 2);
-            assert!(hew_bytes_starts_with(&raw const view, &raw const ab));
-            assert!(!hew_bytes_starts_with(&raw const view, &raw const bc));
-            assert!(hew_bytes_ends_with(&raw const view, &raw const bc));
-            assert!(!hew_bytes_ends_with(&raw const view, &raw const ab));
-            assert!(hew_bytes_starts_with(&raw const view, &raw const none));
-            assert!(hew_bytes_ends_with(&raw const none, &raw const none));
-            assert!(!hew_bytes_starts_with(&raw const none, &raw const ab));
-            assert!(hew_bytes_starts_with(&raw const view, &raw const view));
-            hew_bytes_drop(bc.ptr);
-            hew_bytes_drop(ab.ptr);
-            hew_bytes_drop(view.ptr);
-            hew_bytes_drop(base.ptr);
-        }
-    }
-
-    #[test]
     fn eq_check() {
         let a = b"hello";
         let b_data = b"hello";
@@ -2024,60 +2056,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn cow_on_push() {
-        let data = b"original";
-        // SAFETY: data is valid.
-        let triple_a = unsafe { hew_bytes_from_static(data.as_ptr(), data.len() as u32) };
-
-        // SAFETY: triple_a.ptr is valid.
-        unsafe { hew_bytes_clone_ref(triple_a.ptr) };
-
-        let mut triple_b = BytesTriple {
-            ptr: triple_a.ptr,
-            offset: triple_a.offset,
-            len: triple_a.len,
-        };
-
-        // SAFETY: triple_b is a valid BytesTriple.
-        unsafe { hew_bytes_push(&mut triple_b, b'!') };
-
-        assert_ne!(triple_b.ptr, triple_a.ptr);
-        assert_eq!(triple_b.len, 9);
-
-        // SAFETY: triple_a.ptr is still valid.
-        let original = unsafe {
-            std::slice::from_raw_parts(
-                triple_a.ptr.add(triple_a.offset as usize),
-                triple_a.len as usize,
-            )
-        };
-        assert_eq!(original, b"original");
-
-        // SAFETY: triple_b.ptr is valid.
-        let cloned = unsafe {
-            std::slice::from_raw_parts(
-                triple_b.ptr.add(triple_b.offset as usize),
-                triple_b.len as usize,
-            )
-        };
-        assert_eq!(cloned, b"original!");
-
-        // SAFETY: Both pointers are valid.
-        unsafe {
-            hew_bytes_drop(triple_a.ptr);
-            hew_bytes_drop(triple_b.ptr);
-        }
-    }
-
     /// A copy-on-write push CONSUMES the pusher's reference to the original.
     ///
     /// `ensure_unique` forks a private copy and then releases the shared
     /// reference, because the triple it was handed now points at the fork and
-    /// has no further use for the old buffer. That is correct for the ordinary
-    /// caller — which is moving its value forward, as `cow_on_push` shows —
-    /// but it is a trap for a caller that keeps a *separate* triple aimed at
-    /// the original and expects `push` to have left the owner count alone.
+    /// has no further use for the old buffer. A caller that keeps a separate
+    /// triple aimed at the original must retain its own reference.
     ///
     /// hew-lang/hew#2833: a sole-ownership probe in `hew-std` did exactly that
     /// and lost a reference on every shared push, so the buffer reached zero
@@ -2227,116 +2211,6 @@ mod tests {
     }
 
     #[test]
-    fn append_grows() {
-        let mut triple = BytesTriple {
-            ptr: std::ptr::null_mut(),
-            offset: 0,
-            len: 0,
-        };
-
-        let chunk = b"abcdefghijklmnop"; // 16 bytes
-                                         // SAFETY: triple and chunk are valid.
-        unsafe {
-            hew_bytes_append(&mut triple, chunk.as_ptr(), 0, chunk.len() as u32);
-            hew_bytes_append(&mut triple, chunk.as_ptr(), 0, chunk.len() as u32);
-            hew_bytes_append(&mut triple, chunk.as_ptr(), 0, chunk.len() as u32);
-        }
-
-        assert_eq!(triple.len, 48);
-
-        // SAFETY: triple.ptr + offset is valid for triple.len bytes.
-        let data = unsafe {
-            std::slice::from_raw_parts(triple.ptr.add(triple.offset as usize), triple.len as usize)
-        };
-        assert_eq!(&data[0..16], chunk);
-        assert_eq!(&data[16..32], chunk);
-        assert_eq!(&data[32..48], chunk);
-
-        // SAFETY: triple.ptr is valid.
-        unsafe { hew_bytes_drop(triple.ptr) };
-    }
-
-    // ------------------------------------------------------------------
-    // W3 collections-sugar S2 — hew_bytes_index / hew_bytes_slice tests
-    // ------------------------------------------------------------------
-
-    #[test]
-    #[allow(
-        clippy::undocumented_unsafe_blocks,
-        reason = "test code: every unsafe call is a direct FFI invocation with arguments \
-                  explicitly visible inline; documenting each block adds noise without value"
-    )]
-    fn bytes_index_in_range() {
-        let data = b"Hewlang";
-        let triple = unsafe { hew_bytes_from_static(data.as_ptr(), data.len() as u32) };
-        assert_eq!(
-            unsafe { hew_bytes_index(triple.ptr, triple.offset, triple.len, 0) },
-            b'H'
-        );
-        assert_eq!(
-            unsafe { hew_bytes_index(triple.ptr, triple.offset, triple.len, 6) },
-            b'g'
-        );
-        unsafe { hew_bytes_drop(triple.ptr) };
-    }
-
-    #[test]
-    #[allow(
-        clippy::undocumented_unsafe_blocks,
-        reason = "test code: inline FFI invocations"
-    )]
-    fn bytes_index_respects_offset() {
-        // Slice first, then index into the slice — confirms `offset` is honoured.
-        let data = b"abcdefgh";
-        let base = unsafe { hew_bytes_from_static(data.as_ptr(), data.len() as u32) };
-        let slice = unsafe { hew_bytes_slice(base.ptr, base.offset, base.len, 2, 5) };
-        // slice covers "cde"; index 0 -> 'c', index 2 -> 'e'.
-        assert_eq!(slice.len, 3);
-        assert_eq!(slice.offset, base.offset + 2);
-        assert_eq!(
-            unsafe { hew_bytes_index(slice.ptr, slice.offset, slice.len, 0) },
-            b'c'
-        );
-        assert_eq!(
-            unsafe { hew_bytes_index(slice.ptr, slice.offset, slice.len, 2) },
-            b'e'
-        );
-        unsafe { hew_bytes_drop(slice.ptr) };
-        unsafe { hew_bytes_drop(base.ptr) };
-    }
-
-    #[test]
-    #[allow(
-        clippy::undocumented_unsafe_blocks,
-        reason = "test code: inline FFI invocations"
-    )]
-    fn bytes_slice_bumps_refcount_and_outlives_input() {
-        // Drop-safety: build a heap-owned `bytes`, slice it, drop the original,
-        // then read through the slice. The slice must remain valid.
-        let triple = unsafe { hew_bytes_from_static(b"abcdef".as_ptr(), 6) };
-        let slice = unsafe { hew_bytes_slice(triple.ptr, triple.offset, triple.len, 1, 4) };
-        // After slicing a 3-byte region, refcount on the shared buffer must be 2.
-        unsafe {
-            assert_eq!(refcount(triple.ptr).load(Ordering::Relaxed), 2);
-        }
-        unsafe { hew_bytes_drop(triple.ptr) };
-        // The slice still points at "bcd".
-        unsafe {
-            assert_eq!(refcount(slice.ptr).load(Ordering::Relaxed), 1);
-        }
-        assert_eq!(slice.len, 3);
-        assert_eq!(
-            unsafe { hew_bytes_index(slice.ptr, slice.offset, slice.len, 0) },
-            b'b'
-        );
-        assert_eq!(
-            unsafe { hew_bytes_index(slice.ptr, slice.offset, slice.len, 2) },
-            b'd'
-        );
-        unsafe { hew_bytes_drop(slice.ptr) };
-    }
-
-    #[test]
     #[allow(
         clippy::undocumented_unsafe_blocks,
         reason = "test code: inline FFI invocations"
@@ -2350,24 +2224,6 @@ mod tests {
         unsafe {
             assert_eq!(refcount(triple.ptr).load(Ordering::Relaxed), 1);
         }
-        unsafe { hew_bytes_drop(triple.ptr) };
-    }
-
-    #[test]
-    #[allow(
-        clippy::undocumented_unsafe_blocks,
-        reason = "test code: inline FFI invocations"
-    )]
-    fn bytes_slice_full_range_clones() {
-        // start == 0, end == len: shares the buffer, refcount = 2.
-        let triple = unsafe { hew_bytes_from_static(b"xyz".as_ptr(), 3) };
-        let full = unsafe { hew_bytes_slice(triple.ptr, triple.offset, triple.len, 0, 3) };
-        assert_eq!(full.len, 3);
-        assert_eq!(full.offset, triple.offset);
-        unsafe {
-            assert_eq!(refcount(triple.ptr).load(Ordering::Relaxed), 2);
-        }
-        unsafe { hew_bytes_drop(full.ptr) };
         unsafe { hew_bytes_drop(triple.ptr) };
     }
 
@@ -2493,115 +2349,6 @@ mod tests {
         clippy::undocumented_unsafe_blocks,
         reason = "test code: inline FFI invocations"
     )]
-    fn bytes_pop_returns_last_and_shrinks() {
-        let mut triple = BytesTriple {
-            ptr: std::ptr::null_mut(),
-            offset: 0,
-            len: 0,
-        };
-        unsafe {
-            hew_bytes_push(&mut triple, 1);
-            hew_bytes_push(&mut triple, 2);
-            hew_bytes_push(&mut triple, 3);
-            assert_eq!(hew_bytes_pop(&mut triple), 3);
-            assert_eq!(triple.len, 2);
-            assert_eq!(hew_bytes_pop(&mut triple), 2);
-            assert_eq!(hew_bytes_pop(&mut triple), 1);
-            assert_eq!(triple.len, 0);
-            hew_bytes_drop(triple.ptr);
-        }
-    }
-
-    #[test]
-    #[allow(
-        clippy::undocumented_unsafe_blocks,
-        reason = "test code: inline FFI invocations"
-    )]
-    fn bytes_pop_cow_leaves_co_owner_intact() {
-        // A shared buffer must not observe a pop through a co-owner's triple.
-        let original = unsafe { hew_bytes_from_static(b"abc".as_ptr(), 3) };
-        unsafe { hew_bytes_clone_ref(original.ptr) };
-        let mut shared = original;
-        unsafe {
-            assert_eq!(hew_bytes_pop(&mut shared), i64::from(b'c'));
-        }
-        // The pop forked the active region: the new buffer differs and the
-        // co-owner still reads the full original.
-        assert_ne!(shared.ptr, original.ptr);
-        assert_eq!(shared.len, 2);
-        let original_data = unsafe {
-            std::slice::from_raw_parts(
-                original.ptr.add(original.offset as usize),
-                original.len as usize,
-            )
-        };
-        assert_eq!(original_data, b"abc");
-        unsafe {
-            hew_bytes_drop(shared.ptr);
-            hew_bytes_drop(original.ptr);
-        }
-    }
-
-    #[test]
-    #[allow(
-        clippy::undocumented_unsafe_blocks,
-        reason = "test code: inline FFI invocations"
-    )]
-    fn bytes_set_overwrites_and_preserves_neighbours() {
-        let mut triple = BytesTriple {
-            ptr: std::ptr::null_mut(),
-            offset: 0,
-            len: 0,
-        };
-        unsafe {
-            hew_bytes_push(&mut triple, 10);
-            hew_bytes_push(&mut triple, 20);
-            hew_bytes_push(&mut triple, 30);
-            hew_bytes_set(&mut triple, 1, 99);
-            let data = std::slice::from_raw_parts(
-                triple.ptr.add(triple.offset as usize),
-                triple.len as usize,
-            );
-            assert_eq!(data, &[10, 99, 30]);
-            hew_bytes_drop(triple.ptr);
-        }
-    }
-
-    #[test]
-    #[allow(
-        clippy::undocumented_unsafe_blocks,
-        reason = "test code: inline FFI invocations"
-    )]
-    fn bytes_set_cow_leaves_co_owner_intact() {
-        let original = unsafe { hew_bytes_from_static(b"abc".as_ptr(), 3) };
-        unsafe { hew_bytes_clone_ref(original.ptr) };
-        let mut shared = original;
-        unsafe {
-            hew_bytes_set(&mut shared, 0, b'Z');
-        }
-        assert_ne!(shared.ptr, original.ptr);
-        let original_data = unsafe {
-            std::slice::from_raw_parts(
-                original.ptr.add(original.offset as usize),
-                original.len as usize,
-            )
-        };
-        assert_eq!(original_data, b"abc");
-        let shared_data = unsafe {
-            std::slice::from_raw_parts(shared.ptr.add(shared.offset as usize), shared.len as usize)
-        };
-        assert_eq!(shared_data, b"Zbc");
-        unsafe {
-            hew_bytes_drop(shared.ptr);
-            hew_bytes_drop(original.ptr);
-        }
-    }
-
-    #[test]
-    #[allow(
-        clippy::undocumented_unsafe_blocks,
-        reason = "test code: inline FFI invocations"
-    )]
     fn bytes_is_empty_fresh_loaded_and_sliced() {
         // Fresh empty triple.
         let empty = BytesTriple {
@@ -2648,58 +2395,6 @@ mod tests {
             len: 0,
         };
         assert!(!unsafe { hew_bytes_contains(std::ptr::addr_of!(empty), 0) });
-    }
-
-    #[test]
-    #[allow(
-        clippy::undocumented_unsafe_blocks,
-        reason = "test code: inline FFI invocations"
-    )]
-    fn bytes_clear_resets_and_releases_ref() {
-        let mut triple = BytesTriple {
-            ptr: std::ptr::null_mut(),
-            offset: 0,
-            len: 0,
-        };
-        unsafe {
-            hew_bytes_push(&mut triple, 1);
-            hew_bytes_push(&mut triple, 2);
-            hew_bytes_clear(&mut triple);
-            assert!(triple.ptr.is_null());
-            assert_eq!(triple.len, 0);
-            assert_eq!(triple.offset, 0);
-            // Reusable: a fresh push allocates a new buffer.
-            hew_bytes_push(&mut triple, 42);
-            assert_eq!(triple.len, 1);
-            assert_eq!(*triple.ptr.add(triple.offset as usize), 42);
-            hew_bytes_drop(triple.ptr);
-        }
-    }
-
-    #[test]
-    #[allow(
-        clippy::undocumented_unsafe_blocks,
-        reason = "test code: inline FFI invocations"
-    )]
-    fn bytes_clear_on_shared_leaves_co_owner_alive() {
-        // clear must release only THIS receiver's reference; the shared backing
-        // buffer survives for its co-owner (R4: no premature free).
-        let original = unsafe { hew_bytes_from_static(b"abc".as_ptr(), 3) };
-        unsafe { hew_bytes_clone_ref(original.ptr) };
-        let mut shared = original;
-        unsafe {
-            assert_eq!(refcount(original.ptr).load(Ordering::Relaxed), 2);
-            hew_bytes_clear(&mut shared);
-            // The co-owner's buffer is still alive (refcount back to 1) and
-            // readable.
-            assert_eq!(refcount(original.ptr).load(Ordering::Relaxed), 1);
-            let data = std::slice::from_raw_parts(
-                original.ptr.add(original.offset as usize),
-                original.len as usize,
-            );
-            assert_eq!(data, b"abc");
-            hew_bytes_drop(original.ptr);
-        }
     }
 
     /// The overflow predicate trips exactly above the saturation threshold and

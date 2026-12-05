@@ -162,15 +162,6 @@ else needs `impl Display for {rendered}`)"
         );
     }
 
-    pub(super) fn concrete_integer_float_mismatch(left: &Ty, right: &Ty, ptr_width: u8) -> bool {
-        (integer_type_info(left, ptr_width).is_some()
-            && right.is_float()
-            && !right.is_float_literal())
-            || (integer_type_info(right, ptr_width).is_some()
-                && left.is_float()
-                && !left.is_float_literal())
-    }
-
     /// Reject a bare constant binding that is ill-formed for this file: one a
     /// file import published into ANOTHER file's scope, or one published here
     /// by more than one owner. The value environment retains a single flat

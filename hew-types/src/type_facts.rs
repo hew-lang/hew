@@ -1519,12 +1519,18 @@ impl TypeFactService {
             ResolvedTy::Named {
                 head:
                     crate::TypeHead::Builtin(
-                        builtin @ (BuiltinType::Option | BuiltinType::Result | BuiltinType::Vec),
+                        builtin @ (BuiltinType::Option
+                        | BuiltinType::Result
+                        | BuiltinType::Vec
+                        | BuiltinType::HashMap
+                        | BuiltinType::HashSet),
                     ),
                 args,
                 ..
             } => {
-                let arity = if *builtin == BuiltinType::Result {
+                // A map compares its keys and values, a set its elements,
+                // each regardless of iteration order.
+                let arity = if matches!(builtin, BuiltinType::Result | BuiltinType::HashMap) {
                     2
                 } else {
                     1
@@ -1547,9 +1553,7 @@ impl TypeFactService {
             ResolvedTy::Named {
                 head:
                     crate::TypeHead::Builtin(
-                        BuiltinType::HashMap
-                        | BuiltinType::HashSet
-                        | BuiltinType::Rc
+                        BuiltinType::Rc
                         | BuiltinType::Weak
                         | BuiltinType::JsonValue
                         | BuiltinType::YamlValue
@@ -2363,7 +2367,7 @@ fn main() {}"#,
     fn recursive_capabilities_withdraw_failed_mutual_assumptions_in_either_order() {
         let parsed = hew_parser::parse(
             r"
-            type Left { peers: Vec<Right>; unsupported: HashMap<string, i64>; }
+            type Left { peers: Vec<Right>; unsupported: Rc<i64>; }
             type Right { peers: Vec<Left>; }
             type Node { children: Vec<Node>; label: string; }
             fn main() {}

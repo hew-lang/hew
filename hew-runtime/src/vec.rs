@@ -41,6 +41,7 @@ pub(crate) mod formal_vectors;
 #[path = "vec/bounds.rs"]
 mod bounds;
 #[cfg(test)]
+#[path = "vec/index_width_tests.rs"]
 mod index_width_tests;
 use bounds::{checked_index, checked_range};
 
@@ -3895,18 +3896,6 @@ mod tests {
     }
 
     #[test]
-    fn test_vec_new_and_len() {
-        // SAFETY: FFI calls use valid vec pointer returned by hew_vec_new.
-        unsafe {
-            let v = hew_vec_new();
-            assert!(!v.is_null());
-            assert_eq!(hew_vec_len(v), 0);
-            assert!(hew_vec_is_empty(v));
-            hew_vec_free(v);
-        }
-    }
-
-    #[test]
     fn test_vec_bool_stores_one_byte_values() {
         // SAFETY: FFI calls use valid vec pointer returned by hew_vec_new_bool.
         unsafe {
@@ -3994,145 +3983,6 @@ mod tests {
             assert!((hew_vec_get_f32(f32s, 1) - 4.5).abs() < f32::EPSILON);
             assert!((hew_vec_pop_f32(f32s) - 3.25).abs() < f32::EPSILON);
             hew_vec_free(f32s);
-        }
-    }
-
-    #[test]
-    fn test_vec_push_get_and_set_typed() {
-        // SAFETY: FFI calls use valid vec pointers and header-aware C strings.
-        unsafe {
-            let v32 = hew_vec_new();
-            hew_vec_push_i32(v32, 10);
-            hew_vec_push_i32(v32, 20);
-            hew_vec_push_i32(v32, 30);
-            assert_eq!(hew_vec_len(v32), 3);
-            assert_eq!(hew_vec_get_i32(v32, 0), 10);
-            assert_eq!(hew_vec_get_i32(v32, 1), 20);
-            assert_eq!(hew_vec_get_i32(v32, 2), 30);
-            hew_vec_free(v32);
-
-            let v32_set = hew_vec_new();
-            hew_vec_push_i32(v32_set, 10);
-            hew_vec_push_i32(v32_set, 20);
-            hew_vec_push_i32(v32_set, 30);
-            hew_vec_set_i32(v32_set, 0, 99);
-            assert_eq!(hew_vec_get_i32(v32_set, 0), 99);
-            assert_eq!(hew_vec_get_i32(v32_set, 1), 20);
-            assert_eq!(hew_vec_get_i32(v32_set, 2), 30);
-            hew_vec_free(v32_set);
-
-            let v64 = hew_vec_new_i64();
-            hew_vec_push_i64(v64, 100);
-            hew_vec_push_i64(v64, 200);
-            assert_eq!(hew_vec_len(v64), 2);
-            assert_eq!(hew_vec_get_i64(v64, 0), 100);
-            assert_eq!(hew_vec_get_i64(v64, 1), 200);
-            hew_vec_free(v64);
-
-            let doubles = hew_vec_new_f64();
-            hew_vec_push_f64(doubles, 1.5);
-            hew_vec_push_f64(doubles, 2.5);
-            assert_eq!(hew_vec_len(doubles), 2);
-            assert!((hew_vec_get_f64(doubles, 0) - 1.5).abs() < f64::EPSILON);
-            assert!((hew_vec_get_f64(doubles, 1) - 2.5).abs() < f64::EPSILON);
-            hew_vec_free(doubles);
-
-            let vs = hew_vec_new_str();
-            let s1 = hew_string("hello");
-            let s2 = hew_string("world");
-            hew_vec_push_str(vs, s1);
-            hew_vec_push_str(vs, s2);
-            release_string_element(s1);
-            release_string_element(s2);
-            assert_eq!(hew_vec_len(vs), 2);
-            for (idx, expected) in [(0, "hello"), (1, "world")] {
-                let r = hew_vec_get_str(vs, idx);
-                assert!(!r.is_null());
-                assert_eq!(string_as_str(r), expected);
-                release_string_element(r.cast_mut());
-            }
-            hew_vec_free(vs);
-        }
-    }
-
-    #[test]
-    fn test_vec_pop_typed() {
-        // SAFETY: FFI calls use valid vec pointers and header-aware C strings.
-        unsafe {
-            let v32 = hew_vec_new();
-            hew_vec_push_i32(v32, 10);
-            hew_vec_push_i32(v32, 20);
-            assert_eq!(hew_vec_pop_i32(v32), 20);
-            assert_eq!(hew_vec_len(v32), 1);
-            hew_vec_free(v32);
-
-            let v64 = hew_vec_new_i64();
-            hew_vec_push_i64(v64, 100);
-            hew_vec_push_i64(v64, 200);
-            assert_eq!(hew_vec_pop_i64(v64), 200);
-            assert_eq!(hew_vec_len(v64), 1);
-            hew_vec_free(v64);
-
-            let vs = hew_vec_new_str();
-            let s1 = hew_string("hello");
-            let s2 = hew_string("world");
-            hew_vec_push_str(vs, s1);
-            hew_vec_push_str(vs, s2);
-            release_string_element(s1);
-            release_string_element(s2);
-            let popped = hew_vec_pop_str(vs);
-            assert!(!popped.is_null());
-            assert_eq!(string_as_str(popped), "world");
-            assert_eq!(hew_vec_len(vs), 1);
-            release_string_element(popped.cast_mut());
-            hew_vec_free(vs);
-
-            let doubles = hew_vec_new_f64();
-            hew_vec_push_f64(doubles, 1.5);
-            hew_vec_push_f64(doubles, 2.5);
-            assert!((hew_vec_pop_f64(doubles) - 2.5).abs() < f64::EPSILON);
-            assert_eq!(hew_vec_len(doubles), 1);
-            hew_vec_free(doubles);
-
-            let vptr = hew_vec_new_ptr();
-            let ptr1 = 0x1234usize as *mut core::ffi::c_void;
-            let ptr2 = 0x5678usize as *mut core::ffi::c_void;
-            hew_vec_push_ptr(vptr, ptr1);
-            hew_vec_push_ptr(vptr, ptr2);
-            assert_eq!(hew_vec_pop_ptr(vptr), ptr2);
-            assert_eq!(hew_vec_len(vptr), 1);
-            hew_vec_free(vptr);
-        }
-    }
-
-    #[test]
-    fn test_vec_push_get_generic() {
-        #[repr(C)]
-        struct Payload {
-            a: u64,
-            b: u64,
-        }
-
-        // SAFETY: FFI calls use valid vec pointer and stack-allocated payloads.
-        unsafe {
-            let v = hew_vec_new_generic(i64::try_from(core::mem::size_of::<Payload>()).unwrap(), 0);
-            let payload = Payload {
-                a: 0x0123_4567_89ab_cdef,
-                b: 0xfedc_ba98_7654_3210,
-            };
-            hew_vec_push_generic(v, (&raw const payload).cast());
-
-            let raw = hew_vec_get_generic(v, 0);
-            assert!(!raw.is_null());
-
-            let expected = core::slice::from_raw_parts(
-                (&raw const payload).cast::<u8>(),
-                core::mem::size_of::<Payload>(),
-            );
-            let mut out = [0u8; core::mem::size_of::<Payload>()];
-            core::ptr::copy_nonoverlapping(raw.cast::<u8>(), out.as_mut_ptr(), out.len());
-            assert_eq!(out.as_slice(), expected);
-            hew_vec_free(v);
         }
     }
 
@@ -4340,300 +4190,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_vec_clear() {
-        // SAFETY: FFI calls use valid vec pointer returned by hew_vec_new.
-        unsafe {
-            let v = hew_vec_new();
-            hew_vec_push_i32(v, 1);
-            hew_vec_push_i32(v, 2);
-            hew_vec_push_i32(v, 3);
-            hew_vec_clear(v);
-            assert_eq!(hew_vec_len(v), 0);
-            assert!(hew_vec_is_empty(v));
-            hew_vec_free(v);
-        }
-    }
-
-    #[test]
-    fn test_vec_sort_i32() {
-        // SAFETY: FFI calls use valid vec pointer returned by hew_vec_new.
-        unsafe {
-            let v = hew_vec_new();
-            hew_vec_push_i32(v, 3);
-            hew_vec_push_i32(v, 1);
-            hew_vec_push_i32(v, 2);
-            hew_vec_sort_i32(v);
-            assert_eq!(hew_vec_get_i32(v, 0), 1);
-            assert_eq!(hew_vec_get_i32(v, 1), 2);
-            assert_eq!(hew_vec_get_i32(v, 2), 3);
-            hew_vec_free(v);
-        }
-    }
-
-    #[test]
-    fn test_vec_contains_i32() {
-        // SAFETY: FFI calls use valid vec pointer returned by hew_vec_new.
-        unsafe {
-            let v = hew_vec_new();
-            hew_vec_push_i32(v, 10);
-            hew_vec_push_i32(v, 20);
-            assert_eq!(hew_vec_contains_i32(v, 10), 1);
-            assert_eq!(hew_vec_contains_i32(v, 20), 1);
-            assert_eq!(hew_vec_contains_i32(v, 30), 0);
-            hew_vec_free(v);
-        }
-    }
-
-    #[test]
-    fn test_vec_remove_i32() {
-        // SAFETY: FFI calls use valid vec pointer returned by hew_vec_new.
-        unsafe {
-            let v = hew_vec_new();
-            hew_vec_push_i32(v, 10);
-            hew_vec_push_i32(v, 20);
-            hew_vec_push_i32(v, 30);
-            hew_vec_remove_i32(v, 20);
-            assert_eq!(hew_vec_len(v), 2);
-            assert_eq!(hew_vec_get_i32(v, 0), 10);
-            assert_eq!(hew_vec_get_i32(v, 1), 30);
-            hew_vec_free(v);
-        }
-    }
-
-    #[test]
-    fn test_vec_clone() {
-        // SAFETY: FFI calls use valid vec pointers returned by hew_vec_new/hew_vec_clone.
-        unsafe {
-            let v = hew_vec_new();
-            hew_vec_push_i32(v, 1);
-            hew_vec_push_i32(v, 2);
-            let cloned = hew_vec_clone(v);
-            assert_eq!(hew_vec_len(cloned), 2);
-            assert_eq!(hew_vec_get_i32(cloned, 0), 1);
-            assert_eq!(hew_vec_get_i32(cloned, 1), 2);
-            // Mutating original doesn't affect clone
-            hew_vec_set_i32(v, 0, 99);
-            assert_eq!(hew_vec_get_i32(cloned, 0), 1);
-            hew_vec_free(v);
-            hew_vec_free(cloned);
-        }
-    }
-
-    #[test]
-    fn test_vec_swap() {
-        // SAFETY: FFI calls use valid vec pointer returned by hew_vec_new.
-        unsafe {
-            let v = hew_vec_new();
-            hew_vec_push_i32(v, 10);
-            hew_vec_push_i32(v, 20);
-            hew_vec_push_i32(v, 30);
-            hew_vec_swap(v, 0, 2);
-            assert_eq!(hew_vec_get_i32(v, 0), 30);
-            assert_eq!(hew_vec_get_i32(v, 2), 10);
-            hew_vec_free(v);
-        }
-    }
-
-    #[test]
-    fn test_vec_truncate() {
-        // SAFETY: FFI calls use valid vec pointer returned by hew_vec_new.
-        unsafe {
-            let v = hew_vec_new();
-            hew_vec_push_i32(v, 1);
-            hew_vec_push_i32(v, 2);
-            hew_vec_push_i32(v, 3);
-            hew_vec_push_i32(v, 4);
-            hew_vec_truncate(v, 2);
-            assert_eq!(hew_vec_len(v), 2);
-            assert_eq!(hew_vec_get_i32(v, 0), 1);
-            assert_eq!(hew_vec_get_i32(v, 1), 2);
-            hew_vec_free(v);
-        }
-    }
-
-    #[test]
-    fn test_vec_many_pushes() {
-        // SAFETY: FFI calls use valid vec pointer returned by hew_vec_new.
-        unsafe {
-            let v = hew_vec_new();
-            for i in 0..100 {
-                hew_vec_push_i32(v, i);
-            }
-            assert_eq!(hew_vec_len(v), 100);
-            assert_eq!(hew_vec_get_i32(v, 0), 0);
-            assert_eq!(hew_vec_get_i32(v, 99), 99);
-            hew_vec_free(v);
-        }
-    }
-
-    #[test]
-    fn test_vec_reverse_i32() {
-        // SAFETY: FFI calls use valid vec pointer returned by hew_vec_new.
-        unsafe {
-            let v = hew_vec_new();
-            hew_vec_push_i32(v, 1);
-            hew_vec_push_i32(v, 2);
-            hew_vec_push_i32(v, 3);
-            let saved = hew_vec_clone(v);
-            hew_vec_reverse_i32(v);
-            assert_eq!(hew_vec_get_i32(v, 0), 3);
-            assert_eq!(hew_vec_get_i32(v, 1), 2);
-            assert_eq!(hew_vec_get_i32(v, 2), 1);
-            assert_eq!(hew_vec_get_i32(saved, 0), 1);
-            assert_eq!(hew_vec_get_i32(saved, 2), 3);
-            hew_vec_free(saved);
-            hew_vec_free(v);
-        }
-    }
-
-    // ------------------------------------------------------------------
-    // Range-slice (C-3): hew_vec_slice_range_T
-    // ------------------------------------------------------------------
-
-    #[test]
-    fn slice_range_bytesize_preserves_one_two_and_four_byte_elements() {
-        // SAFETY: FFI calls use valid plain vec pointers returned by typed constructors.
-        unsafe {
-            let i8s = hew_vec_new_i8();
-            hew_vec_push_i8(i8s, -5);
-            hew_vec_push_i8(i8s, -1);
-            hew_vec_push_i8(i8s, 7);
-            let i8_sub = hew_vec_slice_range_bytesize(i8s, 1, 3);
-            assert_eq!((*i8_sub).elem_size, 1);
-            assert_eq!(hew_vec_len(i8_sub), 2);
-            assert_eq!(hew_vec_get_i8(i8_sub, 0), -1);
-            assert_eq!(hew_vec_get_i8(i8_sub, 1), 7);
-            hew_vec_free(i8_sub);
-            hew_vec_free(i8s);
-
-            let u16s = hew_vec_new_u16();
-            hew_vec_push_u16(u16s, 10);
-            hew_vec_push_u16(u16s, 50_000);
-            hew_vec_push_u16(u16s, 65_535);
-            let u16_sub = hew_vec_slice_range_bytesize(u16s, 0, 2);
-            assert_eq!((*u16_sub).elem_size, 2);
-            assert_eq!(hew_vec_len(u16_sub), 2);
-            assert_eq!(hew_vec_get_u16(u16_sub, 0), 10);
-            assert_eq!(hew_vec_get_u16(u16_sub, 1), 50_000);
-            hew_vec_free(u16_sub);
-            hew_vec_free(u16s);
-
-            let f32s = hew_vec_new_f32();
-            hew_vec_push_f32(f32s, 1.25);
-            hew_vec_push_f32(f32s, 2.5);
-            hew_vec_push_f32(f32s, 4.75);
-            let f32_sub = hew_vec_slice_range_bytesize(f32s, 1, 2);
-            assert_eq!((*f32_sub).elem_size, 4);
-            assert_eq!(hew_vec_len(f32_sub), 1);
-            assert!((hew_vec_get_f32(f32_sub, 0) - 2.5).abs() < f32::EPSILON);
-            hew_vec_free(f32_sub);
-            hew_vec_free(f32s);
-        }
-    }
-
-    #[test]
-    fn slice_range_bytesize_empty_keeps_element_stride() {
-        // SAFETY: FFI calls use valid plain vec pointers returned by typed constructors.
-        unsafe {
-            let v = hew_vec_new_i16();
-            hew_vec_push_i16(v, 12);
-            let sub = hew_vec_slice_range_bytesize(v, 1, 1);
-            assert_eq!(hew_vec_len(sub), 0);
-            assert_eq!((*sub).elem_size, 2);
-            hew_vec_free(sub);
-            hew_vec_free(v);
-        }
-    }
-
-    #[test]
-    fn slice_range_i64_returns_fresh_vec_with_subrange_elements() {
-        // SAFETY: FFI calls use valid vec pointer returned by hew_vec_new_i64.
-        unsafe {
-            let v = hew_vec_new_i64();
-            for i in 0..5_i64 {
-                hew_vec_push_i64(v, 10 * (i + 1));
-            }
-            // [10, 20, 30, 40, 50]
-            let sub = hew_vec_slice_range_i64(v, 1, 4); // [20, 30, 40]
-            assert!(!sub.is_null());
-            assert_ne!(sub, v, "slice must allocate a fresh Vec, not alias");
-            assert_eq!(hew_vec_len(sub), 3);
-            assert_eq!(hew_vec_get_i64(sub, 0), 20);
-            assert_eq!(hew_vec_get_i64(sub, 1), 30);
-            assert_eq!(hew_vec_get_i64(sub, 2), 40);
-            hew_vec_free(sub);
-            // Original vec must be untouched.
-            assert_eq!(hew_vec_len(v), 5);
-            hew_vec_free(v);
-        }
-    }
-
-    #[test]
-    fn slice_range_i64_empty_range_returns_empty_vec() {
-        // SAFETY: FFI calls use valid vec pointer.
-        unsafe {
-            let v = hew_vec_new_i64();
-            hew_vec_push_i64(v, 1);
-            hew_vec_push_i64(v, 2);
-            let sub = hew_vec_slice_range_i64(v, 1, 1);
-            assert!(!sub.is_null());
-            assert_eq!(hew_vec_len(sub), 0);
-            hew_vec_free(sub);
-            hew_vec_free(v);
-        }
-    }
-
-    #[test]
-    fn slice_range_i64_full_range_clones_all_elements() {
-        // SAFETY: FFI calls use valid vec pointer.
-        unsafe {
-            let v = hew_vec_new_i64();
-            hew_vec_push_i64(v, 7);
-            hew_vec_push_i64(v, 11);
-            let sub = hew_vec_slice_range_i64(v, 0, 2);
-            assert_eq!(hew_vec_len(sub), 2);
-            assert_eq!(hew_vec_get_i64(sub, 0), 7);
-            assert_eq!(hew_vec_get_i64(sub, 1), 11);
-            hew_vec_free(sub);
-            hew_vec_free(v);
-        }
-    }
-
-    #[test]
-    fn slice_range_f64_returns_fresh_vec() {
-        // SAFETY: FFI calls use valid vec pointer.
-        unsafe {
-            let v = hew_vec_new_f64();
-            hew_vec_push_f64(v, 1.5);
-            hew_vec_push_f64(v, 2.5);
-            hew_vec_push_f64(v, 3.5);
-            let sub = hew_vec_slice_range_f64(v, 0, 2);
-            assert_eq!(hew_vec_len(sub), 2);
-            assert!((hew_vec_get_f64(sub, 0) - 1.5).abs() < f64::EPSILON);
-            assert!((hew_vec_get_f64(sub, 1) - 2.5).abs() < f64::EPSILON);
-            hew_vec_free(sub);
-            hew_vec_free(v);
-        }
-    }
-
-    #[test]
-    fn slice_range_i32_returns_fresh_vec() {
-        // SAFETY: FFI calls use valid vec pointer.
-        unsafe {
-            let v = hew_vec_new();
-            hew_vec_push_i32(v, 100);
-            hew_vec_push_i32(v, 200);
-            hew_vec_push_i32(v, 300);
-            let sub = hew_vec_slice_range_i32(v, 1, 3);
-            assert_eq!(hew_vec_len(sub), 2);
-            assert_eq!(hew_vec_get_i32(sub, 0), 200);
-            assert_eq!(hew_vec_get_i32(sub, 1), 300);
-            hew_vec_free(sub);
-            hew_vec_free(v);
-        }
-    }
-
     // ------------------------------------------------------------------
     // Layout-backed Vec::remove (hew_vec_remove_at_layout)
     // ------------------------------------------------------------------
@@ -4687,110 +4243,6 @@ mod tests {
         // SAFETY: hew_vec_get_layout returns a valid pointer to the element.
         let p = unsafe { &*ptr };
         (p.x, p.y)
-    }
-
-    #[test]
-    fn vec_remove_at_layout_removes_middle_element() {
-        let layout = point_layout();
-        // SAFETY: all FFI calls use valid layout-backed HewVec and Plain Point layout.
-        unsafe {
-            let v = hew_vec_new_with_layout(&raw const layout);
-            push_point(v, 1, 2, &layout);
-            push_point(v, 3, 4, &layout);
-            push_point(v, 5, 6, &layout);
-
-            let mut out: (i64, i64) = (0, 0);
-            let status = hew_vec_remove_at_layout(v, 1, (&raw mut out).cast(), &raw const layout);
-            assert_eq!(status, 1, "remove should report success");
-            // The removed element is MOVED into `out` (Point { x: 3, y: 4 }).
-            assert_eq!(out, (3, 4), "moved-out element must be the removed Point");
-
-            assert_eq!(hew_vec_len(v), 2, "len should be 2 after removing middle");
-            assert_eq!(get_point(v, 0, &layout), (1, 2), "first element unchanged");
-            assert_eq!(
-                get_point(v, 1, &layout),
-                (5, 6),
-                "last element shifted left"
-            );
-
-            hew_vec_free(v);
-        }
-    }
-
-    #[test]
-    fn vec_remove_at_layout_removes_first_element() {
-        let layout = point_layout();
-        // SAFETY: all FFI calls use valid layout-backed HewVec and Plain Point layout.
-        unsafe {
-            let v = hew_vec_new_with_layout(&raw const layout);
-            push_point(v, 10, 20, &layout);
-            push_point(v, 30, 40, &layout);
-            push_point(v, 50, 60, &layout);
-
-            let mut out: (i64, i64) = (0, 0);
-            let status = hew_vec_remove_at_layout(v, 0, (&raw mut out).cast(), &raw const layout);
-            assert_eq!(status, 1, "remove should report success");
-            assert_eq!(out, (10, 20), "moved-out element must be the removed Point");
-
-            assert_eq!(hew_vec_len(v), 2, "len should be 2 after removing first");
-            assert_eq!(
-                get_point(v, 0, &layout),
-                (30, 40),
-                "second element now first"
-            );
-            assert_eq!(
-                get_point(v, 1, &layout),
-                (50, 60),
-                "third element now second"
-            );
-
-            hew_vec_free(v);
-        }
-    }
-
-    #[test]
-    fn vec_remove_at_layout_removes_last_element() {
-        let layout = point_layout();
-        // SAFETY: all FFI calls use valid layout-backed HewVec and Plain Point layout.
-        unsafe {
-            let v = hew_vec_new_with_layout(&raw const layout);
-            push_point(v, 7, 8, &layout);
-            push_point(v, 9, 10, &layout);
-
-            let mut out: (i64, i64) = (0, 0);
-            let status = hew_vec_remove_at_layout(v, 1, (&raw mut out).cast(), &raw const layout);
-            assert_eq!(status, 1, "remove should report success");
-            assert_eq!(out, (9, 10), "moved-out element must be the removed Point");
-
-            assert_eq!(hew_vec_len(v), 1, "len should be 1 after removing last");
-            assert_eq!(get_point(v, 0, &layout), (7, 8), "first element unchanged");
-
-            hew_vec_free(v);
-        }
-    }
-
-    #[test]
-    fn vec_remove_at_layout_single_element_leaves_empty_vec() {
-        let layout = point_layout();
-        // SAFETY: all FFI calls use valid layout-backed HewVec and Plain Point layout.
-        unsafe {
-            let v = hew_vec_new_with_layout(&raw const layout);
-            push_point(v, 42, 99, &layout);
-
-            let mut out: (i64, i64) = (0, 0);
-            let status = hew_vec_remove_at_layout(v, 0, (&raw mut out).cast(), &raw const layout);
-            assert_eq!(status, 1, "remove should report success");
-            assert_eq!(out, (42, 99), "moved-out element must be the removed Point");
-
-            assert_eq!(
-                hew_vec_len(v),
-                0,
-                "vec should be empty after removing sole element"
-            );
-            assert!(hew_vec_is_empty(v));
-
-            hew_vec_free(v);
-        }
     }
 
     #[test]
@@ -5637,84 +5089,222 @@ mod vec_owned_tests {
         }
     }
 
-    /// push clones each element in exactly once; free drops each exactly once;
-    /// no element leaks and none is double-freed.
-    #[test]
-    fn push_clones_in_and_free_drops_each_once() {
-        let _guard = reset_counters();
-        // SAFETY: owned ops use a valid descriptor + valid element pointers.
-        unsafe {
-            let layout = owned_layout();
-            let v = hew_vec_new_with_elem_layout(&raw const layout);
+    #[cfg(not(target_arch = "wasm32"))]
+    mod owner_histories {
+        use super::*;
+        use proptest::prelude::*;
+        use std::cell::RefCell;
 
-            let s0 = make_source(10);
-            let s1 = make_source(20);
-            let s2 = make_source(30);
-            hew_vec_push_owned(v, (&raw const s0).cast());
-            hew_vec_push_owned(v, (&raw const s1).cast());
-            hew_vec_push_owned(v, (&raw const s2).cast());
-
-            assert_eq!(hew_vec_len(v), 3);
-            assert_eq!(CLONE_CALLS.load(Ordering::SeqCst), 3, "one clone per push");
-            // 3 sources + 3 cloned-in elements live = 6 allocations outstanding.
-            assert_eq!(live_allocations(), 6);
-
-            // Free the caller's sources (the deep-copy left them independent).
-            free_source(s0);
-            free_source(s1);
-            free_source(s2);
-            assert_eq!(live_allocations(), 3, "only the vec's copies remain");
-
-            hew_vec_free_owned(v);
-            assert_eq!(DROP_CALLS.load(Ordering::SeqCst), 3, "one drop per element");
-            assert_eq!(live_allocations(), 0, "no leak, no double-free after free");
+        // Give each source and each cloned owner its own ticket. Recording a
+        // second release is safe even if the vector mishandles an owner.
+        thread_local! {
+            static RELEASES: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
         }
-    }
 
-    /// A clone-null descriptor is a valid drop-only Vec lane: MOVE-in must not
-    /// touch the missing clone thunk, and the later descriptor free must still
-    /// run the one slot drop exactly once. This is the runtime contract used by
-    /// `Vec<channel.Receiver<T>>`.
-    #[test]
-    fn push_move_release_only_descriptor_drops_once_without_clone() {
-        let _guard = reset_counters();
-        // SAFETY: the release-only descriptor has a valid drop thunk; MOVE-in
-        // transfers `source`'s heap pointer into the Vec slot, so source is not
-        // freed separately afterwards.
-        unsafe {
-            let layout = HewValueLayout {
-                code_owner: core::ptr::null(),
-                managed: core::ptr::null(),
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct Element {
+            ticket: usize,
+            value: i16,
+        }
+
+        fn issue_ticket() -> usize {
+            RELEASES.with_borrow_mut(|releases| {
+                let ticket = releases.len();
+                releases.push(0);
+                ticket
+            })
+        }
+
+        unsafe extern "C" fn clone_element(_: *const c_void, dst: *mut c_void) -> i32 {
+            // SAFETY: the ABI copies the element (including its value) before cloning.
+            unsafe { (*dst.cast::<Element>()).ticket = issue_ticket() };
+            0
+        }
+
+        unsafe extern "C-unwind" fn release_element(slot: *mut c_void) {
+            // SAFETY: the descriptor requires an initialized Element slot.
+            let ticket = unsafe { (*slot.cast::<Element>()).ticket };
+            RELEASES.with_borrow_mut(|releases| releases[ticket] += 1);
+        }
+
+        #[derive(Clone, Debug)]
+        enum Op {
+            Push(i16, bool),
+            Set(u8, i16, bool),
+            Pop,
+            Remove(u8),
+            Clone,
+            Truncate(u8),
+            Clear,
+        }
+
+        fn operation() -> impl Strategy<Value = Op> {
+            prop_oneof![
+                4 => (any::<i16>(), any::<bool>()).prop_map(|(value, copy)| Op::Push(value, copy)),
+                2 => (any::<u8>(), any::<i16>(), any::<bool>()).prop_map(|(i, v, c)| Op::Set(i, v, c)),
+                1 => Just(Op::Pop),
+                1 => any::<u8>().prop_map(Op::Remove),
+                2 => Just(Op::Clone),
+                1 => any::<u8>().prop_map(Op::Truncate),
+                1 => Just(Op::Clear),
+            ]
+        }
+
+        fn check_owners(vectors: &[VecDropGuard], model: &[Vec<i16>], expected_tickets: usize) {
+            let mut live_tickets = Vec::new();
+            for (vector, expected) in vectors.iter().zip(model) {
+                // SAFETY: the guard owns this vector and its elements are only borrowed here.
+                unsafe {
+                    assert_eq!(
+                        hew_vec_len(vector.0),
+                        i64::try_from(expected.len()).unwrap()
+                    );
+                    for (i, &value) in (0_i64..).zip(expected) {
+                        let element = &*hew_vec_get_owned(vector.0, i).cast::<Element>();
+                        assert_eq!(element.value, value);
+                        live_tickets.push(element.ticket);
+                    }
+                }
+            }
+            // Borrowing must not mint or release tickets either.
+            let mut accounted = RELEASES.with_borrow(Clone::clone);
+            assert_eq!(accounted.len(), expected_tickets, "source and clone count");
+            for ticket in live_tickets {
+                accounted[ticket] += 1;
+            }
+            for (ticket, count) in accounted.into_iter().enumerate() {
+                assert_eq!(
+                    count, 1,
+                    "ticket {ticket} must have one live owner or one release"
+                );
+            }
+        }
+
+        fn descriptor(plain: bool, release_only: bool) -> HewValueLayout {
+            HewValueLayout {
+                size: size_of::<Element>(),
+                align: align_of::<Element>(),
+                ownership_kind: if plain {
+                    HewTypeOwnershipKind::Plain
+                } else {
+                    HewTypeOwnershipKind::LayoutManaged
+                },
+                clone_fn: if release_only {
+                    None
+                } else {
+                    Some(clone_element)
+                },
+                drop_fn: Some(release_element),
                 release_start: None,
-                size: core::mem::size_of::<OwnedElem>(),
-                align: core::mem::align_of::<OwnedElem>(),
-                ownership_kind: HewTypeOwnershipKind::LayoutManaged,
-                clone_fn: None,
-                drop_fn: Some(drop_thunk),
-            };
-            let v = hew_vec_new_with_elem_layout(&raw const layout);
-            let source = make_source(73);
+                code_owner: ptr::null(),
+                managed: ptr::null(),
+            }
+        }
 
-            hew_vec_push_owned_move(v, (&raw const source).cast());
-            assert_eq!(hew_vec_len(v), 1);
-            assert_eq!(
-                CLONE_CALLS.load(Ordering::SeqCst),
-                0,
-                "release-only move-in must not require a clone thunk"
-            );
-            assert_eq!(
-                live_allocations(),
-                1,
-                "the sole source heap is now owned by the Vec slot"
-            );
+        fn check_history(plain: bool, release_only: bool, steps: Vec<(bool, Op)>) {
+            RELEASES.with_borrow_mut(Vec::clear);
+            let layout = descriptor(plain, release_only);
+            // SAFETY: every source, destination and borrowed slot matches the
+            // descriptor. Guards own all vector handles, including on unwind.
+            unsafe {
+                let mut vectors: [VecDropGuard; 2] = std::array::from_fn(|_| {
+                    VecDropGuard(hew_vec_new_with_elem_layout(&raw const layout))
+                });
+                let mut model = [Vec::new(), Vec::new()];
+                let mut expected_tickets = 0;
+                for (side, op) in steps {
+                    let side = usize::from(side);
+                    let vector = vectors[side].0;
+                    let values = &mut model[side];
+                    match op {
+                        Op::Set(..) if values.is_empty() => {}
+                        Op::Push(value, copy) | Op::Set(_, value, copy) => {
+                            let mut source = Element {
+                                ticket: issue_ticket(),
+                                value,
+                            };
+                            let input = (&raw const source).cast();
+                            let copy = copy && !release_only;
+                            expected_tickets += 1 + usize::from(copy);
+                            if let Op::Set(index, _, _) = op {
+                                let index = usize::from(index) % values.len();
+                                values[index] = value;
+                                let index = i64::try_from(index).unwrap();
+                                if copy {
+                                    hew_vec_set_owned(vector, index, input);
+                                } else {
+                                    hew_vec_set_owned_move(vector, index, input);
+                                }
+                            } else {
+                                values.push(value);
+                                if copy {
+                                    hew_vec_push_owned(vector, input);
+                                } else {
+                                    hew_vec_push_owned_move(vector, input);
+                                }
+                            }
+                            if copy {
+                                release_element((&raw mut source).cast());
+                            }
+                        }
+                        Op::Pop | Op::Remove(_) if !values.is_empty() => {
+                            let mut out = Element {
+                                ticket: usize::MAX,
+                                value: 0,
+                            };
+                            let result = (&raw mut out).cast();
+                            let expected = if let Op::Remove(index) = op {
+                                let index = usize::from(index) % values.len();
+                                assert_eq!(
+                                    hew_vec_remove_at_owned(
+                                        vector,
+                                        i64::try_from(index).unwrap(),
+                                        result
+                                    ),
+                                    1
+                                );
+                                values.remove(index)
+                            } else {
+                                assert_eq!(hew_vec_pop_owned(vector, result), 1);
+                                values.pop().unwrap()
+                            };
+                            assert_eq!(out.value, expected);
+                            release_element(result);
+                        }
+                        Op::Clone if !release_only => {
+                            expected_tickets += values.len();
+                            vectors[1 - side] = VecDropGuard(hew_vec_clone_owned(vector));
+                            model[1 - side] = values.clone();
+                        }
+                        Op::Truncate(index) => {
+                            let len = usize::from(index) % (values.len() + 1);
+                            hew_vec_truncate(vector, i64::try_from(len).unwrap());
+                            values.truncate(len);
+                        }
+                        Op::Clear => {
+                            hew_vec_clear(vector);
+                            values.clear();
+                        }
+                        Op::Pop | Op::Remove(_) | Op::Clone => {}
+                    }
+                    check_owners(&vectors, &model, expected_tickets);
+                }
+                drop(vectors);
+                check_owners(&[], &[], expected_tickets);
+            }
+        }
 
-            hew_vec_free_owned(v);
-            assert_eq!(
-                DROP_CALLS.load(Ordering::SeqCst),
-                1,
-                "descriptor free drops the moved-in slot exactly once"
-            );
-            assert_eq!(live_allocations(), 0, "drop-only slot must not leak");
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(64))]
+            #[test]
+            fn descriptor_owners_are_released_exactly_once(
+                plain in any::<bool>(),
+                release_only in any::<bool>(),
+                steps in prop::collection::vec((any::<bool>(), operation()), 1..64),
+            ) {
+                check_history(plain, release_only, steps);
+            }
         }
     }
 
@@ -5765,39 +5355,6 @@ mod vec_owned_tests {
                 "the moved output supplies the sole release"
             );
             assert_eq!(live_allocations(), 0, "the moved owner must not leak");
-        }
-    }
-
-    /// get returns a borrow: no clone, no drop, and the borrowed value reads the
-    /// live buffer.
-    #[test]
-    fn get_borrows_without_clone_or_drop() {
-        let _guard = reset_counters();
-        // SAFETY: owned ops use a valid descriptor.
-        unsafe {
-            let layout = owned_layout();
-            let v = hew_vec_new_with_elem_layout(&raw const layout);
-            let s0 = make_source(42);
-            hew_vec_push_owned(v, (&raw const s0).cast());
-            free_source(s0);
-
-            let clones_before = CLONE_CALLS.load(Ordering::SeqCst);
-            let drops_before = DROP_CALLS.load(Ordering::SeqCst);
-            let borrowed = hew_vec_get_owned(v, 0).cast::<OwnedElem>();
-            assert_eq!(*(*borrowed).payload, 42, "borrow reads live buffer");
-            assert_eq!(
-                CLONE_CALLS.load(Ordering::SeqCst),
-                clones_before,
-                "get must not clone"
-            );
-            assert_eq!(
-                DROP_CALLS.load(Ordering::SeqCst),
-                drops_before,
-                "get must not drop"
-            );
-
-            hew_vec_free_owned(v);
-            assert_eq!(live_allocations(), 0);
         }
     }
 
@@ -5983,31 +5540,6 @@ mod vec_owned_tests {
     }
 
     #[test]
-    fn plain_descriptor_callbacks_remain_immediate() {
-        let _guard = reset_counters();
-        let mut layout = owned_layout();
-        layout.ownership_kind = HewTypeOwnershipKind::Plain;
-        // SAFETY: the callbacks still own and clone the declared OwnedElem;
-        // the Plain classification alone must not bypass those callbacks.
-        unsafe {
-            let value = hew_vec_new_with_elem_layout(&raw const layout);
-            let source = make_source(7);
-            hew_vec_push_owned_move(value, (&raw const source).cast());
-            let snapshot = hew_vec_clone_owned(value);
-            assert_eq!(CLONE_CALLS.load(Ordering::SeqCst), 1);
-            hew_vec_free_owned(value);
-            assert_eq!(DROP_CALLS.load(Ordering::SeqCst), 1);
-            assert_eq!(
-                *(*hew_vec_get_owned(snapshot, 0).cast::<OwnedElem>()).payload,
-                7
-            );
-            hew_vec_free_owned(snapshot);
-            assert_eq!(DROP_CALLS.load(Ordering::SeqCst), 2);
-            assert_eq!(live_allocations(), 0);
-        }
-    }
-
-    #[test]
     fn shared_plain_buffer_preserves_overaligned_elements() {
         #[repr(C, align(64))]
         struct Aligned([u8; 64]);
@@ -6045,40 +5577,6 @@ mod vec_owned_tests {
                 [7; 64]
             );
             hew_vec_free_owned(snapshot);
-        }
-    }
-
-    /// set drops the old element exactly once and clones the new one in; the
-    /// replaced element's heap is freed, not leaked.
-    #[test]
-    fn set_drops_old_once_and_clones_new() {
-        let _guard = reset_counters();
-        // SAFETY: owned ops use a valid descriptor.
-        unsafe {
-            let layout = owned_layout();
-            let v = hew_vec_new_with_elem_layout(&raw const layout);
-            let s0 = make_source(1);
-            hew_vec_push_owned(v, (&raw const s0).cast());
-            free_source(s0);
-            // 1 element live (the vec's copy).
-            assert_eq!(live_allocations(), 1);
-
-            let s1 = make_source(99);
-            hew_vec_set_owned(v, 0, (&raw const s1).cast());
-            assert_eq!(
-                DROP_CALLS.load(Ordering::SeqCst),
-                1,
-                "old element dropped once"
-            );
-            // s1 source + vec's new copy = 2 live (old copy was freed by set).
-            assert_eq!(live_allocations(), 2);
-            free_source(s1);
-
-            let borrowed = hew_vec_get_owned(v, 0).cast::<OwnedElem>();
-            assert_eq!(*(*borrowed).payload, 99, "set replaced the value");
-
-            hew_vec_free_owned(v);
-            assert_eq!(live_allocations(), 0, "no leak after set + free");
         }
     }
 
@@ -6144,84 +5642,6 @@ mod vec_owned_tests {
         }
     }
 
-    /// pop moves the element out (no drop); the caller becomes the owner and
-    /// frees it. After pop, free drops only the remaining live elements.
-    #[test]
-    fn pop_moves_out_without_drop() {
-        let _guard = reset_counters();
-        // SAFETY: owned ops use a valid descriptor.
-        unsafe {
-            let layout = owned_layout();
-            let v = hew_vec_new_with_elem_layout(&raw const layout);
-            let s0 = make_source(7);
-            let s1 = make_source(8);
-            hew_vec_push_owned(v, (&raw const s0).cast());
-            hew_vec_push_owned(v, (&raw const s1).cast());
-            free_source(s0);
-            free_source(s1);
-            assert_eq!(live_allocations(), 2);
-
-            let mut out = OwnedElem {
-                payload: core::ptr::null_mut(),
-            };
-            let ok = hew_vec_pop_owned(v, (&raw mut out).cast());
-            assert_eq!(ok, 1);
-            assert_eq!(hew_vec_len(v), 1);
-            assert_eq!(DROP_CALLS.load(Ordering::SeqCst), 0, "pop must not drop");
-            assert_eq!(*out.payload, 8, "popped value moved out intact");
-            // The caller now owns `out`; still 2 live (1 in vec, 1 in out).
-            assert_eq!(live_allocations(), 2);
-
-            free_source(out); // caller drops the moved-out element.
-            hew_vec_free_owned(v); // drops the 1 remaining element.
-            assert_eq!(
-                DROP_CALLS.load(Ordering::SeqCst),
-                1,
-                "free drops the survivor"
-            );
-            assert_eq!(live_allocations(), 0);
-        }
-    }
-
-    /// clone deep-copies every element; the two vecs own independent heap and
-    /// each frees its own elements once.
-    #[test]
-    fn clone_deep_copies_and_both_free_independently() {
-        let _guard = reset_counters();
-        // SAFETY: owned ops use a valid descriptor.
-        unsafe {
-            let layout = owned_layout();
-            let v = hew_vec_new_with_elem_layout(&raw const layout);
-            let s0 = make_source(100);
-            let s1 = make_source(200);
-            hew_vec_push_owned(v, (&raw const s0).cast());
-            hew_vec_push_owned(v, (&raw const s1).cast());
-            free_source(s0);
-            free_source(s1);
-            assert_eq!(live_allocations(), 2);
-
-            let cloned = hew_vec_clone_owned(v);
-            assert_eq!(hew_vec_len(cloned), 2);
-            assert_eq!(live_allocations(), 4, "clone allocated independent heap");
-
-            // Mutate the original via set; the clone must be unaffected
-            // (independent heap).
-            let s2 = make_source(999);
-            hew_vec_set_owned(v, 0, (&raw const s2).cast());
-            free_source(s2);
-            let copied_elem = hew_vec_get_owned(cloned, 0).cast::<OwnedElem>();
-            assert_eq!(
-                *(*copied_elem).payload,
-                100,
-                "clone is independent of original"
-            );
-
-            hew_vec_free_owned(v);
-            hew_vec_free_owned(cloned);
-            assert_eq!(live_allocations(), 0, "both vecs freed their own heap once");
-        }
-    }
-
     #[test]
     fn moved_prefix_is_excluded_from_clone_growth_and_cleanup() {
         let _guard = reset_counters();
@@ -6264,38 +5684,6 @@ mod vec_owned_tests {
             hew_vec_free_owned(copied);
             free_source(removed);
             assert_eq!(DROP_CALLS.load(Ordering::SeqCst), 12);
-            assert_eq!(live_allocations(), 0);
-        }
-    }
-
-    #[test]
-    fn truncate_and_clear_drop_exact_live_ranges() {
-        let _guard = reset_counters();
-        // SAFETY: owned ops use a valid descriptor and stack element sources.
-        unsafe {
-            let layout = owned_layout();
-            let v = hew_vec_new_with_elem_layout(&raw const layout);
-            let sources = [
-                make_source(1),
-                make_source(2),
-                make_source(3),
-                make_source(4),
-            ];
-            for source in sources {
-                hew_vec_push_owned(v, (&raw const source).cast());
-                free_source(source);
-            }
-
-            hew_vec_truncate(v, 2);
-            assert_eq!(DROP_CALLS.load(Ordering::SeqCst), 2);
-            hew_vec_clear(v);
-            assert_eq!(DROP_CALLS.load(Ordering::SeqCst), 4);
-            hew_vec_free_owned(v);
-            assert_eq!(
-                DROP_CALLS.load(Ordering::SeqCst),
-                4,
-                "free after clear must not re-drop dead slots"
-            );
             assert_eq!(live_allocations(), 0);
         }
     }

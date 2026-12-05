@@ -11,15 +11,18 @@ fn assert_faithful(source: &str) {
     let parsed = parse(source);
     assert!(
         parsed.errors.is_empty(),
-        "fixture must parse: {:?}",
+        "fixture must parse: {:?}\n{source}",
         parsed.errors
     );
     let formatted = format_source(source, &parsed.program);
     if let Err(e) = check(source, &formatted) {
-        panic!("{e}\n--- formatted ---\n{formatted}");
+        panic!("{e}\n--- source ---\n{source}\n--- formatted ---\n{formatted}");
     }
     let again = format_source(&formatted, &parse(&formatted).program);
-    assert_eq!(again, formatted, "formatting is not a fixed point");
+    assert_eq!(
+        again, formatted,
+        "formatting is not a fixed point for {source}"
+    );
 }
 
 #[test]
@@ -117,10 +120,12 @@ fn issue_repro_keeps_comment_in_main_and_hook_before_handler() {
     );
 }
 
-#[test]
-fn comments_between_call_arguments() {
-    assert_faithful(
-        r"fn f(a: i64, b: i64) -> i64 {
+// Keep the original comments, including adjacent and trailing comments, in
+// every seed so inserting another comment also exercises their ordering.
+const COMMENT_SEEDS: &[&str] = &[
+    "#[wire]\nenum Kind { Plain @ /* tag */ 1; }\n",
+    "machine M { state Outer { initial /* child */ state Inner; } }\n",
+    r"fn f(a: i64, b: i64) -> i64 {
     a + b
 }
 
@@ -133,13 +138,7 @@ fn main() {
     println(x);
 }
 ",
-    );
-}
-
-#[test]
-fn comments_between_array_elements() {
-    assert_faithful(
-        r"fn main() {
+    r"fn main() {
     let xs = [
         1, // one
         // two next
@@ -148,13 +147,7 @@ fn comments_between_array_elements() {
     println(xs.len());
 }
 ",
-    );
-}
-
-#[test]
-fn comments_between_record_literal_fields() {
-    assert_faithful(
-        r"type P {
+    r"type P {
     x: i64;
     y: i64;
 }
@@ -168,13 +161,7 @@ fn main() {
     println(p.x);
 }
 ",
-    );
-}
-
-#[test]
-fn comments_around_match_arms() {
-    assert_faithful(
-        r#"fn main() {
+    r#"fn main() {
     let v = 3;
     match v {
         // zero case
@@ -187,13 +174,7 @@ fn comments_around_match_arms() {
     }
 }
 "#,
-    );
-}
-
-#[test]
-fn comments_before_closing_brace_and_between_items() {
-    assert_faithful(
-        r"fn main() {
+    r"fn main() {
     let a = 1;
     println(a);
     // dangling before close
@@ -205,26 +186,14 @@ fn other() {
     // only a comment
 }
 ",
-    );
-}
-
-#[test]
-fn comment_inside_binary_expression() {
-    assert_faithful(
-        r"fn main() {
+    r"fn main() {
     let a = 1
         // continued
         + 2;
     println(a);
 }
 ",
-    );
-}
-
-#[test]
-fn comments_around_else_branch() {
-    assert_faithful(
-        r#"fn main() {
+    r#"fn main() {
     let a = 1;
     if a > 0 {
         println("pos");
@@ -235,13 +204,7 @@ fn comments_around_else_branch() {
     }
 }
 "#,
-    );
-}
-
-#[test]
-fn comments_between_parameters() {
-    assert_faithful(
-        r"fn f(
+    r"fn f(
     a: i64, // first param
     // second param
     b: i64,
@@ -253,13 +216,7 @@ fn main() {
     println(f(1, 2));
 }
 ",
-    );
-}
-
-#[test]
-fn comments_between_enum_variants() {
-    assert_faithful(
-        r#"enum Colour {
+    r#"enum Colour {
     // warm
     Red; // hot
     // cool
@@ -275,13 +232,7 @@ fn main() {
     }
 }
 "#,
-    );
-}
-
-#[test]
-fn comments_between_actor_members_and_attributes() {
-    assert_faithful(
-        r#"actor W {
+    r#"actor W {
     var n: i64; // count
     // hook next
     #[on(start)]
@@ -302,13 +253,7 @@ fn main() {
     let _ = w.boom();
 }
 "#,
-    );
-}
-
-#[test]
-fn comment_before_method_call() {
-    assert_faithful(
-        r"fn main() {
+    r"fn main() {
     let xs = [1, 2, 3];
     let n = xs
         // count them
@@ -316,13 +261,7 @@ fn comment_before_method_call() {
     println(n);
 }
 ",
-    );
-}
-
-#[test]
-fn comment_inside_lambda_body() {
-    assert_faithful(
-        r"fn main() {
+    r"fn main() {
     let f = |x: i64| {
         // inside lambda
         x + 1
@@ -330,13 +269,7 @@ fn comment_inside_lambda_body() {
     println(f(1));
 }
 ",
-    );
-}
-
-#[test]
-fn comments_in_trait_and_impl_bodies() {
-    assert_faithful(
-        r#"trait Shape {
+    r#"trait Shape {
     // area first
     fn area(self) -> i64;
     // then name
@@ -365,24 +298,12 @@ fn main() {
     println(q.area());
 }
 "#,
-    );
-}
-
-#[test]
-fn block_comments_inside_expressions() {
-    assert_faithful(
-        r"fn main() {
+    r"fn main() {
     let a = /* inline */ 1;
     println(a /* after */);
 }
 ",
-    );
-}
-
-#[test]
-fn comment_inside_let_else_block() {
-    assert_faithful(
-        r"fn main() {
+    r"fn main() {
     let x: Option<i64> = .Some(1);
     let .Some(v) = x else {
         // bail
@@ -391,102 +312,34 @@ fn comment_inside_let_else_block() {
     println(v);
 }
 ",
-    );
-}
-
-#[test]
-fn literal_and_attribute_spellings_survive() {
-    assert_faithful(
-        "#[max_heap(64 kb)]\nactor A {\n    receive fn go() {}\n}\n\n#[resource]\n#[opaque]\ntype H {}\n\n\
+    "#[max_heap(64 kb)]\nactor A {\n    receive fn go() {}\n}\n\n#[resource]\n#[opaque]\ntype H {}\n\n\
          fn main() {\n    let a = 0x04;\n    let b = 1_000;\n    let c = 3000ms;\n    let d = \"\\u{3000}\";\n    let e = 1.0e30;\n}\n",
-    );
-}
+    r#"import r"helpers.hew";"#,
+    r#"import r"" as empty;"#,
+    r#"import r"modules\helpers.hew" as helpers;"#,
+    r#"import r"modules\" as modules;"#,
+    r#"import r"modules\n\u{41}.hew";"#,
+    r#"import r"modules/*literal*/file//name.hew";"#,
+    r#"import "modules/quoted\"name.hew" as helpers;"#,
+    r#"import "modules\\helpers.hew";"#,
+    "import r\"modules\r\nhelpers.hew\";\r\n",
 
-#[test]
-fn file_import_string_spellings_survive() {
-    for source in [
-        r#"import r"helpers.hew";"#,
-        r#"import r"" as empty;"#,
-        r#"import r"modules\helpers.hew" as helpers;"#,
-        r#"import r"modules\" as modules;"#,
-        r#"import r"modules\n\u{41}.hew";"#,
-        r#"import r"modules/*literal*/file//name.hew";"#,
-        r#"import "modules/quoted\"name.hew" as helpers;"#,
-        r#"import "modules\\helpers.hew";"#,
-        "import r\"modules\r\nhelpers.hew\";\r\n",
-    ] {
-        assert_faithful(source);
-    }
-}
-
-#[test]
-fn comments_around_file_import_strings_and_aliases_stay_anchored() {
-    for path in [r#"r"helpers.hew""#, r#""helpers.hew""#] {
-        assert_faithful(&format!(
-            "import /* path */ {path} /* alias */ as /* name */ helpers /* end */; // trailing\n\
+    "import /* path */ r\"helpers.hew\" /* alias */ as /* name */ helpers /* end */; // trailing\n\
              import r\"other.hew\";\n",
-        ));
-        assert_faithful(&format!(
-            "import // path\n    {path} // alias\n    as // name\n    helpers // end\n    ;\n",
-        ));
-    }
-}
-
-#[test]
-fn bare_actor_field_and_bare_break_keep_their_spelling() {
-    assert_faithful(
-        "actor A {\n    let name: string;\n    receive fn go() {}\n}\n\nfn main() {\n    loop {\n        match 1 {\n            1 => break,\n            _ => continue,\n        }\n    }\n}\n",
-    );
-}
-
-#[test]
-fn doc_comments_keep_their_place_among_attributes() {
-    assert_faithful(
-        "//! Module doc.\n\n#[resource]\n/// Doc after the attribute.\ntype H {}\n\n\
+    "import // path\n    r\"helpers.hew\" // alias\n    as // name\n    helpers // end\n    ;\n",
+    "import /* path */ \"helpers.hew\" /* alias */ as /* name */ helpers /* end */; // trailing\n\
+             import r\"other.hew\";\n",
+    "import // path\n    \"helpers.hew\" // alias\n    as // name\n    helpers // end\n    ;\n",
+    "actor A {\n    let name: string;\n    receive fn go() {}\n}\n\nfn main() {\n    loop {\n        match 1 {\n            1 => break,\n            _ => continue,\n        }\n    }\n}\n",
+    "//! Module doc.\n\n#[resource]\n/// Doc after the attribute.\ntype H {}\n\n\
          /// Doc before the attribute.\n#[test]\nfn t() {}\n\n\
          actor A {\n    #[on(start)]\n    /// Hook doc.\n    fn started() {}\n}\n",
-    );
-}
-
-#[test]
-fn comments_between_record_fields() {
-    assert_faithful(
-        "type Pair {\n    // the left side\n    left: i64;\n    /// The right side.\n    right: i64; // trailing\n    // end of record\n}\n\nfn main() {}\n",
-    );
-}
-
-#[test]
-fn comment_after_last_impl_method() {
-    assert_faithful(
-        "type Counter {\n    n: i64;\n}\n\nimpl Counter {\n    fn get(c: Counter) -> i64 {\n        c.n\n    }\n    // after the last method\n}\n\nfn main() {}\n",
-    );
-}
-
-#[test]
-fn empty_impl_body_stays_on_one_line() {
-    assert_faithful(
-        "type E {\n    code: i64;\n}\n\nimpl Error for E {}\n\nimpl Display for E {\n    // nothing yet\n}\n\nfn main() {}\n",
-    );
-}
-
-#[test]
-fn serial_attributes_and_variant_tags() {
-    assert_faithful(
-        "#[serial(case = \"camelCase\")]\ntype Account {\n    user_id: i64;\n    #[serial(key = \"type\")]\n    kind: string;\n    #[serial(skip)]\n    cached: Option<f64>;\n}\n\n#[wire]\nenum Event {\n    Joined(string) @1;\n    Moved { x: i64; } @2;\n    Left @3;\n}\n\nfn main() {}\n",
-    );
-}
-
-#[test]
-fn comments_inside_wire_declarations() {
-    assert_faithful(
-        "#[wire]\ntype Message {\n    // the id\n    id: i32 @1; // first\n    text: string @2;\n    // end of message\n}\n\n#[wire]\nenum Kind {\n    // plain\n    Plain @0;\n    Rich @1;\n    // end of kind\n}\n\nfn main() {}\n",
-    );
-}
-
-#[test]
-fn omitted_wire_tags_preserve_comments_and_reserved_clauses() {
-    assert_faithful(
-        r"#[wire]
+    "type Pair {\n    // the left side\n    left: i64;\n    /// The right side.\n    right: i64; // trailing\n    // end of record\n}\n\nfn main() {}\n",
+    "type Counter {\n    n: i64;\n}\n\nimpl Counter {\n    fn get(c: Counter) -> i64 {\n        c.n\n    }\n    // after the last method\n}\n\nfn main() {}\n",
+    "type E {\n    code: i64;\n}\n\nimpl Error for E {}\n\nimpl Display for E {\n    // nothing yet\n}\n\nfn main() {}\n",
+    "#[serial(case = \"camelCase\")]\ntype Account {\n    user_id: i64;\n    #[serial(key = \"type\")]\n    kind: string;\n    #[serial(skip)]\n    cached: Option<f64>;\n}\n\n#[wire]\nenum Event {\n    Joined(string) @1;\n    Moved { x: i64; } @2;\n    Left @3;\n}\n\nfn main() {}\n",
+    "#[wire]\ntype Message {\n    // the id\n    id: i32 @1; // first\n    text: string @2;\n    // end of message\n}\n\n#[wire]\nenum Kind {\n    // plain\n    Plain @0;\n    Rich @1;\n    // end of kind\n}\n\nfn main() {}\n",
+    r"#[wire]
 type Packet<T> where T: Serializable {
     // inferred after fixed and reserved numbers
     value: T; // payload
@@ -503,31 +356,7 @@ enum Choice<T> {
     Named { value: T; }
 }
 ",
-    );
-}
-
-#[test]
-fn wire_tags_do_not_hide_changed_numbers_or_moved_comments() {
-    let source = "#[wire]\ntype Packet {\n    value: i64; // payload\n    fixed: i64 @2;\n}\n";
-    let formatted = format_source(source, &parse(source).program);
-    assert!(check(source, &formatted).is_ok());
-    assert!(matches!(
-        check(source, &formatted.replace("fixed: i64 @2", "fixed: i64 @3")),
-        Err(FidelityError::AstChanged)
-    ));
-    let moved = formatted
-        .replace("; // payload", ";")
-        .replace("fixed: i64 @2;", "fixed: i64 @2; // payload");
-    assert!(matches!(
-        check(source, &moved),
-        Err(FidelityError::TraceChanged { .. })
-    ));
-}
-
-#[test]
-fn trailing_comment_on_last_argument_and_element() {
-    assert_faithful(
-        r"fn f(a: i64, b: i64) -> i64 {
+    r"fn f(a: i64, b: i64) -> i64 {
     a + b
 }
 
@@ -543,13 +372,7 @@ fn main() {
     println(x + xs.len());
 }
 ",
-    );
-}
-
-#[test]
-fn trailing_comment_on_last_parameter_and_field() {
-    assert_faithful(
-        r"fn f(
+    r"fn f(
     a: i64,
     b: i64, // last param
 ) -> i64 {
@@ -569,13 +392,7 @@ fn main() {
     println(f(p.x, p.y));
 }
 ",
-    );
-}
-
-#[test]
-fn comment_between_closing_brace_and_else() {
-    assert_faithful(
-        r#"fn main() {
+    r#"fn main() {
     let a = 1;
     if a > 0 {
         println("pos");
@@ -586,13 +403,7 @@ fn comment_between_closing_brace_and_else() {
     }
 }
 "#,
-    );
-}
-
-#[test]
-fn comment_between_loop_header_and_brace() {
-    assert_faithful(
-        r#"fn main() {
+    r#"fn main() {
     var c = 3;
     while c > 0 /* still going */ {
         c = c - 1;
@@ -605,13 +416,7 @@ fn comment_between_loop_header_and_brace() {
     }
 }
 "#,
-    );
-}
-
-#[test]
-fn comments_in_signature_and_where_clause() {
-    assert_faithful(
-        r"fn f(a: i64) /* returns */ -> i64 {
+    r"fn f(a: i64) /* returns */ -> i64 {
     a
 }
 
@@ -626,13 +431,7 @@ fn main() {
     println(f(1));
 }
 ",
-    );
-}
-
-#[test]
-fn comments_inside_import_selection() {
-    assert_faithful(
-        r"import std.fs; // files
+    r"import std.fs; // files
 // the next import
 import std.{
     // time next
@@ -641,13 +440,7 @@ import std.{
 
 fn main() {}
 ",
-    );
-}
-
-#[test]
-fn comments_around_or_patterns_and_guards() {
-    assert_faithful(
-        r#"fn main() {
+    r#"fn main() {
     let v = 3;
     match v {
         1 // one
@@ -659,13 +452,7 @@ fn comments_around_or_patterns_and_guards() {
     }
 }
 "#,
-    );
-}
-
-#[test]
-fn comment_after_trailing_record_base() {
-    assert_faithful(
-        r"type P {
+    r"type P {
     x: i64;
     y: i64;
 }
@@ -678,26 +465,14 @@ fn main() {
     println(f(P { x: 0, y: 0 }).y);
 }
 ",
-    );
-}
-
-#[test]
-fn comment_before_statement_semicolon() {
-    assert_faithful(
-        r"fn main() {
+    r"fn main() {
     let a = 1 // a note
     ;
     let c = a /* mid */ ;
     println(a + c);
 }
 ",
-    );
-}
-
-#[test]
-fn comment_inside_empty_argument_list() {
-    assert_faithful(
-        r"fn f() -> i64 {
+    r"fn f() -> i64 {
     1
 }
 
@@ -711,13 +486,7 @@ fn main() {
     println(x + xs.len());
 }
 ",
-    );
-}
-
-#[test]
-fn comment_before_supervisor_strategy() {
-    assert_faithful(
-        r"actor Ping {
+    r"actor Ping {
     receive fn ping() {}
 }
 
@@ -730,13 +499,7 @@ supervisor App {
 
 fn main() {}
 ",
-    );
-}
-
-#[test]
-fn comments_between_machine_members() {
-    assert_faithful(
-        r"machine Door {
+    r"machine Door {
     // Input-event vocabulary
     events {
         Open;
@@ -752,13 +515,7 @@ fn comments_between_machine_members() {
 
 fn main() {}
 ",
-    );
-}
-
-#[test]
-fn spec_machine_with_trailing_comments_on_rules() {
-    assert_faithful(
-        r#"machine Session {
+    r#"machine Session {
     events {
         Open;
         Authed;
@@ -792,7 +549,48 @@ fn spec_machine_with_trailing_comments_on_rules() {
     default { state }
 }
 "#,
-    );
+];
+
+#[test]
+fn comment_seed_programs_are_faithful() {
+    for seed in COMMENT_SEEDS {
+        assert_faithful(seed);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(4))]
+
+    #[test]
+    fn comments_at_token_gaps_are_faithful(gap in proptest::arbitrary::any::<proptest::sample::Index>()) {
+        for seed in COMMENT_SEEDS {
+            let tokens = hew_lexer::lex(seed);
+            let at = tokens.get(gap.index(tokens.len() + 1))
+                .map_or(seed.len(), |(_, span)| span.start);
+            let mut source = (*seed).to_owned();
+            source.insert_str(at, " /* gap */ ");
+            assert_faithful(&source);
+        }
+    }
+}
+
+#[test]
+fn wire_tags_do_not_hide_changed_numbers_or_moved_comments() {
+    let source = "#[wire]\ntype Packet {\n    value: i64; // payload\n    fixed: i64 @2;\n}\n";
+    let formatted = format_source(source, &parse(source).program);
+    assert!(check(source, &formatted).is_ok());
+    assert!(matches!(
+        check(source, &formatted.replace("fixed: i64 @2", "fixed: i64 @3")),
+        Err(FidelityError::AstChanged)
+    ));
+    let moved = formatted
+        .replace("; // payload", ";")
+        .replace("fixed: i64 @2;", "fixed: i64 @2; // payload");
+    assert!(matches!(
+        check(source, &moved),
+        Err(FidelityError::TraceChanged { .. })
+    ));
 }
 
 // The lexer is the one source of comments, so text inside raw strings,
@@ -1159,8 +957,8 @@ fn adjacent_block_comments_share_the_closing_line() {
 #[test]
 fn grouped_operands_and_types_keep_their_source_delimiters() {
     for source in [
-        "const N: i64 = 3 * (1 + 2,);",
-        "const N: i64 = ((1 + 2, /* grouped */),) * 3;",
+        "const N: i64 = 3 * (1 + 2);",
+        "const N: i64 = ((1 + 2 /* grouped */)) * 3;",
         "type Scalar = (i64);",
         "fn echo(x: (i64)) -> ((i64)) { x }",
         "type Holder { values: Vec<(i64)>; }",
@@ -1185,4 +983,27 @@ fn declarations_keep_source_attributes_and_the_written_extern_abi() {
     ] {
         assert_faithful(source);
     }
+}
+
+#[test]
+fn supervisor_clauses_keep_their_place_and_doc_comments() {
+    let source = r"actor Ping {
+    receive fn ping() {}
+}
+
+/// The application tree.
+supervisor App {
+    /// The first worker.
+    child a: Ping;
+    /// Restart every child together.
+    strategy: one_for_all;
+    intensity: 3 within 5s; // a tight budget
+    child b: Ping;
+}
+
+fn main() {}
+";
+    assert_faithful(source);
+    let formatted = format_source(source, &parse(source).program);
+    assert_eq!(formatted, source, "a formatted supervisor changes");
 }

@@ -47,7 +47,17 @@ pub(super) fn common_integer_type(a: &Ty, b: &Ty, ptr_width: u8) -> Option<Ty> {
     }
 }
 
+/// Resolve the common numeric type for two operands or branch values, or
+/// `None` when they cannot combine. Integers follow [`common_integer_type`];
+/// floats meet at the wider float; an integer meets a float only when one side
+/// is still an open literal.
 pub(super) fn common_numeric_type(a: &Ty, b: &Ty, ptr_width: u8) -> Option<Ty> {
+    let concrete_mix = |int: &Ty, float: &Ty| {
+        integer_type_info(int, ptr_width).is_some() && float.is_float() && !float.is_float_literal()
+    };
+    if concrete_mix(a, b) || concrete_mix(b, a) {
+        return None;
+    }
     if a.is_float() && b.is_float() {
         if *a == Ty::F64 || *b == Ty::F64 {
             Some(Ty::F64)
@@ -359,7 +369,23 @@ impl Checker {
                 _ => Ty::generator(yields, returns),
             };
         }
-        if then_resolved.is_numeric() && else_resolved.is_numeric() {
+        // A literal branch takes the other branch's type, and two concrete
+        // numeric types join only when equal, as `match` arms and bindings do.
+        match (
+            then_resolved.is_numeric_literal(),
+            else_resolved.is_numeric_literal(),
+        ) {
+            (true, false) if else_resolved.is_numeric() => {
+                self.expect_type(&else_resolved, &then_resolved, span);
+                return self.subst.resolve(&else_resolved);
+            }
+            (false, true) if then_resolved.is_numeric() => {
+                self.expect_type(&then_resolved, &else_resolved, span);
+                return self.subst.resolve(&then_resolved);
+            }
+            _ => {}
+        }
+        if then_resolved.is_numeric_literal() && else_resolved.is_numeric_literal() {
             if let Some(common_ty) =
                 common_numeric_type(&then_resolved, &else_resolved, self.pointer_width())
             {
@@ -558,11 +584,9 @@ impl Checker {
                 }
             }
         }
-        // Integer width mismatch: emit a targeted diagnostic that names both
-        // widths and directs the user to an explicit `as` cast.  This covers
-        // same-sign widening (i32 → i64) and narrowing alike.  Neither is
-        // allowed implicitly; the LLVM IR verifier rejects the silent widen.
-        if actual_resolved.is_integer() && expected_resolved.is_integer() {
+        // A numeric mismatch names both types and the cast that converts
+        // between them. No numeric conversion is implicit, widening included.
+        if expected_resolved.is_numeric() && actual_resolved.is_numeric() {
             self.report_error(
                 TypeErrorKind::Mismatch {
                     expected: expected_resolved.user_facing().to_string(),
@@ -576,21 +600,6 @@ impl Checker {
                     expected_resolved.user_facing(),
                 ),
             );
-            return;
-        }
-        if expected_resolved.is_numeric() && actual_resolved.is_numeric() {
-            self.report_error(
-                    TypeErrorKind::Mismatch {
-                        expected: expected_resolved.user_facing().to_string(),
-                        actual: actual_resolved.user_facing().to_string(),
-                    },
-                    span,
-                    format!(
-                        "implicit numeric coercion from `{}` to `{}` is not allowed; use an explicit conversion",
-                        actual_resolved.user_facing(),
-                        expected_resolved.user_facing()
-                    ),
-                );
             return;
         }
         self.report_type_mismatch(&expected_resolved, &actual_resolved, span);

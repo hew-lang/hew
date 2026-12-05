@@ -1,0 +1,53 @@
+// A `Vec` is a value: a callee works on its own copy, so a change reaches the
+// caller only through a returned value. Enums with payloads compare by
+// variant and then by payload.
+
+enum Shape {
+    Circle(f64);
+    Rect { w: i64; h: i64; }
+    Empty;
+}
+
+fn append_local(var items: Vec<i64>) -> i64 {
+    items.push(99);
+    items.len()
+}
+
+fn with_item(var items: Vec<i64>, item: i64) -> Vec<i64> {
+    items.push(item);
+    items
+}
+
+fn main() {
+    let original = [1, 2, 3];
+    let seen = append_local(original);
+    println(f"{seen} {original.len()}");
+
+    let grown = with_item(original, 4);
+    println(f"{original.len()} {grown.len()} {grown[3]}");
+
+    var copy = original;
+    copy[0] = 100;
+    println(f"{original[0]} {copy[0]}");
+
+    var counts: HashMap<string, i64> = {"a": 1};
+    var snapshot = counts;
+    snapshot.insert("b", 2);
+    counts.insert("a", 5);
+    let kept = snapshot.get("a") ?? 0;
+    println(f"{counts.len()} {snapshot.len()} {kept}");
+
+    let circle: Shape = .Circle(1.5);
+    let same_circle: Shape = .Circle(1.5);
+    let bigger: Shape = .Circle(2.0);
+    let rect: Shape = Shape.Rect { w: 1, h: 2 };
+    let turned: Shape = Shape.Rect { w: 2, h: 1 };
+    let empty: Shape = .Empty;
+    println(f"{circle == same_circle} {circle == bigger} {circle != bigger}");
+    let same_rect: Shape = Shape.Rect { w: 1, h: 2 };
+    println(f"{rect == same_rect} {rect == turned} {circle == rect} {empty == Shape.Empty}");
+
+    let left: Vec<Option<string>> = [.Some("x"), .None];
+    let right: Vec<Option<string>> = [.Some("x"), .None];
+    println(f"{left == right}");
+}

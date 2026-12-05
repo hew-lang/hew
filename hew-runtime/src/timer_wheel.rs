@@ -904,61 +904,13 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicI32, Ordering};
 
-    /// Per-test fire counter passed through the timer callback's `data`
-    /// pointer. Using a callback-local counter instead of a shared `static`
-    /// keeps each test's fire count isolated: the timer callbacks run under a
-    /// parallel test runner, so a module-global counter let a sibling test's
-    /// fire (`schedule_and_tick_immediate`) leak into `cancel_prevents_firing`
-    /// and flip its `== 0` assertion (a pre-existing cross-test race).
+    /// Each callback borrows a counter owned by its test.
     unsafe extern "C" fn test_cb(data: *mut c_void) {
         if !data.is_null() {
             // SAFETY: every scheduler in these tests passes a pointer to a
             // live `AtomicI32` that outlives the tick that fires the callback.
             let counter = unsafe { &*data.cast::<AtomicI32>() };
             counter.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
-    #[test]
-    fn schedule_and_tick_immediate() {
-        let fire_count = AtomicI32::new(0);
-        let data = (&raw const fire_count).cast::<c_void>().cast_mut();
-        // SAFETY: standard lifecycle calls.
-        unsafe {
-            let tw = hew_timer_wheel_new();
-            assert!(!tw.is_null());
-            hew_timer_wheel_schedule(tw, 1, test_cb, data);
-            // Tick the wheel past the 1ms deadline.
-            let fired = timer_wheel_tick_to(tw, crate::clock::hew_now_ms().saturating_add(5));
-            assert!(fired >= 1);
-            assert!(fire_count.load(Ordering::SeqCst) >= 1);
-            hew_timer_wheel_free(tw);
-        }
-    }
-
-    #[test]
-    fn cancel_prevents_firing() {
-        let fire_count = AtomicI32::new(0);
-        let data = (&raw const fire_count).cast::<c_void>().cast_mut();
-        // SAFETY: standard lifecycle calls.
-        unsafe {
-            let tw = hew_timer_wheel_new();
-            let h = hew_timer_wheel_schedule_handle(tw, 0, test_cb, data);
-            hew_timer_wheel_cancel(tw, h.entry, h.generation);
-            let fired = hew_timer_wheel_tick(tw);
-            assert_eq!(fired, 0);
-            assert_eq!(fire_count.load(Ordering::SeqCst), 0);
-            hew_timer_wheel_free(tw);
-        }
-    }
-
-    #[test]
-    fn next_deadline_empty() {
-        // SAFETY: standard lifecycle calls.
-        unsafe {
-            let tw = hew_timer_wheel_new();
-            assert_eq!(hew_timer_wheel_next_deadline_ms(tw), -1);
-            hew_timer_wheel_free(tw);
         }
     }
 
@@ -997,131 +949,11 @@ mod tests {
         }
     }
 
-    fn make_entry_at(deadline_ms: u64) -> *mut HewTimerEntry {
-        Box::into_raw(Box::new(HewTimerEntry {
-            deadline_ms,
-            fraction_ns: 0,
-            generation: 1,
-            cb: None,
-            data: ptr::null_mut(),
-            cancelled: 0,
-            next: ptr::null_mut(),
-        }))
-    }
-
-    fn count_list(mut head: *mut HewTimerEntry) -> usize {
-        let mut n = 0;
-        while !head.is_null() {
-            n += 1;
-            // SAFETY: head is a valid entry in a test-owned list.
-            unsafe {
-                head = (*head).next;
-            }
-        }
-        n
-    }
-
-    fn collect_deadlines(mut head: *mut HewTimerEntry) -> Vec<u64> {
-        let mut out = Vec::new();
-        while !head.is_null() {
-            // SAFETY: head is a valid entry in a test-owned list.
-            unsafe {
-                out.push((*head).deadline_ms);
-                head = (*head).next;
-            }
-        }
-        out
-    }
-
-    fn free_wheel(w: &mut WheelInner) {
-        for slot in &mut w.l0 {
-            free_entry_list(*slot);
-            *slot = ptr::null_mut();
-        }
-        for slot in &mut w.l1 {
-            free_entry_list(*slot);
-            *slot = ptr::null_mut();
-        }
-        free_entry_list(w.overflow);
-        w.overflow = ptr::null_mut();
-    }
-
     /// Construct a `HewTimerWheel` at a fixed time, bypassing `hew_now_ms`.
     fn make_timer_wheel(current_ms: u64) -> *mut HewTimerWheel {
         Box::into_raw(Box::new(HewTimerWheel {
-            inner: Mutex::new(WheelInner {
-                l0: [ptr::null_mut(); L0_SIZE],
-                l1: [ptr::null_mut(); L1_SIZE],
-                overflow: ptr::null_mut(),
-                current_ms,
-                current_fraction_ns: 0,
-                next_generation: 1,
-            }),
+            inner: Mutex::new(make_wheel_at(current_ms)),
         }))
-    }
-
-    // ── insert_entry: level placement ─────────────────────────────────
-
-    #[test]
-    fn past_due_absolute_deadline_fires_once_on_next_tick() {
-        let fire_count = AtomicI32::new(0);
-        let data = (&raw const fire_count).cast::<c_void>().cast_mut();
-        let tw = make_timer_wheel(1_000);
-
-        // SAFETY: `tw` is test-owned and `data` outlives every tick below.
-        unsafe {
-            let handle = timer_wheel_schedule_at_handle(tw, 900, test_cb, data);
-            assert!(!handle.entry.is_null());
-
-            assert_eq!(timer_wheel_tick_to(tw, 1_001), 1);
-            assert_eq!(fire_count.load(Ordering::SeqCst), 1);
-            assert_eq!(timer_wheel_tick_to(tw, 1_002), 0);
-            assert_eq!(fire_count.load(Ordering::SeqCst), 1);
-
-            hew_timer_wheel_free(tw);
-        }
-    }
-
-    #[test]
-    fn zero_delay_fires_on_next_tick_without_l0_wrap() {
-        let fire_count = AtomicI32::new(0);
-        let data = (&raw const fire_count).cast::<c_void>().cast_mut();
-
-        // SAFETY: the wheel is test-owned and `data` outlives every tick below.
-        unsafe {
-            let tw = hew_timer_wheel_new();
-            let handle = hew_timer_wheel_schedule_handle(tw, 0, test_cb, data);
-            assert!(!handle.entry.is_null());
-
-            let now = now_for_wheel();
-            assert!((*handle.entry).deadline() <= now);
-            assert_eq!(timer_wheel_tick_at(tw, now), 1);
-            assert_eq!(fire_count.load(Ordering::SeqCst), 1);
-            assert_eq!(timer_wheel_tick_to(tw, now.millis.saturating_add(255)), 0);
-            assert_eq!(fire_count.load(Ordering::SeqCst), 1);
-
-            hew_timer_wheel_free(tw);
-        }
-    }
-
-    #[test]
-    fn l1_deadline_on_l0_boundary_fires_in_that_tick() {
-        let fire_count = AtomicI32::new(0);
-        let data = (&raw const fire_count).cast::<c_void>().cast_mut();
-        let tw = make_timer_wheel(0);
-
-        // SAFETY: `tw` is test-owned and `data` outlives the synchronous tick.
-        unsafe {
-            let handle = timer_wheel_schedule_at_handle(tw, L1_MS, test_cb, data);
-            assert!(!handle.entry.is_null());
-
-            assert_eq!(timer_wheel_tick_to(tw, L1_MS - 1), 0);
-            assert_eq!(fire_count.load(Ordering::SeqCst), 0);
-            assert_eq!(timer_wheel_tick_to(tw, L1_MS), 1);
-            assert_eq!(fire_count.load(Ordering::SeqCst), 1);
-
-            hew_timer_wheel_free(tw);
-        }
     }
 
     #[test]
@@ -1162,328 +994,6 @@ mod tests {
     }
 
     #[test]
-    fn insert_zero_delta_lands_in_l0() {
-        let mut w = make_wheel_at(0);
-        let e = make_entry_at(0);
-        insert_entry(&mut w, e);
-        assert_eq!(count_list(w.l0[0]), 1);
-        free_wheel(&mut w);
-    }
-
-    #[test]
-    fn insert_small_delta_lands_in_l0() {
-        let mut w = make_wheel_at(0);
-        let e = make_entry_at(100);
-        insert_entry(&mut w, e);
-        assert_eq!(count_list(w.l0[100]), 1);
-        free_wheel(&mut w);
-    }
-
-    #[test]
-    fn insert_l0_max_boundary() {
-        let mut w = make_wheel_at(0);
-        let e = make_entry_at(255);
-        insert_entry(&mut w, e);
-        assert_eq!(count_list(w.l0[255]), 1);
-        for slot in &w.l1 {
-            assert!((*slot).is_null());
-        }
-        assert!(w.overflow.is_null());
-        free_wheel(&mut w);
-    }
-
-    #[test]
-    fn insert_l1_min_boundary() {
-        let mut w = make_wheel_at(0);
-        let e = make_entry_at(256);
-        insert_entry(&mut w, e);
-        // slot = (256 / 256) % 64 = 1
-        assert_eq!(count_list(w.l1[1]), 1);
-        for slot in &w.l0 {
-            assert!((*slot).is_null());
-        }
-        free_wheel(&mut w);
-    }
-
-    #[test]
-    fn insert_l1_max_boundary() {
-        let mut w = make_wheel_at(0);
-        let e = make_entry_at(16383);
-        insert_entry(&mut w, e);
-        // slot = (16383 / 256) % 64 = 63
-        assert_eq!(count_list(w.l1[63]), 1);
-        assert!(w.overflow.is_null());
-        free_wheel(&mut w);
-    }
-
-    #[test]
-    fn insert_overflow_min_boundary() {
-        let mut w = make_wheel_at(0);
-        let e = make_entry_at(16384);
-        insert_entry(&mut w, e);
-        assert_eq!(count_list(w.overflow), 1);
-        for slot in &w.l0 {
-            assert!((*slot).is_null());
-        }
-        for slot in &w.l1 {
-            assert!((*slot).is_null());
-        }
-        free_wheel(&mut w);
-    }
-
-    #[test]
-    fn insert_overflow_large_delta() {
-        let mut w = make_wheel_at(0);
-        let e = make_entry_at(100_000);
-        insert_entry(&mut w, e);
-        assert_eq!(count_list(w.overflow), 1);
-        free_wheel(&mut w);
-    }
-
-    #[test]
-    fn multiple_entries_same_l0_slot() {
-        let mut w = make_wheel_at(0);
-        insert_entry(&mut w, make_entry_at(42));
-        insert_entry(&mut w, make_entry_at(42));
-        assert_eq!(count_list(w.l0[42]), 2);
-        free_wheel(&mut w);
-    }
-
-    #[test]
-    fn overflow_sorted_by_deadline() {
-        let mut w = make_wheel_at(0);
-        insert_entry(&mut w, make_entry_at(30_000));
-        insert_entry(&mut w, make_entry_at(20_000));
-        insert_entry(&mut w, make_entry_at(25_000));
-        assert_eq!(collect_deadlines(w.overflow), vec![20_000, 25_000, 30_000]);
-        free_wheel(&mut w);
-    }
-
-    #[test]
-    fn insert_with_nonzero_current_ms() {
-        let mut w = make_wheel_at(1000);
-        let e = make_entry_at(1050); // delta = 50 → L0, slot = 1050 & 255 = 26
-        insert_entry(&mut w, e);
-        assert_eq!(count_list(w.l0[26]), 1);
-        free_wheel(&mut w);
-    }
-
-    // ── collect_expired_entries ────────────────────────────────────────
-
-    #[test]
-    fn collect_expired_fires_due_entries() {
-        let e2 = make_entry_at(15);
-        let e1 = make_entry_at(5);
-        // SAFETY: building a test list; both entries are valid.
-        unsafe {
-            (*e1).next = e2;
-        }
-        let mut slot_head = e1;
-
-        let mut expired = Vec::new();
-        collect_expired_entries(&raw mut slot_head, 5, &mut expired);
-        assert_eq!(expired.len(), 1); // deadline 5 ≤ now(5)
-        assert_eq!(count_list(slot_head), 1); // deadline 15 stays
-
-        for e in expired {
-            // SAFETY: freeing collected entries.
-            unsafe {
-                drop(Box::from_raw(e.raw));
-            }
-        }
-        free_entry_list(slot_head);
-    }
-
-    #[test]
-    fn collect_expired_leaves_future_entries() {
-        let e = make_entry_at(100);
-        let mut slot_head = e;
-
-        let mut expired = Vec::new();
-        collect_expired_entries(&raw mut slot_head, 50, &mut expired);
-        assert!(expired.is_empty());
-        assert_eq!(count_list(slot_head), 1);
-        free_entry_list(slot_head);
-    }
-
-    #[test]
-    fn collect_expired_mixed_deadlines() {
-        // Three entries: 5 (due), 10 (due at boundary), 20 (future). now = 10.
-        let e3 = make_entry_at(20);
-        let e2 = make_entry_at(10);
-        let e1 = make_entry_at(5);
-        // SAFETY: building a test list.
-        unsafe {
-            (*e1).next = e2;
-            (*e2).next = e3;
-        }
-        let mut slot_head = e1;
-
-        let mut expired = Vec::new();
-        collect_expired_entries(&raw mut slot_head, 10, &mut expired);
-        assert_eq!(expired.len(), 2);
-        assert_eq!(count_list(slot_head), 1);
-        // SAFETY: reading the remaining entry's deadline.
-        unsafe {
-            assert_eq!((*slot_head).deadline_ms, 20);
-        }
-
-        for e in expired {
-            // SAFETY: freeing collected entries.
-            unsafe {
-                drop(Box::from_raw(e.raw));
-            }
-        }
-        free_entry_list(slot_head);
-    }
-
-    #[test]
-    fn collect_expired_cancelled_entry_still_collected() {
-        let e = make_entry_at(5);
-        // SAFETY: setting cancelled flag on a test-owned entry.
-        unsafe {
-            (*e).cancelled = 1;
-        }
-        let mut slot_head = e;
-
-        let mut expired = Vec::new();
-        collect_expired_entries(&raw mut slot_head, 10, &mut expired);
-        // Cancelled entries are still unlinked; caller decides whether to fire.
-        assert_eq!(expired.len(), 1);
-        assert_eq!(expired[0].cancelled, 1);
-
-        for e in expired {
-            // SAFETY: freeing collected entries.
-            unsafe {
-                drop(Box::from_raw(e.raw));
-            }
-        }
-    }
-
-    // ── cascade ───────────────────────────────────────────────────────
-
-    #[test]
-    fn cascade_l1_to_l0_redistributes() {
-        let mut w = make_wheel_at(256);
-        // Entry deadline 300 in L1 slot 1 → after cascade, delta = 44 → L0 slot 44.
-        let e = make_entry_at(300);
-        w.l1[1] = e;
-
-        cascade_l1_to_l0(&mut w);
-        assert!(w.l1[1].is_null());
-        assert_eq!(count_list(w.l0[44]), 1);
-        free_wheel(&mut w);
-    }
-
-    #[test]
-    fn cascade_overflow_moves_entries_in_range() {
-        let mut w = make_wheel_at(0);
-        let e3 = make_entry_at(40_000);
-        let e2 = make_entry_at(20_000);
-        let e1 = make_entry_at(16_384);
-        // SAFETY: building a sorted overflow list.
-        unsafe {
-            (*e1).next = e2;
-            (*e2).next = e3;
-        }
-        w.overflow = e1;
-        w.current_ms = 16_384;
-
-        cascade_overflow(&mut w);
-        // max_deadline = 32768. e1,e2 < 32768 → cascaded. e3 stays.
-        assert_eq!(count_list(w.overflow), 1);
-        // SAFETY: reading remaining overflow entry.
-        unsafe {
-            assert_eq!((*w.overflow).deadline_ms, 40_000);
-        }
-        // e1 (16384): delta=0 → L0 slot 0. e2 (20000): delta=3616 → L1 slot 14.
-        assert_eq!(count_list(w.l0[0]), 1);
-        assert_eq!(count_list(w.l1[14]), 1);
-        free_wheel(&mut w);
-    }
-
-    // ── Absolute schedule + next_deadline (controlled time) ─────────────
-
-    #[test]
-    fn schedule_at_lands_in_l0() {
-        // SAFETY: using make_timer_wheel for deterministic time.
-        unsafe {
-            let tw = make_timer_wheel(1000);
-            timer_wheel_schedule_at_handle(tw, 1_050, test_cb, ptr::null_mut());
-            // deadline = 1050, slot = 1050 & 255 = 26
-            let w = (*tw).inner.lock().unwrap();
-            assert_eq!(count_list(w.l0[26]), 1);
-            drop(w);
-            hew_timer_wheel_free(tw);
-        }
-    }
-
-    #[test]
-    fn schedule_at_lands_in_l1() {
-        // SAFETY: using make_timer_wheel for deterministic time.
-        unsafe {
-            let tw = make_timer_wheel(1000);
-            timer_wheel_schedule_at_handle(tw, 1_500, test_cb, ptr::null_mut());
-            // deadline = 1500, delta = 500 → L1 slot = (1500 / 256) % 64 = 5
-            let w = (*tw).inner.lock().unwrap();
-            assert_eq!(count_list(w.l1[5]), 1);
-            drop(w);
-            hew_timer_wheel_free(tw);
-        }
-    }
-
-    #[test]
-    fn next_deadline_returns_soonest_timer() {
-        // SAFETY: using make_timer_wheel for deterministic time.
-        unsafe {
-            let tw = make_timer_wheel(1000);
-            timer_wheel_schedule_at_handle(tw, 1_100, test_cb, ptr::null_mut());
-            timer_wheel_schedule_at_handle(tw, 1_050, test_cb, ptr::null_mut());
-            timer_wheel_schedule_at_handle(tw, 1_200, test_cb, ptr::null_mut());
-            assert_eq!(hew_timer_wheel_next_deadline_ms(tw), 50);
-            hew_timer_wheel_free(tw);
-        }
-    }
-
-    #[test]
-    fn next_deadline_skips_cancelled_entries() {
-        // SAFETY: using make_timer_wheel for deterministic time.
-        unsafe {
-            let tw = make_timer_wheel(1000);
-            let h = timer_wheel_schedule_at_handle(tw, 1_010, test_cb, ptr::null_mut());
-            timer_wheel_schedule_at_handle(tw, 1_100, test_cb, ptr::null_mut());
-            hew_timer_wheel_cancel(tw, h.entry, h.generation);
-            assert_eq!(hew_timer_wheel_next_deadline_ms(tw), 100);
-            hew_timer_wheel_free(tw);
-        }
-    }
-
-    #[test]
-    fn next_deadline_all_cancelled_returns_minus_one() {
-        // SAFETY: using make_timer_wheel for deterministic time.
-        unsafe {
-            let tw = make_timer_wheel(0);
-            let h1 = timer_wheel_schedule_at_handle(tw, 10, test_cb, ptr::null_mut());
-            let h2 = timer_wheel_schedule_at_handle(tw, 500, test_cb, ptr::null_mut());
-            hew_timer_wheel_cancel(tw, h1.entry, h1.generation);
-            hew_timer_wheel_cancel(tw, h2.entry, h2.generation);
-            assert_eq!(hew_timer_wheel_next_deadline_ms(tw), -1);
-            hew_timer_wheel_free(tw);
-        }
-    }
-
-    #[test]
-    fn next_deadline_l1_when_l0_empty() {
-        // SAFETY: using make_timer_wheel for deterministic time.
-        unsafe {
-            let tw = make_timer_wheel(1000);
-            timer_wheel_schedule_at_handle(tw, 1_500, test_cb, ptr::null_mut());
-            assert_eq!(hew_timer_wheel_next_deadline_ms(tw), 500);
-            hew_timer_wheel_free(tw);
-        }
-    }
-
-    #[test]
     fn next_deadline_finds_uncascaded_l1_entry_before_l0_entry() {
         // The 1 045 ms entry lands in L1 from cursor 0 and stays there until
         // the cursor crosses 1 024; the 1 050 ms entry lands in L0 from cursor
@@ -1500,39 +1010,18 @@ mod tests {
     }
 
     #[test]
-    fn next_deadline_overflow_when_l0_l1_empty() {
-        // SAFETY: using make_timer_wheel for deterministic time.
-        unsafe {
-            let tw = make_timer_wheel(1000);
-            timer_wheel_schedule_at_handle(tw, 21_000, test_cb, ptr::null_mut());
-            assert_eq!(hew_timer_wheel_next_deadline_ms(tw), 20_000);
-            hew_timer_wheel_free(tw);
-        }
-    }
-
-    #[test]
     fn free_cleans_all_levels() {
-        // Schedule entries across L0, L1, and overflow, then free.
-        // SAFETY: standard lifecycle; leak would be caught by Miri/ASAN.
+        let count = AtomicI32::new(0);
+        let data = std::ptr::from_ref(&count).cast_mut().cast();
+        // SAFETY: the wheel is freed while the callback counter is still live.
         unsafe {
             let tw = make_timer_wheel(0);
-            timer_wheel_schedule_at_handle(tw, 10, test_cb, ptr::null_mut());
-            timer_wheel_schedule_at_handle(tw, 500, test_cb, ptr::null_mut());
-            timer_wheel_schedule_at_handle(tw, 20_000, test_cb, ptr::null_mut());
+            for deadline in [10, 500, 20_000] {
+                timer_wheel_schedule_at_handle(tw, deadline, test_cb, data);
+            }
             hew_timer_wheel_free(tw);
         }
-    }
-
-    #[test]
-    fn cancel_idempotent() {
-        // SAFETY: double-cancel must not panic.
-        unsafe {
-            let tw = make_timer_wheel(0);
-            let h = timer_wheel_schedule_at_handle(tw, 100, test_cb, ptr::null_mut());
-            hew_timer_wheel_cancel(tw, h.entry, h.generation);
-            hew_timer_wheel_cancel(tw, h.entry, h.generation);
-            hew_timer_wheel_free(tw);
-        }
+        assert_eq!(count.load(Ordering::SeqCst), 0);
     }
 
     #[test]
@@ -1613,39 +1102,6 @@ mod tests {
     }
 
     #[test]
-    fn next_deadline_past_due_returns_zero() {
-        // Entry with deadline already in the past relative to current_ms.
-        // SAFETY: using make_timer_wheel for deterministic time.
-        unsafe {
-            let tw = make_timer_wheel(500);
-            // An elapsed deadline is clamped to the wheel cursor.
-            timer_wheel_schedule_at_handle(tw, 499, test_cb, ptr::null_mut());
-            // earliest == current_ms → remaining = 0
-            assert_eq!(hew_timer_wheel_next_deadline_ms(tw), 0);
-            hew_timer_wheel_free(tw);
-        }
-    }
-
-    #[test]
-    fn next_deadline_compares_levels_whose_ranges_overlap() {
-        // SAFETY: this fixture owns the wheel and uses inert callbacks.
-        unsafe {
-            let tw = make_timer_wheel(0);
-            timer_wheel_schedule_at_handle(tw, 300, test_cb, ptr::null_mut());
-            timer_wheel_schedule_at_handle(tw, 20_000, test_cb, ptr::null_mut());
-            // Near the second-level timer, a first-level one is later.
-            timer_wheel_tick_to(tw, 255);
-            timer_wheel_schedule_at_handle(tw, 455, test_cb, ptr::null_mut());
-            assert_eq!(hew_timer_wheel_next_deadline_ms(tw), 45);
-            // Near the overflow timer, a second-level one is later.
-            assert_eq!(timer_wheel_tick_to(tw, 15_000), 2);
-            timer_wheel_schedule_at_handle(tw, 25_000, test_cb, ptr::null_mut());
-            assert_eq!(hew_timer_wheel_next_deadline_ms(tw), 5_000);
-            hew_timer_wheel_free(tw);
-        }
-    }
-
-    #[test]
     fn next_deadline_after_large_gap_orders_l1_rotation_correctly() {
         // SAFETY: this fixture owns the wheel and uses inert callbacks.
         let (next, fired) = unsafe {
@@ -1661,72 +1117,287 @@ mod tests {
         assert_eq!(next, 490);
     }
 
-    // Independent absolute-nanosecond oracle, exercising bucket rollover,
-    // cancellation, cascades and overflow with arbitrary fractional deadlines,
-    // each registered at an arbitrary cursor.
     #[cfg(not(target_arch = "wasm32"))]
     mod failure_properties {
         use super::*;
+        use crate::deterministic::{hew_simtime_advance_ms, hew_simtime_enable};
         use proptest::prelude::*;
 
-        unsafe extern "C" fn count(data: *mut c_void) {
-            // SAFETY: each callback borrows one fixture-owned counter.
-            unsafe { &*data.cast::<AtomicI32>() }.fetch_add(1, Ordering::Relaxed);
+        const MS: u64 = 1_000_000;
+
+        #[derive(Debug, Clone, Copy)]
+        enum Registration {
+            Exact(i64),
+            PastMs(u64),
+            AfterMs(u64),
+        }
+
+        #[derive(Debug, Clone, Copy)]
+        enum Tick {
+            AfterNs(u64),
+            Ffi,
+            Earliest,
+        }
+
+        #[derive(Debug, Clone, Copy)]
+        enum Op {
+            Schedule(Registration),
+            AdvanceMs(u64),
+            Tick(Tick),
+            Flag(usize),
+            Remove(usize),
+        }
+
+        fn interval_ns() -> impl Strategy<Value = u64> {
+            prop_oneof![
+                Just(0),
+                0..2 * MS,
+                0..50_000 * MS,
+                (255_999_900..=256_000_100u64),
+                Just(256 * MS),
+                (16_383_999_900..=16_384_000_100u64),
+                Just(16_384 * MS),
+            ]
+        }
+
+        fn operation() -> impl Strategy<Value = Op> {
+            prop_oneof![
+                3 => interval_ns().prop_map(|ns| Op::Schedule(Registration::Exact(ns.cast_signed()))),
+                1 => (1..256u64).prop_map(|ms| Op::Schedule(Registration::PastMs(ms))),
+                3 => interval_ns().prop_map(|ns| Op::Schedule(Registration::AfterMs(ns / MS))),
+                2 => interval_ns().prop_map(|ns| Op::AdvanceMs(ns / MS)),
+                2 => interval_ns().prop_map(|ns| Op::Tick(Tick::AfterNs(ns))),
+                2 => Just(Op::Tick(Tick::Ffi)),
+                2 => Just(Op::Tick(Tick::Earliest)),
+                2 => any::<usize>().prop_map(Op::Flag),
+                2 => any::<usize>().prop_map(Op::Remove),
+            ]
         }
 
         struct TestWheel(*mut HewTimerWheel);
         impl Drop for TestWheel {
             fn drop(&mut self) {
-                // SAFETY: this owner is unique and outlives callback counters.
+                // SAFETY: the fixture owns this wheel and all callback data is still live.
                 unsafe { hew_timer_wheel_free(self.0) };
             }
         }
 
-        proptest! {
-            #![proptest_config(ProptestConfig { cases: 1024, ..ProptestConfig::default() })]
-            #[test]
-            fn exact_wheel_matches_absolute_deadline_oracle(
-                entries in prop::collection::vec((prop_oneof![0u64..2_000_000, 0u64..50_000_000_000, 255_999_900u64..256_000_100, 16_383_999_900u64..16_384_000_100], any::<bool>(), 0usize..32), 1..64),
-                mut ticks in prop::collection::vec(prop_oneof![0u64..2_000_000, 0u64..50_000_000_000, 255_999_900u64..256_000_100, 16_383_999_900u64..16_384_000_100], 1..32),
-            ) {
-                let counters: Vec<_> = entries.iter().map(|_| AtomicI32::new(0)).collect();
-                ticks.push(50_000_000_000);
-                ticks.sort_unstable();
-                // SAFETY: callbacks only borrow fixture-owned counters. The
-                // wheel is destroyed before any counter goes out of scope.
+        #[derive(PartialEq, Eq)]
+        enum State {
+            Armed,
+            Flagged,
+            Fired,
+            Gone,
+        }
+
+        struct Timer {
+            deadline: u64,
+            handle: HewTimerHandle,
+            state: State,
+        }
+
+        impl TestWheel {
+            // The caller keeps the counter alive until the wheel is dropped.
+            unsafe fn schedule(
+                &self,
+                when: Registration,
+                cursor: u64,
+                clock_ms: u64,
+                counter: &AtomicI32,
+            ) -> Timer {
+                // SAFETY: the caller owns the live callback data, and self owns the wheel.
                 unsafe {
-                    let owner = TestWheel(make_timer_wheel(0));
-                    let wheel = owner.0;
-                    // The live registrations' deadlines, by entry.
-                    let mut deadlines = vec![None; entries.len()];
-                    let mut cursor = 0;
-                    for (tick, &now) in ticks.iter().enumerate() {
-                        for (index, &(delay, cancel, at)) in entries.iter().enumerate() {
-                            if at % ticks.len() != tick {
-                                continue;
-                            }
-                            let data = std::ptr::from_ref(&counters[index]).cast_mut().cast();
-                            let deadline = cursor + delay;
-                            let handle = timer_wheel_schedule_precise_handle(wheel, Deadline::from_nanos(deadline), count, data);
-                            assert!(!handle.entry.is_null());
-                            if cancel {
-                                let removed = hew_timer_wheel_remove(wheel, handle.entry, handle.generation);
-                                assert_eq!(removed, data);
-                            } else {
-                                deadlines[index] = Some(deadline);
-                            }
+                    let data = std::ptr::from_ref(counter).cast_mut().cast();
+                    let (handle, deadline) = match when {
+                        Registration::Exact(offset) => {
+                            let ns = cursor.saturating_add_signed(offset);
+                            (
+                                timer_wheel_schedule_precise_handle(
+                                    self.0,
+                                    Deadline::from_nanos(ns),
+                                    test_cb,
+                                    data,
+                                ),
+                                ns.max(cursor),
+                            )
                         }
-                        let earliest = || deadlines.iter().zip(&counters).filter(|(_, fired)| fired.load(Ordering::Relaxed) == 0).filter_map(|(deadline, _)| *deadline).min();
-                        assert_eq!(timer_wheel_next_deadline(wheel).map(Deadline::saturated_nanos), earliest(), "before the tick to {now}");
-                        timer_wheel_tick_at(wheel, Deadline::from_nanos(now));
-                        for (index, deadline) in deadlines.iter().enumerate() {
-                            assert_eq!(counters[index].load(Ordering::Relaxed), i32::from(deadline.is_some_and(|deadline| deadline <= now)), "deadline={deadline:?} now={now}");
+                        Registration::AfterMs(delay) => (
+                            hew_timer_wheel_schedule_handle(self.0, delay, test_cb, data),
+                            cursor.max(clock_ms * MS) + delay * MS,
+                        ),
+                        Registration::PastMs(age) => {
+                            let now_ms = cursor / MS;
+                            (
+                                timer_wheel_schedule_at_handle(
+                                    self.0,
+                                    now_ms.saturating_sub(age),
+                                    test_cb,
+                                    data,
+                                ),
+                                now_ms * MS,
+                            )
                         }
-                        assert_eq!(timer_wheel_next_deadline(wheel).map(Deadline::saturated_nanos), earliest(), "after the tick to {now}");
-                        cursor = now;
+                    };
+                    assert!(!handle.entry.is_null());
+                    Timer {
+                        deadline,
+                        handle,
+                        state: State::Armed,
                     }
                 }
             }
+        }
+
+        fn earliest(timers: &[Timer]) -> Option<u64> {
+            timers
+                .iter()
+                .filter(|t| t.state == State::Armed)
+                .map(|t| t.deadline)
+                .min()
+        }
+
+        fn expire(timers: &mut [Timer], cursor: u64) -> i32 {
+            let mut expected = 0;
+            for timer in timers {
+                if timer.deadline <= cursor {
+                    match timer.state {
+                        State::Armed => {
+                            expected += 1;
+                            timer.state = State::Fired;
+                        }
+                        State::Flagged => timer.state = State::Gone,
+                        _ => {}
+                    }
+                }
+            }
+            expected
+        }
+
+        fn run_sequence(start_ms: u64, operations: &[Op]) {
+            let counters: Vec<_> = operations.iter().map(|_| AtomicI32::new(0)).collect();
+            let mut clock_ms = start_ms;
+            let mut cursor = start_ms * MS;
+            hew_simtime_enable(start_ms.cast_signed());
+            // SAFETY: the simulated clock is process-isolated. Each handle belongs
+            // to this wheel and each callback borrows a fixed slot in counters.
+            unsafe {
+                let wheel = TestWheel(hew_timer_wheel_new());
+                assert!(!wheel.0.is_null());
+                let mut timers = Vec::<Timer>::new();
+                for &op in operations {
+                    match op {
+                        Op::Schedule(when) => {
+                            timers.push(wheel.schedule(
+                                when,
+                                cursor,
+                                clock_ms,
+                                &counters[timers.len()],
+                            ));
+                        }
+                        Op::AdvanceMs(delta) => {
+                            clock_ms += delta;
+                            hew_simtime_advance_ms(delta.cast_signed());
+                        }
+                        Op::Flag(index) | Op::Remove(index) if !timers.is_empty() => {
+                            let i = index % timers.len();
+                            let timer = &mut timers[i];
+                            let HewTimerHandle { entry, generation } = timer.handle;
+                            if matches!(op, Op::Flag(_)) {
+                                // Repeating a flag leaves the payload reclaimable until its tick.
+                                hew_timer_wheel_cancel(wheel.0, entry, generation);
+                                hew_timer_wheel_cancel(wheel.0, entry, generation);
+                                if timer.state == State::Armed {
+                                    timer.state = State::Flagged;
+                                }
+                            } else {
+                                let expected =
+                                    if matches!(timer.state, State::Armed | State::Flagged) {
+                                        timer.state = State::Gone;
+                                        std::ptr::from_ref(&counters[i]).cast_mut().cast()
+                                    } else {
+                                        ptr::null_mut()
+                                    };
+                                assert_eq!(
+                                    hew_timer_wheel_remove(wheel.0, entry, generation),
+                                    expected
+                                );
+                                assert!(
+                                    hew_timer_wheel_remove(wheel.0, entry, generation).is_null()
+                                );
+                            }
+                        }
+                        Op::Flag(_) | Op::Remove(_) => {}
+                        Op::Tick(tick) => {
+                            cursor = match tick {
+                                Tick::Ffi => cursor.max(clock_ms * MS),
+                                Tick::AfterNs(delta) => cursor + delta,
+                                Tick::Earliest => earliest(&timers).unwrap_or(cursor).max(cursor),
+                            };
+                            let fired = match tick {
+                                Tick::Ffi => hew_timer_wheel_tick(wheel.0),
+                                _ => timer_wheel_tick_at(wheel.0, Deadline::from_nanos(cursor)),
+                            };
+                            let expected = expire(&mut timers, cursor);
+                            assert_eq!(fired, expected, "tick at {cursor} ns");
+                        }
+                    }
+                    let next = earliest(&timers);
+                    assert_eq!(
+                        timer_wheel_next_deadline(wheel.0).map(Deadline::saturated_nanos),
+                        next
+                    );
+                    assert_eq!(
+                        hew_timer_wheel_next_deadline_ms(wheel.0),
+                        next.map_or(-1, |ns| (ns.div_ceil(MS) - cursor / MS).cast_signed())
+                    );
+                    for (timer, count) in timers.iter().zip(&counters) {
+                        assert_eq!(
+                            count.load(Ordering::SeqCst),
+                            i32::from(timer.state == State::Fired),
+                            "deadline={} cursor={cursor}",
+                            timer.deadline
+                        );
+                    }
+                }
+                // The final tick must unlink expired entries even if they were flagged.
+                for timer in timers {
+                    assert!(hew_timer_wheel_remove(
+                        wheel.0,
+                        timer.handle.entry,
+                        timer.handle.generation
+                    )
+                    .is_null());
+                }
+            }
+        }
+
+        #[test]
+        fn exact_wheel_matches_absolute_deadline_oracle() {
+            // Simulated time is shared by every thread in the runtime.
+            crate::run_in_isolated_test_process(
+                "timer_wheel::tests::failure_properties::exact_wheel_matches_absolute_deadline_oracle",
+                "HEW_WHEEL_ORACLE_CHILD",
+                || {
+                    proptest!(ProptestConfig::with_cases(96), |(
+                        start_ms in 0..=32_768u64,
+                        burst in prop::collection::vec(any::<u8>(), 0..=64),
+                        ops in prop::collection::vec(operation(), 1..64),
+                    )| {
+                        // Cross a generated L1 boundary one nanosecond at a time.
+                        let boundary_ns = (256 + (256 - start_ms % 256) % 256) * MS;
+                        let mut sequence = vec![
+                            Op::Schedule(Registration::Exact(boundary_ns.cast_signed())),
+                            Op::Tick(Tick::AfterNs(boundary_ns - 1)),
+                            Op::Tick(Tick::AfterNs(1)),
+                        ];
+                        sequence.extend(burst.into_iter().map(|ms| Op::Schedule(Registration::AfterMs(u64::from(ms)))));
+                        sequence.extend(ops);
+                        // Drain even when the simulated clock has advanced ahead of the cursor.
+                        sequence.extend([Op::Tick(Tick::Ffi), Op::Tick(Tick::AfterNs(50_000 * MS)), Op::Tick(Tick::Ffi)]);
+                        run_sequence(start_ms, &sequence);
+                    });
+                },
+            );
         }
     }
 }

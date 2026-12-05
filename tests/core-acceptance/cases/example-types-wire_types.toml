@@ -9,5 +9,5 @@ timeout_seconds = 30
 HEW_WORKERS = "4"
 
 [case.expected]
-stdout = "Wire types define serialization schemas.\nFields have explicit tags (@1, @2) for\nbackwards-compatible binary encoding.\n"
+stdout_file = "../../examples/playground/types/wire_types.expected"
 exit = 0

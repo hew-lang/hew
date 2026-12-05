@@ -9,5 +9,5 @@ timeout_seconds = 30
 HEW_WORKERS = "4"
 
 [case.expected]
-stdout = "d² from origin: 25\nquadrant of a: Q1\nquadrant of b: Q2\n"
+stdout_file = "../../examples/playground/types/structural_bounds.expected"
 exit = 0

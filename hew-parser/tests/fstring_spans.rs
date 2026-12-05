@@ -320,7 +320,7 @@ fn fstring_backslash_brace_is_valid() {
 /// - `x` is at inner byte 2 → absolute byte **24**.
 /// - `base` = `inner_offset` + `expr_start_byte` = 22 + 1 = **23**.
 ///
-/// The sub-parser is built with `Parser::new_with_offset("&x", 23)`, so the
+/// The sub-parser is built with `Parser::with_contexts("&x", 23, ..)`, so the
 /// `&` token carries span `23..24` (not the local `0..1`). The
 /// `` `&` is not a prefix operator `` diagnostic is emitted at `peek_span()`
 /// before the `&` is consumed, so its span is `23..24` — absolute.
@@ -378,4 +378,18 @@ fn fstring_legacy_turbofish_reports_exact_cutover_diagnostic() {
         .expect("expected the legacy turbofish cutover diagnostic");
 
     assert_eq!(diagnostic.span, 26..28);
+}
+
+/// A `{{` that no `}` closes is still the one diagnostic: the literal ends at
+/// its own quote instead of running on to the end of the file.
+#[test]
+fn fstring_unclosed_double_brace_is_one_diagnostic() {
+    let src = "fn main() { let s = f\"a {{ b\"; }\nfn other() { let t = \"x\"; }";
+    let result = parse(src);
+    assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
+    assert!(
+        result.errors[0].message.contains("`{{`"),
+        "{:?}",
+        result.errors
+    );
 }

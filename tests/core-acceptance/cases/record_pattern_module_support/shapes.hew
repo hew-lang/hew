@@ -1,0 +1,4 @@
+pub enum Mark {
+    Pin { tag: i64; }
+    Blank;
+}

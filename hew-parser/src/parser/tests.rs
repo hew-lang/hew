@@ -259,6 +259,327 @@ fn parse_supervisor_without_params_has_empty_param_list() {
 }
 
 #[test]
+fn struct_variant_field_doc_comment_is_refused_once() {
+    let source = "enum E {\n    V {\n        /// doc\n        x: i64;\n    }\n    W;\n}\n";
+    let result = parse(source);
+    assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
+    assert_eq!(&source[result.errors[0].span.clone()], "/// doc");
+    let Item::TypeDecl(decl) = &result.program.items[0].0 else {
+        panic!("expected enum");
+    };
+    let TypeBodyItem::Variant(variant) = &decl.body[0] else {
+        panic!("expected variant");
+    };
+    assert!(
+        matches!(&variant.kind, VariantKind::Struct(fields) if fields.len() == 1),
+        "the field after the refused doc comment still parses: {:?}",
+        variant.kind
+    );
+}
+
+#[test]
+fn triple_slash_inside_a_body_is_a_plain_comment() {
+    let source = "/// Doc.\nfn f(x: i64) -> i64 {\n    /// note\n    let y = x;\n    match y {\n        /// arm\n        1 => { /// inner\n            2 }\n        _ => y,\n    }\n    /// last\n}\nfn g() {}\n";
+    let result = parse(source);
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let Item::Function(f) = &result.program.items[0].0 else {
+        panic!("expected function");
+    };
+    assert_eq!(f.doc_comment.as_deref(), Some("Doc."));
+    assert_eq!(result.program.items.len(), 2);
+    // Outside a body the line still documents, or is refused, as before.
+    assert!(!parse("fn f(\n    /// p\n    x: i64,\n) {}\n")
+        .errors
+        .is_empty());
+}
+
+#[test]
+fn float_literals_without_a_digit_on_one_side_get_a_hint() {
+    for (source, written, hint) in [
+        ("fn main() { let a = .5; }", ".5", "write `0.5`"),
+        ("fn main() { let a = f(.25); }", ".25", "write `0.25`"),
+        ("fn main() { let a = 5.; }", "5.", "write `5.0`"),
+        ("fn main() { let a = 12. + 1.0; }", "12.", "write `12.0`"),
+        // An exponent does not supply the missing digit.
+        ("fn main() { let a = 5.e3; }", "5.e3", "write `5.0e3`"),
+        ("fn main() { let a = 5.E-2; }", "5.E-2", "write `5.0E-2`"),
+        ("fn main() { let a = 1 + .5e3; }", ".5e3", "write `0.5e3`"),
+        ("fn main() { let a = (.5e+3); }", ".5e+3", "write `0.5e+3`"),
+    ] {
+        let errors = parse(source).errors;
+        assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+        assert_eq!(&source[errors[0].span.clone()], written, "{source}");
+        assert_eq!(errors[0].hint.as_deref(), Some(hint), "{source}");
+    }
+    // A method call, a range and a tuple index on a literal are unaffected.
+    for source in [
+        "fn main() { let a = 5.max(3); }",
+        "fn main() { let a = 1..5; }",
+        "fn main() { let a = t.5; }",
+        "fn main() { let a = t.0.e3; }",
+        "fn main() { let a = 5.e3(); }",
+    ] {
+        assert!(parse(source).errors.is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn range_patterns_parse_with_both_bounds() {
+    let source = "fn f(n: i64, c: char) {\n    match n { -5..=-1 => 0, 0..10 => 1, _ => 2 }\n    match c { 'a'..='z' => 0, _ => 1 }\n}";
+    let parsed = parse(source);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let mut ranges = Vec::new();
+    for (item, _) in &parsed.program.items {
+        let Item::Function(function) = item else {
+            continue;
+        };
+        let statements = function
+            .body
+            .stmts
+            .iter()
+            .filter_map(|(stmt, _)| match stmt {
+                Stmt::Match { arms, .. } => Some(arms),
+                _ => None,
+            });
+        let trailing = function
+            .body
+            .trailing_expr
+            .iter()
+            .filter_map(|expr| match &expr.0 {
+                Expr::Match { arms, .. } => Some(arms),
+                _ => None,
+            });
+        for arms in statements.chain(trailing) {
+            for arm in arms {
+                if let Pattern::Range {
+                    start,
+                    end,
+                    inclusive,
+                } = &arm.pattern.0
+                {
+                    ranges.push((start.0.clone(), end.0.clone(), *inclusive));
+                }
+            }
+        }
+    }
+    assert_eq!(
+        ranges,
+        vec![
+            (
+                Literal::Integer {
+                    value: -5,
+                    radix: IntRadix::Decimal
+                },
+                Literal::Integer {
+                    value: -1,
+                    radix: IntRadix::Decimal
+                },
+                true
+            ),
+            (
+                Literal::Integer {
+                    value: 0,
+                    radix: IntRadix::Decimal
+                },
+                Literal::Integer {
+                    value: 10,
+                    radix: IntRadix::Decimal
+                },
+                false
+            ),
+            (Literal::Char('a'), Literal::Char('z'), true),
+        ]
+    );
+}
+
+#[test]
+fn range_patterns_need_two_bounds_of_one_kind() {
+    for (source, message) in [
+        (
+            "fn f(n: i64) -> i64 { match n { 1.. => 0, _ => 1 } }",
+            "needs an end bound",
+        ),
+        (
+            "fn f(n: i64) -> i64 { if let 1.. = n { 0 } else { 1 } }",
+            "needs an end bound",
+        ),
+        (
+            "fn f(n: i64) -> i64 { match n { 1..='z' => 0, _ => 1 } }",
+            "both integers or both characters",
+        ),
+        // A bound that is not an integer or character literal is named as
+        // such, whichever side it is on.
+        (
+            "fn f(x: f64) -> i64 { match x { 1.0..=2.0 => 0, _ => 1 } }",
+            "integer or character literals",
+        ),
+        (
+            "fn f(s: string) -> i64 { match s { \"a\"..=\"z\" => 0, _ => 1 } }",
+            "integer or character literals",
+        ),
+        (
+            "fn f(n: i64, lo: i64) -> i64 { match n { lo..=5 => 0, _ => 1 } }",
+            "integer or character literals",
+        ),
+        (
+            "fn f(n: i64) -> i64 { match n { 0..=HI => 0, _ => 1 } }",
+            "integer or character literals",
+        ),
+        (
+            "fn f(n: i64) -> i64 { match n { 1..=2.5 => 0, _ => 1 } }",
+            "integer or character literals",
+        ),
+        (
+            "fn f(n: i64) -> i64 { match n { 1...5 => 0, _ => 1 } }",
+            "`...` is not a range operator",
+        ),
+        (
+            "fn f(n: i64) -> i64 { match n { 1..=5..=9 => 0, _ => 1 } }",
+            "one `..` or `..=`",
+        ),
+    ] {
+        let errors = parse(source).errors;
+        assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+        assert!(errors[0].message.contains(message), "{source}: {errors:?}");
+    }
+}
+
+#[test]
+fn there_is_no_one_element_tuple() {
+    for (source, hint) in [
+        ("fn main() { let t = (5,); }", "value"),
+        ("fn f(t: (i64,)) {}", "type"),
+        ("fn f(n: i64) { match n { (x,) => {} } }", "pattern"),
+    ] {
+        let errors = parse(source).errors;
+        assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+        assert_eq!(&source[errors[0].span.clone()], ",", "{source}");
+        assert!(
+            errors[0].message.contains("no one-element tuple"),
+            "{source}"
+        );
+        assert_eq!(
+            errors[0].hint.as_deref(),
+            Some(format!("remove the `,` to write the {hint} in parentheses").as_str()),
+            "{source}"
+        );
+    }
+    for source in [
+        "fn main() { let t = (5, 6,); let u = (5); }",
+        "fn f(t: (i64, bool,)) {}",
+    ] {
+        assert!(parse(source).errors.is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn triple_dot_in_an_expression_is_not_a_range_operator() {
+    for source in [
+        "fn main() { let a = 1...5; }",
+        "fn main() { let a = x...y; }",
+        "fn main() { let a = 1...n; }",
+    ] {
+        let errors = parse(source).errors;
+        assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+        assert!(
+            errors[0].message.contains("`...` is not a range operator"),
+            "{source}: {errors:?}"
+        );
+        assert_eq!(&source[errors[0].span.clone()], "...", "{source}");
+    }
+}
+
+#[test]
+fn an_empty_body_after_a_bare_name_is_the_body() {
+    for source in [
+        "fn main() { let xs = [1]; for x in xs { } println(0); }",
+        "fn main() { let xs = [1]; for x in xs {} println(0); }",
+        "fn main() { let xs = [1]; for x in xs { // nothing\n } println(0); }",
+        "fn main() { let n = 3; if let 1..=5 = n { } println(0); }",
+        "fn main() { let o = Option.Some(1); while let .Some(v) = o { } println(0); }",
+    ] {
+        let result = parse(source);
+        assert!(result.errors.is_empty(), "{source}: {:?}", result.errors);
+    }
+    // In an ordinary expression `Name {}` is still an empty record literal.
+    assert!(parse("fn main() { let e = Empty {}; }").errors.is_empty());
+}
+
+#[test]
+fn a_float_literal_outside_f64_is_refused() {
+    for (source, written) in [
+        ("fn main() { let a = 1.0e309; }", "1.0e309"),
+        ("fn main() { let a = 1.5e400; }", "1.5e400"),
+        ("fn main() { let a = 1.0e-400; }", "1.0e-400"),
+        ("fn main() { let a = 1.0e-310; }", "1.0e-310"),
+        (
+            "fn f(x: f64) -> i64 { match x { -1.0e309 => 0, _ => 1 } }",
+            "-1.0e309",
+        ),
+    ] {
+        let errors = parse(source).errors;
+        assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+        assert!(
+            errors[0].message.contains("does not fit in `f64`"),
+            "{source}: {errors:?}"
+        );
+        assert_eq!(&source[errors[0].span.clone()], written, "{source}");
+    }
+    for source in [
+        "fn main() { let a = 1.7976931348623157e308; }",
+        "fn main() { let a = 2.2250738585072014e-308; }",
+        "fn main() { let a = 0.0e-400; }",
+    ] {
+        assert!(parse(source).errors.is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn a_byte_order_mark_in_an_interpolation_is_refused() {
+    for source in [
+        "fn main() { let n = 3; println(f\"{\u{FEFF}n}\"); }",
+        "fn main() { let n = 3; println(f\"{n \u{FEFF}+ 1}\"); }",
+    ] {
+        let errors = parse(source).errors;
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message.contains("unexpected character")),
+            "{source}: {errors:?}"
+        );
+    }
+    // As a file's first character it is skipped.
+    assert!(parse("\u{FEFF}fn main() {}").errors.is_empty());
+}
+
+#[test]
+fn body_refusals_name_the_token_found() {
+    for (source, found) in [
+        (
+            "extern \"C\" {\n    /// doc\n}\n",
+            Token::DocComment("/// doc").to_string(),
+        ),
+        ("trait T {\n    let x = 1;\n}\n", Token::Let.to_string()),
+        (
+            "type S { x: i64; }\nimpl S {\n    let x = 1;\n}\n",
+            Token::Let.to_string(),
+        ),
+    ] {
+        let errors = parse(source).errors;
+        assert!(
+            matches!(
+                &errors[..],
+                [error] if matches!(
+                    &error.kind,
+                    ParseDiagnosticKind::UnexpectedToken { got, .. } if *got == found
+                )
+            ),
+            "{source}: {errors:?}"
+        );
+    }
+}
+
+#[test]
 fn parse_item_and_member_doc_comments() {
     let mod_res = parse("//! Module docs.\n//! Line two.\nfn foo() {}");
     assert!(mod_res.errors.is_empty());
@@ -1242,35 +1563,6 @@ fn parse_pattern_contextual_keywords() {
 }
 
 #[test]
-fn parse_string_escape_sequences() {
-    let source = r#"fn main() -> i32 { let a = "hello\nworld"; let b = "tab\there"; let c = "quote\"end"; let d = "back\\slash"; 0 }"#;
-    let result = parse(source);
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    let body = match &result.program.items[0].0 {
-        Item::Function(f) => &f.body,
-        _ => panic!("expected Function item"),
-    };
-    let stmts = &body.stmts;
-    let get_str = |idx: usize| -> &str {
-        if let (
-            Stmt::Let {
-                value: Some((Expr::Literal(Literal::String(s)), _)),
-                ..
-            },
-            _,
-        ) = &stmts[idx]
-        {
-            return s.as_str();
-        }
-        panic!("expected let with string literal at index {idx}");
-    };
-    assert_eq!(get_str(0), "hello\nworld");
-    assert_eq!(get_str(1), "tab\there");
-    assert_eq!(get_str(2), "quote\"end");
-    assert_eq!(get_str(3), "back\\slash");
-}
-
-#[test]
 fn parse_string_literals_preserve_embedded_nul() {
     for source in [
         r#"fn main() { let s = "a\0b"; }"#.to_string(),
@@ -1345,7 +1637,7 @@ fn interpolation_rejects_unconsumed_input_at_its_source_span() {
         ("x; y", "; y"),
         ("x )", ")"),
         ("x 7 8", "7 8"),
-        ("1e21", "e21"),
+        ("1 e21", "e21"),
         ("x:04", ":04"),
     ] {
         let source = format!("fn main() {{ let s = f\"é {{{expression}}}\"; }}");
@@ -1359,6 +1651,10 @@ fn interpolation_rejects_unconsumed_input_at_its_source_span() {
     }
     let result = parse(r#"fn main() { let s = f"{1.0e21} {value:?} {call(1 + 2)}"; }"#);
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+    let source = r#"fn main() { let s = f"é {1e21}"; }"#;
+    let result = parse(source);
+    assert_eq!(result.errors.len(), 1, "errors: {:?}", result.errors);
+    assert_eq!(&source[result.errors[0].span.clone()], "1e21");
 }
 
 #[test]
@@ -2397,16 +2693,272 @@ fn parse_import_bare_colons_rejected() {
     );
 }
 
+/// The value of `let value = <literal>;` in `fn main`.
+fn let_literal(source: &str) -> Expr {
+    let result = parse(source);
+    assert!(result.errors.is_empty(), "{source:?}: {:?}", result.errors);
+    let Item::Function(function) = &result.program.items[0].0 else {
+        panic!("expected function");
+    };
+    let Stmt::Let {
+        value: Some((value, _)),
+        ..
+    } = &function.body.stmts[0].0
+    else {
+        panic!("expected let binding");
+    };
+    value.clone()
+}
+
+/// The (message, span text) of each diagnostic `source` reports.
+fn literal_refusals(source: &str) -> Vec<(String, String)> {
+    parse(source)
+        .errors
+        .iter()
+        .map(|error| {
+            (
+                error.message.clone(),
+                source[error.span.clone()].to_string(),
+            )
+        })
+        .collect()
+}
+
 #[test]
-fn test_hex_escape_in_string() {
-    // \x41 = 'A', \x42 = 'B'
-    assert_eq!(unescape_string(r"\x41\x42").0, "AB");
-    // Mixed with normal text and other escapes
-    assert_eq!(unescape_string(r"hi\x21\n").0, "hi!\n");
-    // Invalid hex digits preserved as-is
-    assert_eq!(unescape_string(r"\xZZ").0, "\\xZZ");
-    // Truncated hex escape (only one char after \x)
-    assert_eq!(unescape_string("\\x4").0, "\\x4");
+fn every_quoted_literal_shares_one_escape_table() {
+    let text = r#"fn main() { let value = "\n\t\r\0\\\"\'\x41\u{e9}"; }"#;
+    assert_eq!(
+        let_literal(text),
+        Expr::Literal(Literal::String("\n\t\r\0\\\"'A\u{e9}".to_string()))
+    );
+    for (literal, expected) in [
+        (r"'\''", '\''),
+        (r#"'\"'"#, '"'),
+        (r"'\x41'", 'A'),
+        (r"'\u{1F600}'", '\u{1F600}'),
+        ("'\u{e9}'", '\u{e9}'),
+    ] {
+        let source = format!("fn main() {{ let value = {literal}; }}");
+        assert_eq!(
+            let_literal(&source),
+            Expr::Literal(Literal::Char(expected)),
+            "{literal}"
+        );
+    }
+    assert_eq!(
+        let_literal(r#"fn main() { let value = b"A\xFF\0\u{e9}"; }"#),
+        Expr::ByteStringLiteral(vec![b'A', 0xFF, 0, 0xC3, 0xA9])
+    );
+}
+
+#[test]
+fn escapes_outside_the_table_are_refused_in_every_literal() {
+    for (literal, refused) in [
+        (r#""a\qb""#, r"\q"),
+        (r#""C:\path""#, r"\p"),
+        (r#""\u0041""#, r"\u"),
+        (r#""\xZZ""#, r"\x"),
+        (r#""\x4""#, r"\x4"),
+        (r#""\{""#, r"\{"),
+        (r#"f"a\qb""#, r"\q"),
+        (r#"b"a\qb""#, r"\q"),
+        (r"'\q'", r"\q"),
+        ("\"a\\\nb\"", "\\\n"),
+    ] {
+        let source = format!("fn main() {{ let value = {literal}; }}");
+        let refusals = literal_refusals(&source);
+        assert_eq!(refusals.len(), 1, "{literal}: {refusals:?}");
+        assert_eq!(refusals[0].1, refused, "{literal}: {refusals:?}");
+    }
+}
+
+#[test]
+fn non_ascii_hex_escapes_are_bytes_only() {
+    for literal in [r#""\x80""#, r#"f"\xE9""#, r"'\xff'"] {
+        let source = format!("fn main() {{ let value = {literal}; }}");
+        let result = parse(&source);
+        assert_eq!(result.errors.len(), 1, "{literal}: {:?}", result.errors);
+        let error = &result.errors[0];
+        assert_eq!(&source[error.span.clone()].to_lowercase()[..2], r"\x");
+        let digits = &source[error.span.start + 2..error.span.end];
+        let hint = error.hint.as_deref().unwrap_or_default();
+        let value = u32::from_str_radix(digits, 16).unwrap();
+        assert!(
+            hint.contains(&format!(r"\u{{{value:X}}}")),
+            "{literal}: {hint}"
+        );
+    }
+    assert_eq!(
+        let_literal(r#"fn main() { let value = "\x7F"; }"#),
+        Expr::Literal(Literal::String("\x7f".to_string()))
+    );
+    assert_eq!(
+        let_literal(r#"fn main() { let value = b"\x80"; }"#),
+        Expr::ByteStringLiteral(vec![0x80])
+    );
+}
+
+#[test]
+fn f_strings_escape_their_braces() {
+    let result = parse(r#"fn main() { let value = f"\{x\}"; }"#);
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+}
+
+#[test]
+fn character_literals_hold_exactly_one_character() {
+    for literal in ["''", "'ab'", "'e\u{301}'"] {
+        let source = format!("fn main() {{ let value = {literal}; }}");
+        let refusals = literal_refusals(&source);
+        assert_eq!(refusals.len(), 1, "{literal}: {refusals:?}");
+        assert_eq!(refusals[0].1, literal, "{literal}");
+    }
+}
+
+#[test]
+fn lexer_refusals_name_their_reason() {
+    use hew_lexer::LexError;
+    let literal = ParseDiagnosticKind::InvalidLiteral;
+    let token = ParseDiagnosticKind::InvalidToken;
+    for (source, kind, reason, slice) in [
+        (
+            "fn main() { let s = \"open; }",
+            &literal,
+            LexError::UnterminatedString,
+            "\"open; }",
+        ),
+        (
+            "fn main() { let c = 'a;\n}",
+            &literal,
+            LexError::UnterminatedChar,
+            "'a;",
+        ),
+        (
+            "fn main() {}\n/* open",
+            &token,
+            LexError::UnterminatedBlockComment,
+            "/* open",
+        ),
+        (
+            "fn main() { let s = ¤; }",
+            &token,
+            LexError::UnexpectedCharacter,
+            "¤",
+        ),
+        (
+            "fn main() { let n = 1u8; }",
+            &literal,
+            LexError::NumericSuffix,
+            "1u8",
+        ),
+        (
+            "fn main() { let n = 2.0f32; }",
+            &literal,
+            LexError::NumericSuffix,
+            "2.0f32",
+        ),
+        (
+            "fn main() { let n = 1e10; }",
+            &literal,
+            LexError::ExponentWithoutFraction,
+            "1e10",
+        ),
+        (
+            "fn main() { let n = 0b102; }",
+            &literal,
+            LexError::InvalidRadixDigit,
+            "0b102",
+        ),
+    ] {
+        // The diagnostic carries the lexer's reason at the refused span. A
+        // literal that runs to the end of the file also leaves its statement
+        // unfinished; every other literal refusal is the only diagnostic.
+        let errors = parse(source).errors;
+        assert_eq!(&errors[0].kind, kind, "{source}: {errors:?}");
+        assert_eq!(
+            &source[errors[0].span.clone()],
+            slice,
+            "{source}: {errors:?}"
+        );
+        assert_eq!(
+            errors[0].message,
+            reason.describe(slice).0,
+            "{source}: {errors:?}"
+        );
+        if !matches!(
+            reason,
+            LexError::UnterminatedString | LexError::UnterminatedChar
+        ) && kind == &literal
+        {
+            assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+        }
+    }
+}
+
+/// A quoted literal inside an interpolation keeps its own quoting: a brace
+/// or a quote in a character, string or raw string literal is part of it.
+#[test]
+fn interpolation_skips_braces_and_quotes_inside_its_literals() {
+    for (expression, literal) in [
+        ("'}'", Literal::Char('}')),
+        ("'{'", Literal::Char('{')),
+        (r#"'"'"#, Literal::Char('"')),
+        (r"'\''", Literal::Char('\'')),
+        (r#""}""#, Literal::String("}".to_string())),
+        (r#""\"}""#, Literal::String("\"}".to_string())),
+        (r#"r"}""#, Literal::String("}".to_string())),
+        (r#"r"\""#, Literal::String("\\".to_string())),
+    ] {
+        let source = format!("fn main() {{ let value = f\"<{{{expression}}}>\"; }}");
+        let Expr::InterpolatedString(parts) = let_literal(&source) else {
+            panic!("{expression}: expected an interpolated string");
+        };
+        assert_eq!(parts.len(), 3, "{expression}: {parts:?}");
+        let StringPart::Expr((Expr::Literal(found), _)) = &parts[1] else {
+            panic!("{expression}: expected one expression part, got {parts:?}");
+        };
+        assert_eq!(found, &literal, "{expression}");
+    }
+}
+
+#[test]
+fn tuple_index_is_plain_decimal() {
+    for (access, refused) in [
+        ("t.00", "00"),
+        ("t.0x1", "0x1"),
+        ("t.1_0", "1_0"),
+        ("t.0.01", "01"),
+        ("t.01.1", "01"),
+    ] {
+        let source = format!("fn main() {{ let value = {access}; }}");
+        let refusals = literal_refusals(&source);
+        assert_eq!(refusals.len(), 1, "{access}: {refusals:?}");
+        assert_eq!(refusals[0].1, refused, "{access}: {refusals:?}");
+    }
+    for access in ["t.0", "t.12", "t.0.1", "t.10.0"] {
+        let source = format!("fn main() {{ let value = {access}; }}");
+        assert!(literal_refusals(&source).is_empty(), "{access}");
+    }
+}
+
+#[test]
+fn consuming_receiver_has_no_var_form() {
+    let source = "type C { n: i64; }\nimpl C { fn f(consume var self) -> i64 { 0 } }\n";
+    let errors = parse(source).errors;
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(&source[errors[0].span.clone()], "var");
+}
+
+#[test]
+fn nested_tuple_index_splits_the_float_token() {
+    let value = let_literal("fn main() { let value = t.0.1; }");
+    let Expr::FieldAccess { object, field } = value else {
+        panic!("expected field access");
+    };
+    assert_eq!(field.0.name.as_str(), "1");
+    let Expr::FieldAccess { field: inner, .. } = &object.0 else {
+        panic!("expected inner field access");
+    };
+    assert_eq!(inner.0.name.as_str(), "0");
 }
 
 #[test]
@@ -3589,6 +4141,7 @@ fn parse_diagnostic_kind_serialises() {
             "InvalidLiteral",
             vec![],
         ),
+        (ParseDiagnosticKind::InvalidToken, "InvalidToken", vec![]),
         (
             ParseDiagnosticKind::MissingExpression {
                 got: "end of file".to_string(),

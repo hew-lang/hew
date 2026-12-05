@@ -5,6 +5,7 @@ use hew_mir::physical::{PhysicalRuntimeCarrier, PhysicalValueCapability, Physica
 use hew_types::ValueCapability;
 use inkwell::types::IntType;
 
+use super::collection_callbacks::{CollectionCallbacks, CollectionProbe};
 use super::*;
 
 pub(super) type CallbackTable<'ctx> = BTreeMap<(ResolvedTy, ValueCapability), FunctionValue<'ctx>>;
@@ -173,6 +174,9 @@ struct SelectedValueEmitter<'a, 'ctx, 'm> {
     fault: PointerValue<'ctx>,
     frame: Option<coro::Frame<'ctx>>,
     allocations: BasicBlock<'ctx>,
+    /// A map or set traversal's heap cursor slot and its release symbol. Every
+    /// return frees it, so an early verdict or a component fault never leaks it.
+    cursor: Option<(PointerValue<'ctx>, &'static str)>,
 }
 
 impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
@@ -224,6 +228,7 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
             fault: parameter(output_index + 1)?,
             frame,
             allocations,
+            cursor: None,
         })
     }
 
@@ -275,10 +280,42 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
                 let glue = self.values().vector_glue(id)?;
                 self.vector(&glue.element.ty, lhs, rhs)
             }
-            PhysicalValueMethod::Map(_) | PhysicalValueMethod::Set(_) => {
+            PhysicalValueMethod::Map(_) | PhysicalValueMethod::Set(_)
+                if self.capability != ValueCapability::Eq =>
+            {
                 Err(CodegenError::FailClosed(
-                    "structural Map/Set key capabilities are outside checker admission".into(),
+                    "a map or set has structural equality only".into(),
                 ))
+            }
+            PhysicalValueMethod::Map(id) => {
+                let glue = self
+                    .parent
+                    .module
+                    .map_glue
+                    .get(id.0 as usize)
+                    .filter(|glue| glue.id == id && &glue.ty == ty)
+                    .ok_or_else(|| {
+                        CodegenError::FailClosed("map equality uses another type's recipe".into())
+                    })?;
+                let rhs = rhs.ok_or_else(|| {
+                    CodegenError::FailClosed("map equality lacks its right operand".into())
+                })?;
+                self.keyed(&glue.key.ty, Some(&glue.value.ty), lhs, rhs)
+            }
+            PhysicalValueMethod::Set(id) => {
+                let glue = self
+                    .parent
+                    .module
+                    .set_glue
+                    .get(id.0 as usize)
+                    .filter(|glue| glue.id == id && &glue.ty == ty)
+                    .ok_or_else(|| {
+                        CodegenError::FailClosed("set equality uses another type's recipe".into())
+                    })?;
+                let rhs = rhs.ok_or_else(|| {
+                    CodegenError::FailClosed("set equality lacks its right operand".into())
+                })?;
+                self.keyed(&glue.element.ty, None, lhs, rhs)
             }
         }
     }
@@ -408,6 +445,21 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
     }
 
     fn return_status(&self, status: IntValue<'ctx>) -> CodegenResult<()> {
+        if let Some((slot, release)) = self.cursor {
+            let pointer = self.parent.ctx.ptr_type(AddressSpace::default());
+            let cursor = self.load(pointer.into(), slot)?;
+            let release = get_or_declare_external(
+                &self.parent.llvm,
+                release,
+                self.parent
+                    .ctx
+                    .void_type()
+                    .fn_type(&[pointer.into()], false),
+            )?;
+            self.builder
+                .build_call(release, &[cursor.into()], "")
+                .llvm_ctx("release keyed equality cursor")?;
+        }
         if let Some(frame) = &self.frame {
             let pointer = self.parent.ctx.ptr_type(AddressSpace::default());
             let finish = get_or_declare_external(
@@ -1279,6 +1331,128 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
         } else {
             self.finish(ctx.bool_type().const_int(1, false))
         }
+    }
+}
+
+impl<'ctx> SelectedValueEmitter<'_, 'ctx, '_> {
+    /// Map and set equality: equal lengths, then every key of the left operand
+    /// is found in the right one through the right map's own probe, with an
+    /// equal value for a map. Iteration order never matters.
+    fn keyed(
+        mut self,
+        key: &ResolvedTy,
+        value: Option<&ResolvedTy>,
+        lhs: PointerValue<'ctx>,
+        rhs: PointerValue<'ctx>,
+    ) -> CodegenResult<()> {
+        let ctx = self.parent.ctx;
+        let ptr = ctx.ptr_type(AddressSpace::default());
+        let (len, begin_iter, next_iter, release, probe_begin) = if value.is_some() {
+            (
+                "hew_hashmap_len_layout",
+                "hew_hashmap_iter_new_layout",
+                "hew_hashmap_iter_next_layout",
+                "hew_hashmap_iter_free_layout",
+                "hew_hashmap_probe_begin",
+            )
+        } else {
+            (
+                "hew_hashset_len_layout",
+                "hew_hashset_iter_new_layout",
+                "hew_hashset_iter_next_layout",
+                "hew_hashset_iter_free_layout",
+                "hew_hashset_probe_begin",
+            )
+        };
+        let cursor_slot = self.scratch(ptr.into(), "keyed.cursor")?;
+        self.builder
+            .build_store(cursor_slot, ptr.const_null())
+            .llvm_ctx("initialize keyed equality cursor")?;
+        self.cursor = Some((cursor_slot, release));
+        let left = self.handle(lhs)?;
+        let right = self.handle(rhs)?;
+        self.continue_equal(self.equal(self.length(len, left)?, self.length(len, right)?)?)?;
+        let cursor = self
+            .runtime(
+                begin_iter,
+                ptr.fn_type(&[ptr.into()], false),
+                &[left.into()],
+            )?
+            .into_pointer_value();
+        self.builder
+            .build_store(cursor_slot, cursor)
+            .llvm_ctx("retain keyed equality cursor")?;
+        let key_out = self.scratch(ptr.into(), "keyed.key")?;
+        let value_out = self.scratch(ptr.into(), "keyed.value")?;
+        let found_value = value
+            .map(|value| {
+                self.scratch(
+                    llvm_type(ctx, &self.layout(value)?.repr)?,
+                    "keyed.found.value",
+                )
+            })
+            .transpose()?;
+        let status = self.scratch(ctx.i32_type().into(), "keyed.status")?;
+        let check = self.block("keyed.next");
+        let item = self.block("keyed.item");
+        let done = self.block("keyed.done");
+        let failed = self.block("keyed.failed");
+        self.jump(check)?;
+        self.builder.position_at_end(check);
+        let mut next_args = vec![cursor.into(), key_out.into()];
+        let mut next_params = vec![ptr.into(), ptr.into()];
+        if value.is_some() {
+            next_args.push(value_out.into());
+            next_params.push(ptr.into());
+        }
+        let more = self
+            .runtime(
+                next_iter,
+                ctx.bool_type().fn_type(&next_params, false),
+                &next_args,
+            )?
+            .into_int_value();
+        self.branch(more, item, done)?;
+        self.builder.position_at_end(item);
+        let left_key = self.load(ptr.into(), key_out)?.into_pointer_value();
+        let values = self.values();
+        let callbacks = CollectionCallbacks {
+            values: &values,
+            frame: self.frame.as_ref(),
+            callbacks: self.callbacks,
+            fault: self.fault,
+            status,
+            failure: failed,
+            allocations: Some(self.allocations),
+        };
+        let commit_args = found_value.map(Into::into).into_iter().collect::<Vec<_>>();
+        let (found, _) = callbacks.probe(CollectionProbe {
+            key,
+            begin: probe_begin,
+            receiver: right.into(),
+            input: left_key,
+            inserting: false,
+            commit: if value.is_some() {
+                "hew_hashmap_probe_get_borrow"
+            } else {
+                "hew_hashmap_probe_contains"
+            },
+            commit_args: &commit_args,
+            releases: false,
+            budget_checked: false,
+        })?;
+        self.continue_equal(found)?;
+        if let (Some(value), Some(found_value)) = (value, found_value) {
+            let left_value = self.load(ptr.into(), value_out)?.into_pointer_value();
+            self.continue_equal(self.component(value, left_value, Some(found_value))?)?;
+        }
+        self.jump(check)?;
+        self.builder.position_at_end(failed);
+        // The probe freed itself; its callback left the fault in our output.
+        let code = self.load(ctx.i32_type().into(), status)?.into_int_value();
+        self.return_status(code)?;
+        self.builder.position_at_end(done);
+        self.finish(ctx.bool_type().const_int(1, false))
     }
 }
 

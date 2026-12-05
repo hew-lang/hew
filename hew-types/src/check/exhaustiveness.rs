@@ -10,7 +10,10 @@
 //! tuple/record constructor are enumerable, so when the rows already name
 //! every constructor each one is recursed into with the columns it opens.
 //! Integers, floats, strings, chars and opaque types have no enumerable
-//! space, so only a wildcard or binding row covers them. When the rows leave
+//! space, so only a wildcard or binding row covers them, unless a row tests
+//! an integer or `char` column with a range pattern: then the column's values
+//! split into intervals at every literal and range bound, and each interval
+//! is a constructor that a literal or range row covers. When the rows leave
 //! a constructor unnamed, coverage falls to the rows that admit any value —
 //! the wildcard rows — and the unnamed constructors become the missing
 //! shapes.
@@ -18,7 +21,9 @@
 //! The result is the missing shapes rendered as arm patterns, so both the
 //! diagnostic text and its editor quick fix can name what to add.
 
-use super::patterns::{nominal_path_leaf, substitute_pattern_field_ty, VariantPayloadShape};
+use super::patterns::{
+    nominal_path_leaf, range_bound_value, substitute_pattern_field_ty, VariantPayloadShape,
+};
 #[allow(
     clippy::wildcard_imports,
     reason = "submodules mirror the legacy check namespace during the split"
@@ -57,6 +62,13 @@ enum Ctor {
     Variant(String),
     /// The single constructor of a tuple or record type.
     Product,
+    /// The integers or `char` scalar values from the first bound to the
+    /// second, inclusive: one interval of a column split by range patterns.
+    Interval {
+        low: i128,
+        high: i128,
+        char: bool,
+    },
 }
 
 /// A constructor together with the columns it opens and how it is spelled.
@@ -126,6 +138,23 @@ impl CtorInfo {
             };
             match &self.ctor {
                 Ctor::Bool(value) => value.to_string(),
+                Ctor::Interval { low, high, char } => {
+                    let spell = |value: i128| {
+                        if *char {
+                            u32::try_from(value)
+                                .ok()
+                                .and_then(char::from_u32)
+                                .map_or_else(|| value.to_string(), |ch| format!("{ch:?}"))
+                        } else {
+                            value.to_string()
+                        }
+                    };
+                    if low == high {
+                        spell(*low)
+                    } else {
+                        format!("{}..={}", spell(*low), spell(*high))
+                    }
+                }
                 Ctor::Variant(name) => {
                     let head = if source {
                         format!(".{name}")
@@ -187,6 +216,36 @@ impl Checker {
         shapes
     }
 
+    /// Warn at every arm after the first unguarded arm that matches every
+    /// value, a `_` or a binding: arms are tested in order, so none of the
+    /// later ones can run.
+    pub(super) fn warn_unreachable_arms(&mut self, arms: &[MatchArm], scrutinee_ty: &Ty) {
+        let Some(covering) = arms.iter().position(|arm| {
+            arm.guard.is_none() && self.head_admits_anything(&arm.pattern.0, scrutinee_ty)
+        }) else {
+            return;
+        };
+        let covering_span = arms[covering].pattern.1.clone();
+        for arm in &arms[covering + 1..] {
+            self.warnings.push(TypeError {
+                fixes: Vec::new(),
+                severity: crate::error::Severity::Warning,
+                kind: TypeErrorKind::UnreachableCode,
+                span: arm.pattern.1.clone(),
+                message: "unreachable match arm: an earlier arm matches every value".to_string(),
+                notes: vec![(
+                    covering_span.clone(),
+                    "this arm has no guard and matches every value".to_string(),
+                    None,
+                )],
+                suggestions: vec![
+                    "remove the arm, or move it above the arm that matches every value".to_string(),
+                ],
+                source_module: self.current_module.clone(),
+            });
+        }
+    }
+
     /// The witnesses `rows` leaves uncovered over the column types `tys`.
     /// Each witness carries one rendered pattern per column.
     fn missing_rows(&self, rows: &[Row<'_>], tys: &[Ty]) -> Vec<Vec<MatchWitness>> {
@@ -199,7 +258,9 @@ impl Checker {
                 Vec::new()
             };
         };
-        let space = self.ctor_space(column_ty);
+        let space = self
+            .interval_space(rows, column_ty)
+            .or_else(|| self.ctor_space(column_ty));
         if space.as_ref().is_some_and(Vec::is_empty) {
             // An uninhabited column has no reachable value to cover.
             return Vec::new();
@@ -349,7 +410,7 @@ impl Checker {
         match td.kind {
             // An enum with no variants is uninhabited.
             TypeDefKind::Enum => Some(Vec::new()),
-            TypeDefKind::Struct | TypeDefKind::Record if !td.field_order.is_empty() => {
+            TypeDefKind::Struct | TypeDefKind::Record => {
                 let args = match &ty {
                     Ty::Named { args, .. } => args.clone(),
                     _ => Vec::new(),
@@ -372,6 +433,99 @@ impl Checker {
                 }])
             }
             _ => None,
+        }
+    }
+
+    /// The intervals an integer or `char` column splits into when a row tests
+    /// it with a range pattern, or `None` when no row does. Every literal and
+    /// range bound of the column's rows starts or ends an interval, so each
+    /// row's literal or range covers whole intervals.
+    fn interval_space(&self, rows: &[Row<'_>], ty: &Ty) -> Option<Vec<CtorInfo>> {
+        let ty = self.project_assoc_types(&self.subst.resolve(ty));
+        let mut heads = Vec::new();
+        for row in rows {
+            Self::collect_scalar_heads(row[0], &mut heads);
+        }
+        if !heads.iter().any(|(_, ranged)| *ranged) {
+            return None;
+        }
+        let is_char = matches!(ty, Ty::Char);
+        let domain: Vec<(i128, i128)> = if is_char {
+            vec![(0, 0xD7FF), (0xE000, 0x10_FFFF)]
+        } else {
+            // An integer literal no use constrains is an `i64`.
+            let ty = if matches!(ty, Ty::IntLiteral { .. }) {
+                Ty::I64
+            } else {
+                ty
+            };
+            vec![integer_type_range(&ty, self.pointer_width())?]
+        };
+        let mut cuts: Vec<i128> = heads
+            .iter()
+            .flat_map(|((low, high), _)| [*low, high.saturating_add(1)])
+            .collect();
+        cuts.sort_unstable();
+        cuts.dedup();
+        let mut space = Vec::new();
+        for (domain_low, domain_high) in domain {
+            let mut low = domain_low;
+            for &cut in cuts
+                .iter()
+                .filter(|cut| **cut > domain_low && **cut <= domain_high)
+            {
+                space.push((low, cut - 1));
+                low = cut;
+            }
+            space.push((low, domain_high));
+        }
+        Some(
+            space
+                .into_iter()
+                .map(|(low, high)| CtorInfo {
+                    ctor: Ctor::Interval {
+                        low,
+                        high,
+                        char: is_char,
+                    },
+                    slots: Vec::new(),
+                    fields: None,
+                    head: None,
+                    source_unit: false,
+                })
+                .collect(),
+        )
+    }
+
+    /// The closed interval each literal or range head of a scalar column
+    /// covers, flagged when the head is a range.
+    fn collect_scalar_heads(head: &Pattern, out: &mut Vec<((i128, i128), bool)>) {
+        match head {
+            Pattern::Or(alternatives) => {
+                for (alternative, _) in alternatives {
+                    Self::collect_scalar_heads(alternative, out);
+                }
+            }
+            Pattern::Literal(literal) => {
+                if let Some(value) = range_bound_value(literal) {
+                    out.push(((value, value), false));
+                }
+            }
+            Pattern::Range {
+                start,
+                end,
+                inclusive,
+            } => {
+                if let (Some(low), Some(end)) =
+                    (range_bound_value(&start.0), range_bound_value(&end.0))
+                {
+                    let high = if *inclusive { end } else { end - 1 };
+                    if low <= high {
+                        out.push(((low, high), true));
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -410,7 +564,6 @@ impl Checker {
                     return open();
                 }
                 let matched = variant_name == Some(short_name(name.name.as_str()))
-                    && (info.slots.is_empty() || info.source_unit)
                     && self.variant_surface_owner_matches(name.name.as_str(), ty);
                 if matched {
                     open()
@@ -420,6 +573,21 @@ impl Checker {
             }
             Pattern::Literal(Literal::Bool(value)) if info.ctor == Ctor::Bool(*value) => {
                 vec![Vec::new()]
+            }
+            Pattern::Literal(_) | Pattern::Range { .. } => {
+                let Ctor::Interval { low, high, .. } = info.ctor else {
+                    return Vec::new();
+                };
+                let mut covered = Vec::new();
+                Self::collect_scalar_heads(head, &mut covered);
+                if covered
+                    .iter()
+                    .any(|((from, to), _)| *from <= low && high <= *to)
+                {
+                    vec![Vec::new()]
+                } else {
+                    Vec::new()
+                }
             }
             Pattern::Tuple(patterns) if info.ctor == Ctor::Product => {
                 Self::positional_row(patterns, info)
@@ -437,20 +605,24 @@ impl Checker {
                     Vec::new()
                 }
             }
+            // A record column's constructor is the record itself: pattern
+            // checking already tied the written type, bare or qualified, to
+            // the scrutinee's declaration.
+            Pattern::NominalPath {
+                payload: Some(hew_parser::ast::NominalPatternPayload::Record { fields, .. }),
+                ..
+            } if info.ctor == Ctor::Product => Self::named_row(fields, info),
             Pattern::NominalPath {
                 path: one_path,
                 payload: Some(hew_parser::ast::NominalPatternPayload::Record { fields, .. }),
             } if one_path.segments.len() == 1 => {
                 let name = one_path.segments[0].0.name.as_str();
-                match &info.ctor {
-                    Ctor::Product => Self::named_row(fields, info),
-                    Ctor::Variant(_)
-                        if variant_name == Some(short_name(name))
-                            && self.variant_surface_owner_matches(name, ty) =>
-                    {
-                        Self::named_row(fields, info)
-                    }
-                    _ => Vec::new(),
+                if variant_name == Some(short_name(name))
+                    && self.variant_surface_owner_matches(name, ty)
+                {
+                    Self::named_row(fields, info)
+                } else {
+                    Vec::new()
                 }
             }
             Pattern::RecordShorthand { fields, .. } if info.ctor == Ctor::Product => {
@@ -476,10 +648,8 @@ impl Checker {
         info: &CtorInfo,
     ) -> Vec<Row<'pattern>> {
         match payload {
-            None if info.slots.is_empty() || info.source_unit => {
-                vec![vec![&WILDCARD; info.slots.len()]]
-            }
-            None => Vec::new(),
+            // A variant named without a payload matches it whatever it carries.
+            None => vec![vec![&WILDCARD; info.slots.len()]],
             Some(NominalPatternPayload::Tuple(patterns)) => Self::positional_row(patterns, info),
             Some(NominalPatternPayload::Record { fields, .. }) => Self::named_row(fields, info),
         }

@@ -229,9 +229,15 @@ fn assert_published_schema(rule: &str, bytes: &[u8]) {
         "\n",
         include_str!("../schemas/node-controls.generated.cddl")
     );
-    cddl_cat::validate_cbor_bytes(rule, SCHEMA, bytes).unwrap_or_else(|error| {
-        panic!("encoded {rule} does not conform to the published schema: {error:?}")
-    });
+    static CONTEXT: std::sync::LazyLock<cddl_cat::context::BasicContext> =
+        std::sync::LazyLock::new(|| {
+            cddl_cat::context::BasicContext::new(
+                cddl_cat::flatten::flatten_from_str(SCHEMA).expect("valid published CDDL"),
+            )
+        });
+    cddl_cat::validate_cbor(&CONTEXT.rules[rule], &decode_value(bytes), &*CONTEXT).unwrap_or_else(
+        |error| panic!("encoded {rule} does not conform to the published schema: {error:?}"),
+    );
 }
 
 fn cddl_control_shape(frame: &ControlFrame) {
@@ -476,19 +482,223 @@ fn service_offer_and_request_reject_noncanonical_authority() {
     assert!(encode_envelope_frame(&request).is_err());
 }
 
-// -- EnvelopeFrame round-trip tests ----------------------------------------
+#[cfg(not(target_arch = "wasm32"))]
+mod properties {
+    use super::*;
+    use proptest::prelude::*;
 
-#[test]
-fn envelope_frame_granted_request_round_trips() {
-    let original = envelope_frame(
-        Some(location(1, 42, 7)),
-        Some(location(2, 7, 11)),
-        handler(),
-        vec![1, 2, 3],
-    );
-    let bytes = to_cbor(&original);
-    let decoded: EnvelopeFrame = from_cbor(&bytes);
-    assert_eq!(original, decoded);
+    fn positive_id() -> impl Strategy<Value = u64> {
+        prop_oneof![1 => Just(1), 1 => Just(u64::MAX), 3 => 1..=u64::MAX]
+    }
+
+    fn session() -> impl Strategy<Value = NodeSessionIdentity> {
+        let node = any::<[u8; 16]>().prop_filter("nonzero node id", |bytes| *bytes != [0; 16]);
+        (node, prop_oneof![1 => Just(u32::MAX), 3 => 1..=u32::MAX]).prop_map(
+            |(bytes, session_incarnation)| NodeSessionIdentity {
+                node_id: NodeId::from_bytes(bytes),
+                session_incarnation,
+            },
+        )
+    }
+
+    fn actor_location() -> impl Strategy<Value = Location> {
+        (session(), positive_id(), any::<bool>()).prop_map(|(session, id, role)| {
+            if role {
+                Location::role(session.node_id, id, session.session_incarnation)
+            } else {
+                Location::direct(session.node_id, id, session.session_incarnation)
+            }
+            .unwrap()
+        })
+    }
+
+    fn frame_payload() -> impl Strategy<Value = Vec<u8>> {
+        prop_oneof![
+            1 => Just(vec![]),
+            1 => Just(payload(4096)),
+            6 => prop::collection::vec(any::<u8>(), 1..256),
+        ]
+    }
+
+    fn envelope() -> impl Strategy<Value = EnvelopeFrame> {
+        let request_kind = prop::sample::select(vec![
+            RequestKind::CallWait,
+            RequestKind::CallReject,
+            RequestKind::SendWait,
+            RequestKind::SendReject,
+            RequestKind::SendDropNewest,
+        ]);
+        let request = (
+            actor_location(),
+            prop::option::of(actor_location()),
+            "[a-zA-Z.]{1,32}",
+            positive_id(),
+            request_kind,
+            prop::option::of(0..=i64::MAX.cast_unsigned()),
+            frame_payload(),
+        )
+            .prop_map(
+                |(target, source, handler, grant_id, kind, budget_ns, payload)| EnvelopeFrame {
+                    budget_ns,
+                    ..envelope_frame(
+                        Some(target),
+                        source,
+                        EnvelopeMessage::Service {
+                            handler,
+                            grant_id,
+                            kind,
+                        },
+                        payload,
+                    )
+                },
+            );
+        let reply = (
+            prop::sample::select(vec![
+                EnvelopeMessage::Reply,
+                EnvelopeMessage::Rejected,
+                EnvelopeMessage::NotAdmitted,
+            ]),
+            frame_payload(),
+        )
+            .prop_map(|(message, payload)| envelope_frame(None, None, message, payload));
+        let withdraw = actor_location().prop_map(|target| {
+            envelope_frame(Some(target), None, EnvelopeMessage::Withdraw, vec![])
+        });
+        (
+            prop_oneof![3 => request, 2 => reply, 1 => withdraw],
+            positive_id(),
+        )
+            .prop_map(|(frame, request_id)| EnvelopeFrame {
+                request_id,
+                ..frame
+            })
+    }
+
+    fn swim() -> impl Strategy<Value = SwimControlPayload> {
+        let entry = (session(), 0..=3, any::<u64>()).prop_map(|(member, state, incarnation)| {
+            SwimGossipEntry {
+                member,
+                state,
+                incarnation,
+            }
+        });
+        (
+            1..=4,
+            session(),
+            any::<u64>(),
+            prop::option::of(session()),
+            prop::collection::vec(entry, 0..9),
+        )
+            .prop_map(
+                |(msg_type, from, incarnation, target, gossip)| SwimControlPayload {
+                    msg_type,
+                    from,
+                    incarnation,
+                    target,
+                    gossip,
+                },
+            )
+    }
+
+    // An actual peer first dispatches the control frame, then reads its typed payload.
+    fn check_payload<T: std::fmt::Debug + PartialEq, E: std::fmt::Debug>(
+        input: &T,
+        kind: u64,
+        rule: &str,
+        encode: fn(&T) -> Result<Vec<u8>, E>,
+        decode: fn(&[u8]) -> Result<T, E>,
+    ) {
+        let bytes = encode(input).unwrap();
+        assert_eq!(encode(input).unwrap(), bytes);
+        assert_published_schema(rule, &bytes);
+        let control = ControlFrame {
+            version: WIRE_VERSION,
+            ctrl_kind: kind,
+            payload: bytes,
+        };
+        let frame = encode_control_frame(&control).unwrap();
+        assert_published_schema("control-frame", &frame);
+        let WireFrame::Control(received) = decode_wire_frame(&frame).unwrap() else {
+            panic!("expected a control frame");
+        };
+        assert_eq!(received.ctrl_kind, kind);
+        assert_eq!(&decode(&received.payload).unwrap(), input);
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+        #[test]
+        fn wire_frames_round_trip_deterministically(
+            envelope in envelope(),
+            kind in prop_oneof![Just(0), any::<u64>()],
+            bytes in frame_payload(),
+        ) {
+            let control = ControlFrame { version: WIRE_VERSION, ctrl_kind: kind, payload: bytes };
+            let encoded = encode_control_frame(&control).unwrap();
+            prop_assert_eq!(encode_control_frame(&control).unwrap(), &encoded[..]);
+            cddl_control_shape(&control);
+            prop_assert_eq!(&from_cbor::<ControlFrame>(&encoded), &control);
+            prop_assert_eq!(&decode_control_frame(&encoded).unwrap(), &control);
+            prop_assert_eq!(decode_wire_frame(&encoded).unwrap(), WireFrame::Control(control));
+
+            let encoded = encode_envelope_frame(&envelope).unwrap();
+            prop_assert_eq!(encode_envelope_frame(&envelope).unwrap(), &encoded[..]);
+            cddl_envelope_shape(&envelope);
+            prop_assert_eq!(&from_cbor::<EnvelopeFrame>(&encoded), &envelope);
+            prop_assert_eq!(&decode_envelope_frame(&encoded).unwrap(), &envelope);
+            prop_assert_eq!(decode_wire_frame(&encoded).unwrap(), WireFrame::Envelope(envelope));
+        }
+
+        #[test]
+        fn control_payloads_round_trip_deterministically(
+            swim in swim(),
+            (watcher, target) in (actor_location(), actor_location()),
+            [grant_id, ref_id, setup_id, reciprocal_ref] in any::<[u64; 4]>(),
+            (policy_tag, reciprocate, status) in (0u8..=4, 0u8..=1, 0u8..=3),
+            (reason, end_reason, crash_kind) in (prop_oneof![Just(-1), any::<i32>()], 0u8..=4, any::<i32>()),
+            close_fault in prop::option::of((prop_oneof![i32::MIN..0, 1..=i32::MAX], "(?s:.{0,32})")),
+            op in prop::sample::select(vec![REGISTRY_GOSSIP_OP_ADD, REGISTRY_GOSSIP_OP_REMOVE]),
+            name in "[^\x00]{0,48}",
+        ) {
+            use hew_runtime::envelope::CTRL_SWIM;
+            check_payload(
+                &swim, CTRL_SWIM, "swim-control-payload",
+                encode_swim_payload, decode_swim_payload,
+            );
+            let monitor = MonitorReqPayload { grant_id, watcher, ref_id, target, setup_id };
+            check_payload(
+                &monitor, CTRL_MONITOR_REQ, "monitor-req-payload",
+                encode_monitor_req_payload, decode_monitor_req_payload,
+            );
+            let link = LinkReqPayload {
+                grant_id, reciprocal_ref, linker: watcher, ref_id, target,
+                policy_tag, reciprocate, setup_id,
+            };
+            check_payload(
+                &link, CTRL_LINK_REQ, "link-req-payload",
+                encode_link_req_payload, decode_link_req_payload,
+            );
+            let result = SetupResultPayload { ref_id, target, setup_id, status };
+            check_payload(
+                &result, CTRL_LINK_SETUP_RESULT, "setup-result-payload",
+                encode_setup_result_payload, decode_setup_result_payload,
+            );
+            let down = MonitorDownPayload { ref_id, target, reason, end_reason, crash_kind, close_fault };
+            check_payload(
+                &down, CTRL_MONITOR_DOWN, "monitor-down-payload",
+                encode_monitor_down_payload, decode_monitor_down_payload,
+            );
+            check_payload(
+                &down, CTRL_LINK_DOWN, "monitor-down-payload",
+                encode_link_down_payload, decode_link_down_payload,
+            );
+            let registry = RegistryGossipPayload { op, name, location: target };
+            check_payload(
+                &registry, CTRL_REGISTRY_GOSSIP, "registry-gossip-payload",
+                encode_registry_gossip_payload, decode_registry_gossip_payload,
+            );
+        }
+    }
 }
 
 #[test]
@@ -521,97 +731,6 @@ fn role_location_retains_full_token_and_discriminator_across_wire_frames() {
     target.push((int(4u64), int(2u64)));
     *frame.iter_mut().find(|(key, _)| *key == int(3u64)).unwrap() = (int(3u64), Value::Map(target));
     assert!(decode_envelope_frame(&value_to_cbor(&Value::Map(frame))).is_err());
-}
-
-#[test]
-fn envelope_frame_with_request_id_round_trips() {
-    let original = EnvelopeFrame {
-        version: WIRE_VERSION,
-        target: Some(location(3, 100, 13)),
-        source: Some(location(4, 200, 17)),
-        message: handler(),
-        payload: b"hello".to_vec(),
-        request_id: 99,
-        budget_ns: None,
-    };
-
-    let bytes = to_cbor(&original);
-    let decoded: EnvelopeFrame = from_cbor(&bytes);
-    assert_eq!(original, decoded);
-}
-
-#[test]
-fn envelope_frame_empty_payload_round_trips() {
-    let original = envelope_frame(Some(location(5, 1, 19)), None, handler(), vec![]);
-    let bytes = to_cbor(&original);
-    let decoded: EnvelopeFrame = from_cbor(&bytes);
-    assert_eq!(original, decoded);
-}
-
-#[test]
-fn envelope_frame_large_payload_round_trips() {
-    let original = envelope_frame(
-        Some(location(6, 1000, 23)),
-        Some(location(7, 2000, 29)),
-        handler(),
-        payload(4096),
-    );
-    let bytes = to_cbor(&original);
-    let decoded: EnvelopeFrame = from_cbor(&bytes);
-    assert_eq!(original, decoded);
-}
-
-#[test]
-fn envelope_frame_max_field_values_round_trips() {
-    let original = EnvelopeFrame {
-        version: WIRE_VERSION,
-        target: Some(location(8, u64::MAX, u32::MAX)),
-        source: Some(location(9, u64::MAX - 1, u32::MAX - 1)),
-        message: handler(),
-        payload: vec![0xFF; 16],
-        request_id: u64::MAX,
-        budget_ns: None,
-    };
-
-    let bytes = to_cbor(&original);
-    let decoded: EnvelopeFrame = from_cbor(&bytes);
-    assert_eq!(original, decoded);
-}
-
-// -- ControlFrame round-trip tests -----------------------------------------
-
-#[test]
-fn control_frame_bare_signal_round_trips() {
-    let original = minimal_control();
-    let bytes = to_cbor(&original);
-    let decoded: ControlFrame = from_cbor(&bytes);
-    assert_eq!(original, decoded);
-}
-
-#[test]
-fn control_frame_with_payload_round_trips() {
-    let original = ControlFrame {
-        version: WIRE_VERSION,
-        ctrl_kind: 42,
-        payload: b"capability-negotiation-data".to_vec(),
-    };
-
-    let bytes = to_cbor(&original);
-    let decoded: ControlFrame = from_cbor(&bytes);
-    assert_eq!(original, decoded);
-}
-
-#[test]
-fn control_frame_public_encoder_round_trips() {
-    let original = ControlFrame {
-        version: WIRE_VERSION,
-        ctrl_kind: CTRL_REGISTRY_GOSSIP,
-        payload: b"registry-gossip".to_vec(),
-    };
-
-    let bytes = encode_control_frame(&original).expect("control frame should encode");
-    cddl_control_shape(&original);
-    assert_eq!(decode_control_frame(&bytes).unwrap(), original);
 }
 
 #[test]
@@ -945,32 +1064,10 @@ fn encoded_frames_match_cddl_structural_rules() {
     });
 }
 
-// -- Serialised output is non-empty and stable ------------------------------
+// -- Stable wire bytes ------------------------------------------------------
 
 #[test]
-fn envelope_frame_serialises_to_nonempty_bytes() {
-    let frame = envelope_frame(
-        Some(location(23, 1, 67)),
-        Some(location(24, 2, 71)),
-        handler(),
-        vec![],
-    );
-    let bytes = to_cbor(&frame);
-    assert!(!bytes.is_empty(), "CBOR output must not be empty");
-}
-
-#[test]
-fn same_envelope_produces_same_bytes() {
-    let frame = envelope_frame(
-        Some(location(25, 1, 73)),
-        Some(location(26, 2, 79)),
-        handler(),
-        vec![10, 20],
-    );
-    let bytes1 = to_cbor(&frame);
-    let bytes2 = to_cbor(&frame);
-    assert_eq!(bytes1, bytes2, "serialisation must be deterministic");
-
+fn minimal_frames_preserve_wire_bytes() {
     // a4 map(4), then k/v pairs: 1=>version, 2=>frame_type,
     // 3=>ctrl_kind, 4=>empty bstr.
     assert_eq!(
@@ -1089,30 +1186,6 @@ fn mismatched_frame_type_is_rejected() {
         decode_control_frame(&env_bytes),
         Err(DecodeError::FrameTypeUnsupported { found: 1 })
     ));
-}
-
-#[test]
-fn decode_wire_frame_dispatches_by_frame_type() {
-    let control = ControlFrame {
-        version: WIRE_VERSION,
-        ctrl_kind: 5,
-        payload: vec![1, 2, 3],
-    };
-    assert_eq!(
-        decode_wire_frame(&to_cbor(&control)).unwrap(),
-        WireFrame::Control(control)
-    );
-
-    let envelope = envelope_frame(
-        Some(location(33, 1, 109)),
-        Some(location(34, 2, 113)),
-        handler(),
-        vec![4, 5, 6],
-    );
-    assert_eq!(
-        decode_wire_frame(&encode_envelope_frame(&envelope).unwrap()).unwrap(),
-        WireFrame::Envelope(envelope)
-    );
 }
 
 #[test]
@@ -1649,25 +1722,6 @@ fn monitor_down_payload_round_trips_with_cddl_shape() {
 }
 
 #[test]
-fn monitor_down_payload_carries_negative_sentinel_reason() {
-    // The MonitorLost connection-drop sentinel is negative; CBOR `int` (not
-    // `uint`) must round-trip it so the watcher distinguishes a partition from a
-    // clean exit / crash (which are non-negative HewActorState values).
-    let original = MonitorDownPayload {
-        ref_id: 1,
-        target: location(52, 101, 193),
-        reason: -1,
-        end_reason: 3,
-        crash_kind: 0,
-        close_fault: None,
-    };
-    let bytes = encode_monitor_down_payload(&original).expect("down should encode");
-    let decoded = decode_monitor_down_payload(&bytes).expect("down should decode");
-    assert_eq!(decoded.reason, -1);
-    assert_eq!(decoded, original);
-}
-
-#[test]
 fn monitor_down_payload_rejects_malformed_location_and_reason_shapes() {
     let malformed_target = Value::Map(vec![
         (int(1u64), int(1u64)),
@@ -2027,34 +2081,6 @@ fn link_req_payload_round_trips_with_cddl_shape() {
 }
 
 #[test]
-fn link_down_payload_reuses_monitor_down_shape() {
-    // The link DOWN reuses the monitor DOWN {ref_id, reason} shape — the
-    // divergence is in the RECEIVER (mailbox-EXIT crash), not the wire.
-    let original = MonitorDownPayload {
-        ref_id: 4242,
-        target: location(59, 99, 229),
-        reason: 5,
-        end_reason: 2,
-        crash_kind: 0,
-        close_fault: None,
-    };
-    let bytes = encode_link_down_payload(&original).expect("link down should encode");
-    let decoded = decode_link_down_payload(&bytes).expect("link down should decode");
-    assert_eq!(decoded, original);
-    // Negative sentinel (partition) round-trips on the link DOWN too.
-    let partition = MonitorDownPayload {
-        ref_id: 1,
-        target: location(59, 99, 229),
-        reason: -1,
-        end_reason: 3,
-        crash_kind: 0,
-        close_fault: None,
-    };
-    let pbytes = encode_link_down_payload(&partition).expect("link down should encode");
-    assert_eq!(decode_link_down_payload(&pbytes).unwrap().reason, -1);
-}
-
-#[test]
 fn link_req_payload_codec_rejects_malformed_payloads() {
     // Unknown key beyond the {1..6} set: a fabricated link request with an extra
     // key must be rejected — a HIGHER-stakes bar than monitor because a forged
@@ -2183,35 +2209,6 @@ fn link_req_payload_truncated_cbor_returns_error() {
             "link req decoder returned Ok on a {cut}-byte truncation"
         );
     }
-}
-
-#[test]
-fn monitor_control_frame_round_trips_through_wire_frame() {
-    // The monitor payload rides inside a ControlFrame; the full wire frame must
-    // round-trip with the right ctrl_kind so the reader dispatches it.
-    let req = MonitorReqPayload {
-        grant_id: 0,
-        watcher: location(64, 55, 257),
-        ref_id: 4242,
-        target: location(65, 99, 263),
-        setup_id: 8082,
-    };
-    let frame = ControlFrame {
-        version: WIRE_VERSION,
-        ctrl_kind: CTRL_MONITOR_REQ,
-        payload: encode_monitor_req_payload(&req).expect("req should encode"),
-    };
-    cddl_control_shape(&frame);
-    let bytes = encode_control_frame(&frame).expect("control frame should encode");
-    let WireFrame::Control(decoded) = decode_wire_frame(&bytes).expect("frame should decode")
-    else {
-        panic!("expected a control frame");
-    };
-    assert_eq!(decoded.ctrl_kind, CTRL_MONITOR_REQ);
-    assert_eq!(
-        decode_monitor_req_payload(&decoded.payload).expect("payload should decode"),
-        req
-    );
 }
 
 fn fields_at<'a>(value: &'a mut Value, path: &[u64]) -> &'a mut Vec<(Value, Value)> {

@@ -1076,7 +1076,7 @@ pub extern "C" fn hew_json_from_null() -> *mut HewJsonValue {
     clippy::approx_constant,
     reason = "test data uses hardcoded floats, not mathematical constants"
 )]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::test_string::ManagedString;
     use hew_runtime::bytes::hew_bytes_drop;
@@ -1096,6 +1096,190 @@ mod tests {
         // SAFETY: ptr is an owned managed result.
         unsafe { hew_json_string_free(ptr) };
         s
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) use properties::{build_json, read_json, toml_value_tree, value_tree};
+
+    #[cfg(not(target_arch = "wasm32"))]
+    mod properties {
+        use super::*;
+        use proptest::prelude::*;
+        use serde_json::Value;
+
+        fn text() -> impl Strategy<Value = String> {
+            prop_oneof![
+                "[a-zA-Z0-9_]{0,12}",
+                prop::collection::vec(any::<char>(), 0..8)
+                    .prop_map(|chars| chars.into_iter().collect()),
+                prop::sample::select(vec!["\0", "\n", "\\", "\"", "雪", "🌍🎉", "clé"])
+                    .prop_map(str::to_owned),
+            ]
+        }
+
+        fn common_scalar() -> impl Strategy<Value = Value> {
+            prop_oneof![
+                any::<bool>().prop_map(Value::from),
+                any::<i64>().prop_map(Value::from),
+                (prop::num::f64::NORMAL
+                    | prop::num::f64::SUBNORMAL
+                    | prop::num::f64::ZERO
+                    | prop::num::f64::NEGATIVE
+                    | prop::num::f64::POSITIVE)
+                    .prop_map(Value::from),
+                text().prop_map(Value::String),
+            ]
+        }
+
+        fn tree(leaf: impl Strategy<Value = Value> + 'static) -> impl Strategy<Value = Value> {
+            leaf.prop_recursive(4, 32, 4, |child| {
+                prop_oneof![
+                    prop::collection::vec(child.clone(), 0..5).prop_map(Value::Array),
+                    prop::collection::btree_map(text(), child, 0..5)
+                        .prop_map(|fields| Value::Object(fields.into_iter().collect())),
+                ]
+            })
+        }
+
+        pub(crate) fn value_tree() -> impl Strategy<Value = Value> {
+            tree(
+                prop_oneof![4 => common_scalar(), 1 => Just(Value::Null), 1 => any::<u64>().prop_map(Value::from)],
+            )
+        }
+
+        pub(crate) fn toml_value_tree() -> impl Strategy<Value = Value> {
+            tree(common_scalar())
+        }
+
+        pub(crate) fn build_json(value: &Value) -> *mut HewJsonValue {
+            // SAFETY: each parent is live. Set/push copies borrowed strings and
+            // takes ownership of each recursively built child.
+            unsafe {
+                match value {
+                    Value::Null => hew_json_from_null(),
+                    Value::Bool(b) => hew_json_from_bool(i32::from(*b)),
+                    Value::Number(n) if n.is_i64() => hew_json_from_int(n.as_i64().unwrap()),
+                    Value::Number(n) if n.is_u64() => hew_json_from_u64(n.as_u64().unwrap()),
+                    Value::Number(n) => hew_json_from_float(n.as_f64().unwrap()),
+                    Value::String(s) => hew_json_from_string(ManagedString::new(s).as_ptr()),
+                    Value::Array(items) => {
+                        let array = hew_json_array_new();
+                        for item in items {
+                            match item {
+                                Value::Null => hew_json_array_push_null(array),
+                                Value::Bool(b) => hew_json_array_push_bool(array, i32::from(*b)),
+                                Value::Number(n) if n.is_i64() => {
+                                    hew_json_array_push_int(array, n.as_i64().unwrap());
+                                }
+                                Value::Number(n) if n.is_f64() => {
+                                    hew_json_array_push_float(array, n.as_f64().unwrap());
+                                }
+                                Value::String(s) => hew_json_array_push_string(
+                                    array,
+                                    ManagedString::new(s).as_ptr(),
+                                ),
+                                _ => hew_json_array_push(array, build_json(item)),
+                            }
+                        }
+                        array
+                    }
+                    Value::Object(fields) => {
+                        let object = hew_json_object_new();
+                        for (key, item) in fields {
+                            let key = ManagedString::new(key);
+                            match item {
+                                Value::Null => hew_json_object_set_null(object, key.as_ptr()),
+                                Value::Bool(b) => {
+                                    hew_json_object_set_bool(object, key.as_ptr(), i32::from(*b));
+                                }
+                                Value::Number(n) if n.is_i64() => {
+                                    hew_json_object_set_int(
+                                        object,
+                                        key.as_ptr(),
+                                        n.as_i64().unwrap(),
+                                    );
+                                }
+                                Value::Number(n) if n.is_f64() => hew_json_object_set_float(
+                                    object,
+                                    key.as_ptr(),
+                                    n.as_f64().unwrap(),
+                                ),
+                                Value::String(s) => hew_json_object_set_string(
+                                    object,
+                                    key.as_ptr(),
+                                    ManagedString::new(s).as_ptr(),
+                                ),
+                                _ => hew_json_object_set(object, key.as_ptr(), build_json(item)),
+                            }
+                        }
+                        object
+                    }
+                }
+            }
+        }
+
+        /// Read and release one independently owned Hew value using its public getters.
+        pub(crate) unsafe fn read_json(value: *mut HewJsonValue) -> Value {
+            // SAFETY: the caller transfers a live owner. Each getter returns a
+            // separate child or string that is released after its final read.
+            unsafe {
+                let result = match hew_json_type(value) {
+                    0 => Value::Null,
+                    1 => match hew_json_get_bool(value) {
+                        0 => Value::Bool(false),
+                        1 => Value::Bool(true),
+                        other => panic!("invalid boolean {other}"),
+                    },
+                    2 if hew_json_int_status(value) == 0 => Value::from(hew_json_get_u64(value)),
+                    2 => Value::from(hew_json_get_int(value)),
+                    3 => Value::from(hew_json_get_float(value)),
+                    4 => Value::String(read_and_free_string(hew_json_get_string(value))),
+                    5 => {
+                        let len = hew_json_array_len(value);
+                        assert!(len >= 0);
+                        assert!(hew_json_array_get(value, len).is_null());
+                        Value::Array(
+                            (0..len)
+                                .map(|i| read_json(hew_json_array_get(value, i)))
+                                .collect(),
+                        )
+                    }
+                    6 => {
+                        let keys = read_json(hew_json_object_keys(value));
+                        let mut fields = serde_json::Map::new();
+                        for key in keys.as_array().unwrap() {
+                            let key = key.as_str().unwrap();
+                            let child = hew_json_get_field(value, ManagedString::new(key).as_ptr());
+                            assert!(fields.insert(key.to_owned(), read_json(child)).is_none());
+                        }
+                        Value::Object(fields)
+                    }
+                    tag => panic!("invalid JSON type tag {tag}"),
+                };
+                hew_json_free(value);
+                result
+            }
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(96))]
+            #[test]
+            fn json_builder_tree_roundtrips(expected in value_tree()) {
+                let baseline = live_value_boxes();
+                let root = build_json(&expected);
+                // SAFETY: root and the parsed document are independent owners.
+                let (wire, built, parsed) = unsafe {
+                    let wire = read_and_free_string(hew_json_stringify(root));
+                    let parsed = read_json(parse(&wire));
+                    (wire, read_json(root), parsed)
+                };
+                let decoded: Value = serde_json::from_str(&wire).unwrap();
+                prop_assert_eq!(&decoded, &expected);
+                prop_assert_eq!(&built, &expected);
+                prop_assert_eq!(parsed, expected);
+                prop_assert_eq!(live_value_boxes(), baseline);
+            }
+        }
     }
 
     #[test]
@@ -1511,108 +1695,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_object_and_get_fields() {
-        let val = parse(r#"{"name":"hew","version":42,"active":true}"#);
-        assert!(!val.is_null());
-
-        // SAFETY: val is a valid HewJsonValue from parse.
-        unsafe {
-            assert_eq!(hew_json_type(val), 6); // object
-
-            let name_key = ManagedString::new("name");
-            let name = hew_json_get_field(val, name_key.as_ptr());
-            assert!(!name.is_null());
-            assert_eq!(hew_json_type(name), 4); // string
-            let name_str = read_and_free_string(hew_json_get_string(name));
-            assert_eq!(name_str, "hew");
-            hew_json_free(name);
-
-            let ver_key = ManagedString::new("version");
-            let ver = hew_json_get_field(val, ver_key.as_ptr());
-            assert!(!ver.is_null());
-            assert_eq!(hew_json_type(ver), 2); // number_int
-            assert_eq!(hew_json_get_int(ver), 42);
-            hew_json_free(ver);
-
-            let active_key = ManagedString::new("active");
-            let active = hew_json_get_field(val, active_key.as_ptr());
-            assert!(!active.is_null());
-            assert_eq!(hew_json_type(active), 1); // bool
-            assert_eq!(hew_json_get_bool(active), 1);
-            hew_json_free(active);
-
-            hew_json_free(val);
-        }
-    }
-
-    #[test]
-    fn parse_array_and_iterate() {
-        let val = parse(r"[10, 20, 30]");
-        assert!(!val.is_null());
-
-        // SAFETY: val is a valid HewJsonValue from parse.
-        unsafe {
-            assert_eq!(hew_json_type(val), 5); // array
-            assert_eq!(hew_json_array_len(val), 3);
-
-            let elem = hew_json_array_get(val, 1);
-            assert!(!elem.is_null());
-            assert_eq!(hew_json_get_int(elem), 20);
-            hew_json_free(elem);
-
-            // Out of bounds returns null.
-            assert!(hew_json_array_get(val, 5).is_null());
-
-            hew_json_free(val);
-        }
-    }
-
-    #[test]
-    fn nested_field_access() {
-        let val = parse(r#"{"outer":{"inner":{"value":99}}}"#);
-        assert!(!val.is_null());
-
-        // SAFETY: val is a valid HewJsonValue from parse.
-        unsafe {
-            let outer_key = ManagedString::new("outer");
-            let outer = hew_json_get_field(val, outer_key.as_ptr());
-            assert!(!outer.is_null());
-
-            let inner_key = ManagedString::new("inner");
-            let inner = hew_json_get_field(outer, inner_key.as_ptr());
-            assert!(!inner.is_null());
-
-            let value_key = ManagedString::new("value");
-            let v = hew_json_get_field(inner, value_key.as_ptr());
-            assert!(!v.is_null());
-            assert_eq!(hew_json_get_int(v), 99);
-
-            hew_json_free(v);
-            hew_json_free(inner);
-            hew_json_free(outer);
-            hew_json_free(val);
-        }
-    }
-
-    #[test]
-    fn stringify_roundtrip() {
-        let original = r#"{"a":1,"b":"hello"}"#;
-        let val = parse(original);
-        assert!(!val.is_null());
-
-        // SAFETY: val is a valid HewJsonValue from parse.
-        unsafe {
-            let json_str = hew_json_stringify(val);
-            let result = read_and_free_string(json_str);
-            // Re-parse both to compare structurally (key order may differ).
-            let v1: serde_json::Value = serde_json::from_str(original).unwrap();
-            let v2: serde_json::Value = serde_json::from_str(&result).unwrap();
-            assert_eq!(v1, v2);
-            hew_json_free(val);
-        }
-    }
-
-    #[test]
     fn type_checking_all_variants() {
         // SAFETY: All pointers come from parse() which returns valid HewJsonValue.
         unsafe {
@@ -1657,22 +1739,6 @@ mod tests {
     }
 
     #[test]
-    fn object_keys() {
-        let val = parse(r#"{"x":1,"y":2}"#);
-        assert!(!val.is_null());
-
-        // SAFETY: val is a valid HewJsonValue from parse.
-        unsafe {
-            let keys = hew_json_object_keys(val);
-            assert!(!keys.is_null());
-            assert_eq!(hew_json_type(keys), 5); // array
-            assert_eq!(hew_json_array_len(keys), 2);
-            hew_json_free(keys);
-            hew_json_free(val);
-        }
-    }
-
-    #[test]
     fn parse_invalid_returns_null() {
         let val = parse("{invalid json}}}");
         assert!(val.is_null());
@@ -1680,124 +1746,6 @@ mod tests {
         // SAFETY: null pointer is safe for hew_json_parse.
         unsafe {
             assert!(hew_json_parse(std::ptr::null()).is_null());
-        }
-    }
-
-    #[test]
-    fn float_via_get_float() {
-        let val = parse("2.718");
-        assert!(!val.is_null());
-
-        // SAFETY: val is a valid HewJsonValue from parse.
-        unsafe {
-            let f = hew_json_get_float(val);
-            assert!((f - 2.718).abs() < 1e-10);
-            hew_json_free(val);
-        }
-    }
-
-    #[test]
-    fn object_builder_with_nested() {
-        // SAFETY: All pointers come from builder functions.
-        unsafe {
-            // Build inner object: {"enabled": true, "count": 5}
-            let inner_obj = hew_json_object_new();
-            let k_enabled = ManagedString::new("enabled");
-            hew_json_object_set_bool(inner_obj, k_enabled.as_ptr(), 1);
-            let k_count = ManagedString::new("count");
-            hew_json_object_set_int(inner_obj, k_count.as_ptr(), 5);
-
-            // Build array: [1, 2, 3]
-            let arr = hew_json_array_new();
-            hew_json_array_push_int(arr, 1);
-            hew_json_array_push_int(arr, 2);
-            hew_json_array_push_int(arr, 3);
-
-            // Build outer object with nested children
-            let obj = hew_json_object_new();
-            let k_name = ManagedString::new("name");
-            let v_name = ManagedString::new("test");
-            hew_json_object_set_string(obj, k_name.as_ptr(), v_name.as_ptr());
-            let k_config = ManagedString::new("config");
-            hew_json_object_set(obj, k_config.as_ptr(), inner_obj);
-            // inner_obj is consumed — do not free it.
-            let k_items = ManagedString::new("items");
-            hew_json_object_set(obj, k_items.as_ptr(), arr);
-            // arr is consumed — do not free it.
-
-            // Stringify and verify structure
-            let json_str = hew_json_stringify(obj);
-            let result = read_and_free_string(json_str);
-            let parsed: serde_json::Value = serde_json::from_str(&result).unwrap();
-
-            assert_eq!(parsed["name"], "test");
-            assert_eq!(parsed["config"]["enabled"], true);
-            assert_eq!(parsed["config"]["count"], 5);
-            assert_eq!(parsed["items"][0], 1);
-            assert_eq!(parsed["items"][1], 2);
-            assert_eq!(parsed["items"][2], 3);
-
-            hew_json_free(obj);
-        }
-    }
-
-    #[test]
-    fn array_construction() {
-        // SAFETY: All pointers come from builder functions.
-        unsafe {
-            let arr = hew_json_array_new();
-            assert!(!arr.is_null());
-            assert_eq!(hew_json_type(arr), 5); // array
-            assert_eq!(hew_json_array_len(arr), 0);
-
-            // Push mixed types
-            hew_json_array_push_bool(arr, 1);
-            hew_json_array_push_int(arr, 42);
-            hew_json_array_push_float(arr, 3.14);
-            let s = ManagedString::new("hello");
-            hew_json_array_push_string(arr, s.as_ptr());
-            hew_json_array_push_null(arr);
-
-            // Push a nested object via hew_json_array_push
-            let child = hew_json_object_new();
-            let k = ManagedString::new("nested");
-            hew_json_object_set_bool(child, k.as_ptr(), 0);
-            hew_json_array_push(arr, child);
-            // child is consumed — do not free it.
-
-            assert_eq!(hew_json_array_len(arr), 6);
-
-            // Verify element values
-            let e0 = hew_json_array_get(arr, 0);
-            assert_eq!(hew_json_type(e0), 1); // bool
-            assert_eq!(hew_json_get_bool(e0), 1);
-            hew_json_free(e0);
-
-            let e1 = hew_json_array_get(arr, 1);
-            assert_eq!(hew_json_type(e1), 2); // int
-            assert_eq!(hew_json_get_int(e1), 42);
-            hew_json_free(e1);
-
-            let e2 = hew_json_array_get(arr, 2);
-            assert_eq!(hew_json_type(e2), 3); // float
-            assert!((hew_json_get_float(e2) - 3.14).abs() < f64::EPSILON);
-            hew_json_free(e2);
-
-            let e3 = hew_json_array_get(arr, 3);
-            assert_eq!(hew_json_type(e3), 4); // string
-            let e3_str = read_and_free_string(hew_json_get_string(e3));
-            assert_eq!(e3_str, "hello");
-            hew_json_free(e3);
-
-            let e4 = hew_json_array_get(arr, 4);
-            assert_eq!(hew_json_type(e4), 0); // null
-            hew_json_free(e4);
-
-            let e5 = hew_json_array_get(arr, 5);
-            assert_eq!(hew_json_type(e5), 6); // object
-            hew_json_free(e5);
-
-            hew_json_free(arr);
         }
     }
 
@@ -1856,42 +1804,6 @@ mod tests {
             assert!(!null_val.is_null());
             assert_eq!(hew_json_type(null_val), 0);
             hew_json_free(null_val);
-        }
-    }
-
-    #[test]
-    fn null_handling() {
-        // SAFETY: All pointers come from builder functions.
-        unsafe {
-            // Object with null field
-            let obj = hew_json_object_new();
-            let k = ManagedString::new("empty");
-            hew_json_object_set_null(obj, k.as_ptr());
-
-            let field = hew_json_get_field(obj, k.as_ptr());
-            assert!(!field.is_null());
-            assert_eq!(hew_json_type(field), 0); // null
-            hew_json_free(field);
-
-            // Verify stringification includes the null field
-            let json_str = hew_json_stringify(obj);
-            let result = read_and_free_string(json_str);
-            let parsed: serde_json::Value = serde_json::from_str(&result).unwrap();
-            assert!(parsed["empty"].is_null());
-
-            hew_json_free(obj);
-
-            // Array with null element
-            let arr = hew_json_array_new();
-            hew_json_array_push_null(arr);
-            assert_eq!(hew_json_array_len(arr), 1);
-
-            let elem = hew_json_array_get(arr, 0);
-            assert!(!elem.is_null());
-            assert_eq!(hew_json_type(elem), 0); // null
-            hew_json_free(elem);
-
-            hew_json_free(arr);
         }
     }
 
@@ -2515,18 +2427,6 @@ mod tests {
     // -----------------------------------------------------------------------
 
     #[test]
-    fn unicode_emoji_roundtrip() {
-        let val = parse(r#""Hello 🌍🎉 world""#);
-        assert!(!val.is_null());
-        // SAFETY: val is valid.
-        unsafe {
-            let s = read_and_free_string(hew_json_get_string(val));
-            assert_eq!(s, "Hello 🌍🎉 world");
-            hew_json_free(val);
-        }
-    }
-
-    #[test]
     fn unicode_escape_sequences_decoded() {
         // JSON \uXXXX escapes should be decoded by the parser.
         let val = parse(r#""\u0048\u0065\u0077""#);
@@ -2535,21 +2435,6 @@ mod tests {
         unsafe {
             let s = read_and_free_string(hew_json_get_string(val));
             assert_eq!(s, "Hew");
-            hew_json_free(val);
-        }
-    }
-
-    #[test]
-    fn unicode_multibyte_in_object_key() {
-        let val = parse(r#"{"clé":42}"#);
-        assert!(!val.is_null());
-        // SAFETY: val is valid.
-        unsafe {
-            let k = ManagedString::new("clé");
-            let field = hew_json_get_field(val, k.as_ptr());
-            assert!(!field.is_null());
-            assert_eq!(hew_json_get_int(field), 42);
-            hew_json_free(field);
             hew_json_free(val);
         }
     }
@@ -2615,61 +2500,6 @@ mod tests {
             assert_eq!(hew_json_get_int(current), 42);
             hew_json_free(current);
             hew_json_free(val);
-        }
-    }
-
-    // -----------------------------------------------------------------------
-    // Roundtrip: build → stringify → parse → verify
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn roundtrip_complex_builder_structure() {
-        // Build: {"items":[{"id":1,"label":"α"},{"id":2,"label":"β"}],"count":2}
-        // SAFETY: all pointers from builder functions.
-        unsafe {
-            let root = hew_json_object_new();
-            let items = hew_json_array_new();
-
-            for (id, label) in [(1_i64, "α"), (2, "β")] {
-                let item = hew_json_object_new();
-                let k_id = ManagedString::new("id");
-                hew_json_object_set_int(item, k_id.as_ptr(), id);
-                let k_label = ManagedString::new("label");
-                let v_label = ManagedString::new(label);
-                hew_json_object_set_string(item, k_label.as_ptr(), v_label.as_ptr());
-                hew_json_array_push(items, item);
-            }
-
-            let k_items = ManagedString::new("items");
-            hew_json_object_set(root, k_items.as_ptr(), items);
-            let k_count = ManagedString::new("count");
-            hew_json_object_set_int(root, k_count.as_ptr(), 2);
-
-            // Stringify and re-parse.
-            let json_str = hew_json_stringify(root);
-            let json_text = read_and_free_string(json_str);
-            hew_json_free(root);
-
-            let reparsed = parse(&json_text);
-            assert!(!reparsed.is_null());
-
-            // Verify count survived.
-            let count_field = hew_json_get_field(reparsed, k_count.as_ptr());
-            assert_eq!(hew_json_get_int(count_field), 2);
-            hew_json_free(count_field);
-
-            // Verify items[1].label == "β".
-            let items_field = hew_json_get_field(reparsed, k_items.as_ptr());
-            assert_eq!(hew_json_array_len(items_field), 2);
-            let item1 = hew_json_array_get(items_field, 1);
-            let k_label = ManagedString::new("label");
-            let label_field = hew_json_get_field(item1, k_label.as_ptr());
-            let label_str = read_and_free_string(hew_json_get_string(label_field));
-            assert_eq!(label_str, "β");
-            hew_json_free(label_field);
-            hew_json_free(item1);
-            hew_json_free(items_field);
-            hew_json_free(reparsed);
         }
     }
 

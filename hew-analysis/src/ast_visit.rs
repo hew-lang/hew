@@ -1177,7 +1177,7 @@ fn collect_pattern_bindings<'ast>(
                 ));
             }
         }
-        Pattern::Wildcard | Pattern::Literal(_) => {}
+        Pattern::Wildcard | Pattern::Literal(_) | Pattern::Range { .. } => {}
     }
 }
 

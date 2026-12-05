@@ -1,0 +1,9 @@
+// A tuple index is `0` or decimal digits without a leading zero.
+fn main() {
+    let t = ((1, 2), 3);
+    let a = t.00;
+    let b = t.0x1;
+    let c = t.1_0;
+    let d = t.0.01;
+    println(a);
+}

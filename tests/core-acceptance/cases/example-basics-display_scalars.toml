@@ -9,5 +9,5 @@ timeout_seconds = 30
 HEW_WORKERS = "4"
 
 [case.expected]
-stdout = "i8=42 i16=1000 i32=100000\nu8=200 u16=60000 u32=3000000000\nu64=9000000000000000000 isize=-99 usize=77\nchar=Z\n"
+stdout_file = "../../examples/playground/basics/display_scalars.expected"
 exit = 0

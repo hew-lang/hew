@@ -125,7 +125,9 @@ def evaluate_cfg(expression: str, wasm: bool) -> bool:
         return any(
             evaluate_cfg(argument, wasm) for argument in cfg_arguments(expression)
         )
-    if expression == "test":
+    # `hew_protocol_host` is set only when the Loom proofs crate includes
+    # runtime sources; like `test`, it never selects the shipped surface.
+    if expression in {"test", "hew_protocol_host"}:
         return False
     if expression in {"unix", 'target_os = "macos"'}:
         return not wasm

@@ -31,11 +31,16 @@ requires it; separate native actor tests exercise multiple workers.
 A case's `kind` says what it proves. Omitting `kind` is `kind = "run"`, so
 every existing case is unaffected.
 
-- `kind = "run"` (the default): the runner compiles and executes the source
-  at O0 and O2, and `[case.expected]` holds exact authored `stdout` and `exit`.
-  Runtime stderr is captured for failure reports and sanitizer checks, rather
-  than compared with a diagnostic transcript. Assert failure kinds through
-  typed source results and cleanup or event order through authored output.
+- `kind = "run"` (the default): the runner compiles the source with
+  `hew tool compile` at O0 and at O2 and runs each binary with empty standard
+  input, from the repository root or, when the case names `fixtures`, from a
+  fresh copy of that directory. `[case.expected]` holds the exact `exit` and
+  the exact stdout, byte for byte: inline as `stdout`, or as `stdout_file`, a
+  path resolved like `source`. The `example-*` cases use `stdout_file` to
+  share a published example's `.expected` file rather than copy it. Runtime
+  stderr is captured for failure reports and sanitizer checks, rather than
+  compared with a diagnostic transcript. Assert failure kinds through typed
+  source results and cleanup or event order through authored output.
 - `kind = "check"`: the runner runs `hew check --format json` against the
   source once — no build, no execution — and asserts exactly the expected
   diagnostics, nothing extra and nothing missing, warnings and notes

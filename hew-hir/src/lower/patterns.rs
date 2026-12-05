@@ -18,6 +18,28 @@ pub(super) fn flatten_or_pattern(pattern: &Spanned<Pattern>) -> Vec<Spanned<Patt
     leaves
 }
 
+/// The HIR form of a checker literal test.
+pub(super) fn literal_test_to_hir(test: &hew_types::LiteralTest) -> HirLiteralTest {
+    match test {
+        hew_types::LiteralTest::Equal(literal) => HirLiteralTest::Equal(literal_to_hir(literal).0),
+        hew_types::LiteralTest::Range {
+            start,
+            end,
+            inclusive,
+        } => HirLiteralTest::Range {
+            start: literal_to_hir(start).0,
+            end: literal_to_hir(end).0,
+            inclusive: *inclusive,
+        },
+    }
+}
+
+/// The test a literal or range subpattern makes of its slot, or `None` for
+/// any other subpattern.
+pub(super) fn pattern_literal_test(pattern: &Pattern) -> Option<HirLiteralTest> {
+    hew_types::LiteralTest::of_pattern(pattern).map(|test| literal_test_to_hir(&test))
+}
+
 pub(super) fn nominal_path_leaf(path: &hew_parser::ast::Path) -> Option<&str> {
     path.segments.last().map(|(ident, _)| ident.name.as_str())
 }
@@ -197,17 +219,14 @@ pub(super) fn collect_match_payload_predicates(
                 .iter()
                 .enumerate()
                 .filter_map(|(field_idx, (sub_pat, _))| {
-                    let Pattern::Literal(lit) = sub_pat else {
-                        return None;
-                    };
+                    let test = pattern_literal_test(sub_pat)?;
                     let Ok(field_idx) = u32::try_from(field_idx) else {
                         return None;
                     };
-                    let (literal, _) = literal_to_hir(lit);
                     let ty = field_tys[field_idx as usize].clone();
                     Some(HirPayloadPredicate {
                         field_idx,
-                        literal,
+                        test,
                         ty,
                     })
                 })
@@ -223,7 +242,7 @@ pub(super) fn collect_match_payload_predicates(
             })?;
             let mut predicates = Vec::new();
             for field in &plan.fields {
-                let hew_types::PlanSub::Literal(lit) = &field.sub else {
+                let hew_types::PlanSub::Literal(test) = &field.sub else {
                     continue;
                 };
                 let ty = ResolvedTy::from_ty(&field.ty).map_err(|err| {
@@ -232,10 +251,9 @@ pub(super) fn collect_match_payload_predicates(
                         field.name
                     )
                 })?;
-                let (literal, _) = literal_to_hir(lit);
                 predicates.push(HirPayloadPredicate {
                     field_idx: field.decl_idx,
-                    literal,
+                    test: literal_test_to_hir(test),
                     ty,
                 });
             }
@@ -259,16 +277,15 @@ pub(super) fn collect_match_payload_predicates(
             }
             let mut predicates = Vec::new();
             for (field_idx, ((sub_pat, _), ty)) in patterns.iter().zip(field_tys).enumerate() {
-                let Pattern::Literal(lit) = sub_pat else {
+                let Some(test) = pattern_literal_test(sub_pat) else {
                     continue;
                 };
                 let field_idx = u32::try_from(field_idx).map_err(|_| {
                     "tuple literal predicate field index exceeds the HIR u32 carrier".to_string()
                 })?;
-                let (literal, _) = literal_to_hir(lit);
                 predicates.push(HirPayloadPredicate {
                     field_idx,
-                    literal,
+                    test,
                     ty: ty.clone(),
                 });
             }
@@ -285,17 +302,14 @@ pub(super) fn collect_match_payload_predicates(
                     .iter()
                     .enumerate()
                     .filter_map(|(field_idx, (sub_pattern, _))| {
-                        let Pattern::Literal(literal) = sub_pattern else {
-                            return None;
-                        };
+                        let test = pattern_literal_test(sub_pattern)?;
                         let Ok(field_idx) = u32::try_from(field_idx) else {
                             return None;
                         };
-                        let (literal, _) = literal_to_hir(literal);
                         let ty = field_tys[field_idx as usize].clone();
                         Some(HirPayloadPredicate {
                             field_idx,
-                            literal,
+                            test,
                             ty,
                         })
                     })
@@ -309,7 +323,7 @@ pub(super) fn collect_match_payload_predicates(
                 })?;
                 let mut predicates = Vec::new();
                 for field in &plan.fields {
-                    let hew_types::PlanSub::Literal(literal) = &field.sub else {
+                    let hew_types::PlanSub::Literal(test) = &field.sub else {
                         continue;
                     };
                     let ty = ResolvedTy::from_ty(&field.ty).map_err(|err| {
@@ -318,10 +332,9 @@ pub(super) fn collect_match_payload_predicates(
                             field.name
                         )
                     })?;
-                    let (literal, _) = literal_to_hir(literal);
                     predicates.push(HirPayloadPredicate {
                         field_idx: field.decl_idx,
-                        literal,
+                        test: literal_test_to_hir(test),
                         ty,
                     });
                 }
@@ -340,17 +353,14 @@ pub(super) fn collect_match_payload_predicates(
                     .iter()
                     .enumerate()
                     .filter_map(|(field_idx, (sub_pattern, _))| {
-                        let Pattern::Literal(literal) = sub_pattern else {
-                            return None;
-                        };
+                        let test = pattern_literal_test(sub_pattern)?;
                         let Ok(field_idx) = u32::try_from(field_idx) else {
                             return None;
                         };
-                        let (literal, _) = literal_to_hir(literal);
                         let ty = field_tys[field_idx as usize].clone();
                         Some(HirPayloadPredicate {
                             field_idx,
-                            literal,
+                            test,
                             ty,
                         })
                     })
@@ -364,7 +374,7 @@ pub(super) fn collect_match_payload_predicates(
                 })?;
                 let mut predicates = Vec::new();
                 for field in &plan.fields {
-                    let hew_types::PlanSub::Literal(literal) = &field.sub else {
+                    let hew_types::PlanSub::Literal(test) = &field.sub else {
                         continue;
                     };
                     let ty = ResolvedTy::from_ty(&field.ty).map_err(|err| {
@@ -373,10 +383,9 @@ pub(super) fn collect_match_payload_predicates(
                             field.name
                         )
                     })?;
-                    let (literal, _) = literal_to_hir(literal);
                     predicates.push(HirPayloadPredicate {
                         field_idx: field.decl_idx,
-                        literal,
+                        test: literal_test_to_hir(test),
                         ty,
                     });
                 }
@@ -386,6 +395,7 @@ pub(super) fn collect_match_payload_predicates(
         Pattern::Wildcard
         | Pattern::Identifier(_)
         | Pattern::Literal(_)
+        | Pattern::Range { .. }
         | Pattern::Or(_)
         | Pattern::Regex { .. }
         | Pattern::RecordShorthand { .. } => Ok(Vec::new()),
@@ -396,15 +406,23 @@ pub(super) fn constructor_payload_aggregate_subpatterns(pattern: &Pattern) -> bo
     let Some((_, patterns)) = tuple_variant_pattern_parts(pattern) else {
         return false;
     };
-    patterns.iter().any(|(sub_pat, _)| {
-        matches!(
-            sub_pat,
-            Pattern::NominalPath {
-                path,
-                payload: Some(hew_parser::ast::NominalPatternPayload::Record { .. }),
-            } if path.segments.len() == 1
-        ) || matches!(sub_pat, Pattern::Tuple(items) if !items.is_empty())
-    })
+    patterns
+        .iter()
+        .any(|(sub_pat, _)| payload_aggregate_subpattern(sub_pat))
+}
+
+/// Whether a payload slot's subpattern destructures an aggregate: a non-empty
+/// tuple or a record. A record-shaped constructor in a slot is a nested
+/// variant only when the checker resolved it as one, so callers skip those
+/// slots by the checker's nested-constructor facts.
+fn payload_aggregate_subpattern(pattern: &Pattern) -> bool {
+    matches!(
+        pattern,
+        Pattern::NominalPath {
+            payload: Some(hew_parser::ast::NominalPatternPayload::Record { .. }),
+            ..
+        }
+    ) || matches!(pattern, Pattern::Tuple(items) if !items.is_empty())
 }
 
 /// True when an enum struct-variant arm pattern (`Variant { field: (a, b) }`)
@@ -423,17 +441,10 @@ pub(super) fn struct_variant_payload_aggregate_subpatterns(pattern: &Pattern) ->
     let Some((_, fields)) = struct_variant_pattern_parts(pattern) else {
         return false;
     };
-    fields.iter().any(|pf| match &pf.pattern {
-        Some((sub_pat, _)) => {
-            matches!(
-                sub_pat,
-                Pattern::NominalPath {
-                    path,
-                    payload: Some(hew_parser::ast::NominalPatternPayload::Record { .. }),
-                } if path.segments.len() == 1
-            ) || matches!(sub_pat, Pattern::Tuple(items) if !items.is_empty())
-        }
-        None => false,
+    fields.iter().any(|pf| {
+        pf.pattern
+            .as_ref()
+            .is_some_and(|(sub_pat, _)| payload_aggregate_subpattern(sub_pat))
     })
 }
 
@@ -508,6 +519,7 @@ impl LowerCtx<'_> {
                 self.lower_record_pattern_value_into_stmts(fields, value, &value_ty, stmts, span);
             }
             Pattern::Literal(_)
+            | Pattern::Range { .. }
             | Pattern::Or(_)
             | Pattern::Regex { .. }
             | Pattern::NominalPath { .. }
@@ -567,6 +579,7 @@ impl LowerCtx<'_> {
                 ..
             } => (format!("__destructure_{}", self.ids.binding().0), true),
             Pattern::Literal(_)
+            | Pattern::Range { .. }
             | Pattern::Or(_)
             | Pattern::Regex { .. }
             | Pattern::NominalPath { .. }
@@ -729,8 +742,8 @@ impl LowerCtx<'_> {
                     (Pattern::Identifier(name), field.span.clone())
                 }
                 hew_types::PlanSub::Wildcard => (Pattern::Wildcard, field.span.clone()),
-                hew_types::PlanSub::Literal(literal) => {
-                    (Pattern::Literal(literal), field.span.clone())
+                hew_types::PlanSub::Literal(test) => {
+                    (test.to_pattern(&field.span), field.span.clone())
                 }
                 hew_types::PlanSub::Nested(_) => {
                     let Some(source_pattern) = fields
@@ -857,6 +870,7 @@ impl LowerCtx<'_> {
         &mut self,
         ctor_name: &str,
         sub_patterns: &[Spanned<Pattern>],
+        nested: &[hew_types::PayloadVariantPattern],
         scrutinee_ty: &ResolvedTy,
         bindings: &mut Vec<HirMatchArmBinding>,
         owning_pass: &'static str,
@@ -889,13 +903,8 @@ impl LowerCtx<'_> {
             })
             .unwrap_or_default();
         for (field_idx, (sub_pat, sub_span)) in sub_patterns.iter().enumerate() {
-            if !matches!(
-                sub_pat,
-                Pattern::NominalPath {
-                    path,
-                    payload: Some(hew_parser::ast::NominalPatternPayload::Record { .. }),
-                } if path.segments.len() == 1
-            ) && !matches!(sub_pat, Pattern::Tuple(items) if !items.is_empty())
+            if !payload_aggregate_subpattern(sub_pat)
+                || nested.iter().any(|pattern| pattern.field_idx == field_idx)
             {
                 continue;
             }
@@ -997,14 +1006,7 @@ impl LowerCtx<'_> {
             let Some((sub_pat, sub_span)) = &pf.pattern else {
                 continue;
             };
-            if !matches!(
-                sub_pat,
-                Pattern::NominalPath {
-                    path,
-                    payload: Some(hew_parser::ast::NominalPatternPayload::Record { .. }),
-                } if path.segments.len() == 1
-            ) && !matches!(sub_pat, Pattern::Tuple(items) if !items.is_empty())
-            {
+            if !payload_aggregate_subpattern(sub_pat) {
                 continue;
             }
             let Some((field_idx, field_ty)) = field_decls
@@ -1253,6 +1255,43 @@ impl LowerCtx<'_> {
                     HirMatchArmPredicate::EnumVariant {
                         variant_match: vm,
                         variant_idx: idx,
+                    }
+                }
+                PatternKind::Literal if matches!(arm.pattern.0, Pattern::Range { .. }) => {
+                    let Pattern::Range {
+                        start,
+                        end,
+                        inclusive,
+                    } = &arm.pattern.0
+                    else {
+                        unreachable!("guarded by the range match above");
+                    };
+                    let ty = scrutinee_hir.ty.clone();
+                    let (start, _) = literal_to_hir(&start.0);
+                    let (end, _) = literal_to_hir(&end.0);
+                    let ordered = |bound: &HirLiteral| match bound {
+                        HirLiteral::Integer(_) => ty.is_integer(),
+                        HirLiteral::Char(_) => ty == ResolvedTy::Char,
+                        _ => false,
+                    };
+                    if !(ordered(&start) && ordered(&end)) {
+                        self.walk_pattern_arm_body(&arm.body);
+                        self.missing_checked_fact(
+                            pattern_span.clone(),
+                            format!(
+                                "range pattern bounds {start:?} and {end:?} disagree with \
+                                 scrutinee type {ty:?}"
+                            ),
+                            "match-expression-substrate",
+                        );
+                        rejected = true;
+                        continue;
+                    }
+                    HirMatchArmPredicate::Range {
+                        start,
+                        end,
+                        inclusive: *inclusive,
+                        ty,
                     }
                 }
                 PatternKind::Literal => {
@@ -1508,6 +1547,7 @@ impl LowerCtx<'_> {
                 let (prelude, had_error) = self.lower_constructor_payload_aggregates(
                     name,
                     patterns,
+                    &resolution.payload_variant_patterns,
                     &scrutinee_hir.ty,
                     &mut bindings,
                     "match-expression-substrate",
@@ -1806,7 +1846,7 @@ impl LowerCtx<'_> {
             ConditionFallthrough::Break => HirExpr {
                 node: self.ids.node(),
                 site: self.ids.site(),
-                ty: ResolvedTy::Unit,
+                ty: ResolvedTy::Never,
                 intent: IntentKind::Read,
                 kind: HirExprKind::Break { label: None },
                 span: span.clone(),
@@ -1930,10 +1970,9 @@ impl LowerCtx<'_> {
                     return None;
                 }
             };
-            let (literal, _) = literal_to_hir(&predicate.literal);
             literals.push(HirPayloadPredicate {
                 field_idx,
-                literal,
+                test: literal_test_to_hir(&predicate.literal),
                 ty,
             });
         }

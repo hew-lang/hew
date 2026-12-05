@@ -1356,6 +1356,25 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         let target = llvm_type(self.ctx, &self.storage(dest)?.layout.repr)?;
         let source_ty = &self.storage(source)?.ty;
         let cast = match (value, target) {
+            // An integer is `true` when it is non-zero; a truncating cast
+            // would keep only the low bits.
+            (BasicValueEnum::IntValue(value), BasicTypeEnum::IntType(target))
+                if *to == ResolvedTy::Bool && *source_ty != ResolvedTy::Bool =>
+            {
+                let nonzero = self
+                    .builder
+                    .build_int_compare(
+                        IntPredicate::NE,
+                        value,
+                        value.get_type().const_zero(),
+                        "int.to.bool",
+                    )
+                    .llvm_ctx("emit integer-to-bool test")?;
+                self.builder
+                    .build_int_z_extend(nonzero, target, "bool.widen")
+                    .llvm_ctx("widen integer-to-bool result")?
+                    .into()
+            }
             (BasicValueEnum::IntValue(value), BasicTypeEnum::IntType(target)) => self
                 .builder
                 .build_int_cast_sign_flag(value, target, is_signed(source_ty), "int.cast")

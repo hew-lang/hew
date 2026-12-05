@@ -970,6 +970,13 @@ pub enum Pattern {
         rest: Option<Span>,
     },
     Tuple(Vec<Spanned<Pattern>>),
+    /// An integer or character range, `1..=5`, `'a'..='z'` or `0..10`. Both
+    /// bounds are literals; the exclusive form leaves out `end`.
+    Range {
+        start: Spanned<Literal>,
+        end: Spanned<Literal>,
+        inclusive: bool,
+    },
     /// Two or more alternatives in source order, `a | b | c`. A flat list, so
     /// a long alternation is one level of nesting rather than one per `|`.
     Or(Vec<Spanned<Pattern>>),
@@ -1182,6 +1189,25 @@ pub enum CompoundAssignOp {
     BitXor,
     Shl,
     Shr,
+}
+
+impl CompoundAssignOp {
+    /// The binary operator `x op= v` applies: it stores `x op v` in `x`.
+    #[must_use]
+    pub fn binary(self) -> BinaryOp {
+        match self {
+            Self::Add => BinaryOp::Add,
+            Self::Subtract => BinaryOp::Subtract,
+            Self::Multiply => BinaryOp::Multiply,
+            Self::Divide => BinaryOp::Divide,
+            Self::Modulo => BinaryOp::Modulo,
+            Self::BitAnd => BinaryOp::BitAnd,
+            Self::BitOr => BinaryOp::BitOr,
+            Self::BitXor => BinaryOp::BitXor,
+            Self::Shl => BinaryOp::Shl,
+            Self::Shr => BinaryOp::Shr,
+        }
+    }
 }
 
 /// Radix of an integer literal for faithful round-trip formatting.

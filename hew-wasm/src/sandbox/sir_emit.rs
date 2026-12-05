@@ -564,7 +564,13 @@ impl<'m> Walker<'m> {
                     id: table_index(index),
                     capability: capability_name(*capability),
                     ty: ty.user_facing().to_string(),
-                    components: if plan.callable.is_none() {
+                    // Ordering bundles a component's four predicates in one
+                    // entry. Every other operation lists each demand in turn,
+                    // so map and set equality end with the key `Hash` its
+                    // lookup probes with.
+                    components: if plan.callable.is_some() {
+                        Vec::new()
+                    } else if capability.is_ordering() {
                         hew_sir::derived_capability_components(
                             ty,
                             &self.module.aggregate_shapes,
@@ -575,7 +581,16 @@ impl<'m> Walker<'m> {
                         .map(|component| self.component_capabilities(component, *capability))
                         .collect::<Result<Vec<_>, _>>()?
                     } else {
-                        Vec::new()
+                        hew_sir::derived_capability_demands(
+                            ty,
+                            *capability,
+                            &self.module.aggregate_shapes,
+                            &self.module.variant_shapes,
+                        )
+                        .map_err(EmitError::new)?
+                        .iter()
+                        .map(|(component, demand)| self.component_capabilities(component, *demand))
+                        .collect::<Result<Vec<_>, _>>()?
                     },
                     variants: if plan.callable.is_none() {
                         self.module

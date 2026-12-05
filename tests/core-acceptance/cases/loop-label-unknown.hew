@@ -1,0 +1,10 @@
+// A `break` or `continue` must sit in a loop, and a label must name an
+// enclosing one; each refusal is the only diagnostic for its statement.
+
+fn main() {
+    @outer: for i in 0..3 {
+        if i == 1 { break @nope; }
+        if i == 2 { continue @missing; }
+    }
+    break;
+}

@@ -1,0 +1,44 @@
+// An annotated binding whose initializer always leaves keeps its declared
+// type, so the code after it type-checks against that type and never runs.
+
+fn pick(first: bool, a: string, b: string) -> string {
+    let chosen: string = if first {
+        return a;
+    } else {
+        return b;
+    };
+    println(chosen);
+    chosen
+}
+
+fn lengths(empty: bool, items: Vec<string>) -> i64 {
+    let held: Vec<string> = if empty {
+        return 0;
+    } else {
+        return items.len();
+    };
+    println(held.len());
+    held.len()
+}
+
+fn main() {
+    var steps = 0;
+    for i in 0..5 {
+        steps += 1;
+        let v: i64 = if i == 3 {
+            break;
+        } else {
+            continue;
+        };
+        println(v);
+    }
+    println(steps);
+    for _ in 0..2 {
+        let label: string = break;
+        println(label);
+    }
+    println(pick(true, "left", "right"));
+    println(pick(false, "left", "right"));
+    println(lengths(false, ["a", "b"]));
+    println(lengths(true, ["c"]));
+}

@@ -1,0 +1,10 @@
+[[case]]
+id = "if-value-loop-exit"
+intent = "An if value whose else block ends in break or continue takes the then branch's type and leaves the loop, as when the exit is in the then branch."
+source = "cases/if-value-loop-exit.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "5\n0\n2\n10\na\n100\n101\n"
+exit = 0

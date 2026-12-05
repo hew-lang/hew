@@ -147,7 +147,7 @@ impl Parked {
     fn new() -> Self {
         Self {
             slot: hew_read_slot_new(),
-            actor: Box::new(crate::actor::HewActor { id: 1 }),
+            actor: Box::new(crate::actor::HewActor::new()),
         }
     }
     fn send(&mut self, core: &ChannelCore, message: Vec<u8>) -> i32 {

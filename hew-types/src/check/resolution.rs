@@ -1407,6 +1407,14 @@ impl Checker {
         });
     }
 
+    pub(super) fn record_deferred_range_bound_check(&mut self, bounds: Vec<(Ty, Span)>) {
+        self.deferred_range_bound_checks
+            .push(DeferredRangeBoundCheck {
+                bounds,
+                source_module: self.current_diagnostic_source_module(),
+            });
+    }
+
     pub(super) fn record_deferred_negate_check(&mut self, span: &Span, operand: &Ty) {
         self.deferred_negate_checks.push(DeferredNegateCheck {
             span: span.clone(),
@@ -1498,6 +1506,29 @@ impl Checker {
             .any(|ty| ty.has_inference_var())
     }
 
+    /// A range bound checked while its type was still an inference variable
+    /// (`var vs = Vec.new(); let r = vs[0]..vs[1]; vs.push(1.5);`) is refused
+    /// once the element settles to a non-integer, so it never reaches SIR.
+    fn report_deferred_range_bounds(&mut self) {
+        let deferred_range_bound_errors: Vec<_> =
+            std::mem::take(&mut self.deferred_range_bound_checks)
+                .into_iter()
+                .filter_map(|check| {
+                    let (bound, span) = check.bounds.iter().find_map(|(bound, span)| {
+                        let bound = self.subst.resolve(bound);
+                        (!bound.is_integer()
+                            && !matches!(bound, Ty::Error)
+                            && !bound.has_inference_var())
+                        .then_some((bound, span))
+                    })?;
+                    let mut err = range_bound_type_error(&bound, span);
+                    err.source_module = check.source_module;
+                    Some(err)
+                })
+                .collect();
+        self.errors.extend(deferred_range_bound_errors);
+    }
+
     pub(super) fn report_unresolved_inference_holes(&mut self, program: &Program) {
         if let Some(module_graph) = &program.module_graph {
             for module_id in &module_graph.topo_order {
@@ -1558,6 +1589,8 @@ impl Checker {
             })
             .collect();
         self.errors.extend(deferred_cast_errors);
+
+        self.report_deferred_range_bounds();
 
         // A negation checked while its operand was still an inference
         // variable (`let a = 5; let b = -a; let c: u32 = b;`) is refused here
@@ -3161,6 +3194,26 @@ impl Checker {
             }
         }
     }
+}
+
+/// The refusal of a range bound whose type is not an integer.
+pub(super) fn range_bound_type_error(bound: &Ty, span: &Span) -> TypeError {
+    let mut err = TypeError::new(
+        TypeErrorKind::RangeBoundTypes,
+        span.clone(),
+        format!(
+            "a range's bounds are integers; found `{}`",
+            bound.user_facing()
+        ),
+    );
+    if *bound == Ty::Char {
+        err.suggestions.push(
+            "a range pattern such as `'a'..='z'` matches characters; to step through them, \
+             range over the `u32` scalar values and convert each with `try_to_char()`"
+                .to_string(),
+        );
+    }
+    err
 }
 
 #[cfg(test)]

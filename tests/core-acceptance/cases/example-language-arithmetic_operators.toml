@@ -9,5 +9,5 @@ timeout_seconds = 30
 HEW_WORKERS = "4"
 
 [case.expected]
-stdout = "sum: 22\ndiff: 12\nprod: 85\nquot: 3\nrem: 2\nneg: -17\nunary_neg: -17\na < b: false\na > b: true\na == b: false\na != b: true\n"
+stdout_file = "../../examples/playground/language/arithmetic_operators.expected"
 exit = 0

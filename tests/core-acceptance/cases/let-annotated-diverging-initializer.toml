@@ -1,0 +1,10 @@
+[[case]]
+id = "let-annotated-diverging-initializer"
+intent = "An annotated binding whose initializer always leaves through return, break or continue keeps its declared type, and the code after it never runs."
+source = "cases/let-annotated-diverging-initializer.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "4\nleft\nright\n2\n0\n"
+exit = 0

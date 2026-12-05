@@ -1,0 +1,10 @@
+[[case]]
+id = "loop-evaluation-order"
+intent = "Range bounds evaluate once, start first; a collection loop visits the items it held at the start; each iteration binds afresh; inclusive ranges reach the maximum; labelled exits reach the innermost loop with the label."
+source = "cases/loop-evaluation-order.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "bound start\nbound end\ni=0 limit=10\ni=1 limit=10\ni=2 limit=10\ninclusive 1\nreached 255\nu8 6 i64 3\ncondition 0\ncondition 1\ncondition 2\nvalue 1\nvalue 2\nvalue 3\nlen 6\ncaptured 0\ncaptured 1\ncaptured 2\nfor 0,0\nfor 1,0\nwhile 1,1\nwhile 2,1\nwhile 3,1\nshadowed 0,0\nshadowed 1,0\nfirst even 8\n"
+exit = 0

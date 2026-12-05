@@ -1,0 +1,9 @@
+// A literal directly under unary minus is range-checked as the negated
+// value, so the least `i64` is written as a literal.
+
+fn main() {
+    let least = -9223372036854775808;
+    let grouped = -(9223372036854775808);
+    println(f"{least} {grouped}");
+    println(least == -9223372036854775807 - 1);
+}

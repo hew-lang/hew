@@ -443,7 +443,7 @@ fn pattern_binds_name(pattern: &Pattern, name: &str) -> bool {
             .iter()
             .any(|alternative| pattern_binds_name(&alternative.0, name)),
         Pattern::Regex { captures, .. } => captures.iter().any(|c| c.name.name.as_str() == name),
-        Pattern::Wildcard | Pattern::Literal(_) => false,
+        Pattern::Wildcard | Pattern::Literal(_) | Pattern::Range { .. } => false,
     }
 }
 
@@ -562,7 +562,7 @@ impl RefsVisitor<'_> {
                     }
                 }
             }
-            Pattern::Wildcard | Pattern::Literal(_) => {}
+            Pattern::Wildcard | Pattern::Literal(_) | Pattern::Range { .. } => {}
         }
     }
 

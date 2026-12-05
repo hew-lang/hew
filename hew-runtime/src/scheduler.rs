@@ -3139,6 +3139,39 @@ mod tests {
     use std::sync::atomic::AtomicI32;
     use std::sync::Arc;
 
+    const EVENT_TIMEOUT: Duration = Duration::from_secs(10);
+
+    // Some scheduler transitions publish an atomic or move a join handle without
+    // notifying a test thread. Observe that state directly under a hang watchdog.
+    fn wait_for(what: &str, ready: impl Fn() -> bool) {
+        let deadline = Instant::now() + EVENT_TIMEOUT;
+        while !ready() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            thread::yield_now();
+        }
+    }
+
+    fn gated_worker() -> (std::sync::mpsc::Sender<()>, JoinHandle<()>) {
+        let (release, gate) = std::sync::mpsc::channel();
+        let worker = thread::spawn(move || gate.recv_timeout(EVENT_TIMEOUT * 3).unwrap());
+        (release, worker)
+    }
+
+    fn wait_for_scheduler_shutdown() {
+        let sched = get_scheduler().expect("worker must have an installed scheduler");
+        let parker = &sched.parkers[0];
+        let (_guard, _timeout) = parker
+            .cond
+            .wait_timeout_while(parker.mutex.lock_or_recover(), EVENT_TIMEOUT, |()| {
+                !sched.shutdown.load(Ordering::Acquire)
+            })
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(
+            sched.shutdown.load(Ordering::Acquire),
+            "shutdown was never signalled"
+        );
+    }
+
     struct WorkerShutdownGateGuard;
 
     impl WorkerShutdownGateGuard {
@@ -3179,7 +3212,6 @@ mod tests {
         let done = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&done);
         let h = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(20));
             flag.store(true, Ordering::SeqCst);
         });
 
@@ -3205,15 +3237,7 @@ mod tests {
     /// this test never terminates.
     #[test]
     fn teardown_preserves_a_worker_that_misses_the_deadline() {
-        let release = Arc::new(AtomicBool::new(false));
-        let stuck = Arc::clone(&release);
-        let h = thread::spawn(move || {
-            // Stands in for a worker parked in a blocking syscall: it does not
-            // observe the shutdown flag at all.
-            while !stuck.load(Ordering::SeqCst) {
-                thread::sleep(Duration::from_millis(5));
-            }
-        });
+        let (release, h) = gated_worker();
 
         let start = Instant::now();
         let (pending, timed_out) = join_worker_handles(vec![Some(h)]);
@@ -3230,7 +3254,7 @@ mod tests {
         );
 
         // Let the retained thread go and consume its join authority.
-        release.store(true, Ordering::SeqCst);
+        release.send(()).unwrap();
         assert_eq!(timed_out, 1);
         assert_eq!(pending.len(), 1);
         for handle in pending {
@@ -3242,17 +3266,12 @@ mod tests {
     /// three stuck workers must not cost 3x the timeout.
     #[test]
     fn teardown_deadline_is_shared_across_workers() {
-        let release = Arc::new(AtomicBool::new(false));
-        let handles: Vec<Option<JoinHandle<()>>> = (0..3)
+        let (releases, handles): (Vec<_>, Vec<_>) = (0..3)
             .map(|_| {
-                let stuck = Arc::clone(&release);
-                Some(thread::spawn(move || {
-                    while !stuck.load(Ordering::SeqCst) {
-                        thread::sleep(Duration::from_millis(5));
-                    }
-                }))
+                let (release, worker) = gated_worker();
+                (release, Some(worker))
             })
-            .collect();
+            .unzip();
 
         let start = Instant::now();
         let (pending, timed_out) = join_worker_handles(handles);
@@ -3263,7 +3282,9 @@ mod tests {
             "3 stuck workers must share one deadline, not multiply it: took {elapsed:?}"
         );
 
-        release.store(true, Ordering::SeqCst);
+        for release in releases {
+            release.send(()).unwrap();
+        }
         assert_eq!(timed_out, 3);
         assert_eq!(pending.len(), 3);
         for handle in pending {
@@ -3560,14 +3581,6 @@ mod tests {
                 self.0.fetch_add(1, Ordering::SeqCst);
             }
         }
-        fn wait_for(what: &str, condition: impl Fn() -> bool) {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while !condition() {
-                assert!(Instant::now() < deadline, "timed out waiting for {what}");
-                thread::sleep(Duration::from_millis(1));
-            }
-        }
-
         let _rt = crate::runtime_test_guard();
         let _scheduler = RealSchedulerForTest::install();
         let sched = get_scheduler().expect("real scheduler installed");
@@ -3579,7 +3592,10 @@ mod tests {
         wait_for("the burst to run", || polled.load(Ordering::SeqCst) == 256);
         let workers = sched.worker_count as u64;
         wait_for("every worker to park", || {
-            sched.parked_workers.load(Ordering::SeqCst) == workers
+            sched.parkers.iter().all(|parker| {
+                let _guard = parker.mutex.lock_or_recover();
+                parker.parked.load(Ordering::SeqCst)
+            }) && sched.parked_workers.load(Ordering::SeqCst) == workers
         });
         let episodes = spin::spin_episodes_total();
         if sched.spin_limit != 0 {
@@ -3591,8 +3607,16 @@ mod tests {
         let parks = crate::observe::scheduler_parks_total();
         let wakes = crate::observe::scheduler_unparks_total();
 
-        // The quiet period: nothing is enqueued.
-        thread::sleep(Duration::from_millis(50));
+        // Wake one worker with no work queued. Its next completed park is an
+        // observable idle cycle. The scheduler must issue no work notifications
+        // and each worker must finish its bounded spin before parking.
+        let idle_worker = &sched.parkers[0];
+        idle_worker.notify_one();
+        wait_for("the idle worker to park again", || {
+            crate::observe::scheduler_parks_total() > parks
+                && idle_worker.parked.load(Ordering::SeqCst)
+                && sched.parked_workers.load(Ordering::SeqCst) == workers
+        });
         let spun = spin::spin_episodes_total() - episodes;
         let parked = crate::observe::scheduler_parks_total() - parks;
         assert_eq!(sched.parked_workers.load(Ordering::SeqCst), workers);
@@ -5745,22 +5769,20 @@ mod tests {
     /// guard's own `dispatch_active` store on frame exit) would touch freed
     /// memory — the UAF this guards against, caught by ASan/LSan.
     fn trap_then_signal_free(actor: *mut HewActor) {
-        // SAFETY: `actor` is the live actor this worker just CAS'd to `Running`.
-        unsafe {
-            crate::actor::hew_actor_trap(actor, 1);
-            let a = &*actor;
-            GAP_FLAG_AT_TRAP.store(a.dispatch_active.load(Ordering::Acquire), Ordering::SeqCst);
-        }
-        // Release the freer: it now races our settle. The freer must block on
-        // `dispatch_active` until this activation returns.
+        // SAFETY: the activation owns this actor and the freer is waiting.
+        let a = unsafe { &*actor };
+        // SAFETY: the activation keeps the actor live through the trap.
+        unsafe { crate::actor::hew_actor_trap(actor, 1) };
+        GAP_FLAG_AT_TRAP.store(a.dispatch_active.load(Ordering::Acquire), Ordering::SeqCst);
+
+        // Explicit free claims a runtime-owned allocation on entry. Wait for
+        // that claim before letting this activation proceed to its settle.
+        crate::lifetime::live_actors::mark_runtime_owned(a);
         GAP_TRAP_FIRED.store(true, Ordering::Release);
-        // Give the freer a wide window to wake, enter `hew_actor_free`, and reach
-        // its quiescence load while this worker is still inside the activation. A
-        // correct free is blocked on `dispatch_active` (set before the CAS), so
-        // this is harmless; a pre-fix free would (incorrectly) observe
-        // terminal-without-marker here and reclaim the box under us — the UAF
-        // this widened window makes ASan-visible.
-        std::thread::sleep(std::time::Duration::from_millis(40));
+        wait_for("explicit free to claim the actor allocation", || {
+            a.send_pin_count.load(Ordering::Acquire) & !crate::lifetime::live_actors::LIFETIME_REFS
+                == 0
+        });
     }
 
     /// `dispatch_active` is claimed BEFORE the `Runnable -> Running` CAS, so an
@@ -5813,9 +5835,9 @@ mod tests {
         // the worker's settle. `hew_actor_free` must block on `dispatch_active`.
         let freer_ptr = actor_ptr as usize;
         let freer = std::thread::spawn(move || {
-            while !GAP_TRAP_FIRED.load(Ordering::Acquire) {
-                std::hint::spin_loop();
-            }
+            wait_for("the activation to trap", || {
+                GAP_TRAP_FIRED.load(Ordering::Acquire)
+            });
             let p = freer_ptr as *mut HewActor;
             // SAFETY: `p` is the tracked actor box; `hew_actor_free` reclaims it.
             let rc = unsafe { crate::actor::hew_actor_free(p) };
@@ -6897,9 +6919,7 @@ mod tests {
         let exited = Arc::new(AtomicBool::new(false));
         let exited2 = Arc::clone(&exited);
         let handle = thread::spawn(move || {
-            while get_scheduler().is_some_and(|sched| !sched.shutdown.load(Ordering::Acquire)) {
-                thread::sleep(Duration::from_millis(10));
-            }
+            wait_for_scheduler_shutdown();
             exited2.store(true, Ordering::Release);
         });
 
@@ -6924,13 +6944,7 @@ mod tests {
         // SAFETY: the installed runtime remains live until the successful retry.
         let sched_ptr: *const Scheduler = unsafe { &raw const (*rt_ptr).scheduler };
 
-        let release = Arc::new(AtomicBool::new(false));
-        let worker_release = Arc::clone(&release);
-        let handle = thread::spawn(move || {
-            while !worker_release.load(Ordering::Acquire) {
-                thread::sleep(Duration::from_millis(5));
-            }
-        });
+        let (release, handle) = gated_worker();
 
         let timed_out = teardown_workers(sched_ptr, Some(vec![Some(handle)]), true);
         assert!(!timed_out.all_joined);
@@ -6949,7 +6963,7 @@ mod tests {
             );
         });
 
-        release.store(true, Ordering::Release);
+        release.send(()).unwrap();
         let joined = teardown_workers(sched_ptr, None, true);
         assert!(joined.all_joined);
         assert!(
@@ -6966,7 +6980,6 @@ mod tests {
     /// this would deadlock.
     #[test]
     fn shutdown_skips_self_join() {
-        use std::sync::Arc;
         let _g = SCHED_TEST_MUTEX
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -6974,18 +6987,14 @@ mod tests {
         let sched = Scheduler::new(vec![Parker::new()], Vec::new(), 0);
         let _rt_ptr = install_scheduler_for_test(sched);
 
-        let barrier = Arc::new(std::sync::Barrier::new(2));
-        let done = Arc::new(AtomicBool::new(false));
-        let done2 = Arc::clone(&done);
-        let barrier2 = Arc::clone(&barrier);
-
+        let (installed, wait_installed) = std::sync::mpsc::channel();
+        let (done, completion) = std::sync::mpsc::channel();
         let handle = thread::spawn(move || {
-            // Wait until our own handle has been inserted into worker_handles.
-            barrier2.wait();
+            wait_installed.recv_timeout(EVENT_TIMEOUT).unwrap();
             // Now worker_handles contains our own JoinHandle.  Without
             // the self-join skip this would deadlock.
             hew_sched_shutdown();
-            done2.store(true, Ordering::Release);
+            done.send(()).unwrap();
         });
 
         // Insert the thread's handle into worker_handles so
@@ -6996,14 +7005,10 @@ mod tests {
                 .worker_handles
                 .access(|handles| handles.push(Some(handle)));
         }
-        // Release the spawned thread to call hew_sched_shutdown.
-        barrier.wait();
-
-        // Poll for completion; a self-join deadlock never completes, and the
-        // test runner's timeout reports it.
-        while !done.load(Ordering::Acquire) {
-            thread::sleep(Duration::from_millis(10));
-        }
+        installed.send(()).unwrap();
+        completion
+            .recv_timeout(EVENT_TIMEOUT)
+            .expect("self shutdown must return");
 
         // A later caller owns and joins the finished self handle before freeing
         // the runtime.
@@ -7029,13 +7034,7 @@ mod tests {
         // SAFETY: `rt_ptr` is live for the whole test (held under SCHED_TEST_MUTEX).
         let sched_ptr: *const Scheduler = unsafe { &raw const (*rt_ptr).scheduler };
 
-        let release_worker = Arc::new(AtomicBool::new(false));
-        let release_worker2 = Arc::clone(&release_worker);
-        let handle = thread::spawn(move || {
-            while !release_worker2.load(Ordering::Acquire) {
-                thread::sleep(Duration::from_millis(10));
-            }
-        });
+        let (release_worker, handle) = gated_worker();
         // SAFETY: sched_ptr borrows the installed runtime, valid until cleanup below.
         unsafe { &*sched_ptr }
             .worker_handles
@@ -7050,25 +7049,16 @@ mod tests {
 
         // worker_handles must stay accessible while shutdown joins a blocked
         // worker; wait for the handles to transfer, not just the shutdown flag.
-        let deadline = Instant::now() + Duration::from_secs(2);
-        let handles_released = loop {
+        wait_for("shutdown to take the worker handles", || {
             // SAFETY: the scheduler remains installed until cleanup below.
-            let sched = unsafe { &*sched_ptr };
-            if sched
+            unsafe { &*sched_ptr }
                 .worker_handles
                 .try_access(|handles| handles.is_empty())
                 == Some(true)
-            {
-                break true;
-            }
-            if Instant::now() >= deadline {
-                break false;
-            }
-            thread::sleep(Duration::from_millis(10));
-        };
+        });
         let join_pending = !shutdown_done.load(Ordering::Acquire);
 
-        release_worker.store(true, Ordering::Release);
+        release_worker.send(()).unwrap();
         shutdown_thread.join().unwrap();
         // SAFETY: sched_ptr remains valid until the cleanup swap below.
         let handles_empty = unsafe { &*sched_ptr }
@@ -7076,10 +7066,6 @@ mod tests {
             .access(|handles| handles.is_empty());
 
         take_default_runtime_for_test();
-        assert!(
-            handles_released,
-            "worker handles must be accessible and empty while the join is pending"
-        );
         assert!(
             join_pending,
             "shutdown should still be waiting on the worker join during the concurrent touch"
@@ -7091,7 +7077,6 @@ mod tests {
     #[test]
     fn runtime_cleanup_joins_workers_and_drops_scheduler() {
         use std::sync::Arc;
-        use std::time::Instant;
 
         // Serialise against the actor/monitor/link test family (all of which hold
         // the shared scheduler-test lock via `runtime_test_guard`): this test runs
@@ -7102,47 +7087,20 @@ mod tests {
         // it takes the shared lock directly (no guard-installed runtime).
         let _sched_guard = SchedTestLock::acquire();
 
-        let rt_ptr = install_scheduler_for_test(worker_less_scheduler_for_test());
-        // Stable borrow of the installed scheduler; valid until hew_runtime_cleanup
-        // detaches and drops the runtime below.
-        // SAFETY: `rt_ptr` is live until cleanup (held under SCHED_TEST_MUTEX).
-        let sched_ptr: *const Scheduler = unsafe { &raw const (*rt_ptr).scheduler };
+        install_scheduler_for_test(worker_less_scheduler_for_test());
 
-        let release_worker = Arc::new(AtomicBool::new(false));
-        let release_worker2 = Arc::clone(&release_worker);
         let joined = Arc::new(AtomicBool::new(false));
         let joined2 = Arc::clone(&joined);
         let handle = thread::spawn(move || {
-            while !release_worker2.load(Ordering::Acquire) {
-                thread::sleep(Duration::from_millis(10));
-            }
+            wait_for_scheduler_shutdown();
             joined2.store(true, Ordering::Release);
         });
-        // SAFETY: sched_ptr borrows the installed runtime, valid until runtime cleanup.
-        unsafe { &*sched_ptr }
+        get_scheduler()
+            .expect("scheduler installed above")
             .worker_handles
             .access(|handles| handles.push(Some(handle)));
 
-        let cleanup_done = Arc::new(AtomicBool::new(false));
-        let cleanup_done2 = Arc::clone(&cleanup_done);
-        let cleanup_thread = thread::spawn(move || {
-            hew_runtime_cleanup();
-            cleanup_done2.store(true, Ordering::Release);
-        });
-
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while {
-            // SAFETY: the scheduler remains installed until runtime cleanup swaps it out.
-            let sched = unsafe { &*sched_ptr };
-            !sched.shutdown.load(Ordering::Acquire)
-        } && Instant::now() < deadline
-        {
-            thread::sleep(Duration::from_millis(10));
-        }
-        release_worker.store(true, Ordering::Release);
-
-        cleanup_thread.join().unwrap();
-        assert!(cleanup_done.load(Ordering::Acquire));
+        hew_runtime_cleanup();
         assert!(
             joined.load(Ordering::Acquire),
             "runtime cleanup must join any remaining worker handles"
@@ -7250,14 +7208,11 @@ mod tests {
         // gated open by `release`. `cleanup_all_actors` (inside cleanup) must
         // JOIN it before sweeping — and must do so against an installed runtime,
         // or the join's `rt_current()` would trap.
-        let release = std::sync::Arc::new(AtomicBool::new(false));
-        let joined = std::sync::Arc::new(AtomicBool::new(false));
-        let release2 = std::sync::Arc::clone(&release);
-        let joined2 = std::sync::Arc::clone(&joined);
+        let (release, gate) = std::sync::mpsc::channel();
+        let joined = Arc::new(AtomicBool::new(false));
+        let joined2 = Arc::clone(&joined);
         crate::lifetime::live_actors::push_deferred_teardown_thread(thread::spawn(move || {
-            while !release2.load(Ordering::Acquire) {
-                thread::sleep(Duration::from_millis(5));
-            }
+            gate.recv_timeout(EVENT_TIMEOUT * 3).unwrap();
             joined2.store(true, Ordering::Release);
         }));
 
@@ -7277,9 +7232,9 @@ mod tests {
         // the registry reads empty cleanup is blocked in that join: the runtime
         // must still be installed (not detached up-front), and it must not have
         // been dropped yet.
-        while crate::lifetime::live_actors::deferred_teardown_thread_count() != 0 {
-            thread::sleep(Duration::from_millis(1));
-        }
+        wait_for("cleanup to take the deferred reaper", || {
+            crate::lifetime::live_actors::deferred_teardown_thread_count() == 0
+        });
         assert!(
             !cleanup_done.load(Ordering::Acquire),
             "cleanup must block in the runtime-owned sweep until the reaper is joined"
@@ -7295,7 +7250,7 @@ mod tests {
         );
 
         // Release the reaper; cleanup joins it, then detaches + drops last.
-        release.store(true, Ordering::Release);
+        release.send(()).unwrap();
         cleanup.join().unwrap();
 
         assert!(
@@ -7344,13 +7299,8 @@ mod tests {
         // Gate cleanup in the deferred-teardown handoff that now precedes the
         // root sweep. The runtime and root must remain installed until this join
         // completes, so a shutdown-aware deferred owner can safely restore a root.
-        let release = std::sync::Arc::new(AtomicBool::new(false));
-        let release2 = std::sync::Arc::clone(&release);
-        crate::lifetime::live_actors::push_deferred_teardown_thread(thread::spawn(move || {
-            while !release2.load(Ordering::Acquire) {
-                thread::sleep(Duration::from_millis(5));
-            }
-        }));
+        let (release, reaper) = gated_worker();
+        crate::lifetime::live_actors::push_deferred_teardown_thread(reaper);
 
         // Bind a per-instance drop probe to the installed runtime so the oracle
         // counts only its own drop, immune to concurrent parallel-test drops.
@@ -7362,9 +7312,9 @@ mod tests {
         // Cleanup takes the gated reaper's handle before joining it, so once
         // the registry reads empty cleanup is blocked before the root sweep. The
         // runtime and root remain installed until the deferred handoff completes.
-        while crate::lifetime::live_actors::deferred_teardown_thread_count() != 0 {
-            thread::sleep(Duration::from_millis(1));
-        }
+        wait_for("cleanup to take the deferred reaper", || {
+            crate::lifetime::live_actors::deferred_teardown_thread_count() == 0
+        });
         assert!(
             !runtime::default_runtime_ptr(Ordering::SeqCst).is_null(),
             "runtime must stay installed through the supervisor-roots sweep"
@@ -7381,7 +7331,7 @@ mod tests {
 
         // Let cleanup finish: it joins the reaper, sweeps the root, then detaches
         // and drops the runtime last.
-        release.store(true, Ordering::Release);
+        release.send(()).unwrap();
         cleanup.join().unwrap();
 
         assert!(
@@ -7898,15 +7848,9 @@ mod tests {
         // The counterfactual: once the activation completes, the same probe
         // reports idle. Without it, a permanently-false `drain_is_idle` would
         // pass the assertion above while breaking every drain.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        let mut idle = drain_is_idle();
-        while !idle && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-            idle = drain_is_idle();
-        }
-        assert!(
-            idle,
-            "the scheduler must return to idle once the activation completes"
+        wait_for(
+            "the activation to finish and the scheduler to become idle",
+            drain_is_idle,
         );
     }
 

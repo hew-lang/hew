@@ -1,0 +1,66 @@
+// A record pattern may name its type through a module. The qualified pattern
+// covers its type for exhaustiveness and destructures in every position the
+// bare one does, beside a root type with the same name.
+import "record_pattern_module_support/geo.hew" as geo;
+
+type Point { x: i64; y: i64; }
+
+enum Shape {
+    At(geo.Point);
+    Marked { place: geo.Point; label: string; }
+    Nowhere;
+}
+
+fn area(p: geo.Point) -> i64 {
+    match p {
+        geo.Point { x, y } => x * y,
+    }
+}
+
+fn axis(p: geo.Point) -> string {
+    match p {
+        geo.Point { x: 0, y } => f"on the y axis at {y}",
+        geo.Point { x, y: 0 } => f"on the x axis at {x}",
+        geo.Point { x, y } => f"at {x},{y}",
+    }
+}
+
+fn describe(s: Shape) -> string {
+    match s {
+        .At(geo.Point { x, y }) => f"at {x},{y}",
+        .Marked { place: geo.Point { x, y }, label } => f"{label} {x},{y}",
+        .Nowhere => "nowhere",
+    }
+}
+
+fn first_sum(o: Option<(geo.Point, i64)>) -> i64 {
+    match o {
+        .Some((geo.Point { x, y }, n)) => x + y + n,
+        .None => 0,
+    }
+}
+
+fn root_sum(p: Point) -> i64 {
+    match p {
+        Point { x, y } => x + y,
+    }
+}
+
+fn main() {
+    println(area(geo.Point { x: 3, y: 4 }));
+    println(axis(geo.Point { x: 0, y: 5 }));
+    println(axis(geo.Point { x: 6, y: 0 }));
+    println(axis(geo.Point { x: 1, y: 2 }));
+    println(describe(.At(geo.Point { x: 1, y: 2 })));
+    println(describe(.Marked { place: geo.Point { x: 3, y: 4 }, label: "home" }));
+    println(describe(.Nowhere));
+    println(first_sum(.Some((geo.Point { x: 1, y: 2 }, 3))));
+    println(first_sum(.None));
+    let found: Option<geo.Point> = .Some(geo.Point { x: 7, y: 8 });
+    if let .Some(geo.Point { x, y }) = found {
+        println(f"found {x},{y}");
+    }
+    let geo.Point { x, y } = geo.Point { x: 9, y: 10 };
+    println(f"let {x},{y}");
+    println(root_sum(Point { x: 20, y: 22 }));
+}

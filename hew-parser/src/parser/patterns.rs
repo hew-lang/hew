@@ -143,7 +143,7 @@ impl Parser<'_> {
                 ) =>
             {
                 self.advance(); // consume '-'
-                let (next, _) = self.advance()?;
+                let (next, next_span) = self.advance()?;
                 match next {
                     Token::Integer(s) => {
                         if let Ok((value, radix)) = parse_int_literal(s) {
@@ -160,13 +160,9 @@ impl Parser<'_> {
                         }
                     }
                     Token::Float(s) => {
-                        let cleaned: String = s.chars().filter(|c| *c != '_').collect();
-                        if let Ok(val) = cleaned.parse::<f64>() {
-                            Pattern::Literal(Literal::Float(-val))
-                        } else {
-                            self.error_invalid_literal(format!("invalid float literal '-{s}'"));
-                            return None;
-                        }
+                        let val =
+                            self.float_literal_value(&format!("-{s}"), start..next_span.end)?;
+                        Pattern::Literal(Literal::Float(val))
                     }
                     Token::Duration(s) => {
                         let Some(nanos) = parse_duration_literal(&format!("-{s}")) else {
@@ -250,8 +246,14 @@ impl Parser<'_> {
                     Pattern::Tuple(Vec::new())
                 } else {
                     let mut patterns = vec![self.parse_pattern()?];
-                    while self.eat(&Token::Comma) {
+                    let mut trailing_comma = None;
+                    loop {
+                        let comma = self.peek_span();
+                        if !self.eat(&Token::Comma) {
+                            break;
+                        }
                         if self.peek() == Some(&Token::RightParen) {
+                            trailing_comma = Some(comma);
                             break;
                         }
                         patterns.push(self.parse_pattern()?);
@@ -259,6 +261,7 @@ impl Parser<'_> {
                     self.expect(&Token::RightParen)?;
 
                     if patterns.len() == 1 {
+                        self.refuse_one_element_tuple(trailing_comma, "pattern");
                         // Safe: len == 1 guarantees next() yields one element.
                         return Some(patterns.into_iter().next().unwrap());
                     }
@@ -294,44 +297,20 @@ impl Parser<'_> {
                 }
             }
             Some(Token::Float(s)) => {
-                let cleaned: String = s.chars().filter(|c| *c != '_').collect();
-                if let Ok(val) = cleaned.parse::<f64>() {
-                    self.advance();
-                    Pattern::Literal(Literal::Float(val))
-                } else {
-                    self.error_invalid_literal(format!("invalid float literal '{s}'"));
-                    return None;
-                }
+                let val = self.float_literal_value(s, self.peek_span())?;
+                self.advance();
+                Pattern::Literal(Literal::Float(val))
             }
             Some(Token::StringLit(s)) => {
-                let inner = unquote_str(s);
-                let tok_start = self.peek_span().start;
-                let (unescaped, unescape_errs) = unescape_string(inner);
-                for (off, msg) in unescape_errs {
-                    let err_start = tok_start + 1 + off;
-                    self.errors.push(ParseError {
-                        fixes: Vec::new(),
-                        message: msg.to_string(),
-                        span: err_start..err_start + 2,
-                        hint: None,
-                        severity: Severity::Error,
-                        kind: ParseDiagnosticKind::InvalidLiteral,
-                    });
-                }
+                let value =
+                    decode_text(unquote_str(s), self.peek_span().start + 1, &mut self.errors);
                 self.advance();
-                Pattern::Literal(Literal::String(unescaped))
+                Pattern::Literal(Literal::String(value))
             }
             Some(Token::CharLit(s)) => {
-                let inner = s
-                    .strip_prefix('\'')
-                    .and_then(|s| s.strip_suffix('\''))
-                    .unwrap_or(s);
-                if let Some(c) = self.parse_char_escape(inner) {
-                    self.advance();
-                    Pattern::Literal(Literal::Char(c))
-                } else {
-                    return None;
-                }
+                let value = decode_char(s, self.peek_span().start, &mut self.errors);
+                self.advance();
+                Pattern::Literal(Literal::Char(value?))
             }
             Some(Token::RawString(s)) => {
                 let s = unquote_str(s).to_string();
@@ -375,8 +354,123 @@ impl Parser<'_> {
             }
         };
 
+        if let Some(inclusive) = match self.peek() {
+            Some(Token::DotDot) => Some(false),
+            Some(Token::DotDotEqual) => Some(true),
+            _ => None,
+        } {
+            if let Pattern::Literal(start_literal @ (Literal::Integer { .. } | Literal::Char(_))) =
+                &pattern
+            {
+                let start_literal = (start_literal.clone(), start..self.last_token_end);
+                return self.parse_range_pattern_end(start, start_literal, inclusive);
+            }
+            let operator = self.peek_span();
+            self.refuse_range_pattern_bound(start..operator.end);
+            return None;
+        }
+
         let end = self.last_token_end;
         Some((pattern, start..end))
+    }
+
+    /// The rest of a range pattern after its first bound: the `..` or `..=`
+    /// and a literal end bound of the same kind.
+    fn parse_range_pattern_end(
+        &mut self,
+        start: usize,
+        start_literal: Spanned<Literal>,
+        inclusive: bool,
+    ) -> Option<Spanned<Pattern>> {
+        let operator = self.peek_span();
+        self.advance();
+        match self.peek() {
+            Some(Token::Integer(_) | Token::CharLit(_) | Token::Minus) => {}
+            // `1...5`: the operator ran on into a `.`.
+            Some(Token::Dot) if self.peek_span().start == operator.end => {
+                self.error_at_with_hint(
+                    "`...` is not a range operator".to_string(),
+                    start..self.peek_span().end,
+                    "write `..=` for an inclusive range or `..` for an exclusive one",
+                );
+                return None;
+            }
+            Some(
+                Token::FatArrow
+                | Token::Equal
+                | Token::In
+                | Token::Pipe
+                | Token::If
+                | Token::Comma
+                | Token::RightParen
+                | Token::RightBrace
+                | Token::RightBracket,
+            )
+            | None => {
+                self.error_at_with_hint(
+                    "a range pattern needs an end bound; `1..` and `..5` are not patterns"
+                        .to_string(),
+                    start..operator.end,
+                    RANGE_PATTERN_BOUND_HINT,
+                );
+                // Nothing past the operator was read, so the arm goes on.
+                return Some((Pattern::Literal(start_literal.0), start..operator.end));
+            }
+            Some(_) => {
+                let end = self.peek_span().end;
+                self.refuse_range_pattern_bound(start..end);
+                return None;
+            }
+        }
+        let end_bound = self.parse_base_pattern()?;
+        let end_literal = match end_bound.0 {
+            Pattern::Literal(literal @ (Literal::Integer { .. } | Literal::Char(_)))
+                if std::mem::discriminant(&literal) == std::mem::discriminant(&start_literal.0) =>
+            {
+                (literal, end_bound.1)
+            }
+            Pattern::Literal(Literal::Integer { .. } | Literal::Char(_)) => {
+                self.error_at_with_hint(
+                    "a range pattern's bounds are both integers or both characters".to_string(),
+                    start..end_bound.1.end,
+                    RANGE_PATTERN_BOUND_HINT,
+                );
+                return None;
+            }
+            // A literal range pattern already consumed its own `..`, so
+            // `1..=5..=9` arrives here as a nested range.
+            Pattern::Range { .. } => {
+                self.error_at_with_hint(
+                    "a range pattern has one `..` or `..=`".to_string(),
+                    start..end_bound.1.end,
+                    "write each range as its own pattern, as in `1..=5 | 6..=9`",
+                );
+                return None;
+            }
+            _ => {
+                self.refuse_range_pattern_bound(start..end_bound.1.end);
+                return None;
+            }
+        };
+        let end = self.last_token_end;
+        Some((
+            Pattern::Range {
+                start: start_literal,
+                end: end_literal,
+                inclusive,
+            },
+            start..end,
+        ))
+    }
+
+    /// Refuse a range pattern whose bound is not an integer or character
+    /// literal: a float, string, name or constant.
+    fn refuse_range_pattern_bound(&mut self, span: Span) {
+        self.error_at_with_hint(
+            "a range pattern's bounds are integer or character literals".to_string(),
+            span,
+            RANGE_PATTERN_BOUND_HINT,
+        );
     }
 
     pub(crate) fn parse_match_arm(&mut self) -> Option<MatchArm> {
@@ -489,8 +583,11 @@ impl Parser<'_> {
         let saved_pos = self.save_pos();
         self.advance(); // consume {
         let probe = match self.peek() {
-            // Empty struct literal `Foo {}`, or functional-update-only `Foo { ..base }`.
-            Some(Token::RightBrace | Token::DotDot) => true,
+            // Functional-update-only `Foo { ..base }`.
+            Some(Token::DotDot) => true,
+            // Empty struct literal `Foo {}`; where a body may follow, as in
+            // `for x in xs {}`, the braces are the empty body.
+            Some(Token::RightBrace) => self.struct_literal_rule.get() == StructLiteralRule::Allowed,
             Some(tok) if Self::is_ident_token(tok) => {
                 self.advance();
                 match self.peek() {
@@ -507,3 +604,6 @@ impl Parser<'_> {
         probe
     }
 }
+
+const RANGE_PATTERN_BOUND_HINT: &str =
+    "write both bounds as integer or character literals, as in `1..=5` or `'a'..='z'`";

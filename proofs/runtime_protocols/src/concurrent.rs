@@ -48,20 +48,8 @@ fn descriptor(trace: &Arc<Trace>) -> HewWaker {
     }
 }
 
-fn model(bound: Option<usize>) -> loom::model::Builder {
-    let mut model = loom::model::Builder::new();
-    model.preemption_bound = bound;
-    // Environment settings must not silently turn a complete bounded run
-    // into a sample, an elapsed-time cutoff, or a resumed checkpoint.
-    model.max_permutations = None;
-    model.max_duration = None;
-    model.checkpoint_file = None;
-    model.expect_explicit_explore = false;
-    model
-}
-
 fn cancellation_delivery(detach: bool) {
-    let model = model(Some(2));
+    let model = crate::loom_model(Some(2));
     model.check(move || unsafe {
         use crate::cancel_token::*;
         let root = hew_cancel_token_new_child(std::ptr::null_mut());
@@ -154,7 +142,7 @@ unsafe extern "C" fn cleanup(data: *mut c_void, status: i32) {
 }
 
 fn await_race(prefix: u8) {
-    let model = model(Some(2));
+    let model = crate::loom_model(Some(2));
     model.check(move || unsafe {
         use crate::await_cancel::*;
         use crate::cancel_token::*;
@@ -260,7 +248,7 @@ unsafe extern "C" fn drop_collected(data: *mut c_void) {
 }
 
 fn collected_sleep_teardown() {
-    model(None).check(|| unsafe {
+    crate::loom_model(None).check(|| unsafe {
         use crate::coro_sleep::*;
         use crate::timer_wheel::*;
         let wheel = hew_timer_wheel_new();
@@ -300,7 +288,7 @@ fn collected_sleep_teardown() {
 }
 
 fn sleep_teardown() {
-    model(None).check(|| unsafe {
+    crate::loom_model(None).check(|| unsafe {
         use crate::coro_sleep::*;
         use crate::request_deadline::RequestDeadline;
         use crate::timer_wheel::*;

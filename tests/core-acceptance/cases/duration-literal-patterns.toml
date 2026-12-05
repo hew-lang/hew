@@ -1,0 +1,10 @@
+[[case]]
+id = "duration-literal-patterns"
+intent = "A duration literal is a match pattern, alone or in an or-pattern, and matches a duration of equal length whatever unit spells it."
+source = "cases/duration-literal-patterns.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "brisk\nbrisk\nsteady\nsteady\nother\n"
+exit = 0

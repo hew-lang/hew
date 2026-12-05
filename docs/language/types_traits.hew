@@ -47,6 +47,10 @@
 //! dot when the expected enum type is known (`.Dot(point)`). Match patterns use
 //! the same tuple or record shape as their variant.
 //!
+//! Records, enums and tuples compare with `==` without any declaration. Two
+//! enum values are equal when they are the same variant with equal payloads,
+//! so `.Circle(1.5) == .Circle(1.5)` and `.Circle(1.5) != .Circle(2.0)`.
+//!
 //! ## Traits and implementations
 //!
 //! A trait lists required methods and associated types. `impl Trait for Type`

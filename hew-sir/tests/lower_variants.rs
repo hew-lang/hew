@@ -951,9 +951,9 @@ fn nested_affine_payloads_are_probed_without_consuming_their_enum() {
                 .contains("Generator")
         })
         .count();
-    assert!(
-        generator_loans >= 3,
-        "each candidate borrows the generator payload"
+    assert_eq!(
+        generator_loans, 4,
+        "each candidate probes the generator payload, and the non-binding arm reads it again once selected"
     );
     assert!(
         loans
@@ -974,12 +974,25 @@ fn nested_affine_payloads_are_probed_without_consuming_their_enum() {
                 .contains("Choice")),
         "the affine Choice is never copied"
     );
+    let scrutinee = ops()
+        .find_map(|op| match op.kind {
+            SemOpKind::LoadBorrow { place } => Some(place),
+            _ => None,
+        })
+        .expect("the match borrows its scrutinee's place");
     let takes = ops()
+        .filter(|op| matches!(op.kind, SemOpKind::LoadTake { place } if place == scrutinee))
+        .count();
+    assert_eq!(
+        takes, 2,
+        "only the two arms that bind the generator take the scrutinee"
+    );
+    let destructures = ops()
         .filter(|op| matches!(op.kind, SemOpKind::VariantDestructure { .. }))
         .count();
     assert_eq!(
-        takes, 4,
-        "each selected candidate transfers its payload exactly once"
+        destructures, 4,
+        "each taking arm destructures the Option and then the Choice it holds"
     );
 }
 

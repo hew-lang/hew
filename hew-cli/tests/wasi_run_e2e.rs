@@ -585,6 +585,7 @@ mod supervised_actor_lifecycle {
             "supervisor-stop-bound-evaluated",
             "supervisor-stop-bound-faults-construction",
             "imported-supervisor-stop-bound",
+            "supervisor-expressions-capture-parameters",
         ]);
     }
 

@@ -127,6 +127,12 @@ const PARITY_CASES: &[ParityCase] = &[
         source_rel: "tests/core-acceptance/cases/supervisor-stop-bound-evaluated.hew",
     },
     ParityCase {
+        // A closure capturing the supervisor's parameters, in each expression
+        // the supervisor evaluates.
+        test_name: "supervisor_expressions_capture_parameters",
+        source_rel: "tests/core-acceptance/cases/supervisor-expressions-capture-parameters.hew",
+    },
+    ParityCase {
         test_name: "supervisor_stop_bound_faults_construction",
         source_rel: "tests/core-acceptance/cases/supervisor-stop-bound-faults-construction.hew",
     },

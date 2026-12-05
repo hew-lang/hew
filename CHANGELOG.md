@@ -90,6 +90,9 @@
 - A child's `stop:` bound may be a constant, a call or arithmetic over the
   supervisor's parameters, evaluated once at construction; such a bound
   previously stopped the build with an internal error.
+- A closure in a supervisor's child argument, pool count, backoff policy or
+  `stop:` bound may capture the supervisor's parameters; such a closure
+  previously stopped the build with an internal error.
 
 ## [0.11.3] - 2026-12-02
 

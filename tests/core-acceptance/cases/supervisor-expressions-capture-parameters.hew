@@ -1,0 +1,68 @@
+// Every expression a supervisor evaluates may call a closure that captures the
+// supervisor's parameters: an owned string in a child argument, evaluated
+// again when the child restarts; a backoff policy; a stop bound, which cuts a
+// slow hook; and a pool count built from a closure that another returns.
+//
+// Negative control: a capture of a parameter in any of them stopped the build
+// with an internal error.
+import std.restart;
+
+actor Worker {
+    let label: string;
+
+    receive fn show() -> string {
+        label
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println(f"{label} stop");
+    }
+}
+
+actor Sleeper {
+    #[on(stop)]
+    fn finish() {
+        sleep(300ms);
+        println("slow flushed");
+    }
+}
+
+fn twice(f: fn(string) -> string, s: string) -> string {
+    f(f(s))
+}
+
+fn plus(f: fn(duration) -> duration) -> duration {
+    f(1ms)
+}
+
+fn nested(f: fn(i64) -> fn(i64) -> i64, n: i64) -> i64 {
+    let g = f(n);
+    g(n)
+}
+
+supervisor Store(prefix: string, extra: i64, grace: duration) {
+    backoff: restart.exponential(initial: plus(|d: duration| -> duration { d + grace }));
+    child w: Worker { label: twice(|s: string| -> string { prefix + s }, "w") };
+    child slow: Sleeper stop: plus(|d: duration| -> duration { d + grace });
+    child crew: Crew { extra: extra };
+}
+
+supervisor Crew(extra: i64) {
+    strategy: simple_one_for_one;
+    pool members: Worker { label: "member" } count: nested(|a: i64| -> fn(i64) -> i64 {
+        |b: i64| -> i64 { a + b + extra }
+    }, 0);
+}
+
+fn main() {
+    let store = spawn Store { prefix: "x-", extra: 1, grace: 1ms };
+    let w = store.w;
+    println(w.show().expect("show"));
+    stop(w);
+    restarted(w);
+    println(w.show().expect("show the replacement"));
+    stop(store);
+    stopped(store);
+    println("store stopped");
+}

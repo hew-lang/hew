@@ -1064,6 +1064,12 @@ machine Door {
         // The event payload field's annotation, then the state field's.
         assert_eq!(kind_of(source, &tokens, "Visitor", 1), token_types::TYPE);
         assert_eq!(kind_of(source, &tokens, "Visitor", 2), token_types::TYPE);
+        // States and events in a transition header take the kind their
+        // declarations have.
+        for nth in [1, 2] {
+            assert_eq!(kind_of(source, &tokens, "Shut", nth), token_types::VARIABLE);
+        }
+        assert_eq!(kind_of(source, &tokens, "Open", 1), token_types::VARIABLE);
     }
 
     #[test]

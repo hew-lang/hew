@@ -10,7 +10,7 @@ use hew_types::{method_resolution, TypeCheckOutput, VariantDef};
 
 use crate::hover::format_fn_signature_inline;
 use crate::method_lookup::{
-    collect_method_sigs_for_receiver, find_receiver_type, lookup_type_def_for_receiver,
+    collect_method_sigs_for_receiver, find_receiver, lookup_type_def_for_receiver,
 };
 use crate::visible_from_root;
 use crate::{CompletionItem, CompletionKind};
@@ -257,6 +257,57 @@ fn try_is_type_pattern_completions(
     (!items.is_empty()).then_some(items)
 }
 
+/// A `.retry()` or `.to(actor)` call the checker typed on a receiver.
+#[derive(Clone, Copy)]
+struct WrittenRecovery<'a> {
+    readdresses: bool,
+    result: &'a hew_types::Ty,
+    destination: Option<&'a hew_types::Ty>,
+}
+
+/// The recovery call written directly on `receiver`, as the checker typed it.
+fn written_recovery_call<'a>(
+    tc: &'a TypeCheckOutput,
+    receiver: &hew_types::check::SpanKey,
+) -> Option<WrittenRecovery<'a>> {
+    use hew_types::actor_delivery::ActorDeliveryCall;
+    let (call, readdresses) = tc
+        .actor_delivery_calls
+        .iter()
+        .filter(|(call, _)| {
+            call.module_idx == receiver.module_idx
+                && call.start == receiver.start
+                && call.end > receiver.end
+        })
+        .filter_map(|(call, kind)| match kind {
+            ActorDeliveryCall::Submit { .. } => Some((call, false)),
+            ActorDeliveryCall::Readdress { .. } => Some((call, true)),
+            ActorDeliveryCall::Resume { redirect, .. } => Some((call, *redirect)),
+            _ => None,
+        })
+        .min_by_key(|(call, _)| call.end)?;
+    // The destination is the widest expression between the receiver and the
+    // call's end: the argument.
+    let destination = readdresses
+        .then(|| {
+            tc.expr_types
+                .iter()
+                .filter(|(key, _)| {
+                    key.module_idx == call.module_idx
+                        && key.start > receiver.end
+                        && key.end < call.end
+                })
+                .max_by_key(|(key, _)| key.end - key.start)
+                .map(|(_, ty)| ty)
+        })
+        .flatten();
+    Some(WrittenRecovery {
+        readdresses,
+        result: tc.expr_types.get(call)?,
+        destination,
+    })
+}
+
 /// If the cursor is right after a `.`, find the receiver type and offer its methods/fields.
 fn try_dot_completions(
     source: &str,
@@ -275,7 +326,7 @@ fn try_dot_completions(
     }
     let receiver_end = dot_pos - 1;
     let tc = type_output?;
-    let Some(receiver_ty) = find_receiver_type(tc, receiver_end) else {
+    let Some((receiver, receiver_ty)) = find_receiver(tc, receiver_end) else {
         // No receiver TYPE: the token before the dot may name an imported
         // module rather than a value. Offer that module's members. Tried only
         // after the typed-receiver lookup, so a value always wins the dot.
@@ -285,11 +336,19 @@ fn try_dot_completions(
 
     let mut items = Vec::new();
     let recovery = hew_types::actor_delivery::recovery_methods(receiver_ty);
+    let written = written_recovery_call(tc, receiver);
     for method in &recovery {
+        // A call already written here has the checker's answer for its own
+        // destination.
+        let checked = written.filter(|call| call.readdresses == method.parameter.is_some());
+        let result = checked.map_or(&method.result, |call| call.result);
         let parameters = method
             .parameter
             .as_ref()
-            .map(|(name, ty)| format!("{name}: {}", ty.user_facing()))
+            .map(|(name, ty)| {
+                let ty = checked.and_then(|call| call.destination).unwrap_or(ty);
+                format!("{name}: {}", ty.user_facing())
+            })
             .unwrap_or_default();
         let (insertion, snippet) = match &method.parameter {
             Some((name, _)) => (format!("{}(${{1:{name}}})", method.name), true),
@@ -301,7 +360,7 @@ fn try_dot_completions(
             detail: Some(format!(
                 "fn {}({parameters}) -> {}",
                 method.name,
-                method.result.user_facing()
+                result.user_facing()
             )),
             documentation: Some(method.documentation.into()),
             insert_text: Some(insertion),
@@ -309,20 +368,28 @@ fn try_dot_completions(
             sort_text: None,
         });
     }
-    // The request is sealed; its addressing and payload fields are not
-    // source-accessible. A SendFailure still exposes reason and message.
-    if !recovery.is_empty()
-        && hew_types::actor_delivery::message_parts(receiver_ty).is_some_and(|(_, payload, _)| {
-            hew_types::actor_delivery::request_parts(payload).is_some()
-        })
-    {
+    // Messages, requests and views are sealed: source reads none of their
+    // fields. A SendFailure still exposes reason and message.
+    if hew_types::actor_delivery::sealed_fields(receiver_ty).is_some() {
         return Some(items);
     }
     if let Some(type_def) = lookup_type_def_for_receiver(tc, receiver_ty) {
         let nominal = receiver_ty
             .head()
             .and_then(|head| head.declaration(&tc.defs));
+        // Fields read at the receiver's own type arguments.
+        let arguments: std::collections::HashMap<hew_types::ParamHead, hew_types::Ty> =
+            match receiver_ty {
+                hew_types::Ty::Named { args, .. } => type_def
+                    .type_params
+                    .iter()
+                    .copied()
+                    .zip(args.iter().cloned())
+                    .collect(),
+                _ => std::collections::HashMap::new(),
+            };
         for (field_name, field_ty) in &type_def.fields {
+            let field_ty = field_ty.substitute_type_params_parallel(&arguments);
             if nominal.is_some_and(|id| {
                 tc.defs
                     .inaccessible_record_field(id, field_name, tc.viewed_source())
@@ -1423,8 +1490,8 @@ pub fn keyword_snippets() -> Vec<CompletionItem> {
     let snippets = [
         (
             "fn",
-            "fn ${1:name}(${2:params}) {\n\t$0\n}",
-            "fn name(params) { ... }",
+            "fn ${1:name}(${2:param}: ${3:Type}) {\n\t$0\n}",
+            "fn name(param: Type) { ... }",
         ),
         ("if", "if ${1:condition} {\n\t$0\n}", "if condition { ... }"),
         (
@@ -1444,8 +1511,8 @@ pub fn keyword_snippets() -> Vec<CompletionItem> {
         ),
         (
             "match",
-            "match ${1:value} {\n\t${2:pattern} => $0,\n}",
-            "match value { pattern => ... }",
+            "match ${1:value} {\n\t${2:pattern} => ${0:expr},\n}",
+            "match value { pattern => expr }",
         ),
         ("actor", "actor ${1:Name} {\n\t$0\n}", "actor Name { ... }"),
         ("type", "type ${1:Name} {\n\t$0\n}", "type Name { ... }"),
@@ -1453,13 +1520,13 @@ pub fn keyword_snippets() -> Vec<CompletionItem> {
         ("impl", "impl ${1:Type} {\n\t$0\n}", "impl Type { ... }"),
         (
             "spawn",
-            "let ${1:handle} = spawn ${2:Actor}(${3:field}: ${4:value});",
+            "let ${1:handle} = spawn ${2:Actor} { ${3:field}: ${4:value} };",
             "let handle = spawn Actor { field: value };",
         ),
         (
             "receive",
-            "receive fn ${1:name}(${2:params}) {\n\t$0\n}",
-            "receive fn name(params) { ... }",
+            "receive fn ${1:name}(${2:param}: ${3:Type}) {\n\t$0\n}",
+            "receive fn name(param: Type) { ... }",
         ),
         ("loop", "loop {\n\t$0\n}", "loop { ... }"),
         (
@@ -1529,6 +1596,48 @@ fn item_name_and_kind(item: &Item) -> Option<(String, CompletionKind)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every snippet, with its placeholders at their defaults, is source the
+    /// parser accepts where the construct belongs.
+    #[test]
+    fn keyword_snippets_expand_to_source_the_parser_accepts() {
+        fn expand(snippet: &str) -> String {
+            let mut out = String::new();
+            let mut rest = snippet;
+            while let Some(at) = rest.find('$') {
+                out.push_str(&rest[..at]);
+                rest = &rest[at + 1..];
+                if let Some(inner) = rest.strip_prefix('{') {
+                    let close = inner.find('}').expect("closed placeholder");
+                    let placeholder = &inner[..close];
+                    out.push_str(placeholder.split_once(':').map_or("", |(_, text)| text));
+                    rest = &inner[close + 1..];
+                } else {
+                    rest = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+                }
+            }
+            out.push_str(rest);
+            out
+        }
+        let mut refused = Vec::new();
+        for item in keyword_snippets() {
+            let source = expand(item.insert_text.as_deref().expect("snippet text"));
+            let accepted = [
+                source.clone(),
+                format!("fn main() {{\n{source}\n}}"),
+                format!("actor Holder {{\n{source}\n}}"),
+            ]
+            .iter()
+            .any(|candidate| hew_parser::parse(candidate).errors.is_empty());
+            if !accepted {
+                refused.push((item.label, source));
+            }
+        }
+        assert!(
+            refused.is_empty(),
+            "snippets the parser refuses: {refused:#?}"
+        );
+    }
 
     #[test]
     fn callable_candidates_follow_the_source_context() {
@@ -2515,6 +2624,87 @@ fn fill(me: Sink) {
         let to = items.iter().find(|item| item.label == "to").unwrap();
         assert!(to.insert_text_is_snippet);
         assert_eq!(to.insert_text.as_deref(), Some("to(${1:actor})"));
+    }
+
+    fn detail_of(items: &[CompletionItem], label: &str) -> String {
+        items
+            .iter()
+            .find(|item| item.label == label)
+            .and_then(|item| item.detail.clone())
+            .unwrap_or_else(|| panic!("`{label}` should be offered; got {items:?}"))
+    }
+
+    /// A written `.to(actor)` shows the checker's signature for that
+    /// destination: another actor with a compatible handler, or a mailbox
+    /// view whose policy the resubmission takes.
+    #[test]
+    fn written_recovery_calls_show_the_checked_destination() {
+        let request = r#"actor Worker { receive fn echo(value: string) -> string { value } }
+actor Spare { receive fn echo(value: string) -> string { value } }
+fn main() {
+    let worker = policy(spawn Worker, on_full: .Reject);
+    let spare = spawn Spare;
+    match worker.echo("owned") {
+        .Err(ActorError.Rejected(failure)) => {
+            let _ = failure./*cursor*/to(spare);
+        }
+        _ => {}
+    }
+}
+"#;
+        let tc = type_check(&request.replace(CURSOR, ""));
+        assert!(tc.errors.is_empty(), "{:?}", tc.errors);
+        let items = items_at_cursor(request, Some(&tc));
+        let to = detail_of(&items, "to");
+        assert!(to.starts_with("fn to(actor: Spare) -> "), "{to}");
+        assert!(to.contains("Spare") && !to.contains("Worker"), "{to}");
+
+        let message = r#"actor Worker { receive fn process(value: string) {} }
+fn main() {
+    let worker = mailbox(spawn Worker, on_full: .Reject);
+    let backup = mailbox(spawn Worker, on_full: .Wait);
+    match worker.process("work") {
+        .Err(ActorError.Rejected(rejected)) => {
+            let _ = rejected.message./*cursor*/to(backup);
+        }
+        _ => {}
+    }
+}
+"#;
+        let tc = type_check(&message.replace(CURSOR, ""));
+        assert!(tc.errors.is_empty(), "{:?}", tc.errors);
+        let items = items_at_cursor(message, Some(&tc));
+        let to = detail_of(&items, "to");
+        assert!(
+            to.contains("WaitSend") && !to.contains("RejectSend"),
+            "{to}"
+        );
+        // The returned message is sealed: no addressing or payload fields.
+        let labels: Vec<_> = items.iter().map(|item| item.label.as_str()).collect();
+        for sealed in ["payload", "target", "message_id"] {
+            assert!(!labels.contains(&sealed), "{labels:?}");
+        }
+    }
+
+    /// A generic record's fields read at the receiver's type arguments.
+    #[test]
+    fn send_failure_fields_show_the_instantiated_message() {
+        let source = r#"actor Worker { receive fn process(value: string) {} }
+fn main() {
+    let worker = mailbox(spawn Worker, on_full: .Reject);
+    match worker.process("work") {
+        .Err(ActorError.Rejected(rejected)) => {
+            let _ = rejected./*cursor*/reason;
+        }
+        _ => {}
+    }
+}
+"#;
+        let tc = type_check(&source.replace(CURSOR, ""));
+        assert!(tc.errors.is_empty(), "{:?}", tc.errors);
+        let items = items_at_cursor(source, Some(&tc));
+        let message = detail_of(&items, "message");
+        assert!(message.contains("RejectSend"), "{message}");
     }
 
     /// A local declared INSIDE the tail-promoted then-branch must be visible at

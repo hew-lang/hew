@@ -276,6 +276,110 @@ pub fn request_result(success: &Ty, failure: &Ty, request: Ty) -> Ty {
     )
 }
 
+/// The message a returned message becomes when `.to(destination)` readdresses
+/// it. The destination is an actor of the message's own target type, or a
+/// mailbox view of one whose policy replaces the original.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Readdressed<'a> {
+    /// The actor type the destination must agree with the message's target.
+    pub actor: &'a Ty,
+    pub policy: SendPolicy,
+    /// Whether the destination is a mailbox view rather than a bare handle.
+    pub through_view: bool,
+    /// What the readdressed submission returns.
+    pub result: Ty,
+}
+
+#[must_use]
+pub fn readdressed_message<'a>(
+    target: &Ty,
+    payload: &Ty,
+    policy: SendPolicy,
+    destination: &'a Ty,
+) -> Readdressed<'a> {
+    let view = sender_parts(destination);
+    let (actor, policy) = view.unwrap_or((destination, policy));
+    Readdressed {
+        actor,
+        policy,
+        through_view: view.is_some(),
+        result: result_type(message_type(target.clone(), payload.clone(), policy)),
+    }
+}
+
+/// What `.to(destination)` returns for a request resumed on `destination`'s
+/// handler, registered as `protocol`.
+#[must_use]
+pub fn redirected_request(
+    destination: Ty,
+    protocol: crate::NominalHead,
+    params: &Ty,
+    success: &Ty,
+    failure: &Ty,
+    policy: SendPolicy,
+) -> Ty {
+    request_result(
+        success,
+        failure,
+        message_type(
+            destination,
+            request_type(protocol, params.clone(), success.clone(), failure.clone()),
+            policy,
+        ),
+    )
+}
+
+/// The message inside a value `.retry()` and `.to(actor)` apply to: a returned
+/// message, or the request a `SendFailure` carries.
+#[must_use]
+pub fn recoverable_message(ty: &Ty) -> Option<&Ty> {
+    let message = match ty {
+        Ty::Named { head, args } if args.len() == 1 && *head == KnownDecl::SendFailure.head() => {
+            &args[0]
+        }
+        _ => ty,
+    };
+    let (_, payload, _) = message_parts(message)?;
+    (message == ty || request_parts(payload).is_some()).then_some(message)
+}
+
+/// Why source may not read a value's fields, if it may not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SealedFields {
+    /// An interceptor's call or outcome token.
+    InterceptorToken,
+    /// An actor identity, constructed only by the builtins module.
+    ActorIdentity,
+    /// A message, request or actor view.
+    Delivery,
+}
+
+#[must_use]
+pub fn sealed_fields(ty: &Ty) -> Option<SealedFields> {
+    let Ty::Named { head, .. } = ty else {
+        return None;
+    };
+    let is = |known: KnownDecl| known.head() == *head;
+    if is(KnownDecl::Call) || is(KnownDecl::Outcome) {
+        Some(SealedFields::InterceptorToken)
+    } else if is(KnownDecl::ActorId) {
+        Some(SealedFields::ActorIdentity)
+    } else if [
+        KnownDecl::Message,
+        KnownDecl::ActorMailbox,
+        KnownDecl::ActorTimerMailbox,
+        KnownDecl::ActorPolicy,
+        KnownDecl::ActorRequest,
+    ]
+    .into_iter()
+    .any(is)
+    {
+        Some(SealedFields::Delivery)
+    } else {
+        None
+    }
+}
+
 /// A recovery method a returned message or request offers, published as an
 /// ordinary signature.
 #[derive(Debug, Clone, PartialEq)]
@@ -289,16 +393,13 @@ pub struct RecoveryMethod {
 
 /// The methods a value of type `ty` offers once the actor refused its message:
 /// `.retry()` and `.to(actor)`, on the message itself or on the
-/// `SendFailure` that carries a request. `to`'s result is the one for a
-/// destination that keeps the original policy and handler; the checker
-/// instantiates it for the written destination.
+/// `SendFailure` that carries a request. `to` is described for a destination
+/// of the original target's type; the checker gives a written call the result
+/// for its own destination through the same functions.
 #[must_use]
 pub fn recovery_methods(ty: &Ty) -> Vec<RecoveryMethod> {
-    let message_ty = match ty {
-        Ty::Named { head, args } if args.len() == 1 && *head == KnownDecl::SendFailure.head() => {
-            &args[0]
-        }
-        _ => ty,
+    let Some(message_ty) = recoverable_message(ty) else {
+        return Vec::new();
     };
     let Some((target, payload, policy)) = message_parts(message_ty) else {
         return Vec::new();
@@ -307,27 +408,19 @@ pub fn recovery_methods(ty: &Ty) -> Vec<RecoveryMethod> {
         if let Some((method, params, success, failure)) = request_parts(payload) {
             (
                 request_result(success, failure, message_ty.clone()),
-                request_result(
-                    success,
-                    failure,
-                    message_type(
-                        target.clone(),
-                        request_type(method, params.clone(), success.clone(), failure.clone()),
-                        policy,
-                    ),
-                ),
+                redirected_request(target.clone(), method, params, success, failure, policy),
                 "Consume the unaccepted request and wait for completion on its original actor.",
-                "Consume the unaccepted request and wait for completion on a compatible actor.",
-            )
-        } else if message_ty == ty {
-            (
-                result_type(ty.clone()),
-                result_type(message_type(target.clone(), payload.clone(), policy)),
-                "Resubmit the returned message to its original actor.",
-                "Readdress the returned message to a compatible actor and resubmit it.",
+                "Consume the unaccepted request and wait for completion on any actor whose \
+                 handler of the same name takes the same parameters and reply.",
             )
         } else {
-            return Vec::new();
+            (
+                result_type(ty.clone()),
+                readdressed_message(target, payload, policy, target).result,
+                "Resubmit the returned message to its original actor.",
+                "Readdress the returned message to another actor of the same type, or a mailbox \
+                 view of one whose policy the resubmission then uses.",
+            )
         };
     vec![
         RecoveryMethod {

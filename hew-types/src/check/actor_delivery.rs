@@ -337,14 +337,7 @@ impl Checker {
                 &actor.user_facing().to_string(),
             ));
         }
-        let message_ty = match ty {
-            Ty::Named { head, args }
-                if args.len() == 1 && *head == crate::KnownDecl::SendFailure.head() =>
-            {
-                &args[0]
-            }
-            _ => ty,
-        };
+        let message_ty = delivery::recoverable_message(ty)?;
         let (target, payload, old_policy) = delivery::message_parts(message_ty)?;
         if let Some((protocol, params, success, failure)) = delivery::request_parts(payload) {
             return Some(self.check_request_recovery(
@@ -360,9 +353,6 @@ impl Checker {
                 args,
                 span,
             ));
-        }
-        if message_ty != ty {
-            return None;
         }
         // A returned message has exactly two moves left: resubmit it as it
         // stands, or readdress it to a compatible actor and resubmit. Both
@@ -387,23 +377,18 @@ impl Checker {
         let destination = args[0].expr();
         let dest_ty = self.synthesize(&destination.0, &destination.1);
         let dest_ty = self.subst.resolve(&dest_ty);
-        let view = delivery::sender_parts(&dest_ty);
-        let (new_target, policy) = view.unwrap_or((&dest_ty, old_policy));
-        self.expect_type(target, new_target, &destination.1);
+        let readdressed = delivery::readdressed_message(target, payload, old_policy, &dest_ty);
+        self.expect_type(target, readdressed.actor, &destination.1);
         self.mark_expr_moved(&receiver.0, &receiver.1);
         self.actor_delivery_calls.insert(
             SpanKey::in_module(span, self.current_module_idx),
             ActorDeliveryCall::Readdress {
-                policy,
-                target_is_view: view.is_some(),
+                policy: readdressed.policy,
+                target_is_view: readdressed.through_view,
             },
         );
         self.record_submission_suspension(span, true);
-        Some(delivery::result_type(delivery::message_type(
-            target.clone(),
-            payload.clone(),
-            policy,
-        )))
+        Some(readdressed.result)
     }
 
     #[expect(
@@ -853,50 +838,44 @@ impl Checker {
             },
         );
         self.record_submission_suspension(span, true);
-        let request = if redirect {
-            delivery::message_type(
+        if redirect {
+            delivery::redirected_request(
                 destination,
-                delivery::request_type(
-                    destination_head,
-                    params.clone(),
-                    success.clone(),
-                    failure.clone(),
-                ),
+                destination_head,
+                params,
+                success,
+                failure,
                 policy,
             )
         } else {
-            message.clone()
-        };
-        delivery::request_result(success, failure, request)
+            delivery::request_result(success, failure, message.clone())
+        }
     }
 
     pub(super) fn reject_sealed_delivery_access(&mut self, ty: &Ty, span: &Span) -> bool {
-        if matches!(ty, Ty::Named { head, .. } if *head == crate::KnownDecl::Call.head()
-            || *head == crate::KnownDecl::Outcome.head()
-            || (*head == crate::KnownDecl::ActorId.head()
-                && self.current_module.as_deref() != Some("std.builtins")))
-        {
-            self.report_error(
-                TypeErrorKind::InterceptEscape,
-                span,
-                "interceptor token fields and actor identity construction are sealed".to_string(),
-            );
-            return true;
-        }
-        let sealed = [
-            crate::KnownDecl::Message,
-            crate::KnownDecl::ActorMailbox,
-            crate::KnownDecl::ActorTimerMailbox,
-            crate::KnownDecl::ActorPolicy,
-            crate::KnownDecl::ActorRequest,
-        ];
-        if matches!(ty, Ty::Named { head, .. } if sealed.iter().any(|known| known.head() == *head))
-        {
-            self.report_error(TypeErrorKind::InvalidOperation, span,
-                "actor message and view fields are sealed; use receive calls, `mailbox`, `policy`, `.retry` and `.to`".to_string());
-            true
-        } else {
-            false
+        match delivery::sealed_fields(ty) {
+            Some(delivery::SealedFields::ActorIdentity)
+                if self.current_module.as_deref() == Some("std.builtins") =>
+            {
+                false
+            }
+            Some(
+                delivery::SealedFields::InterceptorToken | delivery::SealedFields::ActorIdentity,
+            ) => {
+                self.report_error(
+                    TypeErrorKind::InterceptEscape,
+                    span,
+                    "interceptor token fields and actor identity construction are sealed"
+                        .to_string(),
+                );
+                true
+            }
+            Some(delivery::SealedFields::Delivery) => {
+                self.report_error(TypeErrorKind::InvalidOperation, span,
+                    "actor message and view fields are sealed; use receive calls, `mailbox`, `policy`, `.retry` and `.to`".to_string());
+                true
+            }
+            None => false,
         }
     }
 }

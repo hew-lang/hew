@@ -1327,6 +1327,7 @@ impl Parser<'_> {
                         if self.pos == before && !self.at_end() {
                             self.advance();
                         }
+                        self.note_recovered_from(self.token_start(before));
                     }
                 }
 

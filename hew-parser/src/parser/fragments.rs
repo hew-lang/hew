@@ -56,6 +56,7 @@ pub fn parse_generated(
         program,
         errors: parser.errors,
         contextual_keyword_starts: parser.contextual_keyword_starts,
+        recovered_spans: parser.recovered_spans,
     }
 }
 

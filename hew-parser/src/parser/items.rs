@@ -49,6 +49,7 @@ impl Parser<'_> {
             if self.at_end() {
                 break;
             }
+            let item_pos = self.pos;
             if let Some(item) = self.parse_item() {
                 match item {
                     (Item::Macro(declaration), span) if self.expander.is_some() => {
@@ -83,6 +84,7 @@ impl Parser<'_> {
                 // a single bad declaration (e.g. a reserved keyword used as a
                 // name) does not cascade into one error per remaining token.
                 self.skip_to_top_level_item_boundary();
+                self.note_recovered_from(self.token_start(item_pos));
             }
         }
 
@@ -1313,7 +1315,7 @@ impl Parser<'_> {
                 if self.pos == item_pos {
                     self.advance();
                 }
-                self.skip_to_body_member(|token| {
+                self.skip_to_body_member(self.token_start(item_pos), |token| {
                     matches!(
                         token,
                         Token::Fn | Token::Type | Token::DocComment(_) | Token::HashBracket
@@ -1579,8 +1581,9 @@ impl Parser<'_> {
                 _ => {
                     let found = self.found_text();
                     self.error_unexpected_token("`fn` or `type` in impl body", found);
+                    let start = self.peek_span().start;
                     self.advance();
-                    self.skip_to_body_member(|token| {
+                    self.skip_to_body_member(start, |token| {
                         matches!(
                             token,
                             Token::Fn
@@ -1682,8 +1685,11 @@ impl Parser<'_> {
                 }
                 let found = self.found_text();
                 self.error_unexpected_token("`fn` in extern block", found);
+                let start = self.peek_span().start;
                 self.advance();
-                self.skip_to_body_member(|token| matches!(token, Token::Fn | Token::HashBracket));
+                self.skip_to_body_member(start, |token| {
+                    matches!(token, Token::Fn | Token::HashBracket)
+                });
             }
         }
 

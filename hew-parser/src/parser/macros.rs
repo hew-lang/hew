@@ -18,6 +18,7 @@ impl Parser<'_> {
             program,
             errors: self.errors,
             contextual_keyword_starts: self.contextual_keyword_starts,
+            recovered_spans: self.recovered_spans,
         }
     }
 

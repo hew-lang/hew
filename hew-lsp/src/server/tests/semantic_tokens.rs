@@ -166,7 +166,7 @@ fn a_syntax_error_keeps_checker_kinds_for_the_recovered_file() {
     let source = "type Pair<T> { first: T; second: T; }
 fn first_of<T>(p: Pair<T>) -> T { p.first }
 fn main() {
-    let broken = (1 + ;
+    let broken: Vec<i64> = (1 + ;
     let p = Pair { first: 1, second: 2 };
     let n = first_of(p);
     let undefined_here = missing_name;
@@ -202,5 +202,11 @@ fn main() {
             .count(),
         3,
         "{kinds:?}"
+    );
+    // The skipped statement has no checker facts; its spellings keep their
+    // lexical kinds rather than falling to variable.
+    assert!(
+        kinds.contains(&("Vec", type_kind)),
+        "a type in the skipped statement keeps its lexical kind: {kinds:?}"
     );
 }

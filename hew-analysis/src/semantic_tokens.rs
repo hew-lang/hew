@@ -186,7 +186,8 @@ fn lexical_identifier_kind(name: &str, prev: Option<&Token<'_>>, next: Option<&T
 }
 
 /// Source the checker never sees: macro declarations, whose templates are
-/// token trees until a call expands them.
+/// token trees until a call expands them, and source the parser skipped while
+/// recovering from an error.
 fn unchecked_ranges(parsed: &ParseResult) -> Vec<std::ops::Range<usize>> {
     parsed
         .program
@@ -194,6 +195,7 @@ fn unchecked_ranges(parsed: &ParseResult) -> Vec<std::ops::Range<usize>> {
         .iter()
         .filter(|(item, _)| matches!(item, hew_parser::ast::Item::Macro(_)))
         .map(|(_, span)| span.clone())
+        .chain(parsed.recovered_spans.iter().cloned())
         .collect()
 }
 

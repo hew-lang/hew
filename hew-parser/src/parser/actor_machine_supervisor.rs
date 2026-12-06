@@ -114,7 +114,7 @@ impl Parser<'_> {
                     // Name is missing or is a reserved keyword.  The diagnostic
                     // has already been emitted by `expect_ident`.  Skip tokens
                     // up to the next actor-body item so we don't cascade.
-                    self.skip_to_body_member(|token| {
+                    self.skip_to_body_member(member_start, |token| {
                         matches!(token, Token::Receive | Token::Fn | Token::Let | Token::Var)
                     });
                     continue;
@@ -167,7 +167,7 @@ impl Parser<'_> {
                 } else {
                     // parse_function emitted its own diagnostic.  Skip to the
                     // next item boundary so one bad method name doesn't cascade.
-                    self.skip_to_body_member(|token| {
+                    self.skip_to_body_member(member_start, |token| {
                         matches!(token, Token::Receive | Token::Fn | Token::Let | Token::Var)
                     });
                 }

@@ -1,6 +1,8 @@
 // Temporaries within one statement are released at its end in reverse order
-// of creation. Calls, operators, f-string pieces and actor asks do not release
-// their argument temporaries when they return.
+// of creation. Calls of every kind, operators, codecs, runtime operations,
+// f-string pieces and actor asks do not release their argument temporaries
+// when they return.
+import std.encoding.json;
 
 #[resource]
 type Ticket {
@@ -21,6 +23,35 @@ fn sum(a: i64, b: i64) -> i64 {
     a + b
 }
 
+fn tickets(a: i64, b: i64) -> Vec<Ticket> {
+    var v: Vec<Ticket> = [];
+    v.push(issue(a));
+    v.push(issue(b));
+    v
+}
+
+trait Scale {
+    fn scale(self, n: i64) -> i64;
+}
+
+type Doubler {
+    k: i64;
+}
+
+impl Scale for Doubler {
+    fn scale(self, n: i64) -> i64 {
+        n * self.k
+    }
+}
+
+fn ident<T>(x: T) -> T {
+    x
+}
+
+gen fn nums() -> i64 {
+    yield issue(20).id + issue(21).id;
+}
+
 actor Calc {
     receive fn twice(n: i64) -> i64 {
         n * 2
@@ -38,6 +69,19 @@ fn main() {
     println(f"s {s}");
     let t = sum(sum(issue(9).id, 1), issue(10).id);
     println(f"t {t}");
+    let scaler: dyn Scale = Doubler { k: 2 };
+    let e = scaler.scale(issue(22).id) + ident(issue(23).id);
+    println(f"e {e}");
+    let add = |x: i64| x + issue(x).id;
+    let f = add(24) + issue(25).id;
+    println(f"f {f}");
+    for n in nums() {
+        println(f"n {n}");
+    }
+    let g = json.encode(issue(26).id).len() as i64 + issue(27).id;
+    println(f"g {g}");
+    let h = tickets(30, 31).len() + tickets(32, 33).len() + issue(34).id;
+    println(f"h {h}");
     let calc = spawn Calc;
     let d = match calc.twice(issue(11).id) {
         .Ok(v) => v + issue(12).id,

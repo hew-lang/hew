@@ -1,0 +1,10 @@
+[[case]]
+id = "temporaries-close-fault-order"
+intent = "A failing close among a statement's temporaries does not stop the reverse-order releases behind it or the release of the surrounding owners."
+source = "cases/temporaries-close-fault-order.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "close 3\nclose 2\nclose 1\nclose 9\n"
+exit = 1

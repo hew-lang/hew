@@ -20,6 +20,10 @@ fn pos(n: i64) -> bool {
     n > 0
 }
 
+fn names() -> Vec<string> {
+    ["a", "bb"]
+}
+
 fn main() {
     var i = 0;
     while issue(i).id < 2 {
@@ -41,4 +45,9 @@ fn main() {
         k = k + 1;
     }
     println(f"after {k}");
+    var m = 0;
+    while names()[m].len() < 2 {
+        m = m + 1;
+    }
+    println(f"after {m}");
 }

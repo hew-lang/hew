@@ -1253,6 +1253,10 @@ fn evaluation_temporaries_match_native() {
             test_name: "if-condition-temporaries",
             source_rel: "tests/core-acceptance/cases/if-condition-temporaries.hew",
         },
+        ParityCase {
+            test_name: "temporaries-close-fault-order",
+            source_rel: "tests/core-acceptance/cases/temporaries-close-fault-order.hew",
+        },
     ] {
         assert_case(&case, "");
     }

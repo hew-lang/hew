@@ -1,10 +1,10 @@
 [[case]]
 id = "temporaries-reverse-statement-order"
-intent = "Temporaries a statement creates are released at its end in reverse creation order; calls, operators, f-string pieces and actor asks do not release their argument temporaries early."
+intent = "Temporaries a statement creates are released at its end in reverse creation order; direct, `dyn`, generic and closure calls, operators, codecs, runtime operations, f-string pieces, generator yields and actor asks do not release their argument temporaries early."
 source = "cases/temporaries-reverse-statement-order.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
 
 [case.expected]
-stdout = "close 2\nclose 1\na 3\nclose 4\nclose 3\nb 7\nclose 6\nclose 5\nc 56\nclose 8\nclose 7\ns 15\nclose 10\nclose 9\nt 20\nclose 12\nclose 11\nd 34\n"
+stdout = "close 2\nclose 1\na 3\nclose 4\nclose 3\nb 7\nclose 6\nclose 5\nc 56\nclose 8\nclose 7\ns 15\nclose 10\nclose 9\nt 20\nclose 23\nclose 22\ne 67\nclose 24\nclose 25\nf 73\nn 41\nclose 21\nclose 20\nclose 27\nclose 26\ng 29\nclose 34\nclose 32\nclose 33\nclose 30\nclose 31\nh 38\nclose 12\nclose 11\nd 34\n"
 exit = 0

@@ -1,0 +1,31 @@
+// A statement's temporaries are released in reverse creation order even when
+// one release fails: the failing close does not stop the releases behind it,
+// and the program's other owners are released after them.
+
+#[resource]
+type Ticket {
+    id: i64;
+}
+
+impl Ticket {
+    fn close(consume self) {
+        println(f"close {self.id}");
+        if self.id == 2 {
+            panic(f"close {self.id} failed");
+        }
+    }
+}
+
+fn issue(id: i64) -> Ticket {
+    Ticket { id: id }
+}
+
+fn sum(a: i64, b: i64) -> i64 {
+    a + b
+}
+
+fn main() {
+    let keep = issue(9);
+    let s = sum(issue(1).id, issue(2).id) + issue(3).id;
+    println(f"s {s} {keep.id}");
+}

@@ -1,7 +1,8 @@
 // An actor state field used as a `match` or `if let` scrutinee reads as a
 // local does: the match borrows to test, and an arm that binds a payload by
 // value takes the field on that arm's path. A peek refills the field in the
-// arm; a test-only arm leaves it where it is.
+// arm; a test-only arm leaves it where it is. A `while let` takes it on each
+// iteration whose arm binds the payload.
 
 #[resource]
 type Conn {
@@ -48,6 +49,16 @@ actor Booth {
         }
     }
 
+    receive fn pop_all() -> i64 {
+        var n = 0;
+        while let .Some(c) = slot {
+            n = n + take(c);
+            slot = .None;
+        }
+        slot = .Some(Conn { id: 14 });
+        n
+    }
+
     receive fn swap(id: i64) -> i64 {
         if let .Some(c) = slot {
             slot = .Some(Conn { id: id });
@@ -77,6 +88,10 @@ fn main() {
         .Err(_) => println("failed"),
     }
     match b.drain() {
+        .Ok(v) => println(v),
+        .Err(_) => println("failed"),
+    }
+    match b.pop_all() {
         .Ok(v) => println(v),
         .Err(_) => println("failed"),
     }

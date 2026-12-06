@@ -1090,3 +1090,58 @@ fn main() { let p = make!(1); }
         assert_eq!(kind_of(source, &tokens, "expr", 1), token_types::KEYWORD);
     }
 }
+#[cfg(test)]
+mod probe_tmp {
+    #[test]
+    fn probe_dump() {
+        let source = std::fs::read_to_string(std::env::var("PROBE").unwrap()).unwrap();
+        let source = source.as_str();
+        let parsed = hew_parser::parse(source);
+        let mut checker =
+            hew_types::Checker::new(hew_types::module_registry::ModuleRegistry::new(vec![]));
+        let output = checker.check_program(&parsed.program);
+        let mut v: Vec<_> = output
+            .resolutions
+            .iter()
+            .filter(|(k, _)| k.module_idx == 0 && k.end <= source.len())
+            .collect();
+        v.sort_by_key(|(k, _)| k.start);
+        for (k, r) in v {
+            let t = crate::identity::declaration_target(&output, *r);
+            let d = t
+                .as_ref()
+                .and_then(|t| crate::identity::declaration_name_span(source, &parsed, t));
+            eprintln!(
+                "{}..{} {:?} {:?} {:?} {:?}",
+                k.start,
+                k.end,
+                &source[k.start..k.end],
+                r,
+                t.map(|t| (t.occurrence.kind(), t.occurrence.span())),
+                d
+            );
+        }
+        for id in output.defs.ids() {
+            let k = output.defs.kind(id);
+            if matches!(
+                k,
+                hew_types::DeclarationKind::MachineState
+                    | hew_types::DeclarationKind::MachineEvent
+                    | hew_types::DeclarationKind::Variant
+                    | hew_types::DeclarationKind::MachineEventType
+                    | hew_types::DeclarationKind::Machine
+            ) && output.defs.module(id) == Some(output.defs.root_module().unwrap())
+            {
+                eprintln!(
+                    "def {:?} {:?} {} owner {:?} site {:?}",
+                    id,
+                    k,
+                    output.defs.name(id),
+                    output.defs.owner(id),
+                    output.defs.site(id).map(|s| (s.span(), s.ordinal()))
+                );
+            }
+        }
+        eprintln!("errors {:?}", output.errors);
+    }
+}

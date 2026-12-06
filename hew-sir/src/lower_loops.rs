@@ -171,7 +171,11 @@ impl Builder<'_, '_> {
         self.lower_safepoint()?;
         let body_block = self.new_block(Vec::new());
         if let Some(condition) = condition {
+            let live_before = self.owned_live.clone();
             let condition = self.lower_read_operand(condition, "while condition")?;
+            // Each evaluation's temporaries end before the branch (D634(5)),
+            // so the body, the exit and the back edge agree on what is live.
+            self.end_evaluation_temporaries(live_before)?;
             let exit_edge = self.loop_edge(&scope, exit.block)?;
             self.set_terminator(SemTerminator::Branch {
                 condition,

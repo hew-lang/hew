@@ -3494,6 +3494,14 @@ statement that used the block moves on. A temporary that a binding still
 borrows, such as the vector in `let first = tickets()[0];`, ends with the
 binding's block instead.
 
+Temporaries end in reverse order of creation. A call or an f-string piece
+does not end its temporaries early: in
+`let s = sum(issue(3).id, 0) + issue(4).id;` the value of `issue(4)` is
+released before the value of `issue(3)`. The condition of a `while` and a
+`match` guard end their temporaries before the branch they choose, on each
+evaluation. A temporary created on one side of `&&`, `||`, a conditional
+expression or a `match` arm ends where the paths meet.
+
 An actor's terminal sequence is §9 item 9. This order is observable, because a
 `close` body may run user code, and a failing `close` does not stop the
 releases behind it.

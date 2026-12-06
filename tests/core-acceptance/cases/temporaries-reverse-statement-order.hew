@@ -1,0 +1,35 @@
+// Temporaries within one statement are released at its end in reverse order
+// of creation. Calls, operators and f-string pieces do not release their
+// argument temporaries when they return.
+
+#[resource]
+type Ticket {
+    id: i64;
+}
+
+impl Ticket {
+    fn close(consume self) {
+        println(f"close {self.id}");
+    }
+}
+
+fn issue(id: i64) -> Ticket {
+    Ticket { id: id }
+}
+
+fn sum(a: i64, b: i64) -> i64 {
+    a + b
+}
+
+fn main() {
+    let a = issue(1).id + issue(2).id;
+    println(f"a {a}");
+    let b = sum(issue(3).id, issue(4).id);
+    println(f"b {b}");
+    let c = f"{issue(5).id}{issue(6).id}";
+    println(f"c {c}");
+    let s = sum(issue(7).id, 0) + issue(8).id;
+    println(f"s {s}");
+    let t = sum(sum(issue(9).id, 1), issue(10).id);
+    println(f"t {t}");
+}

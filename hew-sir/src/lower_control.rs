@@ -3,9 +3,9 @@
 use crate::SirLoweringError;
 
 use super::{
-    require_type_facts, BlockArg, BlockId, Builder, CheckedFailure, Edge, HirExpr, MatchExit, OpId,
-    Operand, OwnKind, PendingBlock, Provenance, ResolvedTy, SemOp, SemOpKind, SemTerminator,
-    ValueDef, ValueId,
+    require_type_facts, BlockArg, BlockId, Builder, CheckedFailure, ControlState, Edge, HirExpr,
+    MatchExit, OpId, Operand, OwnKind, PendingBlock, Provenance, ResolvedTy, SemOp, SemOpKind,
+    SemTerminator, ValueDef, ValueId,
 };
 
 impl Builder<'_, '_> {
@@ -35,14 +35,14 @@ impl Builder<'_, '_> {
         self.branch_depth += 1;
         self.current = then_block;
         self.lower_discarded_expr(then_expr)?;
-        let then_state = self.is_open().then(|| self.control_state());
+        let then_state = self.end_arm_temporaries(&before)?;
 
         self.restore_control_state(&before);
         self.current = else_block;
         if let Some(else_expr) = else_expr {
             self.lower_discarded_expr(else_expr)?;
         }
-        let else_state = self.is_open().then(|| self.control_state());
+        let else_state = self.end_arm_temporaries(&before)?;
         self.branch_depth -= 1;
 
         match (then_state, else_state) {
@@ -58,6 +58,19 @@ impl Builder<'_, '_> {
                 Ok(())
             }
         }
+    }
+
+    /// A conditional path's temporaries end where it rejoins, so every
+    /// predecessor of the join holds the same owners.
+    fn end_arm_temporaries(
+        &mut self,
+        before: &ControlState,
+    ) -> Result<Option<ControlState>, SirLoweringError> {
+        if !self.is_open() {
+            return Ok(None);
+        }
+        self.destroy_live_since(&before.owned_live)?;
+        Ok(Some(self.control_state()))
     }
 
     pub(super) fn lower_if(
@@ -97,6 +110,16 @@ impl Builder<'_, '_> {
                     "non-divergent if branch does not produce its result",
                 ))?
                 .value;
+            // The result stays owned while the arm's temporaries end: a
+            // failing release must also release it.
+            let mut keep = before.owned_live.clone();
+            if let Some(ty) = self.owned_live.get(&value) {
+                keep.insert(value, ty.clone());
+            }
+            self.destroy_live_since(&keep)?;
+            if !self.is_open() {
+                continue;
+            }
             self.owned_live.remove(&value);
             exits.push(MatchExit {
                 state: self.control_state(),

@@ -1581,7 +1581,6 @@ impl Builder<'_, '_> {
         expression: &HirExpr,
         written: &[(String, HirExpr)],
     ) -> Result<Option<ValueId>, SirLoweringError> {
-        let live_before = self.owned_live.keys().copied().collect();
         let mut values = Vec::new();
         let mut parameters = Vec::new();
         for (index, (_, argument)) in written.iter().enumerate() {
@@ -1629,7 +1628,7 @@ impl Builder<'_, '_> {
             signature,
             values,
             &[],
-            &live_before,
+            &[],
             true,
             None,
         )

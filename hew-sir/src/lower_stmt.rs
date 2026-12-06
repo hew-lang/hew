@@ -141,7 +141,7 @@ impl Builder<'_, '_> {
                 }
             }
             if self.is_open() {
-                self.end_statement_temporaries(live_before)?;
+                self.end_evaluation_temporaries(live_before)?;
             }
         }
         if self.is_open() {
@@ -190,10 +190,13 @@ impl Builder<'_, '_> {
         Ok(result)
     }
 
-    /// A statement's temporaries end with the statement (D630(5), D632(2)):
-    /// only what it bound or stored survives. A temporary that a binding's
-    /// loan still names lives on with that loan and ends with the block.
-    fn end_statement_temporaries(
+    /// Temporaries end with their evaluation, in reverse creation order
+    /// (D630(5), D632(2), D634(2)): a statement, or one evaluation of a
+    /// `while` condition. Calls and runtime operations do not end their
+    /// argument temporaries early. Only what the evaluation bound or stored
+    /// survives; a temporary that a binding's loan still names lives on with
+    /// that loan and ends with the block.
+    pub(super) fn end_evaluation_temporaries(
         &mut self,
         mut keep: std::collections::BTreeMap<ValueId, ResolvedTy>,
     ) -> Result<(), SirLoweringError> {

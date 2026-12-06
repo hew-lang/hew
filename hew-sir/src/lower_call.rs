@@ -151,13 +151,12 @@ impl Builder<'_, '_> {
             let loan_floor = self.scope_loans.len();
             self.current_site = Some(call.site);
             let result = match family {
-                ReceiverCall::Runtime(family) => self.lower_runtime_operation_with_temporaries(
+                ReceiverCall::Runtime(family) => self.lower_runtime_operation_with(
                     call,
                     family,
                     (&args, order),
                     true,
                     &[(0, value)],
-                    &[value],
                 )?,
                 ReceiverCall::Direct => {
                     self.lower_direct_call_in_scope(call, true, None, &mut Vec::new(), Some(value))?
@@ -509,8 +508,6 @@ impl Builder<'_, '_> {
             return Err("selected comparison requires matching operands and a bool result".into());
         }
         self.service.require_value_capability(&ty, capability)?;
-        let live_before_arguments: std::collections::HashSet<_> =
-            self.owned_live.keys().copied().collect();
         let mut loans = Vec::new();
         let mut lowered_args = Vec::new();
         let argument_loan_depth = self.argument_receiver_loans.len();
@@ -529,11 +526,6 @@ impl Builder<'_, '_> {
         }
         self.argument_receiver_loans.truncate(argument_loan_depth);
         let live_at_call = self.owned_live.clone();
-        let argument_temporaries: Vec<_> = live_at_call
-            .keys()
-            .filter(|value| !live_before_arguments.contains(value))
-            .copied()
-            .collect();
         let raw = self.fresh_value();
         let continuation = self.fresh_value();
         let normal = self.new_block(vec![BlockArg {
@@ -570,9 +562,6 @@ impl Builder<'_, '_> {
         self.current = normal;
         self.owned_live = live_at_call;
         self.end_call_loans(&loans)?;
-        for value in argument_temporaries.into_iter().rev() {
-            self.emit_destroy(value)?;
-        }
         Ok(continuation)
     }
 
@@ -932,8 +921,6 @@ impl Builder<'_, '_> {
                 .to_string()
                 .into());
         };
-        let live_before_arguments: std::collections::HashSet<_> =
-            self.owned_live.keys().copied().collect();
         let mut loans = Vec::new();
         let return_ty = self.ty(&expr.ty);
         let dispatch = self.dyn_dispatch_signature(args, &return_ty)?;
@@ -995,7 +982,7 @@ impl Builder<'_, '_> {
             dispatch,
             lowered_args,
             &loans,
-            &live_before_arguments,
+            &[],
             value_required,
             None,
         )
@@ -1093,13 +1080,7 @@ impl Builder<'_, '_> {
         else {
             return Err("user-call lowering received a non-call".to_string().into());
         };
-        let mut live_before_arguments: std::collections::HashSet<_> =
-            self.owned_live.keys().copied().collect();
-        if let Some(value) = prelowered_receiver {
-            // A receiver produced by the spine belongs to this argument
-            // boundary, including both its normal and fault cleanup.
-            live_before_arguments.remove(&value);
-        }
+        let mut intermediates = Vec::new();
         let mut loans = Vec::new();
         let (callee, signature, actor) = match target {
             CallTarget::User(declaration) | CallTarget::ImplMethod(declaration) => {
@@ -1277,7 +1258,7 @@ impl Builder<'_, '_> {
             // The callee mutates state exclusively; arguments read from it
             // travel as independent copies, and no other loan of it outlives
             // the call.
-            self.snapshot_arguments_rooted_at(
+            intermediates = self.snapshot_arguments_rooted_at(
                 root,
                 &mut lowered_args,
                 &mut loans,
@@ -1309,7 +1290,7 @@ impl Builder<'_, '_> {
             signature,
             lowered_args,
             &loans,
-            &live_before_arguments,
+            &intermediates,
             value_required,
             None,
         )?;
@@ -1485,8 +1466,6 @@ impl Builder<'_, '_> {
                 signature.return_ty
             ).into());
         }
-        let live_before_arguments: std::collections::HashSet<_> =
-            self.owned_live.keys().copied().collect();
         let mut loans = Vec::new();
         let evaluation_order = if evaluation_order.is_empty() || receiver_offset == 0 {
             evaluation_order.clone()
@@ -1525,7 +1504,7 @@ impl Builder<'_, '_> {
             signature,
             lowered_args,
             &loans,
-            &live_before_arguments,
+            &[],
             value_required,
             None,
         )
@@ -1581,7 +1560,9 @@ impl Builder<'_, '_> {
             } else {
                 let receiver =
                     self.emit_variant_make(shape, branch.variant, &receiver_ty, &branch.fields)?;
-                let baseline = self.owned_live.keys().copied().collect();
+                // This path alone evaluates the reason, so its temporaries
+                // end before the paths rejoin.
+                let mut path_floor = self.owned_live.clone();
                 let mut loans = Vec::new();
                 let mut arguments =
                     self.lower_user_arguments(&args[1..], &[], &signature.params[1..], &mut loans)?;
@@ -1592,7 +1573,7 @@ impl Builder<'_, '_> {
                         decision: receiver_decision,
                     },
                 );
-                self.finish_user_call(
+                let result = self.finish_user_call(
                     PreparedCallee::Direct {
                         target: *target,
                         site: *site,
@@ -1600,10 +1581,19 @@ impl Builder<'_, '_> {
                     signature.clone(),
                     arguments,
                     &loans,
-                    &baseline,
+                    &[],
                     value_required,
                     None,
-                )?
+                )?;
+                if let Some(result) = result {
+                    if let Some(ty) = self.owned_live.get(&result) {
+                        path_floor.insert(result, ty.clone());
+                    }
+                }
+                if self.is_open() {
+                    self.destroy_live_since(&path_floor)?;
+                }
+                result
             };
             self.end_call_loans(&receiver_loans)?;
             if let Some(result) = result {
@@ -1754,7 +1744,9 @@ impl Builder<'_, '_> {
         Ok(lowered_args.into_iter().flatten().collect())
     }
 
-    /// One user-call boundary owns argument temporaries and both continuations.
+    /// One user-call boundary owns both continuations and the call's own
+    /// intermediates, such as snapshot copies. Argument temporaries made from
+    /// source subexpressions end with their evaluation (D634(2)).
     #[allow(
         clippy::too_many_lines,
         reason = "normal and fault continuations share one ownership boundary"
@@ -1769,7 +1761,7 @@ impl Builder<'_, '_> {
         signature: SemSignature,
         lowered_args: Vec<crate::BoundaryOperand>,
         loans: &[ValueId],
-        live_before_arguments: &std::collections::HashSet<ValueId>,
+        intermediates: &[ValueId],
         value_required: bool,
         handback: Option<FaultHandback>,
     ) -> Result<Option<ValueId>, SirLoweringError> {
@@ -1786,9 +1778,9 @@ impl Builder<'_, '_> {
             }
         }
         let live_at_call = self.owned_live.clone();
-        let temporaries: Vec<_> = live_at_call
-            .keys()
-            .filter(|value| !live_before_arguments.contains(value))
+        let intermediates: Vec<_> = intermediates
+            .iter()
+            .filter(|value| live_at_call.contains_key(value))
             .copied()
             .collect();
         let return_ty = signature.return_ty.clone();
@@ -1911,21 +1903,23 @@ impl Builder<'_, '_> {
             self.owned_live.insert(value, return_ty);
         }
         self.end_call_loans(loans)?;
-        for value in temporaries.into_iter().rev() {
+        for value in intermediates.into_iter().rev() {
             self.emit_destroy(value)?;
         }
         Ok(continuation.map(|(value, _)| value))
     }
 
     /// Snapshot borrowed arguments which would otherwise overlap an exclusive
-    /// receiver rooted at `root`.
+    /// receiver rooted at `root`. Returns the copies, which the operation
+    /// releases when it returns.
     pub(super) fn snapshot_arguments_rooted_at(
         &mut self,
         root: crate::OwnerRoot,
         lowered_args: &mut [crate::BoundaryOperand],
         loans: &mut Vec<ValueId>,
         provenance: &Provenance,
-    ) -> Result<(), SirLoweringError> {
+    ) -> Result<Vec<ValueId>, SirLoweringError> {
+        let mut copies = Vec::new();
         for argument in lowered_args {
             let value = argument.operand.value;
             if self.value_own_kind(value) == Some(OwnKind::Guaranteed)
@@ -1941,6 +1935,9 @@ impl Builder<'_, '_> {
                         source: Operand { value },
                     },
                 )?;
+                if self.owned_live.contains_key(&argument.operand.value) {
+                    copies.push(argument.operand.value);
+                }
             }
         }
         let related = loans
@@ -1954,7 +1951,7 @@ impl Builder<'_, '_> {
             .collect::<Result<Vec<_>, SirLoweringError>>()?;
         self.end_call_loans(&related)?;
         loans.retain(|loan| !related.contains(loan));
-        Ok(())
+        Ok(copies)
     }
 
     pub(super) fn lower_call(
@@ -2146,7 +2143,7 @@ impl Builder<'_, '_> {
         (args, evaluation_order): (&[&HirExpr], &[usize]),
         value_required: bool,
         prelowered: &[(usize, ValueId)],
-        argument_temporaries: &[ValueId],
+        intermediates: &[ValueId],
     ) -> Result<Option<ValueId>, SirLoweringError> {
         use hew_types::{RuntimeArgumentEffect, RuntimeResultEffect};
 
@@ -2367,11 +2364,6 @@ impl Builder<'_, '_> {
                 );
             }
         }
-        let mut live_before_arguments: std::collections::HashSet<_> =
-            self.owned_live.keys().copied().collect();
-        for value in argument_temporaries {
-            live_before_arguments.remove(value);
-        }
         let mut transformed_place = None;
         let mut indexed_path = None;
         let mut indexed_keys = Vec::new();
@@ -2513,6 +2505,7 @@ impl Builder<'_, '_> {
 
         // Preserve arguments borrowing the receiver's owner before its take.
         // Alias identity comes from the same declared place paths as loans.
+        let mut snapshots = Vec::new();
         if let Some(place) = &transformed_place {
             let selected = match self.owned_projection(place)? {
                 Some(projected) => projected,
@@ -2524,7 +2517,7 @@ impl Builder<'_, '_> {
                 },
             };
             let root = self.place_borrow_root(selected)?;
-            self.snapshot_arguments_rooted_at(
+            snapshots = self.snapshot_arguments_rooted_at(
                 root,
                 &mut lowered_args,
                 &mut loans,
@@ -2532,12 +2525,14 @@ impl Builder<'_, '_> {
             )?;
         }
 
-        // Argument temporaries precede the receiver's actual transfer.
-        let argument_temporaries: Vec<_> = self
-            .owned_live
-            .keys()
+        // The operation's own intermediates: prelowered renderings and
+        // accumulators the caller hands over, and snapshot copies. Source
+        // argument temporaries end with their evaluation (D634(2)).
+        let intermediates: Vec<_> = intermediates
+            .iter()
+            .chain(&snapshots)
             .filter(|value| {
-                !live_before_arguments.contains(value)
+                self.owned_live.contains_key(value)
                     && !indexed_keys.contains(value)
                     && !lowered_args.iter().any(|arg| {
                         arg.decision == crate::BoundaryDecision::Move
@@ -2831,11 +2826,10 @@ impl Builder<'_, '_> {
         }
         self.current = normal_target;
         self.owned_live = live_at_call;
-        // The call result already owns its payload on this edge. Retire
-        // borrowed argument temporaries only after recording that owner and
-        // publishing the updated receiver: a temporary's close can fail, and
-        // cleanup must then drain the result and find the receiver's owner
-        // whole.
+        // The call result already owns its payload on this edge. Retire the
+        // operation's intermediates only after recording that owner and
+        // publishing the updated receiver: a release can fail, and cleanup
+        // must then drain the result and find the receiver's owner whole.
         if let Some(continuation) = continuation {
             let result_ty = self
                 .value_ty(continuation)
@@ -2918,7 +2912,7 @@ impl Builder<'_, '_> {
         // A loan keeps its argument owners until the surrounding expression
         // ends it, including snapshots taken before effectful later arguments.
         if !result_is_loan {
-            for value in argument_temporaries.into_iter().rev() {
+            for value in intermediates.into_iter().rev() {
                 self.emit_destroy(value)?;
             }
         }
@@ -3113,8 +3107,6 @@ impl Builder<'_, '_> {
         let read_only = decisions
             .iter()
             .all(|decision| *decision != crate::BoundaryDecision::Move);
-        let live_before_arguments: std::collections::HashSet<_> =
-            self.owned_live.keys().copied().collect();
         let mut placed: Vec<Option<crate::BoundaryOperand>> = args.iter().map(|_| None).collect();
         let mut loans = Vec::new();
         let argument_loan_depth = self.argument_receiver_loans.len();
@@ -3140,18 +3132,6 @@ impl Builder<'_, '_> {
         }
         self.argument_receiver_loans.truncate(argument_loan_depth);
         let lowered_args: Vec<_> = placed.into_iter().flatten().collect();
-        let argument_temporaries: Vec<_> = self
-            .owned_live
-            .keys()
-            .filter(|value| {
-                !live_before_arguments.contains(value)
-                    && !lowered_args.iter().any(|arg| {
-                        arg.decision == crate::BoundaryDecision::Move
-                            && arg.operand.value == **value
-                    })
-            })
-            .copied()
-            .collect();
         for argument in &lowered_args {
             if argument.decision == crate::BoundaryDecision::Move {
                 self.owned_live.remove(&argument.operand.value);
@@ -3203,9 +3183,6 @@ impl Builder<'_, '_> {
         self.current = normal_target;
         self.owned_live = live_at_call;
         self.end_call_loans(&loans)?;
-        for value in argument_temporaries.into_iter().rev() {
-            self.emit_destroy(value)?;
-        }
         if let Some(continuation) = continuation {
             let ty = self.value_ty(continuation).ok_or_else(|| {
                 SirLoweringError::from("extern continuation lost its type".to_string())
@@ -3235,7 +3212,6 @@ impl Builder<'_, '_> {
         value_required: bool,
     ) -> Result<Option<ValueId>, SirLoweringError> {
         let function = self.service.request_offload(&signature)?;
-        let before: std::collections::HashSet<_> = self.owned_live.keys().copied().collect();
         let inputs = self.lower_offload_inputs(&signature, args, order)?;
         let live = self.owned_live.clone();
         let (result, normal, continuation) = if signature.result == ResolvedTy::Unit {
@@ -3293,15 +3269,6 @@ impl Builder<'_, '_> {
         }
         self.current = normal_target;
         self.owned_live = live;
-        let temporaries = self
-            .owned_live
-            .keys()
-            .filter(|value| !before.contains(value))
-            .copied()
-            .collect::<Vec<_>>();
-        for temporary in temporaries.into_iter().rev() {
-            self.emit_destroy(temporary)?;
-        }
         match continuation {
             Some((value, own)) => {
                 if own == OwnKind::Owned {

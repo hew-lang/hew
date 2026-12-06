@@ -236,11 +236,6 @@ impl Builder<'_, '_> {
                 error_ty,
             })
         };
-        let before = self
-            .owned_live
-            .keys()
-            .copied()
-            .collect::<std::collections::HashSet<_>>();
         let mut loans = Vec::new();
         let operand = self.lower_call_read(input, &mut loans, true, true)?;
         let live = self.owned_live.clone();
@@ -285,17 +280,8 @@ impl Builder<'_, '_> {
         self.current = normal;
         self.owned_live = live;
         self.end_call_loans(&loans)?;
-        let temporaries = self
-            .owned_live
-            .keys()
-            .filter(|value| !before.contains(value))
-            .copied()
-            .collect::<Vec<_>>();
         if own == OwnKind::Owned {
             self.owned_live.insert(value, result_ty);
-        }
-        for temporary in temporaries.into_iter().rev() {
-            self.emit_destroy(temporary)?;
         }
         Ok(value)
     }

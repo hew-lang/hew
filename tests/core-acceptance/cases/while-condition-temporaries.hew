@@ -1,0 +1,44 @@
+// A `while` condition releases its temporaries before each branch, so the
+// body, the back edge and the exit agree on what is live.
+
+#[resource]
+type Ticket {
+    id: i64;
+}
+
+impl Ticket {
+    fn close(consume self) {
+        println(f"close {self.id}");
+    }
+}
+
+fn issue(id: i64) -> Ticket {
+    Ticket { id: id }
+}
+
+fn pos(n: i64) -> bool {
+    n > 0
+}
+
+fn main() {
+    var i = 0;
+    while issue(i).id < 2 {
+        println(f"body {i}");
+        i = i + 1;
+    }
+    println(f"after {i}");
+    var j = 0;
+    while pos(issue(10 + j).id - 11) == false {
+        j = j + 1;
+    }
+    println(f"after {j}");
+    var k = 0;
+    while issue(20 + k).id < 22 && pos(issue(30 + k).id) {
+        if k == 0 {
+            k = k + 1;
+            continue;
+        }
+        k = k + 1;
+    }
+    println(f"after {k}");
+}

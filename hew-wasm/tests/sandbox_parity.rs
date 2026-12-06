@@ -1174,6 +1174,18 @@ fn deferred_ownership_matches_native() {
             source_rel: "tests/core-acceptance/cases/borrowed-temporary-outlives-its-statement.hew",
         },
         ParityCase {
+            test_name: "temporaries-reverse-statement-order",
+            source_rel: "tests/core-acceptance/cases/temporaries-reverse-statement-order.hew",
+        },
+        ParityCase {
+            test_name: "while-condition-temporaries",
+            source_rel: "tests/core-acceptance/cases/while-condition-temporaries.hew",
+        },
+        ParityCase {
+            test_name: "conditional-path-temporaries",
+            source_rel: "tests/core-acceptance/cases/conditional-path-temporaries.hew",
+        },
+        ParityCase {
             test_name: "defer-refill-settles-before-failing-step",
             source_rel: "tests/core-acceptance/cases/defer-refill-settles-before-failing-step.hew",
         },

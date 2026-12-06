@@ -84,8 +84,8 @@ impl Builder<'_, '_> {
     }
 
     /// A runtime operation over a step's operands. A left value from an
-    /// earlier step is passed as it stands and released after the call, as
-    /// the argument temporary it would have been.
+    /// earlier step is the chain's accumulator: it is passed as it stands and
+    /// the step that consumes it releases it.
     fn lower_binary_runtime(
         &mut self,
         whole: &HirExpr,

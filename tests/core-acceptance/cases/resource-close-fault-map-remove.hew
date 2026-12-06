@@ -41,8 +41,9 @@ fn main() {
     var values: HashMap<Key, Connection> = HashMap.new();
     values.insert(key(7, 1), connection(2));
     let query = key(7, 3);
-    // The query's last use retires its temporary after the call. The returned
-    // value must already be owned when that temporary's close also fails.
+    // The removed key's close fails inside the call. The returned value is
+    // already owned, so the fault releases it, then the query's temporary,
+    // in reverse creation order.
     let _removed = values.remove(query);
     println("unreached");
 }

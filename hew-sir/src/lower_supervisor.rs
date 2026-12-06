@@ -526,7 +526,6 @@ impl Builder<'_, '_> {
         if signature.params.len() != config.len() {
             return Err("supervisor configuration expression differs from its config".into());
         }
-        let live = self.owned_live.keys().copied().collect();
         let mut loans = Vec::new();
         let mut args = Vec::new();
         for (value, parameter) in config.iter().zip(&signature.params) {
@@ -562,7 +561,7 @@ impl Builder<'_, '_> {
             signature,
             args,
             &loans,
-            &live,
+            &[],
             true,
             None,
         )?

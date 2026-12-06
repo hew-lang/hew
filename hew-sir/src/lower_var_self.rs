@@ -197,11 +197,14 @@ impl Builder<'_, '_> {
         }
         let path = self.resolve_writable_path(receiver)?;
         let provenance = Provenance::Site(expr.site);
-        let mut live_before_arguments: std::collections::HashSet<ValueId> =
-            self.owned_live.keys().copied().collect();
         let mut loans = Vec::new();
         let mut arguments =
             self.lower_user_arguments(args, evaluation_order, &signature.params[1..], &mut loans)?;
+        // Argument temporaries end with their evaluation (D634(2)), after
+        // the receiver is back in its place. Only what acquiring the receiver
+        // makes belongs to this call.
+        let mut outside: std::collections::HashSet<ValueId> =
+            self.owned_live.keys().copied().collect();
 
         // Later arguments may replace this binding or one of its sibling fields.
         // Acquire its current value only after those effects have completed.
@@ -218,8 +221,8 @@ impl Builder<'_, '_> {
         // An opened owner's other fields, and the collections an indexed
         // path holds, outlive the call; they are not call temporaries.
         match &seat {
-            ReceiverSeat::Opened(owner) => live_before_arguments.extend(owner.siblings()),
-            ReceiverSeat::Element(writeback) => live_before_arguments.extend(writeback.held()),
+            ReceiverSeat::Opened(owner) => outside.extend(owner.siblings()),
+            ReceiverSeat::Element(writeback) => outside.extend(writeback.held()),
             _ => {}
         }
         let value = if owns_receiver {
@@ -260,14 +263,14 @@ impl Builder<'_, '_> {
                 seat: (!staged).then(|| seat.on_fault()),
                 provenance: provenance.clone(),
             });
-        // Argument temporaries are released only once the receiver is back in
-        // its place: a temporary's close can fail, and cleanup must then find
-        // the receiver's owner whole.
-        let temporaries: Vec<ValueId> = self
+        // The call's own intermediates (snapshot copies) are released once
+        // the receiver is back in its place: cleanup on a failing release
+        // must find the receiver's owner whole.
+        let intermediates: Vec<ValueId> = self
             .owned_live
             .keys()
             .filter(|value| {
-                !live_before_arguments.contains(value)
+                !outside.contains(value)
                     && !arguments.iter().any(|argument| {
                         argument.decision == BoundaryDecision::Move
                             && argument.operand.value == **value
@@ -275,7 +278,6 @@ impl Builder<'_, '_> {
             })
             .copied()
             .collect();
-        live_before_arguments.extend(temporaries.iter().copied());
         let result = self
             .finish_user_call(
                 PreparedCallee::Direct {
@@ -285,7 +287,7 @@ impl Builder<'_, '_> {
                 signature,
                 arguments,
                 &loans,
-                &live_before_arguments,
+                &[],
                 true,
                 handback,
             )?
@@ -298,7 +300,7 @@ impl Builder<'_, '_> {
         let fields =
             self.emit_destructure_value(result, &dual_return_ty, shape, provenance.clone())?;
         self.publish_receiver(seat, fields[1].id, provenance)?;
-        for value in temporaries.into_iter().rev() {
+        for value in intermediates.into_iter().rev() {
             self.emit_destroy(value)?;
         }
         Ok(fields[0].id)

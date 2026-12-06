@@ -283,7 +283,6 @@ impl Builder<'_, '_> {
         if values.next().is_some() {
             return Err("interceptor call has too many arguments".into());
         }
-        let live = self.owned_live.keys().copied().collect();
         self.finish_user_call(
             PreparedCallee::Direct {
                 target: callee,
@@ -292,7 +291,7 @@ impl Builder<'_, '_> {
             callable.signature.clone(),
             arguments,
             &[],
-            &live,
+            &[],
             callable.signature.return_ty != ResolvedTy::Unit,
             None,
         )

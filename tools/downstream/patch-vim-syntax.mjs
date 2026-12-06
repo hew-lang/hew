@@ -50,7 +50,6 @@ console.log(`Reading syntax data from: ${syntaxDataPath}`);
 console.log(`Patching vim syntax at:   ${syntaxFilePath}\n`);
 
 const model = loadSyntaxModel(syntaxDataPath);
-const syntaxData = model.data;
 const originalSource = readFileSync(syntaxFilePath, 'utf8');
 
 // -- Category → { group, keywords[] } mapping -----------------------------

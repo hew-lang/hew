@@ -1,0 +1,10 @@
+[[case]]
+id = "actor-method-disjoint-field-arguments"
+intent = "An actor's own method borrows only the fields it names: a walked, read or whole field it does not name passes to it as a borrowed argument and stays lent across the call, and a copyable field it names travels as a copy."
+source = "cases/actor-method-disjoint-field-arguments.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "3\n5\n8\n14\n15\n15\n16\n34\nclose 7\nclose 4\nclose 5\nclose 1\nclose 2\n"
+exit = 0

@@ -429,16 +429,21 @@ impl Builder<'_, '_> {
         }
     }
 
-    /// The actor state field `loan` borrows, or lies beneath; `None` for a
-    /// loan of the whole state.
-    fn loan_state_field(&self, mut loan: ValueId) -> Option<u32> {
-        loop {
+    /// Whether a call borrowing the actor state `fields` exclusively, or the
+    /// whole owner when `None`, may change what `loan` borrows. A loan of
+    /// the whole state meets every such call.
+    fn call_reaches_loan(&self, mut loan: ValueId, fields: Option<&[u32]>) -> bool {
+        let Some(fields) = fields else {
+            return true;
+        };
+        let field = loop {
             match self.borrow_parents.get(&loan).copied() {
                 Some(crate::PlaceBase::Value(parent)) => loan = parent,
-                Some(crate::PlaceBase::Place(borrowed)) => return self.state_field(borrowed),
-                None => return None,
+                Some(crate::PlaceBase::Place(borrowed)) => break self.state_field(borrowed),
+                None => break None,
             }
-        }
+        };
+        field.is_none_or(|field| fields.binary_search(&field).is_ok())
     }
 
     pub(super) fn end_call_loans(&mut self, loans: &[ValueId]) -> Result<(), SirLoweringError> {
@@ -1272,27 +1277,24 @@ impl Builder<'_, '_> {
                 }
                 _ => None,
             };
+            let fields = method_fields.as_deref();
             let state = ValueId(0);
             let root = crate::OwnerRoot::Value(state);
-            // The callee mutates state exclusively; arguments read from it
-            // travel as independent copies, and no other loan of it outlives
-            // the call.
-            intermediates = self.snapshot_arguments_rooted_at(
+            // The callee mutates the fields it names exclusively, all of
+            // state when it names none: arguments read from them travel as
+            // independent copies, and no other loan of them outlives the
+            // call. A loan of another field stays live across it.
+            intermediates = self.snapshot_arguments_reached_by(
                 root,
+                fields,
                 &mut lowered_args,
                 &mut loans,
                 &Provenance::Site(expr.site),
             )?;
-            // A loan of a field the method never names stays live across
-            // the call; a method without a field set borrows all of state.
             self.end_loans_where(
                 |builder, loan| {
                     Ok(builder.value_borrow_root(loan)? == root
-                        && builder.loan_state_field(loan).is_none_or(|field| {
-                            method_fields
-                                .as_ref()
-                                .is_none_or(|fields| fields.binary_search(&field).is_ok())
-                        }))
+                        && builder.call_reaches_loan(loan, fields))
                 },
                 borrowed_state_error,
             )?;
@@ -1947,15 +1949,38 @@ impl Builder<'_, '_> {
         loans: &mut Vec<ValueId>,
         provenance: &Provenance,
     ) -> Result<Vec<ValueId>, SirLoweringError> {
+        self.snapshot_arguments_reached_by(root, None, lowered_args, loans, provenance)
+    }
+
+    /// Copy each argument borrowing what a call borrows exclusively: all of
+    /// `root`, or only the actor state `fields` a private method names. An
+    /// argument with no copy is refused, and a loan the call does not reach
+    /// stays live across it.
+    pub(super) fn snapshot_arguments_reached_by(
+        &mut self,
+        root: crate::OwnerRoot,
+        fields: Option<&[u32]>,
+        lowered_args: &mut [crate::BoundaryOperand],
+        loans: &mut Vec<ValueId>,
+        provenance: &Provenance,
+    ) -> Result<Vec<ValueId>, SirLoweringError> {
         let mut copies = Vec::new();
         for argument in lowered_args {
             let value = argument.operand.value;
             if self.value_own_kind(value) == Some(OwnKind::Guaranteed)
                 && self.value_borrow_root(value)? == root
+                && self.call_reaches_loan(value, fields)
             {
                 let ty = self.value_ty(value).ok_or_else(|| {
                     SirLoweringError::from("borrowed argument has no type".to_string())
                 })?;
+                let key = self.ty(&ty);
+                self.service.require_type_facts(&key)?;
+                if self.service.checked_facts.rows()[&TypeInstanceKey(key)].clone
+                    == hew_types::CloneKind::None
+                {
+                    return Err(aliased_argument_error());
+                }
                 argument.operand.value = self.emit_typed(
                     provenance.clone(),
                     &ty,
@@ -1972,7 +1997,9 @@ impl Builder<'_, '_> {
             .iter()
             .copied()
             .filter_map(|loan| match self.value_borrow_root(loan) {
-                Ok(owner) if owner == root => Some(Ok(loan)),
+                Ok(owner) if owner == root && self.call_reaches_loan(loan, fields) => {
+                    Some(Ok(loan))
+                }
                 Ok(_) => None,
                 Err(error) => Some(Err(error)),
             })
@@ -3366,6 +3393,18 @@ fn borrowed_state_error() -> SirLoweringError {
         message: "a loop walking an actor field, or a live loan of one, is held across a call \
                   to one of the actor's own methods that names that field and may change it; call \
                   the method after the loop or read ends"
+            .to_string(),
+        span: None,
+        step: None,
+    }
+}
+
+fn aliased_argument_error() -> SirLoweringError {
+    SirLoweringError::Ownership {
+        kind: SirOwnershipError::MutateBorrowed,
+        message: "this argument borrows part of what the call changes, and its type has no \
+                  copy to pass instead; move it out before the call, or pass a value the call \
+                  does not change"
             .to_string(),
         span: None,
         step: None,

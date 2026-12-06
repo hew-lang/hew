@@ -2312,10 +2312,31 @@ impl<'a> Flow<'a> {
     fn require_method_fields(
         &self,
         id: BlockId,
+        receiver: ValueId,
         fields: &[u32],
         state: &State,
         emit: &mut impl FnMut(Violation),
     ) {
+        // A loan of the whole state meets every field the method names.
+        if self
+            .dependents
+            .get(&PlaceBase::Value(receiver))
+            .into_iter()
+            .flatten()
+            .any(|child| {
+                matches!(child, PlaceBase::Value(loan)
+                    if self.local_borrows.contains(loan)
+                        && state.values[self.indices[loan]] & LIVE != 0)
+            })
+        {
+            emit(Violation {
+                linear_obligation: false,
+                place: None,
+                block: id,
+                value: Some(receiver),
+                reason: "exclusive receiver has another live loan of its owner",
+            });
+        }
         if let Some((&place, _)) = self.state_places.iter().find(|(place, field)| {
             fields.binary_search(field).is_ok() && state.places[self.place_indices[place]] != LIVE
         }) {
@@ -2358,7 +2379,10 @@ impl<'a> Flow<'a> {
             };
             let exclusive = operand.decision == BoundaryDecision::BorrowMut;
             if let Some(fields) = fields {
-                self.require_method_fields(id, fields, state, emit);
+                // Operands borrowing a named field are live loans of it, so
+                // the field check also refuses them as aliases; operands
+                // borrowing another field share the root.
+                self.require_method_fields(id, value, fields, state, emit);
             } else {
                 self.require_complete_environment(id, value, state, emit);
                 if exclusive {
@@ -2366,6 +2390,7 @@ impl<'a> Flow<'a> {
                 }
             }
             let root = self.borrow_root(value);
+            let exclusive = exclusive && fields.is_none();
             if roots
                 .get(&root)
                 .is_some_and(|previous| *previous || exclusive)

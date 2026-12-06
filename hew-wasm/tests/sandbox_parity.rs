@@ -1224,6 +1224,10 @@ fn deferred_ownership_matches_native() {
             test_name: "for-walk-hold-ends-with-the-loop",
             source_rel: "tests/core-acceptance/cases/for-walk-hold-ends-with-the-loop.hew",
         },
+        ParityCase {
+            test_name: "actor-method-disjoint-field-arguments",
+            source_rel: "tests/core-acceptance/cases/actor-method-disjoint-field-arguments.hew",
+        },
     ] {
         assert_case(&case, "");
     }

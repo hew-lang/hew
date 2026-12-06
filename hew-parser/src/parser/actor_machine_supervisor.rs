@@ -1152,17 +1152,19 @@ impl Parser<'_> {
             }
             let name_start = self.peek_span().start;
             let name = self.expect_ident()?;
+            let name_span: Span = name_start..self.last_token_end;
             return Some(StatePattern {
                 name,
                 path: Vec::new(),
                 is_contextual: true,
                 span: start..self.last_token_end,
-                spans: vec![name_start..self.last_token_end],
+                spans: vec![name_span],
             });
         }
         let mut name = self.expect_ident()?;
         let mut path = vec![name];
-        let mut spans = vec![start..self.last_token_end];
+        let first: Span = start..self.last_token_end;
+        let mut spans = vec![first];
         while self.peek() == Some(&Token::Dot) {
             self.advance();
             let segment_start = self.peek_span().start;

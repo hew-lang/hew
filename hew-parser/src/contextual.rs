@@ -289,6 +289,12 @@ pub const CONTEXTUAL_WORDS: &[ContextualWord] = &[
         description: "Type-decl ownership attribute — move-only, non-duplicable value",
     },
     ContextualWord {
+        word: "since",
+        callable_qualifier: false,
+        position: ContextualPosition::Structural,
+        description: "Wire field version modifier: since N.",
+    },
+    ContextualWord {
         word: "stop",
         callable_qualifier: false,
         position: ContextualPosition::Anywhere,

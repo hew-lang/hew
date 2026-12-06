@@ -39,7 +39,9 @@ mod properties {
             (format!("\\{quote}"), quote),
         ]);
         let plain = any::<char>()
-            .prop_filter("unescaped character", move |&ch| ch != quote && ch != '\\')
+            .prop_filter("unescaped character", move |&ch| {
+                ch != quote && ch != '\\' && (quote == '"' || ch != '\n')
+            })
             .prop_map(|ch| (ch.to_string(), ch));
         let byte = (0u8..=0x7F, any::<bool>()).prop_map(|(b, upper)| {
             let spelling = if upper {

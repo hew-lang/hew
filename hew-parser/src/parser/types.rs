@@ -956,7 +956,11 @@ impl Parser<'_> {
                 "write `consume self`",
             );
         }
-        self.advance_contextual_keyword(); // consume
+        if retired_spelling {
+            self.advance();
+        } else {
+            self.advance_contextual_keyword();
+        }
         if var_before_self {
             let span = self.peek_span();
             self.error_at_with_hint(

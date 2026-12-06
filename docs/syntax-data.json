@@ -122,6 +122,7 @@
     "region": "Machine region declaration (contextual inside a parallel state).",
     "repeated": "Wire field qualifier",
     "resource": "Type-decl ownership attribute — move-only, non-duplicable value",
+    "since": "Wire field version modifier: since N.",
     "stop": "Supervisor child graceful-stop deadline clause",
     "suspends": "Suspending invocation effect inside written function type qualifiers: fn[suspends](...) -> T; an ordinary identifier elsewhere.",
     "wire": "Type-decl attribute — marks a type/enum for wire (CBOR/JSON) serialization",
@@ -181,7 +182,8 @@
       "from",
       "method",
       "once",
-      "private"
+      "private",
+      "since"
     ],
     "wire_field": [
       "repeated"

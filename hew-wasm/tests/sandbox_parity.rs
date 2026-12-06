@@ -1178,22 +1178,6 @@ fn deferred_ownership_matches_native() {
             source_rel: "tests/core-acceptance/cases/borrowed-temporary-outlives-its-statement.hew",
         },
         ParityCase {
-            test_name: "temporaries-reverse-statement-order",
-            source_rel: "tests/core-acceptance/cases/temporaries-reverse-statement-order.hew",
-        },
-        ParityCase {
-            test_name: "while-condition-temporaries",
-            source_rel: "tests/core-acceptance/cases/while-condition-temporaries.hew",
-        },
-        ParityCase {
-            test_name: "conditional-path-temporaries",
-            source_rel: "tests/core-acceptance/cases/conditional-path-temporaries.hew",
-        },
-        ParityCase {
-            test_name: "if-condition-temporaries",
-            source_rel: "tests/core-acceptance/cases/if-condition-temporaries.hew",
-        },
-        ParityCase {
             test_name: "defer-refill-settles-before-failing-step",
             source_rel: "tests/core-acceptance/cases/defer-refill-settles-before-failing-step.hew",
         },
@@ -1239,6 +1223,35 @@ fn deferred_ownership_matches_native() {
         ParityCase {
             test_name: "for-walk-hold-ends-with-the-loop",
             source_rel: "tests/core-acceptance/cases/for-walk-hold-ends-with-the-loop.hew",
+        },
+    ] {
+        assert_case(&case, "");
+    }
+}
+
+// Temporaries end with their statement or condition in reverse creation
+// order, and a conditional path releases its own where the paths meet.
+#[cfg(unix)]
+#[test]
+fn evaluation_temporaries_match_native() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    for case in [
+        ParityCase {
+            test_name: "temporaries-reverse-statement-order",
+            source_rel: "tests/core-acceptance/cases/temporaries-reverse-statement-order.hew",
+        },
+        ParityCase {
+            test_name: "while-condition-temporaries",
+            source_rel: "tests/core-acceptance/cases/while-condition-temporaries.hew",
+        },
+        ParityCase {
+            test_name: "conditional-path-temporaries",
+            source_rel: "tests/core-acceptance/cases/conditional-path-temporaries.hew",
+        },
+        ParityCase {
+            test_name: "if-condition-temporaries",
+            source_rel: "tests/core-acceptance/cases/if-condition-temporaries.hew",
         },
     ] {
         assert_case(&case, "");

@@ -182,10 +182,6 @@ impl InstanceService<'_> {
 }
 
 impl Builder<'_, '_> {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one codec invocation keeps its result and failure continuations together"
-    )]
     pub(super) fn lower_wire_codec(
         &mut self,
         expr: &hew_hir::HirExpr,

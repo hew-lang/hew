@@ -1,6 +1,6 @@
 [[case]]
 id = "for-walk-holds-collection-refused"
-intent = "A `for` loop over elements with no clone holds its collection until the loop ends; draining, pushing to or replacing it in the body, directly, through `self` or through an actor's own method, is refused at that step."
+intent = "A `for` loop over elements with no clone holds its collection until the loop ends; draining, pushing to or replacing it in the body, directly, through `self` or through an actor's own method that names it, directly or through another of its methods, is refused at that step."
 source = "cases/for-walk-holds-collection-refused.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
@@ -9,35 +9,41 @@ kind = "check"
 [[case.expected.diagnostics]]
 severity = "error"
 code = "E_OWN_CONSUME_BORROWED"
-line = 16
+line = 17
 column = 13
 
 [[case.expected.diagnostics]]
 severity = "error"
 code = "E_OWN_CONSUME_BORROWED"
-line = 26
+line = 27
 column = 28
 
 [[case.expected.diagnostics]]
 severity = "error"
 code = "E_OWN_CONSUME_BORROWED"
-line = 38
+line = 39
 column = 9
 
 [[case.expected.diagnostics]]
 severity = "error"
 code = "E_OWN_CONSUME_BORROWED"
-line = 48
+line = 49
 column = 9
 
 [[case.expected.diagnostics]]
 severity = "error"
 code = "E_OWN_CONSUME_BORROWED"
-line = 61
+line = 63
 column = 32
 
 [[case.expected.diagnostics]]
 severity = "error"
 code = "E_OWN_CONSUME_BORROWED"
-line = 69
+line = 71
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_CONSUME_BORROWED"
+line = 77
 column = 13

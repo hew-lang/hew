@@ -2,7 +2,8 @@
 // outer deferred action may drain it on an exit from inside the loop, code
 // after the loop may take or replace it, and the body may change a sibling
 // field, walk it again or call the actor's own methods once an element loan
-// has ended. A collection of copies is not held.
+// has ended. An actor's own method that names only other fields may run while
+// a walk or an element loan holds one. A collection of copies is not held.
 #[resource]
 type Seat { number: i64; }
 impl Seat { fn close(consume self) { println(f"close {self.number}"); } }
@@ -91,6 +92,15 @@ actor Booth {
         add(first.number);
         total
     }
+    receive fn walk_tally() -> i64 {
+        for s in seats { add(s.number); }
+        total
+    }
+    receive fn loan_across_call() -> i64 {
+        let first = seats[0];
+        add(2);
+        first.number + total
+    }
 }
 
 fn main() {
@@ -104,6 +114,8 @@ fn main() {
     println(replaced_after_element_read());
     let booth = spawn Booth { seats: [Seat { number: 10 }], total: 1 };
     println(booth.tally().expect("tally"));
+    println(booth.walk_tally().expect("walk tally"));
+    println(booth.loan_across_call().expect("loan across call"));
     stop(booth);
     stopped(booth);
 }

@@ -787,7 +787,7 @@ impl Builder<'_, '_> {
     }
 
     /// The actor state field `place` is, or lies beneath.
-    fn state_field(&self, mut place: PlaceId) -> Option<u32> {
+    pub(super) fn state_field(&self, mut place: PlaceId) -> Option<u32> {
         while let PlaceOrigin::Aggregate {
             base: crate::PlaceBase::Place(parent),
             ..

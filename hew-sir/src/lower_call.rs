@@ -429,6 +429,18 @@ impl Builder<'_, '_> {
         }
     }
 
+    /// The actor state field `loan` borrows, or lies beneath; `None` for a
+    /// loan of the whole state.
+    fn loan_state_field(&self, mut loan: ValueId) -> Option<u32> {
+        loop {
+            match self.borrow_parents.get(&loan).copied() {
+                Some(crate::PlaceBase::Value(parent)) => loan = parent,
+                Some(crate::PlaceBase::Place(borrowed)) => return self.state_field(borrowed),
+                None => return None,
+            }
+        }
+    }
+
     pub(super) fn end_call_loans(&mut self, loans: &[ValueId]) -> Result<(), SirLoweringError> {
         for &value in loans.iter().rev() {
             // A binding's loan may have ended at its last use already.
@@ -1250,9 +1262,16 @@ impl Builder<'_, '_> {
             if self.callable.kind != SemCallableKind::HewActor(actor) {
                 return Err("actor method is entered only from its own actor's bodies".into());
             }
-            if let PreparedCallee::Direct { target, .. } = &callee {
-                self.refuse_unavailable_method_fields(actor, *target)?;
-            }
+            let method_fields = match &callee {
+                PreparedCallee::Direct { target, .. } => {
+                    self.refuse_unavailable_method_fields(actor, *target)?;
+                    self.service.actors[actor.0 as usize]
+                        .method_fields
+                        .get(target)
+                        .cloned()
+                }
+                _ => None,
+            };
             let state = ValueId(0);
             let root = crate::OwnerRoot::Value(state);
             // The callee mutates state exclusively; arguments read from it
@@ -1264,8 +1283,17 @@ impl Builder<'_, '_> {
                 &mut loans,
                 &Provenance::Site(expr.site),
             )?;
+            // A loan of a field the method never names stays live across
+            // the call; a method without a field set borrows all of state.
             self.end_loans_where(
-                |builder, loan| Ok(builder.value_borrow_root(loan)? == root),
+                |builder, loan| {
+                    Ok(builder.value_borrow_root(loan)? == root
+                        && builder.loan_state_field(loan).is_none_or(|field| {
+                            method_fields
+                                .as_ref()
+                                .is_none_or(|fields| fields.binary_search(&field).is_ok())
+                        }))
+                },
                 borrowed_state_error,
             )?;
             lowered_args.insert(
@@ -3335,9 +3363,9 @@ impl Builder<'_, '_> {
 fn borrowed_state_error() -> SirLoweringError {
     SirLoweringError::Ownership {
         kind: SirOwnershipError::ConsumeBorrowed,
-        message: "a loop walking an actor field, or a live loan of one, holds the actor's state \
-                  across a call to one of its own methods, which may change it; call the method \
-                  after the loop or read ends"
+        message: "a loop walking an actor field, or a live loan of one, is held across a call \
+                  to one of the actor's own methods that names that field and may change it; call \
+                  the method after the loop or read ends"
             .to_string(),
         span: None,
         step: None,

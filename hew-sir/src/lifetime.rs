@@ -2307,6 +2307,35 @@ impl<'a> Flow<'a> {
         successors
     }
 
+    /// A private actor method borrows only the fields it names: each must be
+    /// full and unlent, while a live loan of another field stays valid.
+    fn require_method_fields(
+        &self,
+        id: BlockId,
+        fields: &[u32],
+        state: &State,
+        emit: &mut impl FnMut(Violation),
+    ) {
+        if let Some((&place, _)) = self.state_places.iter().find(|(place, field)| {
+            fields.binary_search(field).is_ok() && state.places[self.place_indices[place]] != LIVE
+        }) {
+            emit(Violation {
+                linear_obligation: false,
+                block: id,
+                place: Some(place),
+                value: None,
+                reason: "private actor method requires an unavailable state field",
+            });
+        }
+        for (&place, _) in self
+            .state_places
+            .iter()
+            .filter(|(_, field)| fields.binary_search(field).is_ok())
+        {
+            self.require_no_live_borrows(id, PlaceBase::Place(place), state, emit);
+        }
+    }
+
     fn boundary_inputs(
         &self,
         id: BlockId,
@@ -2327,25 +2356,14 @@ impl<'a> Flow<'a> {
                 }
                 _ => None,
             };
+            let exclusive = operand.decision == BoundaryDecision::BorrowMut;
             if let Some(fields) = fields {
-                if let Some((&place, _)) = self.state_places.iter().find(|(place, field)| {
-                    fields.binary_search(field).is_ok()
-                        && state.places[self.place_indices[place]] != LIVE
-                }) {
-                    emit(Violation {
-                        linear_obligation: false,
-                        block: id,
-                        place: Some(place),
-                        value: None,
-                        reason: "private actor method requires an unavailable state field",
-                    });
-                }
+                self.require_method_fields(id, fields, state, emit);
             } else {
                 self.require_complete_environment(id, value, state, emit);
-            }
-            let exclusive = operand.decision == BoundaryDecision::BorrowMut;
-            if exclusive {
-                self.require_exclusive(id, value, state, emit);
+                if exclusive {
+                    self.require_exclusive(id, value, state, emit);
+                }
             }
             let root = self.borrow_root(value);
             if roots

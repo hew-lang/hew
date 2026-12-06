@@ -37,11 +37,10 @@ pub(super) enum ReceiverSeat {
 }
 
 impl ReceiverSeat {
-    /// Where a failing call hands its receiver back. A failure leaves an
-    /// indexed path's collection as it was, so the handed-back element is
-    /// released instead.
-    fn on_fault(&self) -> Option<Self> {
-        Some(match self {
+    /// Where a failing call hands its receiver back: where the normal edge
+    /// publishes it, so the caller sees the receiver as last written.
+    fn on_fault(&self) -> Self {
+        match self {
             Self::Taken(place) => Self::Taken(*place),
             Self::Copied(place) => Self::Copied(*place),
             Self::Scalar { binding, parents } => Self::Scalar {
@@ -53,8 +52,8 @@ impl ReceiverSeat {
                 root: *root,
                 base: base.clone(),
             },
-            Self::Element(_) => return None,
-        })
+            Self::Element(writeback) => Self::Element(writeback.clone()),
+        }
     }
 }
 
@@ -258,7 +257,7 @@ impl Builder<'_, '_> {
                 } else {
                     OwnKind::None
                 },
-                seat: if staged { None } else { seat.on_fault() },
+                seat: (!staged).then(|| seat.on_fault()),
                 provenance: provenance.clone(),
             });
         // Argument temporaries are released only once the receiver is back in
@@ -452,5 +451,62 @@ impl Builder<'_, '_> {
                 self.publish_indexed_path(writeback, value, &provenance)
             }
         }
+    }
+
+    /// Hand a failing call's receiver back to where it came from. With the
+    /// call's fault active, an element is written back through its index
+    /// path inside a fault park, since a write can itself fail. If it does,
+    /// the collection keeps its value from before the call, the handed-back
+    /// element is released, and the call's fault continues.
+    pub(super) fn publish_fault_handback(
+        &mut self,
+        seat: ReceiverSeat,
+        value: ValueId,
+        provenance: Provenance,
+    ) -> Result<(), SirLoweringError> {
+        let ReceiverSeat::Element(writeback) = seat else {
+            return self.publish_receiver(seat, value, provenance);
+        };
+        // Inside the park the handback owns the receiver and everything its
+        // path holds; only the path's own collection is put back on failure.
+        let mut preserved = self.owned_live.clone();
+        preserved.remove(&value);
+        for held in writeback.held() {
+            preserved.remove(&held);
+        }
+        let root = writeback.taken_root();
+        let mut outer_restores = std::mem::take(&mut self.fault_restores);
+        self.fault_restores = outer_restores
+            .iter()
+            .filter(|(_, leaf)| Some(*leaf) == root)
+            .copied()
+            .collect();
+        let (drain, cleanup_may_fail) = (self.drain, self.cleanup_may_fail);
+        let park = self.handback_park();
+        let parked = self.enter_parked_body(None, park, preserved)?;
+        self.publish_indexed_path(writeback, value, &provenance)?;
+        let (open, faults) = self.leave_parked_body(&parked)?;
+        let clean = open.is_some().then_some(0);
+        let paths: Vec<_> = open.into_iter().chain(faults).collect();
+        self.finish_parked_body(parked, &paths, clean)?;
+        // The call's fault stays active through the finish; the caller's
+        // fault exit continues from the dispatch's fault edge.
+        let next = self.new_block(Vec::new());
+        self.set_terminator(crate::SemTerminator::CleanupDispatch {
+            normal: crate::Edge {
+                target: next,
+                args: Vec::new(),
+            },
+            fault: crate::Edge {
+                target: next,
+                args: Vec::new(),
+            },
+        })?;
+        self.current = next;
+        outer_restores.retain(|(_, leaf)| Some(*leaf) != root);
+        self.fault_restores = outer_restores;
+        self.drain = drain;
+        self.cleanup_may_fail = cleanup_may_fail;
+        Ok(())
     }
 }

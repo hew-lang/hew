@@ -786,7 +786,7 @@ fn parked_fault_preserves_trap_only_linear_cleanup() {
             1,
             vec![destroy(2)],
             SemTerminator::EnterDefer {
-                defer: DeferId(0),
+                defer: Some(DeferId(0)),
                 park: FaultParkId(0),
                 body: edge(2),
             },
@@ -795,7 +795,7 @@ fn parked_fault_preserves_trap_only_linear_cleanup() {
             2,
             vec![end(0)],
             SemTerminator::FinishDefer {
-                defer: DeferId(0),
+                defer: Some(DeferId(0)),
                 park: FaultParkId(0),
                 next: edge(3),
             },

@@ -1,7 +1,7 @@
 // A `var self` method called on a collection element updates the element in
 // place: the call reads the element out, and the updated receiver is written
-// back through the index. A failing call leaves the collection as it was and
-// releases the element the method handed back.
+// back through the index. A failing call hands the element back as last
+// written, through the same index, as a local receiver is.
 
 type Point { x: i64; y: i64; }
 impl Point {

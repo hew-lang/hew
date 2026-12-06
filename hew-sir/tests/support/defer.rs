@@ -141,7 +141,7 @@ pub fn module(failing: bool) -> SemModule {
         },
     ];
     let finish = |defer, next| SemTerminator::FinishDefer {
-        defer: DeferId(defer),
+        defer: Some(DeferId(defer)),
         park: FaultParkId(0),
         next: edge(next),
     };
@@ -194,7 +194,7 @@ pub fn module(failing: bool) -> SemModule {
             3,
             vec![],
             SemTerminator::EnterDefer {
-                defer: DeferId(2),
+                defer: Some(DeferId(2)),
                 park: FaultParkId(0),
                 body: edge(4),
             },
@@ -263,7 +263,7 @@ pub fn module(failing: bool) -> SemModule {
             8,
             vec![],
             SemTerminator::EnterDefer {
-                defer: DeferId(1),
+                defer: Some(DeferId(1)),
                 park: FaultParkId(0),
                 body: edge(9),
             },
@@ -359,7 +359,7 @@ pub fn nested(failing: bool) -> SemModule {
             16,
             vec![],
             SemTerminator::EnterDefer {
-                defer: DeferId(3),
+                defer: Some(DeferId(3)),
                 park: FaultParkId(1),
                 body: edge(17),
             },
@@ -406,7 +406,7 @@ pub fn nested(failing: bool) -> SemModule {
                 op(SemOpKind::EndLifetime { place: PlaceId(2) }),
             ],
             SemTerminator::FinishDefer {
-                defer: DeferId(3),
+                defer: Some(DeferId(3)),
                 park: FaultParkId(1),
                 next: edge(19),
             },
@@ -421,6 +421,76 @@ pub fn nested(failing: bool) -> SemModule {
         ),
         block(20, vec![], after_nested),
     ]);
+    normalize(&mut module);
+    module
+}
+
+/// A failure parked around a compiler-made body that can itself fail, as a
+/// receiver handback is: the body's call runs with the first fault parked,
+/// and the finish combines the two.
+pub fn handback() -> SemModule {
+    let mut module = module(true);
+    let fail = module
+        .callables
+        .iter()
+        .find(|c| module.defs.path(c.declaration) == "fail")
+        .unwrap()
+        .id;
+    let function = probe(&mut module);
+    let body = function.params[1].value;
+    let newer = function.params[3].value;
+    function.places.clear();
+    function.blocks = vec![
+        block(
+            0,
+            vec![],
+            SemTerminator::Panic {
+                message: boundary(body, BoundaryDecision::Borrow),
+                assertion: None,
+                cleanup: edge(1),
+            },
+        ),
+        block(
+            1,
+            vec![],
+            SemTerminator::EnterDefer {
+                defer: None,
+                park: FaultParkId(0),
+                body: edge(2),
+            },
+        ),
+        block(
+            2,
+            vec![],
+            SemTerminator::Call {
+                id: OpId(0),
+                callee: fail,
+                args: vec![boundary(newer, BoundaryDecision::Borrow)],
+                result: CallResult::Unit,
+                normal: Some(edge(3)),
+                unwind: CallUnwind::Cleanup(edge(3)),
+                handback: None,
+            },
+        ),
+        block(
+            3,
+            vec![],
+            SemTerminator::FinishDefer {
+                defer: None,
+                park: FaultParkId(0),
+                next: edge(4),
+            },
+        ),
+        block(
+            4,
+            vec![],
+            SemTerminator::CleanupDispatch {
+                normal: edge(5),
+                fault: edge(5),
+            },
+        ),
+        block(5, vec![], SemTerminator::ResumeUnwind { handback: None }),
+    ];
     normalize(&mut module);
     module
 }

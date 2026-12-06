@@ -86,8 +86,10 @@
 - Deferred actions can loop with `for` and `while` and call `var self`
   methods on locals and fields, including a field inside a resource.
 - A `var self` method can be called on a collection element, as in
-  `points[0].bump()`; the updated element is written back, and a failing
-  call leaves the collection as it was.
+  `points[0].bump()`; the updated element is written back through the index
+  when the call returns and when it fails, as last written, as for a local
+  receiver. If that write itself fails, the collection keeps its value from
+  before the call.
 - An actor can read one element of a tuple state field that holds a
   resource, as in `pair.1`, and can change one state field while a loop or
   binding borrows an element of another.

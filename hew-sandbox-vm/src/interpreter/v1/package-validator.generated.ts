@@ -5703,13 +5703,15 @@ const schema19 = {
           type: "object",
         },
         {
+          description:
+            "`defer` is null for a compiler-made body, such as a receiver handback.",
           properties: {
             body: { $ref: "#/$defs/Edge" },
             defer: {
               format: "uint32",
               maximum: 4294967295,
               minimum: 0,
-              type: "integer",
+              type: ["integer", "null"],
             },
             op: { const: "enter_defer", type: "string" },
             park: {
@@ -5719,7 +5721,7 @@ const schema19 = {
               type: "integer",
             },
           },
-          required: ["op", "defer", "park", "body"],
+          required: ["op", "park", "body"],
           type: "object",
         },
         {
@@ -5728,7 +5730,7 @@ const schema19 = {
               format: "uint32",
               maximum: 4294967295,
               minimum: 0,
-              type: "integer",
+              type: ["integer", "null"],
             },
             next: { $ref: "#/$defs/Edge" },
             op: { const: "finish_defer", type: "string" },
@@ -5739,7 +5741,7 @@ const schema19 = {
               type: "integer",
             },
           },
-          required: ["op", "defer", "park", "next"],
+          required: ["op", "park", "next"],
           type: "object",
         },
         {
@@ -27532,13 +27534,15 @@ const schema48 = {
       type: "object",
     },
     {
+      description:
+        "`defer` is null for a compiler-made body, such as a receiver handback.",
       properties: {
         body: { $ref: "#/$defs/Edge" },
         defer: {
           format: "uint32",
           maximum: 4294967295,
           minimum: 0,
-          type: "integer",
+          type: ["integer", "null"],
         },
         op: { const: "enter_defer", type: "string" },
         park: {
@@ -27548,7 +27552,7 @@ const schema48 = {
           type: "integer",
         },
       },
-      required: ["op", "defer", "park", "body"],
+      required: ["op", "park", "body"],
       type: "object",
     },
     {
@@ -27557,7 +27561,7 @@ const schema48 = {
           format: "uint32",
           maximum: 4294967295,
           minimum: 0,
-          type: "integer",
+          type: ["integer", "null"],
         },
         next: { $ref: "#/$defs/Edge" },
         op: { const: "finish_defer", type: "string" },
@@ -27568,7 +27572,7 @@ const schema48 = {
           type: "integer",
         },
       },
-      required: ["op", "defer", "park", "next"],
+      required: ["op", "park", "next"],
       type: "object",
     },
     {
@@ -43367,7 +43371,6 @@ function validate113(
                 let missing21;
                 if (
                   (data.op === undefined && (missing21 = "op")) ||
-                  (data.defer === undefined && (missing21 = "defer")) ||
                   (data.park === undefined && (missing21 = "park")) ||
                   (data.body === undefined && (missing21 = "body"))
                 ) {
@@ -43414,15 +43417,18 @@ function validate113(
                           !(data145 % 1) &&
                           !isNaN(data145) &&
                           isFinite(data145)
-                        )
+                        ) &&
+                        data145 !== null
                       ) {
                         validate113.errors = [
                           {
                             instancePath: instancePath + "/defer",
                             schemaPath: "#/oneOf/21/properties/defer/type",
                             keyword: "type",
-                            params: { type: "integer" },
-                            message: "must be integer",
+                            params: {
+                              type: schema48.oneOf[21].properties.defer.type,
+                            },
+                            message: "must be integer,null",
                           },
                         ];
                         return false;
@@ -43589,7 +43595,6 @@ function validate113(
                 let missing22;
                 if (
                   (data.op === undefined && (missing22 = "op")) ||
-                  (data.defer === undefined && (missing22 = "defer")) ||
                   (data.park === undefined && (missing22 = "park")) ||
                   (data.next === undefined && (missing22 = "next"))
                 ) {
@@ -43614,15 +43619,18 @@ function validate113(
                         !(data148 % 1) &&
                         !isNaN(data148) &&
                         isFinite(data148)
-                      )
+                      ) &&
+                      data148 !== null
                     ) {
                       validate113.errors = [
                         {
                           instancePath: instancePath + "/defer",
                           schemaPath: "#/oneOf/22/properties/defer/type",
                           keyword: "type",
-                          params: { type: "integer" },
-                          message: "must be integer",
+                          params: {
+                            type: schema48.oneOf[22].properties.defer.type,
+                          },
+                          message: "must be integer,null",
                         },
                       ];
                       return false;

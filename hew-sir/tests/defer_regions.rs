@@ -137,12 +137,12 @@ fn defer_rejects_overwritten_nested_park_and_outstanding_body_storage() {
     for block in &mut fixture::probe(&mut overwritten).blocks {
         match &mut block.terminator {
             SemTerminator::EnterDefer {
-                defer: DeferId(3),
+                defer: Some(DeferId(3)),
                 park,
                 ..
             }
             | SemTerminator::FinishDefer {
-                defer: DeferId(3),
+                defer: Some(DeferId(3)),
                 park,
                 ..
             } => *park = FaultParkId(0),
@@ -353,4 +353,37 @@ fn defer_rejects_active_fault_calls_and_failed_result_reads() {
         )),
         "{diagnostics:?}"
     );
+}
+
+#[test]
+fn a_compiler_made_park_lets_a_body_fail_while_a_fault_is_parked() {
+    use hew_sir::*;
+    let parked = fixture::handback();
+    let diagnostics = verify_module(&parked);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+    // Without the park, the body's call would overwrite the active fault.
+    let mut unparked = fixture::handback();
+    fixture::probe(&mut unparked).blocks[0].terminator = SemTerminator::Panic {
+        message: fixture::boundary(
+            fixture::probe(&mut fixture::handback()).params[1].value,
+            BoundaryDecision::Borrow,
+        ),
+        assertion: None,
+        cleanup: fixture::edge(2),
+    };
+    rejects(unparked, "active fault cannot be abandoned or overwritten");
+
+    let mut wrong_park = fixture::handback();
+    let SemTerminator::FinishDefer { park, .. } =
+        &mut fixture::probe(&mut wrong_park).blocks[3].terminator
+    else {
+        unreachable!()
+    };
+    *park = FaultParkId(1);
+    rejects(wrong_park, "defer finish uses the wrong fault park");
+
+    let mut escaping = fixture::handback();
+    fixture::probe(&mut escaping).blocks[2].terminator = SemTerminator::Return { value: None };
+    rejects(escaping, "defer body escapes without its matching finish");
 }

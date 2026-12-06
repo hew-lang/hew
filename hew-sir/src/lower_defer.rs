@@ -1013,29 +1013,16 @@ impl Builder<'_, '_> {
     ) -> Result<(), SirLoweringError> {
         let saved = self.control_state();
         let entry = self.seat_state();
-        let park = crate::FaultParkId(action.scope.0);
+        let park = self.scope_park(action.scope);
         let dynamic = action.run_flags.filter(|_| !failure);
         if dynamic.is_some() && self.drain != super::Drain::FaultPending {
             // No step of this drain can have parked a fault yet, so the
             // failure-only body cannot run here.
-            let body = self.new_block(Vec::new());
-            let finish = self.new_block(Vec::new());
-            self.set_terminator(SemTerminator::EnterDefer {
-                defer: action.id,
-                park,
-                body: edge(body),
-            })?;
-            self.current = body;
-            self.set_terminator(SemTerminator::Goto(edge(finish)))?;
-            self.current = finish;
-            let next = self.new_block(Vec::new());
-            self.set_terminator(SemTerminator::FinishDefer {
-                defer: action.id,
-                park,
-                next: edge(next),
-            })?;
-            self.current = next;
-            return Ok(());
+            let parked = self.enter_parked_body(Some(action.id), park, saved.owned_live.clone())?;
+            let (open, _) = self.leave_parked_body(&parked)?;
+            self.restore_control_state(&saved);
+            debug_assert!(open.is_some(), "a skipped body continues to its finish");
+            return self.finish_parked_body(parked, &[], None);
         }
         let run = if let Some((skip, run)) = dynamic {
             let argument = crate::BlockArg {
@@ -1059,36 +1046,18 @@ impl Builder<'_, '_> {
         } else {
             None
         };
-        let body = self.new_block(Vec::new());
-        let finish = self.new_block(Vec::new());
         let place_floor = self.places.len();
-        let block_floor = body.0 as usize;
-        self.set_terminator(SemTerminator::EnterDefer {
-            defer: action.id,
-            park,
-            body: edge(body),
-        })?;
-        self.current = body;
+        let block_floor = self.blocks.len();
+        let parked = self.enter_parked_body(Some(action.id), park, self.owned_live.clone())?;
         if let Some(run) = run {
             let execute = self.new_block(Vec::new());
             self.set_terminator(SemTerminator::Branch {
                 condition: crate::Operand { value: run },
                 then_target: edge(execute),
-                else_target: edge(finish),
+                else_target: edge(parked.finish),
             })?;
             self.current = execute;
         }
-        self.drain = super::Drain::Idle;
-        self.cleanup_may_fail = false;
-        self.defer_bodies.push(BodyBoundary {
-            floor: self.scopes.len(),
-            finish,
-            preserved: self.owned_live.clone(),
-            loop_depth: self.loops.len(),
-            loan_depth: self.argument_receiver_loans.len(),
-            preserved_loans: self.live_loans.clone(),
-            fault_seats: Vec::new(),
-        });
         let previous_failure = self.failure_exit;
         self.failure_exit = false;
         let outcome = self.lower_discarded_expr(&action.body);
@@ -1108,15 +1077,16 @@ impl Builder<'_, '_> {
         }
         if self.is_open() {
             self.destroy_live_since(&saved.owned_live)?;
-            self.set_terminator(SemTerminator::Goto(edge(finish)))?;
+        }
+        let (open, fault_seats) = self.leave_parked_body(&parked)?;
+        if let Some(seats) = open {
             if run.is_none() {
                 clean = Some(paths.len());
             }
-            paths.push(self.seat_state());
+            paths.push(seats);
         }
-        let boundary = self.defer_bodies.pop().expect("active deferred body");
-        let body_faults = !boundary.fault_seats.is_empty();
-        paths.extend(boundary.fault_seats);
+        let body_faults = !fault_seats.is_empty();
+        paths.extend(fault_seats);
         // The body's own locals ended on every path out of it.
         for path in &mut paths {
             self.retain_outer_locals(path, place_floor);
@@ -1183,22 +1153,91 @@ impl Builder<'_, '_> {
             }
         }
         self.restore_control_state(&saved);
-        if let Some(seats) = SeatState::join(&paths, clean) {
-            self.set_seat_state(seats);
-        }
         if body_faults && self.drain == super::Drain::Clean {
             self.drain = super::Drain::FaultPending;
         }
-        self.current = finish;
+        self.finish_parked_body(parked, &paths, clean)
+    }
+
+    /// Park the optional active fault and enter a bounded cleanup body. A
+    /// fault exit inside it drains to the body's finish, keeping `preserved`
+    /// for the code after the body.
+    pub(super) fn enter_parked_body(
+        &mut self,
+        defer: Option<crate::DeferId>,
+        park: crate::FaultParkId,
+        preserved: BTreeMap<ValueId, ResolvedTy>,
+    ) -> Result<ParkedBody, SirLoweringError> {
+        let body = self.new_block(Vec::new());
+        let finish = self.new_block(Vec::new());
+        self.set_terminator(SemTerminator::EnterDefer {
+            defer,
+            park,
+            body: edge(body),
+        })?;
+        self.current = body;
+        self.drain = super::Drain::Idle;
+        self.cleanup_may_fail = false;
+        self.defer_bodies.push(BodyBoundary {
+            floor: self.scopes.len(),
+            finish,
+            preserved,
+            loop_depth: self.loops.len(),
+            loan_depth: self.argument_receiver_loans.len(),
+            preserved_loans: self.live_loans.clone(),
+            fault_seats: Vec::new(),
+        });
+        Ok(ParkedBody {
+            defer,
+            park,
+            finish,
+        })
+    }
+
+    /// Leave a parked body: an open path continues to its finish. Returns the
+    /// seat state of that path, if any, and of each fault exit in the body.
+    pub(super) fn leave_parked_body(
+        &mut self,
+        parked: &ParkedBody,
+    ) -> Result<(Option<SeatState>, Vec<SeatState>), SirLoweringError> {
+        let open = if self.is_open() {
+            self.set_terminator(SemTerminator::Goto(edge(parked.finish)))?;
+            Some(self.seat_state())
+        } else {
+            None
+        };
+        let boundary = self.defer_bodies.pop().expect("active parked body");
+        Ok((open, boundary.fault_seats))
+    }
+
+    /// Join the seat states that reach a parked body's finish, combine the
+    /// parked fault there, and continue after it.
+    pub(super) fn finish_parked_body(
+        &mut self,
+        parked: ParkedBody,
+        paths: &[SeatState],
+        clean: Option<usize>,
+    ) -> Result<(), SirLoweringError> {
+        if let Some(seats) = SeatState::join(paths, clean) {
+            self.set_seat_state(seats);
+        }
+        self.current = parked.finish;
         let next = self.new_block(Vec::new());
         self.set_terminator(SemTerminator::FinishDefer {
-            defer: action.id,
-            park,
+            defer: parked.defer,
+            park: parked.park,
             next: edge(next),
         })?;
         self.current = next;
         Ok(())
     }
+}
+
+/// A bounded cleanup body entered with its fault park.
+pub(super) struct ParkedBody {
+    defer: Option<crate::DeferId>,
+    park: crate::FaultParkId,
+    finish: BlockId,
 }
 
 impl Builder<'_, '_> {
@@ -1339,7 +1378,7 @@ pub(super) fn remove_unentered_registrations(function: &mut crate::SemFunction) 
         .blocks
         .iter()
         .filter_map(|block| match block.terminator {
-            SemTerminator::EnterDefer { defer, .. } => Some(defer),
+            SemTerminator::EnterDefer { defer, .. } => defer,
             _ => None,
         })
         .collect();

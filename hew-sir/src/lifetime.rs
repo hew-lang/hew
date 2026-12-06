@@ -1166,9 +1166,8 @@ impl<'a> Flow<'a> {
             );
         }
         for (entry, region) in &self.defers.regions {
-            if region.blocks.contains(&id) && !state.defers.active.iter().any(|f| {
-                matches!(self.blocks[entry].terminator, SemTerminator::EnterDefer { defer, .. } if defer == f.defer)
-            }) {
+            if region.blocks.contains(&id) && !state.defers.active.iter().any(|f| f.entry == *entry)
+            {
                 Self::defer_error(id, "defer body entered without its region boundary", emit);
             }
         }
@@ -1229,16 +1228,27 @@ impl<'a> Flow<'a> {
                 successors.extend(self.edge(id, failure, state, emit));
             }
             SemTerminator::EnterDefer { defer, park, body } => {
-                if let Some(registration) = self.defers.registrations.get(defer) {
-                    for place in &registration.dependencies {
+                // A compiler-made body pops no pending action and has no
+                // registration; a source action's entry must have one.
+                let registration = match defer {
+                    Some(defer) => self.defers.registrations.get(defer).map(Some),
+                    None => Some(None),
+                };
+                if let Some(registration) = registration {
+                    for place in registration.iter().flat_map(|r| &r.dependencies) {
                         self.require_dependency(id, *place, &state, emit);
                     }
+                    let pending = state.defers.pending.len();
                     let frame = crate::defer::Frame {
                         defer: *defer,
-                        scope: registration.scope,
+                        scope: registration.map(|r| r.scope),
                         park: *park,
                         entry: id,
-                        pending_base: state.defers.pending.len().saturating_sub(1),
+                        pending_base: if defer.is_some() {
+                            pending.saturating_sub(1)
+                        } else {
+                            pending
+                        },
                         fault: state.fault,
                         exit: state.exit,
                     };

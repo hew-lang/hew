@@ -1351,13 +1351,15 @@ pub enum PhysicalTerminator {
         normal: PhysicalEdge,
         unwind: Option<PhysicalEdge>,
     },
+    /// Park the optional active fault for a bounded cleanup body; `defer` is
+    /// the source action it runs, or none for a receiver handback.
     EnterDefer {
-        defer: DeferId,
+        defer: Option<DeferId>,
         park: FaultParkId,
         body: PhysicalEdge,
     },
     FinishDefer {
-        defer: DeferId,
+        defer: Option<DeferId>,
         park: FaultParkId,
         next: PhysicalEdge,
     },

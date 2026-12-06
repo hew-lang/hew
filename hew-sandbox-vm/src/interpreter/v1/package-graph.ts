@@ -784,12 +784,13 @@ export function validatePackageGraph(pkg: PackageV1): void {
         case "resume_unwind":
           if (term.handback) boundary(term.handback);
           break;
+        // A null `defer` is a compiler-made body, such as a receiver handback.
         case "enter_defer":
-          defer(term.defer);
+          if (term.defer !== null) defer(term.defer);
           edge(term.body);
           break;
         case "finish_defer":
-          defer(term.defer);
+          if (term.defer !== null) defer(term.defer);
           edge(term.next);
           break;
         case "recover_fault": {

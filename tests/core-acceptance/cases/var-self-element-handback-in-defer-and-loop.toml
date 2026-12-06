@@ -1,0 +1,10 @@
+[[case]]
+id = "var-self-element-handback-in-defer-and-loop"
+intent = "An element call inside a deferred action and inside a loop body hands its element back on each failure."
+source = "cases/var-self-element-handback-in-defer-and-loop.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "5\n1 3\n"
+exit = 0

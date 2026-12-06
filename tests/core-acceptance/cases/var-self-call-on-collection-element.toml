@@ -1,10 +1,10 @@
 [[case]]
 id = "var-self-call-on-collection-element"
-intent = "A `var self` method called on a collection element writes the updated receiver back through the index, for a local, a record field and an actor state field; a failing call leaves the collection as it was."
+intent = "A `var self` method called on a collection element writes the updated receiver back through the index, for a local, a record field and an actor state field; a failing call hands the element back as last written."
 source = "cases/var-self-call-on-collection-element.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
 
 [case.expected]
-stdout = "2\n2\ntrue false\n24\n6\n-94\n12\n"
+stdout = "2\n2\ntrue false\n24\n6\n-93\n13\n"
 exit = 0

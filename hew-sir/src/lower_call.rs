@@ -1889,7 +1889,7 @@ impl Builder<'_, '_> {
             }
             match handback.seat {
                 Some(seat) => {
-                    self.publish_receiver(seat, receiver.value, handback.provenance)?;
+                    self.publish_fault_handback(seat, receiver.value, handback.provenance)?;
                 }
                 None if receiver.own == OwnKind::Owned => self.emit_destroy(receiver.value)?,
                 None => {}

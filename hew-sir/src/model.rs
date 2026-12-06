@@ -2145,15 +2145,17 @@ pub enum SemTerminator {
         normal: Edge,
         failure: Edge,
     },
-    /// Pop the pending action and park the optional active fault before entry.
+    /// Park the optional active fault for a bounded cleanup body. `defer`
+    /// names the source action it runs, which entry pops from the pending
+    /// actions, or none for a compiler-made body such as a receiver handback.
     EnterDefer {
-        defer: DeferId,
+        defer: Option<DeferId>,
         park: FaultParkId,
         body: Edge,
     },
     /// Combine owned faults after body-local cleanup, then continue the drain.
     FinishDefer {
-        defer: DeferId,
+        defer: Option<DeferId>,
         park: FaultParkId,
         next: Edge,
     },

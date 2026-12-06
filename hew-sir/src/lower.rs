@@ -1806,6 +1806,7 @@ struct ControlState {
     drain: Drain,
     deferred_initialized: BTreeSet<PlaceId>,
     seats: deferred::SeatState,
+    fault_restores: Vec<(ValueId, PlaceId)>,
 }
 
 /// Whether a scope drain is being emitted, and whether a fault may already be
@@ -2055,6 +2056,11 @@ struct Builder<'hir, 'service> {
     /// Collections an indexed write took from their place, with that place.
     /// A fault before the write publishes puts each one back unchanged.
     fault_restores: Vec<(ValueId, PlaceId)>,
+    /// The fault park each deferred action's cleanup scope uses.
+    scope_parks: BTreeMap<crate::DeferScopeId, crate::FaultParkId>,
+    /// The one park this body's receiver handbacks use: a handback body makes
+    /// no `var self` call, so handbacks never nest in one activation.
+    handback_park: Option<crate::FaultParkId>,
     /// A stream producer body: the caller's sink it yields into and the
     /// element type each yield transfers.
     stream_sink: Option<(ValueId, ResolvedTy)>,

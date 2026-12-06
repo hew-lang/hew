@@ -8,6 +8,7 @@ use crate::{Operand, OwnKind, PlaceId, Provenance, SemOpKind, ValueId};
 use hew_hir::{HirExpr, HirExprKind};
 use hew_types::{ResolvedTy, RuntimeCallFamily};
 
+#[derive(Clone)]
 pub(super) struct IndexedStep {
     expression: HirExpr,
     index: ValueId,
@@ -21,6 +22,7 @@ pub(super) struct WritablePath {
     steps: Vec<IndexedStep>,
 }
 
+#[derive(Clone)]
 pub(super) struct Writeback {
     root: WritableRoot,
     frames: Vec<(IndexedStep, ValueId, ValueId)>,
@@ -33,9 +35,19 @@ impl Writeback {
             .iter()
             .flat_map(|(_, container, element)| [*container, *element])
     }
+
+    /// The place the path took its collection from, which a fault before
+    /// the path publishes puts the collection back into.
+    pub(super) fn taken_root(&self) -> Option<PlaceId> {
+        match self.root {
+            WritableRoot::Place { leaf, taken: true } => Some(leaf),
+            _ => None,
+        }
+    }
 }
 
 /// Where a writable path publishes its updated leaf.
+#[derive(Clone)]
 pub(super) enum WritableRoot {
     /// A place of this body. `taken` marks a place the mutation took, which
     /// is re-initialized rather than assigned.

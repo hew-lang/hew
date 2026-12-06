@@ -126,7 +126,7 @@ fn a_defer_drain_admits_releases_and_the_receiver_writeback_only() {
         let finish = block(
             1,
             SemTerminator::FinishDefer {
-                defer: DeferId(0),
+                defer: Some(DeferId(0)),
                 park: FaultParkId(0),
                 next: edge(2),
             },

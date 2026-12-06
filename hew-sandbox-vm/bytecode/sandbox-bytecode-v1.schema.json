@@ -8017,6 +8017,7 @@
           "type": "object"
         },
         {
+          "description": "`defer` is null for a compiler-made body, such as a receiver handback.",
           "properties": {
             "body": {
               "$ref": "#/$defs/Edge"
@@ -8025,7 +8026,7 @@
               "format": "uint32",
               "maximum": 4294967295,
               "minimum": 0,
-              "type": "integer"
+              "type": ["integer", "null"]
             },
             "op": {
               "const": "enter_defer",
@@ -8038,7 +8039,7 @@
               "type": "integer"
             }
           },
-          "required": ["op", "defer", "park", "body"],
+          "required": ["op", "park", "body"],
           "type": "object"
         },
         {
@@ -8047,7 +8048,7 @@
               "format": "uint32",
               "maximum": 4294967295,
               "minimum": 0,
-              "type": "integer"
+              "type": ["integer", "null"]
             },
             "next": {
               "$ref": "#/$defs/Edge"
@@ -8063,7 +8064,7 @@
               "type": "integer"
             }
           },
-          "required": ["op", "defer", "park", "next"],
+          "required": ["op", "park", "next"],
           "type": "object"
         },
         {

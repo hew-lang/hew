@@ -1,0 +1,10 @@
+[[case]]
+id = "var-self-element-handback-writeback-roots"
+intent = "Element handback through a record field, a `var self` receiver field, an index evaluated once and a nested collection."
+source = "cases/var-self-element-handback-writeback-roots.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "field r=-1 x=1\nmethod r=-1 x=2 n=1\nnext\nindex r=-1 x=1\nnested r=-1 7 x=2\n"
+exit = 0

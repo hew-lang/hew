@@ -22,8 +22,10 @@ pub(super) struct Pending {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Active {
-    defer: DeferId,
-    scope: DeferScopeId,
+    /// The source action this body runs, with its scope; none for a
+    /// compiler-made body such as a receiver handback.
+    defer: Option<DeferId>,
+    scope: Option<DeferScopeId>,
     park: FaultParkId,
     entry: BlockId,
     pending_base: usize,
@@ -82,7 +84,7 @@ impl State {
             || self
                 .active
                 .iter()
-                .any(|a| a.defer == defer || a.scope == scope)
+                .any(|a| a.defer == Some(defer) || a.scope == Some(scope))
         {
             return Err(PhysicalError::new(
                 "physical defer registration is reused or not in a nested scope",
@@ -98,7 +100,6 @@ impl State {
 }
 
 pub(crate) struct Region {
-    defer: DeferId,
     blocks: BTreeSet<BlockId>,
     locals: BTreeSet<StorageId>,
     values: BTreeSet<StorageId>,
@@ -432,17 +433,23 @@ pub(super) fn verify_regions(
         let PhysicalTerminator::EnterDefer { defer, park, body } = &entry.terminator else {
             continue;
         };
-        let (scope, dependencies) = registrations
-            .get(defer)
-            .ok_or_else(|| PhysicalError::new("physical defer entry has no registration"))?;
-        if parks.insert(*scope, *park).is_some_and(|old| old != *park) {
-            return Err(PhysicalError::new(
-                "physical cleanup scope does not reuse its fault park",
-            ));
-        }
-        entered.insert(*defer);
+        // A source action has a registration; a compiler-made body has none.
+        let dependencies = match defer {
+            Some(defer) => {
+                let (scope, dependencies) = registrations.get(defer).ok_or_else(|| {
+                    PhysicalError::new("physical defer entry has no registration")
+                })?;
+                if parks.insert(*scope, *park).is_some_and(|old| old != *park) {
+                    return Err(PhysicalError::new(
+                        "physical cleanup scope does not reuse its fault park",
+                    ));
+                }
+                entered.insert(*defer);
+                Some(dependencies)
+            }
+            None => None,
+        };
         let mut region = Region {
-            defer: *defer,
             blocks: BTreeSet::new(),
             locals: BTreeSet::new(),
             values: BTreeSet::new(),
@@ -549,7 +556,7 @@ pub(super) fn verify_regions(
         // SIR's exact dependencies remain reserved after impossible fault
         // alternatives are erased. Physical verification must still cover
         // every remaining free place; it must not weaken that reservation.
-        if !used.is_subset(dependencies) {
+        if dependencies.is_some_and(|dependencies| !used.is_subset(dependencies)) {
             return Err(PhysicalError::new(
                 "physical defer dependencies omit free storage places",
             ));
@@ -731,9 +738,8 @@ pub(super) fn verify_entry_phase(
             "physical CFG joins incompatible defer phases",
         ));
     }
-    for region in plan.values() {
-        if region.blocks.contains(&block)
-            && !state.defers.active.iter().any(|f| f.defer == region.defer)
+    for (entry, region) in plan {
+        if region.blocks.contains(&block) && !state.defers.active.iter().any(|f| f.entry == *entry)
         {
             return Err(PhysicalError::new(
                 "physical defer body bypasses its entry boundary",
@@ -794,27 +800,42 @@ pub(super) fn successors(
 ) -> Result<Vec<(BlockId, FlowState)>, PhysicalError> {
     match terminator {
         PhysicalTerminator::EnterDefer { defer, park, body } => {
-            let pending =
-                state.defers.pending.last().ok_or_else(|| {
-                    PhysicalError::new("physical defer entry has no pending action")
-                })?;
-            if pending.defer != *defer
-                || state.defers.active.iter().any(|a| a.park == *park)
-                || state
-                    .defers
-                    .active
-                    .last()
-                    .is_some_and(|a| state.defers.pending.len() <= a.pending_base)
-            {
+            if state.defers.active.iter().any(|a| a.park == *park) {
                 return Err(PhysicalError::new(
-                    "physical defer entry skips the top action or overwrites a live park",
+                    "physical defer entry would overwrite a live park",
                 ));
             }
-            for dependency in &pending.dependencies {
-                super::verify_ops::require_defer_owner(function, &state, *dependency, block)?;
-            }
-            let scope = pending.scope;
-            state.defers.pending.pop();
+            // A compiler-made body pops no pending action.
+            let scope = match defer {
+                Some(defer) => {
+                    let pending = state.defers.pending.last().ok_or_else(|| {
+                        PhysicalError::new("physical defer entry has no pending action")
+                    })?;
+                    if pending.defer != *defer
+                        || state
+                            .defers
+                            .active
+                            .last()
+                            .is_some_and(|a| state.defers.pending.len() <= a.pending_base)
+                    {
+                        return Err(PhysicalError::new(
+                            "physical defer entry skips the top action",
+                        ));
+                    }
+                    for dependency in &pending.dependencies {
+                        super::verify_ops::require_defer_owner(
+                            function,
+                            &state,
+                            *dependency,
+                            block,
+                        )?;
+                    }
+                    let scope = pending.scope;
+                    state.defers.pending.pop();
+                    Some(scope)
+                }
+                None => None,
+            };
             state.defers.active.push(Active {
                 defer: *defer,
                 scope,

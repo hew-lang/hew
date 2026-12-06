@@ -1186,6 +1186,27 @@ fn deferred_ownership_matches_native() {
             source_rel: "tests/core-acceptance/cases/var-self-call-on-collection-element.hew",
         },
         ParityCase {
+            test_name: "var-self-element-handback-on-failure",
+            source_rel: "tests/core-acceptance/cases/var-self-element-handback-on-failure.hew",
+        },
+        ParityCase {
+            test_name: "var-self-element-handback-nested-path",
+            source_rel: "tests/core-acceptance/cases/var-self-element-handback-nested-path.hew",
+        },
+        ParityCase {
+            test_name: "var-self-element-handback-heap-owning",
+            source_rel: "tests/core-acceptance/cases/var-self-element-handback-heap-owning.hew",
+        },
+        ParityCase {
+            test_name: "var-self-element-handback-in-defer-and-loop",
+            source_rel:
+                "tests/core-acceptance/cases/var-self-element-handback-in-defer-and-loop.hew",
+        },
+        ParityCase {
+            test_name: "var-self-element-handback-writeback-roots",
+            source_rel: "tests/core-acceptance/cases/var-self-element-handback-writeback-roots.hew",
+        },
+        ParityCase {
             test_name: "actor-state-tuple-element-and-sibling-loans",
             source_rel:
                 "tests/core-acceptance/cases/actor-state-tuple-element-and-sibling-loans.hew",

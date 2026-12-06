@@ -73,17 +73,25 @@ pub(crate) fn plan(function: &SemFunction) -> Result<Plan, &'static str> {
         let SemTerminator::EnterDefer { defer, park, body } = &block.terminator else {
             continue;
         };
-        let registration = plan
-            .registrations
-            .get(defer)
-            .ok_or("defer entry has no registration")?;
-        if parks
-            .insert(registration.scope, *park)
-            .is_some_and(|old| old != *park)
-        {
-            return Err("one cleanup scope must reuse one fault park");
-        }
-        entered.insert(*defer);
+        // A source action has a registration naming its scope and free
+        // places; a compiler-made body has neither.
+        let registration = match defer {
+            Some(defer) => {
+                let registration = plan
+                    .registrations
+                    .get(defer)
+                    .ok_or("defer entry has no registration")?;
+                if parks
+                    .insert(registration.scope, *park)
+                    .is_some_and(|old| old != *park)
+                {
+                    return Err("one cleanup scope must reuse one fault park");
+                }
+                entered.insert(*defer);
+                Some(registration)
+            }
+            None => None,
+        };
         let mut region = Region::default();
         let mut used = BTreeSet::new();
         let mut pending = vec![body.target];
@@ -120,6 +128,8 @@ pub(crate) fn plan(function: &SemFunction) -> Result<Plan, &'static str> {
                 region.values.insert(value.id);
             });
             match &block.terminator {
+                // Compiler-made bodies never nest in one another, so the
+                // first finish without an action is this body's.
                 SemTerminator::FinishDefer {
                     defer: done,
                     park: finished_park,
@@ -184,7 +194,9 @@ pub(crate) fn plan(function: &SemFunction) -> Result<Plan, &'static str> {
         // An entry that runs nothing is a failure-only body skipped on a
         // drain where no fault can be pending; the other entries name the
         // dependencies.
-        if used != registration.dependencies && operations != 0 {
+        if registration
+            .is_some_and(|registration| used != registration.dependencies && operations != 0)
+        {
             return Err("defer dependencies do not equal the body's free places");
         }
         plan.regions.insert(block.id, region);
@@ -206,8 +218,10 @@ pub(crate) struct Schedule {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Frame {
-    pub defer: DeferId,
-    pub scope: DeferScopeId,
+    /// The source action this body runs, with its cleanup scope; none for a
+    /// compiler-made body, which pops no pending action.
+    pub defer: Option<DeferId>,
+    pub scope: Option<DeferScopeId>,
     pub park: FaultParkId,
     pub entry: BlockId,
     pub pending_base: usize,
@@ -249,10 +263,10 @@ impl Schedule {
     }
 
     pub fn register(&mut self, defer: DeferId, scope: DeferScopeId) -> Result<(), &'static str> {
-        if self.pending.contains(&defer) || self.active.iter().any(|f| f.defer == defer) {
+        if self.pending.contains(&defer) || self.active.iter().any(|f| f.defer == Some(defer)) {
             return Err("defer registration is already pending or active");
         }
-        if self.active.iter().any(|f| f.scope == scope) {
+        if self.active.iter().any(|f| f.scope == Some(scope)) {
             return Err("defer registration must use a nested scope while a body is active");
         }
         self.pending.push(defer);
@@ -260,25 +274,31 @@ impl Schedule {
     }
 
     pub fn enter(&mut self, frame: Frame) -> Result<(), &'static str> {
-        if self.pending.last() != Some(&frame.defer) {
-            return Err("defer entry must consume the pending top action");
-        }
         if self.active.iter().any(|f| f.park == frame.park) {
             return Err("defer entry would overwrite a live fault park");
         }
-        if self
-            .active
-            .last()
-            .is_some_and(|f| self.pending.len() <= f.pending_base)
-        {
-            return Err("defer body cannot enter an older action before finishing");
+        if frame.defer.is_some() {
+            if self.pending.last() != frame.defer.as_ref() {
+                return Err("defer entry must consume the pending top action");
+            }
+            if self
+                .active
+                .last()
+                .is_some_and(|f| self.pending.len() <= f.pending_base)
+            {
+                return Err("defer body cannot enter an older action before finishing");
+            }
+            self.pending.pop();
         }
-        self.pending.pop();
         self.active.push(frame);
         Ok(())
     }
 
-    pub fn finish(&mut self, defer: DeferId, park: FaultParkId) -> Result<Frame, &'static str> {
+    pub fn finish(
+        &mut self,
+        defer: Option<DeferId>,
+        park: FaultParkId,
+    ) -> Result<Frame, &'static str> {
         let frame = self
             .active
             .last()

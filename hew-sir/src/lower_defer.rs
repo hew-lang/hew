@@ -51,7 +51,21 @@ pub(super) struct SeatState {
     /// Nothing may use them, since no single operation suits every path; a
     /// store refills one. Each records what the drain's no-fault
     /// alternative holds there, which its normal continuation resumes with.
-    pub(super) unsettled: BTreeMap<PlaceId, CleanSeat>,
+    pub(super) unsettled: BTreeMap<PlaceId, Unsettled>,
+    /// On a fault exit's state carried to a deferred action's finish or a
+    /// recovered scope's handler, the step that can fail which took it.
+    pub(super) fault_step: Option<StepSpan>,
+}
+
+/// A source span as an ordered pair, so seat states stay comparable.
+pub(super) type StepSpan = (usize, usize);
+
+/// An unsettled place: what the no-fault alternative holds there, and the
+/// step that can fail which left it so, which a refusal of it names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) struct Unsettled {
+    clean: CleanSeat,
+    step: Option<StepSpan>,
 }
 
 /// What an unsettled place holds on a drain's no-fault alternative, where
@@ -75,7 +89,7 @@ impl SeatState {
     /// What `place` holds on this path's no-fault alternative.
     fn holding(&self, place: PlaceId) -> CleanSeat {
         match self.unsettled.get(&place) {
-            Some(clean) => *clean,
+            Some(unsettled) => unsettled.clean,
             None if self.maybe_empty.contains(&place) => CleanSeat::Taken,
             None => CleanSeat::Full,
         }
@@ -84,7 +98,7 @@ impl SeatState {
     /// The places every one of `states` emptied, less those now unsettled.
     fn common_empty(
         states: &[SeatState],
-        unsettled: &BTreeMap<PlaceId, CleanSeat>,
+        unsettled: &BTreeMap<PlaceId, Unsettled>,
     ) -> BTreeSet<PlaceId> {
         let mut empty = states
             .first()
@@ -118,7 +132,8 @@ impl SeatState {
                 } else {
                     CleanSeat::Unknown
                 };
-                (place, clean)
+                let step = Self::first_step(states, place, false);
+                (place, Unsettled { clean, step })
             })
             .collect::<BTreeMap<_, _>>();
         Ok(SeatState {
@@ -128,6 +143,7 @@ impl SeatState {
                 .collect(),
             empty: Self::common_empty(states, &unsettled),
             unsettled,
+            fault_step: None,
         })
     }
 
@@ -144,18 +160,21 @@ impl SeatState {
             .iter()
             .flat_map(|state| state.unsettled.keys().copied())
             .collect::<BTreeSet<_>>();
+        let mut emptied_by_fault = BTreeSet::new();
         for (index, state) in states.iter().enumerate() {
             if Some(index) != clean {
-                unsettled.extend(state.maybe_empty.iter().filter(|place| {
+                emptied_by_fault.extend(state.maybe_empty.iter().copied().filter(|place| {
                     clean_path.is_none_or(|path| !path.maybe_empty.contains(place))
                 }));
             }
         }
+        unsettled.extend(&emptied_by_fault);
         let unsettled = unsettled
             .into_iter()
             .map(|place| {
-                let holding = clean_path.map_or(CleanSeat::Unknown, |path| path.holding(place));
-                (place, holding)
+                let clean = clean_path.map_or(CleanSeat::Unknown, |path| path.holding(place));
+                let step = Self::first_step(states, place, emptied_by_fault.contains(&place));
+                (place, Unsettled { clean, step })
             })
             .collect();
         Some(SeatState {
@@ -165,15 +184,34 @@ impl SeatState {
                 .collect(),
             empty: Self::common_empty(states, &unsettled),
             unsettled,
+            fault_step: None,
         })
+    }
+
+    /// The earliest step that can fail naming `place` among `states`: an
+    /// unsettled entry's own step, or, when a fault path emptied it, the step
+    /// of a fault path that had it empty.
+    fn first_step(
+        states: &[SeatState],
+        place: PlaceId,
+        emptied_by_fault: bool,
+    ) -> Option<StepSpan> {
+        states
+            .iter()
+            .filter_map(|state| match state.unsettled.get(&place) {
+                Some(unsettled) => unsettled.step,
+                None if emptied_by_fault && state.maybe_empty.contains(&place) => state.fault_step,
+                None => None,
+            })
+            .min()
     }
 
     /// The no-fault alternative's state: every place whose holding it knows
     /// is settled.
     pub(super) fn settle_clean(&mut self) {
         let unsettled = std::mem::take(&mut self.unsettled);
-        for (place, clean) in unsettled {
-            match clean {
+        for (place, unsettled) in unsettled {
+            match unsettled.clean {
                 CleanSeat::Taken => {
                     self.maybe_empty.insert(place);
                     self.empty.insert(place);
@@ -183,7 +221,7 @@ impl SeatState {
                     self.empty.remove(&place);
                 }
                 CleanSeat::Unknown => {
-                    self.unsettled.insert(place, clean);
+                    self.unsettled.insert(place, unsettled);
                 }
             }
         }
@@ -205,7 +243,16 @@ impl SeatState {
             self.empty.retain(|place| path.empty.contains(place));
             for place in changed {
                 self.empty.remove(&place);
-                self.unsettled.insert(place, CleanSeat::Unknown);
+                let step = path
+                    .unsettled
+                    .get(&place)
+                    .map_or(path.fault_step, |unsettled| unsettled.step);
+                let entry = self.unsettled.entry(place).or_insert(Unsettled {
+                    clean: CleanSeat::Unknown,
+                    step,
+                });
+                entry.clean = CleanSeat::Unknown;
+                entry.step = earliest(entry.step, step);
             }
         }
     }
@@ -214,6 +261,14 @@ impl SeatState {
     fn note_take(&mut self, place: PlaceId) {
         self.maybe_empty.insert(place);
         self.empty.insert(place);
+    }
+}
+
+/// The earlier of two optional steps.
+fn earliest(left: Option<StepSpan>, right: Option<StepSpan>) -> Option<StepSpan> {
+    match (left, right) {
+        (Some(left), Some(right)) => Some(left.min(right)),
+        (left, right) => left.or(right),
     }
 }
 
@@ -597,10 +652,22 @@ impl Builder<'_, '_> {
     }
 
     /// Refuse a step that `use`s `place`, which a fault path left unsettled.
+    /// A later use is the refused step, labelled with the step that can fail;
+    /// a return has no step of its own, so it names the step that can fail.
     pub(super) fn unsettled_error(&self, place: PlaceId, use_: UnsettledUse) -> SirLoweringError {
         let name = self
             .place_name(place)
             .map_or_else(|| "a value".to_string(), |name| format!("`{name}`"));
+        let failing = self
+            .seats
+            .unsettled
+            .get(&place)
+            .and_then(|unsettled| unsettled.step)
+            .map(|(start, end)| start..end);
+        let (span, step) = match use_ {
+            UnsettledUse::Use => (None, failing),
+            UnsettledUse::Return => (failing, None),
+        };
         let (kind, what) = if self.is_seat(place) {
             (
                 crate::SirOwnershipError::UnsettledSeat,
@@ -609,16 +676,16 @@ impl Builder<'_, '_> {
         } else {
             (crate::SirOwnershipError::UnsettledLocal, "local")
         };
-        let step = match use_ {
+        let reached = match use_ {
             UnsettledUse::Use => "a later step uses it",
             UnsettledUse::Return => "the body returns",
         };
         SirLoweringError::Ownership {
             kind,
-            span: None,
-            step: None,
+            span,
+            step,
             message: format!(
-                "the {what} {name} is empty on some paths and full on others where {step}: \
+                "the {what} {name} is empty on some paths and full on others where {reached}: \
                  a step that can fail ran while it was empty, inside a deferred action or a \
                  `scope` whose failure is handled; {}, assign it again in the `handle` block, \
                  or use {name} before that action runs",
@@ -842,18 +909,13 @@ impl Builder<'_, '_> {
         {
             return Err(self.unsettled_error(seat, UnsettledUse::Return));
         }
-        if self
+        if let Some(&seat) = self
             .seats
             .maybe_empty
             .iter()
-            .any(|seat| self.in_var_self_receiver(*seat))
+            .find(|&&seat| self.in_var_self_receiver(seat))
         {
-            return Err(
-                "a `var self` method must keep its receiver whole wherever it can fail; \
-                 `self` or one of its fields is moved out here. Call methods on the field \
-                 in place, or restore it before anything that can fail"
-                    .into(),
-            );
+            return Err(self.receiver_hole_error(seat));
         }
         let ty = self.callable.signature.params[0].ty.clone();
         let value = self.emit_typed(Provenance::Synthesized, &ty, SemOpKind::LoadTake { place })?;
@@ -861,6 +923,28 @@ impl Builder<'_, '_> {
         self.emit_place_operation(SemOpKind::EndLifetime { place }, Provenance::Synthesized)?;
         self.returned_receiver = Some(value);
         Ok(())
+    }
+
+    /// Refuse handing back a `var self` receiver with `place` moved out. On a
+    /// fault exit the refused step is the one that can fail.
+    fn receiver_hole_error(&self, place: PlaceId) -> SirLoweringError {
+        let name = self.place_name(place).unwrap_or_else(|| "self".to_string());
+        let when = if self.failing_step.is_some() {
+            "while this step can fail"
+        } else {
+            "where the method returns"
+        };
+        SirLoweringError::Ownership {
+            kind: crate::SirOwnershipError::ReceiverHole,
+            message: format!(
+                "`{name}` is moved out of the `var self` receiver {when}; a failing `var self` \
+                 method hands its receiver back whole. Keep `{name}` in place and call its \
+                 methods there, move it out with `take()` if it is an `Option`, or assign a \
+                 replacement to `{name}` before anything that can fail"
+            ),
+            span: self.failing_step.clone(),
+            step: None,
+        }
     }
 
     /// The receiver a `var self` method hands its caller, which an exit's
@@ -899,10 +983,14 @@ impl Builder<'_, '_> {
 
     /// A fault exit that ends at the innermost deferred body's finish, or
     /// at the innermost recovered scope's handler, carries `seats` there.
-    fn note_body_fault_seats(&mut self, boundary: Option<&BodyBoundary>, seats: SeatState) {
+    fn note_body_fault_seats(&mut self, boundary: Option<&BodyBoundary>, mut seats: SeatState) {
         let Some(boundary) = boundary else {
             return;
         };
+        seats.fault_step = self
+            .failing_step
+            .as_ref()
+            .map(|step| (step.start, step.end));
         if let Some(body) = self
             .defer_bodies
             .last_mut()

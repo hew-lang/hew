@@ -100,7 +100,6 @@ mod type_members;
 use self::type_members::DottedTypeMemberUse;
 mod types;
 mod util;
-mod var_self;
 mod visibility;
 
 #[cfg(any(test, feature = "test"))]
@@ -3267,7 +3266,6 @@ impl Checker {
             lambda_capture_depth: self.lambda_capture_depth.clone(),
             var_self_receiver: self.var_self_receiver.clone(),
             machine_body_owner: self.machine_body_owner.clone(),
-            var_self_hole_reports: self.var_self_hole_reports.clone(),
             lambda_captures: self.lambda_captures.clone(),
             lambda_capture_facts: self.lambda_capture_facts.clone(),
             reportable_imports: self.reportable_imports.clone(),

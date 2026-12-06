@@ -2049,7 +2049,6 @@ impl Checker {
                 //
                 // Evaluated after the RHS so `sock = take_from(sock)` still
                 // reports the read.
-                self.check_receiver_whole_at_assignment(&target.0, *op, &target_ty, span);
                 if op.is_none() {
                     let actual_first_store =
                         matches!(&target.0, Expr::Ident(name) if self.env.unassigned(*name));

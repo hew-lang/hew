@@ -1,5 +1,6 @@
-// A418: moving a field out of a var self receiver across an operation that can
-// fail is refused, naming the field and the operation.
+// Moving a field out of a var self receiver across a step that can fail is
+// refused at that step, naming the field: a failing var self method hands its
+// receiver back whole.
 #[resource]
 type Conn {
     fd: i64;
@@ -53,5 +54,6 @@ fn main() {
     println(holder.swap(2));
     println(holder.take_spare());
     holder.bump();
+    holder.touch(2);
     println(holder.conn.fd);
 }

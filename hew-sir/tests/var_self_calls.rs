@@ -1046,3 +1046,210 @@ fn main() -> i64 {
     }
     assert_eq!(checked, 2, "{}", hew_sir::dump_sir(&module));
 }
+
+/// The ownership refusal SIR gives `source`: its kind, the refused step's
+/// text and the labelled failing step's text.
+fn refusal(source: &str) -> (hew_sir::SirOwnershipError, String, Option<String>) {
+    let parsed = hew_parser::parse(source);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let checked = Checker::new(ModuleRegistry::new(Vec::new())).check_program(&parsed.program);
+    assert!(checked.errors.is_empty(), "{:?}", checked.errors);
+    let hir = lower_program_host_target(&parsed.program, &checked, &ResolutionCtx);
+    let lowered = lower_module(&hir.module, &checked);
+    let mut refusals = lowered.callable_statuses.iter().filter_map(|(_, status)| {
+        let SirLoweringStatus::Failed {
+            reason: hew_sir::SirLoweringError::Ownership { kind, step, .. },
+            span: Some(span),
+            ..
+        } = status
+        else {
+            return None;
+        };
+        Some((
+            *kind,
+            source[span.clone()].to_string(),
+            step.clone().map(|step| source[step].to_string()),
+        ))
+    });
+    let refused = refusals
+        .next()
+        .unwrap_or_else(|| panic!("no ownership refusal: {:?}", lowered.callable_statuses));
+    assert!(refusals.next().is_none(), "one refused callable");
+    refused
+}
+
+const HOLDER: &str = r"#[resource]
+type Conn {
+    fd: i64;
+}
+
+impl Conn {
+    fn close(consume self) {}
+    fn weight(self) -> i64 {
+        self.fd
+    }
+}
+
+type Holder {
+    conn: Conn;
+    count: i64;
+    spare: Option<Conn>;
+    items: Vec<i64>;
+    pool: Vec<Conn>;
+}
+
+fn work() -> i64 {
+    1
+}
+
+trait Touch {
+    fn touch(var self, divisor: i64) -> i64;
+}
+
+fn main() -> i64 {
+    var holder = Holder { conn: Conn { fd: 1 }, count: 0, spare: .Some(Conn { fd: 5 }), items: [4], pool: [Conn { fd: 6 }] };
+    holder.touch(2)
+}
+";
+
+fn touch(body: &str) -> String {
+    format!("{HOLDER}impl Touch for Holder {{ fn touch(var self, divisor: i64) -> i64 {{ {body} }} }}\n")
+}
+
+#[test]
+fn a_receiver_field_moved_out_is_refused_at_the_step_that_can_fail() {
+    for (body, step) in [
+        (
+            "let conn = self.conn; self.count = 8 / divisor; self.conn = conn; 0",
+            "8 / divisor",
+        ),
+        (
+            "let conn = self.conn; let n = work(); self.conn = conn; n",
+            "work()",
+        ),
+        (
+            "let conn = self.conn; let n = self.items[0]; self.conn = conn; n",
+            "self.items[0]",
+        ),
+        (
+            "let conn = self.conn; self.count += 1; self.conn = conn; 0",
+            "self.count += 1",
+        ),
+        // Releasing the replaced value can run an authored `close`.
+        (
+            "let conn = self.conn; self.spare = .Some(Conn { fd: 2 }); self.conn = conn; 0",
+            "self.spare = .Some(Conn { fd: 2 })",
+        ),
+        (
+            "let conn = self.conn; { let extra = Conn { fd: 3 }; } self.conn = conn; 0",
+            "{ let extra = Conn { fd: 3 }; }",
+        ),
+        (
+            "let conn = self.conn; let n = conn.weight(); self.conn = conn; n",
+            "conn.weight()",
+        ),
+        (
+            "let conn = self.conn; let label = f\"{divisor}\"; self.conn = conn; label.len()",
+            "divisor",
+        ),
+        // Clearing releases elements that can reach a `close`.
+        (
+            "let conn = self.conn; self.pool.clear(); self.conn = conn; 0",
+            "self.pool.clear()",
+        ),
+        // The step is the operation that can fail, not its statement.
+        (
+            "let c = self.conn; let n = c.fd + work(); self.conn = c; n",
+            "work()",
+        ),
+    ] {
+        let (kind, refused, labelled) = refusal(&touch(body));
+        assert_eq!(kind, hew_sir::SirOwnershipError::ReceiverHole, "{body}");
+        assert_eq!(refused, step, "{body}");
+        assert_eq!(labelled, None, "{body}");
+    }
+}
+
+#[test]
+fn a_receiver_kept_whole_where_steps_can_fail_lowers() {
+    for body in [
+        // Replaced before anything that can fail.
+        "let old = self.conn; self.conn = Conn { fd: divisor }; old.fd * 2",
+        // Fields stay in place.
+        "self.count += 1; self.conn.fd = self.conn.fd + work(); self.count",
+        // A runtime operation fails only where its contract says so.
+        "let conn = self.conn; self.count = self.items.len(); self.conn = conn; 0",
+        "let label = f\"{divisor}\"; let conn = self.conn; self.count = label.len(); self.conn = conn; 0",
+        "let conn = self.conn; self.items.clear(); self.conn = conn; 0",
+    ] {
+        lower(&touch(body));
+    }
+}
+
+#[test]
+fn a_receiver_hole_across_a_selected_display_is_refused_at_the_interpolation() {
+    for (parameter, argument) in [("Caption", "Caption {}"), ("i64", "3")] {
+        for suffix in ["", ":?"] {
+            let source = format!(
+                r#"#[resource]
+type Conn {{ fd: i64; }}
+impl Conn {{ fn close(consume self) {{}} }}
+type Caption {{}}
+impl Display for Caption {{ fn fmt(self) -> string {{ "caption" }} }}
+type Holder {{ conn: Conn; }}
+impl Holder {{
+    fn render(var self, caption: {parameter}) -> string {{
+        let conn = self.conn;
+        let label = f"{{caption{suffix}}}";
+        self.conn = conn;
+        label
+    }}
+}}
+fn main() -> i64 {{
+    var holder = Holder {{ conn: Conn {{ fd: 1 }} }};
+    holder.render({argument}).len()
+}}
+"#
+            );
+            let (kind, refused, _) = refusal(&source);
+            assert_eq!(kind, hew_sir::SirOwnershipError::ReceiverHole, "{source}");
+            // The step is the selected `Display` call on the interpolated value.
+            assert_eq!(refused, "caption", "{source}");
+            lower(
+                &source
+                    .replace("let conn = self.conn;\n        let label =", "let label =")
+                    .replace(
+                        "self.conn = conn;",
+                        "let conn = self.conn; self.conn = conn;",
+                    ),
+            );
+        }
+    }
+}
+
+#[test]
+fn a_receiver_field_a_deferred_action_leaves_unsettled_names_the_step_that_can_fail() {
+    let source = format!(
+        "{HOLDER}impl Touch for Holder {{ fn touch(var self, divisor: i64) -> i64 {{ \
+         defer {{ let c = self.conn; let n = divisor + 1; self.conn = c; self.count = n; }} 0 }} }}\n"
+    );
+    let (kind, refused, labelled) = refusal(&source);
+    assert_eq!(kind, hew_sir::SirOwnershipError::UnsettledSeat);
+    // The return has no step of its own: the refusal is the step that can fail.
+    assert_eq!(refused, "divisor + 1");
+    assert_eq!(labelled, None);
+}
+
+#[test]
+fn a_later_use_of_an_unsettled_local_labels_the_step_that_can_fail() {
+    let source = format!(
+        "{HOLDER}impl Touch for Holder {{ fn touch(var self, divisor: i64) -> i64 {{ \
+         var c = Conn {{ fd: 1 }}; \
+         let r = scope {{ let n = c.fd; let old = c; let v = 8 / divisor; c = old; n + v }} handle _ {{ -1 }}; \
+         r + c.fd }} }}\n"
+    );
+    let (kind, refused, labelled) = refusal(&source);
+    assert_eq!(kind, hew_sir::SirOwnershipError::UnsettledLocal);
+    assert_eq!(refused, "c.fd");
+    assert_eq!(labelled.as_deref(), Some("8 / divisor"));
+}

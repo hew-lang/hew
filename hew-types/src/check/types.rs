@@ -4182,8 +4182,6 @@ pub struct Checker {
     /// written bare inside it (§3.11.3); everywhere else they follow the
     /// variant spelling rule (D550).
     pub(super) machine_body_owner: Option<String>,
-    /// Operations already refused for a hole in the `var self` receiver.
-    pub(super) var_self_hole_reports: HashSet<SpanKey>,
     /// Captured variable types accumulated during lambda body checking.
     pub(super) lambda_captures: Vec<Ty>,
     /// Binding-accurate capture facts accumulated during lambda body checking.
@@ -4973,7 +4971,6 @@ impl Checker {
             lambda_capture_depth: None,
             var_self_receiver: None,
             machine_body_owner: None,
-            var_self_hole_reports: HashSet::new(),
             lambda_captures: Vec::new(),
             lambda_capture_facts: Vec::new(),
             reportable_imports: Vec::new(),

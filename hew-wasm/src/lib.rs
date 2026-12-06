@@ -307,10 +307,29 @@ pub fn document_symbols(source: &str) -> Result<String, JsValue> {
 /// # Errors
 ///
 /// Returns a JavaScript error if the semantic token list cannot be serialized.
-#[wasm_bindgen]
 pub fn semantic_tokens(source: &str) -> Result<String, JsValue> {
     export_json("semantic_tokens", || {
         Ok(analysis_tokens(source, &parse_and_type_check(source)))
+    })
+}
+
+/// Get semantic tokens for source using the supplied browser input files, so
+/// names from imported modules take the kinds `analyze` gives them.
+///
+/// # Errors
+///
+/// Returns a JavaScript error if an input is invalid or the token list cannot be serialized.
+#[wasm_bindgen(js_name = semantic_tokens)]
+pub fn semantic_tokens_with_inputs(
+    source: &str,
+    files: Option<js_sys::Map>,
+) -> Result<String, JsValue> {
+    let inputs = inputs::from_js(files).map_err(|error| JsValue::from_str(&error))?;
+    export_json("semantic_tokens", || {
+        Ok(analysis_tokens(
+            source,
+            &parse_and_type_check_with_inputs(source, inputs),
+        ))
     })
 }
 
@@ -1535,6 +1554,34 @@ mod tests {
             .map(|token| token.token_type)
             .collect::<Vec<_>>();
         assert_eq!(range, [hew_analysis::token_types::VARIABLE; 2]);
+    }
+
+    #[test]
+    fn semantic_tokens_read_imported_modules_as_analyze_does() {
+        let source = "import shapes;\nfn main() { let s = shapes.Square { side: 2 }; println(shapes.area(s)); }\n";
+        let inputs = || {
+            let mut inputs = hew_compile::SourceSet::in_memory();
+            inputs.insert(
+                "shapes.hew".to_string(),
+                "pub type Square { side: i64; }\npub fn area(s: Square) -> i64 { s.side * s.side }\n"
+                    .to_string(),
+            );
+            inputs
+        };
+        let analysis = run_analysis_with_inputs(source, inputs());
+        assert!(analysis.diagnostics.is_empty());
+        let tokens = analysis_tokens(source, &parse_and_type_check_with_inputs(source, inputs()));
+        assert_eq!(tokens, analysis.tokens);
+        // Without the sibling module the checker cannot resolve the import.
+        assert_ne!(
+            tokens,
+            analysis_tokens(source, &parse_and_type_check(source))
+        );
+        let square = tokens
+            .iter()
+            .find(|token| &source[token.start..token.start + token.length] == "Square")
+            .map(|token| token.token_type);
+        assert_eq!(square, Some(hew_analysis::token_types::TYPE));
     }
 
     #[test]

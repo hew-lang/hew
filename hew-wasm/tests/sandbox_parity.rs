@@ -1162,6 +1162,10 @@ fn deferred_ownership_matches_native() {
             source_rel: "tests/core-acceptance/cases/actor-field-empty-on-some-paths.hew",
         },
         ParityCase {
+            test_name: "actor-field-scrutinee-take",
+            source_rel: "tests/core-acceptance/cases/actor-field-scrutinee-take.hew",
+        },
+        ParityCase {
             test_name: "var-self-field-empty-on-some-paths",
             source_rel: "tests/core-acceptance/cases/var-self-field-empty-on-some-paths.hew",
         },

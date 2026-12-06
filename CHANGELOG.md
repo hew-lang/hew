@@ -37,6 +37,14 @@
   `while issue(i).id < 2 { … }` compiles where it failed inside the
   compiler. A temporary created on one side of `&&`, `||`, an `if` or a
   `match` arm is released where the paths meet.
+- A `match`, `if let` or `while let` over an actor state field reads it as
+  it reads a local: an arm that binds a payload by value takes the field on
+  that arm's path, where it read through a loan. `match slot { .Some(c) =>
+take(c), .None => -1 }` compiles where it was refused, and an arm that
+  only reads, as in `.Some(c) => c.id`, now leaves the field empty and is
+  refused where the turn ends. Put the payload back in the arm:
+  `.Some(c) => { let n = c.id; slot = .Some(c); n }`, or test without
+  binding with `.Some(_)`.
 - An enum that a `match` only tests stays with its owner and is released
   where the owner ends, not at the end of the `match`. After
   `match o { .Some(_) => println("has"), .None => {} } println("after");`

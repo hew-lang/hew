@@ -465,8 +465,10 @@ impl Checker {
     }
 
     /// Whether this body owns the place `root.path` names, so an arm may take
-    /// it: not a borrowed receiver or parameter, an actor state field or a
-    /// closure capture. Over those the arm's names read through the loan.
+    /// it: not a borrowed receiver or parameter or a closure capture. Over
+    /// those the arm's names read through the loan. An actor state field is
+    /// owned by its handler like a local (D634(4)); a take leaves it empty
+    /// until the arm refills it.
     pub(super) fn owns_scrutinee_place(
         &self,
         root: hew_parser::ast::Ident,
@@ -479,7 +481,6 @@ impl Checker {
             && !binding.is_mutable
             && binding.parameter_ownership == crate::env::ParameterOwnership::Borrow;
         !(borrowed_receiver
-            || self.actor_field_binding_ids.contains_key(&binding.id)
             || self.is_current_closure_capture(root)
             || self.env.place_borrows_parameter(root, path))
     }

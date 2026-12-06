@@ -1,0 +1,86 @@
+// An actor state field used as a `match` or `if let` scrutinee reads as a
+// local does: the match borrows to test, and an arm that binds a payload by
+// value takes the field on that arm's path. A peek refills the field in the
+// arm; a test-only arm leaves it where it is.
+
+#[resource]
+type Conn {
+    id: i64;
+}
+
+impl Conn {
+    fn close(consume self) {
+        println(f"close {self.id}");
+    }
+}
+
+fn take(consume c: Conn) -> i64 {
+    c.id
+}
+
+actor Booth {
+    var slot: Option<Conn>;
+
+    receive fn drain() -> i64 {
+        let n = match slot {
+            .Some(c) => take(c),
+            .None => -1,
+        };
+        slot = .Some(Conn { id: 9 });
+        n
+    }
+
+    receive fn peekid() -> i64 {
+        match slot {
+            .Some(c) => {
+                let n = c.id;
+                slot = .Some(c);
+                n
+            },
+            .None => -1,
+        }
+    }
+
+    receive fn look() -> i64 {
+        match slot {
+            .Some(_) => 1,
+            .None => 0,
+        }
+    }
+
+    receive fn swap(id: i64) -> i64 {
+        if let .Some(c) = slot {
+            slot = .Some(Conn { id: id });
+            return take(c);
+        }
+        slot = .Some(Conn { id: id });
+        -1
+    }
+}
+
+fn main() {
+    let b = spawn Booth { slot: .Some(Conn { id: 1 }) };
+    match b.peekid() {
+        .Ok(v) => println(v),
+        .Err(_) => println("failed"),
+    }
+    match b.look() {
+        .Ok(v) => println(v),
+        .Err(_) => println("failed"),
+    }
+    match b.drain() {
+        .Ok(v) => println(v),
+        .Err(_) => println("failed"),
+    }
+    match b.swap(12) {
+        .Ok(v) => println(v),
+        .Err(_) => println("failed"),
+    }
+    match b.drain() {
+        .Ok(v) => println(v),
+        .Err(_) => println("failed"),
+    }
+    stop(b);
+    stopped(b);
+    println("done");
+}

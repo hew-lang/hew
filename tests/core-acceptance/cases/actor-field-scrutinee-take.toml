@@ -1,0 +1,10 @@
+[[case]]
+id = "actor-field-scrutinee-take"
+intent = "An actor state field as a `match` or `if let` scrutinee reads as a local: test-only arms borrow, a by-value arm takes the field on its path, and a refill in the arm keeps it full."
+source = "cases/actor-field-scrutinee-take.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "1\n1\nclose 1\n1\nclose 9\n9\nclose 12\n12\nclose 9\ndone\n"
+exit = 0

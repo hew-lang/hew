@@ -27,7 +27,16 @@ fn seat_and_label(consume o: Seat, s: string) -> i64 { take(o) + s.len() }
 
 actor Keeper {
     var held: Option<Seat>;
-    receive fn number() -> i64 { match held { .Some(s) => s.number, .None => -1 } }
+    receive fn number() -> i64 {
+        match held {
+            .Some(s) => {
+                let n = s.number;
+                held = .Some(s);
+                n
+            },
+            .None => -1,
+        }
+    }
 }
 
 actor Sink {

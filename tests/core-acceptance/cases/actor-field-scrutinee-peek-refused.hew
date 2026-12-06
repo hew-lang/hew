@@ -1,0 +1,35 @@
+// An arm that binds an actor field's payload by value takes the field, as it
+// does a local's. Unless the arm refills it, the turn ends with the field
+// empty, which is refused.
+
+#[resource]
+type Conn {
+    id: i64;
+}
+
+impl Conn {
+    fn close(consume self) {
+        println(f"close {self.id}");
+    }
+}
+
+actor Booth {
+    var slot: Option<Conn>;
+
+    receive fn peekid() -> i64 {
+        match slot {
+            .Some(c) => c.id,
+            .None => -1,
+        }
+    }
+}
+
+fn main() {
+    let b = spawn Booth { slot: .Some(Conn { id: 1 }) };
+    match b.peekid() {
+        .Ok(v) => println(v),
+        .Err(_) => println("failed"),
+    }
+    stop(b);
+    stopped(b);
+}

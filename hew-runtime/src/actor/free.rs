@@ -961,6 +961,22 @@ pub unsafe extern "C" fn hew_actor_free(actor: *mut HewActor) -> c_int {
     unsafe { hew_actor_free_inner(actor) }
 }
 
+/// An actor that frees itself cannot wait for its own end. Hand the
+/// allocation back to the runtime: the end under way retires it, and the
+/// release of the last reference, the running turn's included, frees it.
+fn hand_back_self(a: &HewActor) {
+    live_actors::mark_runtime_owned(a);
+    let ended = actor_free_state_is_quiescent(a.actor_state.load(Ordering::Acquire))
+        && (!a.terminate_called.load(Ordering::Acquire)
+            || a.terminate_finished.load(Ordering::Acquire));
+    if ended {
+        // Its end finished before the hand-back, so nothing else retires it.
+        // SAFETY: terminal cleanup has finished and the caller's turn keeps
+        // the actor live.
+        unsafe { retire_terminal_runtime_actor(a) };
+    }
+}
+
 unsafe fn hew_actor_free_inner(actor: *mut HewActor) -> c_int {
     if actor.is_null() {
         crate::set_last_error("hew_actor_free: null actor pointer");
@@ -973,24 +989,11 @@ unsafe fn hew_actor_free_inner(actor: *mut HewActor) -> c_int {
     if hew_actor_self() == actor {
         let state = a.actor_state.load(Ordering::Acquire);
         if state == HewActorState::Stopping as i32 || actor_free_state_is_quiescent(state) {
-            if !live_actors::is_actor_live_with_id(a.id, actor) {
-                // Retirement already gave reclamation to the outer finalizer.
-                return 0;
+            if live_actors::is_actor_live_with_id(a.id, actor) {
+                hand_back_self(a);
             }
-            // The actor cannot wait for its own end. Hand the allocation back
-            // to the runtime: the end under way retires it, and the release
-            // of the last reference, the running turn's included, frees it.
-            live_actors::mark_runtime_owned(a);
-            let ended = actor_free_state_is_quiescent(a.actor_state.load(Ordering::Acquire))
-                && (!a.terminate_called.load(Ordering::Acquire)
-                    || a.terminate_finished.load(Ordering::Acquire));
-            if ended {
-                // Its end finished before the hand-back, so nothing else
-                // retires it.
-                // SAFETY: terminal cleanup has finished and the caller's turn
-                // keeps the actor live.
-                unsafe { retire_terminal_runtime_actor(a) };
-            }
+            // Otherwise retirement already gave reclamation to the outer
+            // finalizer.
             return 0;
         }
         crate::set_last_error("hew_actor_free: current actor is still dispatching");

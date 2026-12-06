@@ -518,6 +518,17 @@ impl SupervisorTeardown {
             .all(|completion| completion.is_settled())
     }
 
+    /// Whether a stall left a retiring incarnation behind, such as a nested
+    /// tree another stop drove: this tree is left behind with it.
+    fn retiring_left(&self) -> bool {
+        // SAFETY: the claim keeps `sup` live.
+        unsafe { &(*self.sup).roster }
+            .lock_or_recover()
+            .retiring_children
+            .iter()
+            .any(|completion| completion.is_left())
+    }
+
     fn step(&mut self, stage: Stage) -> Move {
         match stage {
             Stage::SelfActor => {
@@ -602,7 +613,7 @@ impl SupervisorTeardown {
             Stage::Retiring => {
                 if !self.retiring_finished() {
                     Move::Wait(Stage::Retiring, false)
-                } else if self.left_child {
+                } else if self.left_child || self.retiring_left() {
                     // The tree is left behind as its child is: whatever waits
                     // for its end, a parent's teardown included, goes on.
                     self.control().leave_terminal();

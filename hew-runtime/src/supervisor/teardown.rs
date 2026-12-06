@@ -529,14 +529,24 @@ impl SupervisorTeardown {
             }
             // A sibling the interrupted group restart still stops: a stuck
             // stop hook is cut, and one whose cleanup still waits after that
-            // hands the tree back with the group.
+            // is left with the roster for runtime cleanup while the other
+            // children stop.
             Stage::Constructor(group)
-                if group.construction.is_none()
-                    && group.stopping.iter().any(child_stop::ChildStop::can_stall) =>
+                if group.construction.is_none() && !group.stopping.is_empty() =>
             {
                 if let Some(_escalation) = crate::program_end::report_stop_stall() {
-                    for stop in &mut group.stopping {
-                        stop.stall();
+                    if group.stopping.iter().any(child_stop::ChildStop::can_stall) {
+                        for stop in &mut group.stopping {
+                            stop.stall();
+                        }
+                    } else {
+                        let mut left = PendingGroupRestart::new(self.sup);
+                        left.stopping = std::mem::take(&mut group.stopping);
+                        // SAFETY: the claim keeps `sup` live.
+                        unsafe { &(*self.sup).roster }
+                            .lock_or_recover()
+                            .pending_group_restart = Some(left);
+                        self.left_child = true;
                     }
                 }
                 true

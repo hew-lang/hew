@@ -739,7 +739,10 @@ impl Checker {
     ) {
         use hew_parser::ast::CompoundAssignOp as Op;
         let resolved = self.normalize_for_use(target_ty);
-        let arithmetic = matches!(op, Op::Add | Op::Subtract | Op::Multiply | Op::Divide);
+        let arithmetic = matches!(
+            op,
+            Op::Add | Op::Subtract | Op::Multiply | Op::Divide | Op::Modulo
+        );
         if !arithmetic && matches!(resolved, Ty::IntLiteral { .. }) {
             self.require_integer_class(target_ty, span);
         }
@@ -756,22 +759,15 @@ impl Checker {
         if admitted {
             return;
         }
-        let message = format!(
-            "cannot apply `{}=` to `{}`",
-            op.binary(),
-            resolved.user_facing()
+        self.report_error(
+            TypeErrorKind::BinaryOperandTypes,
+            span,
+            format!(
+                "cannot apply `{}=` to `{}`",
+                op.binary(),
+                resolved.user_facing()
+            ),
         );
-        if op == Op::Modulo && (resolved.is_float() || self.is_numeric_parameter(&resolved)) {
-            let hint = self.remainder_hint(&resolved, &resolved, true);
-            self.report_error_with_suggestions(
-                TypeErrorKind::BinaryOperandTypes,
-                span,
-                message,
-                vec![hint],
-            );
-        } else {
-            self.report_error(TypeErrorKind::BinaryOperandTypes, span, message);
-        }
     }
 
     /// `x op= v` on a `duration`, `instant` or `timestamp` stores `x op v`

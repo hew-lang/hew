@@ -20,6 +20,8 @@ fn split_cost<T: Num>(price: T) -> T {
     total / 2
 }
 
+fn remainder<T: Num>(a: T, b: T) -> T { a % b }
+
 fn smaller<T: PartialOrd + Clone>(a: T, b: T) -> T {
     if a < b { a.clone() } else { b.clone() }
 }
@@ -38,6 +40,12 @@ fn main() {
     let cents: u8 = split_cost(6);
     let price: f64 = split_cost(6);
     println(f"{cents} {price}");
+    println(f"{remainder(7, 3)} {remainder(7.5, 2.0)} {remainder(-7.5, 2.0)}");
+    var wrapped: f64 = 9.25;
+    wrapped %= 4.0;
+    let spelled: f32 = 5.5;
+    let literal: f64 = 10 % 4;
+    println(f"{wrapped} {spelled % 2.0} {literal}");
     let a = RankedLabel { rank: 2, label: "second" };
     let b = RankedLabel { rank: 1, label: "first" };
     println(smaller(a, b).label);

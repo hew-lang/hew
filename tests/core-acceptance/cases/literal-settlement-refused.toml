@@ -37,11 +37,3 @@ line = 34
 [[case.expected.diagnostics]]
 code = "Mismatch"
 line = 40
-
-[[case.expected.diagnostics]]
-code = "E_BINARY_OPERAND_TYPES"
-line = 43
-
-[[case.expected.diagnostics]]
-code = "E_BINARY_OPERAND_TYPES"
-line = 45

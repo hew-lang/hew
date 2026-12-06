@@ -1220,28 +1220,26 @@ fn main() {
 }
 
 #[test]
-fn float_remainder_is_refused_with_its_library_replacement() {
-    for (source, needle) in [
-        ("fn f(x: f64) -> f64 { x % 2.0 }", "x % 2.0"),
-        ("fn f() -> f64 { let x = 7.5; x % 2 }", "x % 2"),
-        ("fn f(x: f64) { var y = x; y %= 2.0; }", "y %= 2.0"),
-        ("fn f(x: f32) -> f32 { x % 2.0 }", "x % 2.0"),
-        ("fn f<T: Num>(x: T, y: T) -> T { x % y }", "x % y"),
-        ("fn f<T: Num>(x: T) { var y = x; y %= x; }", "y %= x"),
+fn remainder_applies_to_floats_and_num_parameters() {
+    for source in [
+        "fn f(x: f64) -> f64 { x % 2.0 }",
+        "fn f() -> f64 { let x = 7.5; x % 2 }",
+        "fn f(x: f64) { var y = x; y %= 2.0; }",
+        "fn f(x: f32) -> f32 { x % 2.0 }",
+        "fn f<T: Num>(x: T, y: T) -> T { x % y }",
+        "fn f<T: Num>(x: T) { var y = x; y %= x; }",
+        "fn f(x: i64) -> i64 { let k = 7; x % k }",
     ] {
         let output = check_source(source);
-        let start = source.find(needle).unwrap();
-        let [error] = output.errors.as_slice() else {
-            panic!("{source}: {:#?}", output.errors)
-        };
-        assert_eq!(error.kind, TypeErrorKind::BinaryOperandTypes, "{source}");
-        assert_eq!(error.span.start, start, "{source}");
-        // The hint's replacement is compiled and run by
-        // `float_remainder_hint_computes_the_remainder` in hew-cli.
-        assert_eq!(error.suggestions.len(), 1, "{source}: {error:#?}");
+        assert!(output.errors.is_empty(), "{source}: {:#?}", output.errors);
     }
-    let integer = check_source("fn f(x: i64) -> i64 { let k = 7; x % k }");
-    assert!(integer.errors.is_empty(), "{:#?}", integer.errors);
+    // Untyped literal remainder in a float context computes in floating point.
+    let source = "fn f() -> f64 { let t: f64 = 10 % 4; t }";
+    let output = check_source(source);
+    assert!(output.errors.is_empty(), "{:#?}", output.errors);
+    let start = source.find("10 % 4").unwrap();
+    let span = start..start + "10 % 4".len();
+    assert_eq!(output.expr_types[&SpanKey::from(&span)], Ty::F64);
 }
 
 #[test]

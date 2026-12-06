@@ -1,13 +1,11 @@
 //! @name Float Division
 //! @description Divide floating-point numbers and take their remainder
 
-import std.math;
-
 fn main() {
     let x: f64 = 10.0;
     let y: f64 = 4.0;
     println(f"quotient {x / y}");
-    println(f"remainder {math.fmod(x, y)}");
+    println(f"remainder {x % y}");
     let half: f64 = 9 / 2;
     println(f"half of nine {half}");
     let scaled: f64 = x / y * 3.0;

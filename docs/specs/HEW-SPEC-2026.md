@@ -9482,18 +9482,17 @@ from an immutable literal and `x` is `i64`, `n + x` widens `n` and adds at
 the width of the operation. Unary operations and methods use the binding's
 settled width. A destination of another width requires a cast on their result.
 
-For numeric operands, bitwise operations, shifts, remainder, wrapping
-arithmetic, integer methods, range bounds, indexes and integer literal
-patterns require an integer type. This applies to open literals in a
+For numeric operands, bitwise operations, shifts, wrapping arithmetic,
+integer methods, range bounds, indexes and integer literal patterns require an
+integer type. This applies to open literals in a
 floating-point context. For example, `let x: f64 = 1 << 3;` requires an
 explicit conversion, as in `let x: f64 = (1 << 3) as f64;`.
 
-Numeric remainder requires integer operands even when both have an explicit
-type. A `T: Num` bound admits floats and cannot establish this requirement.
-The float remainder is the library function `math.fmod(x, y)`, which
-truncates the quotient toward zero and takes the sign of `x`. It takes `f64`
-operands, so an `f32` remainder is `math.fmod(x as f64, y as f64) as f32`.
-The `duration % duration` overload is defined in §12.3. A literal pattern's
+Remainder applies to integers, floats and a `T: Num` parameter. A float
+remainder truncates the quotient toward zero and takes the sign of the
+dividend, so `7.5 % 2.0` is `1.5` and `-7.5 % 2.0` is `-1.5`; untyped literal
+remainder in a float context is float remainder, so `let t: f64 = 10 % 4;`
+gives `2.0`. The `duration % duration` overload is defined in §12.3. A literal pattern's
 value must fit its scrutinee's settled type, including a field or variant
 payload.
 
@@ -9662,7 +9661,7 @@ The methods `.try_to_i8()`, `.try_to_i16()`, `.try_to_i32()`, `.try_to_i64()`, `
 13. Logical OR: `||`
 14. Range: `..`, `..=`. A range's bounds are integers, which meet at one type as an arithmetic operator's operands do (§12.1, Numeric conversions); a `char`, float, generic type parameter or other bound is an error, so `'a'..='e'` and `1.0..2.5` are not range values, although `'a'..='z'` is a range pattern (§12.12). Bounded integer ranges are ordinary `Range<T>` values that can be stored, passed to functions and iterated. `.rev()` and `.step_by(positive_step)` transform their selected sequence in source order. The `.start` and `.end` properties expose the original bounds and are read-only; construct a new range to change its bounds. Open endpoints are admitted for range selectors, including indexing and string `get(range)`. At the start of a literal item, `..expr` is the spread of §3.1
 15. Coalescing: `??`
-16. Assignment: `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`. A compound assignment `x op= v` stores `x op v` in `x`: its operands meet as an operator's do (§12.1, Numeric conversions), so `v` may be a narrower integer of `x`'s signedness, or an `f32` where `x` is an `f64`, and the result must have `x`'s type. It applies to these targets: every operator to an integer; `+=`, `-=`, `*=` and `/=` to a float; `&=`, `|=` and `^=` to a `bool`; and `+=` alone to a `string` or `bytes`. On a `duration`, `instant` or `timestamp` an operator applies when `x op v` is defined for the two types (§12.3) and gives `x`'s type: `d += 1s`, `d %= 1s`, `d *= 2` and `d /= 2` on a `duration`, and `t += 5ms` and `t -= 5ms` on an `instant` or `timestamp`; `d *= 2s` and `d /= 2s` are refused, since `d * 2s` has no meaning and `d / 2s` is an `i64`. Any other target is refused at compile time
+16. Assignment: `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`. A compound assignment `x op= v` stores `x op v` in `x`: its operands meet as an operator's do (§12.1, Numeric conversions), so `v` may be a narrower integer of `x`'s signedness, or an `f32` where `x` is an `f64`, and the result must have `x`'s type. It applies to these targets: every operator to an integer; `+=`, `-=`, `*=`, `/=` and `%=` to a float; `&=`, `|=` and `^=` to a `bool`; and `+=` alone to a `string` or `bytes`. On a `duration`, `instant` or `timestamp` an operator applies when `x op v` is defined for the two types (§12.3) and gives `x`'s type: `d += 1s`, `d %= 1s`, `d *= 2` and `d /= 2` on a `duration`, and `t += 5ms` and `t -= 5ms` on an `instant` or `timestamp`; `d *= 2s` and `d /= 2s` are refused, since `d * 2s` has no meaning and `d / 2s` is an `i64`. Any other target is refused at compile time
 
 > **Prefix operators and casts:** a prefix operator applies before `as`, so `-x as i64` is `(-x) as i64`, `-1.5 as u32` is `(-1.5) as u32`, and `!flag as i32` is `(!flag) as i32`. Postfix forms still bind first: `-v.len() as i32` is `(-(v.len())) as i32`. A cast applies to the operand next to it, so `a * b as i64` is `a * (b as i64)`. Write `-(x as i64)` to negate after widening: with `x: i8 = -128`, `-x as i64` traps on the `i8` negation while `-(x as i64)` yields `128`.
 

@@ -11,13 +11,8 @@
   `let q = n / 2;` is also `3.5`. To keep integer division, annotate the
   binding and cast its float uses: `let n: i64 = 7;` and
   `let half: f64 = (n / 2) as f64;`.
-- `%` and `%=` require integer operands. A float remainder is
-  `math.fmod(x, y)`, which truncates toward zero and keeps the dividend's
-  sign as `%` did; an `f32` remainder is
-  `math.fmod(x as f64, y as f64) as f32`. A generic `T: Num` body cannot use `%`, since `Num`
-  admits floats.
-- Integer-only expressions such as `1 << 3`, `7 % 2` and `~3` require an
-  explicit cast in a float context.
+- Integer-only expressions such as `1 << 3` and `~3` require an explicit
+  cast in a float context.
 - A `var self` method's deferred actions run before its receiver returns to
   the caller, so the caller sees what they write, on return and when the
   method fails. With

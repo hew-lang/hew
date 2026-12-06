@@ -40,10 +40,6 @@ fn negation_width() -> i64 {
     -k
 }
 
-fn float_remainder(x: f64, y: f64) -> f64 { x % y }
-
-fn generic_remainder<T: Num>(x: T) -> T { x % 2 }
-
 fn main() {
     patterns();
     pattern_class();
@@ -51,6 +47,4 @@ fn main() {
     mixed();
     println(method_width());
     println(negation_width());
-    println(float_remainder(7.0, 2.0));
-    println(generic_remainder(7));
 }

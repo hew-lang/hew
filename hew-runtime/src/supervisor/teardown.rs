@@ -603,6 +603,9 @@ impl SupervisorTeardown {
                 if !self.retiring_finished() {
                     Move::Wait(Stage::Retiring, false)
                 } else if self.left_child {
+                    // The tree is left behind as its child is: whatever waits
+                    // for its end, a parent's teardown included, goes on.
+                    self.control().leave_terminal();
                     Move::HandBack("supervisor teardown left a child that could not end")
                 } else {
                     Move::Finished
@@ -977,15 +980,15 @@ impl crate::wake::scheduled::ReadyWork for TeardownTask {
                     return;
                 }
                 // What it waits for changed without an edge of its own.
-                Some(TeardownPoll::Waiting { moved: true }) => continue,
+                Some(TeardownPoll::Waiting { moved: true }) => {}
                 Some(TeardownPoll::Waiting { moved: false }) => {
                     if self.ready.finish(false) {
                         // Notified while it looked: look again.
                         self.ready.begin();
-                        continue;
+                    } else {
+                        crate::program_end::park_until_edge(self, edge);
+                        return;
                     }
-                    crate::program_end::park_until_edge(self, edge);
-                    return;
                 }
             }
         }

@@ -497,6 +497,12 @@ impl SupervisorControl {
         self.completion.finish(0);
     }
 
+    /// A stall left the tree behind: release every waiter for its end. The
+    /// tree goes back to runtime cleanup, which may still reclaim it.
+    pub(crate) fn leave_terminal(&self) {
+        self.completion.leave();
+    }
+
     /// The running child invocation's cancellation registration.
     pub(crate) fn construction(
         &self,

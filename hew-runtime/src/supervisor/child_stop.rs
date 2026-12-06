@@ -143,9 +143,10 @@ impl ChildStop {
                 // SAFETY: the holder owns the detached child until its stop
                 // ends.
                 let child = unsafe { &*self.child };
-                actor_is_supervisor_quiescent(self.child)
-                    && !(child.terminate_called.load(Ordering::Acquire)
-                        && !child.terminate_finished.load(Ordering::Acquire))
+                // No terminate callback is still running.
+                let callback_done = !child.terminate_called.load(Ordering::Acquire)
+                    || child.terminate_finished.load(Ordering::Acquire);
+                callback_done && actor_is_supervisor_quiescent(self.child)
             },
             |completion| completion.is_finished(),
         )

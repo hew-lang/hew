@@ -56,7 +56,8 @@ impl ProgramStop {
     }
 
     /// Run the order to its end on this thread. True when every actor ended;
-    /// false when a stall left one behind, or nothing could move at all.
+    /// false when a stall left one behind, a tree went back to runtime
+    /// cleanup, or nothing could move at all.
     pub(crate) fn run(mut self) -> bool {
         loop {
             let edge = super::EdgeSample::take();
@@ -97,7 +98,7 @@ impl ProgramStop {
                         self.confirmed = false;
                         self.stage = next;
                     } else if self.confirmed {
-                        return Some(self.left.is_empty());
+                        return Some(self.returned.is_empty() && !Self::any_left());
                     } else {
                         self.stage = Stage::Confirm;
                     }
@@ -191,6 +192,20 @@ impl ProgramStop {
     fn root_stop_under_way(roots: &[crate::supervisor::roots::TakenSupervisorRoot]) -> bool {
         let held = roots.iter().filter(|root| root.holds_lease()).count();
         crate::lifetime::local_handles::current_supervisor_teardown_leases() > held
+    }
+
+    /// Whether a stall left an actor behind anywhere: in this order, in a
+    /// supervisor's stop or in a group restart it interrupted. Such an actor
+    /// is never freed.
+    fn any_left() -> bool {
+        crate::lifetime::live_actors::snapshot_live_incarnations()
+            .into_iter()
+            .filter_map(crate::lifetime::live_actors::pin_incarnation)
+            .any(|pin| {
+                pin.actor()
+                    .native_completion()
+                    .is_some_and(|completion| completion.is_left())
+            })
     }
 
     fn unfinished(&self, selection: StopSelection) -> Vec<ActorIncarnation> {

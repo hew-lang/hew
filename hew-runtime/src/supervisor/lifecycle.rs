@@ -1642,8 +1642,9 @@ pub(crate) mod tests {
             let started = Instant::now();
             hew_supervisor_stop(sup);
 
+            // The stop cancels the backoff; the timer lets go on its own.
             assert!(
-                started.elapsed() < Duration::from_secs(2),
+                timers.wait_for_drain(started + Duration::from_secs(2)),
                 "public stop must interrupt a long restart backoff"
             );
             assert_eq!(timers.pending_for_test(), 0);

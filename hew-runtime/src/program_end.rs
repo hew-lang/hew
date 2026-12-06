@@ -159,6 +159,9 @@ struct State {
     deadline_timer: Option<HewTimerHandle>,
     /// A stall was reported. A program reports one: it then ends.
     stall_reported: bool,
+    /// A due deadline cut the program's work: what it left, an armed restart
+    /// included, is the stop order's to end.
+    cut: bool,
     /// Sticky observers that reached a suspension after expiry on a native
     /// worker. The cut publishes cancellation before releasing their readiness.
     #[cfg(not(target_arch = "wasm32"))]
@@ -181,6 +184,7 @@ impl State {
             stage: Stage::Running,
             deadline_timer: None,
             stall_reported: false,
+            cut: false,
             #[cfg(not(target_arch = "wasm32"))]
             cut_observers: Vec::new(),
         }
@@ -282,6 +286,11 @@ struct Parked {
 
 static PARKED: Mutex<Vec<Parked>> = Mutex::new(Vec::new());
 
+/// The progress stamp the last idle-point wake reaches once each waiter it
+/// woke has looked again. The driver counts every pick as a step, so those
+/// looks move the stamp themselves; up to here, nothing else moved.
+static LOOKED_AGAIN: AtomicU64 = AtomicU64::new(0);
+
 /// Park `waiter` until the next idle edge. `edge` was sampled before the
 /// waiter last looked, so an edge raised since then wakes it at once.
 /// Once no worker is left to run it, the waiter runs again at once, to the
@@ -315,10 +324,20 @@ fn wake_parked(stale_only: bool) -> bool {
         }
         if stale_only {
             let now = crate::platform::executor::progress_stamp();
-            let (stale, current) = std::mem::take(&mut *parked)
+            if now <= LOOKED_AGAIN.load(Ordering::Acquire) {
+                // Only the waiters' own looks ran since the last wake.
+                return false;
+            }
+            let (stale, current): (Vec<Parked>, Vec<Parked>) = std::mem::take(&mut *parked)
                 .into_iter()
                 .partition(|entry| entry.stamp != now);
             *parked = current;
+            let looks = if crate::driver::active() {
+                stale.len() as u64
+            } else {
+                0
+            };
+            LOOKED_AGAIN.store(now + looks, Ordering::Release);
             stale
         } else {
             std::mem::take(&mut *parked)
@@ -853,6 +872,7 @@ pub(crate) fn run_cut() {
         let mut state = lock();
         debug_assert_eq!(state.stage, Stage::Cutting);
         state.stage = if ended { Stage::Ended } else { Stage::Running };
+        state.cut = ended;
         #[cfg(not(target_arch = "wasm32"))]
         {
             observers = std::mem::take(&mut state.cut_observers);
@@ -913,6 +933,9 @@ pub(crate) fn finish_root() {
             }
             state.admission
         };
+        if lock().cut {
+            return;
+        }
         if !crate::platform::executor::program_work_remains() {
             // A concurrent Close can turn parked observers into runnable work
             // across the census. Sample that work after all wakes publish.

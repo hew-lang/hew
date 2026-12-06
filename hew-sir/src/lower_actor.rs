@@ -939,7 +939,6 @@ impl Builder<'_, '_> {
         &mut self,
         expression: &HirExpr,
     ) -> Result<ValueId, SirLoweringError> {
-        let retained = self.owned_live.clone();
         let mut loans = Vec::new();
         let value = match self.prepare_actor_request(expression, Some(&mut loans))? {
             ActorRequestPreparation::Diverged(value) => Ok(value),
@@ -957,7 +956,6 @@ impl Builder<'_, '_> {
                 &loans,
             ),
         }?;
-        self.destroy_actor_temporaries(retained, Some(value))?;
         Ok(value)
     }
 
@@ -972,8 +970,6 @@ impl Builder<'_, '_> {
                     retained.insert(value, ty.clone());
                 }
             }
-            // Borrowing the target does not transfer a copied handle. Its
-            // temporary owner ends here, before normal and recovery paths join.
             self.destroy_live_since(&retained)?;
         }
         Ok(())
@@ -1303,7 +1299,6 @@ impl Builder<'_, '_> {
                 return self.lower_actor_construction(expression, &args[..args.len() - defaults]);
             }
         }
-        let retained = self.owned_live.clone();
         let (operation, sources, argument_order) = self.actor_arguments(expression)?;
         let signature = self.actor_signature(&operation)?;
         let mut values = Vec::new();
@@ -1356,6 +1351,9 @@ impl Builder<'_, '_> {
             }
             values.push(value);
         }
+        // Argument temporaries end with their evaluation (D634(2)); the
+        // copies and configuration values made below are this operation's.
+        let retained = self.owned_live.clone();
         // The supervisor's policy first, then each child's override, each
         // evaluated once. Every child with an effective policy then receives
         // its `(initial, maximum)` pair in declaration order.

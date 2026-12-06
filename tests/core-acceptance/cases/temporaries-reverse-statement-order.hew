@@ -1,6 +1,6 @@
 // Temporaries within one statement are released at its end in reverse order
-// of creation. Calls, operators and f-string pieces do not release their
-// argument temporaries when they return.
+// of creation. Calls, operators, f-string pieces and actor asks do not release
+// their argument temporaries when they return.
 
 #[resource]
 type Ticket {
@@ -21,6 +21,12 @@ fn sum(a: i64, b: i64) -> i64 {
     a + b
 }
 
+actor Calc {
+    receive fn twice(n: i64) -> i64 {
+        n * 2
+    }
+}
+
 fn main() {
     let a = issue(1).id + issue(2).id;
     println(f"a {a}");
@@ -32,4 +38,12 @@ fn main() {
     println(f"s {s}");
     let t = sum(sum(issue(9).id, 1), issue(10).id);
     println(f"t {t}");
+    let calc = spawn Calc;
+    let d = match calc.twice(issue(11).id) {
+        .Ok(v) => v + issue(12).id,
+        .Err(_) => -1,
+    };
+    println(f"d {d}");
+    stop(calc);
+    stopped(calc);
 }

@@ -80,8 +80,9 @@ pub(crate) struct RoleState {
     latest: Option<NativeWaitTarget>,
     /// A role request waiting for the incarnation that returns.
     held: Option<EndCause>,
-    /// The occupant's end was requested; its ruling follows that request.
-    requested: bool,
+    /// The cause of the requested end of the occupant; its ruling follows
+    /// that request.
+    requested: Option<EndCause>,
     /// The record of the occupant's own fault, once ruled.
     fault: Option<u64>,
     /// Faults that may take the role, until each settles: its own, and those
@@ -108,7 +109,7 @@ impl RoleState {
             last: None,
             latest: None,
             held: None,
-            requested: false,
+            requested: None,
             fault: None,
             pending: Vec::new(),
             ended: None,
@@ -177,10 +178,14 @@ impl RoleState {
         self.fault
     }
 
-    /// Whether the occupant's end was requested, so its ruling follows that
-    /// request rather than a fault that came after it.
-    pub(crate) fn requested(&self) -> bool {
-        self.requested
+    /// Whether the occupant's requested end is one its restart kind does not
+    /// bring back, so the supervisor declines the restart whatever ended it.
+    /// A request ruled gone only by a spent budget is not: the supervisor's
+    /// own budget check gives up on it.
+    pub(crate) fn declined(&self) -> bool {
+        self.requested.is_some_and(|cause| {
+            self.request_ruling(cause) != Ruling::Returning(ChildSlotReason::Restarting)
+        })
     }
 
     fn gone(&self) -> Ruling {
@@ -288,13 +293,13 @@ pub(crate) fn rule(state: &mut RoleState, event: Event) -> Effects {
             if !state.occupant.as_ref().is_some_and(|held| held.is(&target)) {
                 return effects;
             }
-            if state.latest.is_none() || !state.requested {
+            if state.latest.is_none() || state.requested.is_none() {
                 state.latest = target.target();
             }
-            if state.requested || state.fault.is_some() || state.ruling != Ruling::Live {
+            if state.requested.is_some() || state.fault.is_some() || state.ruling != Ruling::Live {
                 return effects;
             }
-            state.requested = true;
+            state.requested = Some(cause);
             state.ruling = if budget {
                 state.request_ruling(cause)
             } else {
@@ -359,7 +364,7 @@ fn installed(state: &mut RoleState, occupant: Occupant, gone: bool, effects: &mu
     state.latest = state.latest.take().or_else(|| occupant.target());
     state.occupant = Some(occupant.clone());
     state.last = Some(occupant.clone());
-    state.requested = false;
+    state.requested = None;
     state.fault = None;
     if gone {
         // Nothing brings a gone role back: an incarnation installed
@@ -373,7 +378,7 @@ fn installed(state: &mut RoleState, occupant: Occupant, gone: bool, effects: &mu
     if let Some(cause) = state.held.take() {
         state.latest = state.occupant.as_ref().and_then(Occupant::target);
         state.ruling = state.request_ruling(cause);
-        state.requested = true;
+        state.requested = Some(cause);
         let cause = state.end_cause(cause);
         effects.end = state.occupant.clone().map(|occupant| (occupant, cause));
     }
@@ -386,7 +391,7 @@ fn requested(state: &mut RoleState, cause: EndCause, budget: bool, effects: &mut
         Ruling::Gone(_) => {}
         Ruling::Live if state.occupant.is_some() => {
             state.latest = state.occupant.as_ref().and_then(Occupant::target);
-            state.requested = true;
+            state.requested = Some(cause);
             state.ruling = if budget {
                 state.request_ruling(cause)
             } else {
@@ -415,7 +420,7 @@ fn faulted(state: &mut RoleState, target: ActorIncarnation, record: u64, returns
         return;
     }
     state.fault = Some(record);
-    if !state.requested {
+    if state.requested.is_none() {
         state.latest = state.occupant.as_ref().and_then(Occupant::target);
         // The role returns when its fault settles, which is after
         // every role the strategy takes is back, not at its own
@@ -425,7 +430,7 @@ fn faulted(state: &mut RoleState, target: ActorIncarnation, record: u64, returns
         }
     }
     // A requested end keeps its ruling (D633(1)).
-    if !state.requested && state.ruling == Ruling::Live {
+    if state.requested.is_none() && state.ruling == Ruling::Live {
         state.ruling = if returns {
             Ruling::Returning(ChildSlotReason::Restarting)
         } else {
@@ -440,11 +445,11 @@ fn settled(state: &mut RoleState, record: u64, effects: &mut Effects) {
     if state.pending.is_empty()
         && state.ruling == Ruling::Live
         && state.occupant.is_some()
-        && !state.requested
+        && state.requested.is_none()
     {
         if let Some(cause) = state.held.take() {
             state.latest = state.occupant.as_ref().and_then(Occupant::target);
-            state.requested = true;
+            state.requested = Some(cause);
             state.ruling = state.request_ruling(cause);
             let cause = state.end_cause(cause);
             effects.end = state.occupant.clone().map(|occupant| (occupant, cause));

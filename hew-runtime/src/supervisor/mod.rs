@@ -2891,11 +2891,7 @@ fn take_child_slot_for_event(
     let book = unsafe { &(*sup).book };
     // The role is ruled by the request its end began with, not by a fault
     // that followed it (spec 5.10.3, rule 1): its book holds that ruling.
-    let gone = book.read(|roles| {
-        roles
-            .get(slot)
-            .is_some_and(|state| state.requested() && matches!(state.own(), role::Ruling::Gone(_)))
-    });
+    let gone = book.read(|roles| roles.get(slot).is_some_and(role_book::RoleState::declined));
     let ended = crate::monitor::TerminalMonitorReason::new(end, crash_code);
     // SAFETY: the roster keeps `child` live.
     book.write(

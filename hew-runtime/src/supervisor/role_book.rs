@@ -575,6 +575,18 @@ impl RoleBook {
         effects
     }
 
+    /// The nested supervisor `token` that `slot` holds, as the book recorded
+    /// it at install: the roster's pointer to it is a cached address, not a
+    /// lifetime.
+    pub(crate) fn nested_occupant(&self, slot: Slot, token: HewLocalPidId) -> Option<Occupant> {
+        let roles = self.roles.lock_or_recover();
+        roles
+            .get(slot)
+            .and_then(RoleState::occupant)
+            .filter(|occupant| matches!(occupant, Occupant::Nested { token: held, .. } if *held == token))
+            .cloned()
+    }
+
     /// Read the roles under the book lock.
     pub(crate) fn read<T>(&self, read: impl FnOnce(&Roles) -> T) -> T {
         read(&self.roles.lock_or_recover())

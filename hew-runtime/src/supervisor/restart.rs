@@ -297,18 +297,9 @@ unsafe fn stop_group_role(
                         // SAFETY: the caller keeps the parent alive; roster then book.
                         let book = unsafe { &(*sup).book };
                         book.write(slot, role_book::Event::Ruled(role_book::Outcome::Restart));
-                        book.write(
-                            slot,
-                            role_book::Event::Vacated(
-                                role_book::Occupant::Nested {
-                                    token,
-                                    // SAFETY: the roster entry keeps `child` live.
-                                    book: Arc::clone(unsafe { &(*child).book }),
-                                    target: None,
-                                },
-                                None,
-                            ),
-                        );
+                        if let Some(occupant) = book.nested_occupant(slot, token) {
+                            book.write(slot, role_book::Event::Vacated(occupant, None));
+                        }
                         roster.child_supervisors[index] = ptr::null_mut();
                         roster.child_supervisor_tokens[index] =
                             crate::lifetime::local_handles::HewLocalPidId::INVALID;
@@ -1090,24 +1081,10 @@ pub(crate) unsafe fn dispatch_child_supervisor_stopped(
                 role_book::Outcome::Declined
             }),
         );
-        if let Some(child) = roster
-            .child_supervisors
-            .get(index)
-            .copied()
-            .filter(|child| !child.is_null())
-        {
-            book.write(
-                slot,
-                role_book::Event::Vacated(
-                    role_book::Occupant::Nested {
-                        token: event.child_token,
-                        // SAFETY: the roster entry keeps `child` live.
-                        book: Arc::clone(unsafe { &(*child).book }),
-                        target: None,
-                    },
-                    None,
-                ),
-            );
+        // The ended supervisor may already be freed: the book names it by
+        // its token.
+        if let Some(occupant) = book.nested_occupant(slot, event.child_token) {
+            book.write(slot, role_book::Event::Vacated(occupant, None));
         }
         roster.child_supervisors[index] = ptr::null_mut();
         roster.child_supervisor_tokens[index] =

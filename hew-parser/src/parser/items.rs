@@ -1501,6 +1501,25 @@ impl Parser<'_> {
         (params, consumes_self)
     }
 
+    /// Refuse a token that starts no impl member and resume at the next one.
+    fn skip_unexpected_impl_member(&mut self) {
+        let found = self.found_text();
+        self.error_unexpected_token("`fn` or `type` in impl body", found);
+        let start = self.peek_span().start;
+        self.advance();
+        self.skip_to_body_member(start, |token| {
+            matches!(
+                token,
+                Token::Fn
+                    | Token::Type
+                    | Token::Pub
+                    | Token::Package
+                    | Token::DocComment(_)
+                    | Token::HashBracket
+            )
+        });
+    }
+
     pub(crate) fn parse_impl_decl(&mut self) -> Option<ImplDecl> {
         let type_params = self.parse_opt_type_params()?;
 
@@ -1584,23 +1603,7 @@ impl Parser<'_> {
                         self.note_recovered_from(fn_start);
                     }
                 }
-                _ => {
-                    let found = self.found_text();
-                    self.error_unexpected_token("`fn` or `type` in impl body", found);
-                    let start = self.peek_span().start;
-                    self.advance();
-                    self.skip_to_body_member(start, |token| {
-                        matches!(
-                            token,
-                            Token::Fn
-                                | Token::Type
-                                | Token::Pub
-                                | Token::Package
-                                | Token::DocComment(_)
-                                | Token::HashBracket
-                        )
-                    });
-                }
+                _ => self.skip_unexpected_impl_member(),
             }
         }
 

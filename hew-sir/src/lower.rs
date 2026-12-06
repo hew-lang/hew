@@ -199,9 +199,8 @@ pub struct SirSourceRefusal {
     pub message: String,
     /// The refused step in the file `source` names, when known.
     pub span: Option<Span>,
-    /// The step that can fail which left the refused place empty, in the
-    /// same file, when it is not `span` itself.
-    pub step: Option<Span>,
+    /// A second place the refusal names, in the same file.
+    pub step: Option<crate::SirRefusalNote>,
     pub source: FunctionSourceOrigin,
 }
 

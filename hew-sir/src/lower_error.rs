@@ -29,6 +29,14 @@ impl SirOwnershipError {
     }
 }
 
+/// A secondary label on an ownership refusal: the step that can fail which
+/// left the refused place empty, or the construct that continued after it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SirRefusalNote {
+    pub span: hew_parser::ast::Span,
+    pub message: String,
+}
+
 /// The producer's classification survives every lowering call and the driver
 /// boundary. Drivers must not recover a category from diagnostic text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,13 +44,12 @@ pub enum SirLoweringError {
     /// Checked HIR or an intermediate semantic contract is incomplete.
     Internal(String),
     /// SIR's ownership facts reject the source operation at `span`, when
-    /// the step is known. `step` is the step that can fail which left the
-    /// refused place empty, when it is not `span` itself.
+    /// the step is known. `step` labels a second place the refusal names.
     Ownership {
         kind: SirOwnershipError,
         message: String,
         span: Option<hew_parser::ast::Span>,
-        step: Option<hew_parser::ast::Span>,
+        step: Option<SirRefusalNote>,
     },
     /// A finite compiler resource budget was exhausted.
     Limit(String),

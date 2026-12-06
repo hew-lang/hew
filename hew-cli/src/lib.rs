@@ -213,7 +213,7 @@ fn render_session_error(
                     .step
                     .as_ref()
                     .filter(|_| located.is_some())
-                    .map(|step| (step, hew_compile::REFUSAL_STEP_NOTE));
+                    .map(|note| (&note.span, note.message.as_str()));
                 diagnostic::render_coded_error(
                     DiagChannel::User,
                     refusal.kind.code(),

@@ -1048,7 +1048,7 @@ fn main() -> i64 {
 }
 
 /// The ownership refusal SIR gives `source`: its kind, the refused step's
-/// text and the labelled failing step's text.
+/// text and the text its note labels.
 fn refusal(source: &str) -> (hew_sir::SirOwnershipError, String, Option<String>) {
     let parsed = hew_parser::parse(source);
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
@@ -1068,7 +1068,7 @@ fn refusal(source: &str) -> (hew_sir::SirOwnershipError, String, Option<String>)
         Some((
             *kind,
             source[span.clone()].to_string(),
-            step.clone().map(|step| source[step].to_string()),
+            step.clone().map(|note| source[note.span].to_string()),
         ))
     });
     let refused = refusals
@@ -1235,9 +1235,13 @@ fn a_receiver_field_a_deferred_action_leaves_unsettled_names_the_step_that_can_f
     );
     let (kind, refused, labelled) = refusal(&source);
     assert_eq!(kind, hew_sir::SirOwnershipError::UnsettledSeat);
-    // The return has no step of its own: the refusal is the step that can fail.
+    // The return has no step of its own: the refusal is the step that can
+    // fail, and the note names the deferred action that ran after it.
     assert_eq!(refused, "divisor + 1");
-    assert_eq!(labelled, None);
+    assert_eq!(
+        labelled.as_deref(),
+        Some("{ let c = self.conn; let n = divisor + 1; self.conn = c; self.count = n; }")
+    );
 }
 
 #[test]
@@ -1252,4 +1256,21 @@ fn a_later_use_of_an_unsettled_local_labels_the_step_that_can_fail() {
     assert_eq!(kind, hew_sir::SirOwnershipError::UnsettledLocal);
     assert_eq!(refused, "c.fd");
     assert_eq!(labelled.as_deref(), Some("8 / divisor"));
+}
+
+#[test]
+fn a_receiver_field_a_recovered_scope_leaves_unsettled_notes_the_handle_block() {
+    let source = format!(
+        "{HOLDER}fn consume_conn(consume c: Conn) -> i64 {{ c.fd }}\n\
+         impl Touch for Holder {{ fn touch(var self, divisor: i64) -> i64 {{ \
+         scope {{ let n = consume_conn(self.conn); self.conn = Conn {{ fd: 8 / divisor }}; n }} \
+         handle _ {{ -1 }} }} }}\n"
+    );
+    let (kind, refused, labelled) = refusal(&source);
+    assert_eq!(kind, hew_sir::SirOwnershipError::UnsettledSeat);
+    // The return is refused at the first step that can fail while the field
+    // is empty, the call that moves it, and the note names the `handle`
+    // block that continued after it.
+    assert_eq!(refused, "consume_conn(self.conn)");
+    assert_eq!(labelled.as_deref(), Some("{ -1 }"));
 }

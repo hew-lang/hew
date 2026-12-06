@@ -483,7 +483,7 @@ impl Builder<'_, '_> {
             .collect();
         let (drain, cleanup_may_fail) = (self.drain, self.cleanup_may_fail);
         let park = self.handback_park();
-        let parked = self.enter_parked_body(None, park, preserved)?;
+        let parked = self.enter_parked_body(None, park, preserved, None)?;
         self.publish_indexed_path(writeback, value, &provenance)?;
         let (open, faults) = self.leave_parked_body(&parked)?;
         let clean = open.is_some().then_some(0);

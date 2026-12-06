@@ -32,6 +32,31 @@ pub(super) struct BodyBoundary {
     preserved_loans: BTreeSet<ValueId>,
     /// The seat state each fault exit inside the body carries to `finish`.
     fault_seats: Vec<SeatState>,
+    /// The source construct that lets the body continue after a failure:
+    /// a recovered scope's `handle` block or a deferred action. None for a
+    /// compiler-made body.
+    cause: Option<FaultBoundary>,
+}
+
+/// The source construct that continues after a failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) struct FaultBoundary {
+    kind: FaultBoundaryKind,
+    span: StepSpan,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) enum FaultBoundaryKind {
+    Recovered,
+    Deferred,
+}
+
+/// A step that can fail, with the construct that continued after it.
+/// Ordered by the step, so the earliest names a refusal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) struct FaultSite {
+    step: StepSpan,
+    boundary: Option<FaultBoundary>,
 }
 
 /// Which places a path may have emptied, which of those it emptied on every
@@ -54,7 +79,7 @@ pub(super) struct SeatState {
     pub(super) unsettled: BTreeMap<PlaceId, Unsettled>,
     /// On a fault exit's state carried to a deferred action's finish or a
     /// recovered scope's handler, the step that can fail which took it.
-    pub(super) fault_step: Option<StepSpan>,
+    pub(super) fault_step: Option<FaultSite>,
 }
 
 /// A source span as an ordered pair, so seat states stay comparable.
@@ -65,7 +90,7 @@ pub(super) type StepSpan = (usize, usize);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct Unsettled {
     clean: CleanSeat,
-    step: Option<StepSpan>,
+    step: Option<FaultSite>,
 }
 
 /// What an unsettled place holds on a drain's no-fault alternative, where
@@ -195,7 +220,7 @@ impl SeatState {
         states: &[SeatState],
         place: PlaceId,
         emptied_by_fault: bool,
-    ) -> Option<StepSpan> {
+    ) -> Option<FaultSite> {
         states
             .iter()
             .filter_map(|state| match state.unsettled.get(&place) {
@@ -265,7 +290,7 @@ impl SeatState {
 }
 
 /// The earlier of two optional steps.
-fn earliest(left: Option<StepSpan>, right: Option<StepSpan>) -> Option<StepSpan> {
+fn earliest(left: Option<FaultSite>, right: Option<FaultSite>) -> Option<FaultSite> {
     match (left, right) {
         (Some(left), Some(right)) => Some(left.min(right)),
         (left, right) => left.or(right),
@@ -652,43 +677,73 @@ impl Builder<'_, '_> {
     }
 
     /// Refuse a step that `use`s `place`, which a fault path left unsettled.
-    /// A later use is the refused step, labelled with the step that can fail;
-    /// a return has no step of its own, so it names the step that can fail.
+    /// A later use is the refused step, with a note at the step that can
+    /// fail; a return has no step of its own, so it is refused at the step
+    /// that can fail, with a note at the construct that continued after it.
     pub(super) fn unsettled_error(&self, place: PlaceId, use_: UnsettledUse) -> SirLoweringError {
         let name = self
             .place_name(place)
             .map_or_else(|| "a value".to_string(), |name| format!("`{name}`"));
-        let failing = self
+        let site = self
             .seats
             .unsettled
             .get(&place)
-            .and_then(|unsettled| unsettled.step)
-            .map(|(start, end)| start..end);
-        let (span, step) = match use_ {
-            UnsettledUse::Use => (None, failing),
-            UnsettledUse::Return => (failing, None),
+            .and_then(|unsettled| unsettled.step);
+        let boundary = site.and_then(|site| site.boundary);
+        let continues = match boundary.map(|boundary| boundary.kind) {
+            Some(FaultBoundaryKind::Recovered) => "the `handle` block",
+            Some(FaultBoundaryKind::Deferred) => "a deferred action",
+            None => "a `handle` block or a deferred action",
         };
-        let (kind, what) = if self.is_seat(place) {
-            (
-                crate::SirOwnershipError::UnsettledSeat,
-                "actor state or `var self` receiver field",
-            )
+        let kind = if self.is_seat(place) {
+            crate::SirOwnershipError::UnsettledSeat
         } else {
-            (crate::SirOwnershipError::UnsettledLocal, "local")
+            crate::SirOwnershipError::UnsettledLocal
         };
-        let reached = match use_ {
-            UnsettledUse::Use => "a later step uses it",
-            UnsettledUse::Return => "the body returns",
+        let (span, step, refused) = match use_ {
+            UnsettledUse::Use => (
+                None,
+                site.map(|site| crate::SirRefusalNote {
+                    span: site.step.0..site.step.1,
+                    message: format!("this step can fail while {name} is empty"),
+                }),
+                format!(
+                    "{name} may be empty here: the step marked below can fail while it is \
+                     empty, and {continues} continues after that failure"
+                ),
+            ),
+            UnsettledUse::Return => {
+                let ends = if matches!(self.callable.kind, crate::SemCallableKind::HewActor(_)) {
+                    "end the turn"
+                } else {
+                    "return"
+                };
+                (
+                    site.map(|site| site.step.0..site.step.1),
+                    boundary.map(|boundary| crate::SirRefusalNote {
+                        span: boundary.span.0..boundary.span.1,
+                        message: match boundary.kind {
+                            FaultBoundaryKind::Recovered => "the failure is recovered here",
+                            FaultBoundaryKind::Deferred => {
+                                "this deferred action runs after the failure"
+                            }
+                        }
+                        .to_string(),
+                    }),
+                    format!(
+                        "{name} is empty when this step fails, and {continues} lets the body \
+                         {ends} without it"
+                    ),
+                )
+            }
         };
         SirLoweringError::Ownership {
             kind,
             span,
             step,
             message: format!(
-                "the {what} {name} is empty on some paths and full on others where {reached}: \
-                 a step that can fail ran while it was empty, inside a deferred action or a \
-                 `scope` whose failure is handled; {}, assign it again in the `handle` block, \
-                 or use {name} before that action runs",
+                "{refused}; {}, assign it again in the `handle` block, or use {name} before \
+                 that action runs",
                 refill_hint(self.place_name(place).as_deref())
             ),
         }
@@ -987,10 +1042,10 @@ impl Builder<'_, '_> {
         let Some(boundary) = boundary else {
             return;
         };
-        seats.fault_step = self
-            .failing_step
-            .as_ref()
-            .map(|step| (step.start, step.end));
+        seats.fault_step = self.failing_step.as_ref().map(|step| FaultSite {
+            step: (step.start, step.end),
+            boundary: boundary.cause,
+        });
         if let Some(body) = self
             .defer_bodies
             .last_mut()
@@ -1018,7 +1073,8 @@ impl Builder<'_, '_> {
         if dynamic.is_some() && self.drain != super::Drain::FaultPending {
             // No step of this drain can have parked a fault yet, so the
             // failure-only body cannot run here.
-            let parked = self.enter_parked_body(Some(action.id), park, saved.owned_live.clone())?;
+            let parked =
+                self.enter_parked_body(Some(action.id), park, saved.owned_live.clone(), None)?;
             let (open, _) = self.leave_parked_body(&parked)?;
             self.restore_control_state(&saved);
             debug_assert!(open.is_some(), "a skipped body continues to its finish");
@@ -1048,7 +1104,12 @@ impl Builder<'_, '_> {
         };
         let place_floor = self.places.len();
         let block_floor = self.blocks.len();
-        let parked = self.enter_parked_body(Some(action.id), park, self.owned_live.clone())?;
+        let cause = FaultBoundary {
+            kind: FaultBoundaryKind::Deferred,
+            span: (action.body.span.start, action.body.span.end),
+        };
+        let parked =
+            self.enter_parked_body(Some(action.id), park, self.owned_live.clone(), Some(cause))?;
         if let Some(run) = run {
             let execute = self.new_block(Vec::new());
             self.set_terminator(SemTerminator::Branch {
@@ -1167,6 +1228,7 @@ impl Builder<'_, '_> {
         defer: Option<crate::DeferId>,
         park: crate::FaultParkId,
         preserved: BTreeMap<ValueId, ResolvedTy>,
+        cause: Option<FaultBoundary>,
     ) -> Result<ParkedBody, SirLoweringError> {
         let body = self.new_block(Vec::new());
         let finish = self.new_block(Vec::new());
@@ -1186,6 +1248,7 @@ impl Builder<'_, '_> {
             loan_depth: self.argument_receiver_loans.len(),
             preserved_loans: self.live_loans.clone(),
             fault_seats: Vec::new(),
+            cause,
         });
         Ok(ParkedBody {
             defer,
@@ -1263,6 +1326,10 @@ impl Builder<'_, '_> {
             loan_depth: self.argument_receiver_loans.len(),
             preserved_loans: self.live_loans.clone(),
             fault_seats: Vec::new(),
+            cause: Some(FaultBoundary {
+                kind: FaultBoundaryKind::Recovered,
+                span: (handler.span.start, handler.span.end),
+            }),
         });
         let result_ty = self.ty(&whole.ty);
         let result = match &scope.kind {

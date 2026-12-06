@@ -649,9 +649,6 @@ pub fn hir_diagnostics_to_frontend(
         .collect()
 }
 
-/// The secondary label on an ownership refusal's failing step.
-pub const REFUSAL_STEP_NOTE: &str = "this step can fail while it is empty";
-
 /// Locate each ownership refusal in the file that declares its function.
 #[must_use]
 pub fn refusals_to_frontend(
@@ -666,9 +663,9 @@ pub fn refusals_to_frontend(
                 (Some(span), Some((source, filename))) => {
                     let notes = refusal
                         .step
-                        .map(|step| FrontendMessageNote {
-                            message: REFUSAL_STEP_NOTE.to_string(),
-                            span: step,
+                        .map(|note| FrontendMessageNote {
+                            message: note.message,
+                            span: note.span,
                             source: source.clone(),
                             filename: filename.clone(),
                         })

@@ -12,7 +12,8 @@
  *
  * Supported categories:
  *   control_flow, declarations, actors, supervisor, wire, machine, other,
- *   logical, none, supervisor_config, contextual, callable_qualifiers, types
+ *   logical, none, supervisor_config, contextual, callable_qualifiers, types,
+ *   operators, duration_suffixes
  *
  * Usage: node tools/downstream/patch-vim-syntax.mjs [HEW_VIM_PATH]
  *
@@ -100,6 +101,43 @@ const categoryMap = {
   },
 };
 
+// Categories written as one `syn match` pattern rather than keyword lines.
+
+/** Escape a literal spelling for a magic Vim pattern. */
+function vimLiteral(text) {
+  return text.replace(/[.*~[\]^$\\]/g, '\\$&');
+}
+
+const longestFirst = (a, b) => b.length - a.length || a.localeCompare(b);
+
+/**
+ * Operators, longest first so a longer spelling wins at its position. A
+ * spelling that begins a comment opener (`/` before `//` and `/*`) does not
+ * match there.
+ */
+function operatorPattern() {
+  const styles = model.data.comment_styles;
+  const openers = [styles.line, styles.block_start];
+  const spellings = [...new Set(Object.values(model.operators).flat())].sort(longestFirst);
+  return spellings.map(spelling => {
+    const rests = openers
+      .filter(opener => opener.length > spelling.length && opener.startsWith(spelling))
+      .map(opener => vimLiteral(opener.slice(spelling.length)));
+    const guard = rests.length ? `\\%(${rests.join('\\|')}\\)\\@!` : '';
+    return vimLiteral(spelling) + guard;
+  }).join('\\|');
+}
+
+function durationPattern() {
+  const suffixes = [...model.durationSuffixes].sort(longestFirst).map(vimLiteral);
+  return `\\<[0-9][0-9_]*\\%(\\.[0-9][0-9_]*\\)\\?\\%(${suffixes.join('\\|')}\\)\\>`;
+}
+
+const matchMap = {
+  operators: { group: 'hewOperator', pattern: operatorPattern },
+  duration_suffixes: { group: 'hewNumber', pattern: durationPattern },
+};
+
 // -- Patch logic -----------------------------------------------------------
 
 const lines = originalSource.split('\n');
@@ -122,6 +160,16 @@ while (i < lines.length) {
   const category = markerMatch[1];
   const omitted = markerMatch[2].split(/\s+!/).filter(Boolean);
   const config = categoryMap[category];
+  const matchConfig = matchMap[category];
+
+  if (matchConfig) {
+    output.push(line);
+    i++;
+    while (i < lines.length && lines[i].startsWith(`syn match   ${matchConfig.group} `)) i++;
+    output.push(`syn match   ${matchConfig.group.padEnd(14)} "${matchConfig.pattern()}"`);
+    changes.push(category);
+    continue;
+  }
 
   if (!config) {
     console.warn(`  ? Unknown @sync category: ${category} (preserved as-is)`);

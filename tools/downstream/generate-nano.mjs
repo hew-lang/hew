@@ -66,14 +66,20 @@ blank();
 emit('syntax "hew" "\\.hew$"');
 blank();
 
+// Select arm source clause `pattern from source => body`. Nano has no
+// lookahead, so every `from` is painted and then painted back to the default
+// colour where no arm arrow follows on the line (`let from = 2`, `from:`,
+// `fn from(`). Later rules recolour what the second rule passes over.
+emit('# Select arm source clause');
+emit('color brightwhite "\\<from\\>"');
+emit('color normal "\\<from([^[:alnum:]_[:space:]]|$|[[:space:]]+[^;{}=]*([;{}]|=[^>]|=$|$))"');
+blank();
+
 // Operators: every spelling the lexer tables as an operator, longest first so
-// a compound operator is never read as its prefix. Punctuation (`.`, `@`,
-// `$`, `#[`) has its own rules. Nano paints later rules over earlier ones, so
-// operators come first and comments and strings repaint any operator
-// characters they contain.
-const operatorSpellings = Object.entries(model.operators)
-  .filter(([category]) => category !== 'other' && category !== 'path_separators')
-  .flatMap(([, spellings]) => spellings);
+// a compound operator is never read as its prefix. Nano paints later rules
+// over earlier ones, so operators come first; attributes, macros, labels,
+// comments and strings repaint the spellings they begin.
+const operatorSpellings = Object.values(model.operators).flat();
 const operatorRegex = [...new Set(operatorSpellings)]
   .sort((a, b) => b.length - a.length || a.localeCompare(b))
   .map(op => op.replace(/[\\^$.|?*+()[\]{}]/g, '\\$&'))
@@ -120,7 +126,8 @@ emit('color brightmagenta "\\<0[oO][0-7][0-7_]*\\>"');
 emit('color brightmagenta "\\<[0-9][0-9_]*\\.[0-9][0-9_]*([eE][+-]?[0-9][0-9_]*)?\\>"');
 
 // Duration literals
-emit(`color brightmagenta "\\<[0-9][0-9_]*(\\.[0-9][0-9_]*)?(${model.durationSuffixes.join('|')})\\>"`);
+emit(`color brightmagenta "\\<[0-9][0-9_]*(\\.[0-9][0-9_]*)?(${
+  model.durationSuffixes.map(suffix => suffix.replace(/[\\^$.|?*+()[\]{}]/g, '\\$&')).join('|')})\\>"`);
 emit('color brightmagenta "\\<[0-9][0-9_]*\\>"');
 blank();
 
@@ -153,6 +160,9 @@ emitKeywords('Supervisor configuration', 'brightgreen',
 emitKeywords('Wire protocol', 'green', model.wire);
 emitKeywords('Machine keywords', 'green', model.machine);
 emitKeywords('Other keywords', 'green', model.other);
+
+// Contextual words whose spelling alone is syntax enough to colour.
+emitKeywords('Contextual words', 'green', model.contextual);
 
 emitKeywords('Types — primitives', 'brightblue',
   [...model.numericTypes, ...model.primitiveTypes]);

@@ -174,7 +174,7 @@
         {
           "comment": "Duration literals: 100ms, 0.25s, 1.5ms",
           "name": "constant.numeric.duration.hew",
-          "match": "\\b[0-9][0-9_]*(\\.[0-9][0-9_]*)?(ns|us|ms|s|m|h)\\b"
+          "match": "\\b[0-9][0-9_]*(\\.[0-9][0-9_]*)?(ms|ns|us|h|m|s)\\b"
         },
         {
           "comment": "Hex integer: 0xFF",
@@ -278,6 +278,11 @@
           "match": "(?:(?<=[{,])|(?<=[{,]\\s))\\b(?:state|from)\\b(?=\\s*(?::(?!:)|,))|(?:(?<=,)|(?<=,\\s))\\b(?:state|from)\\b(?=\\s*})"
         },
         {
+          "comment": "Select arm source clause `pattern from source => body`: `from` begins the clause when an arm arrow follows on the line. Elsewhere (`let from = 2`, `fn from(`) it is an ordinary name.",
+          "name": "keyword.control.select.hew",
+          "match": "\\bfrom\\b(?=\\s+(?!=>)[^;{}=]+=>)"
+        },
+        {
           "comment": "Control flow",
           "name": "keyword.control.hew",
           "match": "\\b(after|await|break|continue|defer|else|for|if|in|loop|match|race|return|scope|select|while|yield)\\b"
@@ -325,7 +330,7 @@
         {
           "comment": "None literal",
           "name": "constant.language.none.hew",
-          "match": "\\bNone\\b"
+          "match": "\\b(None)\\b"
         },
         {
           "comment": "Removed/rejected keywords — parser explicitly rejects these with migration diagnostics. Highlight as invalid so users know these are not valid v0.6 syntax.",
@@ -620,6 +625,11 @@
           "name": "invalid.removed.hew",
           "match": "\\bfor\\s+await\\b",
           "comment": "Stream iteration uses plain for and waits for each item automatically."
+        },
+        {
+          "comment": "Removed regex match operators. The compiler reports E_REGEX_OP_REMOVED.",
+          "name": "invalid.removed.hew",
+          "match": "=~|!~"
         }
       ]
     },
@@ -747,96 +757,79 @@
       ]
     },
     "operators": {
+      "comment": "Generated from the operator categories of syntax-data.json.",
       "patterns": [
         {
-          "comment": "Arrow operators",
-          "name": "keyword.operator.arrow.hew",
-          "match": "->|=>"
+          "name": "keyword.operator.assignment.hew",
+          "match": "<<=|>>="
         },
         {
-          "comment": "Range operators",
           "name": "keyword.operator.range.hew",
-          "match": "\\.\\.=|\\.\\.(?!\\.)"
+          "match": "\\.\\.="
         },
         {
-          "comment": "Removed regex match operators — parser rejects with E_REGEX_OP_REMOVED",
-          "name": "invalid.removed.hew",
-          "match": "=~|!~"
+          "name": "keyword.operator.arithmetic.hew",
+          "match": "&\\+|&\\-|&\\*"
         },
         {
-          "comment": "Logical operators",
+          "name": "keyword.operator.arrow.hew",
+          "match": "\\->|=>"
+        },
+        {
+          "name": "keyword.operator.assignment.hew",
+          "match": "\\+=|\\-=|\\*=|\\/=|%=|&=|\\|=|\\^="
+        },
+        {
+          "name": "keyword.operator.bitwise.hew",
+          "match": "<<|>>"
+        },
+        {
+          "name": "keyword.operator.comparison.hew",
+          "match": "==|!=|<=|>="
+        },
+        {
           "name": "keyword.operator.logical.hew",
           "match": "&&|\\|\\|"
         },
         {
-          "comment": "Bitwise shift compound assignment",
-          "name": "keyword.operator.assignment.compound.hew",
-          "match": "<<=|>>="
+          "name": "keyword.operator.optional.hew",
+          "match": "\\?\\.|\\?\\?"
         },
         {
-          "comment": "Bitwise shift operators",
-          "name": "keyword.operator.bitwise.shift.hew",
-          "match": "<<|>>"
+          "name": "keyword.operator.other.hew",
+          "match": "::|#\\["
         },
         {
-          "comment": "Comparison operators",
-          "name": "keyword.operator.comparison.hew",
-          "match": "==|!=|<=|>=|<|>"
+          "name": "keyword.operator.range.hew",
+          "match": "\\.\\."
         },
         {
-          "comment": "Bitwise compound assignment",
-          "name": "keyword.operator.assignment.compound.bitwise.hew",
-          "match": "&=|\\|=|\\^="
+          "name": "keyword.operator.arithmetic.hew",
+          "match": "\\+|\\-|\\*|\\/|%"
         },
         {
-          "comment": "Compound assignment operators",
-          "name": "keyword.operator.assignment.compound.hew",
-          "match": "\\+=|-=|\\*=|/=|%="
-        },
-        {
-          "comment": "Assignment operator",
           "name": "keyword.operator.assignment.hew",
           "match": "="
         },
         {
-          "comment": "Bitwise XOR operator",
-          "name": "keyword.operator.bitwise.xor.hew",
-          "match": "\\^"
+          "name": "keyword.operator.bitwise.hew",
+          "match": "&|\\||\\^|~"
         },
         {
-          "comment": "Bitwise NOT operator",
-          "name": "keyword.operator.bitwise.not.hew",
-          "match": "~"
+          "name": "keyword.operator.comparison.hew",
+          "match": "<|>"
         },
         {
-          "comment": "Wrapping arithmetic operators: &+ &- &* (two's-complement overflow semantics, maximal-munch — only when no whitespace separates & from the following +/-/*)",
-          "name": "keyword.operator.wrapping.hew",
-          "match": "&[+\\-*]"
-        },
-        {
-          "comment": "Arithmetic operators",
-          "name": "keyword.operator.arithmetic.hew",
-          "match": "[+\\-*/%]"
-        },
-        {
-          "comment": "Optional default: value ?? fallback",
-          "name": "keyword.operator.coalesce.hew",
-          "match": "\\?\\?"
-        },
-        {
-          "comment": "Error propagation",
-          "name": "keyword.operator.question.hew",
-          "match": "\\?"
-        },
-        {
-          "comment": "Logical not",
-          "name": "keyword.operator.not.hew",
+          "name": "keyword.operator.logical.hew",
           "match": "!"
         },
         {
-          "comment": "Attribute / wire tag marker",
-          "name": "keyword.operator.at.hew",
-          "match": "@"
+          "name": "keyword.operator.optional.hew",
+          "match": "\\?"
+        },
+        {
+          "name": "keyword.operator.other.hew",
+          "match": "@|\\.|\\$"
         }
       ]
     },
@@ -895,7 +888,7 @@
         {
           "comment": "Contextual identifiers (special meaning in specific contexts)",
           "name": "variable.language.contextual.hew",
-          "match": "\\b(always|backoff|block|clone|coalesce|completion|default|drop_new|drop_old|emit|emits|error|events|fail|fails|fallback|final|handle|history|initial|intensity|mailbox|overflow|parallel|pool|reenter|region|repeated|stop|suspends|wired_to|within)\\b"
+          "match": "\\b(always|backoff|block|clone|coalesce|completion|drop_new|drop_old|emit|emits|fail|fails|fallback|intensity|mailbox|overflow|parallel|reenter|repeated|suspends|wired_to|within)\\b"
         },
         {
           "comment": "Identifier (catch-all for variables, parameters, fields)",
@@ -946,7 +939,7 @@
           "patterns": [
             {
               "name": "keyword.callable-capability.hew",
-              "match": "\\b(var|once|clone|suspends)\\b"
+              "match": "\\b(clone|once|suspends|var)\\b"
             },
             {
               "include": "#comments"

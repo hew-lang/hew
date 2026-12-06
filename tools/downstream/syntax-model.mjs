@@ -54,8 +54,10 @@ export function loadSyntaxModel(path) {
     concurrencyTypes: types.concurrency,
     traits: types.marker_traits,
     none: types.none,
-    wireTypes: types.wire,
-    operators: data.operators,
+    // Operator categories, each a list of spellings. `path_separators`
+    // describes paths rather than listing operators.
+    operators: Object.fromEntries(
+      Object.entries(data.operators).filter(([, spellings]) => Array.isArray(spellings))),
     durationSuffixes: data.literal_suffixes.duration,
   };
 }

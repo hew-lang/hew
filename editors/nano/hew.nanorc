@@ -4,8 +4,12 @@
 
 syntax "hew" "\.hew$"
 
+# Select arm source clause
+color brightwhite "\<from\>"
+color normal "\<from([^[:alnum:]_[:space:]]|$|[[:space:]]+[^;{}=]*([;{}]|=[^>]|=$|$))"
+
 # Operators
-color white "\.\.=|<<=|>>=|-=|->|!=|\?\?|\?\.|\.\.|\*=|/=|&-|&\*|&&|&\+|&=|%=|\^=|\+=|<<|<=|==|=>|>=|>>|\|=|\|\||-|!|\?|\*|/|&|%|\^|\+|<|=|>|\||~"
+color white "\.\.=|<<=|>>=|-=|->|::|!=|\?\?|\?\.|\.\.|\*=|/=|&-|&\*|&&|&\+|&=|#\[|%=|\^=|\+=|<<|<=|==|=>|>=|>>|\|=|\|\||-|!|\?|\.|@|\*|/|&|%|\^|\+|<|=|>|\||~|\$"
 
 # Comments
 color cyan "//.*$"
@@ -64,6 +68,11 @@ color green "\<(machine|state|event|on|when|entry|exit)\>"
 
 # Other keywords
 color green "\<(dyn|unsafe|is)\>"
+
+# Contextual words
+color green "\<(always|backoff|clone|coalesce|completion|emit|emits|fails|fallback|intensity)\>"
+color green "\<(mailbox|overflow|parallel|reenter|suspends|wired_to|within|block|drop_new|drop_old)\>"
+color green "\<(fail|repeated)\>"
 
 # Types — primitives
 color brightblue "\<(i8|i16|i32|i64|u8|u16|u32|u64|isize|usize)\>"

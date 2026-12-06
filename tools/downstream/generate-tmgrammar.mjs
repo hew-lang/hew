@@ -59,10 +59,9 @@ const originalGrammar = JSON.stringify(grammar);
 
 // -- Scope groups ----------------------------------------------------------
 // Each TextMate scope is a union of whole categories of syntax-data.json.
-// `mut` (pointer_mutability) has a dedicated meta.type.pointer.raw.hew rule in
-// vscode-hew's template, because it is written only in raw-pointer types;
-// listing it in a general keyword scope would colour a spelling no valid
-// construct reaches.
+// `mut` (pointer_mutability) is written only in raw-pointer types, so the
+// meta.type.pointer.raw.hew rule below carries it; listing it in a general
+// keyword scope would colour a spelling no valid construct reaches.
 
 const keywordGroups = {
   'keyword.control.hew': model.control,
@@ -83,9 +82,9 @@ const scopedKeywordCategories = [
 const unscopedKeywordCategories = ['pointer_mutability'];
 
 const typeGroups = {
+  'constant.language.none.hew': model.none,
   'storage.type.numeric.hew': model.numericTypes,
   'storage.type.primitive.hew': model.primitiveTypes,
-  // `None` has its own constant.language.none.hew rule.
   'storage.type.generic.hew': model.genericTypes,
   'storage.type.concurrency.hew': model.concurrencyTypes,
   'storage.type.trait.hew': model.traits,
@@ -97,6 +96,8 @@ const typeGroups = {
 // parser reads them.
 const contextualGroup = {
   'variable.language.contextual.hew': model.contextual,
+  // Inside `fn[...]`, the qualifiers the callable-capability rule colours.
+  'keyword.callable-capability.hew': model.callableQualifiers,
 };
 
 // -- Merge all groups ------------------------------------------------------
@@ -199,6 +200,49 @@ for (const [scope, keywords] of Object.entries(allGroups)) {
   });
   handled.add(scope);
 }
+
+// -- Literals and operators -----------------------------------------------
+
+function escapeRegex(text) {
+  return text.replace(/[.*+?^${}()|[\]\\\/-]/g, '\\$&');
+}
+
+const longestFirst = (a, b) => b.length - a.length || a.localeCompare(b);
+
+// A raw pointer is `*const T` or `*<pointer mutability> T`.
+const pointerRule = grammar.repository.types.patterns.find(
+  pattern => pattern.name === 'meta.type.pointer.raw.hew');
+pointerRule.match = `(\\*)\\s*(${['const', ...model.pointerMutability].join('|')})\\b`;
+
+const durationRule = grammar.repository.numbers.patterns.find(
+  pattern => pattern.name === 'constant.numeric.duration.hew');
+durationRule.match = `\\b[0-9][0-9_]*(\\.[0-9][0-9_]*)?(${
+  [...model.durationSuffixes].sort(longestFirst).map(escapeRegex).join('|')})\\b`;
+
+// One rule per spelling length and category, longest first: at any position
+// the longest operator wins whichever categories its prefixes belong to.
+// Structural spellings (`::`, `#[`, `$`, a path's `.`) meet their own rules
+// earlier in the top-level order.
+const operatorRules = Object.entries(model.operators)
+  .flatMap(([category, spellings]) => spellings.map(spelling => ({ category, spelling })))
+  .sort((a, b) => b.spelling.length - a.spelling.length || a.category.localeCompare(b.category));
+const operatorPatterns = [];
+for (const { category, spelling } of operatorRules) {
+  const name = `keyword.operator.${category}.hew`;
+  const last = operatorPatterns[operatorPatterns.length - 1];
+  if (last && last.name === name && last.length === spelling.length) {
+    last.spellings.push(spelling);
+  } else {
+    operatorPatterns.push({ name, length: spelling.length, spellings: [spelling] });
+  }
+}
+grammar.repository.operators = {
+  comment: 'Generated from the operator categories of syntax-data.json.',
+  patterns: operatorPatterns.map(({ name, spellings }) => ({
+    name,
+    match: spellings.map(escapeRegex).join('|'),
+  })),
+};
 
 // Macro tokens precede ordinary paths and calls; comments and strings keep priority.
 grammar.repository.macros = {

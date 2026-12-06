@@ -150,7 +150,7 @@ pub(crate) fn mark_child_spec_spent(sup: *mut HewSupervisor, identity: u64) {
     wake_restart_waiters(sup);
 }
 
-fn actor_is_supervisor_quiescent(actor: *mut HewActor) -> bool {
+pub(super) fn actor_is_supervisor_quiescent(actor: *mut HewActor) -> bool {
     // SAFETY: callers keep `actor` live throughout their wait.
     let state = unsafe { (*actor).actor_state.load(Ordering::Acquire) };
     state != HewActorState::Running as i32 && state != HewActorState::Runnable as i32
@@ -163,13 +163,6 @@ pub(crate) fn wait_for_pending_restart_timers(
 ) -> bool {
     // The caller publishes cancellation before reaching this bounded wait.
     timers.wait_for_drain(deadline)
-}
-
-unsafe extern "C" fn supervisor_stop_deadline_elapsed(data: *mut c_void) {
-    // SAFETY: the wait handed this timer one reference; firing releases it.
-    let elapsed = unsafe { Arc::from_raw(data.cast::<AtomicBool>()) };
-    elapsed.store(true, Ordering::Release);
-    crate::program_end::idle_edge();
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -399,7 +392,9 @@ enum TeardownChild {
 enum Stage {
     /// The self actor finishes its last turn.
     SelfActor,
-    /// A cancelled group restart's constructor finishes its cleanup.
+    /// The group restart the stop interrupted: its constructor finishes its
+    /// cleanup, and each sibling it was still stopping finishes within its
+    /// own bound before any other child stops.
     Constructor(PendingGroupRestart),
     /// Admitted handle operations release their pins.
     Pins(ClosedSupervisorAccess),
@@ -413,10 +408,11 @@ enum Stage {
         completion: Option<Arc<crate::actor_native::NativeActorCompletion>>,
         escalated: bool,
     },
-    /// A child's graceful stop.
-    Stopping(ChildStopWait),
-    /// A stopped or terminated child's cleanup.
-    Ending(ChildEnding),
+    /// A child's stop, until its cleanup, stop hooks included, finishes.
+    Stopping {
+        stop: child_stop::ChildStop,
+        index: usize,
+    },
     /// Detached incarnations finish.
     Retiring,
     /// Reclaimed or handed back.
@@ -493,7 +489,7 @@ impl SupervisorTeardown {
     pub(crate) fn can_advance(&self) -> bool {
         match &self.stage {
             Stage::SelfActor => self.self_actor_quiescent(),
-            Stage::Constructor(group) => group.readiness.is_ready(),
+            Stage::Constructor(group) => group.readiness.is_ready() || group.stops_can_advance(),
             Stage::Pins(access) => !access.control.has_pins(),
             Stage::Children | Stage::Done => true,
             Stage::Nested {
@@ -506,8 +502,7 @@ impl SupervisorTeardown {
                         .as_ref()
                         .map_or_else(|| self.retiring_finished(), |nested| nested.can_advance())
             }
-            Stage::Stopping(wait) => wait.finished() || wait.overran(self.control()),
-            Stage::Ending(end) => end.finished(),
+            Stage::Stopping { stop, .. } => stop.can_advance(),
             Stage::Retiring => self.retiring_finished(),
         }
     }
@@ -522,19 +517,27 @@ impl SupervisorTeardown {
     /// when what the teardown waits for is not a child.
     pub(crate) fn stalled(&mut self) -> bool {
         match &mut self.stage {
-            Stage::Stopping(wait) => {
+            Stage::Stopping { stop, index } => {
                 if let Some(_escalation) = crate::program_end::report_stop_stall() {
-                    // SAFETY: the teardown keeps the child live.
-                    unsafe { actor::begin_end(wait.child, crate::actor_native::EndCause::Stall) };
-                    self.stage = Stage::Ending(wait.ending());
+                    if !stop.stall() {
+                        store_child_slot(self.sup, *index, stop.child());
+                        self.left_child = true;
+                        self.stage = Stage::Children;
+                    }
                 }
                 true
             }
-            Stage::Ending(end) => {
+            // A sibling the interrupted group restart still stops: a stuck
+            // stop hook is cut, and one whose cleanup still waits after that
+            // hands the tree back with the group.
+            Stage::Constructor(group)
+                if group.construction.is_none()
+                    && group.stopping.iter().any(child_stop::ChildStop::can_stall) =>
+            {
                 if let Some(_escalation) = crate::program_end::report_stop_stall() {
-                    store_child_slot(self.sup, end.index, end.child);
-                    self.left_child = true;
-                    self.stage = Stage::Children;
+                    for stop in &mut group.stopping {
+                        stop.stall();
+                    }
                 }
                 true
             }
@@ -623,28 +626,25 @@ impl SupervisorTeardown {
                     .pending_group_restart
                     .take();
                 match group {
-                    Some(group) if group.construction.is_some() => {
-                        Move::To(Stage::Constructor(group))
-                    }
-                    Some(group) => {
-                        group.abandon();
-                        self.close_access()
-                    }
+                    Some(group) => Move::To(Stage::Constructor(group)),
                     None => self.close_access(),
                 }
             }
             Stage::Constructor(mut group) => {
                 group.readiness.clear();
-                let construction = group
-                    .construction
-                    .as_mut()
-                    .expect("a constructor stage holds its construction");
-                // SAFETY: the unique teardown claim retains the parent and
-                // exclusively owns its constructor after self-actor quiescence.
-                if !unsafe { construction.drain_cancelled(self.sup) } {
-                    return Move::Wait(Stage::Constructor(group), false);
+                if let Some(construction) = group.construction.as_mut() {
+                    // SAFETY: the unique teardown claim retains the parent and
+                    // exclusively owns its constructor after self-actor
+                    // quiescence.
+                    if !unsafe { construction.drain_cancelled(self.sup) } {
+                        return Move::Wait(Stage::Constructor(group), false);
+                    }
+                    group.construction.take();
                 }
-                group.construction.take();
+                let due = group.stops_can_advance();
+                if !group.advance_stops() {
+                    return Move::Wait(Stage::Constructor(group), due);
+                }
                 group.abandon();
                 // Its typed cleanup may release restart-wait pins, so the
                 // pins drain after it.
@@ -677,23 +677,13 @@ impl SupervisorTeardown {
                 completion,
                 escalated,
             } => self.step_nested(teardown, control, completion, escalated),
-            Stage::Stopping(mut wait) => {
-                if wait.finished() {
-                    return Move::To(Stage::Ending(wait.ending()));
-                }
-                if wait.overran(self.control()) {
-                    // SAFETY: the teardown keeps the child live.
-                    unsafe { actor::begin_end(wait.child, crate::actor_native::EndCause::Bound) };
-                    return Move::To(Stage::Ending(wait.ending()));
-                }
-                Move::Wait(Stage::Stopping(wait), false)
-            }
-            Stage::Ending(end) => {
-                if !end.finished() {
-                    return Move::Wait(Stage::Ending(end), false);
+            Stage::Stopping { mut stop, index } => {
+                let due = stop.can_advance();
+                if !stop.poll() {
+                    return Move::Wait(Stage::Stopping { stop, index }, due);
                 }
                 // SAFETY: the child's completion has finished all state release.
-                unsafe { actor::hew_actor_free(end.child) };
+                unsafe { actor::hew_actor_free(stop.child()) };
                 Move::To(Stage::Children)
             }
             Stage::Retiring => {
@@ -810,9 +800,11 @@ impl SupervisorTeardown {
                 ));
             }
         }
-        // The latest declared is released first, so it sorts last.
-        children.sort_unstable_by_key(|entry| entry.0);
-        children.into_iter().map(|(_, child)| child).collect()
+        super::restart_policy::stop_order(&mut children, &roster.native_startup_order, |entry| {
+            entry.0
+        });
+        // The next one to release is popped from the end.
+        children.into_iter().rev().map(|(_, child)| child).collect()
     }
 
     fn start_nested(&mut self, index: usize, stop_ns: i64) -> Move {
@@ -872,24 +864,18 @@ impl SupervisorTeardown {
         if child.is_null() {
             return Move::To(Stage::Children);
         }
-        if !actor_progress_available() {
-            // Canonical cleanup may own a worker-less runtime after shutdown.
-            // Preserve its synchronous terminal contract; no queued request
-            // could run there.
-            // SAFETY: this unique teardown owner keeps the child live.
-            unsafe { actor::hew_actor_stop(child) };
-        } else if stop_ns == 0 {
-            // SAFETY: the child remains live until its completion.
-            unsafe { actor::begin_end(child, crate::actor_native::EndCause::Bound) };
-        } else if self.control().terminating() {
-            // SAFETY: as above.
-            unsafe { actor::begin_end(child, crate::actor_native::EndCause::Terminate) };
-        } else {
-            // SAFETY: as above.
-            let wait = unsafe { ChildStopWait::start(child, index, stop_ns, self.control()) };
-            return Move::To(Stage::Stopping(wait));
-        }
-        Move::To(Stage::Ending(ChildEnding::new(child, index)))
+        // SAFETY: this unique teardown owner keeps the detached child live
+        // until its stop ends.
+        let stop = unsafe {
+            child_stop::ChildStop::begin(
+                child,
+                stop_ns,
+                None,
+                Some(Arc::clone(self.control())),
+                None,
+            )
+        };
+        Move::To(Stage::Stopping { stop, index })
     }
 
     fn finish(&mut self) {
@@ -979,11 +965,7 @@ impl SupervisorTeardown {
                     .lock_or_recover()
                     .pending_group_restart = Some(group);
             }
-            Stage::Stopping(mut wait) => {
-                let end = wait.ending();
-                store_child_slot(self.sup, end.index, end.child);
-            }
-            Stage::Ending(end) => store_child_slot(self.sup, end.index, end.child),
+            Stage::Stopping { stop, index } => store_child_slot(self.sup, index, stop.child()),
             Stage::Nested {
                 teardown: Some(mut nested),
                 ..
@@ -1064,161 +1046,6 @@ fn drive_on_driver(mut stop: SupervisorTeardown) -> bool {
             return stop.give_up();
         }
     }
-}
-
-/// A child's graceful stop within its bound: its own `stop:` clause and any
-/// bound its parent's stop inherited, neither when it has none.
-struct ChildStopWait {
-    child: *mut HewActor,
-    index: usize,
-    completion: Option<Arc<crate::actor_native::NativeActorCompletion>>,
-    elapsed: Arc<AtomicBool>,
-    timer: Option<crate::timer_wheel::HewTimerHandle>,
-}
-
-impl ChildStopWait {
-    /// # Safety
-    ///
-    /// The teardown owner keeps `child` live through the stop.
-    unsafe fn start(
-        child: *mut HewActor,
-        index: usize,
-        stop_ns: i64,
-        control: &Arc<crate::lifetime::local_handles::SupervisorControl>,
-    ) -> Self {
-        let now = crate::clock::runtime_now_ns();
-        let own = u64::try_from(stop_ns).ok();
-        let inherited = control
-            .remaining_stop_ms()
-            .map(|remaining| remaining.saturating_mul(1_000_000));
-        let bound = match (own, inherited) {
-            (Some(own), Some(inherited)) => Some(own.min(inherited)),
-            (own, inherited) => own.or(inherited),
-        }
-        .map(|bound| now.saturating_add(bound));
-        // SAFETY: the caller keeps `child` live.
-        let groups = unsafe { record_stop_origin(child, None, Some(Arc::clone(control))) };
-        // SAFETY: as above.
-        unsafe { actor::begin_end(child, crate::actor_native::EndCause::Stop) };
-        for group in &groups {
-            group.wake_waits();
-        }
-        let elapsed = Arc::new(AtomicBool::new(false));
-        let timer = bound.and_then(|at_ns| arm_stop_bound(&elapsed, at_ns));
-        Self {
-            child,
-            index,
-            // SAFETY: as above.
-            completion: unsafe { (*child).native_completion().cloned() },
-            elapsed,
-            timer,
-        }
-    }
-
-    fn finished(&self) -> bool {
-        child_finished(self.child, self.completion.as_ref())
-    }
-
-    /// Its bound passed, or its parent's stop turned into termination.
-    fn overran(&self, control: &crate::lifetime::local_handles::SupervisorControl) -> bool {
-        control.terminating() || self.elapsed.load(Ordering::Acquire)
-    }
-
-    fn ending(&mut self) -> ChildEnding {
-        ChildEnding {
-            child: self.child,
-            index: self.index,
-            completion: self.completion.take(),
-        }
-    }
-}
-
-impl Drop for ChildStopWait {
-    fn drop(&mut self) {
-        let Some(timer) = self.timer.take() else {
-            return;
-        };
-        // SAFETY: the handle names this wheel's entry; a fired entry is not
-        // found, and its callback released the reference.
-        let data = unsafe {
-            crate::timer_wheel::hew_timer_wheel_remove(
-                crate::timer_periodic::global_wheel(),
-                timer.entry,
-                timer.generation,
-            )
-        };
-        if !data.is_null() {
-            // SAFETY: removal handed the unfired reference back.
-            drop(unsafe { Arc::from_raw(data.cast::<AtomicBool>()) });
-        }
-    }
-}
-
-/// Arm a child's stop bound, a runtime-clock instant, on the process wheel.
-fn arm_stop_bound(
-    elapsed: &Arc<AtomicBool>,
-    at_ns: u64,
-) -> Option<crate::timer_wheel::HewTimerHandle> {
-    let wheel = crate::timer_periodic::global_wheel();
-    if wheel.is_null() {
-        elapsed.store(true, Ordering::Release);
-        return None;
-    }
-    let data = Arc::into_raw(Arc::clone(elapsed))
-        .cast_mut()
-        .cast::<c_void>();
-    // SAFETY: the process wheel lives for the process; the callback or the
-    // removal in `ChildStopWait::drop` releases the one reference it holds.
-    let timer = unsafe {
-        crate::timer_wheel::timer_wheel_schedule_precise_handle(
-            wheel,
-            crate::timer_deadline::Deadline::from_nanos(at_ns),
-            supervisor_stop_deadline_elapsed,
-            data,
-        )
-    };
-    if timer.entry.is_null() {
-        // SAFETY: the wheel refused the entry, so the reference is ours.
-        drop(unsafe { Arc::from_raw(data.cast::<AtomicBool>()) });
-        elapsed.store(true, Ordering::Release);
-        return None;
-    }
-    Some(timer)
-}
-
-/// A released child whose cleanup, stop hooks included, is still running.
-struct ChildEnding {
-    child: *mut HewActor,
-    index: usize,
-    completion: Option<Arc<crate::actor_native::NativeActorCompletion>>,
-}
-
-impl ChildEnding {
-    fn new(child: *mut HewActor, index: usize) -> Self {
-        Self {
-            child,
-            index,
-            // SAFETY: the teardown owner keeps `child` live.
-            completion: unsafe { (*child).native_completion().cloned() },
-        }
-    }
-
-    fn finished(&self) -> bool {
-        child_finished(self.child, self.completion.as_ref())
-    }
-}
-
-/// A native incarnation is done only once its terminal cleanup, stop hooks
-/// included, has finished: a stop hook parked at a suspension point leaves the
-/// actor Suspended, which is not Running yet is not finished either.
-fn child_finished(
-    child: *mut HewActor,
-    completion: Option<&Arc<crate::actor_native::NativeActorCompletion>>,
-) -> bool {
-    completion.map_or_else(
-        || actor_is_supervisor_quiescent(child),
-        |completion| completion.is_finished(),
-    )
 }
 
 /// Tear `sup` down on this thread and reclaim it.
@@ -1793,8 +1620,4 @@ pub(crate) unsafe fn restart_child_supervisor_from_spec(
     }
 
     new_child
-}
-
-fn actor_progress_available() -> bool {
-    crate::platform::executor::actor_progress_available()
 }

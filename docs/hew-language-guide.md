@@ -2469,7 +2469,7 @@ before the sibling it is wired to, and its stop hook can still call that
 sibling. The same order applies to `stop(sup)`, to a group restart and to the
 program's end:
 
-```hew,ignore
+```hew
 actor Store {
     receive fn get() -> i64 { 7 }
 

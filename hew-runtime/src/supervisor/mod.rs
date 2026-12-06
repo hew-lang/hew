@@ -675,56 +675,18 @@ struct DelayedRestartEvent {
     fault_record: u64,
 }
 
-/// How a group restart is stopping one incarnation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SiblingStop {
-    /// Its running turn and queued requests may finish within its bound.
-    Graceful,
-    /// It was terminated.
-    Terminated,
-    /// A worker-less runtime stopped it synchronously.
-    Stopped,
-}
-
-/// One incarnation a group restart stopped and waits for.
-struct StoppedIncarnation {
-    /// The stopped actor, freed once it finishes; null for a nested
-    /// supervisor, whose own teardown frees it.
-    actor: *mut HewActor,
-    completion: Arc<crate::actor_native::NativeActorCompletion>,
-    stop: SiblingStop,
-    /// The child's `stop:` bound, armed against the group's waker; an actor
-    /// still stopping gracefully when it passes is terminated.
-    deadline: Option<Box<crate::coro_sleep::HewCoroSleep>>,
-}
-
-impl StoppedIncarnation {
-    /// An actor whose stop has not finished, so it can still be cut short.
-    fn unfinished_actor(&self) -> bool {
-        !self.actor.is_null() && !self.completion.is_finished()
-    }
-
-    /// Terminate this actor's graceful stop.
-    fn terminate(&mut self) {
-        self.stop = SiblingStop::Terminated;
-        self.deadline = None;
-        // SAFETY: the group owns this detached incarnation until it finishes,
-        // and an unfinished one has not been freed.
-        unsafe { actor::begin_end(self.actor, crate::actor_native::EndCause::Bound) };
-    }
-}
-
 /// A group restart waiting for the incarnations it stopped to finish their
 /// stop hooks and cleanup. The roster holds at most one: a failure while it
 /// waits joins it, so every role in the group restarts exactly once.
 struct PendingGroupRestart {
     /// Each failure the restart answers, with the crash record it rules on.
     failures: Vec<(RestartChildRole, FaultRecord)>,
-    stopping: Vec<StoppedIncarnation>,
+    stopping: Vec<child_stop::ChildStop>,
     construction: Option<native::NativeReconstruction>,
     readiness: Arc<ConstructionReadiness>,
-    /// Registered with every completion in `stopping`; the registrations are
-    /// weak, so this is what keeps them live.
+    /// Registered with every completion in `stopping`, and woken by each
+    /// stop's bound; the registrations are weak, so this is what keeps them
+    /// live.
     waker: Arc<crate::wake::OwnedWaker>,
     /// The roles this restart takes, shared with what it stops.
     shared: Arc<GroupStop>,
@@ -748,49 +710,41 @@ impl PendingGroupRestart {
         }
     }
 
-    fn finished(&self) -> bool {
-        self.stopping
-            .iter()
-            .all(|stopped| stopped.completion.is_finished())
-    }
-
-    /// Terminate every stopped actor still stopping gracefully when its
-    /// `stop:` bound has passed.
-    fn terminate_overdue(&mut self) {
-        for stopped in &mut self.stopping {
-            let overdue = stopped.deadline.as_deref().is_some_and(|sleep| {
-                // SAFETY: the group owns this live sleep operation.
-                let status = unsafe { crate::coro_sleep::hew_coro_sleep_status(sleep) };
-                status != crate::coro_state::CoroStatus::Pending as i32
-            });
-            if overdue && stopped.stop == SiblingStop::Graceful && stopped.unfinished_actor() {
-                stopped.terminate();
-            }
-        }
-    }
-
-    /// Free every stopped actor that has finished and keep only the ones
-    /// still stopping.
-    fn release_finished(&mut self) {
-        self.stopping.retain(|stopped| {
-            if !stopped.completion.is_finished() {
+    /// Take every stop the group made as far as it goes, cutting one whose
+    /// bound has passed, and free each stopped actor that has finished.
+    /// Whether none is still stopping.
+    fn advance_stops(&mut self) -> bool {
+        self.stopping.retain_mut(|stop| {
+            if !stop.poll() {
                 return true;
             }
-            if !stopped.actor.is_null() {
+            if !stop.child().is_null() {
                 // SAFETY: the group owns this detached, terminal incarnation.
-                unsafe { actor::hew_actor_free(stopped.actor) };
+                unsafe { actor::hew_actor_free(stop.child()) };
             }
             false
         });
+        self.stopping.is_empty()
+    }
+
+    /// Whether a poll of the group's stops would find one further on.
+    fn stops_can_advance(&self) -> bool {
+        self.stopping.iter().any(child_stop::ChildStop::can_advance)
     }
 
     /// Give up on the restart once nothing it stopped is still stopping:
-    /// every record is unrecovered and every stopped actor is freed.
+    /// every record is unrecovered and every stopped actor is freed. A
+    /// worker-less runtime finishes the stops still under way first.
     fn abandon(mut self) {
         for (_, record) in self.failures.drain(..) {
             crate::exit_status::settle_supervised_fault(record, FaultRuling::Unrecovered);
         }
-        self.release_finished();
+        if !crate::platform::executor::actor_progress_available() {
+            for stop in &mut self.stopping {
+                stop.finish_now();
+            }
+        }
+        self.advance_stops();
     }
 }
 
@@ -3095,6 +3049,7 @@ fn retain_child_completion(
 }
 
 mod child;
+mod child_stop;
 mod crash;
 mod lifecycle;
 mod native;

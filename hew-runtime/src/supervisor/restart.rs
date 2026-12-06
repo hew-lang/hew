@@ -63,10 +63,9 @@ unsafe fn restart_roles_for_strategy(
     super::restart_policy::choose_roles(strategy_roles(&roster).into_iter(), strategy, failed)
 }
 
-/// Apply one restart strategy across both child kinds in declaration order:
-/// stop every role the strategy restarts, then restart the group. The roles
-/// stop one at a time, the last declared first, as the supervisor's own stop
-/// takes them. A stopped incarnation finishes its stop hooks and cleanup on
+/// Apply one restart strategy across both child kinds: stop every role the
+/// strategy restarts, then restart the group. The roles stop one at a time,
+/// the last started first, as the supervisor's own stop takes them. A stopped incarnation finishes its stop hooks and cleanup on
 /// its own turn, and those may suspend, so a group with an incarnation still
 /// stopping waits in the roster and resumes through
 /// [`HewSysMsg::GroupRestart`] to stop the next. A failure while a group waits
@@ -112,7 +111,7 @@ pub(super) unsafe fn restart_children_for_strategy(
 }
 
 /// Stop the occupied roles the pending group restarts, one at a time in
-/// reverse declaration order, then restart the group once nothing it stopped
+/// reverse start order, then restart the group once nothing it stopped
 /// is still finishing. Returns whether the group came back together with the
 /// failures it answered, or `None` after returning the group to the roster to
 /// wait for the incarnation still stopping. A role already taken by an earlier
@@ -143,11 +142,10 @@ unsafe fn advance_group_restart(
     }
     if !restartable {
         // A failed role was spent or retired while the group waited, so the
-        // supervisor gives up; its own stop finishes the siblings still
-        // stopping.
+        // supervisor gives up; its own stop takes over the siblings still
+        // stopping and finishes them within their bounds.
         let failures = std::mem::take(&mut group.failures);
-        group.release_finished();
-        if !group.stopping.is_empty() {
+        if !group.advance_stops() {
             // SAFETY: the caller keeps `sup` live for this roster update.
             unsafe { &(*sup).roster }
                 .lock_or_recover()
@@ -166,18 +164,24 @@ unsafe fn advance_group_restart(
         // A wait parked before a joined end added its role re-checks it.
         group.shared.wake_waits();
     }
+    let mut sequence = roles.clone();
+    {
+        // SAFETY: the caller keeps `sup` live; the guard ends with this block.
+        let roster = unsafe { &(*sup).roster }.lock_or_recover();
+        super::restart_policy::stop_order(&mut sequence, &roster.native_startup_order, |role| {
+            role.identity()
+        });
+    }
     let mut deferred = Vec::new();
-    for &role in roles.iter().rev() {
-        group.release_finished();
-        if !group.stopping.is_empty() {
+    for role in sequence {
+        if !group.advance_stops() {
             break;
         }
         // SAFETY: the caller keeps `sup` live through each stop.
         unsafe { stop_group_role(sup, role, &mut group, &mut deferred) };
     }
     spawn_deferred_restart_free(deferred);
-    group.release_finished();
-    if group.stopping.is_empty() {
+    if group.advance_stops() {
         // SAFETY: This serialized supervisor dispatch retains the parent and exclusively owns its pending restart transaction.
         if !unsafe { &(*sup).roster }
             .lock_or_recover()
@@ -261,34 +265,21 @@ unsafe fn stop_group_role(
             let control =
                 crate::lifetime::local_handles::current_supervisor_control_for_raw(token, sup);
             // SAFETY: the extracted slot transferred this live incarnation.
-            let groups =
-                unsafe { record_stop_origin(child, Some(Arc::clone(&group.shared)), control) };
-            // SAFETY: the extracted slot transferred this live incarnation.
-            let stop = unsafe { begin_sibling_stop(child, stop_ns) };
-            for group in &groups {
-                group.wake_waits();
-            }
-            match completion {
-                Some(completion) => {
-                    let deadline = (stop == SiblingStop::Graceful && stop_ns > 0).then(|| {
-                        // SAFETY: the group's waker outlives the sleep, which
-                        // retains its own reference to it.
-                        let sleep = unsafe {
-                            crate::coro_sleep::hew_coro_sleep_new(stop_ns, group.waker.descriptor())
-                        };
-                        // SAFETY: a non-null descriptor yields an owned sleep.
-                        unsafe { Box::from_raw(sleep) }
-                    });
-                    group.stopping.push(StoppedIncarnation {
-                        actor: child,
-                        completion,
-                        stop,
-                        deadline,
-                    });
-                }
+            let stop = unsafe {
+                child_stop::ChildStop::begin(
+                    child,
+                    stop_ns,
+                    Some(Arc::clone(&group.shared)),
+                    control,
+                    Some(Arc::clone(&group.waker)),
+                )
+            };
+            if completion.is_some() {
+                group.stopping.push(stop);
+            } else {
                 // Nothing reports when this actor finishes; free it off the
                 // supervisor's turn.
-                None => deferred.push(DeferredFree(child)),
+                deferred.push(DeferredFree(child));
             }
         }
         RestartChildRole::Supervisor { index, identity } => {
@@ -330,43 +321,15 @@ unsafe fn stop_group_role(
             {
                 retain_child_completion(sup, Arc::clone(&completion));
                 completion.wake_on_finish(&group.waker);
-                group.stopping.push(StoppedIncarnation {
-                    actor: ptr::null_mut(),
-                    completion,
-                    stop: SiblingStop::Graceful,
-                    deadline: None,
-                });
+                group
+                    .stopping
+                    .push(child_stop::ChildStop::nested(completion));
             }
             stop_detached_nested_supervisor(sup, child, token, stop_ns);
             // An actor this supervisor's own group restart already stopped
             // now stops for this group too.
             group.shared.wake_waits();
         }
-    }
-}
-
-/// Begin stopping a detached sibling as the supervisor's own teardown stops a
-/// child (§5.1): `stop: 0s` terminates it at once, and otherwise its running
-/// turn and queued requests finish first, so the caller bounds a graceful
-/// stop by `stop_ns`.
-///
-/// # Safety
-/// The caller owns the live detached child.
-unsafe fn begin_sibling_stop(child: *mut HewActor, stop_ns: i64) -> SiblingStop {
-    if !crate::platform::executor::actor_progress_available() {
-        // A worker-less runtime keeps the synchronous terminal contract; no
-        // queued request could run there.
-        // SAFETY: the caller owns the live child.
-        unsafe { actor::hew_actor_stop(child) };
-        SiblingStop::Stopped
-    } else if stop_ns == 0 {
-        // SAFETY: the caller owns the live child.
-        unsafe { actor::begin_end(child, crate::actor_native::EndCause::Bound) };
-        SiblingStop::Terminated
-    } else {
-        // SAFETY: the caller owns the live child.
-        unsafe { actor::begin_end(child, crate::actor_native::EndCause::Stop) };
-        SiblingStop::Graceful
     }
 }
 
@@ -1026,8 +989,7 @@ pub(crate) unsafe fn dispatch_group_restart(sup: *mut HewSupervisor) {
     let Some(mut group) = pending else {
         return;
     };
-    group.terminate_overdue();
-    if !group.finished() {
+    if !group.advance_stops() {
         // SAFETY: the dispatch keeps `sup` live for this roster update.
         unsafe { &(*sup).roster }
             .lock_or_recover()

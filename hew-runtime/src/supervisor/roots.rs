@@ -50,7 +50,7 @@ fn guest_supervisor_work(backoffs: bool) -> bool {
         let Some(supervisor) = (unsafe { supervisor.as_ref() }) else {
             return false;
         };
-        if backoffs && supervisor.restart_timers.state.lock_or_recover().pending != 0 {
+        if backoffs && supervisor.restart_timers.has_armed() {
             return true;
         }
         let roster = supervisor.roster.lock_or_recover();

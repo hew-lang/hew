@@ -24,11 +24,15 @@ struct Bound {
 /// disarms it.
 #[derive(Debug)]
 pub(crate) struct StopBound {
-    timer: Option<crate::timer_wheel::HewTimerHandle>,
+    /// The wheel the bound is armed on, and its entry there.
+    timer: Option<(
+        *mut crate::timer_wheel::HewTimerWheel,
+        crate::timer_wheel::HewTimerHandle,
+    )>,
     at_ns: u64,
 }
 
-// SAFETY: the handle only names the wheel entry for its removal, which the
+// SAFETY: the wheel and handle only name the entry for its removal, which the
 // wheel's generation check makes safe from any thread.
 unsafe impl Send for StopBound {}
 
@@ -55,17 +59,13 @@ impl StopBound {
 
 impl Drop for StopBound {
     fn drop(&mut self) {
-        let Some(timer) = self.timer.take() else {
+        let Some((wheel, timer)) = self.timer.take() else {
             return;
         };
         // SAFETY: the handle names this wheel's entry; a fired entry is not
         // found, and its callback released the reference.
         let data = unsafe {
-            crate::timer_wheel::hew_timer_wheel_remove(
-                crate::timer_periodic::global_wheel(),
-                timer.entry,
-                timer.generation,
-            )
+            crate::timer_wheel::hew_timer_wheel_remove(wheel, timer.entry, timer.generation)
         };
         if !data.is_null() {
             // SAFETY: removal handed the unfired reference back.
@@ -311,7 +311,13 @@ unsafe extern "C" fn stop_bound_elapsed(data: *mut c_void) {
 
 /// Arm a bound, a runtime-clock instant, on the process wheel. A wheel that
 /// cannot hold it cuts at once.
-fn arm_stop_bound(bound: Arc<Bound>, at_ns: u64) -> Option<crate::timer_wheel::HewTimerHandle> {
+fn arm_stop_bound(
+    bound: Arc<Bound>,
+    at_ns: u64,
+) -> Option<(
+    *mut crate::timer_wheel::HewTimerWheel,
+    crate::timer_wheel::HewTimerHandle,
+)> {
     let wheel = crate::timer_periodic::global_wheel();
     let data = Arc::into_raw(bound).cast_mut().cast::<c_void>();
     if wheel.is_null() {
@@ -334,5 +340,5 @@ fn arm_stop_bound(bound: Arc<Bound>, at_ns: u64) -> Option<crate::timer_wheel::H
         unsafe { stop_bound_elapsed(data) };
         return None;
     }
-    Some(timer)
+    Some((wheel, timer))
 }

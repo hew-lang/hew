@@ -5,7 +5,6 @@ use std::cell::Cell;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::{Duration, Instant};
 
 use crate::lifetime::live_actors::ActorIncarnation;
 use crate::lifetime::PoisonSafe;
@@ -545,23 +544,15 @@ impl SupervisorControl {
         self.pins.has_pins()
     }
 
+    /// Wait until every pin is released. A pin is a scoped guard that never
+    /// escapes the runtime call that took it, so each release is an edge.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn wait_for_pins(&self, timeout: Duration) -> bool {
-        let deadline = Instant::now().checked_add(timeout);
+    pub(crate) fn wait_for_pins(&self) {
         let mut guard = self
             .drain_mutex
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        loop {
-            if !self.pins.has_pins() {
-                return true;
-            }
-            let Some(deadline) = deadline else {
-                return false;
-            };
-            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                return false;
-            };
+        while self.pins.has_pins() {
             if crate::driver::active() {
                 drop(guard);
                 crate::driver::step();
@@ -571,14 +562,10 @@ impl SupervisorControl {
                     .unwrap_or_else(PoisonError::into_inner);
                 continue;
             }
-            let (next, result) = self
+            guard = self
                 .drained
-                .wait_timeout(guard, remaining)
+                .wait(guard)
                 .unwrap_or_else(PoisonError::into_inner);
-            guard = next;
-            if result.timed_out() && self.pins.has_pins() {
-                return false;
-            }
         }
     }
 }
@@ -790,9 +777,10 @@ impl LocalHandles {
             .accepting = false;
     }
 
+    /// Wait until every supervisor teardown under way has finished. Each one
+    /// releases its lease when it finishes, which is the edge this waits on.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn wait_for_supervisor_teardowns(&self, timeout: Duration) -> bool {
-        let deadline = Instant::now().checked_add(timeout);
+    pub(crate) fn wait_for_supervisor_teardowns(&self) {
         let mut state = self
             .supervisor_teardown_gate
             .state
@@ -809,12 +797,6 @@ impl LocalHandles {
                 .unwrap_or_else(PoisonError::into_inner);
         }
         while state.in_flight != 0 {
-            let Some(deadline) = deadline else {
-                return false;
-            };
-            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                return false;
-            };
             if crate::driver::active() {
                 drop(state);
                 crate::driver::step();
@@ -825,17 +807,12 @@ impl LocalHandles {
                     .unwrap_or_else(PoisonError::into_inner);
                 continue;
             }
-            let (next, result) = self
+            state = self
                 .supervisor_teardown_gate
                 .idle
-                .wait_timeout(state, remaining)
+                .wait(state)
                 .unwrap_or_else(PoisonError::into_inner);
-            state = next;
-            if result.timed_out() && state.in_flight != 0 {
-                return false;
-            }
         }
-        true
     }
 
     #[cfg(test)]
@@ -1066,7 +1043,7 @@ impl LocalHandles {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn close_supervisors_for_cleanup(&self, timeout: Duration) -> bool {
+    pub(crate) fn close_supervisors_for_cleanup(&self) {
         let controls = self
             .state
             .access(|state| state.controls.values().cloned().collect::<Vec<_>>());
@@ -1074,9 +1051,9 @@ impl LocalHandles {
             control.begin_close();
             self.retire_supervisor_route(control);
         }
-        controls
-            .iter()
-            .all(|control| control.wait_for_pins(timeout))
+        for control in &controls {
+            control.wait_for_pins();
+        }
     }
 
     /// `(open supervisor routes and roles rooted under them, controls)`.
@@ -1273,8 +1250,10 @@ pub(crate) fn begin_current_shutdown() {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn close_current_supervisors_for_cleanup(timeout: Duration) -> bool {
-    current_handles().is_none_or(|handles| handles.close_supervisors_for_cleanup(timeout))
+pub(crate) fn close_current_supervisors_for_cleanup() {
+    if let Some(handles) = current_handles() {
+        handles.close_supervisors_for_cleanup();
+    }
 }
 
 pub(crate) fn close_current_supervisor_teardown_admission() {
@@ -1295,8 +1274,10 @@ pub(crate) fn current_supervisor_teardown_leases() -> usize {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn wait_for_current_supervisor_teardowns(timeout: Duration) -> bool {
-    current_handles().is_none_or(|handles| handles.wait_for_supervisor_teardowns(timeout))
+pub(crate) fn wait_for_current_supervisor_teardowns() {
+    if let Some(handles) = current_handles() {
+        handles.wait_for_supervisor_teardowns();
+    }
 }
 
 pub(crate) fn assert_current_supervisors_empty() {

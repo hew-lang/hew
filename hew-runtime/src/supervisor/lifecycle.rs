@@ -941,6 +941,7 @@ pub(crate) mod tests {
     use crate::execution_context::{HewExecutionContext, TestExecutionContext};
     use crate::scheduler;
     use std::sync::atomic::AtomicUsize;
+    use std::time::Instant;
 
     #[test]
     fn supervisor_cancelled_construction_settles_refused_delivered_events() {
@@ -1340,12 +1341,7 @@ pub(crate) mod tests {
     /// A supervisor stop is published and runs as scheduled work: wait for
     /// every stop under way to finish.
     pub(crate) fn wait_for_published_stops() {
-        assert!(
-            crate::lifetime::local_handles::wait_for_current_supervisor_teardowns(
-                std::time::Duration::from_secs(30)
-            ),
-            "a published supervisor stop never finished"
-        );
+        crate::lifetime::local_handles::wait_for_current_supervisor_teardowns();
     }
 
     /// Poll `condition` until it holds. The pass condition is the event
@@ -1473,103 +1469,87 @@ pub(crate) mod tests {
     #[test]
     fn runtime_cleanup_cancels_long_restart_timer_without_retry() {
         let _rt = crate::runtime_test_guard();
-        // SAFETY: the production timer lease owns the raw supervisor borrow;
-        // canonical cleanup cancels and drains it before reclaiming the tree.
+        // SAFETY: the timer carries the supervisor's token; canonical cleanup
+        // cancels it before reclaiming the tree.
         unsafe {
             let (sup, _child, _self_actor) = make_supervisor_with_child();
             let timers = Arc::clone(&(*sup).restart_timers);
-            schedule_delayed_restart(sup, 0, Duration::from_secs(30), FaultRecord::NONE);
-            assert_eq!(
-                timers.pending_for_test(),
-                1,
-                "long-backoff timer must publish its raw borrow before spawn"
-            );
+            assert!(schedule_delayed_restart(
+                sup,
+                0,
+                Duration::from_secs(30),
+                FaultRecord::NONE
+            ));
+            assert_eq!(timers.armed_for_test(), 1);
 
             let started = Instant::now();
             crate::scheduler::hew_runtime_cleanup();
 
             assert!(
                 started.elapsed() < Duration::from_secs(2),
-                "cleanup must wake a 30-second restart backoff instead of leasing its full delay"
+                "cleanup must cancel a 30-second restart backoff instead of waiting it out"
             );
-            assert_eq!(timers.pending_for_test(), 0);
+            assert_eq!(timers.armed_for_test(), 0);
             assert!(
                 crate::runtime::default_runtime_ptr(Ordering::Acquire).is_null(),
-                "one cleanup call must reclaim the runtime after cancellable timers drain"
+                "one cleanup call must reclaim the runtime"
             );
         }
     }
 
-    /// SHUTDOWN CANCELS AN ARMED TIMER. The timer thread breaks out of its wait
-    /// without ever running the restart, so the record the arming TRANSFERRED to
-    /// it must be settled at the cancel site.
-    ///
-    /// Leaving it Open still fails closed on the exit code, but the transition
-    /// is incomplete and it is not free: `hew_shutdown_wait` holds the runtime
-    /// open for its whole quiescence period (`drain_is_idle` is gated on
-    /// `has_open_supervised_faults`) waiting for a ruling that can no longer
-    /// arrive, because the only authority that could have made it was cancelled.
+    /// Shutdown cancels an armed timer, which then attempts no restart, so the
+    /// record the arming transferred to it is settled at the cancel site.
     #[test]
     fn cancelling_an_armed_restart_timer_settles_its_record() {
         let _rt = crate::runtime_test_guard();
-        // SAFETY: the supervisor outlives the timer lease, which drains before
-        // this body returns.
+        // SAFETY: the test owns the fresh supervisor.
         unsafe {
             let (sup, _child, _self_actor) = make_supervisor_with_child();
             let timers = Arc::clone(&(*sup).restart_timers);
             let record = crate::exit_status::open_supervised_fault();
+            assert!(schedule_delayed_restart(
+                sup,
+                0,
+                Duration::from_secs(30),
+                record
+            ));
             assert!(
                 crate::exit_status::supervised_fault_is_open(record),
-                "a freshly opened record awaits a ruling"
-            );
-
-            assert!(
-                schedule_delayed_restart(sup, 0, Duration::from_secs(30), record),
-                "the timer is admitted and spawned, so the record is armed"
-            );
-            assert_eq!(timers.pending_for_test(), 1);
-            assert!(
-                crate::exit_status::supervised_fault_is_open(record),
-                "arming TRANSFERS the record to the timer; it does not settle it"
+                "arming transfers the record to the timer; it does not settle it"
             );
 
             timers.cancel();
-            assert!(
-                timers.wait_for_drain(Instant::now() + Duration::from_secs(5)),
-                "cancellation must wake the 30-second backoff"
-            );
-
+            assert_eq!(timers.armed_for_test(), 0);
             assert!(
                 !crate::exit_status::supervised_fault_is_open(record),
-                "a cancelled timer attempts no restart, so it settles the record \
-                 it owned instead of stranding it Open for the shutdown quiesce"
+                "a cancelled timer settles the record it owned"
             );
+            hew_supervisor_stop(sup);
         }
     }
 
     #[test]
-    fn driver_wheel_cancellation_reclaims_restart_payload() {
+    fn wheel_cancellation_reclaims_restart_payload() {
         let _rt = crate::runtime_test_guard();
         // SAFETY: the test owns the supervisor and wheel. Cancellation removes
-        // the wheel entry before either allocation is freed.
+        // the wheel entry before either is freed.
         unsafe {
             let (sup, _child, _self_actor) = make_supervisor_with_child();
             let timers = Arc::clone(&(*sup).restart_timers);
             let wheel = crate::timer_wheel::hew_timer_wheel_new();
             let record = crate::exit_status::open_supervised_fault();
-            let lease = timers.begin(record, 0).expect("fresh timer admission");
-            assert!(arm_driver_restart_timer(
-                lease,
+            assert!(arm_restart_timer(
+                &timers,
                 wheel,
-                sup as usize,
+                (*sup).local_pid_id,
                 0,
                 Duration::from_secs(24),
                 record,
             ));
-            assert_eq!(timers.pending_for_test(), 1);
+            assert_eq!(timers.armed_for_test(), 1);
 
             timers.cancel();
-            assert_eq!(timers.pending_for_test(), 0);
+            assert_eq!(timers.armed_for_test(), 0);
             assert!(!crate::exit_status::supervised_fault_is_open(record));
             assert_eq!(
                 crate::timer_wheel::hew_timer_wheel_next_deadline_ms(wheel),
@@ -1581,68 +1561,28 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn cancelled_restart_timer_settles_record_before_publishing_drain() {
+    fn public_stop_cancels_long_restart_timer_promptly() {
         let _rt = crate::runtime_test_guard();
-        // SAFETY: the supervisor outlives the timer lease, which drains before
-        // this body returns.
+        // SAFETY: public stop owns and reclaims the fresh supervisor.
         unsafe {
             let (sup, _child, _self_actor) = make_supervisor_with_child();
             let timers = Arc::clone(&(*sup).restart_timers);
-            let record = crate::exit_status::open_supervised_fault();
-            let released = Arc::new(std::sync::Barrier::new(2));
-            let continue_timer = Arc::new(std::sync::Barrier::new(2));
-            let released_hook = Arc::clone(&released);
-            let continue_timer_hook = Arc::clone(&continue_timer);
-            let _hook_guard = install_restart_timer_released_hook_for_test(Arc::new(move || {
-                released_hook.wait();
-                continue_timer_hook.wait();
-            }));
-
             assert!(schedule_delayed_restart(
                 sup,
                 0,
                 Duration::from_secs(30),
-                record
+                FaultRecord::NONE
             ));
-            timers.cancel();
-            released.wait();
-            assert!(timers.wait_for_drain(Instant::now() + Duration::from_secs(5)));
-
-            let settled_before_drain = !crate::exit_status::supervised_fault_is_open(record);
-            continue_timer.wait();
-            let settle_deadline = Instant::now() + Duration::from_secs(5);
-            while crate::exit_status::supervised_fault_is_open(record)
-                && Instant::now() < settle_deadline
-            {
-                std::thread::yield_now();
-            }
-            assert!(
-                settled_before_drain,
-                "a timer must settle its record before releasing the drain lease"
-            );
-        }
-    }
-
-    #[test]
-    fn public_stop_cancels_long_restart_timer_promptly() {
-        let _rt = crate::runtime_test_guard();
-        // SAFETY: public stop owns and reclaims the fresh supervisor only after
-        // the production timer lease has observed cancellation and drained.
-        unsafe {
-            let (sup, _child, _self_actor) = make_supervisor_with_child();
-            let timers = Arc::clone(&(*sup).restart_timers);
-            schedule_delayed_restart(sup, 0, Duration::from_secs(30), FaultRecord::NONE);
-            assert_eq!(timers.pending_for_test(), 1);
+            assert_eq!(timers.armed_for_test(), 1);
 
             let started = Instant::now();
             hew_supervisor_stop(sup);
 
-            // The stop cancels the backoff; the timer lets go on its own.
             assert!(
-                timers.wait_for_drain(started + Duration::from_secs(2)),
-                "public stop must interrupt a long restart backoff"
+                started.elapsed() < Duration::from_secs(2),
+                "public stop must cancel a long restart backoff"
             );
-            assert_eq!(timers.pending_for_test(), 0);
+            assert_eq!(timers.armed_for_test(), 0);
         }
     }
 
@@ -1656,61 +1596,25 @@ pub(crate) mod tests {
             let (nested, _nested_child, _nested_self) = make_supervisor_with_child();
             assert_eq!(hew_supervisor_add_child_supervisor(parent, nested), 0);
             let timers = Arc::clone(&(*nested).restart_timers);
-            schedule_delayed_restart(nested, 0, Duration::from_secs(30), FaultRecord::NONE);
-            assert_eq!(timers.pending_for_test(), 1);
+            assert!(schedule_delayed_restart(
+                nested,
+                0,
+                Duration::from_secs(30),
+                FaultRecord::NONE
+            ));
+            assert_eq!(timers.armed_for_test(), 1);
 
             let started = Instant::now();
             crate::scheduler::hew_runtime_cleanup();
 
             assert!(
                 started.elapsed() < Duration::from_secs(2),
-                "recursive cleanup must wake a nested supervisor's long timer"
+                "recursive cleanup must cancel a nested supervisor's long timer"
             );
-            assert_eq!(timers.pending_for_test(), 0);
+            assert_eq!(timers.armed_for_test(), 0);
             assert!(
                 crate::runtime::default_runtime_ptr(Ordering::Acquire).is_null(),
                 "nested timer cancellation must finish in the initial cleanup pass"
-            );
-        }
-    }
-
-    #[test]
-    fn runtime_cleanup_retains_tree_when_timer_thread_cannot_drain() {
-        let _rt = crate::runtime_test_guard();
-        // SAFETY: the test owns the fresh tree and deliberately holds a real
-        // timer lease past the bounded cleanup wait to exercise the fail-closed
-        // fallback, then releases it before retrying reclamation.
-        unsafe {
-            let (sup, child, self_actor) = make_supervisor_with_child();
-            let child_id = (*child).id;
-            let self_id = (*self_actor).id;
-            roots::hew_shutdown_register_supervisor(sup);
-            let timer = (*sup)
-                .restart_timers
-                .begin(FaultRecord::NONE, 0)
-                .expect("fresh supervisor accepts a timer lease");
-
-            crate::scheduler::hew_runtime_cleanup();
-
-            assert!(
-                crate::shutdown::is_supervisor_registered_for_test(sup),
-                "canonical cleanup must retain a supervisor while a timer could dereference it"
-            );
-            assert!(
-                actor::is_actor_live_with_id(child_id, child)
-                    && actor::is_actor_live_with_id(self_id, self_actor),
-                "incomplete cleanup must leave runtime-owned actors live with the retained tree"
-            );
-            assert!(
-                !crate::runtime::default_runtime_ptr(Ordering::Acquire).is_null(),
-                "incomplete cleanup must leave the runtime installed for retry"
-            );
-
-            drop(timer);
-            crate::scheduler::hew_runtime_cleanup();
-            assert!(
-                crate::runtime::default_runtime_ptr(Ordering::Acquire).is_null(),
-                "retry after timer drain must reclaim the retained tree and runtime"
             );
         }
     }
@@ -2257,36 +2161,6 @@ pub(crate) mod tests {
         drop(resolving);
         cleanup.join().expect("cleanup thread");
         done_rx.recv().expect("cleanup completion");
-    }
-
-    #[test]
-    fn supervisor_pin_timeout_leaks_fail_closed_until_pin_drops() {
-        let _rt = crate::runtime_test_guard();
-        // SAFETY: this test owns the fresh supervisor.
-        let sup = unsafe { hew_supervisor_new(STRATEGY_ONE_FOR_ONE, 1, 1) };
-        assert!(!sup.is_null());
-        // SAFETY: sup is live.
-        let token = unsafe { hew_supervisor_direct_id(sup) };
-        let pin = crate::lifetime::local_handles::pin_current_supervisor(token)
-            .expect("live supervisor pin");
-
-        // SAFETY: sup remains allocated and test-owned. A zero timeout forces
-        // the fail-closed branch while `pin` remains held.
-        assert!(!unsafe { close_supervisor_access_with_timeout(sup, std::time::Duration::ZERO) });
-        assert_eq!(
-            crate::lifetime::local_handles::current_supervisor_counts_for_test(),
-            (0, 1)
-        );
-        assert_eq!(hew_local_pid_supervisor_is_running(token), 0);
-
-        drop(pin);
-        // SAFETY: the failed close leaked the still-allocated supervisor; this
-        // retry drains the now-empty pin set and owns destruction.
-        unsafe { hew_supervisor_stop(sup) };
-        assert_eq!(
-            crate::lifetime::local_handles::current_supervisor_counts_for_test(),
-            (0, 0)
-        );
     }
 
     #[test]
@@ -3525,7 +3399,11 @@ pub(crate) mod tests {
             );
             assert_eq!(hew_supervisor_native_restart_wait_poll(wait), 0);
             assert!(
-                close_supervisor_access_with_timeout(sup, Duration::ZERO),
+                !crate::lifetime::local_handles::current_supervisor_control_for_raw(
+                    (*sup).local_pid_id,
+                    sup
+                )
+                .is_some_and(|control| control.has_pins()),
                 "a suspended observer cannot retain an allocation pin"
             );
             hew_supervisor_stop(sup);

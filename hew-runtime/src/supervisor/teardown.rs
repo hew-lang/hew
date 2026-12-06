@@ -271,15 +271,6 @@ pub(super) fn actor_is_supervisor_quiescent(actor: *mut HewActor) -> bool {
     state != HewActorState::Running as i32 && state != HewActorState::Runnable as i32
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn wait_for_pending_restart_timers(
-    timers: &RestartTimerControl,
-    deadline: Instant,
-) -> bool {
-    // The caller publishes cancellation before reaching this bounded wait.
-    timers.wait_for_drain(deadline)
-}
-
 #[cfg(all(test, not(target_arch = "wasm32")))]
 thread_local! {
     /// Runs once on the installing thread right after a handback restores its
@@ -425,38 +416,30 @@ fn take_nested_supervisor_slot(
 /// The self actor has quiesced, transferring its pending invocation to this
 /// unique teardown owner. Keep siblings/config live until typed cleanup ends.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) unsafe fn drain_cancelled_native_group(
-    sup: *mut HewSupervisor,
-    deadline: Instant,
-) -> bool {
+pub(super) unsafe fn drain_cancelled_native_group(sup: *mut HewSupervisor) {
     // SAFETY: The unique teardown claim retains the parent and exclusively owns its constructor after self-actor quiescence.
     let Some(mut group) = unsafe { &(*sup).roster }
         .lock_or_recover()
         .pending_group_restart
         .take()
     else {
-        return true;
+        return;
     };
     if let Some(construction) = group.construction.as_mut() {
+        // The construction is cancelled, so each wait ends at its next
+        // safepoint; foreign code that never reaches one is bounded by the
+        // cancellation grace.
         loop {
             group.readiness.clear();
             // SAFETY: The unique teardown claim retains the parent and exclusively owns its constructor after self-actor quiescence.
             if unsafe { construction.drain_cancelled(sup) } {
                 break;
             }
-            if Instant::now() >= deadline {
-                // SAFETY: The unique teardown claim retains the parent and exclusively owns its constructor after self-actor quiescence.
-                unsafe { &(*sup).roster }
-                    .lock_or_recover()
-                    .pending_group_restart = Some(group);
-                return false;
-            }
-            group.readiness.wait(deadline);
+            group.readiness.wait();
         }
         group.construction.take();
     }
     group.abandon();
-    true
 }
 
 /// What a poll of a [`SupervisorTeardown`] found.
@@ -601,7 +584,7 @@ impl SupervisorTeardown {
         match &self.stage {
             Stage::SelfActor => self.self_actor_quiescent(),
             Stage::Constructor(group) => group.readiness.is_ready() || group.stops_can_advance(),
-            Stage::Pins(access) => !access.control.has_pins() && self.restart_timers_drained(),
+            Stage::Pins(access) => !access.control.has_pins(),
             Stage::Children | Stage::Done => true,
             Stage::Nested {
                 teardown,
@@ -616,13 +599,6 @@ impl SupervisorTeardown {
             Stage::Stopping { stop, .. } => stop.can_advance(),
             Stage::Retiring => self.retiring_finished(),
         }
-    }
-
-    /// Whether no delayed restart still borrows the supervisor. Its timers
-    /// saw the cancellation and each lets go on its own, raising an edge.
-    fn restart_timers_drained(&self) -> bool {
-        // SAFETY: the claim keeps `sup` and its timer control live.
-        unsafe { &(*self.sup).restart_timers }.is_drained()
     }
 
     fn control(&self) -> &Arc<crate::lifetime::local_handles::SupervisorControl> {
@@ -701,11 +677,6 @@ impl SupervisorTeardown {
                     return Move::Wait(Stage::Pins(access), false);
                 }
                 request_supervisor_shutdown(self.sup);
-                // A delayed restart may still hold a raw borrow. Its timer saw
-                // the cancellation and lets go without the program's help.
-                if !self.restart_timers_drained() {
-                    return Move::Wait(Stage::Pins(access), false);
-                }
                 self.access = Some(access);
                 self.children = self.collect_children();
                 Move::To(Stage::Children)

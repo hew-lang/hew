@@ -1170,10 +1170,6 @@ pub extern "C" fn hew_runtime_cleanup() {
     // is about to free (cleanup-all-exits / reactor shutdown ordering).
     crate::reactor::reactor_shutdown();
 
-    // Stop the periodic ticker thread before any timer wheel memory is freed.
-    // SAFETY: shutdown_ticker joins the thread, so no concurrent ticks after this.
-    unsafe { crate::timer_periodic::hew_periodic_shutdown() };
-
     if let Some(rt) = crate::runtime::rt_default() {
         rt.monitors.drain_remote_observations_for_shutdown();
     }
@@ -1187,24 +1183,15 @@ pub extern "C" fn hew_runtime_cleanup() {
 
     // Close the shared publication gate before supervisor reclamation, then
     // close destructor-owner admission, retire every direct supervisor route,
-    // and wait for already-pinned handle operations. Existing destructor owners
-    // then drain before cleanup can touch roots, actors, or runtime storage. A
-    // timeout is fail-closed: keep the runtime and allocations installed rather
-    // than freeing memory beneath a live dereference or destructor.
+    // and wait for already-pinned handle operations. A pin is a scoped guard
+    // inside one C ABI call, so this thread holds none and each release is an
+    // edge: cleanup waits for C ABI calls in flight on other threads to
+    // return. Existing destructor owners then drain before cleanup can touch
+    // roots, actors, or runtime storage.
     crate::lifetime::local_handles::begin_current_shutdown();
     crate::lifetime::local_handles::close_current_supervisor_teardown_admission();
-    if !crate::lifetime::local_handles::close_current_supervisors_for_cleanup(
-        std::time::Duration::from_secs(30),
-    ) {
-        set_last_error("runtime cleanup: supervisor handle pins did not drain");
-        return;
-    }
-    if !crate::lifetime::local_handles::wait_for_current_supervisor_teardowns(
-        std::time::Duration::from_secs(30),
-    ) {
-        set_last_error("runtime cleanup: supervisor destructor owners did not drain");
-        return;
-    }
+    crate::lifetime::local_handles::close_current_supervisors_for_cleanup();
+    crate::lifetime::local_handles::wait_for_current_supervisor_teardowns();
 
     // Free any registered top-level supervisors — this drops their child
     // specs (names + init_state) via the InternalChildSpec Drop impl.
@@ -1212,15 +1199,16 @@ pub extern "C" fn hew_runtime_cleanup() {
     // drop the struct.
     // SAFETY: All workers have been joined by hew_sched_shutdown.
     if !unsafe { crate::shutdown::free_registered_supervisors() } {
-        // A delayed-restart timer still holds a raw supervisor borrow. The
-        // retained root points into this runtime and its actors, so do not
-        // sweep actors or detach the runtime underneath it. No background retry
-        // is installed: embedders may explicitly call cleanup again after the
-        // borrower drains; one-shot process teardown intentionally leaks this
-        // state fail-closed rather than freeing through a raw borrow.
-        set_last_error("runtime cleanup retained supervisor tree with pending restart timer");
+        // A supervisor without an access control stays registered; its tree
+        // points into this runtime, so do not sweep actors under it.
         return;
     }
+
+    // Stop the periodic ticker thread and free the process wheel, now that
+    // supervisor reclamation has cancelled the restart timers and stop bounds
+    // armed on it, and before any actor a timer names is freed.
+    // SAFETY: shutdown_ticker joins the thread, so no concurrent ticks after this.
+    unsafe { crate::timer_periodic::hew_periodic_shutdown() };
 
     // SAFETY: All workers have been joined by hew_sched_shutdown.
     unsafe { actor::cleanup_all_actors() };

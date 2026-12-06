@@ -8,7 +8,7 @@ use std::ffi::{c_char, c_int, c_void};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::actor::{self, HewActor, HewActorOpts};
 use crate::clock::hew_now_ms;
@@ -810,17 +810,16 @@ impl ConstructionReadiness {
         *self.ready.lock_or_recover()
     }
 
+    /// Wait for the next readiness edge: a child constructor's wake, which a
+    /// completed host operation raises too.
     #[cfg(not(target_arch = "wasm32"))]
-    fn wait(&self, deadline: Instant) {
+    fn wait(&self) {
         if crate::driver::active() {
             crate::driver::advance_program(|| !*self.ready.lock_or_recover());
         } else {
-            let ready = self.ready.lock_or_recover();
-            if !*ready {
-                drop(self.changed.wait_timeout_or_recover(
-                    ready,
-                    deadline.saturating_duration_since(Instant::now()),
-                ));
+            let mut ready = self.ready.lock_or_recover();
+            while !*ready {
+                ready = self.changed.wait_or_recover(ready);
             }
         }
     }
@@ -1389,128 +1388,86 @@ impl HewSupervisor {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-const SUPERVISOR_PIN_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
-/// Canonical cleanup runs after workers have stopped, but an in-flight
-/// delayed-restart callback can still hold a raw supervisor borrow. Its
-/// bounded lease retains the allocation instead of freeing under that borrow.
-#[cfg(not(target_arch = "wasm32"))]
-const SUPERVISOR_CLEANUP_TIMER_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
-
 #[derive(Default)]
 struct RestartTimerState {
     cancelled: bool,
-    pending: usize,
-    /// One authority per admitted lease. Cancellation rules on every still-
-    /// armed record before a lease can publish drain completion.
-    records: Vec<Arc<RestartTimerRecord>>,
-    wheel_entries: Vec<RestartWheelEntry>,
+    /// The armed restarts: each record, and the wheel entry that fires it.
+    armed: Vec<ArmedRestart>,
 }
 
-/// A pending driver-wheel reference. Pointer values are only passed back to
-/// the wheel's generation-checked removal API; they are never dereferenced.
-struct RestartWheelEntry {
+/// One armed restart's record and wheel entry. The entry's pointer values are
+/// only passed back to the wheel's generation-checked removal; they are never
+/// dereferenced.
+struct ArmedRestart {
+    record: Arc<RestartTimerRecord>,
     wheel: usize,
     entry: usize,
     generation: u64,
-    record: Arc<RestartTimerRecord>,
 }
 
-/// Arc-owned cancellation and raw-borrow authority for delayed restarts.
+/// The delayed restarts a supervisor has armed on the process wheel.
 ///
-/// The state mutex deliberately covers the timer's final supervisor access.
-/// Consequently, once [`Self::cancel`] returns, no timer can begin or continue
-/// dereferencing the supervisor. The pending count is decremented only after
-/// that access ends, giving teardown a precise lifetime barrier without making
-/// a 30-second backoff an uninterruptible reclamation delay.
+/// A timer carries the supervisor's token, not its address, and pins it when
+/// it fires, so nothing a timer holds outlives the supervisor and teardown
+/// never waits for one. Each armed record is settled exactly once: by the
+/// restart the timer sends, or by the cancellation or group restart that
+/// claims it first.
 pub(crate) struct RestartTimerControl {
     state: Mutex<RestartTimerState>,
-    changed: Condvar,
 }
 
 impl RestartTimerControl {
     fn new() -> Self {
         Self {
             state: Mutex::new(RestartTimerState::default()),
-            changed: Condvar::new(),
         }
-    }
-
-    fn begin(self: &Arc<Self>, record: FaultRecord, identity: u64) -> Option<RestartTimerLease> {
-        let mut state = self.state.lock_or_recover();
-        if state.cancelled {
-            return None;
-        }
-        let record = Arc::new(RestartTimerRecord::new(record, identity));
-        state.pending += 1;
-        state.records.push(Arc::clone(&record));
-        Some(RestartTimerLease {
-            control: Arc::clone(self),
-            record,
-        })
     }
 
     /// Cancel the armed restart of the role whose spec has `identity`: its
-    /// crash stays unrecovered, and the timer finds it settled when it fires.
+    /// crash stays unrecovered.
     fn cancel_role(&self, identity: u64) {
-        self.settle_role(identity, FaultRuling::Unrecovered);
+        self.settle_where(
+            |record| record.identity == identity,
+            FaultRuling::Unrecovered,
+        );
     }
 
     /// A group restart takes the role whose spec has `identity` over, and its
-    /// return answers the armed crash: the timer finds it settled when it
-    /// fires, and neither restarts the role nor charges the budget.
+    /// return answers the armed crash: the timer neither restarts the role nor
+    /// charges the budget.
     pub(super) fn absorb_role(&self, identity: u64) {
-        self.settle_role(identity, FaultRuling::Handled);
+        self.settle_where(|record| record.identity == identity, FaultRuling::Handled);
     }
 
-    fn settle_role(&self, identity: u64, ruling: FaultRuling) {
-        // Each record is claimed under the lock and settled after it, since a
-        // settlement may end a role whose stop takes a roster.
-        let claimed: Vec<_> = self
-            .state
-            .lock_or_recover()
-            .records
-            .iter()
-            .filter(|record| {
-                record.identity == identity && record.claim(RESTART_TIMER_RECORD_ARMED)
-            })
-            .map(|record| record.record)
-            .collect();
-        for record in claimed {
-            crate::exit_status::settle_supervised_fault(record, ruling);
-        }
-    }
-
+    /// Cancel every armed restart: no timer sends one after this returns, and
+    /// each crash stays unrecovered.
     fn cancel(&self) {
+        self.state.lock_or_recover().cancelled = true;
+        self.settle_where(|_| true, FaultRuling::Unrecovered);
+    }
+
+    /// Claim and settle the armed records `matches` selects, and remove their
+    /// wheel entries. Each record is claimed under the lock and settled after
+    /// it, since a settlement may end a role whose stop takes a roster.
+    fn settle_where(&self, matches: impl Fn(&RestartTimerRecord) -> bool, ruling: FaultRuling) {
         let mut state = self.state.lock_or_recover();
-        state.cancelled = true;
-        // Rule before releasing timer leases: dropping a cancelled lease
-        // publishes drain completion, so settlement must precede that drop.
-        // Each record is claimed under the lock and settled after it.
-        let claimed: Vec<_> = state
-            .records
-            .iter()
-            .filter(|record| record.claim(RESTART_TIMER_RECORD_ARMED))
-            .map(|record| record.record)
-            .collect();
-        let wheel_entries = std::mem::take(&mut state.wheel_entries);
-        self.changed.notify_all();
+        let (taken, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut state.armed)
+            .into_iter()
+            .partition(|armed| matches(&armed.record));
+        state.armed = kept;
         drop(state);
-        for record in claimed {
-            crate::exit_status::settle_supervised_fault(record, FaultRuling::Unrecovered);
-        }
-        // Removal wins ownership only for entries still linked in the wheel.
-        // An entry already collected for firing is owned by its callback,
-        // which observes `cancelled` before any supervisor access.
-        for entry in wheel_entries {
+        for armed in taken {
+            if armed.record.claim(RESTART_TIMER_RECORD_ARMED) {
+                crate::exit_status::settle_supervised_fault(armed.record.record, ruling);
+            }
             // SAFETY: the wheel lives for the process; the entry and generation
-            // came from this wheel's schedule handle. The returned pointer is
-            // the boxed callback payload only when removal won the race.
+            // came from its schedule handle. The returned pointer is the boxed
+            // payload only when removal won the race with firing.
             let data = unsafe {
                 hew_timer_wheel_remove(
-                    entry.wheel as *mut HewTimerWheel,
-                    entry.entry as *mut HewTimerEntry,
-                    entry.generation,
+                    armed.wheel as *mut HewTimerWheel,
+                    armed.entry as *mut HewTimerEntry,
+                    armed.generation,
                 )
             };
             if !data.is_null() {
@@ -1520,35 +1477,26 @@ impl RestartTimerControl {
         }
     }
 
-    /// Whether no delayed restart still borrows the supervisor. After
-    /// [`Self::cancel`] its timers each let go on their own, raising an edge.
-    pub(super) fn is_drained(&self) -> bool {
-        self.state.lock_or_recover().pending == 0
+    /// Take `record`'s entry as its timer fires: true when the restart is
+    /// still armed, so the firing timer owes its ruling.
+    fn fire(&self, record: &Arc<RestartTimerRecord>) -> bool {
+        let mut state = self.state.lock_or_recover();
+        state
+            .armed
+            .retain(|armed| !Arc::ptr_eq(&armed.record, record));
+        !state.cancelled && record.fire()
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    fn wait_for_drain(&self, deadline: Instant) -> bool {
-        let mut state = self.state.lock_or_recover();
-        while state.pending != 0 {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return false;
-            }
-            let (next, _) = self.changed.wait_timeout_or_recover(state, remaining);
-            state = next;
-        }
-        true
+    /// Whether a restart is armed.
+    #[cfg(target_arch = "wasm32")]
+    fn has_armed(&self) -> bool {
+        !self.state.lock_or_recover().armed.is_empty()
     }
 
     #[cfg(test)]
-    fn pending_for_test(&self) -> usize {
-        self.state.lock_or_recover().pending
+    fn armed_for_test(&self) -> usize {
+        self.state.lock_or_recover().armed.len()
     }
-}
-
-struct RestartTimerLease {
-    control: Arc<RestartTimerControl>,
-    record: Arc<RestartTimerRecord>,
 }
 
 const RESTART_TIMER_RECORD_ARMED: u8 = 0;
@@ -1582,12 +1530,6 @@ impl RestartTimerRecord {
             .is_ok()
     }
 
-    fn settle_failed_fire(&self) {
-        if self.claim(RESTART_TIMER_RECORD_FIRED) {
-            crate::exit_status::settle_supervised_fault(self.record, FaultRuling::Unrecovered);
-        }
-    }
-
     /// Move the record from `expected` to settled; true when this call did,
     /// and so owes its settlement.
     fn claim(&self, expected: u8) -> bool {
@@ -1599,64 +1541,6 @@ impl RestartTimerRecord {
                 Ordering::Acquire,
             )
             .is_ok()
-    }
-}
-
-impl RestartTimerLease {
-    /// Fire on the driver's wheel while holding the cancellation authority.
-    fn fire_and_run(&self, on_elapsed: impl FnOnce() -> bool) {
-        let state = self.control.state.lock_or_recover();
-        if !state.cancelled && self.record.fire() && !on_elapsed() {
-            self.record.settle_failed_fire();
-        }
-    }
-
-    /// Wait interruptibly, then perform the raw supervisor access while the
-    /// cancellation mutex excludes shutdown from publishing cancellation.
-    ///
-    /// Cancellation and expiry race for the armed record before this lease can
-    /// publish drain completion. The winner either settles the record here or
-    /// transfers it to the delayed-restart event.
-    fn wait_and_run(&self, delay: Duration, on_elapsed: impl FnOnce() -> bool) {
-        let deadline = Instant::now() + delay;
-        let mut state = self.control.state.lock_or_recover();
-        loop {
-            if state.cancelled {
-                break;
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                if self.record.fire() && !on_elapsed() {
-                    self.record.settle_failed_fire();
-                }
-                break;
-            }
-            let (next, _) = self
-                .control
-                .changed
-                .wait_timeout_or_recover(state, remaining);
-            state = next;
-        }
-    }
-}
-
-impl Drop for RestartTimerLease {
-    fn drop(&mut self) {
-        let mut state = self.control.state.lock_or_recover();
-        debug_assert!(state.pending > 0);
-        state.pending = state.pending.saturating_sub(1);
-        state
-            .records
-            .retain(|record| !Arc::ptr_eq(record, &self.record));
-        state
-            .wheel_entries
-            .retain(|entry| !Arc::ptr_eq(&entry.record, &self.record));
-        debug_assert_eq!(state.pending, state.records.len());
-        self.control.changed.notify_all();
-        drop(state);
-        // A teardown may be waiting for this borrow to end.
-        crate::program_end::idle_edge();
-        run_restart_timer_released_hook_for_test();
     }
 }
 
@@ -1681,8 +1565,6 @@ mod native_test_hooks {
     static RESTART_SPEC_SNAPSHOT_HOOK: std::sync::OnceLock<Mutex<SupervisorTestHook>> =
         std::sync::OnceLock::new();
     static DYNAMIC_CHILD_RESERVED_HOOK: std::sync::OnceLock<Mutex<SupervisorTestHook>> =
-        std::sync::OnceLock::new();
-    static RESTART_TIMER_RELEASED_HOOK: std::sync::OnceLock<Mutex<SupervisorTestHook>> =
         std::sync::OnceLock::new();
 
     pub(super) struct SupervisorTestHookGuard(
@@ -1740,15 +1622,6 @@ mod native_test_hooks {
         SupervisorTestHookGuard(&DYNAMIC_CHILD_RESERVED_HOOK)
     }
 
-    pub(super) fn install_restart_timer_released_hook_for_test(
-        hook: Arc<dyn Fn() + Send + Sync>,
-    ) -> SupervisorTestHookGuard {
-        *RESTART_TIMER_RELEASED_HOOK
-            .get_or_init(|| Mutex::new(None))
-            .lock_or_recover() = Some(hook);
-        SupervisorTestHookGuard(&RESTART_TIMER_RELEASED_HOOK)
-    }
-
     pub(super) fn run_supervisor_access_hook_for_test() {
         if let Some(hook) = SUPERVISOR_ACCESS_HOOK
             .get_or_init(|| Mutex::new(None))
@@ -1799,16 +1672,6 @@ mod native_test_hooks {
         }
     }
 
-    pub(super) fn run_restart_timer_released_hook_for_test() {
-        if let Some(hook) = RESTART_TIMER_RELEASED_HOOK
-            .get_or_init(|| Mutex::new(None))
-            .lock_or_recover()
-            .clone()
-        {
-            hook();
-        }
-    }
-
     thread_local! {
         pub(super) static FAIL_NEXT_SUPERVISOR_ACCESS_CLOSE: Cell<bool> = const { Cell::new(false) };
     }
@@ -1840,8 +1703,6 @@ mod native_test_hooks {
     #[inline]
     pub(super) fn run_dynamic_child_reserved_hook_for_test() {}
     #[inline]
-    pub(super) fn run_restart_timer_released_hook_for_test() {}
-    #[inline]
     pub(super) fn take_fail_next_supervisor_access_close() -> bool {
         false
     }
@@ -1854,15 +1715,15 @@ mod native_test_hooks {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 use native_test_hooks::{
     install_dynamic_child_reserved_hook_for_test, install_restart_spec_snapshot_hook_for_test,
-    install_restart_timer_released_hook_for_test, install_supervisor_access_hook_for_test,
-    install_supervisor_close_hook_for_test, install_supervisor_teardown_hook_for_test,
-    SupervisorTestHookGuard, FAIL_DELAYED_RESTART_ARM, FAIL_NEXT_SUPERVISOR_ACCESS_CLOSE,
+    install_supervisor_access_hook_for_test, install_supervisor_close_hook_for_test,
+    install_supervisor_teardown_hook_for_test, SupervisorTestHookGuard, FAIL_DELAYED_RESTART_ARM,
+    FAIL_NEXT_SUPERVISOR_ACCESS_CLOSE,
 };
 use native_test_hooks::{
     run_dynamic_child_reserved_hook_for_test, run_restart_spec_snapshot_hook_for_test,
-    run_restart_timer_released_hook_for_test, run_supervisor_access_hook_for_test,
-    run_supervisor_close_hook_for_test, run_supervisor_teardown_hook_for_test,
-    should_fail_delayed_restart_arm, take_fail_next_supervisor_access_close,
+    run_supervisor_access_hook_for_test, run_supervisor_close_hook_for_test,
+    run_supervisor_teardown_hook_for_test, should_fail_delayed_restart_arm,
+    take_fail_next_supervisor_access_close,
 };
 
 /// Close admission immediately; the teardown claim retains allocation ownership
@@ -1893,18 +1754,13 @@ unsafe fn begin_supervisor_access_close(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-unsafe fn close_supervisor_access(
-    sup: *mut HewSupervisor,
-    timeout: Duration,
-) -> Option<ClosedSupervisorAccess> {
+unsafe fn close_supervisor_access(sup: *mut HewSupervisor) -> Option<ClosedSupervisorAccess> {
     if take_fail_next_supervisor_access_close() {
         return None;
     }
     // SAFETY: the caller retains the allocation through admission closure/drain.
     let (control, handles) = unsafe { begin_supervisor_access_close(sup) }?;
-    if !control.wait_for_pins(timeout) {
-        return None;
-    }
+    control.wait_for_pins();
     Some(ClosedSupervisorAccess { control, handles })
 }
 
@@ -1915,12 +1771,6 @@ unsafe fn begin_supervisor_teardown(
     let handles = unsafe { (*sup).handles };
     // SAFETY: cleanup retains this authority until admitted teardown leases drain.
     unsafe { handles.as_ref() }?.begin_supervisor_teardown()
-}
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-unsafe fn close_supervisor_access_with_timeout(sup: *mut HewSupervisor, timeout: Duration) -> bool {
-    // SAFETY: forwarded from the caller under the same allocation contract.
-    unsafe { close_supervisor_access(sup, timeout) }.is_some()
 }
 
 fn finish_supervisor_reclamation(access: &ClosedSupervisorAccess) {
@@ -2501,20 +2351,18 @@ fn apply_restart_backoff(spec: &mut InternalChildSpec) {
 }
 
 struct RestartWheelTimer {
-    lease: RestartTimerLease,
-    supervisor: usize,
-    child_identity: u64,
-    record: FaultRecord,
+    control: Arc<RestartTimerControl>,
+    record: Arc<RestartTimerRecord>,
+    supervisor: crate::lifetime::local_handles::HewLocalPidId,
 }
 
-fn send_delayed_restart(supervisor: usize, child_identity: u64, record: FaultRecord) -> bool {
-    let sup_ptr = supervisor as *mut HewSupervisor;
-    // SAFETY: the timer lease's pending count keeps `sup_ptr` allocated, and
-    // its state mutex excludes cancellation for the whole raw access.
+/// Send the delayed restart to `sup`; false when it no longer takes one.
+fn send_delayed_restart(sup: *mut HewSupervisor, child_identity: u64, record: FaultRecord) -> bool {
+    // SAFETY: the caller's supervisor pin keeps `sup` live.
     unsafe {
-        let self_actor = (*sup_ptr).self_actor;
-        if (*sup_ptr).cancelled.load(Ordering::Acquire)
-            || (*sup_ptr).running.load(Ordering::Acquire) == 0
+        let self_actor = (*sup).self_actor;
+        if (*sup).cancelled.load(Ordering::Acquire)
+            || (*sup).running.load(Ordering::Acquire) == 0
             || self_actor.is_null()
         {
             return false;
@@ -2534,17 +2382,24 @@ fn send_delayed_restart(supervisor: usize, child_identity: u64, record: FaultRec
 
 unsafe extern "C" fn restart_wheel_elapsed(data: *mut c_void) {
     // SAFETY: the wheel owns exactly one Box while linked or collected for
-    // firing; cancellation can reclaim it only by removing a linked entry.
+    // firing; cancellation reclaims it only by removing a linked entry.
     let timer = unsafe { Box::from_raw(data.cast::<RestartWheelTimer>()) };
-    timer.lease.fire_and_run(|| {
-        send_delayed_restart(timer.supervisor, timer.child_identity, timer.record)
-    });
+    if !timer.control.fire(&timer.record) {
+        return;
+    }
+    let record = timer.record.record;
+    let sent = crate::lifetime::local_handles::pin_current_supervisor(timer.supervisor)
+        .is_some_and(|pin| send_delayed_restart(pin.supervisor(), timer.record.identity, record));
+    if !sent && timer.record.claim(RESTART_TIMER_RECORD_FIRED) {
+        crate::exit_status::settle_supervised_fault(record, FaultRuling::Unrecovered);
+    }
 }
 
-fn arm_driver_restart_timer(
-    lease: RestartTimerLease,
+/// Arm a delayed restart on `wheel`, transferring `record` to the timer.
+fn arm_restart_timer(
+    control: &Arc<RestartTimerControl>,
     wheel: *mut HewTimerWheel,
-    supervisor: usize,
+    supervisor: crate::lifetime::local_handles::HewLocalPidId,
     child_identity: u64,
     delay: Duration,
     record: FaultRecord,
@@ -2552,113 +2407,66 @@ fn arm_driver_restart_timer(
     if wheel.is_null() {
         return false;
     }
-    let control = Arc::clone(&lease.control);
-    let record_key = Arc::clone(&lease.record);
+    let armed = Arc::new(RestartTimerRecord::new(record, child_identity));
     let data = Box::into_raw(Box::new(RestartWheelTimer {
-        lease,
+        control: Arc::clone(control),
+        record: Arc::clone(&armed),
         supervisor,
-        child_identity,
-        record,
     }));
+    // The entry is recorded under the lock, so a timer that fires at once
+    // finds it, and a cancellation cannot pass between the arm and the record.
     let mut state = control.state.lock_or_recover();
-    let armed = if state.cancelled {
-        false
+    let handle = if state.cancelled {
+        None
     } else {
         let delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX - 1);
-        // SAFETY: the process-owned wheel outlives this timer; `data` remains
-        // owned by the wheel until firing or generation-checked removal.
+        // SAFETY: the process wheel outlives this timer; `data` stays owned by
+        // the wheel until firing or generation-checked removal.
         let handle = unsafe {
-            hew_timer_wheel_schedule_handle(
-                wheel,
-                delay_ms,
-                restart_wheel_elapsed,
-                data.cast::<c_void>(),
-            )
+            hew_timer_wheel_schedule_handle(wheel, delay_ms, restart_wheel_elapsed, data.cast())
         };
-        if handle.entry.is_null() {
-            false
-        } else {
-            state.wheel_entries.push(RestartWheelEntry {
-                wheel: wheel as usize,
-                entry: handle.entry as usize,
-                generation: handle.generation,
-                record: record_key,
-            });
-            true
-        }
+        (!handle.entry.is_null()).then_some(handle)
     };
-    drop(state);
-    if !armed {
-        // SAFETY: no wheel entry took ownership when admission was refused.
+    let Some(handle) = handle else {
+        drop(state);
+        // SAFETY: no wheel entry took ownership.
         drop(unsafe { Box::from_raw(data) });
-    }
-    armed
+        return false;
+    };
+    state.armed.push(ArmedRestart {
+        record: armed,
+        wheel: wheel as usize,
+        entry: handle.entry as usize,
+        generation: handle.generation,
+    });
+    true
 }
 
-/// Arm a delayed restart, transferring `record` to the timer.
-///
-/// The driver uses its wheel; the threaded runtime spawns a timer thread. A
-/// refused admission or failed spawn means no restart will be attempted, so
-/// the caller settles the record `Unrecovered`. An armed timer transfers its
-/// ruling to `DelayedRestart` when it fires, or settles `Unrecovered` when
-/// cancellation or a failed send prevents that dispatch.
+/// Arm a delayed restart on the process wheel, transferring `record` to the
+/// timer. A refused arm means no restart will be attempted, so the caller
+/// settles the record `Unrecovered`. An armed timer transfers its ruling to
+/// `DelayedRestart` when it fires, or settles `Unrecovered` when cancellation
+/// or a refused send prevents that dispatch.
 fn schedule_delayed_restart(
     sup: *mut HewSupervisor,
     child_identity: u64,
     delay: Duration,
     record: FaultRecord,
 ) -> bool {
-    // Test-only: refuse the arm before any lease is taken, which is the state a
-    // failed thread spawn leaves behind (the failed builder drops the closure
-    // and its lease). Process-global rather than thread-local because this runs
-    // on whichever scheduler worker dispatched the crash, not on the test's
-    // thread.
+    // Test-only: refuse the arm, the state a refusing wheel leaves behind.
     if should_fail_delayed_restart_arm() {
         return false;
     }
-    // SAFETY: caller keeps `sup` live through timer admission; the returned
-    // lease extends raw-pointer lifetime through the spawned closure.
-    let Some(timer) = (unsafe { &(*sup).restart_timers }).begin(record, child_identity) else {
-        return false;
-    };
-    let sup_addr = sup as usize;
-    if crate::driver::active() {
-        return arm_driver_restart_timer(
-            timer,
-            crate::driver::global_wheel(),
-            sup_addr,
-            child_identity,
-            delay,
-            record,
-        );
-    }
-    // The timer thread can wake the program until its lease lets go, even
-    // after cancellation settles the restart, so it counts as a host source
-    // until then: a teardown waiting for its drain is not a stall.
-    #[cfg(not(target_arch = "wasm32"))]
-    let source = crate::shutdown::HostSource::register();
-    let spawn_result = std::thread::Builder::new()
-        .name("hew-supervisor-restart-timer".to_owned())
-        .spawn(move || {
-            let run = move || {
-                timer.wait_and_run(delay, || {
-                    send_delayed_restart(sup_addr, child_identity, record)
-                });
-            };
-            #[cfg(not(target_arch = "wasm32"))]
-            source.run(run);
-            #[cfg(target_arch = "wasm32")]
-            run();
-        });
-    if let Err(error) = spawn_result {
-        // The failed builder drops the closure and therefore its timer lease,
-        // restoring the pending count before returning.
-        set_last_error(format!(
-            "failed to spawn delayed supervisor restart timer: {error}"
-        ));
-        return false;
-    }
-    true
+    // SAFETY: the caller keeps `sup` live through the arm.
+    let (control, token) = unsafe { (Arc::clone(&(*sup).restart_timers), (*sup).local_pid_id) };
+    arm_restart_timer(
+        &control,
+        crate::timer_periodic::global_wheel(),
+        token,
+        child_identity,
+        delay,
+        record,
+    )
 }
 
 /// Publish a completed restart after the new child is stored in its slot.

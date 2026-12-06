@@ -867,10 +867,7 @@ impl Checker {
         } else {
             message.clone()
         };
-        Ty::result(
-            success.clone(),
-            Ty::actor_error_with_request(failure.clone(), request),
-        )
+        delivery::request_result(success, failure, request)
     }
 
     pub(super) fn reject_sealed_delivery_access(&mut self, ty: &Ty, span: &Span) -> bool {

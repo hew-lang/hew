@@ -284,54 +284,39 @@ fn try_dot_completions(
     };
 
     let mut items = Vec::new();
-    let message_ty = match receiver_ty {
-        hew_types::Ty::Named { head, args }
-            if *head == hew_types::KnownDecl::SendFailure.head() && args.len() == 1 =>
-        {
-            &args[0]
-        }
-        _ => receiver_ty,
-    };
-    if let Some((_, payload, _)) = hew_types::actor_delivery::message_parts(message_ty) {
-        if let Some((_, _, success, failure)) = hew_types::actor_delivery::request_parts(payload) {
-            let result = hew_types::Ty::result(
-                success.clone(),
-                hew_types::Ty::actor_error_with_request(failure.clone(), message_ty.clone()),
-            );
-            for (method, parameters, insertion, documentation) in [
-                (
-                    "retry",
-                    "",
-                    "retry()",
-                    "Consume the unaccepted request and wait for completion on its original actor.",
-                ),
-                (
-                    "to",
-                    "actor",
-                    "to(${1:actor})",
-                    "Consume the unaccepted request and wait for completion on a compatible actor.",
-                ),
-            ] {
-                items.push(CompletionItem {
-                    label: method.into(),
-                    kind: CompletionKind::Method,
-                    detail: Some(format!(
-                        "fn {method}({parameters}) -> {}",
-                        result.user_facing()
-                    )),
-                    documentation: Some(documentation.into()),
-                    insert_text: Some(insertion.into()),
-                    insert_text_is_snippet: method == "to",
-                    sort_text: None,
-                });
-            }
-        }
-        // The request is sealed; its addressing and payload fields are not
-        // source-accessible. A SendFailure still exposes reason and message.
-        if message_ty == receiver_ty && hew_types::actor_delivery::request_parts(payload).is_some()
-        {
-            return Some(items);
-        }
+    let recovery = hew_types::actor_delivery::recovery_methods(receiver_ty);
+    for method in &recovery {
+        let parameters = method
+            .parameter
+            .as_ref()
+            .map(|(name, ty)| format!("{name}: {}", ty.user_facing()))
+            .unwrap_or_default();
+        let (insertion, snippet) = match &method.parameter {
+            Some((name, _)) => (format!("{}(${{1:{name}}})", method.name), true),
+            None => (format!("{}()", method.name), false),
+        };
+        items.push(CompletionItem {
+            label: method.name.into(),
+            kind: CompletionKind::Method,
+            detail: Some(format!(
+                "fn {}({parameters}) -> {}",
+                method.name,
+                method.result.user_facing()
+            )),
+            documentation: Some(method.documentation.into()),
+            insert_text: Some(insertion),
+            insert_text_is_snippet: snippet,
+            sort_text: None,
+        });
+    }
+    // The request is sealed; its addressing and payload fields are not
+    // source-accessible. A SendFailure still exposes reason and message.
+    if !recovery.is_empty()
+        && hew_types::actor_delivery::message_parts(receiver_ty).is_some_and(|(_, payload, _)| {
+            hew_types::actor_delivery::request_parts(payload).is_some()
+        })
+    {
+        return Some(items);
     }
     if let Some(type_def) = lookup_type_def_for_receiver(tc, receiver_ty) {
         let nominal = receiver_ty
@@ -2496,6 +2481,40 @@ fn main() {
             .detail
             .as_ref()
             .is_some_and(|detail| detail.contains("Result<string"))));
+    }
+
+    #[test]
+    fn rejected_tell_offers_recovery_with_the_checker_signatures() {
+        let source = r#"actor Sink {
+    mailbox 1 overflow fail;
+    receive fn take(payload: string) {}
+}
+
+fn fill(me: Sink) {
+    let inbox = mailbox(me, on_full: .Reject);
+    match inbox.take("one") {
+        .Err(ActorError.Rejected(rejected)) => {
+            let _ = rejected.message. /*cursor*/ retry();
+        }
+        _ => {}
+    }
+}
+"#;
+        let tc = type_check(&source.replace(CURSOR, ""));
+        assert!(tc.errors.is_empty(), "{:?}", tc.errors);
+        let items = items_at_cursor(source, Some(&tc));
+        let detail = |label: &str| {
+            items
+                .iter()
+                .find(|item| item.label == label)
+                .and_then(|item| item.detail.clone())
+                .unwrap_or_else(|| panic!("`{label}` should be offered; got {items:?}"))
+        };
+        assert!(detail("retry").starts_with("fn retry() -> Result<Delivery"));
+        assert!(detail("to").starts_with("fn to(actor: Sink) -> Result<Delivery"));
+        let to = items.iter().find(|item| item.label == "to").unwrap();
+        assert!(to.insert_text_is_snippet);
+        assert_eq!(to.insert_text.as_deref(), Some("to(${1:actor})"));
     }
 
     /// A local declared INSIDE the tail-promoted then-branch must be visible at

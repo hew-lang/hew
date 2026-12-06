@@ -265,3 +265,82 @@ pub fn result_type(message: Ty) -> Ty {
         Ty::actor_error_with_request(Ty::never_type(), message),
     )
 }
+
+/// The completion of a returned request: its success value, or the declared
+/// failure carrying the request so it can be recovered again.
+#[must_use]
+pub fn request_result(success: &Ty, failure: &Ty, request: Ty) -> Ty {
+    Ty::result(
+        success.clone(),
+        Ty::actor_error_with_request(failure.clone(), request),
+    )
+}
+
+/// A recovery method a returned message or request offers, published as an
+/// ordinary signature.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecoveryMethod {
+    pub name: &'static str,
+    /// The destination parameter, `to(actor)`; `None` for `retry()`.
+    pub parameter: Option<(&'static str, Ty)>,
+    pub result: Ty,
+    pub documentation: &'static str,
+}
+
+/// The methods a value of type `ty` offers once the actor refused its message:
+/// `.retry()` and `.to(actor)`, on the message itself or on the
+/// `SendFailure` that carries a request. `to`'s result is the one for a
+/// destination that keeps the original policy and handler; the checker
+/// instantiates it for the written destination.
+#[must_use]
+pub fn recovery_methods(ty: &Ty) -> Vec<RecoveryMethod> {
+    let message_ty = match ty {
+        Ty::Named { head, args } if args.len() == 1 && *head == KnownDecl::SendFailure.head() => {
+            &args[0]
+        }
+        _ => ty,
+    };
+    let Some((target, payload, policy)) = message_parts(message_ty) else {
+        return Vec::new();
+    };
+    let (retry, to, retry_documentation, to_documentation) =
+        if let Some((method, params, success, failure)) = request_parts(payload) {
+            (
+                request_result(success, failure, message_ty.clone()),
+                request_result(
+                    success,
+                    failure,
+                    message_type(
+                        target.clone(),
+                        request_type(method, params.clone(), success.clone(), failure.clone()),
+                        policy,
+                    ),
+                ),
+                "Consume the unaccepted request and wait for completion on its original actor.",
+                "Consume the unaccepted request and wait for completion on a compatible actor.",
+            )
+        } else if message_ty == ty {
+            (
+                result_type(ty.clone()),
+                result_type(message_type(target.clone(), payload.clone(), policy)),
+                "Resubmit the returned message to its original actor.",
+                "Readdress the returned message to a compatible actor and resubmit it.",
+            )
+        } else {
+            return Vec::new();
+        };
+    vec![
+        RecoveryMethod {
+            name: "retry",
+            parameter: None,
+            result: retry,
+            documentation: retry_documentation,
+        },
+        RecoveryMethod {
+            name: "to",
+            parameter: Some(("actor", target.clone())),
+            result: to,
+            documentation: to_documentation,
+        },
+    ]
+}

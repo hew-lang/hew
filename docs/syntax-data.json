@@ -98,7 +98,7 @@
     "err": "Failure-only deferred cleanup: defer err { .. }; an ordinary identifier elsewhere.",
     "error": "Explicit error return: return error expression; an ordinary identifier elsewhere.",
     "events": "Machine input-event vocabulary block header (contextual inside machine body)",
-    "export": "FFI export attribute",
+    "expr": "Macro rule expansion category: (pattern) => expr { template }; an ordinary identifier elsewhere.",
     "fail": "Overflow policy: reject the send with Full",
     "fails": "Function return clause: -> Success fails Error; the call returns Result<Success, Error>.",
     "fallback": "Mailbox overflow fallback",
@@ -108,12 +108,10 @@
     "history": "Machine shallow-history destination modifier (contextual after the target state).",
     "initial": "Machine initial child declaration or constructor (contextual inside a compound or region).",
     "intensity": "Supervisor restart-budget field (intensity: N within <duration>)",
-    "json": "Wire serialization format",
-    "linear": "Type-decl ownership attribute — must be consumed exactly once",
+    "items": "Macro rule expansion category: (pattern) => items { template }; an ordinary identifier elsewhere.",
     "mailbox": "Actor mailbox configuration block",
     "method": "Macro attribute-fragment kind: $name: method; an ordinary identifier elsewhere.",
     "once": "Consuming invocation capability inside written function type qualifiers: fn[once](...) -> T.",
-    "opaque": "Type-decl attribute — pointer-width opaque runtime handle (empty-body struct only)",
     "overflow": "Mailbox overflow policy",
     "parallel": "Machine parallel-state declaration modifier (contextual before state).",
     "pool": "Supervisor child-pool declaration marker (contextual inside a supervisor body)",
@@ -121,14 +119,11 @@
     "reenter": "Machine transition self-re-entry modifier (contextual after target state name)",
     "region": "Machine region declaration (contextual inside a parallel state).",
     "repeated": "Wire field qualifier",
-    "resource": "Type-decl ownership attribute — move-only, non-duplicable value",
     "since": "Wire field version modifier: since N.",
     "stop": "Supervisor child graceful-stop deadline clause",
     "suspends": "Suspending invocation effect inside written function type qualifiers: fn[suspends](...) -> T; an ordinary identifier elsewhere.",
-    "wire": "Type-decl attribute — marks a type/enum for wire (CBOR/JSON) serialization",
     "wired_to": "Supervisor child sibling-wiring clause",
-    "within": "Scope deadline (scope within duration { ... }) and supervisor intensity window separator",
-    "yaml": "Wire serialization format"
+    "within": "Scope deadline (scope within duration { ... }) and supervisor intensity window separator"
   },
   "contextual_positions": {
     "anywhere": [
@@ -137,37 +132,18 @@
       "clone",
       "coalesce",
       "completion",
-      "default",
       "emit",
       "emits",
-      "error",
-      "events",
       "fails",
       "fallback",
-      "final",
-      "handle",
-      "history",
-      "initial",
       "intensity",
       "mailbox",
       "overflow",
       "parallel",
-      "pool",
       "reenter",
-      "region",
-      "stop",
       "suspends",
       "wired_to",
       "within"
-    ],
-    "attribute": [
-      "export",
-      "json",
-      "linear",
-      "opaque",
-      "resource",
-      "wire",
-      "yaml"
     ],
     "constant": [
       "block",
@@ -178,12 +154,24 @@
     "structural": [
       "consume",
       "count",
+      "default",
       "err",
+      "error",
+      "events",
+      "expr",
+      "final",
       "from",
+      "handle",
+      "history",
+      "initial",
+      "items",
       "method",
       "once",
+      "pool",
       "private",
-      "since"
+      "region",
+      "since",
+      "stop"
     ],
     "wire_field": [
       "repeated"
@@ -445,23 +433,6 @@
     "smart_pointers": [
       "Rc",
       "Weak"
-    ],
-    "wire": [
-      "i8",
-      "i16",
-      "i32",
-      "i64",
-      "u8",
-      "u16",
-      "u32",
-      "u64",
-      "isize",
-      "usize",
-      "f32",
-      "f64",
-      "bool",
-      "string",
-      "bytes"
     ]
   },
   "version": "0.11.4"

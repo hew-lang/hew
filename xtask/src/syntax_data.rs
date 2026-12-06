@@ -6,17 +6,13 @@
 
 use std::collections::BTreeMap;
 
-use hew_lexer::{Token, KEYWORDS, OPERATORS};
+use hew_lexer::{Token, DURATION_UNITS, KEYWORDS, OPERATORS, STRING_PREFIXES};
 use hew_parser::contextual::{ContextualPosition, CONTEXTUAL_WORDS};
 use hew_types::builtin_type::BuiltinType;
 use hew_types::traits::MarkerTrait;
 use hew_types::ty::PRIMITIVE_ALIASES;
 use hew_types::Ty;
 use serde_json::{json, Map, Value};
-
-/// Duration literal suffixes, as the lexer's duration token accepts them.
-const DURATION_SUFFIXES: [&str; 6] = ["ns", "us", "ms", "s", "m", "h"];
-const STRING_PREFIXES: [&str; 4] = ["f", "r", "re", "b"];
 
 pub fn run(args: &[String]) -> crate::Result<()> {
     let [mode] = args else {
@@ -57,8 +53,8 @@ fn generate() -> crate::Result<Value> {
             "block_start": "/*",
             "block_end": "*/",
         },
-        "literal_suffixes": { "duration": names(DURATION_SUFFIXES) },
-        "string_prefixes": names(STRING_PREFIXES),
+        "literal_suffixes": { "duration": names(DURATION_UNITS.iter().map(|(suffix, _)| *suffix)) },
+        "string_prefixes": names(STRING_PREFIXES.iter().copied()),
     }))
 }
 
@@ -95,7 +91,6 @@ fn contextual_positions() -> Value {
     for position in [
         ContextualPosition::Anywhere,
         ContextualPosition::Structural,
-        ContextualPosition::Attribute,
         ContextualPosition::Constant,
         ContextualPosition::WireField,
     ] {
@@ -130,7 +125,6 @@ fn types() -> crate::Result<Value> {
     let mut integers = Vec::new();
     let mut floats = Vec::new();
     let mut primitives = Vec::new();
-    let mut wire = Vec::new();
     for (name, _) in PRIMITIVE_ALIASES {
         let ty = Ty::from_name(name).ok_or_else(|| format!("unknown primitive {name}"))?;
         if matches!(ty, Ty::Unit | Ty::Never) {
@@ -144,10 +138,6 @@ fn types() -> crate::Result<Value> {
             &mut primitives
         };
         category.push(*name);
-        // The scalars and byte buffers a wire layout can carry.
-        if ty.is_integer() || ty.is_float() || matches!(ty, Ty::Bool | Ty::Bytes | Ty::String) {
-            wire.push(*name);
-        }
     }
     // These source primitives have named checker identities, rather than
     // scalar Ty variants. Their spelling remains owned by BuiltinType.
@@ -171,7 +161,9 @@ fn types() -> crate::Result<Value> {
             }
         }
     }
-    let marker_traits: Vec<String> = MarkerTrait::ALL.iter().map(ToString::to_string).collect();
+    let marker_traits: Vec<String> = MarkerTrait::all()
+        .map(|marker| marker.to_string())
+        .collect();
     Ok(json!({
         "integer": integers,
         "float": floats,
@@ -189,6 +181,5 @@ fn types() -> crate::Result<Value> {
         "smart_pointers": canonical(&[BuiltinType::Rc, BuiltinType::Weak]),
         "other": canonical(&[BuiltinType::Range]),
         "marker_traits": marker_traits,
-        "wire": wire,
     }))
 }

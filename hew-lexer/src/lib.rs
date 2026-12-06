@@ -19,6 +19,21 @@ pub struct Span {
     pub end: usize,
 }
 
+/// Each duration literal suffix with the nanoseconds one unit holds, in the
+/// order the [`Token::Duration`] pattern accepts them.
+pub const DURATION_UNITS: &[(&str, u128)] = &[
+    ("ns", 1),
+    ("us", 1_000),
+    ("ms", 1_000_000),
+    ("s", 1_000_000_000),
+    ("m", 60_000_000_000),
+    ("h", 3_600_000_000_000),
+];
+
+/// The prefixes written before `"` that select a string literal form:
+/// interpolated, raw, regex and byte strings.
+pub const STRING_PREFIXES: &[&str] = &["f", "r", "re", "b"];
+
 /// A logos lexer over `source` that skips a leading UTF-8 byte-order mark.
 /// Spans stay offsets into `source` itself.
 fn source_lexer(source: &str) -> logos::Lexer<'_, Token<'_>> {
@@ -758,6 +773,7 @@ pub enum Token<'src> {
 
     // ── Literals ──────────────────────────────────────────────────────
     /// Unit-bearing duration, including exact decimal fractions such as `0.25s`.
+    /// The suffix alternation spells [`DURATION_UNITS`].
     #[regex(r"[0-9][0-9_]*(\.[0-9][0-9_]*)?(ns|us|ms|[smh])", priority = 5)]
     Duration(&'src str),
 
@@ -1486,6 +1502,28 @@ mod tests {
                 Token::RegexLiteral(r#"re"https?://""#),
             ]
         );
+    }
+
+    #[test]
+    fn every_tabled_suffix_and_prefix_lexes_as_its_literal() {
+        for (suffix, _) in DURATION_UNITS {
+            let literal = format!("7{suffix}");
+            assert_eq!(tokens(&literal), vec![Token::Duration(&literal)]);
+        }
+        for prefix in STRING_PREFIXES {
+            let literal = format!("{prefix}\"x\"");
+            let lexed = tokens(&literal);
+            assert!(
+                matches!(
+                    lexed.as_slice(),
+                    [Token::InterpolatedString(_)
+                        | Token::RawString(_)
+                        | Token::RegexLiteral(_)
+                        | Token::ByteStringLit(_)]
+                ),
+                "`{literal}` lexed as {lexed:?}"
+            );
+        }
     }
 
     #[test]

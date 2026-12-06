@@ -15,8 +15,6 @@ pub enum ContextualPosition {
     /// An everyday name that is syntax only at its clause position. An editor
     /// with no parser must not colour it by spelling.
     Structural,
-    /// Syntax only inside `#[...]`.
-    Attribute,
     /// A plain value word (an overflow policy) that reads as a constant.
     Constant,
     /// A wire field qualifier, written beside the field's other attributes.
@@ -30,7 +28,6 @@ impl ContextualPosition {
         match self {
             Self::Anywhere => "anywhere",
             Self::Structural => "structural",
-            Self::Attribute => "attribute",
             Self::Constant => "constant",
             Self::WireField => "wire_field",
         }
@@ -99,7 +96,7 @@ pub const CONTEXTUAL_WORDS: &[ContextualWord] = &[
     ContextualWord {
         word: "default",
         callable_qualifier: false,
-        position: ContextualPosition::Anywhere,
+        position: ContextualPosition::Structural,
         description: "Machine fallback transition marker (contextual inside a machine body)",
     },
     ContextualWord {
@@ -135,20 +132,20 @@ pub const CONTEXTUAL_WORDS: &[ContextualWord] = &[
     ContextualWord {
         word: "error",
         callable_qualifier: false,
-        position: ContextualPosition::Anywhere,
+        position: ContextualPosition::Structural,
         description: "Explicit error return: return error expression; an ordinary identifier elsewhere.",
     },
     ContextualWord {
         word: "events",
         callable_qualifier: false,
-        position: ContextualPosition::Anywhere,
+        position: ContextualPosition::Structural,
         description: "Machine input-event vocabulary block header (contextual inside machine body)",
     },
     ContextualWord {
-        word: "export",
+        word: "expr",
         callable_qualifier: false,
-        position: ContextualPosition::Attribute,
-        description: "FFI export attribute",
+        position: ContextualPosition::Structural,
+        description: "Macro rule expansion category: (pattern) => expr { template }; an ordinary identifier elsewhere.",
     },
     ContextualWord {
         word: "fail",
@@ -171,7 +168,7 @@ pub const CONTEXTUAL_WORDS: &[ContextualWord] = &[
     ContextualWord {
         word: "final",
         callable_qualifier: false,
-        position: ContextualPosition::Anywhere,
+        position: ContextualPosition::Structural,
         description: "Machine final-state declaration modifier (contextual before state).",
     },
     ContextualWord {
@@ -183,19 +180,19 @@ pub const CONTEXTUAL_WORDS: &[ContextualWord] = &[
     ContextualWord {
         word: "handle",
         callable_qualifier: false,
-        position: ContextualPosition::Anywhere,
+        position: ContextualPosition::Structural,
         description: "Expression-local Result recovery: operand handle error { block }; an ordinary identifier elsewhere.",
     },
     ContextualWord {
         word: "history",
         callable_qualifier: false,
-        position: ContextualPosition::Anywhere,
+        position: ContextualPosition::Structural,
         description: "Machine shallow-history destination modifier (contextual after the target state).",
     },
     ContextualWord {
         word: "initial",
         callable_qualifier: false,
-        position: ContextualPosition::Anywhere,
+        position: ContextualPosition::Structural,
         description: "Machine initial child declaration or constructor (contextual inside a compound or region).",
     },
     ContextualWord {
@@ -205,16 +202,10 @@ pub const CONTEXTUAL_WORDS: &[ContextualWord] = &[
         description: "Supervisor restart-budget field (intensity: N within <duration>)",
     },
     ContextualWord {
-        word: "json",
+        word: "items",
         callable_qualifier: false,
-        position: ContextualPosition::Attribute,
-        description: "Wire serialization format",
-    },
-    ContextualWord {
-        word: "linear",
-        callable_qualifier: false,
-        position: ContextualPosition::Attribute,
-        description: "Type-decl ownership attribute — must be consumed exactly once",
+        position: ContextualPosition::Structural,
+        description: "Macro rule expansion category: (pattern) => items { template }; an ordinary identifier elsewhere.",
     },
     ContextualWord {
         word: "mailbox",
@@ -235,12 +226,6 @@ pub const CONTEXTUAL_WORDS: &[ContextualWord] = &[
         description: "Consuming invocation capability inside written function type qualifiers: fn[once](...) -> T.",
     },
     ContextualWord {
-        word: "opaque",
-        callable_qualifier: false,
-        position: ContextualPosition::Attribute,
-        description: "Type-decl attribute — pointer-width opaque runtime handle (empty-body struct only)",
-    },
-    ContextualWord {
         word: "overflow",
         callable_qualifier: false,
         position: ContextualPosition::Anywhere,
@@ -255,7 +240,7 @@ pub const CONTEXTUAL_WORDS: &[ContextualWord] = &[
     ContextualWord {
         word: "pool",
         callable_qualifier: false,
-        position: ContextualPosition::Anywhere,
+        position: ContextualPosition::Structural,
         description: "Supervisor child-pool declaration marker (contextual inside a supervisor body)",
     },
     ContextualWord {
@@ -273,7 +258,7 @@ pub const CONTEXTUAL_WORDS: &[ContextualWord] = &[
     ContextualWord {
         word: "region",
         callable_qualifier: false,
-        position: ContextualPosition::Anywhere,
+        position: ContextualPosition::Structural,
         description: "Machine region declaration (contextual inside a parallel state).",
     },
     ContextualWord {
@@ -281,12 +266,6 @@ pub const CONTEXTUAL_WORDS: &[ContextualWord] = &[
         callable_qualifier: false,
         position: ContextualPosition::WireField,
         description: "Wire field qualifier",
-    },
-    ContextualWord {
-        word: "resource",
-        callable_qualifier: false,
-        position: ContextualPosition::Attribute,
-        description: "Type-decl ownership attribute — move-only, non-duplicable value",
     },
     ContextualWord {
         word: "since",
@@ -297,7 +276,7 @@ pub const CONTEXTUAL_WORDS: &[ContextualWord] = &[
     ContextualWord {
         word: "stop",
         callable_qualifier: false,
-        position: ContextualPosition::Anywhere,
+        position: ContextualPosition::Structural,
         description: "Supervisor child graceful-stop deadline clause",
     },
     ContextualWord {
@@ -305,12 +284,6 @@ pub const CONTEXTUAL_WORDS: &[ContextualWord] = &[
         callable_qualifier: true,
         position: ContextualPosition::Anywhere,
         description: "Suspending invocation effect inside written function type qualifiers: fn[suspends](...) -> T; an ordinary identifier elsewhere.",
-    },
-    ContextualWord {
-        word: "wire",
-        callable_qualifier: false,
-        position: ContextualPosition::Attribute,
-        description: "Type-decl attribute — marks a type/enum for wire (CBOR/JSON) serialization",
     },
     ContextualWord {
         word: "wired_to",
@@ -323,11 +296,5 @@ pub const CONTEXTUAL_WORDS: &[ContextualWord] = &[
         callable_qualifier: false,
         position: ContextualPosition::Anywhere,
         description: "Scope deadline (scope within duration { ... }) and supervisor intensity window separator",
-    },
-    ContextualWord {
-        word: "yaml",
-        callable_qualifier: false,
-        position: ContextualPosition::Attribute,
-        description: "Wire serialization format",
     },
 ];

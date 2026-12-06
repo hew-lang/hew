@@ -139,14 +139,15 @@ impl Parser<'_> {
                 (self.parse_token_tree(Delimiter::Parenthesis)?, None)
             };
             self.expect(&Token::FatArrow)?;
-            let category = match self.expect_ident()?.name.as_str() {
-                "expr" => ExpansionCategory::Expr,
-                "items" => ExpansionCategory::Items,
+            let category = match self.peek() {
+                Some(Token::Identifier("expr")) => ExpansionCategory::Expr,
+                Some(Token::Identifier("items")) => ExpansionCategory::Items,
                 _ => {
                     self.error("macro rule category must be `expr` or `items`".into());
                     return None;
                 }
             };
+            self.advance_contextual_keyword();
             let template = self.parse_token_tree(Delimiter::Brace)?;
             let end = template.span().end;
             rules.push(MacroRule {

@@ -154,16 +154,9 @@ pub(crate) fn invalid_int_literal_message(literal: &str) -> String {
 
 pub(crate) fn parse_duration_literal(s: &str) -> Option<i64> {
     let cleaned = s.replace('_', "");
-    let (number, unit) = [
-        ("ns", 1_u128),
-        ("us", 1_000),
-        ("ms", 1_000_000),
-        ("s", 1_000_000_000),
-        ("m", 60_000_000_000),
-        ("h", 3_600_000_000_000),
-    ]
-    .into_iter()
-    .find_map(|(suffix, unit)| cleaned.strip_suffix(suffix).map(|n| (n, unit)))?;
+    let (number, unit) = hew_lexer::DURATION_UNITS
+        .iter()
+        .find_map(|&(suffix, unit)| cleaned.strip_suffix(suffix).map(|n| (n, unit)))?;
     let (negative, number) = number
         .strip_prefix('-')
         .map_or((false, number), |number| (true, number));

@@ -134,7 +134,7 @@ pub(crate) struct JsonSpan {
 }
 
 impl JsonSpan {
-    fn from_range(source: &str, span: &Range<usize>) -> Self {
+    pub(crate) fn from_range(source: &str, span: &Range<usize>) -> Self {
         let (start_line, start_col) = offset_to_line_col(source, span.start);
         let (end_line, end_col) = offset_to_line_col(source, span.end);
         Self {

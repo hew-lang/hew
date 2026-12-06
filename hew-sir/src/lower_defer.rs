@@ -456,6 +456,7 @@ impl Builder<'_, '_> {
             kind: crate::SirOwnershipError::UseAfterMove,
             message,
             span,
+            step: None,
         }
     }
 
@@ -615,6 +616,7 @@ impl Builder<'_, '_> {
         SirLoweringError::Ownership {
             kind,
             span: None,
+            step: None,
             message: format!(
                 "the {what} {name} is empty on some paths and full on others where {step}: \
                  a step that can fail ran while it was empty, inside a deferred action or a \

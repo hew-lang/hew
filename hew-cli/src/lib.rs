@@ -209,11 +209,17 @@ fn render_session_error(
                     Some((span, (source, filename))) => (Some(*span), &**source, filename.as_str()),
                     None => (None, sources.root().0, sources.root().1),
                 };
+                let step = refusal
+                    .step
+                    .as_ref()
+                    .filter(|_| located.is_some())
+                    .map(|step| (step, hew_compile::REFUSAL_STEP_NOTE));
                 diagnostic::render_coded_error(
                     DiagChannel::User,
                     refusal.kind.code(),
                     &refusal.message,
                     span,
+                    step,
                     source,
                     filename,
                 );

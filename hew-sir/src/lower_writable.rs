@@ -62,7 +62,7 @@ impl Builder<'_, '_> {
     ) -> Result<WritablePath, SirLoweringError> {
         let (root, projections) = self.projection_chain(target)?;
         if matches!(root.kind, HirExprKind::BorrowedIndex { .. }) {
-            return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: "an affine collection element is borrowed; a writable path requires a semantic copy".into(), span: None });
+            return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: "an affine collection element is borrowed; a writable path requires a semantic copy".into(), span: None, step: None });
         }
         let HirExprKind::Index { container, index } = &root.kind else {
             return Ok(WritablePath {

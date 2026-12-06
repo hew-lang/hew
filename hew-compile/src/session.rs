@@ -429,6 +429,9 @@ pub struct SourceRefusal {
     pub message: String,
     /// The refused step in the file `source` names, when known.
     pub span: Option<Range<usize>>,
+    /// The step that can fail which left the refused place empty, in the
+    /// same file, when it is not `span` itself.
+    pub step: Option<Range<usize>>,
     pub source: hew_sir::FunctionSourceOrigin,
 }
 
@@ -502,11 +505,18 @@ fn require_complete_semantics(
         };
         // Each refused callable reports its source step; a compiler failure
         // is reported alone, named by its emitted symbol.
-        if let hew_sir::SirLoweringError::Ownership { kind, message, .. } = reason {
+        if let hew_sir::SirLoweringError::Ownership {
+            kind,
+            message,
+            step,
+            ..
+        } = reason
+        {
             refusals.push(SourceRefusal {
                 kind: *kind,
                 message: message.clone(),
                 span: span.clone(),
+                step: step.clone(),
                 source: source.clone(),
             });
             continue;
@@ -676,6 +686,7 @@ mod session_completion_tests {
                 kind: hew_sir::SirOwnershipError::ConsumeBorrowed,
                 message: "deliberate ownership refusal".into(),
                 span: None,
+                step: None,
             },
             span: None,
             source: hew_sir::FunctionSourceOrigin::Unknown,
@@ -689,6 +700,7 @@ mod session_completion_tests {
                 kind: hew_sir::SirOwnershipError::ConsumeBorrowed,
                 message: "deliberate ownership refusal".into(),
                 span: None,
+                step: None,
                 source: hew_sir::FunctionSourceOrigin::Unknown,
             }]
         );

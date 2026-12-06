@@ -250,37 +250,54 @@ pub(crate) fn render_lowering_error(
         SirLoweringError::Ownership { kind, .. } => (DiagChannel::User, kind.code()),
         SirLoweringError::Limit(_) => (DiagChannel::Limitation, "E_LIMIT_SPECIALIZATION"),
     };
-    render_coded_error(channel, code, error.message(), span, source, filename);
+    render_coded_error(channel, code, error.message(), span, None, source, filename);
     channel
 }
 
 /// Render one coded error at `span` in `source`, or as a plain line when it
-/// has no span there.
+/// has no span there. `note` labels a secondary span in the same source.
 pub(crate) fn render_coded_error(
     channel: hew_types::error::DiagChannel,
     code: &str,
     message: &str,
     span: Option<&Range<usize>>,
+    note: Option<(&Range<usize>, &str)>,
     source: &str,
     filename: &str,
 ) {
     let prefix = channel.prefix();
     if let Some(span) = span {
         if span.start < source.len() {
+            let note = note.filter(|(span, _)| span.end <= source.len());
             if crate::diagnostic_json::json_output_active() {
-                crate::diagnostic_json::push_json_diagnostic(
-                    crate::diagnostic_json::coded_span_diagnostic(
-                        code, message, channel, source, filename, span,
-                    ),
+                let mut json = crate::diagnostic_json::coded_span_diagnostic(
+                    code, message, channel, source, filename, span,
                 );
+                json.notes.extend(
+                    note.map(|(span, message)| crate::diagnostic_json::JsonNote {
+                        message: message.to_string(),
+                        file: Some(filename.to_string()),
+                        span: Some(crate::diagnostic_json::JsonSpan::from_range(source, span)),
+                    }),
+                );
+                crate::diagnostic_json::push_json_diagnostic(json);
             } else {
                 let end = span.end.min(source.len());
+                let notes: Vec<DiagnosticNote<'_>> = note
+                    .map(|(span, message)| DiagnosticNote {
+                        source,
+                        filename,
+                        span,
+                        message,
+                    })
+                    .into_iter()
+                    .collect();
                 render_diagnostic(
                     source,
                     filename,
                     &(span.start..end),
                     &format!("{prefix}{code}: {message}"),
-                    &[],
+                    &notes,
                     &[],
                 );
             }

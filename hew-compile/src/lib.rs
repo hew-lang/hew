@@ -28,7 +28,7 @@ pub use diagnostics::{
     hir_diagnostics_to_frontend, line_map_from_source, ownership_diagnostics_to_frontend,
     paths_name_same_file, refusals_to_frontend, CheckOutput, FrontendDiagnostic,
     FrontendDiagnosticKind, FrontendFailure, FrontendMessageDiagnostic, FrontendMessageNote,
-    SourceSnapshot,
+    SourceSnapshot, REFUSAL_STEP_NOTE,
 };
 pub use frontend_options::{FrontendOptions, HostAdmission};
 pub use manifest::{compiler_supports, COMPILER_VERSION};

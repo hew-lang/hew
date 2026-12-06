@@ -522,7 +522,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             if self.ended_loans.contains(&source) {
                 return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: format!(
                     "`{name}` borrows a collection that was since mutated or drained; the loan ended there and cannot be read again"
-                ), span: None });
+                ), span: None, step: None });
             }
             return Ok(Some(source));
         }
@@ -530,7 +530,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         if self.value_own_kind(source) != Some(OwnKind::Owned) {
             return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: format!(
                 "`{name}` is borrowed here; a value with no copy operation transfers only from an owning binding"
-            ), span: None });
+            ), span: None, step: None });
         }
         Ok(None)
     }
@@ -625,6 +625,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                                             message: "capture transfer requires consuming access"
                                                 .into(),
                                             span: None,
+                                            step: None,
                                         });
                                     }
                                     take = false;
@@ -875,7 +876,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                 }
                 return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: format!(
                     "`{name}` is borrowed here; a value with no copy operation transfers only from an owning binding"
-                ), span: None });
+                ), span: None, step: None });
             }
             return Err(SirLoweringError::Ownership {
                 kind: SirOwnershipError::GuardConsume,
@@ -883,6 +884,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                 "match guard consumes pattern binding `{name}`; a guard can only read its bindings"
             ),
                 span: None,
+                step: None,
             });
         }
         Ok(())

@@ -32,11 +32,13 @@ pub enum SirLoweringError {
     /// Checked HIR or an intermediate semantic contract is incomplete.
     Internal(String),
     /// SIR's ownership facts reject the source operation at `span`, when
-    /// the step is known.
+    /// the step is known. `step` is the step that can fail which left the
+    /// refused place empty, when it is not `span` itself.
     Ownership {
         kind: SirOwnershipError,
         message: String,
         span: Option<hew_parser::ast::Span>,
+        step: Option<hew_parser::ast::Span>,
     },
     /// A finite compiler resource budget was exhausted.
     Limit(String),
@@ -48,10 +50,13 @@ impl SirLoweringError {
         let message = format!("{context}: {}", self.message());
         match self {
             Self::Internal(_) => Self::Internal(message),
-            Self::Ownership { kind, span, .. } => Self::Ownership {
+            Self::Ownership {
+                kind, span, step, ..
+            } => Self::Ownership {
                 kind,
                 message,
                 span,
+                step,
             },
             Self::Limit(_) => Self::Limit(message),
         }

@@ -128,9 +128,7 @@ impl FrontendDiagnostic {
     }
 
     /// [`Self::coded_message_at`], with secondary same-diagnostic locations
-    /// (each carrying its own file) and trailing `= help:` lines. Used only by
-    /// the import-cycle diagnostic, whose remaining edges each live in a
-    /// different module's source file.
+    /// (each carrying its own file) and trailing `= help:` lines.
     pub(crate) fn coded_message_with_notes(
         code: &str,
         message: impl Into<String>,
@@ -651,6 +649,9 @@ pub fn hir_diagnostics_to_frontend(
         .collect()
 }
 
+/// The secondary label on an ownership refusal's failing step.
+pub const REFUSAL_STEP_NOTE: &str = "this step can fail while it is empty";
+
 /// Locate each ownership refusal in the file that declares its function.
 #[must_use]
 pub fn refusals_to_frontend(
@@ -662,13 +663,27 @@ pub fn refusals_to_frontend(
         .map(|refusal| {
             let code = refusal.kind.code();
             match (refusal.span, sources.unit_source(&refusal.source)) {
-                (Some(span), Some((source, filename))) => FrontendDiagnostic::coded_message_at(
-                    code,
-                    refusal.message,
-                    span,
-                    source,
-                    &filename,
-                ),
+                (Some(span), Some((source, filename))) => {
+                    let notes = refusal
+                        .step
+                        .map(|step| FrontendMessageNote {
+                            message: REFUSAL_STEP_NOTE.to_string(),
+                            span: step,
+                            source: source.clone(),
+                            filename: filename.clone(),
+                        })
+                        .into_iter()
+                        .collect();
+                    FrontendDiagnostic::coded_message_with_notes(
+                        code,
+                        refusal.message,
+                        span,
+                        source,
+                        &filename,
+                        notes,
+                        Vec::new(),
+                    )
+                }
                 _ => FrontendDiagnostic::coded_message(code, refusal.message),
             }
         })

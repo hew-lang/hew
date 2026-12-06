@@ -283,6 +283,7 @@ impl Builder<'_, '_> {
                         kind: SirOwnershipError::ConsumeBorrowed,
                         message: "call argument names an ended loan".into(),
                         span: None,
+                        step: None,
                     });
                 }
                 return Ok(Operand { value });
@@ -611,10 +612,10 @@ impl Builder<'_, '_> {
                 .get(binding)
                 .is_some_and(|target| matches!(target, BindingTarget::Value(value) if self.value_own_kind(*value) == Some(OwnKind::Guaranteed)))
             {
-                return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: "a borrowed aggregate field cannot be consumed; acquire an owned aggregate and destructure it first".into(), span: None });
+                return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: "a borrowed aggregate field cannot be consumed; acquire an owned aggregate and destructure it first".into(), span: None, step: None });
             }
         }
-        Err(SirLoweringError::Ownership { kind: SirOwnershipError::PartialConsume, message: "a live aggregate field cannot be consumed; destructure the aggregate into owning bindings before calling the once field".into(), span: None })
+        Err(SirLoweringError::Ownership { kind: SirOwnershipError::PartialConsume, message: "a live aggregate field cannot be consumed; destructure the aggregate into owning bindings before calling the once field".into(), span: None, step: None })
     }
 
     /// A state field the body cannot publish back leaves as a copy, so the seat
@@ -733,6 +734,7 @@ impl Builder<'_, '_> {
                 kind: SirOwnershipError::ConsumeBorrowed,
                 message: "projected consumption requires an owned aggregate".into(),
                 span: None,
+                step: None,
             });
         }
         for (ty, shape, field) in projections.into_iter().rev() {
@@ -777,7 +779,7 @@ impl Builder<'_, '_> {
         value: ValueId,
     ) -> Result<ValueId, SirLoweringError> {
         if self.value_own_kind(value) != Some(OwnKind::Owned) {
-            return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: "a consuming argument requires an owned value; declare the forwarding parameter consume".into(), span: None });
+            return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: "a consuming argument requires an owned value; declare the forwarding parameter consume".into(), span: None, step: None });
         }
         self.owned_live.remove(&value);
         self.emit(
@@ -809,6 +811,7 @@ impl Builder<'_, '_> {
                             "consuming a captured argument requires an owning capture transfer"
                                 .into(),
                         span: None,
+                        step: None,
                     });
                 }
             }
@@ -3370,6 +3373,7 @@ fn borrowed_state_error() -> SirLoweringError {
                   after the loop or read ends"
             .to_string(),
         span: None,
+        step: None,
     }
 }
 
@@ -3380,5 +3384,6 @@ fn borrowed_collection_error() -> SirLoweringError {
                   so it cannot be mutated or drained until that loop or read ends"
             .to_string(),
         span: None,
+        step: None,
     }
 }

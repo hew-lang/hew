@@ -887,6 +887,7 @@ impl Builder<'_, '_> {
                           borrowed through a place this body cannot take from"
                     .into(),
                 span: Some(arm.span.clone()),
+                step: None,
             });
         };
         let MatchShape::Variant {

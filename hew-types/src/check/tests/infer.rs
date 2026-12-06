@@ -1243,6 +1243,48 @@ fn remainder_applies_to_floats_and_num_parameters() {
 }
 
 #[test]
+fn a_literal_width_conflict_names_both_uses() {
+    // Each source refuses `conflict` and notes `settles`, in either order.
+    for (source, conflict, settles) in [
+        (
+            "fn main() { let d = 7 / 2; let e: f64 = d; let i: i64 = d; }",
+            "e: f64 = d",
+            "i: i64 = d",
+        ),
+        (
+            "fn main() { let d = 7 / 2; let i: i64 = d; let e: f64 = d; }",
+            "e: f64 = d",
+            "i: i64 = d",
+        ),
+        (
+            "fn f(x: u32) {} fn g(x: i32) {} fn main() { let d = 7; g(d); f(d); }",
+            "f(d)",
+            "g(d)",
+        ),
+    ] {
+        let output = check_source(source);
+        let [error] = output.errors.as_slice() else {
+            panic!("{source}: {:#?}", output.errors)
+        };
+        // The read of `d` inside each named use.
+        let use_of = |needle: &str| {
+            let start = source.find(needle).unwrap() + needle.rfind('d').unwrap();
+            start..start + 1
+        };
+        assert_eq!(error.span, use_of(conflict), "{source}");
+        let [(span, _, _)] = error.notes.as_slice() else {
+            panic!("{source}: {error:#?}")
+        };
+        assert_eq!(*span, use_of(settles), "{source}");
+    }
+    let annotated = check_source("fn main() { let n: i64 = 7; let e: f64 = n; }");
+    let [error] = annotated.errors.as_slice() else {
+        panic!("{:#?}", annotated.errors)
+    };
+    assert!(error.notes.is_empty(), "{error:#?}");
+}
+
+#[test]
 fn integer_only_operators_offer_a_hint_only_for_numeric_operands() {
     for (source, needle, hints) in [
         ("fn f(x: f64, y: f64) -> f64 { x &+ y }", "x &+ y", 1),

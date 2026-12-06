@@ -833,6 +833,33 @@ impl Graph {
         cycles
     }
 
+    /// The use of `node` that requires its settled width `ty`: a located
+    /// requirement on it, or a read of it into that width. The first in
+    /// source order is chosen, so the answer does not depend on the order
+    /// the uses were checked in.
+    fn settling_use(&self, node: usize, ty: &Ty) -> Option<&NumericSite> {
+        self.nodes[node]
+            .incident
+            .iter()
+            .map(|&index| &self.edges[index])
+            .filter(|located| match &located.edge {
+                Edge::Required { operand, expected } => *operand == node && expected == ty,
+                Edge::Read { binding, operand } => {
+                    *binding == node
+                        && self.nodes[*operand]
+                            .state
+                            .value
+                            .as_ref()
+                            .is_some_and(|choice| choice.ty == *ty)
+                }
+                _ => false,
+            })
+            .map(|located| &located.site)
+            .min_by(|a, b| {
+                (&a.module, a.key.start, a.key.end).cmp(&(&b.module, b.key.start, b.key.end))
+            })
+    }
+
     fn check_conversions(&self, checker: &mut Checker) {
         for edge in &self.edges {
             match &edge.edge {
@@ -856,7 +883,9 @@ impl Graph {
                 Edge::Required { operand, expected } => {
                     if let Some(chosen) = &self.nodes[*operand].state.value {
                         if chosen.ty != *expected {
-                            edge.site.mismatch(checker, &chosen.ty, expected);
+                            let settled_by = self.settling_use(*operand, &chosen.ty);
+                            edge.site
+                                .mismatch_settled_by(checker, &chosen.ty, expected, settled_by);
                         }
                     }
                 }
@@ -875,7 +904,9 @@ impl Graph {
                             .numeric_operand_coercions
                             .insert(edge.site.key.clone(), to.ty.clone());
                     } else {
-                        edge.site.mismatch(checker, &from.ty, &to.ty);
+                        let settled_by = self.settling_use(*binding, &from.ty);
+                        edge.site
+                            .mismatch_settled_by(checker, &from.ty, &to.ty, settled_by);
                     }
                 }
                 Edge::Operator { inputs, result } => {

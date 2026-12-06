@@ -97,6 +97,19 @@ impl NumericSite {
     }
 
     fn mismatch(&self, checker: &mut Checker, from: &Ty, to: &Ty) {
+        self.mismatch_settled_by(checker, from, to, None);
+    }
+
+    /// A mismatch whose `from` width another use of the same value settled.
+    /// `settled_by` names that use, so the error shows both sides of the
+    /// conflict.
+    fn mismatch_settled_by(
+        &self,
+        checker: &mut Checker,
+        from: &Ty,
+        to: &Ty,
+        settled_by: Option<&NumericSite>,
+    ) {
         let span = self.key.start..self.key.end;
         let mut error = if (from.is_numeric() || checker.bound_parameter(from).is_some())
             && (to.is_numeric() || checker.bound_parameter(to).is_some())
@@ -106,6 +119,13 @@ impl NumericSite {
             TypeError::mismatch(span, to, from)
         };
         error.source_module.clone_from(&self.module);
+        if let Some(site) = settled_by {
+            error.notes.push((
+                site.key.start..site.key.end,
+                format!("this use settles the value as `{}`", from.user_facing()),
+                site.module.clone(),
+            ));
+        }
         if !checker.errors.iter().any(|e| {
             e.span == error.span && e.kind == error.kind && e.source_module == error.source_module
         }) {

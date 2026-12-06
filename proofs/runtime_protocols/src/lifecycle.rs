@@ -436,10 +436,86 @@ fn read_slot(attached: bool) {
     });
 }
 
+/// The role book's write-then-wake order: the supervisor writes a role's
+/// ruling under the book's lock, and marks its own end, before it wakes the
+/// book's observers. An observer registers, reads and then sleeps on its
+/// latch, so it never sleeps through the write it waits for. Waking before
+/// the write lets the observer read the old ruling after the only wake, and
+/// the model then finds it asleep for good.
+#[cfg(feature = "loom")]
+fn role_book_write_then_wake() {
+    use loom::sync::atomic::AtomicBool;
+    use loom::sync::{Condvar, Mutex};
+
+    const LIVE: u8 = 0;
+    const GONE: u8 = 1;
+
+    struct Book {
+        ruling: Mutex<u8>,
+        ending: AtomicBool,
+        latch: Mutex<bool>,
+        woken: Condvar,
+    }
+
+    impl Book {
+        fn notify(&self) {
+            *self.latch.lock().unwrap() = true;
+            self.woken.notify_all();
+        }
+
+        /// `rule`'s write site: the write, then one wake.
+        fn write(&self, ruling: u8) {
+            *self.ruling.lock().unwrap() = ruling;
+            self.notify();
+        }
+
+        /// `begin_ending`: the mark, then one wake.
+        fn begin_ending(&self) {
+            self.ending.store(true, Ordering::Release);
+            self.notify();
+        }
+    }
+
+    crate::loom_model(Some(2)).check(|| {
+        let book = Arc::new(Book {
+            ruling: Mutex::new(LIVE),
+            ending: AtomicBool::new(false),
+            latch: Mutex::new(false),
+            woken: Condvar::new(),
+        });
+        let rules = {
+            let book = Arc::clone(&book);
+            thread::spawn(move || book.write(GONE))
+        };
+        let ends = {
+            let book = Arc::clone(&book);
+            thread::spawn(move || book.begin_ending())
+        };
+        // An observer waiting for both facts, as `restarted` on a role under
+        // an ending owner does.
+        loop {
+            let gone = *book.ruling.lock().unwrap() == GONE;
+            let ending = book.ending.load(Ordering::Acquire);
+            if gone && ending {
+                break;
+            }
+            let mut latch = book.latch.lock().unwrap();
+            // A wake after the reads above set the latch: look again.
+            while !*latch {
+                latch = book.woken.wait(latch).unwrap();
+            }
+            *latch = false;
+        }
+        rules.join().unwrap();
+        ends.join().unwrap();
+    });
+}
+
 #[cfg(feature = "loom")]
 pub(crate) fn models() -> Vec<Model<'static>> {
     let mut all = vec![
         models::model("supervisor", supervisor),
+        models::model("supervisor", role_book_write_then_wake),
         models::model("read_slot", || read_slot(false)),
         models::model("read_slot", || read_slot(true)),
         models::model("managed_budget", budget_rollback),

@@ -1,0 +1,31 @@
+// A foreground actor that keeps sending itself turns never idles. Main asks a
+// worker whose handler sleeps 50ms.
+//
+// On the host clock a due timer fires before the next ready turn, so the
+// sleeper wakes beside the spinner and main gets its answer. On the virtual
+// clock time moves only when nothing is runnable; the spinner never lets it,
+// so the run spends its step budget, reports what holds it open and exits 1.
+actor Spinner {
+    var turns: i64;
+    var done: bool;
+    receive fn spin() {
+        turns = turns + 1;
+        if !done { let _ = mailbox(self).spin(); }
+    }
+    receive fn finish() { done = true; }
+}
+
+actor Worker {
+    receive fn compute() -> i64 {
+        sleep(50ms);
+        42
+    }
+}
+
+fn main() {
+    let spinner = spawn Spinner { turns: 0, done: false };
+    let _ = mailbox(spinner).spin();
+    let worker = spawn Worker;
+    println(f"worker answered {worker.compute().expect("compute")}");
+    let _ = mailbox(spinner).finish();
+}

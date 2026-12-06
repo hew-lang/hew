@@ -1,0 +1,13 @@
+[[case]]
+id = "spinner-beside-a-sleeping-call-virtual-clock"
+intent = "On the virtual clock time moves only when nothing is runnable: a foreground actor that never idles keeps a sleeping worker's timer from coming due, so the run spends its step budget, reports what holds it open and exits 1."
+source = "cases/spinner-beside-a-sleeping-call.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["driver", "wasi"]
+deterministic = "schedule=fifo,budget=20000"
+
+[case.expected]
+stdout = ""
+exit = 1
+reports = "hew: main is running; 2 actors hold work\nhew:   Spinner#1: runnable, 1 queued\nhew:   Worker#2 handler compute: sleeping, wakes in 50ms\n"

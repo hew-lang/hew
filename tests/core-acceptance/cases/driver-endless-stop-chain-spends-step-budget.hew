@@ -1,7 +1,7 @@
 // Each stop hook spawns a successor, so stopping never finishes. Stop hooks
 // have no time limit and self-perpetuating work is not a stall: the
 // deterministic run ends when it spends its step budget, saying what holds
-// the program open.
+// the program open, and exits 1.
 actor Link {
     var n: i64 = 0;
 

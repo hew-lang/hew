@@ -1,0 +1,14 @@
+[[case]]
+id = "supervisor-stop-runs-beside-main"
+intent = "stop(sup) publishes the tree's teardown and returns at once; the teardown runs beside main, which can still feed a child's stuck turn, and stopped(sup) returns once the child's stop hook has run."
+source = "cases/supervisor-stop-runs-beside-main.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2, 8]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "stop requested\ngot 7\nreader stop\nmain after stop\n"
+exit = 0
+reports = ""

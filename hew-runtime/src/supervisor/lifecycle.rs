@@ -4298,6 +4298,55 @@ mod tests {
         }
     }
 
+    /// A nested branch whose stop has finished has closed its route before
+    /// its parent rules the role it held. Until the parent does, a role below
+    /// the branch answers by how the branch's end began: a temporary branch
+    /// that was stopped is gone, not coming back.
+    #[test]
+    fn a_role_below_an_ended_branch_answers_before_its_parent_rules() {
+        use crate::lifetime::local_handles::{
+            current_supervisor_role_owner, hew_actor_handle_release, hew_actor_handle_retain,
+            HewLocalPidId, SupervisorRoleKind,
+        };
+        let _rt = crate::runtime_test_guard();
+        let _scheduler = RealSchedulerGuard::new();
+        // SAFETY: the test owns both trees. The legacy attachment installs no
+        // stop notification, so the parent never rules the branch's role and
+        // the window stays open; the test empties the slot itself before the
+        // root stops.
+        unsafe {
+            let (root, _, _) = make_supervisor_with_child();
+            let (inner, _, _) = make_supervisor_with_child();
+            assert_eq!(hew_supervisor_add_child_supervisor(root, inner), 0);
+            hew_actor_handle_retain((*root).local_pid_id);
+            let owner = current_supervisor_role_owner(
+                (*root).local_pid_id,
+                0,
+                SupervisorRoleKind::Supervisor,
+            );
+            assert_eq!(
+                super::role::role_ruling(owner, 0, false),
+                super::role::Ruling::Live
+            );
+
+            hew_supervisor_stop(inner);
+            let ended = super::role::role_ruling(owner, 0, false);
+
+            {
+                let mut roster = locked_roster!(root);
+                roster.child_supervisors[0] = ptr::null_mut();
+                roster.child_supervisor_tokens[0] = HewLocalPidId::INVALID;
+            }
+            hew_supervisor_stop(root);
+            hew_actor_handle_release(owner);
+            assert_eq!(
+                ended,
+                super::role::Ruling::Gone(ChildSlotReason::SupervisorShutdown),
+                "the stopped temporary branch is not coming back"
+            );
+        }
+    }
+
     /// A role answers from the ruling its supervisor will make, while its
     /// child's end is in flight and after the slot empties before that ruling
     /// lands: the restart policy against the end, then the crash hook, then

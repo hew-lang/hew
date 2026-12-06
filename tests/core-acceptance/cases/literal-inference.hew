@@ -294,6 +294,9 @@ fn floats() {
     var mixed = 1;
     mixed += 1.5;
     println(mixed);
+    let smallest: f64 = 5.0e-324;
+    let tiny: f32 = 1.0e-40;
+    println(f"{smallest > 0.0} {-5.0e-324 < 0.0} {tiny > 0.0}");
 }
 
 fn constants() {

@@ -9444,12 +9444,12 @@ integer literal can take an integer or float type. An open float literal can
 take a float type. With no constraint they default to `i64` and `f64`,
 respectively. A value outside the selected type's range is refused at the
 literal. A float literal is rounded to the nearest value of its type, and it fits
-unless it rounds to infinity or, being non-zero, rounds below the type's
-smallest normal value. So `1.0e309`, `1.0e-400` and the subnormal `4.9e-324`
-are errors for any float type, `1.0e39` and `1.0e-39` are errors for `f32`,
-and the usual spellings of the limits, such as `3.40282347e38` and
-`1.17549435e-38` for `f32` or `1.7976931348623158e308` for `f64`, round to
-them and are accepted.
+unless it rounds to infinity or, being non-zero, rounds to zero. So `1.0e309`
+and `1.0e-400` are errors for any float type, and `1.0e39` and `1.0e-46` are
+errors for `f32`. A subnormal value fits: `5.0e-324` is an `f64` and
+`1.0e-40` an `f32`. The usual spellings of the limits, such as
+`3.40282347e38` and `1.17549435e-38` for `f32` or `1.7976931348623158e308`
+for `f64`, round to them and are accepted.
 
 An immutable `let` bound to an integer literal whose type is still open can
 supply several integer widths. Omitting the annotation and writing `: _`

@@ -1,7 +1,7 @@
-// A supervisor that gives up takes every role below it with it, however deep.
-// A running child keeps serving until its own end begins, so the call waits
-// for the tree: once the supervisor that gave up has stopped, the role answers
-// `Dead`, and `restarted` returns at once, because no replacement will come.
+// `restarted` on a role whose supervisor, or one above it, has given up returns
+// at once: a sibling crashed under one_for_all with the restart budget spent,
+// so the tree gives up and the role is gone for good. A call from outside the
+// stopping tree is then refused, whether or not the store has stopped yet.
 // Neither crash is recovered, so the program exits 1.
 actor Store {
     var value: i64 = 0;
@@ -25,24 +25,20 @@ supervisor Holder {
     child store: Store;
 }
 
-supervisor Middle {
-    child holder: Holder;
+supervisor OuterSpent {
+    strategy: one_for_all;
+    intensity: 0 within 60s;
+
+    child fragile: Fragile;
+    child inner: Holder;
 }
 
-supervisor Flat {
+supervisor FlatSpent {
     strategy: one_for_all;
     intensity: 0 within 60s;
 
     child fragile: Fragile;
     child store: Store;
-}
-
-supervisor Deep {
-    strategy: one_for_all;
-    intensity: 0 within 60s;
-
-    child fragile: Fragile;
-    child middle: Middle;
 }
 
 fn answer<E, Req>(result: Result<i64, ActorError<E, Req>>) -> string {
@@ -55,16 +51,14 @@ fn answer<E, Req>(result: Result<i64, ActorError<E, Req>>) -> string {
 }
 
 fn main() {
-    let flat = spawn Flat;
+    let flat = spawn FlatSpent;
     let _ = flat.store.set(7);
     let _ = flat.fragile.fail();
-    stopped(flat);
     restarted(flat.store);
-    println(f"a child of the supervisor that gave up: {answer(flat.store.get())}");
-    let deep = spawn Deep;
-    let _ = deep.middle.holder.store.set(7);
-    let _ = deep.fragile.fail();
-    stopped(deep);
-    restarted(deep.middle.holder.store);
-    println(f"a child two supervisors below it: {answer(deep.middle.holder.store.get())}");
+    println(f"flat store after restarted: {answer(flat.store.get())}");
+    let outer = spawn OuterSpent;
+    let _ = outer.inner.store.set(7);
+    let _ = outer.fragile.fail();
+    restarted(outer.inner.store);
+    println(f"nested store after restarted: {answer(outer.inner.store.get())}");
 }

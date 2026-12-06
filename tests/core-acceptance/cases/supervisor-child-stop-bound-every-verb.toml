@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-child-stop-bound-every-verb"
+intent = "A child's stop: bound cuts its stop hook whichever verb stopped it, stop(self), stop through its role or its supervisor's stop, and stop: 0s ends it at once without a restart."
+source = "cases/supervisor-child-stop-bound-every-verb.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2, 8]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "a done\nb done\nz done, after restarted: true\nc done\n"
+exit = 0

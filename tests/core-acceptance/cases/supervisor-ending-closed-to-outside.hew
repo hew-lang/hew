@@ -1,0 +1,51 @@
+// When a supervisor begins to stop, its tree stops taking requests from
+// outside at once; inside, each member keeps serving until its own stop
+// begins. `front` stops first and its stop hook still reaches `store`, which it
+// is wired to, while `main`, outside the tree, is refused straight away.
+actor Store {
+    receive fn get() -> i64 { 7 }
+
+    #[on(stop)]
+    fn wind() { println("stop store"); }
+}
+
+actor Front {
+    let store: Store;
+
+    init(upstream: Store) { self.store = upstream; }
+
+    receive fn ping() -> i64 { 1 }
+
+    #[on(stop)]
+    fn wind() {
+        sleep(100ms);
+        match store.get() {
+            .Ok(n) => println(f"front hook: store answers {n}"),
+            .Err(_) => println("front hook: store gone"),
+        }
+    }
+}
+
+supervisor Service {
+    child front: Front wired_to: { upstream: store };
+    child store: Store;
+}
+
+fn answer<E, Req>(result: Result<i64, ActorError<E, Req>>) -> string {
+    match result {
+        .Ok(n) => f"Ok({n})",
+        .Err(ActorError.Dead) => "Dead",
+        .Err(ActorError.Restarting) => "Restarting",
+        .Err(_) => "another error",
+    }
+}
+
+fn main() {
+    let service = spawn Service;
+    let store = service.store;
+    let _ = service.front.ping();
+    stop(service);
+    let outside = answer(store.get());
+    stopped(service);
+    println(f"main, outside the tree: {outside}");
+}

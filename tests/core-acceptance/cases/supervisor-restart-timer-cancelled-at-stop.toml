@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-restart-timer-cancelled-at-stop"
+intent = "Stopping a supervisor whose child's restart waits on an hour-long backoff cancels the armed restart at once, and the crash it would have recovered counts as unrecovered."
+source = "cases/supervisor-restart-timer-cancelled-at-stop.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2, 8]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "steady stop\nstopped promptly: true\n"
+exit = 1

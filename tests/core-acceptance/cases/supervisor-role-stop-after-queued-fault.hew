@@ -1,0 +1,75 @@
+// A stop requested right after a queued turn faulted applies to the
+// incarnation the role returns with: its stop hook runs and the transient role
+// is gone. The crash hook of the faulted incarnation still runs first.
+actor Cache {
+    receive fn slow() { sleep(20ms); }
+    receive fn boom() { panic("queued fault"); }
+    receive fn get() -> i64 { 1 }
+
+    #[on(stop)]
+    fn finish() { println("stop hook ran"); }
+}
+
+actor Tagged {
+    let tag: string;
+
+    receive fn slow() {
+        sleep(20ms);
+        println(f"{tag} slow done");
+    }
+
+    receive fn boom() {
+        println(f"{tag} boom");
+        panic("queued fault");
+    }
+
+    receive fn get() -> i64 { 1 }
+
+    #[on(stop)]
+    fn finish() { println(f"{tag} stop hook ran"); }
+
+    #[on(crash)]
+    fn crashed(info: CrashInfo) -> CrashAction {
+        println(f"{tag} crash hook ran");
+        CrashAction.Restart
+    }
+}
+
+supervisor App { child cache: Cache restart: transient; }
+
+supervisor Hooked { child cache: Tagged { tag: "c" } restart: transient; }
+
+fn answer<E, Req>(result: Result<i64, ActorError<E, Req>>) -> string {
+    match result {
+        .Ok(n) => f"Ok({n})",
+        .Err(ActorError.Dead) => "Dead",
+        .Err(ActorError.Restarting) => "Restarting",
+        .Err(_) => "another error",
+    }
+}
+
+fn main() {
+    let app = spawn App;
+    let cache = app.cache;
+    let _ = cache.slow();
+    let _ = cache.boom();
+    stop(cache);
+    restarted(cache);
+    println(f"after restarted: {answer(cache.get())}");
+    stop(app);
+    stopped(app);
+    println("done");
+
+    let hooked = spawn Hooked;
+    let tagged = hooked.cache;
+    let _ = tagged.slow();
+    let _ = tagged.boom();
+    stop(tagged);
+    stopped(tagged);
+    println("main: stopped returned");
+    restarted(tagged);
+    println(f"after restarted: {answer(tagged.get())}");
+    stop(hooked);
+    stopped(hooked);
+    println("done");
+}

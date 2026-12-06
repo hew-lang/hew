@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-role-stop-after-trapped"
+intent = "A role stop that follows a Trapped reply is held for the incarnation that returns, which starts and then stops; a transient role is then gone and a permanent one returns once more, whatever the schedule."
+source = "cases/supervisor-role-stop-after-trapped.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2, 8]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "cache start\ncache start\ncache stop hook\nafter restarted: Dead\ncache start\ncache start\ncache stop hook\ncache start\nafter restarted: Ok(1)\ncache stop hook\npeer start\npeer stop hook\npeer start\npeer stop hook\nafter restarted: Dead\n"
+exit = 0

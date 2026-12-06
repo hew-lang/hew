@@ -1,8 +1,9 @@
 // A supervisor that is ending does not end its children early: a child that
-// is still running serves calls until its own stop begins. Children stop in
-// reverse start order, so a child's stop hook still reaches the dependency it
-// is wired to, when the supervisor is stopped, when it is a nested supervisor
-// whose parent stops, when it gives up, and at the program's end.
+// is still running serves calls from inside its tree until its own stop
+// begins. Children stop in reverse start order, so a child's stop hook still
+// reaches the dependency it is wired to, when the supervisor is stopped, when
+// it is a nested supervisor whose parent stops, when it gives up, and at the
+// program's end.
 actor Store {
     receive fn get() -> i64 {
         7

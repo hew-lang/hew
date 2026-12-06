@@ -1,0 +1,53 @@
+// A monitor on a role whose stop its `stop:` bound cut reports Terminated: the
+// hook did not finish. `stopped` returns once the cut child's cleanup is done.
+import std.link_monitor.{DownNotification, DownReason, MonitorRef};
+
+actor W {
+    receive fn ping() -> i64 { 1 }
+
+    #[on(stop)]
+    fn finish() {
+        sleep(10s);
+        println("hook finished");
+    }
+}
+
+actor Observer {
+    var watch: Option<MonitorRef> = .None;
+    var seen: string = "nothing";
+
+    receive fn observe(w: W) {
+        watch = .Some(monitor(w).expect("an actor can monitor"));
+    }
+
+    receive fn seen() -> string { seen }
+
+    #[on(down)]
+    fn down(note: DownNotification) {
+        seen = match note.reason {
+            DownReason.Stopped => "Stopped",
+            DownReason.Terminated => "Terminated",
+            DownReason.Crashed(_) => "Crashed",
+            _ => "another reason",
+        };
+    }
+}
+
+supervisor B { child w: W restart: transient stop: 50ms; }
+
+fn main() {
+    let b = spawn B;
+    let observer = spawn Observer;
+    let _ = b.w.ping();
+    observer.observe(b.w).expect("observe");
+    stop(b.w);
+    stopped(b.w);
+    var seen = observer.seen().expect("observer runs");
+    while seen == "nothing" {
+        sleep(1ms);
+        seen = observer.seen().expect("observer runs");
+    }
+    println(f"monitor: {seen}");
+    stop(b);
+    stopped(b);
+}

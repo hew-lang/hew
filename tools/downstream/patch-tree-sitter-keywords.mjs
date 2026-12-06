@@ -12,7 +12,7 @@
  * are preserved in their original positions.
  *
  * Supported categories:
- *   primitive_types, wire_types, wire_attributes, overflow_kinds,
+ *   primitive_types, wire_attributes, overflow_kinds,
  *   restart_permanence, supervisor_strategies, duration_suffixes,
  *   assignment_operators, boolean_literals
  *
@@ -58,7 +58,6 @@ let source = readFileSync(grammarPath, 'utf8');
 
 const categoryKeywords = {
   primitive_types: [...model.numericTypes, ...model.primitiveTypes],
-  wire_types: model.wireTypes,
   // Bare wire attributes: the field-level keywords and the field qualifiers.
   wire_attributes: [...model.wireFieldKeywords, ...model.wireFieldQualifiers],
   overflow_kinds: model.overflowConstants,

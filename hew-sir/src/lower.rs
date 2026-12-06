@@ -226,7 +226,7 @@ impl SirSourceRefusal {
             kind: *kind,
             message: message.clone(),
             span: span.clone(),
-            step: step.clone(),
+            step: step.as_deref().cloned(),
             source: source.clone(),
         })
     }

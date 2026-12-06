@@ -703,9 +703,11 @@ impl Builder<'_, '_> {
         let (span, step, refused) = match use_ {
             UnsettledUse::Use => (
                 None,
-                site.map(|site| crate::SirRefusalNote {
-                    span: site.step.0..site.step.1,
-                    message: format!("this step can fail while {name} is empty"),
+                site.map(|site| {
+                    Box::new(crate::SirRefusalNote {
+                        span: site.step.0..site.step.1,
+                        message: format!("this step can fail while {name} is empty"),
+                    })
                 }),
                 format!(
                     "{name} may be empty here: the step marked below can fail while it is \
@@ -720,15 +722,17 @@ impl Builder<'_, '_> {
                 };
                 (
                     site.map(|site| site.step.0..site.step.1),
-                    boundary.map(|boundary| crate::SirRefusalNote {
-                        span: boundary.span.0..boundary.span.1,
-                        message: match boundary.kind {
-                            FaultBoundaryKind::Recovered => "the failure is recovered here",
-                            FaultBoundaryKind::Deferred => {
-                                "this deferred action runs after the failure"
+                    boundary.map(|boundary| {
+                        Box::new(crate::SirRefusalNote {
+                            span: boundary.span.0..boundary.span.1,
+                            message: match boundary.kind {
+                                FaultBoundaryKind::Recovered => "the failure is recovered here",
+                                FaultBoundaryKind::Deferred => {
+                                    "this deferred action runs after the failure"
+                                }
                             }
-                        }
-                        .to_string(),
+                            .to_string(),
+                        })
                     }),
                     format!(
                         "{name} is empty when this step fails, and {continues} lets the body \
@@ -1297,6 +1301,7 @@ impl Builder<'_, '_> {
 }
 
 /// A bounded cleanup body entered with its fault park.
+#[derive(Clone, Copy)]
 pub(super) struct ParkedBody {
     defer: Option<crate::DeferId>,
     park: crate::FaultParkId,

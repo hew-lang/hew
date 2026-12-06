@@ -49,7 +49,7 @@ pub enum SirLoweringError {
         kind: SirOwnershipError,
         message: String,
         span: Option<hew_parser::ast::Span>,
-        step: Option<SirRefusalNote>,
+        step: Option<Box<SirRefusalNote>>,
     },
     /// A finite compiler resource budget was exhausted.
     Limit(String),

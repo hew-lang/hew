@@ -1068,7 +1068,8 @@ fn refusal(source: &str) -> (hew_sir::SirOwnershipError, String, Option<String>)
         Some((
             *kind,
             source[span.clone()].to_string(),
-            step.clone().map(|note| source[note.span].to_string()),
+            step.as_deref()
+                .map(|note| source[note.span.clone()].to_string()),
         ))
     });
     let refused = refusals

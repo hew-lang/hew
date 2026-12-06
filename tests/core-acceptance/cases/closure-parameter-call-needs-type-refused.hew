@@ -1,0 +1,7 @@
+// Calling a closure parameter whose type nothing settles asks for an
+// annotation: a call does not choose between a function and a closure type.
+fn main() {
+    let twice = |x| x(x);
+    let apply = |g| g(1);
+    println(apply(|n: i64| n + 1));
+}

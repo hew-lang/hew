@@ -60,8 +60,8 @@
 //! for hexadecimal, octal or binary, with `_` between digits, as in
 //! `0xFF_FF`. A float has digits on both sides of its point, as in `0.5` and
 //! `1.0e-3`. A float literal is rounded to its type, and one that rounds to
-//! infinity, or that is non-zero and rounds below the type's smallest normal
-//! value (a subnormal such as `1.0e-310` included), is an error. A float prints with at most six significant digits:
+//! infinity, or that is non-zero and rounds to zero, is an error; a subnormal
+//! such as `1.0e-310` is accepted. A float prints with at most six significant digits:
 //! `println(0.1 + 0.2)` prints `0.3`, and `1000000.0` prints `1e+06`.
 //! Integer division by zero stops the program; float division gives `inf`,
 //! `-inf` or `nan`.

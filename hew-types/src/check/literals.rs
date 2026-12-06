@@ -100,15 +100,15 @@ impl NumericSite {
         self.mismatch_settled_by(checker, from, to, None);
     }
 
-    /// A mismatch whose `from` width another use of the same value settled.
-    /// `settled_by` names that use, so the error shows both sides of the
-    /// conflict.
+    /// A mismatch between widths that another use settled. `settled_by`
+    /// names that use and the width it settled, so the error shows both sides
+    /// of the conflict.
     fn mismatch_settled_by(
         &self,
         checker: &mut Checker,
         from: &Ty,
         to: &Ty,
-        settled_by: Option<&NumericSite>,
+        settled_by: Option<(&NumericSite, &Ty)>,
     ) {
         let span = self.key.start..self.key.end;
         let mut error = if (from.is_numeric() || checker.bound_parameter(from).is_some())
@@ -119,16 +119,21 @@ impl NumericSite {
             TypeError::mismatch(span, to, from)
         };
         error.source_module.clone_from(&self.module);
-        if let Some(site) = settled_by {
-            error.notes.push((
+        let note = settled_by.map(|(site, width)| {
+            (
                 site.key.start..site.key.end,
-                format!("this use settles the value as `{}`", from.user_facing()),
+                format!("this use settles the value as `{}`", width.user_facing()),
                 site.module.clone(),
-            ));
-        }
-        if !checker.errors.iter().any(|e| {
+            )
+        });
+        if let Some(existing) = checker.errors.iter_mut().find(|e| {
             e.span == error.span && e.kind == error.kind && e.source_module == error.source_module
         }) {
+            if let Some(note) = note.filter(|note| !existing.notes.contains(note)) {
+                existing.notes.push(note);
+            }
+        } else {
+            error.notes.extend(note);
             checker.errors.push(error);
         }
     }

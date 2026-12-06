@@ -833,24 +833,29 @@ impl Graph {
         cycles
     }
 
-    /// The use of `node` that requires its settled width `ty`: a located
-    /// requirement on it, or a read of it into that width. The first in
-    /// source order is chosen, so the answer does not depend on the order
-    /// the uses were checked in.
-    fn settling_use(&self, node: usize, ty: &Ty) -> Option<&NumericSite> {
+    /// The use of `node` that requires its settled width `ty`, other than the
+    /// edges in `skip` that lead to the refusal: a located requirement on
+    /// it, a read of it into that width, or an operator it meets a peer of
+    /// that width in. The first in source order is chosen, so the answer
+    /// does not depend on the order the uses were checked in.
+    fn settling_use(&self, node: usize, ty: &Ty, skip: &[usize]) -> Option<&NumericSite> {
+        let settled = |id: usize| {
+            self.nodes[id]
+                .state
+                .value
+                .as_ref()
+                .is_some_and(|choice| choice.ty == *ty)
+        };
         self.nodes[node]
             .incident
             .iter()
+            .filter(|index| !skip.contains(index))
             .map(|&index| &self.edges[index])
             .filter(|located| match &located.edge {
                 Edge::Required { operand, expected } => *operand == node && expected == ty,
-                Edge::Read { binding, operand } => {
-                    *binding == node
-                        && self.nodes[*operand]
-                            .state
-                            .value
-                            .as_ref()
-                            .is_some_and(|choice| choice.ty == *ty)
+                Edge::Read { binding, operand } => *binding == node && settled(*operand),
+                Edge::Operator { inputs, result } => {
+                    inputs.iter().any(|(input, _, _)| *input == node) && settled(*result)
                 }
                 _ => false,
             })
@@ -860,8 +865,52 @@ impl Graph {
             })
     }
 
+    /// Where the operator edge `skip` took its width `ty` when its input
+    /// `failed` cannot: another input of that width, through the binding it
+    /// reads when it is a read. That input's own read is not the answer.
+    fn operator_settling_use(
+        &self,
+        inputs: &[(usize, SpanKey, bool)],
+        failed: usize,
+        ty: &Ty,
+        skip: usize,
+    ) -> Option<&NumericSite> {
+        inputs
+            .iter()
+            .filter(|(input, _, _)| {
+                *input != failed
+                    && self.nodes[*input]
+                        .state
+                        .value
+                        .as_ref()
+                        .is_some_and(|choice| choice.ty == *ty)
+            })
+            .find_map(|(input, key, _)| {
+                let source = self.nodes[*input]
+                    .incident
+                    .iter()
+                    .find_map(|&index| match &self.edges[index].edge {
+                        Edge::Read { binding, operand } if operand == input => Some(*binding),
+                        _ => None,
+                    })
+                    .unwrap_or(*input);
+                let mut skipped = vec![skip];
+                skipped.extend(
+                    self.nodes[source]
+                        .incident
+                        .iter()
+                        .copied()
+                        .filter(|&index| {
+                            matches!(self.edges[index].edge, Edge::Read { .. })
+                                && self.edges[index].site.key == *key
+                        }),
+                );
+                self.settling_use(source, ty, &skipped)
+            })
+    }
+
     fn check_conversions(&self, checker: &mut Checker) {
-        for edge in &self.edges {
+        for (index, edge) in self.edges.iter().enumerate() {
             match &edge.edge {
                 Edge::Index { operand, binding } => {
                     let Some(index) = &self.nodes[*operand].state.value else {
@@ -883,7 +932,9 @@ impl Graph {
                 Edge::Required { operand, expected } => {
                     if let Some(chosen) = &self.nodes[*operand].state.value {
                         if chosen.ty != *expected {
-                            let settled_by = self.settling_use(*operand, &chosen.ty);
+                            let settled_by = self
+                                .settling_use(*operand, &chosen.ty, &[index])
+                                .map(|site| (site, &chosen.ty));
                             edge.site
                                 .mismatch_settled_by(checker, &chosen.ty, expected, settled_by);
                         }
@@ -904,7 +955,9 @@ impl Graph {
                             .numeric_operand_coercions
                             .insert(edge.site.key.clone(), to.ty.clone());
                     } else {
-                        let settled_by = self.settling_use(*binding, &from.ty);
+                        let settled_by = self
+                            .settling_use(*binding, &from.ty, &[index])
+                            .map(|site| (site, &from.ty));
                         edge.site
                             .mismatch_settled_by(checker, &from.ty, &to.ty, settled_by);
                     }
@@ -933,7 +986,11 @@ impl Graph {
                                 .numeric_operand_coercions
                                 .insert(key.clone(), target.ty.clone());
                         } else {
-                            edge.site.mismatch(checker, &from.ty, &target.ty);
+                            let settled_by = self
+                                .operator_settling_use(inputs, *id, &target.ty, index)
+                                .map(|site| (site, &target.ty));
+                            edge.site
+                                .mismatch_settled_by(checker, &from.ty, &target.ty, settled_by);
                             break;
                         }
                     }

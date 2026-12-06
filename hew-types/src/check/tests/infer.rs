@@ -1244,7 +1244,8 @@ fn remainder_applies_to_floats_and_num_parameters() {
 
 #[test]
 fn a_literal_width_conflict_names_both_uses() {
-    // Each source refuses `conflict` and notes `settles`, in either order.
+    // Each source refuses within `conflict` and notes a span within
+    // `settles`, whichever comes first.
     for (source, conflict, settles) in [
         (
             "fn main() { let d = 7 / 2; let e: f64 = d; let i: i64 = d; }",
@@ -1261,21 +1262,30 @@ fn a_literal_width_conflict_names_both_uses() {
             "f(d)",
             "g(d)",
         ),
+        (
+            "fn main() { let k = 5; let a: i8 = 1; let b: u8 = 2; println(a + k); println(b + k); }",
+            "b + k",
+            "a + k",
+        ),
+        (
+            "fn main() { let k = 5; let a: i8 = 1; let b: u8 = 2; println(b + k); println(a + k); }",
+            "b + k",
+            "a + k",
+        ),
     ] {
         let output = check_source(source);
         let [error] = output.errors.as_slice() else {
             panic!("{source}: {:#?}", output.errors)
         };
-        // The read of `d` inside each named use.
-        let use_of = |needle: &str| {
-            let start = source.find(needle).unwrap() + needle.rfind('d').unwrap();
-            start..start + 1
+        let within = |span: &std::ops::Range<usize>, needle: &str| {
+            let start = source.find(needle).unwrap();
+            start <= span.start && span.end <= start + needle.len()
         };
-        assert_eq!(error.span, use_of(conflict), "{source}");
+        assert!(within(&error.span, conflict), "{source}: {error:#?}");
         let [(span, _, _)] = error.notes.as_slice() else {
             panic!("{source}: {error:#?}")
         };
-        assert_eq!(*span, use_of(settles), "{source}");
+        assert!(within(span, settles), "{source}: {error:#?}");
     }
     let annotated = check_source("fn main() { let n: i64 = 7; let e: f64 = n; }");
     let [error] = annotated.errors.as_slice() else {

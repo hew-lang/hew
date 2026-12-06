@@ -2705,12 +2705,23 @@ fn schedule_delayed_restart(
             record,
         );
     }
+    // The timer thread can wake the program until its lease lets go, even
+    // after cancellation settles the restart, so it counts as a host source
+    // until then: a teardown waiting for its drain is not a stall.
+    #[cfg(not(target_arch = "wasm32"))]
+    let source = crate::shutdown::HostSource::register();
     let spawn_result = std::thread::Builder::new()
         .name("hew-supervisor-restart-timer".to_owned())
         .spawn(move || {
-            timer.wait_and_run(delay, || {
-                send_delayed_restart(sup_addr, child_identity, record)
-            });
+            let run = move || {
+                timer.wait_and_run(delay, || {
+                    send_delayed_restart(sup_addr, child_identity, record)
+                });
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            source.run(run);
+            #[cfg(target_arch = "wasm32")]
+            run();
         });
     if let Err(error) = spawn_result {
         // The failed builder drops the closure and therefore its timer lease,

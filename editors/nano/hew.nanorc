@@ -4,6 +4,9 @@
 
 syntax "hew" "\.hew$"
 
+# Operators
+color white "\.\.=|<<=|>>=|-=|->|!=|\?\?|\?\.|\.\.|\*=|/=|&-|&\*|&&|&\+|&=|%=|\^=|\+=|<<|<=|==|=>|>=|>>|\|=|\|\||-|!|\?|\*|/|&|%|\^|\+|<|=|>|\||~"
+
 # Comments
 color cyan "//.*$"
 color cyan start="/\*" end="\*/"
@@ -83,9 +86,6 @@ color brightcyan "\<fn +[a-zA-Z_][a-zA-Z0-9_]*"
 # Macro declarations, invocations and captures
 color brightcyan "\<macro +[a-zA-Z_][a-zA-Z0-9_]*|[a-zA-Z_][a-zA-Z0-9_]*!"
 color brightmagenta "\$[a-zA-Z_][a-zA-Z0-9_]*"
-
-# Operators
-color white "\.\.=|<<=|>>=|-=|->|!=|\?\?|\?\.|\.\.|\*=|/=|&-|&\*|&&|&\+|&=|%=|\^=|\+=|<<|<=|==|=>|>=|>>|\|=|\|\||-|!|\?|\*|/|&|%|\^|\+|<|=|>|\||~"
 
 # Attributes
 color magenta "#\[[^\]]*\]"

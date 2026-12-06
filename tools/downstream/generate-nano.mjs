@@ -66,6 +66,22 @@ blank();
 emit('syntax "hew" "\\.hew$"');
 blank();
 
+// Operators: every spelling the lexer tables as an operator, longest first so
+// a compound operator is never read as its prefix. Punctuation (`.`, `@`,
+// `$`, `#[`) has its own rules. Nano paints later rules over earlier ones, so
+// operators come first and comments and strings repaint any operator
+// characters they contain.
+const operatorSpellings = Object.entries(model.operators)
+  .filter(([category]) => category !== 'other' && category !== 'path_separators')
+  .flatMap(([, spellings]) => spellings);
+const operatorRegex = [...new Set(operatorSpellings)]
+  .sort((a, b) => b.length - a.length || a.localeCompare(b))
+  .map(op => op.replace(/[\\^$.|?*+()[\]{}]/g, '\\$&'))
+  .join('|');
+emit('# Operators');
+emit(`color white "${operatorRegex}"`);
+blank();
+
 // Comments
 emit('# Comments');
 emit('color cyan "//.*$"');
@@ -158,20 +174,6 @@ blank();
 emit('# Macro declarations, invocations and captures');
 emit('color brightcyan "\\<macro +[a-zA-Z_][a-zA-Z0-9_]*|[a-zA-Z_][a-zA-Z0-9_]*!"');
 emit('color brightmagenta "\\$[a-zA-Z_][a-zA-Z0-9_]*"');
-blank();
-
-// Operators: every spelling the lexer tables as an operator, longest first so
-// a compound operator is never read as its prefix. Punctuation (`.`, `@`,
-// `$`, `#[`) has its own rules.
-const operatorSpellings = Object.entries(model.operators)
-  .filter(([category]) => category !== 'other' && category !== 'path_separators')
-  .flatMap(([, spellings]) => spellings);
-const operatorRegex = [...new Set(operatorSpellings)]
-  .sort((a, b) => b.length - a.length || a.localeCompare(b))
-  .map(op => op.replace(/[\\^$.|?*+()[\]{}]/g, '\\$&'))
-  .join('|');
-emit('# Operators');
-emit(`color white "${operatorRegex}"`);
 blank();
 
 // Attributes

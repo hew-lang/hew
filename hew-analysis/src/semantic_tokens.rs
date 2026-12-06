@@ -82,15 +82,26 @@ pub fn build_semantic_tokens_with_analysis(
     build_tokens(source, parsed, type_output)
 }
 
-/// What the checker resolved the name starting at each offset of the open file
-/// to. Several segments can start at one offset; the narrowest is the name.
-fn resolutions_by_start(output: &TypeCheckOutput) -> HashMap<usize, (usize, Resolution)> {
-    let mut by_start: HashMap<usize, (usize, Resolution)> = HashMap::new();
+/// What the checker published for the name starting at each offset of the
+/// open file.
+struct NameFacts {
+    /// The resolution of the narrowest segment starting there, with its end.
+    resolutions: HashMap<usize, (usize, Resolution)>,
+    /// Starts of written type annotations. A builtin type has no resolution of
+    /// its own, but the checker resolved the annotation that spells it.
+    annotations: HashSet<usize>,
+    /// Starts of a trait receiver written `self`: the checker resolves it to
+    /// the `Self` binder, though the token names the receiver value.
+    receivers: HashSet<usize>,
+}
+
+fn name_facts(source: &str, output: &TypeCheckOutput) -> NameFacts {
+    let mut resolutions: HashMap<usize, (usize, Resolution)> = HashMap::new();
     for (key, resolution) in &output.resolutions {
         if key.module_idx != 0 || key.start >= key.end {
             continue;
         }
-        by_start
+        resolutions
             .entry(key.start)
             .and_modify(|entry| {
                 if key.end < entry.0 {
@@ -99,7 +110,26 @@ fn resolutions_by_start(output: &TypeCheckOutput) -> HashMap<usize, (usize, Reso
             })
             .or_insert((key.end, *resolution));
     }
-    by_start
+    let mut annotations = HashSet::new();
+    let mut receivers = HashSet::new();
+    for (key, ty) in &output.resolved_annotation_types {
+        if key.module_idx != 0 || key.start >= key.end {
+            continue;
+        }
+        annotations.insert(key.start);
+        if let (hew_types::ResolvedTy::TypeParam { name }, Some(written)) =
+            (ty, source.get(key.start..key.end))
+        {
+            if name.is_receiver() && name.spelling.as_str() != written.trim_end() {
+                receivers.insert(key.start);
+            }
+        }
+    }
+    NameFacts {
+        resolutions,
+        annotations,
+        receivers,
+    }
 }
 
 /// The token kind a resolved name has.
@@ -162,7 +192,7 @@ fn build_tokens(
     let lexer_tokens = hew_lexer::lex(source);
     let contextual_starts: HashSet<usize> =
         parsed.contextual_keyword_starts.iter().copied().collect();
-    let resolutions = type_output.map(resolutions_by_start);
+    let facts = type_output.map(|output| name_facts(source, output));
     let mut result = Vec::new();
 
     for (i, (token, span)) in lexer_tokens.iter().enumerate() {
@@ -173,9 +203,9 @@ fn build_tokens(
             .checked_sub(1)
             .and_then(|idx| lexer_tokens.get(idx).map(|(prev, _)| prev));
         let next = lexer_tokens.get(i + 1).map(|(t, _)| t);
-        let resolved = resolutions
+        let resolved = facts
             .as_ref()
-            .and_then(|by_start| by_start.get(&span.start))
+            .and_then(|facts| facts.resolutions.get(&span.start))
             .map(|&(end, resolution)| (end, resolution));
         if let Token::Identifier(name) = token {
             token_type = if contextual_starts.contains(&span.start) {
@@ -184,10 +214,21 @@ fn build_tokens(
                 token_types::FUNCTION
             } else if is_type_decl_context(prev) {
                 token_types::TYPE
-            } else if let (Some(output), Some((_, resolution))) = (type_output, resolved) {
-                resolution_kind(output, resolution)
-            } else if type_output.is_some() {
-                token_types::VARIABLE
+            } else if let (Some(output), Some(facts)) = (type_output, facts.as_ref()) {
+                let kind = match resolved {
+                    _ if facts.receivers.contains(&span.start) => token_types::VARIABLE,
+                    Some((_, resolution)) => resolution_kind(output, resolution),
+                    None if facts.annotations.contains(&span.start) => token_types::TYPE,
+                    None => token_types::VARIABLE,
+                };
+                // A call names a function, whatever else the checker could
+                // publish about it: builtins and variant constructors have no
+                // declaration of their own.
+                if kind == token_types::VARIABLE && matches!(next, Some(Token::LeftParen)) {
+                    token_types::FUNCTION
+                } else {
+                    kind
+                }
             } else {
                 lexical_identifier_kind(name, prev, next)
             };
@@ -804,8 +845,8 @@ supervisor Root {
     pool ws: Counter() count: 4;
 }
 machine Light {
-    events { Tick }
-    emits { Done }
+    events { Tick; }
+    emits { Done; }
     initial state Off {}
     final state Dead {}
     parallel state Both { region left { initial state L {} } }
@@ -816,45 +857,105 @@ machine Light {
 }
 fn pick(c: Cancel) { select { v from c.recv() => v, after 1s => 0 }; scope within 5s { } }
 ";
-        let parsed = hew_parser::parse(source);
-        let tokens = build_semantic_tokens_with_analysis(source, &parsed, None);
-        let promoted: std::collections::BTreeSet<&str> = tokens
-            .iter()
-            .filter(|t| t.token_type == token_types::KEYWORD)
-            .map(|t| &source[t.start..t.start + t.length])
-            .collect();
-        for word in [
-            "private",
-            "mailbox",
-            "overflow",
-            "coalesce",
-            "fallback",
-            "drop_new",
-            "consume",
-            "intensity",
-            "within",
-            "backoff",
-            "stop",
-            "wired_to",
-            "pool",
-            "count",
-            "events",
-            "emits",
-            "initial",
-            "final",
-            "parallel",
-            "region",
-            "always",
-            "completion",
-            "reenter",
-            "emit",
-            "default",
-            "from",
-        ] {
-            assert!(
-                promoted.contains(word),
-                "`{word}` should be promoted: {promoted:?}"
-            );
+        let more = r#"
+#[wire]
+type Wire { added: String @2 repeated since 3; }
+fn run() -> i64 fails string {
+    defer err { cleanup(); }
+    let copy = clone original;
+    let r = risky() handle error { 0 };
+    return error "bad";
+}
+fn twice(f: fn[once, clone, suspends]() -> i64) -> i64 { 1 }
+trait Step { fn[suspends] go(self); }
+actor Bounded {
+    mailbox 4 overflow block;
+    mailbox 4 overflow drop_old;
+    mailbox 4 overflow coalesce(k) fallback fail;
+}
+machine Memo {
+    events { Go; }
+    state A {}
+    state B {}
+    on Go: A => B history;
+}
+macro forward {
+    #[()] $m:method fails => items { fn once() {} }
+}
+"#;
+        for source in [source, more] {
+            let parsed = hew_parser::parse(source);
+            let tokens = build_semantic_tokens_with_analysis(source, &parsed, None);
+            let promoted: std::collections::BTreeSet<&str> = tokens
+                .iter()
+                .filter(|t| t.token_type == token_types::KEYWORD)
+                .map(|t| &source[t.start..t.start + t.length])
+                .collect();
+            for word in hew_parser::contextual::CONTEXTUAL_WORDS
+                .iter()
+                .filter(|w| w.position != hew_parser::contextual::ContextualPosition::Attribute)
+                .map(|w| w.word)
+                .filter(|w| contains_word(source, w))
+            {
+                assert!(
+                    promoted.contains(word),
+                    "`{word}` should be promoted: {promoted:?}"
+                );
+            }
+            for spelling in &promoted {
+                let known = hew_parser::contextual::CONTEXTUAL_WORDS
+                    .iter()
+                    .any(|w| w.word == *spelling)
+                    || hew_lexer::ALL_KEYWORDS.contains(spelling);
+                assert!(known, "`{spelling}` is promoted but is in no table");
+            }
         }
+    }
+
+    fn contains_word(source: &str, word: &str) -> bool {
+        source
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .any(|w| w == word)
+    }
+
+    #[test]
+    fn checker_output_keeps_every_type_and_call_the_lexical_pass_finds() {
+        let source = "trait Shape { fn area(self) -> f64; }
+type Point { x: i32; y: i32; }
+enum Color { Red; Rgb(i64, i64, i64); }
+actor Counter { let n: i64; receive fn bump(by: i64) -> i64 { n + by } }
+fn id<T: Send>(v: T) -> T { v }
+fn show(p: Point, c: Color, d: dyn Shape, v: Vec<i32>, m: HashMap<string, Point>) -> Option<Point> {
+    let a: i32 = p.x;
+    let b = id<i64>(3);
+    let q = Point { x: 1, y: 2 };
+    println(\"hi\");
+    let n = v.len();
+    let c2 = Color.Rgb(1, 2, 3);
+    let k = spawn Counter { n: 0 };
+    let r: Result<i32, string> = .Ok(1);
+    .Some(q)
+}
+impl Point { fn sum(self) -> i32 { self.x + self.y } }
+fn main() { let p = Point { x: 1, y: 2 }; let t = p.sum(); }
+";
+        let (checked, _) = checked_tokens(source);
+        let lexical = build_semantic_tokens(source);
+        assert_eq!(checked.len(), lexical.len());
+        for (checked, lexical) in checked.iter().zip(&lexical) {
+            let text = &source[lexical.start..lexical.start + lexical.length];
+            if matches!(
+                lexical.token_type,
+                token_types::TYPE | token_types::FUNCTION
+            ) {
+                assert_eq!(
+                    checked.token_type, lexical.token_type,
+                    "`{text}` at {} changed kind with checker output",
+                    lexical.start
+                );
+            }
+        }
+        // The trait receiver is a value, though the checker resolves it to `Self`.
+        assert_eq!(kind_of(source, &checked, "self", 0), token_types::VARIABLE);
     }
 }

@@ -916,21 +916,25 @@ impl Parser<'_> {
                 wire.reserved.push(self.parse_wire_reserved()?);
                 continue;
             }
+            let before = self.pos;
             if matches!(self.peek(), Some(Token::Fn | Token::Gen | Token::Pub)) {
                 self.report_type_method(name);
                 self.skip_type_method();
+                self.note_recovered_from(self.token_start(before));
                 continue;
             }
-            let before = self.pos;
             if let Some(item) = self.parse_type_body_item(kind, name) {
                 body.push(item);
-            } else if self.pos == before {
-                let found = match self.peek() {
-                    Some(tok) => format!("{tok}"),
-                    None => "end of file".to_string(),
-                };
-                self.error(format!("unexpected {found} in type body"));
-                self.advance();
+            } else {
+                if self.pos == before {
+                    let found = match self.peek() {
+                        Some(tok) => format!("{tok}"),
+                        None => "end of file".to_string(),
+                    };
+                    self.error(format!("unexpected {found} in type body"));
+                    self.advance();
+                }
+                self.note_recovered_from(self.token_start(before));
             }
         }
 
@@ -1576,6 +1580,8 @@ impl Parser<'_> {
                             method.doc_comment = Some(doc);
                         }
                         methods.extend(self.expand_member_attributes(method));
+                    } else {
+                        self.note_recovered_from(fn_start);
                     }
                 }
                 _ => {

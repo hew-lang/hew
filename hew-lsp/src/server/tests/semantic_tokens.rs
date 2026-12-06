@@ -210,3 +210,32 @@ fn main() {
         "a type in the skipped statement keeps its lexical kind: {kinds:?}"
     );
 }
+
+#[test]
+fn members_a_parse_recovery_skips_keep_their_lexical_kinds() {
+    let source = "type Point { x: i64; y: i64; }
+impl Point {
+    fn broken(self, other: Vec<Point> -> i64 { 1 }
+    fn fine(self) -> i64 { self.x }
+}
+enum Shape { Many(Vec<Point>; Empty; }
+actor Counter {
+    let n: i64;
+    fn helper(p: Vec<Point> -> i64 { 1 }
+}
+fn main() {}
+";
+    let uri = make_test_uri("/fake/project/skipped_members.hew");
+    let document = analyze_document(&uri, source, &DashMap::new(), &[]);
+    let tokens = hew_analysis::semantic_tokens::build_semantic_tokens_with_analysis(
+        source,
+        &document.parse_result,
+        document.type_output.as_ref(),
+    );
+    let vec_kinds: Vec<u32> = tokens
+        .iter()
+        .filter(|t| &source[t.start..t.start + t.length] == "Vec")
+        .map(|t| t.token_type)
+        .collect();
+    assert_eq!(vec_kinds, [hew_analysis::token_types::TYPE; 3]);
+}

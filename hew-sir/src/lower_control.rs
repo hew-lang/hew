@@ -15,7 +15,10 @@ impl Builder<'_, '_> {
         then_expr: &HirExpr,
         else_expr: Option<&HirExpr>,
     ) -> Result<(), SirLoweringError> {
+        let live_before = self.owned_live.clone();
         let condition = self.lower_read_operand(condition, "if condition")?;
+        // The condition's temporaries end before the branch it chooses.
+        self.end_evaluation_temporaries(live_before)?;
         let then_block = self.new_block(Vec::new());
         let else_block = self.new_block(Vec::new());
         self.set_terminator(SemTerminator::Branch {
@@ -80,7 +83,10 @@ impl Builder<'_, '_> {
         then_expr: &HirExpr,
         else_expr: &HirExpr,
     ) -> Result<ValueId, SirLoweringError> {
+        let live_before = self.owned_live.clone();
         let condition = self.lower_read_operand(condition, "if condition")?;
+        // The condition's temporaries end before the branch it chooses.
+        self.end_evaluation_temporaries(live_before)?;
         let then_block = self.new_block(Vec::new());
         let else_block = self.new_block(Vec::new());
         let join_ty = self.ty(&whole.ty);

@@ -1,0 +1,10 @@
+[[case]]
+id = "if-condition-temporaries"
+intent = "An `if` condition releases its temporaries before the branch it chooses, in statement and value position and on each loop iteration."
+source = "cases/if-condition-temporaries.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "close 1\nthen 1\nclose 2\nthen 2\nclose 3\nthree\nclose 10\nzero 0\nclose 11\npos 1\nafter\n"
+exit = 0

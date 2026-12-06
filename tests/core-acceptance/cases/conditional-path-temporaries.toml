@@ -6,5 +6,5 @@ suites = ["acceptance", "safety"]
 timeout_seconds = 30
 
 [case.expected]
-stdout = "two\nclose 2\nclose 3\nthree\nclose 4\nv 4\nclose 5\nt true\nu true\nclose 7\nm true\nclose 9\ne 8\n"
+stdout = "close 2\ntwo\nclose 3\nthree\nclose 4\nv 4\nclose 5\nt true\nu true\nclose 7\nm true\nclose 9\ne 8\n"
 exit = 0

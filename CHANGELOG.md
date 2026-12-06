@@ -37,6 +37,10 @@
   `while issue(i).id < 2 { … }` compiles where it failed inside the
   compiler. A temporary created on one side of `&&`, `||`, an `if` or a
   `match` arm is released where the paths meet.
+- An `if` condition releases its temporaries before the branch it chooses,
+  as a `while` condition and a `match` guard do: `if issue(1).id > 0 {
+println("then"); }` closes `1` before printing `then`, where it closed it
+  after the body.
 - A `match`, `if let` or `while let` over an actor state field reads it as
   it reads a local: an arm that binds a payload by value takes the field on
   that arm's path, where it read through a loan. `match slot { .Some(c) =>

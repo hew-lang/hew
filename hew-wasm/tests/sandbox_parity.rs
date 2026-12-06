@@ -1190,6 +1190,10 @@ fn deferred_ownership_matches_native() {
             source_rel: "tests/core-acceptance/cases/conditional-path-temporaries.hew",
         },
         ParityCase {
+            test_name: "if-condition-temporaries",
+            source_rel: "tests/core-acceptance/cases/if-condition-temporaries.hew",
+        },
+        ParityCase {
             test_name: "defer-refill-settles-before-failing-step",
             source_rel: "tests/core-acceptance/cases/defer-refill-settles-before-failing-step.hew",
         },

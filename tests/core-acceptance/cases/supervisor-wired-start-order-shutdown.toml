@@ -4,7 +4,7 @@ intent = "Wiring changes startup order, and shutdown is its reverse: a wired chi
 source = "cases/supervisor-wired-start-order-shutdown.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver"]
+engines = ["threads", "driver", "wasi"]
 
 [case.expected]
 stdout = "ledger start\ncheckout start\ntail start\ntail stop\ncheckout stop\nledger stop\n"

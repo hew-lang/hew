@@ -1225,6 +1225,14 @@ MUTATIONS = [
         "generated_restart_groups",
     ),
     (
+        "stop_order_forward",
+        "failure_properties",
+        "supervisor/restart_policy.rs",
+        "std::cmp::Reverse((rank, identity))",
+        "(rank, identity)",
+        "generated_stop_order",
+    ),
+    (
         "channel_callback_lock",
         "channel_loom",
         "channel_core.rs",

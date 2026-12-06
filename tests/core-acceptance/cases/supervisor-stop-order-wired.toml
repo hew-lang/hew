@@ -4,7 +4,7 @@ intent = "Children stop in reverse start order, declaration order adjusted by wi
 source = "cases/supervisor-stop-order-wired.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver"]
+engines = ["threads", "driver", "wasi"]
 workers = [1, 2, 8]
 
 [case.expected]

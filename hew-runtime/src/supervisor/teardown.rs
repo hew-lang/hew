@@ -398,7 +398,7 @@ enum Stage {
     Constructor(PendingGroupRestart),
     /// Admitted handle operations release their pins.
     Pins(ClosedSupervisorAccess),
-    /// The next child, latest declared first.
+    /// The next child, latest started first.
     Children,
     /// A nested supervisor's own teardown, then its retiring incarnations.
     Nested {

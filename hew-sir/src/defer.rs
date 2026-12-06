@@ -27,6 +27,9 @@ pub(crate) struct Plan {
     /// Indexed by the `EnterDefer` block, allowing a source action to have
     /// separately elaborated drains for different lexical exit paths.
     pub regions: BTreeMap<BlockId, Region>,
+    /// The `EnterDefer` blocks whose region holds each block; nested bodies
+    /// put one block in several regions.
+    pub entries: BTreeMap<BlockId, Vec<BlockId>>,
 }
 
 /// Inspect inline body boundaries and their exact free-place dependencies.
@@ -198,6 +201,9 @@ pub(crate) fn plan(function: &SemFunction) -> Result<Plan, &'static str> {
             .is_some_and(|registration| used != registration.dependencies && operations != 0)
         {
             return Err("defer dependencies do not equal the body's free places");
+        }
+        for &member in &region.blocks {
+            plan.entries.entry(member).or_default().push(block.id);
         }
         plan.regions.insert(block.id, region);
     }

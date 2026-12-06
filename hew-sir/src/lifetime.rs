@@ -27,13 +27,103 @@ pub(crate) struct Violation {
 // obligation rather than inheriting the previous iteration's consumption.
 const DEAD: u8 = 1;
 const LIVE: u8 = 2;
+
+const CELL_CHUNK: usize = 64;
+
+/// Availability cells shared copy-on-write in fixed chunks. A block touches
+/// few cells, so cloning a state along an edge costs its chunk count rather
+/// than its width, and a join skips the chunks both sides still share.
+#[derive(Clone)]
+struct Cells {
+    chunks: Vec<std::rc::Rc<[u8; CELL_CHUNK]>>,
+    len: usize,
+}
+
+impl Cells {
+    fn new(len: usize, fill: u8) -> Self {
+        let chunk = std::rc::Rc::new([fill; CELL_CHUNK]);
+        Self {
+            chunks: vec![chunk; len.div_ceil(CELL_CHUNK)],
+            len,
+        }
+    }
+
+    fn from_cells(cells: impl IntoIterator<Item = u8>) -> Self {
+        let mut chunks = Vec::new();
+        let mut len = 0;
+        let mut chunk = [0; CELL_CHUNK];
+        for cell in cells {
+            chunk[len % CELL_CHUNK] = cell;
+            len += 1;
+            if len % CELL_CHUNK == 0 {
+                chunks.push(std::rc::Rc::new(chunk));
+            }
+        }
+        if len % CELL_CHUNK != 0 {
+            chunks.push(std::rc::Rc::new(chunk));
+        }
+        Self { chunks, len }
+    }
+
+    fn set(&mut self, index: usize, cell: u8) {
+        assert!(index < self.len, "availability cell out of range");
+        let chunk = &mut self.chunks[index / CELL_CHUNK];
+        if chunk[index % CELL_CHUNK] != cell {
+            std::rc::Rc::make_mut(chunk)[index % CELL_CHUNK] = cell;
+        }
+    }
+
+    /// Union `other`'s possibilities into these cells; true if any changed.
+    fn join(&mut self, other: &Self) -> bool {
+        let mut changed = false;
+        for (mine, theirs) in self.chunks.iter_mut().zip(&other.chunks) {
+            if std::rc::Rc::ptr_eq(mine, theirs)
+                || mine.iter().zip(theirs.iter()).all(|(m, t)| m | t == *m)
+            {
+                continue;
+            }
+            for (m, t) in std::rc::Rc::make_mut(mine).iter_mut().zip(theirs.iter()) {
+                *m |= t;
+            }
+            changed = true;
+        }
+        changed
+    }
+
+    /// Positions whose cell has any bit of `mask`, in order.
+    fn positions(&self, mask: u8) -> impl Iterator<Item = usize> + '_ {
+        self.chunks
+            .iter()
+            .enumerate()
+            .filter(move |(_, chunk)| chunk.iter().any(|cell| cell & mask != 0))
+            .flat_map(move |(base, chunk)| {
+                chunk
+                    .iter()
+                    .enumerate()
+                    .filter(move |(_, cell)| *cell & mask != 0)
+                    .map(move |(offset, _)| base * CELL_CHUNK + offset)
+            })
+            .filter(|index| *index < self.len)
+    }
+}
+
+impl std::ops::Index<usize> for Cells {
+    type Output = u8;
+
+    fn index(&self, index: usize) -> &u8 {
+        assert!(index < self.len, "availability cell out of range");
+        &self.chunks[index / CELL_CHUNK][index % CELL_CHUNK]
+    }
+}
+
 #[derive(Clone)]
 struct State {
-    values: Vec<u8>,
-    scalar_values: BTreeSet<ValueId>,
+    values: Cells,
+    /// Scalars defined on some path here, indexed by `Flow::scalar_indices`.
+    scalar_values: Cells,
     fault: u8,
-    places: Vec<u8>,
-    locals: Vec<u8>,
+    places: Cells,
+    locals: Cells,
     exit: u8,
     defers: crate::defer::Schedule,
     receiver_return: bool,
@@ -242,62 +332,56 @@ pub(crate) fn verify(
         };
     }
     let mut initial = State {
-        values: vec![DEAD; flow.values.len()],
-        scalar_values: BTreeSet::new(),
+        values: Cells::new(flow.values.len(), DEAD),
+        scalar_values: Cells::new(flow.scalars.len(), 0),
         fault: DEAD,
         exit: ORDINARY,
         defers: crate::defer::Schedule::default(),
         receiver_return: false,
         linear_origins: super::linear::Origins::default(),
-        locals: vec![DEAD; flow.local_indices.len()],
-        places: flow
-            .places
-            .iter()
-            .map(|(id, owner)| {
-                if let OwnerRoot::Session(root) = owner {
-                    if function
-                        .places
-                        .iter()
-                        .find(|place| place.id == *root)
-                        .is_some_and(|place| {
-                            let crate::PlaceOrigin::Session { contents, .. } = &place.origin else {
-                                return false;
-                            };
-                            let path: Vec<_> = flow
-                                .projections
-                                .projection(*id)
-                                .into_iter()
-                                .flat_map(|projection| {
-                                    projection.path.iter().map(|step| step.field)
-                                })
-                                .collect();
-                            contents.contains(&path)
-                        })
-                    {
-                        LIVE
-                    } else {
-                        DEAD
-                    }
-                } else if flow.projections.projection(*id).is_some()
-                    || flow.deferred_places.contains(id)
+        locals: Cells::new(flow.local_indices.len(), DEAD),
+        places: Cells::from_cells(flow.places.iter().map(|(id, owner)| {
+            if let OwnerRoot::Session(root) = owner {
+                if function
+                    .places
+                    .iter()
+                    .find(|place| place.id == *root)
+                    .is_some_and(|place| {
+                        let crate::PlaceOrigin::Session { contents, .. } = &place.origin else {
+                            return false;
+                        };
+                        let path: Vec<_> = flow
+                            .projections
+                            .projection(*id)
+                            .into_iter()
+                            .flat_map(|projection| projection.path.iter().map(|step| step.field))
+                            .collect();
+                        contents.contains(&path)
+                    })
                 {
-                    DEAD
-                } else {
                     LIVE
+                } else {
+                    DEAD
                 }
-            })
-            .collect(),
+            } else if flow.projections.projection(*id).is_some()
+                || flow.deferred_places.contains(id)
+            {
+                DEAD
+            } else {
+                LIVE
+            }
+        })),
     };
     for param in &function.params {
-        if flow.scalars.contains(&param.value) {
-            initial.scalar_values.insert(param.value);
+        if let Some(&index) = flow.scalar_indices.get(&param.value) {
+            initial.scalar_values.set(index, LIVE);
         }
         if let Some(&index) = flow.indices.get(&param.value) {
-            initial.values[index] = LIVE;
+            initial.values.set(index, LIVE);
         }
         for (index, (place, owner)) in flow.places.iter().enumerate() {
             if *owner == OwnerRoot::Value(param.value) && !flow.deferred_places.contains(place) {
-                initial.places[index] = flow.actor_entry_state(*place);
+                initial.places.set(index, flow.actor_entry_state(*place));
             }
         }
     }
@@ -337,22 +421,12 @@ pub(crate) fn verify(
                         && old.exit == state.exit
                         && old.defers.same_faults(&state.defers)
                 }) {
-                    let scalar_count = previous.scalar_values.len();
-                    previous.scalar_values.extend(&state.scalar_values);
-                    changed |= scalar_count != previous.scalar_values.len();
+                    changed |= previous.scalar_values.join(&state.scalar_values);
                     changed |= previous.defers.join(&state.defers);
                     changed |= previous.linear_origins.join(&state.linear_origins);
-                    for (before, after) in previous
-                        .locals
-                        .iter_mut()
-                        .zip(state.locals)
-                        .chain(previous.values.iter_mut().zip(state.values))
-                        .chain(previous.places.iter_mut().zip(state.places))
-                    {
-                        let joined = *before | after;
-                        changed |= joined != *before;
-                        *before = joined;
-                    }
+                    changed |= previous.locals.join(&state.locals);
+                    changed |= previous.values.join(&state.values);
+                    changed |= previous.places.join(&state.places);
                 } else {
                     alternatives.push(state);
                     changed = true;
@@ -515,7 +589,8 @@ struct Flow<'a> {
     values: Vec<ValueId>,
     /// Copy values have no consuming ownership obligation. Retain initialized
     /// values conservatively for generator transfer checks in this same flow.
-    scalars: BTreeSet<ValueId>,
+    scalars: Vec<ValueId>,
+    scalar_indices: BTreeMap<ValueId, usize>,
     guaranteed: BTreeSet<ValueId>,
     local_borrows: BTreeSet<ValueId>,
     /// Prepared invocation loans retain their typed exclusive access until drain.
@@ -524,6 +599,8 @@ struct Flow<'a> {
     // Derived lookup index over the same canonical dependency graph.
     dependents: BTreeMap<PlaceBase, Vec<PlaceBase>>,
     local_indices: BTreeMap<crate::PlaceId, usize>,
+    /// The local each `local_indices` position names.
+    local_places: Vec<crate::PlaceId>,
     linear_places: BTreeSet<crate::PlaceId>,
     linear_values: BTreeSet<ValueId>,
     cleanup_suffixes: BTreeMap<BlockId, usize>,
@@ -714,12 +791,16 @@ impl<'a> Flow<'a> {
                     .push(PlaceBase::Place(place.id));
             }
         }
-        let local_indices = function
+        let local_places: Vec<_> = function
             .places
             .iter()
             .filter(|place| place.origin == crate::PlaceOrigin::Local)
+            .map(|place| place.id)
+            .collect();
+        let local_indices = local_places
+            .iter()
             .enumerate()
-            .map(|(index, place)| (place.id, index))
+            .map(|(index, &place)| (place, index))
             .collect();
         let linear_places = function
             .places
@@ -808,13 +889,19 @@ impl<'a> Flow<'a> {
                 .map(|(index, &value)| (value, index))
                 .collect(),
             values,
-            scalars,
+            scalar_indices: scalars
+                .iter()
+                .enumerate()
+                .map(|(index, &value)| (value, index))
+                .collect(),
+            scalars: scalars.into_iter().collect(),
             guaranteed,
             local_borrows,
             exclusive_borrows,
             parents,
             dependents,
             local_indices,
+            local_places,
             linear_places,
             linear_values,
             cleanup_suffixes,
@@ -900,10 +987,10 @@ impl<'a> Flow<'a> {
         if consume {
             self.require_unreserved(block, PlaceBase::Value(value), state, emit);
             self.require_no_live_borrows(block, PlaceBase::Value(value), state, emit);
-            state.values[index] = DEAD;
+            state.values.set(index, DEAD);
             state.linear_origins.remove_value(value);
             for &index in self.owned_places(value) {
-                state.places[index] = DEAD;
+                state.places.set(index, DEAD);
             }
         }
     }
@@ -1061,7 +1148,7 @@ impl<'a> Flow<'a> {
         }
         self.access(block, value, false, state, emit);
         self.require_no_live_borrows(block, PlaceBase::Value(value), state, emit);
-        state.values[self.indices[&value]] = DEAD;
+        state.values.set(self.indices[&value], DEAD);
     }
 
     fn define(
@@ -1071,12 +1158,12 @@ impl<'a> Flow<'a> {
         state: &mut State,
         emit: &mut impl FnMut(Violation),
     ) {
-        if self.scalars.contains(&value) {
-            state.scalar_values.insert(value);
+        if let Some(&index) = self.scalar_indices.get(&value) {
+            state.scalar_values.set(index, LIVE);
         }
         for &index in self.owned_places(value) {
             if self.projections.projection(self.places[index].0).is_some() {
-                state.places[index] = LIVE;
+                state.places.set(index, LIVE);
             }
         }
         let Some(&index) = self.indices.get(&value) else {
@@ -1095,7 +1182,7 @@ impl<'a> Flow<'a> {
                 },
             });
         }
-        state.values[index] = LIVE;
+        state.values.set(index, LIVE);
         state
             .linear_origins
             .define(value, self.linear_values.contains(&value));
@@ -1138,8 +1225,10 @@ impl<'a> Flow<'a> {
                 .transfer(source.value, destination.value)
                 .expect("projection query verified every CFG root transfer");
             for (source, destination) in transfers {
-                state.places[self.place_indices[&destination]] =
-                    before[self.place_indices[&source]];
+                state.places.set(
+                    self.place_indices[&destination],
+                    before[self.place_indices[&source]],
+                );
             }
         }
         Some((edge.target, state))
@@ -1165,9 +1254,8 @@ impl<'a> Flow<'a> {
                 emit,
             );
         }
-        for (entry, region) in &self.defers.regions {
-            if region.blocks.contains(&id) && !state.defers.active.iter().any(|f| f.entry == *entry)
-            {
+        for entry in self.defers.entries.get(&id).into_iter().flatten() {
+            if !state.defers.active.iter().any(|f| f.entry == *entry) {
                 Self::defer_error(id, "defer body entered without its region boundary", emit);
             }
         }
@@ -1191,18 +1279,20 @@ impl<'a> Flow<'a> {
             }
         ) {
             let retained = lifetimes.generator_residency.entry(id).or_default();
-            retained.extend(state.scalar_values.iter().copied().map(PlaceBase::Value));
-            for (index, value) in self.values.iter().enumerate() {
-                if state.values[index] & LIVE != 0
-                    && self.projections.leaves(OwnerRoot::Value(*value)).is_none()
-                {
-                    retained.insert(PlaceBase::Value(*value));
+            retained.extend(
+                state
+                    .scalar_values
+                    .positions(LIVE)
+                    .map(|index| PlaceBase::Value(self.scalars[index])),
+            );
+            for index in state.values.positions(LIVE) {
+                let value = self.values[index];
+                if self.projections.leaves(OwnerRoot::Value(value)).is_none() {
+                    retained.insert(PlaceBase::Value(value));
                 }
             }
-            for (index, (place, _)) in self.places.iter().enumerate() {
-                if state.places[index] & LIVE != 0 {
-                    retained.insert(PlaceBase::Place(*place));
-                }
+            for index in state.places.positions(LIVE) {
+                retained.insert(PlaceBase::Place(self.places[index].0));
             }
         }
         let mut successors = Vec::new();
@@ -1564,16 +1654,20 @@ impl<'a> Flow<'a> {
         if !state.defers.pending.is_empty() || !state.defers.active.is_empty() {
             Self::defer_error(id, "exit leaves pending actions or live fault parks", emit);
         }
-        for (&place, &index) in &self.local_indices {
-            if state.locals[index] & LIVE != 0 {
-                emit(Violation {
-                    linear_obligation: false,
-                    block: id,
-                    value: None,
-                    place: Some(place),
-                    reason: "local storage remains active at exit",
-                });
-            }
+        let mut active: Vec<_> = state
+            .locals
+            .positions(LIVE)
+            .map(|index| self.local_places[index])
+            .collect();
+        active.sort_unstable();
+        for place in active {
+            emit(Violation {
+                linear_obligation: false,
+                block: id,
+                value: None,
+                place: Some(place),
+                reason: "local storage remains active at exit",
+            });
         }
         if matches!(
             terminator,
@@ -1628,20 +1722,19 @@ impl<'a> Flow<'a> {
                 );
             }
         }
-        for (index, &value) in self.values.iter().enumerate() {
-            if state.values[index] & LIVE != 0 {
-                emit(Violation {
-                    linear_obligation: false,
-                    place: None,
-                    block: id,
-                    value: Some(value),
-                    reason: if self.local_borrows.contains(&value) {
-                        "local borrow remains live at exit"
-                    } else {
-                        "owned value remains live at exit"
-                    },
-                });
-            }
+        for index in state.values.positions(LIVE) {
+            let value = self.values[index];
+            emit(Violation {
+                linear_obligation: false,
+                place: None,
+                block: id,
+                value: Some(value),
+                reason: if self.local_borrows.contains(&value) {
+                    "local borrow remains live at exit"
+                } else {
+                    "owned value remains live at exit"
+                },
+            });
         }
     }
 
@@ -2042,7 +2135,7 @@ impl<'a> Flow<'a> {
                 });
             }
             self.require_no_live_borrows(block, PlaceBase::Place(place), state, emit);
-            state.places[index] = DEAD;
+            state.places.set(index, DEAD);
             return;
         }
         let Some(&index) = self.local_indices.get(&place) else {
@@ -2062,15 +2155,15 @@ impl<'a> Flow<'a> {
                     reason: "local storage is already active on an incoming path",
                 });
             }
-            state.locals[index] = LIVE;
+            state.locals.set(index, LIVE);
         } else {
             self.require_active(block, place, state, emit);
             self.require_no_live_borrows(block, PlaceBase::Place(place), state, emit);
             self.require_droppable_places(block, place, leaves, mode, state, emit);
-            state.locals[index] = DEAD;
+            state.locals.set(index, DEAD);
         }
         for leaf in leaves {
-            state.places[self.place_indices[leaf]] = DEAD;
+            state.places.set(self.place_indices[leaf], DEAD);
         }
     }
 
@@ -2145,9 +2238,9 @@ impl<'a> Flow<'a> {
                     });
                 }
                 if stores {
-                    state.places[index] = LIVE;
+                    state.places.set(index, LIVE);
                 } else if matches!(kind, SemOpKind::LoadTake { .. }) {
-                    state.places[index] = DEAD;
+                    state.places.set(index, DEAD);
                 }
             }
             return;
@@ -2195,9 +2288,9 @@ impl<'a> Flow<'a> {
             self.require_no_live_borrows(block, PlaceBase::Place(place), state, emit);
         }
         if initializing || assigns_seat {
-            state.places[index] = LIVE;
+            state.places.set(index, LIVE);
         } else if matches!(kind, SemOpKind::LoadTake { .. }) {
-            state.places[index] = DEAD;
+            state.places.set(index, DEAD);
         }
     }
 

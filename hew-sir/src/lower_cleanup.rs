@@ -41,7 +41,8 @@ pub(super) enum ExitStep {
     Defer {
         id: DeferId,
         view: Vec<(BindingId, BindingTarget)>,
-        seats: super::deferred::SeatState,
+        /// Shared by every defer step of one drain plan.
+        seats: std::rc::Rc<super::deferred::SeatState>,
         after: Vec<DeferId>,
     },
     /// End a local binding's storage, or a deferred actor-state seat (D447).
@@ -60,11 +61,13 @@ pub(super) enum ExitEnd {
     Finish(crate::BlockId),
 }
 
-/// The fault cleanup rungs a body has emitted: `(step, next rung)` to the
+/// The fault cleanup rungs a body has emitted: `(next rung, step)` to the
 /// rung's block. A rung's block runs the step and continues at the next rung.
+/// The next rung leads the key: it tells most rungs apart without comparing
+/// the steps' seat states.
 #[derive(Default)]
 pub(super) struct CleanupLadder {
-    rungs: BTreeMap<(ExitStep, crate::BlockId), crate::BlockId>,
+    rungs: BTreeMap<(crate::BlockId, ExitStep), crate::BlockId>,
     unwind: Option<crate::BlockId>,
     /// The seat state each deferred-body rung leaves. Other rungs leave the
     /// seats as they found them.
@@ -139,10 +142,12 @@ impl Builder<'_, '_> {
         let mut ran = Vec::new();
         let mut defers = self.defers.len();
         let mut loans = self.scope_loans.len();
+        let mut seats = None;
         for index in (floor..self.scopes.len()).rev() {
             while defers > 0 && self.defers[defers - 1].floor == index {
                 defers -= 1;
-                steps.push(self.defer_step(&self.defers[defers], &ran));
+                let seats = seats.get_or_insert_with(|| std::rc::Rc::new(self.seats.clone()));
+                steps.push(self.defer_step(&self.defers[defers], seats, &ran));
                 ran.push(self.defers[defers].id);
                 ran_defer = true;
             }
@@ -181,7 +186,12 @@ impl Builder<'_, '_> {
         }
     }
 
-    fn defer_step(&self, action: &super::deferred::PendingDefer, after: &[DeferId]) -> ExitStep {
+    fn defer_step(
+        &self,
+        action: &super::deferred::PendingDefer,
+        seats: &std::rc::Rc<super::deferred::SeatState>,
+        after: &[DeferId],
+    ) -> ExitStep {
         ExitStep::Defer {
             id: action.id,
             view: action
@@ -189,7 +199,7 @@ impl Builder<'_, '_> {
                 .iter()
                 .filter_map(|binding| self.bindings.get(binding).map(|target| (*binding, *target)))
                 .collect(),
-            seats: self.seats.clone(),
+            seats: std::rc::Rc::clone(seats),
             after: after.to_vec(),
         }
     }
@@ -422,7 +432,7 @@ impl Builder<'_, '_> {
         };
         let mut rungs = vec![(bottom, false); steps.len() + 1];
         for (index, step) in steps.iter().enumerate().rev() {
-            let key = (step.clone(), rungs[index + 1].0);
+            let key = (rungs[index + 1].0, step.clone());
             rungs[index] = if let Some(&block) = self.cleanup_ladder.rungs.get(&key) {
                 (block, false)
             } else {

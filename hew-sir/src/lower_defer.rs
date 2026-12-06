@@ -15,11 +15,12 @@ pub(super) struct PendingDefer {
     pub(super) id: crate::DeferId,
     scope: crate::DeferScopeId,
     pub(super) floor: usize,
-    body: HirExpr,
+    /// Shared: every fault exit's control snapshot holds the pending list.
+    body: std::rc::Rc<HirExpr>,
     run_flags: Option<(ValueId, ValueId)>,
     /// The bindings in scope where the defer was registered, which are the
     /// only ones its body can name.
-    pub(super) visible: Vec<super::BindingId>,
+    pub(super) visible: std::rc::Rc<[super::BindingId]>,
 }
 
 #[derive(Clone)]
@@ -459,9 +460,9 @@ impl Builder<'_, '_> {
             id,
             scope,
             floor: self.scopes.len() - 1,
-            body: body.clone(),
+            body: std::rc::Rc::new(body.clone()),
             run_flags,
-            visible,
+            visible: visible.into(),
         });
         Ok(())
     }

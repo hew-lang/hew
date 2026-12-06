@@ -1251,6 +1251,17 @@ impl Checker {
         }
     }
 
+    /// The span index of a source file, when the file has one: the root
+    /// file's spans are keyed by index zero.
+    pub(super) fn span_file_of(&self, file: crate::ModuleId) -> Option<u32> {
+        if Some(file) == self.defs.root_module() {
+            return Some(0);
+        }
+        self.defs
+            .module_source(file)
+            .and_then(|source| self.file_span_indices.path_index(source))
+    }
+
     /// Finish a source signature in the declaration's lexical module, where
     /// import aliases in its annotations were introduced.
     pub(super) fn resolve_source_fn_sig(
@@ -1266,8 +1277,7 @@ impl Checker {
             .filter(|module| Some(*module) != self.defs.root_module())
             .map(|module| self.defs.module_path(module).to_string());
         self.current_module_idx = file
-            .and_then(|file| self.defs.module_source(file))
-            .and_then(|source| self.file_span_indices.path_index(source))
+            .and_then(|file| self.span_file_of(file))
             .unwrap_or_default();
         let resolved = self.resolve_fn_sig(sig);
         self.current_module = saved_module;

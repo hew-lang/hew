@@ -693,6 +693,7 @@ fn make_generic_machine(name: &str, type_params: &[&str]) -> MachineDecl {
             .iter()
             .map(|n| TypeParam {
                 name: Ident::new(n),
+                span: 0..0,
                 bounds: vec![],
             })
             .collect(),
@@ -1312,6 +1313,7 @@ fn imported_generic_machine_type_params_survive_registration() {
         name: Ident::new("Worker"),
         type_params: vec![TypeParam {
             name: Ident::new("T"),
+            span: 0..0,
             bounds: vec![],
         }],
         const_params: vec![],

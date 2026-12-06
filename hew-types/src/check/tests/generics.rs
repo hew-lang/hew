@@ -4229,6 +4229,7 @@ fn shadow_report_is_keyed_by_declaration_not_registering_module() {
     let mut checker = Checker::new(ModuleRegistry::new(vec![]));
     let method_params = vec![hew_parser::ast::TypeParam {
         name: Ident::new("T"),
+        span: 0..0,
         bounds: vec![],
     }];
     let enclosing = vec!["T".to_string()];
@@ -4260,6 +4261,7 @@ fn shadow_report_key_separates_declarations_sharing_a_span() {
     let mut checker = Checker::new(ModuleRegistry::new(vec![]));
     let method_params = vec![hew_parser::ast::TypeParam {
         name: Ident::new("T"),
+        span: 0..0,
         bounds: vec![],
     }];
     let enclosing = vec!["T".to_string()];

@@ -410,7 +410,7 @@ impl Parser<'_> {
         }
 
         while !self.at_end() && !self.at_closing_angle() {
-            let name = self.expect_ident()?;
+            let (name, span) = self.expect_ident_spanned()?;
 
             let bounds = if self.eat(&Token::Colon) {
                 self.parse_trait_bound_list()?
@@ -418,7 +418,7 @@ impl Parser<'_> {
                 Vec::new()
             };
 
-            params.push(TypeParam { name, bounds });
+            params.push(TypeParam { name, span, bounds });
 
             if !self.eat(&Token::Comma) {
                 break;
@@ -513,13 +513,13 @@ impl Parser<'_> {
                             .to_string(),
                     );
                 }
-                let name = self.expect_ident()?;
+                let (name, span) = self.expect_ident_spanned()?;
                 let bounds = if self.eat(&Token::Colon) {
                     self.parse_trait_bound_list()?
                 } else {
                     Vec::new()
                 };
-                type_params.push(TypeParam { name, bounds });
+                type_params.push(TypeParam { name, span, bounds });
             }
 
             if !self.eat(&Token::Comma) {

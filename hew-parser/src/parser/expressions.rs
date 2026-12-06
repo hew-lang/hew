@@ -1430,9 +1430,9 @@ impl Parser<'_> {
 
                 // Regular spawn: `spawn Actor`, `spawn module.Actor { key: value }`
                 // or `spawn Actor<T> { .. }` with explicit type arguments.
-                let name = self.expect_ident()?;
-                let name_end = self.last_token_end;
-                let mut target = (Expr::Ident(name), start..name_end);
+                let (name, name_span) = self.expect_ident_spanned()?;
+                let target_start = name_span.start;
+                let mut target = (Expr::Ident(name), name_span);
                 while self.eat(&Token::Dot) {
                     let actor_name = self.expect_ident_spanned()?;
                     let actor_end = self.last_token_end;
@@ -1441,7 +1441,7 @@ impl Parser<'_> {
                             object: Chain::new(target),
                             field: actor_name,
                         },
-                        start..actor_end,
+                        target_start..actor_end,
                     );
                 }
                 let target = Box::new(target);

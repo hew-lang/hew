@@ -2694,7 +2694,9 @@ impl Checker {
                         module,
                         owner,
                         region.clone(),
-                        parameters.iter().map(|param| param.name),
+                        parameters
+                            .iter()
+                            .map(|param| (param.name, param.span.clone())),
                     );
                 }
             };
@@ -4146,7 +4148,21 @@ impl Checker {
         self.ensure_handle_bearing_fresh();
         // The checker keeps its table: post-check queries resolve through it.
         let defs = std::sync::Arc::new(self.defs.clone());
-        let resolutions = self.scopes.take_resolutions();
+        let mut resolutions = self.scopes.take_resolutions();
+        for (file, span, id) in self.scopes.type_parameter_declarations() {
+            if let Some(span_file) = self.span_file_of(file) {
+                resolutions
+                    .entry(SpanKey::in_module(span, span_file))
+                    .or_insert(scope::Resolution::Param(id));
+            }
+        }
+        if let Some(normalized) = &normalized_program {
+            publish_authored_payloads(
+                &normalized.authored_payload_spans,
+                &mut resolutions,
+                &mut resolved_annotation_types,
+            );
+        }
         let shorthand_field_labels = self.scopes.take_shorthand_labels();
         let contexts = self.scopes.contexts().clone();
         let for_loop_plans = self
@@ -5545,4 +5561,29 @@ fn build_actor_protocol_descriptors(
         descriptors.insert(actor_identity, descriptor);
     }
     descriptors
+}
+
+/// A machine's event and output payloads are checked through their generated
+/// enums. Publish each copy's resolution and annotation type at the span the
+/// payload was written at as well, so tooling reads the authored source.
+fn publish_authored_payloads(
+    authored: &HashMap<Span, Span>,
+    resolutions: &mut HashMap<SpanKey, scope::Resolution>,
+    annotations: &mut HashMap<SpanKey, ResolvedTy>,
+) {
+    let written = |key: &SpanKey| {
+        authored
+            .get(&(key.start..key.end))
+            .map(|span| SpanKey::in_module(span, key.module_idx))
+    };
+    let copied: Vec<_> = resolutions
+        .iter()
+        .filter_map(|(key, resolution)| Some((written(key)?, *resolution)))
+        .collect();
+    resolutions.extend(copied);
+    let copied: Vec<_> = annotations
+        .iter()
+        .filter_map(|(key, ty)| Some((written(key)?, ty.clone())))
+        .collect();
+    annotations.extend(copied);
 }

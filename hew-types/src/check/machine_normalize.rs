@@ -57,6 +57,10 @@ pub struct NormalizedProgram {
     evaluator_pairs: Vec<(Span, Span)>,
     /// The expansion context the implied Display impls name `Display` in.
     pub implied_context: Option<hew_parser::ast::SyntaxContext>,
+    /// Each fresh span of a payload type copied from `events { .. }` or
+    /// `emits { .. }` into its generated enum, with the span it was written
+    /// at. The checker publishes the copy's facts at the written span too.
+    pub authored_payload_spans: HashMap<Span, Span>,
 }
 
 impl NormalizedProgram {
@@ -101,6 +105,9 @@ impl NormalizedProgram {
                 .map(|m| m.evaluator_pairs.clone())
                 .unwrap_or_default(),
             implied_context: Some(displays.context),
+            authored_payload_spans: machines
+                .map(|m| m.authored_payload_spans.clone())
+                .unwrap_or_default(),
         }
     }
 
@@ -276,6 +283,8 @@ pub fn normalize(program: &Program) -> Result<Option<Arc<NormalizedProgram>>, Ve
         history_slots: Vec::new(),
         history_target: None,
         history_sites: Vec::new(),
+        authored_payload_spans: HashMap::new(),
+        copying_authored_payloads: false,
     };
     let mut normalized = program.clone();
     let root_sources = program
@@ -345,6 +354,7 @@ pub fn normalize(program: &Program) -> Result<Option<Arc<NormalizedProgram>>, Ve
         head_bindings: builder.head_bindings,
         evaluator_pairs: builder.evaluator_pairs,
         implied_context: None,
+        authored_payload_spans: builder.authored_payload_spans,
     })))
 }
 
@@ -392,7 +402,8 @@ pub(super) fn same_item_list(left: &[Spanned<Item>], right: &[Spanned<Item>]) ->
 /// Fresh spans for declaration parts copied into a generated declaration: a
 /// span-keyed fact about the copy never lands on the original.
 pub(super) trait FreshSpans {
-    fn fresh_span(&mut self) -> Span;
+    /// A fresh span for the copy of the node written at `copied`.
+    fn fresh_span(&mut self, copied: &Span) -> Span;
 
     /// Give a copy of generic parameters and a where clause fresh spans
     /// inside the generated declaration, so their bounds name the
@@ -402,21 +413,22 @@ pub(super) trait FreshSpans {
         type_params: Option<&mut Vec<hew_parser::ast::TypeParam>>,
         where_clause: Option<&mut hew_parser::ast::WhereClause>,
     ) {
-        let bounds = type_params
-            .into_iter()
-            .flatten()
-            .flat_map(|param| param.bounds.iter_mut());
+        let mut bounds = Vec::new();
+        for param in type_params.into_iter().flatten() {
+            param.span = self.fresh_span(&param.span);
+            bounds.extend(param.bounds.iter_mut());
+        }
         let mut predicates = where_clause
             .into_iter()
             .flat_map(|clause| clause.predicates.iter_mut());
-        let mut written: Vec<&mut hew_parser::ast::TraitBound> = bounds.collect();
+        let mut written: Vec<&mut hew_parser::ast::TraitBound> = bounds;
         for predicate in &mut predicates {
             self.refresh_type(&mut predicate.ty);
             written.extend(predicate.bounds.iter_mut());
         }
         for bound in written {
             for (_, span) in &mut bound.path.segments {
-                *span = self.fresh_span();
+                *span = self.fresh_span(span);
             }
             for arg in bound.type_args.iter_mut().flatten() {
                 self.refresh_type(arg);
@@ -429,11 +441,11 @@ pub(super) trait FreshSpans {
 
     /// Give a copied type expression fresh spans throughout.
     fn refresh_type(&mut self, ty: &mut Spanned<TypeExpr>) {
-        ty.1 = self.fresh_span();
+        ty.1 = self.fresh_span(&ty.1);
         match &mut ty.0 {
             TypeExpr::Named { path, type_args } => {
                 for (_, span) in &mut path.segments {
-                    *span = self.fresh_span();
+                    *span = self.fresh_span(span);
                 }
                 if let Some(args) = type_args {
                     for ty in args {
@@ -486,8 +498,13 @@ pub(super) trait FreshSpans {
 }
 
 impl FreshSpans for Builder {
-    fn fresh_span(&mut self) -> Span {
-        self.span()
+    fn fresh_span(&mut self, copied: &Span) -> Span {
+        let fresh = self.span();
+        if self.copying_authored_payloads {
+            self.authored_payload_spans
+                .insert(fresh.clone(), copied.clone());
+        }
+        fresh
     }
 }
 
@@ -519,6 +536,10 @@ struct Builder {
     history_slots: Vec<history::HistorySlot>,
     history_target: Option<NodeId>,
     history_sites: Vec<Span>,
+    /// See [`NormalizedProgram::authored_payload_spans`].
+    authored_payload_spans: HashMap<Span, Span>,
+    /// Whether fresh spans currently replace authored event or emit payloads.
+    copying_authored_payloads: bool,
 }
 
 fn machine_companion(machine: &MachineDecl, suffix: &str) -> Ident {
@@ -1218,7 +1239,11 @@ impl Builder {
             if index != 0 {
                 if let Item::TypeDecl(decl) = item {
                     self.refresh_generics(decl.type_params.as_mut(), decl.where_clause.as_mut());
+                    // The event and output enums carry the payloads written
+                    // in `events { .. }` and `emits { .. }`.
+                    self.copying_authored_payloads = index <= 2;
                     self.refresh_type_decl(decl);
+                    self.copying_authored_payloads = false;
                 }
             }
             self.span();

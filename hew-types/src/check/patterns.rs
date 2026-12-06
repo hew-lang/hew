@@ -1326,6 +1326,7 @@ impl Checker {
             _ => None,
         };
         if let Some((path, payload)) = qualified_path {
+            self.publish_variant_pattern_path(path);
             match payload.as_ref() {
                 None => {
                     if self.resolve_variant_path_match(path, ty).is_none()
@@ -2893,6 +2894,23 @@ impl Checker {
             }
         }
         None
+    }
+
+    /// Publish what each segment of a qualified variant pattern names, as a
+    /// written path elsewhere does: `Shape.Circle(r)` names the enum and its
+    /// variant.
+    fn publish_variant_pattern_path(&mut self, path: &hew_parser::ast::Path) {
+        let Some(site) = self.scope_site() else {
+            return;
+        };
+        // Segments past the longest resolvable prefix stay unpublished; the
+        // variant check below reports a path that names nothing.
+        let _ = self.scopes.resolve_prefix(
+            &self.env,
+            site,
+            super::scope::Namespace::Type,
+            &path.segments,
+        );
     }
 
     fn resolve_variant_path_match(

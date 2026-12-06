@@ -1378,6 +1378,9 @@ pub struct Param {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TypeParam {
     pub name: Ident,
+    /// Where the name is written; empty for a synthesized parameter.
+    #[serde(default)]
+    pub span: Span,
     pub bounds: Vec<TraitBound>,
 }
 

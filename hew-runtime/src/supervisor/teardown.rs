@@ -1276,10 +1276,11 @@ unsafe fn discard_unpublished_restart(child: *mut HewActor, stop_ns: i64) {
     }
     // SAFETY: the child was freshly spawned but never published in a roster
     // slot, so this thread is its only lifecycle owner; its stop is bounded by
-    // its declaration's `stop:` clause.
+    // its declaration's `stop:` clause, and the runtime frees it once its end
+    // has run.
     unsafe {
         child_stop::stop_detached(child, stop_ns);
-        let _ = actor::hew_actor_free(child);
+        actor::release_after_end(child);
     }
 }
 

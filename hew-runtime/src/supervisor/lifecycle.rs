@@ -2316,28 +2316,17 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn drain_deferred_teardown_joins_in_flight_restart_free() {
+    fn group_restart_frees_a_silent_sibling_once_its_stop_finishes() {
         let _rt = crate::runtime_test_guard();
-        // The ONE_FOR_ALL / REST_FOR_ONE restart arms free stopped siblings on
-        // a background "deferred-free" thread that runs ordinary exact-
-        // authority actor teardown on actors still tracked in
-        // `LIVE_ACTORS`. `cleanup_all_actors` must join that teardown before
-        // sweeping the registry, or the sweep races the in-flight free into a
-        // use-after-free / double-free. This drives the production restart spawn
-        // helper directly and holds the free open across the drain via a gated
-        // terminate, so a drain that does NOT join the deferred-free thread
-        // (the pre-fix detached spawn) returns while the sibling is still
-        // tracked and the assertion fails.
-        // SAFETY: this test owns the supervisor tree and gates the teardown
-        // through test-controlled atomics, mirroring the supervisor-stop
-        // variant above.
+        // A raw-spawn sibling has no completion to report its end, so the group
+        // looks again at the next idle edge. While its terminate runs the
+        // group holds it; once terminate finishes, the group's next look
+        // frees it on the supervisor's turn, with no thread of its own.
+        // SAFETY: this test owns the supervisor tree and gates the sibling's
+        // terminate through test-controlled atomics.
         unsafe {
             let (sup, child, _self_actor) = make_supervisor_with_child();
             let child_id = (*child).id;
-
-            // Detach the sibling from the supervisor exactly as the restart
-            // arms do via `take_child_slot`, then drive it to a quiescent
-            // terminal state and gate its terminate open.
             let taken = take_child_slot(&raw mut *sup, 0);
             assert_eq!(taken, child);
             let child_ref = &*child;
@@ -2347,33 +2336,25 @@ pub(crate) mod tests {
             child_ref.terminate_called.store(true, Ordering::Release);
             child_ref.terminate_finished.store(false, Ordering::Release);
 
-            // Production restart teardown spawn + registration.
-            spawn_deferred_restart_free(vec![DeferredFree(child)]);
+            let mut group = PendingGroupRestart::new(&raw mut *sup);
+            group.stopping.push(child_stop::ChildStop::begin(
+                child, -1, None, None, None, None,
+            ));
+            assert!(
+                !group.advance_stops(),
+                "a running terminate holds the group"
+            );
+            assert!(actor::is_actor_live_with_id(child_id, child));
 
-            // Release the gated terminate while the drain below is joining the
-            // deferred-free thread. The teardown blocks in
-            // actor resource teardown on `terminate_finished`
-            // before reclaiming the sibling, so this store happens-before the
-            // free.
-            let child_addr = child as usize;
-            let release = std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                // SAFETY: the teardown thread cannot free the sibling before
-                // observing this store (see comment above).
-                (*(child_addr as *mut HewActor))
-                    .terminate_finished
-                    .store(true, Ordering::Release);
-            });
-
-            crate::lifetime::live_actors::drain_deferred_teardown_threads();
-
-            // The join barrier guarantees the teardown finished — no polling.
+            child_ref.terminate_finished.store(true, Ordering::Release);
+            assert!(
+                group.advance_stops(),
+                "the finished sibling leaves the group"
+            );
             assert!(
                 !actor::is_actor_live_with_id(child_id, child),
-                "joined restart teardown must have released the stopped sibling"
+                "the group frees the sibling once its stop finishes"
             );
-
-            release.join().unwrap();
         }
     }
 
@@ -4152,11 +4133,10 @@ pub(crate) mod tests {
 
             // The failed actor's escrow consumes one authority. The normally
             // stopped sibling must independently consume its own authority in
-            // deferred teardown; neither is a shallow-template alias.
+            // its own teardown; neither is a shallow-template alias.
             heap_state_drop((*failed).state);
             actor::record_dispatch_state_drop_consumed(failed);
             dispatch_terminal_child_event(sup, 0, HewSysMsg::ChildCrashed, HewActorState::Crashed);
-            crate::lifetime::live_actors::drain_deferred_teardown_threads();
 
             assert_eq!(
                 DROP_CALL_COUNT.load(Ordering::SeqCst),
@@ -4188,11 +4168,10 @@ pub(crate) mod tests {
 
             // Crash escrow consumes the failed incarnation exactly once. The
             // later sibling stops normally and retains its independent final
-            // drop authority through deferred REST_FOR_ONE teardown.
+            // drop authority through its REST_FOR_ONE teardown.
             heap_state_drop((*failed).state);
             actor::record_dispatch_state_drop_consumed(failed);
             dispatch_terminal_child_event(sup, 0, HewSysMsg::ChildCrashed, HewActorState::Crashed);
-            crate::lifetime::live_actors::drain_deferred_teardown_threads();
 
             assert_eq!(
                 DROP_CALL_COUNT.load(Ordering::SeqCst),

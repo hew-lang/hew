@@ -630,13 +630,14 @@ pub unsafe extern "C" fn hew_supervisor_remove_child(
         (child, removed_spec)
     };
 
-    // Stop and free the extracted actor after releasing the roster lock, within
-    // its declaration's `stop:` bound.
+    // Stop the extracted actor after releasing the roster lock, within its
+    // declaration's `stop:` bound; the runtime frees it once its end has run.
     if !child.is_null() {
         // SAFETY: child pointer is valid and now owned here.
-        unsafe { child_stop::stop_detached(child, removed_spec.stop_ns) };
-        // SAFETY: child was stopped.
-        unsafe { actor::hew_actor_free(child) };
+        unsafe {
+            child_stop::stop_detached(child, removed_spec.stop_ns);
+            actor::release_after_end(child);
+        }
     }
     drop(removed_spec);
     0

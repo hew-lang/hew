@@ -137,19 +137,6 @@ pub(crate) fn local_route_slot() -> u16 {
 }
 
 #[inline]
-pub(crate) fn defer_actor_free(actors: Vec<*mut crate::actor::HewActor>) {
-    if !actors.is_empty() {
-        crate::driver::publish_actor_free(actors);
-    }
-}
-
-#[inline]
-pub(crate) fn defer_single_actor_free(actor: *mut crate::actor::HewActor) -> std::ffi::c_int {
-    crate::driver::publish_actor_free(vec![actor]);
-    0
-}
-
-#[inline]
 pub(crate) fn output_drainer_running(_drain_entry: fn()) -> bool {
     false
 }

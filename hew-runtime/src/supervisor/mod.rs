@@ -665,8 +665,12 @@ impl PendingGroupRestart {
 
     /// Take every stop the group made as far as it goes, cutting one whose
     /// bound has passed, and free each stopped actor that has finished.
-    /// Whether none is still stopping.
+    /// Whether none is still stopping. A stop no completion reports looks
+    /// again at the program's next idle edge.
     fn advance_stops(&mut self) -> bool {
+        // Sampled before the look, so an end that lands while it looks wakes
+        // the group again.
+        let edge = crate::program_end::EdgeSample::take();
         self.stopping.retain_mut(|stop| {
             if stop.left() {
                 // A stall left the child behind: it is never freed.
@@ -682,6 +686,12 @@ impl PendingGroupRestart {
             }
             false
         });
+        // With nothing to run the actor, its stop never moves on its own.
+        if self.stopping.iter().any(|stop| !stop.reports_end())
+            && (crate::driver::active() || crate::platform::executor::actor_progress_available())
+        {
+            crate::program_end::park_until_edge(Arc::new(GroupEdge(Arc::clone(&self.waker))), edge);
+        }
         self.stopping.is_empty()
     }
 
@@ -863,6 +873,15 @@ fn group_restart_waker(
     };
     // SAFETY: target keeps the allocation live during retain.
     Arc::new(unsafe { crate::wake::OwnedWaker::retain(&descriptor) })
+}
+
+/// A group restart's waker, parked until the program's next idle edge.
+struct GroupEdge(Arc<crate::wake::OwnedWaker>);
+
+impl crate::program_end::EdgeWaiter for GroupEdge {
+    fn wake(self: Arc<Self>) {
+        self.0.wake();
+    }
 }
 
 /// Ask a supervisor to look at its pending group restart again.
@@ -2098,12 +2117,6 @@ unsafe impl Send for HewSupervisor {}
 // no roster reference is created before acquiring `roster`.
 unsafe impl Sync for HewSupervisor {}
 
-/// Wrapper to send an actor pointer to a background thread for deferred cleanup.
-struct DeferredFree(*mut HewActor);
-// SAFETY: `HewActor` is `Send`; the pointer is exclusively owned by the
-// receiving thread after the supervisor nulls its copy.
-unsafe impl Send for DeferredFree {}
-
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
@@ -2755,22 +2768,6 @@ fn stop_and_maybe_escalate(sup: *mut HewSupervisor, record: FaultRecord) -> Faul
     } else {
         FaultRuling::Unrecovered
     }
-}
-
-/// Free a batch of stopped siblings on a background thread during a restart and
-/// register the `JoinHandle` in the deferred-teardown registry.
-///
-/// The siblings are still tracked in `LIVE_ACTORS` until this thread runs the
-/// authority-aware free on each. Like the supervisor-stop teardown sites, leaving
-/// the thread detached would let `cleanup_all_actors` sweep those allocations
-/// out from under an in-flight crash-restart free — a use-after-free /
-/// double-free. Registering the handle puts the teardown under the same
-/// join-before-sweep barrier (`drain_deferred_teardown_threads`).
-fn spawn_deferred_restart_free(deferred: Vec<DeferredFree>) {
-    if deferred.is_empty() {
-        return;
-    }
-    crate::platform::executor::defer_actor_free(deferred.into_iter().map(|d| d.0).collect());
 }
 
 /// Retain a nested supervisor's completion among `sup`'s retiring children,

@@ -1239,6 +1239,26 @@ mod tests {
         }
     }
 
+    /// Wait until `parent`'s group restart has begun constructing.
+    ///
+    /// # Safety
+    ///
+    /// `parent` stays live throughout the wait.
+    unsafe fn wait_for_pending_construction(parent: *mut HewSupervisor) {
+        loop {
+            // SAFETY: forwarded from this function's contract.
+            let constructing = unsafe { &(*parent).roster }
+                .lock_or_recover()
+                .pending_group_restart
+                .as_ref()
+                .is_some_and(|group| group.construction.is_some());
+            if constructing {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
     #[test]
     fn supervisor_pending_restart_cancellation_drains_frame_before_config() {
         struct Scheduler;
@@ -1309,12 +1329,9 @@ mod tests {
                     ),
                     FaultRuling::ArmedForRestart
                 );
-                assert!((*parent)
-                    .roster
-                    .lock_or_recover()
-                    .pending_group_restart
-                    .as_ref()
-                    .is_some_and(|group| group.construction.is_some()));
+                // The restart constructs once the failed child's stop has
+                // finished on a worker.
+                wait_for_pending_construction(parent);
                 assert_eq!(destroyed.load(Ordering::Acquire), 0);
                 drop(pin);
                 hew_supervisor_stop(parent);
@@ -1398,6 +1415,7 @@ mod tests {
                 ),
                 FaultRuling::ArmedForRestart
             );
+            wait_for_pending_construction(parent);
             // Hold the stop between cancelling the constructor and settling
             // the group until the supervisor's own dispatch has ruled on the
             // declined restart. The hook registers nothing on the parent:

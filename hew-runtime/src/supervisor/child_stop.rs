@@ -75,8 +75,9 @@ impl Drop for StopBound {
 }
 
 /// Stop a child no slot holds, one never published or one removed, within
-/// its declaration's `stop:` bound (`stop_ns`, negative for none). Its owner frees it once the
-/// stop ends; the bound, once armed, cuts it by itself.
+/// its declaration's `stop:` bound (`stop_ns`, negative for none). The
+/// runtime frees it once the stop ends; the bound, once armed, cuts it by
+/// itself.
 ///
 /// # Safety
 ///
@@ -226,6 +227,13 @@ impl ChildStop {
     /// The stopping actor, null for a nested supervisor.
     pub(super) fn child(&self) -> *mut HewActor {
         self.child
+    }
+
+    /// Whether a completion wakes the holder when the stop ends. An actor
+    /// built through the raw spawn API has none: its end shows only as the
+    /// program's next idle edge.
+    pub(super) fn reports_end(&self) -> bool {
+        self.completion.is_some()
     }
 
     /// The child's cleanup, stop hooks included, has finished. A stop hook

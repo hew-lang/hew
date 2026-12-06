@@ -345,21 +345,10 @@ impl Drop for RuntimeTestGuard {
             let slot_is_worker_backed =
                 unsafe { crate::runtime::runtime_ptr_is_worker_backed(slot) };
             if slot == self.installed_runtime && !slot_is_worker_backed {
-                // Join any background teardown threads this test left in flight
-                // (a deferred supervisor-stop or restart-free registered via
-                // `push_deferred_teardown_thread`) BEFORE detaching and freeing
-                // the runtime. Those threads dereference the runtime-owned
-                // live-actor registry; freeing the runtime out from under a
-                // still-running one would trap it in `rt_current()`. This
-                // mirrors production `hew_runtime_cleanup`'s join-before-free
-                // ordering, with the runtime still installed for the join.
-                #[cfg(not(target_arch = "wasm32"))]
-                crate::lifetime::live_actors::drain_deferred_teardown_threads();
                 crate::runtime::test_store_default(std::ptr::null_mut());
                 // SAFETY: `installed_runtime` came from `worker_less_runtime_box`
                 // (Box::into_raw), is still the slot's pointer (just detached),
-                // and is unreferenced (the lock serializes installers; the drain
-                // above joined every background teardown that held a borrow).
+                // and is unreferenced (the lock serializes installers).
                 unsafe { crate::runtime::free_runtime_for_test(self.installed_runtime) };
             }
         }

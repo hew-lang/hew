@@ -172,15 +172,13 @@ unsafe fn advance_group_restart(
             role.identity()
         });
     }
-    let mut deferred = Vec::new();
     for role in sequence {
         if !group.advance_stops() {
             break;
         }
         // SAFETY: the caller keeps `sup` live through each stop.
-        unsafe { stop_group_role(sup, role, &mut group, &mut deferred) };
+        unsafe { stop_group_role(sup, role, &mut group) };
     }
-    spawn_deferred_restart_free(deferred);
     if group.advance_stops() {
         // SAFETY: This serialized supervisor dispatch retains the parent and exclusively owns its pending restart transaction.
         if !unsafe { &(*sup).roster }
@@ -246,7 +244,6 @@ unsafe fn stop_group_role(
     sup: *mut HewSupervisor,
     role: RestartChildRole,
     group: &mut PendingGroupRestart,
-    deferred: &mut Vec<DeferredFree>,
 ) {
     match role {
         RestartChildRole::Actor(identity) => {
@@ -277,13 +274,7 @@ unsafe fn stop_group_role(
                     Some(Arc::clone(&group.waker)),
                 )
             };
-            if completion.is_some() {
-                group.stopping.push(stop);
-            } else {
-                // Nothing reports when this actor finishes; free it off the
-                // supervisor's turn.
-                deferred.push(DeferredFree(child));
-            }
+            group.stopping.push(stop);
         }
         RestartChildRole::Supervisor { index, identity } => {
             // The roster's nested pointer is a cached address, not a lifetime:

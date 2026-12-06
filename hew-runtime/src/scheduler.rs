@@ -1174,13 +1174,6 @@ pub extern "C" fn hew_runtime_cleanup() {
         rt.monitors.drain_remote_observations_for_shutdown();
     }
 
-    // A handler-initiated supervisor stop may have deferred ownership to a
-    // teardown thread. Once scheduler shutdown begins, that thread returns the
-    // partially stopped supervisor to the root registry instead of waiting for
-    // Runnable children that workers can no longer drain. Join that handoff
-    // before taking the root list for canonical destruction.
-    crate::lifetime::live_actors::drain_deferred_teardown_threads();
-
     // Close the shared publication gate before supervisor reclamation, then
     // close destructor-owner admission, retire every direct supervisor route,
     // and wait for already-pinned handle operations. A pin is a scoped guard
@@ -7275,100 +7268,14 @@ mod tests {
         );
     }
 
-    /// Drop-order oracle for the live-actors-on-runtime cleanup restructure:
-    /// `hew_runtime_cleanup` must run the runtime-owned sweep (joining the
-    /// deferred-teardown reapers, which read `rt_current()`) WHILE the runtime
-    /// is still installed, and only THEN detach + drop it — exactly once.
-    ///
-    /// This is the load-bearing ordering: on the pre-restructure path the
-    /// runtime was detached up-front, so `cleanup_all_actors` →
-    /// `drain_deferred_teardown_threads` → `rt_current()` would trap on a
-    /// missing runtime mid-cleanup. A registered-but-not-yet-joined reaper that
-    /// the cleanup joins is the proof the sweep saw an installed runtime; the
-    /// exact per-instance drop-probe delta proves the drop is the single final
-    /// step, never doubled and never driven by detaching the slot.
-    #[test]
-    fn runtime_cleanup_sweeps_before_detach_and_drops_runtime_once() {
-        let _g = SCHED_TEST_MUTEX
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        install_scheduler_for_test(worker_less_scheduler_for_test());
-
-        // Register a deferred-teardown reaper on the runtime-owned registry,
-        // gated open by `release`. `cleanup_all_actors` (inside cleanup) must
-        // JOIN it before sweeping — and must do so against an installed runtime,
-        // or the join's `rt_current()` would trap.
-        let (release, gate) = std::sync::mpsc::channel();
-        let joined = Arc::new(AtomicBool::new(false));
-        let joined2 = Arc::clone(&joined);
-        crate::lifetime::live_actors::push_deferred_teardown_thread(thread::spawn(move || {
-            gate.recv_timeout(EVENT_TIMEOUT * 3).unwrap();
-            joined2.store(true, Ordering::Release);
-        }));
-
-        // Bind a per-instance drop probe to the installed runtime so the oracle
-        // counts only its own drop, immune to concurrent parallel-test drops.
-        let probe =
-            runtime::install_drop_probe_for_test(runtime::default_runtime_ptr(Ordering::SeqCst));
-
-        let cleanup_done = std::sync::Arc::new(AtomicBool::new(false));
-        let cleanup_done2 = std::sync::Arc::clone(&cleanup_done);
-        let cleanup = thread::spawn(move || {
-            hew_runtime_cleanup();
-            cleanup_done2.store(true, Ordering::Release);
-        });
-
-        // Cleanup takes the gated reaper's handle before joining it, so once
-        // the registry reads empty cleanup is blocked in that join: the runtime
-        // must still be installed (not detached up-front), and it must not have
-        // been dropped yet.
-        wait_for("cleanup to take the deferred reaper", || {
-            crate::lifetime::live_actors::deferred_teardown_thread_count() == 0
-        });
-        assert!(
-            !cleanup_done.load(Ordering::Acquire),
-            "cleanup must block in the runtime-owned sweep until the reaper is joined"
-        );
-        assert!(
-            !runtime::default_runtime_ptr(Ordering::SeqCst).is_null(),
-            "runtime must stay installed through the sweep — detach is the FINAL step"
-        );
-        assert_eq!(
-            probe.load(Ordering::SeqCst),
-            0,
-            "runtime must not be dropped before the sweep completes"
-        );
-
-        // Release the reaper; cleanup joins it, then detaches + drops last.
-        release.send(()).unwrap();
-        cleanup.join().unwrap();
-
-        assert!(
-            joined.load(Ordering::Acquire),
-            "the runtime-owned sweep must have joined the deferred-teardown reaper"
-        );
-        assert!(
-            runtime::default_runtime_ptr(Ordering::SeqCst).is_null(),
-            "cleanup must detach the runtime as its final step"
-        );
-        assert_eq!(
-            probe.load(Ordering::SeqCst),
-            1,
-            "cleanup must drop the runtime exactly once as the final teardown step"
-        );
-    }
-
     /// Drop-order oracle for the supervisor-roots de-globalization: a registered
     /// top-level supervisor root lives in the runtime-owned `supervisor_roots`
     /// list, and `hew_runtime_cleanup` frees it via `free_registered_supervisors`
     /// **while the runtime is still installed** — before the runtime is detached
     /// and dropped.
     ///
-    /// The proof is the ordering, not a leak count: deferred teardown is joined
-    /// first so a shutdown-aware supervisor stop can return ownership to the root
-    /// list, then `free_registered_supervisors` consumes that list while the
-    /// runtime is still installed, and detach/drop remains the final step.
+    /// `free_registered_supervisors` consumes that list while the runtime is
+    /// still installed, and detach/drop remains the final step.
     #[test]
     fn runtime_cleanup_frees_supervisor_root_before_detach() {
         let _g = SCHED_TEST_MUTEX
@@ -7387,43 +7294,12 @@ mod tests {
             "supervisor root must be registered on the runtime-owned list before cleanup"
         );
 
-        // Gate cleanup in the deferred-teardown handoff that now precedes the
-        // root sweep. The runtime and root must remain installed until this join
-        // completes, so a shutdown-aware deferred owner can safely restore a root.
-        let (release, reaper) = gated_worker();
-        crate::lifetime::live_actors::push_deferred_teardown_thread(reaper);
-
         // Bind a per-instance drop probe to the installed runtime so the oracle
         // counts only its own drop, immune to concurrent parallel-test drops.
         let probe =
             runtime::install_drop_probe_for_test(runtime::default_runtime_ptr(Ordering::SeqCst));
 
-        let cleanup = thread::spawn(|| hew_runtime_cleanup());
-
-        // Cleanup takes the gated reaper's handle before joining it, so once
-        // the registry reads empty cleanup is blocked before the root sweep. The
-        // runtime and root remain installed until the deferred handoff completes.
-        wait_for("cleanup to take the deferred reaper", || {
-            crate::lifetime::live_actors::deferred_teardown_thread_count() == 0
-        });
-        assert!(
-            !runtime::default_runtime_ptr(Ordering::SeqCst).is_null(),
-            "runtime must stay installed through the supervisor-roots sweep"
-        );
-        assert_eq!(
-            probe.load(Ordering::SeqCst),
-            0,
-            "runtime must not be dropped before the supervisor-roots sweep completes"
-        );
-        assert!(
-            crate::shutdown::is_supervisor_registered_for_test(sup),
-            "supervisor root must remain registered until deferred teardown joins"
-        );
-
-        // Let cleanup finish: it joins the reaper, sweeps the root, then detaches
-        // and drops the runtime last.
-        release.send(()).unwrap();
-        cleanup.join().unwrap();
+        hew_runtime_cleanup();
 
         assert!(
             runtime::default_runtime_ptr(Ordering::SeqCst).is_null(),

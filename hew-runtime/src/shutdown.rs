@@ -319,14 +319,6 @@ impl Drop for HostSource {
     }
 }
 
-impl HostSource {
-    /// Run `work` as the thread this source counts.
-    pub(crate) fn run(self, work: impl FnOnce()) {
-        work();
-        drop(self);
-    }
-}
-
 /// Whether something outside the program's own turns and timers could still
 /// wake its work: an I/O wait, a library thread that delivers to actors, a
 /// blocking-pool job, a signal subscription, a child

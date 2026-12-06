@@ -63,8 +63,7 @@ pub(crate) struct RuntimeInner {
     id: RuntimeId,
     /// M:N work-stealing scheduler. Was the `SCHEDULER` global pointer.
     pub(crate) scheduler: Scheduler,
-    /// Live-actor liveness registry + deferred-teardown join handles. Was the
-    /// `LIVE_ACTORS` + `DEFERRED_TEARDOWN_THREADS` globals.
+    /// Live-actor liveness registry. Was the `LIVE_ACTORS` global.
     pub(crate) live_actors: LiveActors,
     /// Stable semantic routes for process-local actor/supervisor handles.
     /// Routes contain IDs only; raw allocation liveness remains owned by
@@ -280,8 +279,7 @@ thread_local! {
 ///
 /// The `else` arm reads [`DEFAULT_RUNTIME`] and is **load-bearing in M2, not a
 /// fail-open shortcut**. Off-dispatch threads never `enter()` — the I/O reactor
-/// reading `live_actors`, the teardown reaper drain reading
-/// `deferred_teardown_threads` — and resolve their (single, default) runtime
+/// reading `live_actors` — and resolve their (single, default) runtime
 /// through this arm. Deleting it would re-trap every off-dispatch reader. It is
 /// removed at M4 (the two-runtime / JIT-entry milestone), once a TLS install
 /// covers every dispatch path and a null slot can fail closed as a missed

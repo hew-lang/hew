@@ -140,20 +140,6 @@ pub(crate) fn local_route_slot() -> u16 {
     imp::executor::local_route_slot()
 }
 
-/// Free a batch of retired actors via a tracked background teardown thread on
-/// native targets or the cooperative driver on `wasm32`.
-#[inline]
-pub(crate) fn defer_actor_free(actors: Vec<*mut crate::actor::HewActor>) {
-    imp::executor::defer_actor_free(actors);
-}
-
-/// Defer freeing a single self-stopping actor to a background teardown thread on
-/// native targets or the cooperative driver on `wasm32`.
-#[inline]
-pub(crate) fn defer_single_actor_free(actor: *mut crate::actor::HewActor) -> std::ffi::c_int {
-    imp::executor::defer_single_actor_free(actor)
-}
-
 /// Close admission of outside work at the start of the program's stop
 /// order (D625).
 #[inline]

@@ -1393,7 +1393,6 @@ mod tests {
             hew_actor_wait_free(child_close);
         }
         assert!(local_handles::pin_current_supervisor(role).is_none());
-        crate::lifetime::live_actors::drain_deferred_teardown_threads();
         assert_eq!(local_handles::current_supervisor_counts_for_test(), (0, 0));
     }
 }

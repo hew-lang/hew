@@ -237,8 +237,6 @@ enum Participant {
     Task(Arc<dyn crate::wake::scheduled::ReadyWork>),
     /// A parked root or hosting boundary whose readiness latch is set.
     Root(Arc<Readiness>),
-    #[cfg(target_arch = "wasm32")]
-    ActorFree(Vec<*mut crate::actor::HewActor>),
     /// A program-end event that must run on the process thread.
     #[cfg(not(target_arch = "wasm32"))]
     ProgramEnd(ProgramEvent),
@@ -477,13 +475,6 @@ fn run_participant(participant: Participant) {
         Participant::Actor(actor) => activate_queued_actor(actor),
         Participant::Task(task) => task.poll(),
         Participant::Root(readiness) => readiness.picked(),
-        #[cfg(target_arch = "wasm32")]
-        Participant::ActorFree(actors) => {
-            for actor in actors {
-                // SAFETY: the queue entry owns these detached incarnations.
-                unsafe { crate::actor::hew_actor_free(actor) };
-            }
-        }
         #[cfg(not(target_arch = "wasm32"))]
         Participant::ProgramEnd(ProgramEvent::Signal) => crate::shutdown_signal::request_now(),
     }
@@ -849,9 +840,4 @@ mod tests {
         assert!(parse_config("schedule=chaos").is_err());
         assert!(parse_config("seed").is_err());
     }
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn publish_actor_free(actors: Vec<*mut crate::actor::HewActor>) {
-    publish(Participant::ActorFree(actors));
 }

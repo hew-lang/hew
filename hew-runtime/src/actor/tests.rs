@@ -5936,10 +5936,11 @@ fn terminate_long_does_not_spin() {
 }
 
 #[test]
-fn free_current_actor_from_dispatch_is_deferred() {
+fn free_current_actor_from_dispatch_hands_it_to_its_end() {
     let _guard = crate::runtime_test_guard();
-    // SAFETY: this test fully owns the spawned actor and only mutates its
-    // fields while no other runtime threads can access it.
+    let _scheduler = NativeSchedulerGuard::new();
+    // SAFETY: this test fully owns the spawned actor and drives its end on
+    // this thread.
     unsafe {
         let actor = hew_actor_spawn(ptr::null_mut(), 0, Some(noop_dispatch));
         let actor_id = actor_id_of(actor);
@@ -5948,86 +5949,59 @@ fn free_current_actor_from_dispatch_is_deferred() {
             .actor_state
             .store(HewActorState::Stopping as i32, Ordering::Release);
 
-        let _ctx = TestExecutionContext::install(HewExecutionContext {
+        let ctx = TestExecutionContext::install(HewExecutionContext {
             actor,
             actor_id: (*actor).id,
             ..HewExecutionContext::default()
         });
-        let rc = hew_actor_free(actor);
-        // Logical proof that the current-thread free DEFERRED instead of
-        // tearing the actor down synchronously: the actor must still be live
-        // the instant free returns. The real teardown runs on a background
-        // thread that waits for the actor to reach a terminal state, which
-        // this test publishes only after reading liveness.
-        let live_immediately_after = live_actors::is_actor_live_with_id(actor_id, actor);
+        // The actor cannot wait for its own end: the free returns at once and
+        // leaves the actor live for the turn still running.
+        assert_eq!(hew_actor_free(actor), 0);
+        assert!(live_actors::is_actor_live_with_id(actor_id, actor));
+        drop(ctx);
+
+        // Its end retires it, and the runtime frees it.
         (*actor)
             .actor_state
             .store(HewActorState::Stopped as i32, Ordering::Release);
-
-        assert_eq!(
-            rc, 0,
-            "current-thread frees should defer instead of timing out"
-        );
-        assert!(
-            live_immediately_after,
-            "current-thread free should defer: the actor must still be live the instant free returns, with teardown deferred to a background thread"
-        );
-        // The actor is freed asynchronously after dispatch unwinds.
-        wait_until(|| !live_actors::is_actor_live_with_id(actor_id, actor));
+        crate::actor::call_terminate_fn(actor);
+        assert!(!live_actors::is_actor_live_with_id(actor_id, actor));
     }
 }
 
+static SELF_FREE_FROM_TERMINATE_RC: AtomicI32 = AtomicI32::new(i32::MIN);
+
+unsafe extern "C-unwind" fn terminate_frees_itself(_state: *mut c_void) {
+    // SAFETY: the terminate callback runs as its own actor.
+    let rc = unsafe { hew_actor_free(hew_actor_self()) };
+    SELF_FREE_FROM_TERMINATE_RC.store(rc, Ordering::SeqCst);
+}
+
 #[test]
-fn cleanup_all_actors_waits_for_deferred_free_threads() {
+fn free_current_actor_from_terminate_frees_it_when_terminate_returns() {
     let _guard = crate::runtime_test_guard();
     let _scheduler = NativeSchedulerGuard::new();
-
-    // SAFETY: this test owns the actor and coordinates all concurrent access.
+    // SAFETY: this test fully owns the spawned actor and runs its terminate
+    // on this thread.
     unsafe {
-        let actor = hew_actor_spawn(ptr::null_mut(), 0, Some(noop_dispatch));
+        let mut state = 0_u64;
+        let actor = hew_actor_spawn(
+            (&raw mut state).cast(),
+            std::mem::size_of::<u64>(),
+            Some(noop_dispatch),
+        );
         let actor_id = actor_id_of(actor);
         assert!(!actor.is_null());
-
+        (*actor).terminate_fn = Some(terminate_frees_itself);
         (*actor)
             .actor_state
             .store(HewActorState::Stopped as i32, Ordering::Release);
-        (*actor).terminate_called.store(true, Ordering::Release);
-        (*actor).terminate_finished.store(false, Ordering::Release);
 
-        let _ctx = TestExecutionContext::install(HewExecutionContext {
-            actor,
-            actor_id: (*actor).id,
-            ..HewExecutionContext::default()
-        });
-        assert_eq!(hew_actor_free(actor), 0, "self-free should defer");
-
-        let cleanup_started = std::sync::Arc::new(std::sync::Barrier::new(2));
-        let cleanup_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let started = cleanup_started.clone();
-        let done = cleanup_done.clone();
-
-        let cleanup = std::thread::spawn(move || {
-            started.wait();
-            // SAFETY: the test synchronizes access and no scheduler work is active.
-            cleanup_all_actors();
-            done.store(true, Ordering::Release);
-        });
-
-        cleanup_started.wait();
-        // Cleanup takes the deferred handle before joining it, and the join
-        // cannot finish while terminate is still running.
-        wait_until(|| live_actors::deferred_teardown_thread_count() == 0);
-        assert!(
-            !cleanup_done.load(Ordering::Acquire),
-            "cleanup_all_actors must wait for deferred self-free threads"
-        );
-
-        (*actor).terminate_finished.store(true, Ordering::Release);
-        cleanup.join().unwrap();
-        assert!(
-            !live_actors::is_actor_live_with_id(actor_id, actor),
-            "deferred free should finish before cleanup returns"
-        );
+        // Terminate frees its own actor: that free cannot wait for terminate,
+        // so the runtime frees the actor once terminate returns.
+        crate::actor::call_terminate_fn(actor);
+        assert_eq!(SELF_FREE_FROM_TERMINATE_RC.load(Ordering::SeqCst), 0);
+        assert!(!live_actors::is_actor_live_with_id(actor_id, actor));
     }
 }
 
@@ -6938,54 +6912,6 @@ fn free_actor_resources_times_out_on_hanging_terminate() {
         free_actor_resources(actor);
     }
     assert_eq!(STATE_DROP_AUTHORITY_COUNT.load(Ordering::SeqCst), 1);
-}
-
-#[test]
-fn free_current_actor_from_terminate_is_deferred() {
-    let _guard = crate::runtime_test_guard();
-    // SAFETY: this test fully owns the spawned actor and simulates the
-    // terminate callback state on the current thread.
-    unsafe {
-        let actor = hew_actor_spawn(ptr::null_mut(), 0, Some(noop_dispatch));
-        let actor_id = actor_id_of(actor);
-        assert!(!actor.is_null());
-        let a = &*actor;
-        a.actor_state
-            .store(HewActorState::Stopped as i32, Ordering::Release);
-        a.terminate_called.store(true, Ordering::Release);
-        a.terminate_finished.store(false, Ordering::Release);
-
-        let _ctx = TestExecutionContext::install(HewExecutionContext {
-            actor,
-            actor_id: (*actor).id,
-            ..HewExecutionContext::default()
-        });
-
-        // Terminate is still running on this thread, so a free that waited
-        // for it here could never return. A deferred free hands the actor to
-        // a background teardown thread and returns. That thread may untrack
-        // the actor at once, so liveness says nothing about deferral; the
-        // registered handle does, and only a drain removes it. The handles
-        // live on the runtime the guard installed for this test, under the
-        // scheduler test lock, so no other test's teardown can move the count.
-        let pending_before = live_actors::deferred_teardown_thread_count();
-        let rc = hew_actor_free(actor);
-        let pending_after = live_actors::deferred_teardown_thread_count();
-
-        a.terminate_finished.store(true, Ordering::Release);
-        live_actors::drain_deferred_teardown_threads();
-
-        assert_eq!(rc, 0, "reentrant terminate frees should still succeed");
-        assert_eq!(
-            pending_after,
-            pending_before + 1,
-            "reentrant free should defer to a teardown thread instead of waiting in terminate"
-        );
-        assert!(
-            !live_actors::is_actor_live_with_id(actor_id, actor),
-            "the deferred free must retire the actor once terminate finishes"
-        );
-    }
 }
 
 #[test]

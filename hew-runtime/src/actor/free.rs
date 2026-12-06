@@ -108,6 +108,9 @@ fn lifetime_quiescent(a: &HewActor) -> bool {
 /// `actor` has finished terminal cleanup, and the caller keeps it live for the
 /// call.
 pub(crate) unsafe fn retire_terminal_runtime_actor(actor: &HewActor) {
+    // Pairs with the fence in [`release_after_end`]: an owner that hands the
+    // actor back reads its terminal state, or this reads the hand-back.
+    std::sync::atomic::fence(Ordering::SeqCst);
     if !live_actors::begin_retirement(actor) {
         return;
     }
@@ -123,6 +126,28 @@ pub(crate) unsafe fn retire_terminal_runtime_actor(actor: &HewActor) {
     }
     // SAFETY: the actor is retiring, untracked and kept live by the caller.
     unsafe { live_actors::finish_retirement(raw) };
+}
+
+/// Hand an actor its owner has detached back to the runtime, which frees it
+/// once its end has run and its last holder lets go. The owner never waits
+/// for an end it has asked for; one already over is freed here.
+///
+/// # Safety
+///
+/// `actor` is live and owned by the caller, which does not use it afterwards.
+pub(crate) unsafe fn release_after_end(actor: *mut HewActor) {
+    // SAFETY: the caller owns the live allocation.
+    let a = unsafe { &*actor };
+    live_actors::mark_runtime_owned(a);
+    // Pairs with the fence in [`retire_terminal_runtime_actor`].
+    std::sync::atomic::fence(Ordering::SeqCst);
+    if actor_free_state_is_quiescent(a.actor_state.load(Ordering::Acquire)) {
+        // Its end may have passed retirement before the hand-back. The free
+        // takes the allocation back unless retirement has claimed it, in
+        // which case the runtime frees it.
+        // SAFETY: as above.
+        let _ = unsafe { hew_actor_free(actor) };
+    }
 }
 
 /// Hand a supervised incarnation whose end has finished back to the runtime,
@@ -425,13 +450,6 @@ pub(crate) unsafe fn finalize_quiescent_actor_cleanup(actor: *mut HewActor, stat
 /// or when no dispatch is in progress (WASM).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) unsafe fn cleanup_all_actors() {
-    // Join every in-flight background teardown (deferred actor frees AND
-    // deferred supervisor stops) before sweeping the registry. A deferred
-    // supervisor-stop thread dereferences its supervisor's self actor and
-    // child actors while it waits for quiescence; freeing those allocations
-    // out from under it would be a use-after-free followed by a double-free.
-    live_actors::drain_deferred_teardown_threads();
-
     // The reactor and timer threads have joined too. A pin dropped after the
     // workers left handed its retired actor to a queue no worker drains;
     // release those entries so the actor is freed here.
@@ -818,6 +836,26 @@ pub(crate) unsafe fn call_terminate_fn(actor: *mut HewActor) {
     if a.terminate_called.swap(true, Ordering::AcqRel) {
         return;
     }
+    // SAFETY: forwarded from this function's contract.
+    unsafe { run_terminate_fn(actor) };
+    if a.native.is_none() {
+        // An actor that freed itself during its end was handed back to the
+        // runtime, which frees it once its last holder lets go. Any other
+        // raw-spawn actor is its holder's to free, and this does nothing.
+        // SAFETY: terminal cleanup has just finished; the caller keeps the
+        // actor live for the call.
+        unsafe { retire_terminal_runtime_actor(a) };
+    }
+}
+
+/// The body of [`call_terminate_fn`] once its guard has claimed the call.
+///
+/// # Safety
+///
+/// As for [`call_terminate_fn`].
+unsafe fn run_terminate_fn(actor: *mut HewActor) {
+    // SAFETY: caller guarantees `actor` is valid.
+    let a = unsafe { &*actor };
 
     // Forceful termination owns state release but never runs authored stop
     // hooks. The mailbox flag is the same cancellation decision observed by
@@ -938,7 +976,21 @@ unsafe fn hew_actor_free_inner(actor: *mut HewActor) -> c_int {
                 // Retirement already gave reclamation to the outer finalizer.
                 return 0;
             }
-            return crate::platform::executor::defer_single_actor_free(actor);
+            // The actor cannot wait for its own end. Hand the allocation back
+            // to the runtime: the end under way retires it, and the release
+            // of the last reference, the running turn's included, frees it.
+            live_actors::mark_runtime_owned(a);
+            let ended = actor_free_state_is_quiescent(a.actor_state.load(Ordering::Acquire))
+                && (!a.terminate_called.load(Ordering::Acquire)
+                    || a.terminate_finished.load(Ordering::Acquire));
+            if ended {
+                // Its end finished before the hand-back, so nothing else
+                // retires it.
+                // SAFETY: terminal cleanup has finished and the caller's turn
+                // keeps the actor live.
+                unsafe { retire_terminal_runtime_actor(a) };
+            }
+            return 0;
         }
         crate::set_last_error("hew_actor_free: current actor is still dispatching");
         return -2;

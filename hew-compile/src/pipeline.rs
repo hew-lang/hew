@@ -681,7 +681,7 @@ fn run_admitted_document_frontend(
         typecheck_result: None,
         stopped: None,
     };
-    if parse_failed {
+    if parse_failed && !options.check_recovered_parse {
         return state.stop(FrontendFailure::message_only("parsing failed"));
     }
 
@@ -696,14 +696,23 @@ fn run_admitted_document_frontend(
             .insert(0, file_import(companion.display().to_string()));
     }
 
-    run_frontend_after_parse_with_dependency_cache(
+    let parse_diagnostics = parse_failed.then(|| state.diagnostics.clone());
+    let mut state = run_frontend_after_parse_with_dependency_cache(
         state,
         &project,
         input,
         options,
         entry_selection,
         cache,
-    )
+    );
+    if let Some(diagnostics) = parse_diagnostics {
+        // The checker's facts about the recovered program serve the editor;
+        // its findings about text the parser skipped would only mislead.
+        state.diagnostics = diagnostics;
+        state.stopped = None;
+        return state.stop(FrontendFailure::message_only("parsing failed"));
+    }
+    state
 }
 
 /// The frontend stages every host shares once a program exists: import

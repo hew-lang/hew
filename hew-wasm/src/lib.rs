@@ -310,7 +310,7 @@ pub fn document_symbols(source: &str) -> Result<String, JsValue> {
 #[wasm_bindgen]
 pub fn semantic_tokens(source: &str) -> Result<String, JsValue> {
     export_json("semantic_tokens", || {
-        Ok(hew_analysis::semantic_tokens::build_semantic_tokens(source))
+        Ok(analysis_tokens(source, &parse_and_type_check(source)))
     })
 }
 
@@ -670,6 +670,7 @@ fn parse_and_type_check_with_inputs(
     let mut options = hew_compile::FrontendOptions {
         documents: inputs,
         project_dir: Some(".".into()),
+        check_recovered_parse: true,
         ..Default::default()
     };
     sandbox::add_embedded_standard_library(&mut options);
@@ -698,7 +699,12 @@ fn parse_and_type_check_with_inputs(
         // lets actors/machines pass HIR lowering while still catching
         // CheckerBoundaryViolation diagnostics that arise regardless of target.
         let mut semantic_diagnostics = driver_diagnostics;
-        let hir_diagnostics = if tco.errors.is_empty() {
+        // A program the parser recovered was checked for its facts alone.
+        let parse_recovered = parse_result
+            .errors
+            .iter()
+            .any(|error| error.severity == hew_parser::Severity::Error);
+        let hir_diagnostics = if tco.errors.is_empty() && !parse_recovered {
             let lower_output = hew_hir::lower_program(
                 &parse_result.program,
                 &tco,
@@ -1049,17 +1055,23 @@ fn run_format(source: &str) -> FormatResult {
     }
 }
 
+/// Tokens from the parser's and checker's facts, as every editor surface
+/// colours them.
+fn analysis_tokens(source: &str, analysis: &AnalyzedSource) -> Vec<hew_analysis::SemanticToken> {
+    hew_analysis::semantic_tokens::build_semantic_tokens_with_analysis(
+        source,
+        &analysis.parse_result,
+        analysis.type_output.as_ref(),
+    )
+}
+
 fn run_analysis(source: &str) -> AnalysisResult {
     run_analysis_with_inputs(source, hew_compile::SourceSet::in_memory())
 }
 
 fn run_analysis_with_inputs(source: &str, inputs: hew_compile::SourceSet) -> AnalysisResult {
     let analysis = parse_and_type_check_with_inputs(source, inputs);
-    let tokens = hew_analysis::semantic_tokens::build_semantic_tokens_with_analysis(
-        source,
-        &analysis.parse_result,
-        analysis.type_output.as_ref(),
-    );
+    let tokens = analysis_tokens(source, &analysis);
     let type_info = analysis
         .type_output
         .as_ref()
@@ -1510,10 +1522,19 @@ mod tests {
     }
 
     #[test]
-    fn semantic_tokens_returns_tokens() {
-        let result = ok(semantic_tokens("let x = 42;"));
-        let parsed: serde_json::Value = serde_json::from_str(&result).unwrap();
-        assert!(!parsed.as_array().unwrap().is_empty());
+    fn semantic_tokens_classify_names_as_analyze_does() {
+        // A binding that borrows a builtin type's spelling is a variable only
+        // to the checker; the spelling alone says type.
+        let source = "fn main() { let Range = 3; let n = Range + 1; }";
+        let result = ok(semantic_tokens(source));
+        let tokens: Vec<hew_analysis::SemanticToken> = serde_json::from_str(&result).unwrap();
+        assert_eq!(tokens, run_analysis(source).tokens);
+        let range = tokens
+            .iter()
+            .filter(|token| &source[token.start..token.start + token.length] == "Range")
+            .map(|token| token.token_type)
+            .collect::<Vec<_>>();
+        assert_eq!(range, [hew_analysis::token_types::VARIABLE; 2]);
     }
 
     #[test]

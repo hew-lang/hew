@@ -158,3 +158,49 @@ fn semantic_tokens_reject_delta_underflow() {
         "expected underflow error, got: {err:?}"
     );
 }
+
+/// One syntax error leaves the rest of the file checked: the names around it
+/// keep the kinds the checker gives them, and only the parse error is shown.
+#[test]
+fn a_syntax_error_keeps_checker_kinds_for_the_recovered_file() {
+    let source = "type Pair<T> { first: T; second: T; }
+fn first_of<T>(p: Pair<T>) -> T { p.first }
+fn main() {
+    let broken = (1 + ;
+    let p = Pair { first: 1, second: 2 };
+    let n = first_of(p);
+    let undefined_here = missing_name;
+}
+";
+    let uri = make_test_uri("/fake/project/recovered.hew");
+    let document = analyze_document(&uri, source, &DashMap::new(), &[]);
+    let errors = published_errors(&document, &uri);
+    assert_eq!(
+        errors.len(),
+        1,
+        "only the parse error is published: {errors:?}"
+    );
+    let tokens = hew_analysis::semantic_tokens::build_semantic_tokens_with_analysis(
+        source,
+        &document.parse_result,
+        document.type_output.as_ref(),
+    );
+    let kinds: Vec<(&str, u32)> = tokens
+        .iter()
+        .map(|t| (&source[t.start..t.start + t.length], t.token_type))
+        .collect();
+    let type_kind = hew_analysis::token_types::TYPE;
+    // `type Pair<T>` declares T; `Pair { .. }` after the error names the type.
+    assert!(kinds
+        .iter()
+        .filter(|(text, _)| *text == "T")
+        .all(|(_, kind)| *kind == type_kind));
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|(text, kind)| *text == "Pair" && *kind == type_kind)
+            .count(),
+        3,
+        "{kinds:?}"
+    );
+}

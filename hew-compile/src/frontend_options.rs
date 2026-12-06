@@ -100,6 +100,11 @@ pub struct FrontendOptions {
     /// which the package's own lock does not govern and which consumers never
     /// see.
     pub ignore_lockfile: bool,
+    /// Type-check the program the parser recovered from a source with syntax
+    /// errors. The run still stops with the parse failure and reports only the
+    /// parse diagnostics, but its checker output stays available. Editors set
+    /// this so one syntax error does not erase what the rest of the file means.
+    pub check_recovered_parse: bool,
     /// Open editor buffers that override on-disk content for this run.
     ///
     /// Every source read the frontend performs consults this set first, so an

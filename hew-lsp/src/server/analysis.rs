@@ -137,6 +137,7 @@ pub(super) fn frontend_options(
     hew_compile::FrontendOptions {
         pkg_path: extra_pkg_paths.first().cloned(),
         documents: document_set(root_path, root_source, documents),
+        check_recovered_parse: true,
         ..hew_compile::FrontendOptions::default()
     }
 }
@@ -229,8 +230,16 @@ pub(super) fn analyze_document_with_batch(
     // the stored copy that position queries use is re-keyed afterwards.
     // HIR lowering and ownership-SIR verification run only on a program the
     // checker accepted: a module already rejected upstream is not worth
-    // lowering, and the upstream errors are the actionable signal.
-    if let Some(tco) = type_output.as_ref().filter(|tco| tco.errors.is_empty()) {
+    // lowering, and the upstream errors are the actionable signal. A program
+    // the parser recovered was checked for its facts alone.
+    let parse_recovered = parse_result
+        .errors
+        .iter()
+        .any(|error| error.severity == hew_parser::Severity::Error);
+    if let Some(tco) = type_output
+        .as_ref()
+        .filter(|tco| tco.errors.is_empty() && !parse_recovered)
+    {
         let admitted_sources = admitted_sources.as_ref().expect("checked source context");
         let lower_output = lower_program_host_target(&state.program, tco, &ResolutionCtx);
         let analysis = hew_hir::analyze_hir(&lower_output.module);
@@ -369,6 +378,7 @@ pub(super) fn refresh_open_importers(
         hew_compile::SourceAnalysisBatch::new(hew_compile::FrontendOptions {
             pkg_path: extra_pkg_paths.first().cloned(),
             documents: sources,
+            check_recovered_parse: true,
             ..hew_compile::FrontendOptions::default()
         })
     });

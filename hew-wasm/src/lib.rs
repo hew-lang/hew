@@ -2403,7 +2403,7 @@ mod tests {
                 serde_json::from_str(&ok(rename(source, at, "Renamed"))).unwrap();
             let mut starts: Vec<_> = edits
                 .iter()
-                .map(|edit| edit["span"]["start"].as_u64().unwrap() as usize)
+                .map(|edit| usize::try_from(edit["span"]["start"].as_u64().unwrap()).unwrap())
                 .collect();
             starts.sort_unstable();
             let uses: Vec<_> = source

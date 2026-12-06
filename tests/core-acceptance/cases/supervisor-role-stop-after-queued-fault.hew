@@ -35,7 +35,14 @@ actor Tagged {
     }
 }
 
+actor Quiet {
+    receive fn slow() { sleep(20ms); }
+    receive fn boom() { panic("queued fault"); }
+}
+
 supervisor App { child cache: Cache restart: transient; }
+
+supervisor Plain { child quiet: Quiet restart: transient; }
 
 supervisor Hooked { child cache: Tagged { tag: "c" } restart: transient; }
 
@@ -74,4 +81,16 @@ fn main() {
     stop(hooked);
     stopped(hooked);
     println("done");
+
+    // The restart that the held stop ends is a recovery, even when the tree
+    // is stopped the moment `restarted` returns.
+    let plain = spawn Plain;
+    let quiet = plain.quiet;
+    let _ = quiet.slow();
+    let _ = quiet.boom();
+    stop(quiet);
+    restarted(quiet);
+    stop(plain);
+    stopped(plain);
+    println("plain done");
 }

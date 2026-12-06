@@ -755,15 +755,17 @@ impl NativeReconstruction {
         // SAFETY: This execution owner serializes the live invocation frame, state, result and fault slots through final cleanup.
         unsafe {
             loop {
+                // Every role published: a stop that began after the last
+                // publication finds the group restarted.
+                if self.invocation.is_none() && self.next == self.roles.len() {
+                    return Some(true);
+                }
                 if (*sup).cancelled.load(Ordering::Acquire)
                     || !crate::program_end::permits_restart()
                 {
                     return self.drain_cancelled(sup).then_some(false);
                 }
                 if self.invocation.is_none() {
-                    if self.next == self.roles.len() {
-                        return Some(true);
-                    }
                     let Some((publication, callback, config)) =
                         NativePublication::snapshot(sup, self.roles[self.next])
                     else {

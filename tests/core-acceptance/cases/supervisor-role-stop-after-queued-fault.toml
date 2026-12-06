@@ -1,6 +1,6 @@
 [[case]]
 id = "supervisor-role-stop-after-queued-fault"
-intent = "A stop requested right after a queued turn faulted applies to the incarnation the transient role returns with, after the faulted incarnation's crash hook, and the role is then gone."
+intent = "A stop requested right after a queued turn faulted applies to the incarnation the transient role returns with, after the faulted incarnation's crash hook, and the role is then gone; that restart is a recovery even when the tree stops as soon as `restarted` returns."
 source = "cases/supervisor-role-stop-after-queued-fault.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
@@ -9,5 +9,5 @@ workers = [1, 2, 8]
 deterministic = "schedule=fifo"
 
 [case.expected]
-stdout = "stop hook ran\nafter restarted: Dead\ndone\nc slow done\nc boom\nc crash hook ran\nc stop hook ran\nmain: stopped returned\nafter restarted: Dead\ndone\n"
+stdout = "stop hook ran\nafter restarted: Dead\ndone\nc slow done\nc boom\nc crash hook ran\nc stop hook ran\nmain: stopped returned\nafter restarted: Dead\ndone\nplain done\n"
 exit = 0

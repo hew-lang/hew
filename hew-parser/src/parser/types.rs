@@ -18,7 +18,7 @@ impl Parser<'_> {
             // Distinguish an owned associated type from a generic type named
             // `consume`. The ordinary type parser owns both angle grammars.
             let saved = self.save_pos();
-            self.advance();
+            self.advance_contextual_keyword();
             if let Some(ty) = self.parse_type_with_context(context) {
                 return Some(CallableParameter {
                     ty,
@@ -33,7 +33,7 @@ impl Parser<'_> {
                 None | Some(Token::Comma | Token::RightParen | Token::Less | Token::Dot)
             );
         if is_consume {
-            self.advance();
+            self.advance_contextual_keyword();
         }
         Some(CallableParameter {
             ty: self.parse_type_with_context(context)?,
@@ -62,7 +62,7 @@ impl Parser<'_> {
                     capabilities.call = if self.eat(&Token::Var) {
                         CallableCallMode::Var
                     } else {
-                        self.advance();
+                        self.advance_contextual_keyword();
                         CallableCallMode::Once
                     };
                 }
@@ -71,7 +71,7 @@ impl Parser<'_> {
                         self.error_at("duplicate callable `clone` qualifier".into(), span);
                         return None;
                     }
-                    self.advance();
+                    self.advance_contextual_keyword();
                     capabilities.clone = true;
                 }
                 Some(Token::Identifier("suspends")) => {
@@ -79,7 +79,7 @@ impl Parser<'_> {
                         self.error_at("duplicate callable `suspends` qualifier".into(), span);
                         return None;
                     }
-                    self.advance();
+                    self.advance_contextual_keyword();
                     capabilities.suspends = true;
                 }
                 _ => {
@@ -803,7 +803,7 @@ impl Parser<'_> {
 
         while !self.at_end() && self.peek() != Some(&Token::RightParen) {
             let is_consume = if self.peek_is_consume_param_modifier() {
-                self.advance();
+                self.advance_contextual_keyword();
                 true
             } else {
                 false
@@ -956,7 +956,7 @@ impl Parser<'_> {
                 "write `consume self`",
             );
         }
-        self.advance(); // consume
+        self.advance_contextual_keyword(); // consume
         if var_before_self {
             let span = self.peek_span();
             self.error_at_with_hint(

@@ -1212,7 +1212,7 @@ impl Parser<'_> {
                     && self.peek_at(self.pos + 1) != Some(&Token::Colon)
                 {
                     let span = self.peek_span();
-                    self.advance();
+                    self.advance_contextual_keyword();
                     Some(span)
                 } else {
                     None
@@ -1430,7 +1430,7 @@ impl Parser<'_> {
             );
             return None;
         }
-        self.advance();
+        self.advance_contextual_keyword();
         self.expect(&Token::RightBracket)?;
         Some(true)
     }

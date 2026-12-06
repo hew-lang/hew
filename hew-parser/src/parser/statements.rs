@@ -1008,7 +1008,7 @@ impl Parser<'_> {
                 self.advance();
                 let failure_only = self.peek() == Some(&Token::Identifier("err"));
                 if failure_only {
-                    self.advance();
+                    self.advance_contextual_keyword();
                 }
                 // A block body ends the statement, as for if/while/for, so a
                 // following `.Ok(x)` tail starts a new expression rather than

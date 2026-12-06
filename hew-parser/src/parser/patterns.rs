@@ -532,7 +532,7 @@ impl Parser<'_> {
     pub(crate) fn parse_select_arm(&mut self) -> Option<SelectArm> {
         let binding = self.parse_pattern()?;
         if matches!(self.peek(), Some(Token::Identifier(word)) if *word == "from") {
-            self.advance();
+            self.advance_contextual_keyword();
         } else {
             self.error(
                 "a select arm binds its source with `from`: `name from source => body`".to_string(),

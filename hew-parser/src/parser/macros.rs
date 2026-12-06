@@ -111,13 +111,17 @@ impl Parser<'_> {
                 self.expect(&Token::Colon)?;
                 let method = if self.eat(&Token::Fn) {
                     false
-                } else if self.expect_ident()?.name.as_str() == "method" {
+                } else if matches!(self.peek(), Some(Token::Identifier("method"))) {
+                    self.advance_contextual_keyword();
                     true
                 } else {
                     self.error("expected `fn` or `method` fragment".into());
                     return None;
                 };
-                let fails = self.eat(&Token::Identifier("fails"));
+                let fails = matches!(self.peek(), Some(Token::Identifier("fails")));
+                if fails {
+                    self.advance_contextual_keyword();
+                }
                 Some((
                     pattern,
                     crate::macro_syntax::AttributePattern {

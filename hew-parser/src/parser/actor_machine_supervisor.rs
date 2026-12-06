@@ -215,7 +215,7 @@ impl Parser<'_> {
                 });
             } else if matches!(self.peek(), Some(Token::Identifier(s)) if *s == "mailbox") {
                 self.validate_attributes_for(&attrs, AttrPosition::Unsupported);
-                self.advance();
+                self.advance_contextual_keyword();
                 if let Some(Token::Integer(n)) = self.peek() {
                     if let Some(cap) = parse_int_literal(n)
                         .ok()
@@ -227,7 +227,7 @@ impl Parser<'_> {
                 }
                 // Parse optional `overflow policy`
                 if matches!(self.peek(), Some(Token::Identifier(s)) if *s == "overflow") {
-                    self.advance();
+                    self.advance_contextual_keyword();
                     overflow_policy = self.parse_overflow_policy();
                 }
                 self.expect_member_terminator("field");
@@ -295,33 +295,33 @@ impl Parser<'_> {
                 let policy_name = (*s).to_owned();
                 match &*policy_name {
                     "drop_new" => {
-                        self.advance();
+                        self.advance_contextual_keyword();
                         Some(OverflowPolicy::DropNew)
                     }
                     "drop_old" => {
-                        self.advance();
+                        self.advance_contextual_keyword();
                         Some(OverflowPolicy::DropOld)
                     }
                     "block" => {
-                        self.advance();
+                        self.advance_contextual_keyword();
                         Some(OverflowPolicy::Block)
                     }
                     "fail" => {
-                        self.advance();
+                        self.advance_contextual_keyword();
                         Some(OverflowPolicy::Fail)
                     }
                     "coalesce" => {
-                        self.advance();
+                        self.advance_contextual_keyword();
                         self.expect(&Token::LeftParen)?;
                         let key_field = self.expect_ident()?;
                         self.expect(&Token::RightParen)?;
                         let fallback = if matches!(self.peek(), Some(Token::Identifier(s)) if *s == "fallback")
                         {
-                            self.advance();
+                            self.advance_contextual_keyword();
                             match self.peek() {
                                 Some(Token::Identifier(s)) => {
                                     let fb = (*s).to_owned();
-                                    self.advance();
+                                    self.advance_contextual_keyword();
                                     match &*fb {
                                         "drop_new" => Some(OverflowFallback::DropNew),
                                         "drop_old" => Some(OverflowFallback::DropOld),
@@ -403,7 +403,7 @@ impl Parser<'_> {
                 // `events { Name, Name { f: T }, … }` — the input-event
                 // vocabulary header (contextual keyword; replaces the former
                 // interleaved `event Name;` declarations).
-                self.advance();
+                self.advance_contextual_keyword();
                 self.expect(&Token::LeftBrace)?;
                 while !self.at_end() && self.peek() != Some(&Token::RightBrace) {
                     let event_start = self.peek_span().start;
@@ -432,7 +432,7 @@ impl Parser<'_> {
                 self.refuse_mark_after_body();
             } else if self.peek_machine_kw("emits") {
                 // Outputs have their own typed vocabulary, separate from inputs.
-                self.advance();
+                self.advance_contextual_keyword();
                 self.expect(&Token::LeftBrace)?;
                 while !self.at_end() && self.peek() != Some(&Token::RightBrace) {
                     let emitted_start = self.peek_span().start;
@@ -587,11 +587,11 @@ impl Parser<'_> {
             MachineTrigger::Always
         } else {
             self.expect(&Token::On)?;
-            let name = self.expect_ident()?;
-            if name.name.as_str() == "completion" {
+            if matches!(self.peek(), Some(Token::Identifier("completion"))) {
+                self.advance_contextual_keyword();
                 MachineTrigger::Completion
             } else {
-                MachineTrigger::Event(name)
+                MachineTrigger::Event(self.expect_ident()?)
             }
         };
 
@@ -1268,7 +1268,7 @@ impl Parser<'_> {
                 // Fuses the legacy `max_restarts:` + `window:` fields. `within`
                 // is a contextual keyword (a plain identifier outside this body).
                 Some(Token::Identifier(s)) if *s == "intensity" => {
-                    self.advance();
+                    self.advance_contextual_keyword();
                     self.expect(&Token::Colon)?;
                     let restarts = if let Some(Token::Integer(num_str)) = self.peek() {
                         // The declared restart count keeps its `i64` range;
@@ -1291,7 +1291,7 @@ impl Parser<'_> {
                     // the window duration. Require it so the budget reads as one
                     // English clause and can never be half-specified.
                     if matches!(self.peek(), Some(Token::Identifier(w)) if *w == "within") {
-                        self.advance();
+                        self.advance_contextual_keyword();
                     } else {
                         self.error_with_hint(
                             "supervisor `intensity:` requires `within <duration>`, \
@@ -1364,7 +1364,7 @@ impl Parser<'_> {
                 }
                 Some(Token::Identifier("backoff")) => {
                     let start = self.peek_span().start;
-                    self.advance();
+                    self.advance_contextual_keyword();
                     self.expect(&Token::Colon)?;
                     let value = self.parse_expr()?;
                     if backoff.is_some() {
@@ -1379,7 +1379,11 @@ impl Parser<'_> {
                 Some(Token::Child | Token::Identifier("pool")) => {
                     let child_start = self.peek_span().start;
                     let is_pool = matches!(self.peek(), Some(Token::Identifier("pool")));
-                    self.advance();
+                    if is_pool {
+                        self.advance_contextual_keyword();
+                    } else {
+                        self.advance();
+                    }
                     let child_name = self.expect_ident()?;
                     self.expect(&Token::Colon)?;
                     // Child type position accepts the module-qualified dotted
@@ -1493,7 +1497,7 @@ impl Parser<'_> {
                             }
                             Some(Token::Identifier(s)) if *s == "stop" => {
                                 let clause_start = self.peek_span().start;
-                                self.advance();
+                                self.advance_contextual_keyword();
                                 self.expect(&Token::Colon)?;
                                 let value = match self.peek() {
                                     Some(Token::Integer(n)) => {
@@ -1531,7 +1535,7 @@ impl Parser<'_> {
                             // restart delay for this child alone.
                             Some(Token::Identifier("backoff")) => {
                                 let clause_start = self.peek_span().start;
-                                self.advance();
+                                self.advance_contextual_keyword();
                                 self.expect(&Token::Colon)?;
                                 let value = self.parse_expr()?;
                                 if child_backoff.is_some() {
@@ -1550,7 +1554,7 @@ impl Parser<'_> {
                                     );
                                 }
                                 seen_wired_to = true;
-                                self.advance(); // consume `wired_to`
+                                self.advance_contextual_keyword(); // `wired_to`
                                 self.expect(&Token::Colon)?;
                                 self.expect(&Token::LeftBrace)?;
                                 let mut map: Vec<(String, String)> = Vec::new();
@@ -1580,7 +1584,7 @@ impl Parser<'_> {
                             // an ordinary identifier everywhere else (including
                             // as an actor field name inside the init-arg list).
                             Some(Token::Identifier(s)) if *s == "count" => {
-                                self.advance();
+                                self.advance_contextual_keyword();
                                 self.expect(&Token::Colon)?;
                                 let count_expr = self.parse_expr()?;
                                 if is_pool {

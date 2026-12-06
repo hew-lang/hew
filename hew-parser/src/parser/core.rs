@@ -927,7 +927,7 @@ impl<'src> Parser<'src> {
     /// See `peek_machine_kw` for the contextual-keyword rationale.
     pub(crate) fn eat_machine_kw(&mut self, kw: &str) -> bool {
         if self.peek_machine_kw(kw) {
-            self.advance();
+            self.advance_contextual_keyword();
             true
         } else {
             false

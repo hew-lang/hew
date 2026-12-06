@@ -488,61 +488,14 @@ pub const RESTART_PERMANENT: c_int = 0;
 pub const RESTART_TRANSIENT: c_int = 1;
 pub const RESTART_TEMPORARY: c_int = 2;
 
-/// The child an actor role last held, which an observation of the vacant role
-/// answers for (spec 5.7.1).
-#[derive(Clone, Debug)]
-pub(crate) enum LastOccupant {
-    /// It ended as its end event reported, with the code it crashed with.
-    Ended(crate::monitor::TerminalMonitorReason),
-    /// The child itself, still in the role or taken out of it by the
-    /// supervisor, so no end event reports it. Its completion records its end
-    /// once it finishes; until then an observation follows the child.
-    Child {
-        actor: crate::lifetime::live_actors::ActorIncarnation,
-        completion: Option<Arc<crate::actor_native::NativeActorCompletion>>,
-    },
-}
-
-impl LastOccupant {
-    /// The child itself, as `stopped` waits for it.
-    fn end_target(&self) -> Option<crate::actor_native::NativeWaitTarget> {
-        let Self::Child {
-            actor,
-            completion: Some(completion),
-        } = self
-        else {
-            return None;
-        };
-        Some(crate::actor_native::NativeWaitTarget {
-            completion: Arc::clone(completion),
-            actor: *actor,
-            supervisor_token: None,
-        })
-    }
-
-    /// # Safety
-    ///
-    /// The caller's roster guard keeps `child` live.
-    unsafe fn child(child: *mut HewActor) -> Self {
-        // SAFETY: forwarded from this function's contract.
-        let actor = unsafe { &*child };
-        Self::Child {
-            // SAFETY: forwarded from this function's contract.
-            actor: unsafe { crate::lifetime::live_actors::ActorIncarnation::of(child) },
-            completion: actor.native_completion().cloned(),
-        }
-    }
-}
-
-/// How a role's last occupant left it, recorded in the roster critical section
-/// that empties its slot.
-#[derive(Clone, Debug)]
-pub(crate) struct Vacancy {
-    pub(crate) last: LastOccupant,
-    /// Whether the supervisor brings the role back, decided from the same
-    /// facts an occupied slot's answer reads, so a call answers the same
-    /// before and after the slot empties while the ruling is pending.
-    returns: bool,
+/// The role a child declared with `policy` holds before its first occupant.
+fn role_state(policy: c_int) -> role_book::RoleState {
+    use crate::internal::types::ActorEndReason;
+    role_book::RoleState::new([
+        restart_policy_restarts(policy, ActorEndReason::Stopped),
+        restart_policy_restarts(policy, ActorEndReason::Terminated),
+        restart_policy_restarts(policy, ActorEndReason::Crashed),
+    ])
 }
 
 /// Whether a child declared with `policy` comes back after it ends with `end`
@@ -1292,12 +1245,6 @@ pub(crate) struct SupervisorRoster {
     child_supervisors: Vec<*mut HewSupervisor>,
     child_supervisor_tokens: Vec<crate::lifetime::local_handles::HewLocalPidId>,
     child_supervisor_specs: Vec<Option<SupervisorChildSpec>>,
-    /// The incarnation last published into each nested role, kept after it
-    /// leaves the slot so a role path through the vacancy still reaches it.
-    child_supervisor_last: Vec<Option<crate::lifetime::local_handles::RoleOwner>>,
-    /// The incarnation of each nested role that most recently began to stop,
-    /// which `stopped(role)` waits for.
-    nested_latest_end: Vec<Option<crate::actor_native::NativeWaitTarget>>,
     retiring_children: Vec<Arc<crate::actor_native::NativeActorCompletion>>,
     pending_group_restart: Option<PendingGroupRestart>,
     restart_times: restart_history::RestartHistory,
@@ -1322,20 +1269,26 @@ impl SupervisorRoster {
     /// `child` is null or a live supervisor allocation.
     unsafe fn push_nested(
         &mut self,
+        book: &RoleBook,
         child: *mut HewSupervisor,
         token: crate::lifetime::local_handles::HewLocalPidId,
         spec: Option<SupervisorChildSpec>,
     ) -> usize {
         let index = self.child_supervisors.len();
+        book.declare(
+            true,
+            role_state(
+                spec.as_ref()
+                    .map_or(RESTART_TEMPORARY, |spec| spec.restart_policy),
+            ),
+        );
         self.child_supervisors.push(ptr::null_mut());
         self.child_supervisor_tokens
             .push(crate::lifetime::local_handles::HewLocalPidId::INVALID);
         self.child_supervisor_specs.push(spec);
-        self.child_supervisor_last.push(None);
-        self.nested_latest_end.push(None);
         if !child.is_null() {
             // SAFETY: forwarded from this function's contract.
-            unsafe { self.publish_nested(index, child, token) };
+            unsafe { self.publish_nested(book, index, child, token) };
         }
         index
     }
@@ -1347,32 +1300,28 @@ impl SupervisorRoster {
     /// `child` is a live supervisor allocation.
     unsafe fn publish_nested(
         &mut self,
+        book: &RoleBook,
         index: usize,
         child: *mut HewSupervisor,
         token: crate::lifetime::local_handles::HewLocalPidId,
     ) {
         self.child_supervisors[index] = child;
         self.child_supervisor_tokens[index] = token;
-        self.child_supervisor_last[index] = Some(crate::lifetime::local_handles::RoleOwner {
+        let occupant = role_book::Occupant::Nested {
             token,
             // SAFETY: forwarded from this function's contract.
-            ends: Arc::clone(unsafe { &(*child).role_ends }),
-        });
+            book: Arc::clone(unsafe { &(*child).book }),
+            target: None,
+        };
+        let slot = role_book::Slot::nested(u32::try_from(index).unwrap_or(u32::MAX));
+        // A parent never brings back a nested role it ruled gone, so the
+        // install has no end to apply.
+        let _ = book.write(slot, role_book::Event::Installed(occupant));
     }
 
-    /// The child actor role `index` holds, or the one that last held it.
-    fn last_occupant(&self, index: usize) -> Option<LastOccupant> {
-        let child = *self.children.get(index)?;
-        if child.is_null() {
-            return self
-                .child_specs
-                .get(index)?
-                .vacated
-                .as_ref()
-                .map(|vacancy| vacancy.last.clone());
-        }
-        // SAFETY: the roster keeps its non-null child live while borrowed.
-        Some(unsafe { LastOccupant::child(child) })
+    /// Declare actor role `index` in `book`, with its restart kind.
+    fn declare_actor(book: &RoleBook, policy: c_int) {
+        book.declare(false, role_state(policy));
     }
 }
 
@@ -1423,13 +1372,10 @@ pub struct HewSupervisor {
     /// wakers and re-check their selected slot after each notification.
     restart_epoch: (Mutex<u64>, Condvar),
 
-    /// Native coroutine observers retain their own wake targets and re-check
-    /// the selected role after each restart or terminal ruling.
-    native_restart_wakers: crate::wake::ReadinessRegistrations,
-
-    /// How this incarnation's roles stand when its direct route closes,
-    /// shared with its identity and with the parent role that holds it.
-    role_ends: Arc<crate::lifetime::local_handles::RoleEnds>,
+    /// The ruling of every role this incarnation owns, shared with its
+    /// identity and with the parent role that holds it. Role observers wait on
+    /// its wakers.
+    book: Arc<role_book::RoleBook>,
 }
 
 #[cfg(test)]
@@ -1486,18 +1432,42 @@ impl RestartTimerControl {
         }
     }
 
-    fn begin(self: &Arc<Self>, record: FaultRecord) -> Option<RestartTimerLease> {
+    fn begin(self: &Arc<Self>, record: FaultRecord, identity: u64) -> Option<RestartTimerLease> {
         let mut state = self.state.lock_or_recover();
         if state.cancelled {
             return None;
         }
-        let record = Arc::new(RestartTimerRecord::new(record));
+        let record = Arc::new(RestartTimerRecord::new(record, identity));
         state.pending += 1;
         state.records.push(Arc::clone(&record));
         Some(RestartTimerLease {
             control: Arc::clone(self),
             record,
         })
+    }
+
+    /// Cancel the armed restart of the role whose spec has `identity`: its
+    /// crash stays unrecovered, and the timer finds it settled when it fires.
+    fn cancel_role(&self, identity: u64) {
+        self.settle_role(identity, FaultRuling::Unrecovered);
+    }
+
+    /// A group restart takes the role whose spec has `identity` over, and its
+    /// return answers the armed crash: the timer finds it settled when it
+    /// fires, and neither restarts the role nor charges the budget.
+    pub(super) fn absorb_role(&self, identity: u64) {
+        self.settle_role(identity, FaultRuling::Handled);
+    }
+
+    fn settle_role(&self, identity: u64, ruling: FaultRuling) {
+        let state = self.state.lock_or_recover();
+        for record in state
+            .records
+            .iter()
+            .filter(|record| record.identity == identity)
+        {
+            record.settle_from(RESTART_TIMER_RECORD_ARMED, ruling);
+        }
     }
 
     fn cancel(&self) {
@@ -1569,13 +1539,16 @@ const RESTART_TIMER_RECORD_SETTLED: u8 = 2;
 
 struct RestartTimerRecord {
     record: FaultRecord,
+    /// The spec identity of the role the restart brings back.
+    identity: u64,
     state: AtomicU8,
 }
 
 impl RestartTimerRecord {
-    fn new(record: FaultRecord) -> Self {
+    fn new(record: FaultRecord, identity: u64) -> Self {
         Self {
             record,
+            identity,
             state: AtomicU8::new(RESTART_TIMER_RECORD_ARMED),
         }
     }
@@ -1592,14 +1565,14 @@ impl RestartTimerRecord {
     }
 
     fn settle_cancelled(&self) {
-        self.settle_from(RESTART_TIMER_RECORD_ARMED);
+        self.settle_from(RESTART_TIMER_RECORD_ARMED, FaultRuling::Unrecovered);
     }
 
     fn settle_failed_fire(&self) {
-        self.settle_from(RESTART_TIMER_RECORD_FIRED);
+        self.settle_from(RESTART_TIMER_RECORD_FIRED, FaultRuling::Unrecovered);
     }
 
-    fn settle_from(&self, expected: u8) {
+    fn settle_from(&self, expected: u8, ruling: FaultRuling) {
         if self
             .state
             .compare_exchange(
@@ -1610,7 +1583,7 @@ impl RestartTimerRecord {
             )
             .is_ok()
         {
-            crate::exit_status::settle_supervised_fault(self.record, FaultRuling::Unrecovered);
+            crate::exit_status::settle_supervised_fault(self.record, ruling);
         }
     }
 }
@@ -1896,7 +1869,7 @@ unsafe fn begin_supervisor_access_close(
     // first. Later publishers refuse it, so this observer snapshot is final.
     request_supervisor_shutdown(sup);
     // SAFETY: this teardown owner keeps the raw allocation live until close.
-    control.retain_final_roster(unsafe { snapshot_final_roster(sup) });
+    unsafe { record_pool_extent(sup) };
     let won_close = control.begin_close();
     handles.retire_supervisor_route(&control);
     if won_close {
@@ -2063,15 +2036,6 @@ struct InternalChildSpec {
     /// nested roles, and makes an empty slot classify Dead instead of
     /// Transient. Set only by `mark_child_spec_spent`.
     spent: bool,
-    /// How the last occupant left the role, from the moment its slot empties
-    /// until a replacement is published. `None` while occupied, before the
-    /// role first empties, and once teardown takes the child, whose final
-    /// roster already names it.
-    vacated: Option<Vacancy>,
-    /// The incarnation of this role that most recently began to end, by any
-    /// cause, once its slot let it go (spec 5.10.4). It is kept across
-    /// replacements: `stopped(role)` waits for it.
-    latest_end: Option<crate::actor_native::NativeWaitTarget>,
     name: *mut c_char,
     /// Immutable, reference-counted template generation. Restart clones this
     /// Arc under `roster`, then may call the user/codegen clone callback
@@ -2223,8 +2187,6 @@ impl Default for InternalChildSpec {
             identity: 0,
             revision: 1,
             spent: false,
-            vacated: None,
-            latest_end: None,
             name: ptr::null_mut(),
             state_template: Arc::new(ChildStateTemplate {
                 borrows_typed_fields: false,
@@ -2320,55 +2282,6 @@ fn supervisor_actor_id(sup: *mut HewSupervisor) -> u64 {
         // SAFETY: self_actor belongs to the live supervisor for the duration
         // of this dispatch.
         unsafe { (*self_actor).id }
-    }
-}
-
-/// The declared roles one crashing child's fault is pending under.
-///
-/// The child occupies slot `child_index` on `sup`; `sup` may itself occupy a
-/// declared nested slot on its parent, and so on to the root. Every one of
-/// those roles is spellable as `restarted(role)`, and every one is still
-/// unsettled while the fault is: an escalation hands the SAME record to the
-/// parent, so a parent's nested role stays pending until the parent rules.
-///
-/// Reads only the stable back-pointer fields [`escalate_to_parent`] already
-/// reads, so the crash path takes no roster lock to attribute a fault.
-///
-/// # Safety
-///
-/// `sup` must be live. Parent edges are published once at registration and the
-/// parent outlives the child that names it.
-pub(crate) unsafe fn child_role_chain(sup: *mut HewSupervisor, child_index: u32) -> Vec<RoleKey> {
-    let mut roles = Vec::new();
-    let mut owner = sup;
-    let mut slot = child_index;
-    let mut nested = false;
-    loop {
-        // SAFETY: the caller keeps the crashing child's supervisor live, and a
-        // registered parent outlives the child holding its back-pointer.
-        let (token, parent, index_in_parent) = unsafe {
-            (
-                (*owner).local_pid_id,
-                (*owner).parent,
-                (*owner).index_in_parent,
-            )
-        };
-        roles.push(RoleKey {
-            owner: token,
-            slot,
-            nested,
-        });
-        if parent.is_null() {
-            return roles;
-        }
-        let Ok(parent_slot) = u32::try_from(index_in_parent) else {
-            // The same un-representable index `escalate_to_parent` refuses. No
-            // role above this point can be named, so the chain ends here.
-            return roles;
-        };
-        owner = parent;
-        slot = parent_slot;
-        nested = true;
     }
 }
 
@@ -2691,7 +2604,7 @@ fn schedule_delayed_restart(
     }
     // SAFETY: caller keeps `sup` live through timer admission; the returned
     // lease extends raw-pointer lifetime through the spawned closure.
-    let Some(timer) = (unsafe { &(*sup).restart_timers }).begin(record) else {
+    let Some(timer) = (unsafe { &(*sup).restart_timers }).begin(record, child_identity) else {
         return false;
     };
     let sup_addr = sup as usize;
@@ -2744,7 +2657,7 @@ fn notify_restart(sup: *mut HewSupervisor) {
         cv.notify_all();
     }
     // SAFETY: callers keep the supervisor live through the notification.
-    unsafe { &(*sup).native_restart_wakers }.notify();
+    unsafe { &(*sup).book }.wake();
 }
 
 /// Wake observers when a role becomes terminal without a completed restart.
@@ -2756,7 +2669,7 @@ fn wake_restart_waiters(sup: *mut HewSupervisor) {
         cv.notify_all();
     }
     // SAFETY: callers keep the supervisor live through the notification.
-    unsafe { &(*sup).native_restart_wakers }.notify();
+    unsafe { &(*sup).book }.wake();
 }
 
 fn load_child_slot(sup: *mut HewSupervisor, index: usize) -> *mut HewActor {
@@ -2769,22 +2682,39 @@ fn load_child_slot(sup: *mut HewSupervisor, index: usize) -> *mut HewActor {
         .unwrap_or(ptr::null_mut())
 }
 
+/// Store `child` in actor role `index`, or empty the role for a null `child`.
 fn store_child_slot(sup: *mut HewSupervisor, index: usize, child: *mut HewActor) {
     // SAFETY: callers keep the supervisor allocation live.
     let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
-    if let Some(slot) = roster.children.get_mut(index) {
-        *slot = child;
+    let Some(slot) = roster.children.get_mut(index) else {
+        return;
+    };
+    let previous = std::mem::replace(slot, child);
+    let role = role_book::Slot::actor(u32::try_from(index).unwrap_or(u32::MAX));
+    // SAFETY: as above; the roster kept `previous` live until now, and the
+    // caller keeps `child` live.
+    let book = unsafe { &(*sup).book };
+    if !previous.is_null() && previous != child {
+        // SAFETY: as above.
+        book.write(
+            role,
+            role_book::Event::Vacated(unsafe { actor_occupant(previous) }, None),
+        );
+    }
+    if !child.is_null() && previous != child {
+        // A child put back into its own role holds no request to apply.
+        // SAFETY: as above.
+        let _ = book.write(
+            role,
+            role_book::Event::Installed(unsafe { actor_occupant(child) }),
+        );
     }
 }
 
+/// Take the child actor role `index` holds, emptying the role.
 fn take_child_slot(sup: *mut HewSupervisor, index: usize) -> *mut HewActor {
-    // SAFETY: callers keep the supervisor allocation live.
-    let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
-    let Some(slot) = roster.children.get_mut(index) else {
-        return ptr::null_mut();
-    };
-    let child = *slot;
-    *slot = ptr::null_mut();
+    let child = load_child_slot(sup, index);
+    store_child_slot(sup, index, ptr::null_mut());
     child
 }
 
@@ -2804,34 +2734,89 @@ fn take_child_slot_by_identity(sup: *mut HewSupervisor, identity: u64) -> (*mut 
     };
     let child = roster.children[index];
     if !child.is_null() {
-        // The group restarts this role, and no end event reports the child it
-        // stops: observers follow the child itself until it finishes.
-        // SAFETY: the roster keeps the child live until it is detached here.
-        let last = unsafe { LastOccupant::child(child) };
-        let spec = &mut roster.child_specs[index];
-        if let Some(target) = last.end_target() {
-            spec.latest_end = Some(target);
-        }
-        spec.vacated = Some(Vacancy {
-            last,
-            returns: true,
-        });
+        // The group restarts this role: it returns until its replacement is
+        // installed, and `stopped` follows the child it stops.
+        let slot = role_book::Slot::actor(u32::try_from(index).unwrap_or(u32::MAX));
+        // SAFETY: callers keep `sup` live; the roster keeps `child` live.
+        let book = unsafe { &(*sup).book };
+        book.write(slot, role_book::Event::Ruled(role_book::Outcome::Restart));
+        // SAFETY: as above.
+        book.write(
+            slot,
+            role_book::Event::Vacated(unsafe { actor_occupant(child) }, None),
+        );
     }
     roster.children[index] = ptr::null_mut();
     (child, roster.child_specs[index].stop_ns)
 }
 
-/// Detach the incarnation an end event names, with the native hook's ruling,
-/// and record the role's vacancy in the same roster transaction.
-/// The child an end event took from its slot, with the end its role is ruled
-/// by.
+/// Cancel the armed restart of actor role `index`: a role request settled it
+/// (QL2), so the role is spent and its crash stays unrecovered.
+///
+/// # Safety
+///
+/// `sup` is live.
+pub(super) unsafe fn cancel_armed_restart(sup: *mut HewSupervisor, index: u32) {
+    // SAFETY: forwarded from this function's contract.
+    let identity = unsafe { &(*sup).roster }
+        .lock_or_recover()
+        .child_specs
+        .get(index as usize)
+        .map(|spec| spec.identity);
+    if let Some(identity) = identity {
+        mark_child_spec_spent(sup, identity);
+        // SAFETY: as above.
+        unsafe { &(*sup).restart_timers }.cancel_role(identity);
+    }
+}
+
+/// Write `event` to the actor role whose spec has `identity`, if it is still
+/// declared.
+pub(super) fn rule_spec(sup: *mut HewSupervisor, identity: u64, event: role_book::Event) {
+    // SAFETY: callers keep `sup` live; roster then book.
+    let roster = unsafe { &(*sup).roster }.lock_or_recover();
+    if let Some(index) = roster
+        .child_specs
+        .iter()
+        .position(|candidate| candidate.identity == identity)
+    {
+        // SAFETY: as above.
+        unsafe { &(*sup).book }.write(
+            role_book::Slot::actor(u32::try_from(index).unwrap_or(u32::MAX)),
+            event,
+        );
+    }
+}
+
+/// The incarnation `child` is, as a role book records it.
+///
+/// # Safety
+///
+/// The caller keeps `child` live.
+pub(super) unsafe fn actor_occupant(child: *mut HewActor) -> role_book::Occupant {
+    // SAFETY: forwarded from this function's contract.
+    let actor = unsafe { crate::lifetime::live_actors::ActorIncarnation::of(child) };
+    role_book::Occupant::Actor {
+        actor,
+        // SAFETY: as above.
+        target: unsafe { &*child }
+            .native_completion()
+            .cloned()
+            .map(|completion| crate::actor_native::NativeWaitTarget { completion, actor }),
+    }
+}
+
+/// The child an end event took from its slot, with the native hook's ruling
+/// and whether its role's book ruled it gone.
 struct TakenChild {
     child: *mut HewActor,
     identity: u64,
     native_action: Option<i32>,
-    ruled: crate::internal::types::ActorEndReason,
+    gone: bool,
 }
 
+/// Detach the incarnation an end event names, in one roster transaction with
+/// the role's `Vacated` write.
 fn take_child_slot_for_event(
     sup: *mut HewSupervisor,
     index: usize,
@@ -2856,31 +2841,29 @@ fn take_child_slot_for_event(
         .native
         .as_ref()
         .and_then(crate::actor_native::NativeActor::crash_action);
+    let identity = roster.child_specs.get(index)?.identity;
+    let slot = role_book::Slot::actor(u32::try_from(index).ok()?);
+    // SAFETY: the dispatcher keeps `sup` live.
+    let book = unsafe { &(*sup).book };
     // The role is ruled by the request its end began with, not by a fault
-    // that followed it (spec 5.10.3, rule 1); observers keep `end`.
-    let ruled = child_ref
-        .native_completion()
-        .map_or(end, |completion| completion.ruling_end(end));
-    let spec = roster.child_specs.get(index)?;
-    // SAFETY: the dispatcher keeps `sup` live for this roster transaction.
-    let returns = unsafe { role::role_returns(sup, roster, spec, ruled, native_action) };
-    let vacancy = Vacancy {
-        last: LastOccupant::Ended(crate::monitor::TerminalMonitorReason::new(end, crash_code)),
-        returns,
-    };
-    let spec = &mut roster.child_specs[index];
-    // SAFETY: the non-null roster slot owns the actor for this critical section.
-    if let Some(target) = unsafe { LastOccupant::child(child) }.end_target() {
-        spec.latest_end = Some(target);
-    }
-    spec.vacated = Some(vacancy);
-    let identity = spec.identity;
+    // that followed it (spec 5.10.3, rule 1): its book holds that ruling.
+    let gone = book.read(|roles| {
+        roles
+            .get(slot)
+            .is_some_and(|state| state.requested() && matches!(state.own(), role::Ruling::Gone(_)))
+    });
+    let ended = crate::monitor::TerminalMonitorReason::new(end, crash_code);
+    // SAFETY: the roster keeps `child` live.
+    book.write(
+        slot,
+        role_book::Event::Vacated(unsafe { actor_occupant(child) }, Some(ended)),
+    );
     roster.children[index] = ptr::null_mut();
     Some(TakenChild {
         child,
         identity,
         native_action,
-        ruled,
+        gone,
     })
 }
 
@@ -2980,6 +2963,8 @@ mod native;
 mod pool;
 mod restart;
 mod role;
+mod role_book;
+pub(crate) use role_book::{Event, Occupant, RoleBook, RoleView, Slot};
 pub(crate) mod roots;
 mod teardown;
 

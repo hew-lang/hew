@@ -250,6 +250,8 @@ unsafe fn stop_group_role(
 ) {
     match role {
         RestartChildRole::Actor(identity) => {
+            // SAFETY: the caller keeps `sup` live.
+            unsafe { &(*sup).restart_timers }.absorb_role(identity);
             let (child, stop_ns) = take_child_slot_by_identity(sup, identity);
             if child.is_null() {
                 return;
@@ -297,6 +299,24 @@ unsafe fn stop_group_role(
                 match roster.child_supervisors.get(index).copied() {
                     Some(child) if current && !child.is_null() => {
                         let token = roster.child_supervisor_tokens[index];
+                        // The group restarts this role.
+                        let slot =
+                            role_book::Slot::nested(u32::try_from(index).unwrap_or(u32::MAX));
+                        // SAFETY: the caller keeps the parent alive; roster then book.
+                        let book = unsafe { &(*sup).book };
+                        book.write(slot, role_book::Event::Ruled(role_book::Outcome::Restart));
+                        book.write(
+                            slot,
+                            role_book::Event::Vacated(
+                                role_book::Occupant::Nested {
+                                    token,
+                                    // SAFETY: the roster entry keeps `child` live.
+                                    book: Arc::clone(unsafe { &(*child).book }),
+                                    target: None,
+                                },
+                                None,
+                            ),
+                        );
                         roster.child_supervisors[index] = ptr::null_mut();
                         roster.child_supervisor_tokens[index] =
                             crate::lifetime::local_handles::HewLocalPidId::INVALID;
@@ -673,7 +693,7 @@ unsafe fn apply_restart(
     sup: *mut HewSupervisor,
     failed_identity: u64,
     end_reason: crate::internal::types::ActorEndReason,
-    ruled: crate::internal::types::ActorEndReason,
+    gone: bool,
     crash_code: c_int,
     record: FaultRecord,
     native_action: Option<i32>,
@@ -683,7 +703,8 @@ unsafe fn apply_restart(
         decide_child_failure(
             sup,
             failed_identity,
-            ruled,
+            end_reason,
+            gone,
             crash_code,
             record,
             native_action,
@@ -733,6 +754,11 @@ unsafe fn arm_backoff_restart(
         std::time::Duration::from_nanos(delay_ns),
         record,
     ) {
+        rule_spec(
+            sup,
+            spec_identity,
+            role_book::Event::Ruled(role_book::Outcome::Delay(ChildSlotReason::BackoffDelay)),
+        );
         FaultRuling::ArmedForRestart
     } else {
         mark_child_spec_spent(sup, spec_identity);
@@ -760,6 +786,7 @@ unsafe fn decide_child_failure(
     sup: *mut HewSupervisor,
     failed_identity: u64,
     end_reason: crate::internal::types::ActorEndReason,
+    gone: bool,
     crash_code: c_int,
     record: FaultRecord,
     native_action: Option<i32>,
@@ -840,11 +867,14 @@ unsafe fn decide_child_failure(
                 .saturating_mul(1_000_000_000);
             spec.backoff.advance(monotonic_time_ns(), window_ns);
         }
-        if !restart_policy_restarts(spec.restart_policy, end_reason)
+        if gone
+            || !restart_policy_restarts(spec.restart_policy, end_reason)
             || !circuit_breaker_should_restart(spec, sup_actor_id)
         {
-            // Policy declines the restart: a `temporary` child, or a circuit
-            // breaker that has tripped. When the child STOPPED gracefully this
+            // Policy declines the restart: the role's book ruled it gone (a
+            // requested end its restart kind does not bring back, or the
+            // owner's end), a `temporary` child, or a circuit breaker that has
+            // tripped. When the child STOPPED gracefully this
             // is not a fault and the caller settles nothing; when it CRASHED,
             // the policy chose to leave the crash unrecovered. Either way the
             // slot never refills, so spend it once the guard is released.
@@ -868,6 +898,11 @@ unsafe fn decide_child_failure(
         return unsafe { arm_backoff_restart(sup, spec_identity, delay_ns, record, sup_actor_id) };
     }
 
+    rule_spec(
+        sup,
+        spec_identity,
+        role_book::Event::Ruled(role_book::Outcome::Restart),
+    );
     // SAFETY: budget/strategy resolves the stable identity under the roster
     // lock and refuses if dynamic removal retired it.
     unsafe { restart_with_budget_and_strategy(sup, spec_identity, record) }
@@ -932,7 +967,7 @@ pub(crate) unsafe fn dispatch_child_lifecycle_event(
         child,
         identity: spec_identity,
         native_action,
-        ruled,
+        gone,
     }) = take_child_slot_for_event(sup, idx, event.child_id, event.end_reason, event.crash_code)
     else {
         // The slot no longer names this child (retired, or already
@@ -966,7 +1001,7 @@ pub(crate) unsafe fn dispatch_child_lifecycle_event(
             sup,
             spec_identity,
             event.end_reason,
-            ruled,
+            gone,
             event.crash_code,
             FaultRecord::from_raw(event.fault_record),
             native_action,
@@ -1052,6 +1087,36 @@ pub(crate) unsafe fn dispatch_child_supervisor_stopped(
             crate::internal::types::ActorEndReason::Stopped,
         );
         spec.spent = !restart;
+        let slot = role_book::Slot::nested(event.supervisor_index);
+        // SAFETY: dispatch retains the parent; roster then book.
+        let book = unsafe { &(*sup).book };
+        book.write(
+            slot,
+            role_book::Event::Ruled(if restart {
+                role_book::Outcome::Restart
+            } else {
+                role_book::Outcome::Declined
+            }),
+        );
+        if let Some(child) = roster
+            .child_supervisors
+            .get(index)
+            .copied()
+            .filter(|child| !child.is_null())
+        {
+            book.write(
+                slot,
+                role_book::Event::Vacated(
+                    role_book::Occupant::Nested {
+                        token: event.child_token,
+                        // SAFETY: the roster entry keeps `child` live.
+                        book: Arc::clone(unsafe { &(*child).book }),
+                        target: None,
+                    },
+                    None,
+                ),
+            );
+        }
         roster.child_supervisors[index] = ptr::null_mut();
         roster.child_supervisor_tokens[index] =
             crate::lifetime::local_handles::HewLocalPidId::INVALID;

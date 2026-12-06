@@ -133,7 +133,7 @@ pub(crate) fn open_supervised_fault() -> FaultRecord {
 pub(crate) fn settle_supervised_fault(record: FaultRecord, ruling: FaultRuling) {
     let settled = AUTHORITY.settle(record, ruling);
     if settled {
-        ROLE_FAULTS.release(record);
+        release_marks(record);
     }
     let mut armed = ARMED_RESTARTS.lock_or_recover();
     armed.retain(|restart| *restart != record);
@@ -167,7 +167,7 @@ pub(crate) fn has_foreground_armed_restarts() -> bool {
 
 /// Whether `record`'s armed restart brings back a `#[background]` child.
 fn restarts_background_child(record: FaultRecord) -> bool {
-    ROLE_FAULTS.role(record).is_some_and(|role| {
+    fault_role(record).is_some_and(|role| {
         !role.nested
             && crate::lifetime::local_handles::pin_current_supervisor(role.owner).is_some_and(
                 |pin| crate::supervisor::child_is_background(pin.supervisor(), role.slot),
@@ -183,7 +183,7 @@ pub(crate) fn armed_restart_roles() -> Vec<String> {
         .into_iter()
         .filter(|&record| !restarts_background_child(record))
         .filter_map(|record| {
-            let role = ROLE_FAULTS.role(record)?;
+            let role = fault_role(record)?;
             let pin = crate::lifetime::local_handles::pin_current_supervisor(role.owner)?;
             let slot = i32::try_from(role.slot).ok()?;
             Some(crate::supervisor::role_path(pin.supervisor(), slot))
@@ -218,75 +218,88 @@ pub(crate) struct RoleKey {
     pub(crate) nested: bool,
 }
 
-/// Pending supervised faults indexed by stable role identity.
-struct RoleFaultIndex {
-    state: std::sync::Mutex<RoleFaultState>,
+/// The roles one open supervised record is pending under: the role that
+/// crashed, and each book slot its crash marked.
+struct FaultMarks {
+    record: u64,
+    role: RoleKey,
+    marks: Vec<(
+        std::sync::Arc<crate::supervisor::RoleBook>,
+        crate::supervisor::Slot,
+    )>,
 }
 
-struct RoleFaultState {
-    /// One entry per attributed open record: its id and its role chain.
-    /// Bounded by [`state::MAX_OPEN_RECORDS`], since a record is attributed once and
-    /// released when it settles.
-    open: Vec<(u64, Vec<RoleKey>)>,
-}
+/// Bounded by [`state::MAX_OPEN_RECORDS`]: a record is marked once and
+/// released when it settles.
+static FAULT_MARKS: std::sync::Mutex<Vec<FaultMarks>> = std::sync::Mutex::new(Vec::new());
 
-impl RoleFaultIndex {
-    const fn new() -> Self {
-        Self {
-            state: std::sync::Mutex::new(RoleFaultState { open: Vec::new() }),
-        }
+/// Keep the slots `record`'s crash marked, to clear when it settles.
+pub(crate) fn mark_supervised_fault(
+    record: FaultRecord,
+    role: RoleKey,
+    marks: Vec<(
+        std::sync::Arc<crate::supervisor::RoleBook>,
+        crate::supervisor::Slot,
+    )>,
+) {
+    if !record.is_some() {
+        return;
     }
-
-    fn attribute(&self, record: FaultRecord, roles: Vec<RoleKey>) {
-        if !record.is_some() || roles.is_empty() {
-            return;
-        }
-        let mut state = self.state.lock_or_recover();
-        state.open.push((record.as_raw(), roles));
+    let mut open = FAULT_MARKS.lock_or_recover();
+    // A settle releases the marks after it takes this lock, so a record still
+    // open here is released later.
+    if AUTHORITY.is_open(record) {
+        open.push(FaultMarks {
+            record: record.as_raw(),
+            role,
+            marks,
+        });
+        return;
     }
-
-    fn release(&self, record: FaultRecord) {
-        self.state
-            .lock_or_recover()
-            .open
-            .retain(|(id, _)| *id != record.as_raw());
-    }
-
-    /// The declared role `record`'s crash occupied.
-    fn role(&self, record: FaultRecord) -> Option<RoleKey> {
-        self.state
-            .lock_or_recover()
-            .open
-            .iter()
-            .find(|(id, _)| *id == record.as_raw())
-            .and_then(|(_, roles)| roles.first().copied())
+    drop(open);
+    // Settled before its marks were kept: clear them now.
+    for (book, slot) in marks {
+        crate::supervisor::end_held(
+            book.write(slot, crate::supervisor::Event::Settled(record.as_raw()))
+                .end,
+        );
     }
 }
 
-static ROLE_FAULTS: RoleFaultIndex = RoleFaultIndex::new();
-
-/// Attribute an open record to the roles it is pending under.
-pub(crate) fn attribute_supervised_fault(record: FaultRecord, roles: Vec<RoleKey>) {
-    ROLE_FAULTS.attribute(record, roles);
+/// Clear `record`'s marks: each role it held returns to its own ruling, and
+/// a request held behind it applies to the running occupant.
+fn release_marks(record: FaultRecord) {
+    let released = {
+        let mut open = FAULT_MARKS.lock_or_recover();
+        open.iter()
+            .position(|marks| marks.record == record.as_raw())
+            .map(|position| open.swap_remove(position))
+    };
+    for (book, slot) in released.into_iter().flat_map(|marks| marks.marks) {
+        crate::supervisor::end_held(
+            book.write(slot, crate::supervisor::Event::Settled(record.as_raw()))
+                .end,
+        );
+    }
 }
 
-/// The roles of one supervisor that a fault is still pending under, each with
-/// whether that fault's restart is armed and waiting out its delay.
-pub(crate) fn unsettled_fault_roles(
-    owner: crate::lifetime::local_handles::HewLocalPidId,
-) -> Vec<(RoleKey, bool)> {
-    let open: Vec<(u64, RoleKey)> = ROLE_FAULTS
-        .state
+/// The roles of every open record that is still marked.
+#[cfg(test)]
+pub(crate) fn marked_roles() -> Vec<RoleKey> {
+    FAULT_MARKS
         .lock_or_recover()
-        .open
         .iter()
-        .flat_map(|(id, roles)| roles.iter().map(move |role| (*id, *role)))
-        .filter(|(_, role)| role.owner == owner)
-        .collect();
-    let armed = ARMED_RESTARTS.lock_or_recover();
-    open.into_iter()
-        .map(|(id, role)| (role, armed.iter().any(|record| record.as_raw() == id)))
+        .map(|marks| marks.role)
         .collect()
+}
+
+/// The declared role `record`'s crash occupied.
+fn fault_role(record: FaultRecord) -> Option<RoleKey> {
+    FAULT_MARKS
+        .lock_or_recover()
+        .iter()
+        .find(|marks| marks.record == record.as_raw())
+        .map(|marks| marks.role)
 }
 
 /// Whether this runtime's fault accounting is still moving.
@@ -473,7 +486,7 @@ pub extern "C" fn hew_process_exit_byte(code: i32) -> i32 {
 pub fn reset_process_exit_status() {
     AUTHORITY.reset();
     OUTCOME.reset();
-    ROLE_FAULTS.state.lock_or_recover().open.clear();
+    FAULT_MARKS.lock_or_recover().clear();
     ARMED_RESTARTS.lock_or_recover().clear();
 }
 

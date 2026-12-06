@@ -156,14 +156,15 @@ pub unsafe extern "C" fn hew_supervisor_handle_crash(
     // must be an equal citizen of the exit-status authority: a crash reported
     // here without a record would be a fault the process exits `0` over.
     let record = if exit_state == HewActorState::Crashed as c_int {
-        let record = crate::exit_status::open_supervised_fault();
-        // Attribute it exactly as the trap path does, so a restart barrier on
-        // this role - or on any ancestor role - sees the fault as pending.
-        // SAFETY: the caller keeps `sup` live through this notification.
-        crate::exit_status::attribute_supervised_fault(record, unsafe {
-            child_role_chain(sup, child_index)
-        });
-        record
+        // Publish the ruling with the record, exactly as the trap path does.
+        // SAFETY: the caller keeps `sup` and `child` live through this call.
+        unsafe {
+            publish_crash_ruling(
+                sup,
+                child_index,
+                crate::lifetime::live_actors::ActorIncarnation::of(child),
+            )
+        }
     } else {
         FaultRecord::NONE
     };

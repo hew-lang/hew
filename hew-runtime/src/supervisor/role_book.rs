@@ -1,0 +1,830 @@
+//! One supervisor incarnation's role book: the ruling of each declared role,
+//! written at one point (spec 5.10.1 and 5.10.3).
+//!
+//! Every fact a reader of a role needs is a stored value here: its ruling,
+//! the incarnation its slot holds, the end `stopped(role)` waits for, a role
+//! request waiting for the incarnation that returns, and the faults pending
+//! under it. [`rule`] is the only function that changes a [`RoleState`];
+//! [`RoleBook::write`] runs it under the book lock and wakes the book's
+//! waiters once, after the write. Readers only read, so an answer is a pure
+//! function of what was written before it.
+//!
+//! Lock order: roster, then book, then mailbox, then timer registry. A book
+//! lock is never held while another book's is taken.
+
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use crate::actor_native::{EndCause, NativeWaitTarget};
+use crate::lifetime::live_actors::ActorIncarnation;
+use crate::lifetime::local_handles::HewLocalPidId;
+use crate::util::MutexExt;
+
+use super::role::Ruling;
+use super::ChildSlotReason;
+
+/// The incarnation a slot holds.
+#[derive(Clone, Debug)]
+pub(crate) enum Occupant {
+    /// An actor role's child, with the completion `stopped` waits for.
+    Actor {
+        actor: ActorIncarnation,
+        target: Option<NativeWaitTarget>,
+    },
+    /// A nested role's supervisor: its token, its own book and the completion
+    /// `stopped` waits for.
+    Nested {
+        token: HewLocalPidId,
+        book: Arc<RoleBook>,
+        target: Option<NativeWaitTarget>,
+    },
+}
+
+impl Occupant {
+    pub(crate) fn target(&self) -> Option<NativeWaitTarget> {
+        match self {
+            Self::Actor { target, .. } | Self::Nested { target, .. } => target.clone(),
+        }
+    }
+
+    /// The actor incarnation an actor role holds.
+    pub(crate) fn actor(&self) -> Option<ActorIncarnation> {
+        match self {
+            Self::Actor { actor, .. } => Some(*actor),
+            Self::Nested { .. } => None,
+        }
+    }
+
+    /// The book of the supervisor a nested role holds.
+    pub(crate) fn book(&self) -> Option<&Arc<RoleBook>> {
+        match self {
+            Self::Nested { book, .. } => Some(book),
+            Self::Actor { .. } => None,
+        }
+    }
+
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Actor { actor: a, .. }, Self::Actor { actor: b, .. }) => a == b,
+            (Self::Nested { token: a, .. }, Self::Nested { token: b, .. }) => a == b,
+            _ => false,
+        }
+    }
+}
+
+/// One declared role.
+#[derive(Debug)]
+pub(crate) struct RoleState {
+    ruling: Ruling,
+    /// Whether the restart kind brings the role back after an end of each
+    /// kind: `[stopped, terminated, crashed]`. Fixed at declaration.
+    returns_after: [bool; 3],
+    /// The incarnation the slot holds.
+    occupant: Option<Occupant>,
+    /// The incarnation that last held the slot, kept once it leaves so a role
+    /// path through a vacancy still reaches it.
+    last: Option<Occupant>,
+    /// The end `stopped(role)` waits for: the most recent one that began.
+    latest: Option<NativeWaitTarget>,
+    /// A role request waiting for the incarnation that returns.
+    held: Option<EndCause>,
+    /// The occupant's end was requested; its ruling follows that request.
+    requested: bool,
+    /// The record of the occupant's own fault, once ruled.
+    fault: Option<u64>,
+    /// Faults that may take the role, until each settles: its own, and those
+    /// of siblings whose strategy takes it (`true`), or a fault below a nested
+    /// role (`false`), which leaves the nested incarnation in place.
+    pending: Vec<(u64, bool)>,
+    /// How the last occupant ended, as its end event reported it.
+    ended: Option<crate::monitor::TerminalMonitorReason>,
+    /// A nested role: a gone one names its supervisor's shutdown.
+    nested: bool,
+}
+
+impl RoleState {
+    pub(crate) fn new(returns_after: [bool; 3]) -> Self {
+        Self {
+            ruling: Ruling::Live,
+            returns_after,
+            occupant: None,
+            last: None,
+            latest: None,
+            held: None,
+            requested: false,
+            fault: None,
+            pending: Vec::new(),
+            ended: None,
+            nested: false,
+        }
+    }
+
+    /// The role's own ruling: a pending fault makes a running role return.
+    pub(crate) fn own(&self) -> Ruling {
+        if self.ruling == Ruling::Live && !self.pending.is_empty() {
+            Ruling::Returning(ChildSlotReason::Restarting)
+        } else {
+            self.ruling
+        }
+    }
+
+    /// The ruling a hop on a role path passes down: a pending fault that takes
+    /// the nested role does, a fault below it does not.
+    pub(crate) fn passes_down(&self) -> Option<Ruling> {
+        if self.ruling != Ruling::Live {
+            Some(self.ruling)
+        } else if self.pending.iter().any(|&(_, taken)| taken) {
+            Some(Ruling::Returning(ChildSlotReason::Restarting))
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn occupant(&self) -> Option<&Occupant> {
+        self.occupant.as_ref()
+    }
+
+    pub(crate) fn occupant_or_last(&self) -> Option<&Occupant> {
+        self.occupant.as_ref().or(self.last.as_ref())
+    }
+
+    pub(crate) fn latest(&self) -> Option<&NativeWaitTarget> {
+        self.latest.as_ref()
+    }
+
+    /// The record of the occupant's own fault, once ruled.
+    pub(crate) fn fault(&self) -> Option<u64> {
+        self.fault
+    }
+
+    /// Whether the occupant's end was requested, so its ruling follows that
+    /// request rather than a fault that came after it.
+    pub(crate) fn requested(&self) -> bool {
+        self.requested
+    }
+
+    /// How the last occupant ended, as its end event reported it.
+    pub(crate) fn ended(&self) -> Option<crate::monitor::TerminalMonitorReason> {
+        self.ended
+    }
+
+    fn gone(&self) -> Ruling {
+        Ruling::Gone(if self.nested {
+            ChildSlotReason::SupervisorShutdown
+        } else {
+            ChildSlotReason::BudgetExhausted
+        })
+    }
+
+    pub(crate) fn is_held(&self) -> bool {
+        self.held.is_some()
+    }
+
+    /// The ruling a request with `cause` gives the role.
+    fn request_ruling(&self, cause: EndCause) -> Ruling {
+        let returns = match cause {
+            EndCause::Terminate => self.returns_after[1],
+            EndCause::Crash => self.returns_after[2],
+            EndCause::Stop | EndCause::OwnStop | EndCause::Bound | EndCause::Stall => {
+                self.returns_after[0]
+            }
+        };
+        if returns {
+            Ruling::Returning(ChildSlotReason::Restarting)
+        } else {
+            self.gone()
+        }
+    }
+}
+
+/// How the supervisor ruled a role whose occupant ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    /// The role comes back now.
+    Restart,
+    /// The role comes back after a delay (`BackoffDelay` or `CircuitOpen`).
+    Delay(ChildSlotReason),
+    /// The role does not come back.
+    Declined,
+}
+
+/// What changes a role. Each is written at one site (design 11.2).
+pub(crate) enum Event {
+    /// An incarnation is stored in the slot.
+    Installed(Occupant),
+    /// An end of `target` was requested with `cause`; `budget` is whether the
+    /// supervisor's restart budget lets the role return.
+    EndRequested {
+        target: Occupant,
+        cause: EndCause,
+        budget: bool,
+    },
+    /// `target` faulted with `record`; `returns` is the restart kind, budget
+    /// and strategy applied to the crash.
+    Faulted {
+        target: ActorIncarnation,
+        record: u64,
+        returns: bool,
+    },
+    /// A fault elsewhere may take the role until `record` settles: a sibling's
+    /// whose strategy takes it (`taken`), or one below a nested role.
+    Marked { record: u64, taken: bool },
+    /// `record` reached its ruling.
+    Settled(u64),
+    /// The supervisor ruled the role.
+    Ruled(Outcome),
+    /// A request addressed to the role (11.4).
+    Requested(EndCause),
+    /// `target` left the slot, ending as its end event reported, if one did.
+    Vacated(Occupant, Option<crate::monitor::TerminalMonitorReason>),
+}
+
+/// The side effects a write leaves to run after the book lock is dropped.
+#[derive(Default)]
+pub(crate) struct Effects {
+    /// End this occupant with this cause: a held request applies to it.
+    pub(crate) end: Option<(Occupant, EndCause)>,
+    /// The role's armed restart is cancelled.
+    pub(crate) cancel_restart: bool,
+}
+
+/// The only writer of a [`RoleState`].
+pub(crate) fn rule(state: &mut RoleState, event: Event) -> Effects {
+    let mut effects = Effects::default();
+    let gone = matches!(state.ruling, Ruling::Gone(_));
+    match event {
+        Event::Installed(occupant) => {
+            state.latest = state.latest.take().or_else(|| occupant.target());
+            state.occupant = Some(occupant.clone());
+            state.last = Some(occupant.clone());
+            state.requested = false;
+            state.fault = None;
+            if gone {
+                // Nothing brings a gone role back: an incarnation installed
+                // over it is stopped at once.
+                effects.end = Some((occupant, state.held.take().unwrap_or(EndCause::Stop)));
+                return effects;
+            }
+            state.ruling = Ruling::Live;
+            if let Some(cause) = state.held.take() {
+                state.latest = state.occupant.as_ref().and_then(Occupant::target);
+                state.ruling = state.request_ruling(cause);
+                state.requested = true;
+                effects.end = state.occupant.clone().map(|occupant| (occupant, cause));
+            }
+        }
+        Event::EndRequested {
+            target,
+            cause,
+            budget,
+        } => {
+            if !state.occupant.as_ref().is_some_and(|held| held.is(&target)) {
+                return effects;
+            }
+            if state.latest.is_none() || !state.requested {
+                state.latest = target.target();
+            }
+            if state.requested || state.fault.is_some() || state.ruling != Ruling::Live {
+                return effects;
+            }
+            state.requested = true;
+            state.ruling = if budget {
+                state.request_ruling(cause)
+            } else {
+                state.gone()
+            };
+        }
+        Event::Faulted {
+            target,
+            record,
+            returns,
+        } => {
+            let held = state.occupant.as_ref().and_then(Occupant::actor);
+            if held != Some(target) || state.fault.is_some() {
+                return effects;
+            }
+            state.fault = Some(record);
+            if !state.requested {
+                state.latest = state.occupant.as_ref().and_then(Occupant::target);
+                // The role returns when its fault settles, which is after
+                // every role the strategy takes is back, not at its own
+                // install.
+                if !state.pending.iter().any(|&(pending, _)| pending == record) {
+                    state.pending.push((record, true));
+                }
+            }
+            // A requested end keeps its ruling (D633(1)).
+            if !state.requested && state.ruling == Ruling::Live {
+                state.ruling = if returns {
+                    Ruling::Returning(ChildSlotReason::Restarting)
+                } else {
+                    state.gone()
+                };
+            }
+        }
+        Event::Marked { record, taken } => {
+            if !gone && !state.pending.iter().any(|&(pending, _)| pending == record) {
+                state.pending.push((record, taken));
+            }
+        }
+        Event::Settled(record) => {
+            state.pending.retain(|&(pending, _)| pending != record);
+            if state.pending.is_empty()
+                && state.ruling == Ruling::Live
+                && state.occupant.is_some()
+                && !state.requested
+            {
+                if let Some(cause) = state.held.take() {
+                    state.latest = state.occupant.as_ref().and_then(Occupant::target);
+                    state.requested = true;
+                    state.ruling = state.request_ruling(cause);
+                    effects.end = state.occupant.clone().map(|occupant| (occupant, cause));
+                }
+            }
+        }
+        Event::Ruled(outcome) => match outcome {
+            Outcome::Restart if !gone => {
+                state.ruling = Ruling::Returning(ChildSlotReason::Restarting);
+            }
+            Outcome::Delay(reason) if !gone => {
+                state.ruling = Ruling::Returning(reason);
+                if let Some(cause) = state.held.take() {
+                    effects.cancel_restart = settle_at_delay(state, cause);
+                }
+            }
+            Outcome::Restart | Outcome::Delay(_) => {}
+            Outcome::Declined => {
+                if !gone {
+                    state.ruling = state.gone();
+                }
+                state.held = None;
+            }
+        },
+        Event::Requested(cause) => match state.own() {
+            Ruling::Gone(_) => {}
+            Ruling::Live if state.occupant.is_some() => {
+                state.latest = state.occupant.as_ref().and_then(Occupant::target);
+                state.requested = true;
+                state.ruling = state.request_ruling(cause);
+                effects.end = state.occupant.clone().map(|occupant| (occupant, cause));
+            }
+            Ruling::Returning(ChildSlotReason::BackoffDelay | ChildSlotReason::CircuitOpen) => {
+                effects.cancel_restart = settle_at_delay(state, cause);
+            }
+            Ruling::Live | Ruling::Returning(_) => {
+                state.held = Some(match (state.held, cause) {
+                    (Some(EndCause::Terminate), _) | (_, EndCause::Terminate) => {
+                        EndCause::Terminate
+                    }
+                    _ => cause,
+                });
+            }
+        },
+        Event::Vacated(target, ended) => {
+            if state.occupant.as_ref().is_some_and(|held| held.is(&target)) {
+                state.occupant = None;
+                state.ended = ended;
+                if let Some(left) = target.target() {
+                    state.latest = Some(left);
+                }
+            }
+        }
+    }
+    effects
+}
+
+/// Settle a role request that meets a restart delay (QL2): a role that a
+/// request does not bring back is gone and its armed restart is cancelled; a
+/// permanent role keeps its delayed return and the request is dropped.
+fn settle_at_delay(state: &mut RoleState, cause: EndCause) -> bool {
+    if state.request_ruling(cause) == Ruling::Returning(ChildSlotReason::Restarting) {
+        return false;
+    }
+    state.ruling = state.gone();
+    true
+}
+
+/// Which slot space a role is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Slot {
+    pub(crate) index: u32,
+    pub(crate) nested: bool,
+}
+
+impl Slot {
+    pub(crate) const fn actor(index: u32) -> Self {
+        Self {
+            index,
+            nested: false,
+        }
+    }
+
+    pub(crate) const fn nested(index: u32) -> Self {
+        Self {
+            index,
+            nested: true,
+        }
+    }
+}
+
+#[derive(Default, Debug)]
+pub(crate) struct Roles {
+    actors: Vec<RoleState>,
+    nested: Vec<RoleState>,
+}
+
+impl Roles {
+    pub(crate) fn get(&self, slot: Slot) -> Option<&RoleState> {
+        let roles = if slot.nested {
+            &self.nested
+        } else {
+            &self.actors
+        };
+        roles.get(slot.index as usize)
+    }
+
+    fn get_mut(&mut self, slot: Slot) -> Option<&mut RoleState> {
+        let roles = if slot.nested {
+            &mut self.nested
+        } else {
+            &mut self.actors
+        };
+        roles.get_mut(slot.index as usize)
+    }
+}
+
+const NOT_ENDING: u8 = 0;
+const ENDING_GONE: u8 = 1;
+const ENDING_RETURNING: u8 = 2;
+
+/// The roles of one supervisor incarnation.
+#[derive(Default, Debug)]
+pub(crate) struct RoleBook {
+    roles: Mutex<Roles>,
+    /// The ruling of the owner's own end, once it began.
+    ending: AtomicU8,
+    /// Role observers, woken once after every write.
+    wakers: crate::wake::ReadinessRegistrations,
+    /// A pool supervisor's extent, which its member roles keep answering by.
+    pool: OnceLock<usize>,
+}
+
+impl RoleBook {
+    /// Declare one more role and return its index.
+    pub(crate) fn declare(&self, nested: bool, state: RoleState) -> u32 {
+        let mut roles = self.roles.lock_or_recover();
+        let list = if nested {
+            &mut roles.nested
+        } else {
+            &mut roles.actors
+        };
+        list.push(RoleState { nested, ..state });
+        u32::try_from(list.len() - 1).unwrap_or(u32::MAX)
+    }
+
+    /// Remove actor role `index`, moving the last role into its place, as the
+    /// roster does.
+    pub(crate) fn swap_remove_actor(&self, index: u32) {
+        let mut roles = self.roles.lock_or_recover();
+        if (index as usize) < roles.actors.len() {
+            roles.actors.swap_remove(index as usize);
+        }
+    }
+
+    /// Write `event` to `slot`, then wake the book's observers once.
+    pub(crate) fn write(&self, slot: Slot, event: Event) -> Effects {
+        let effects = self
+            .roles
+            .lock_or_recover()
+            .get_mut(slot)
+            .map(|state| rule(state, event))
+            .unwrap_or_default();
+        self.wakers.notify();
+        effects
+    }
+
+    /// Read the roles under the book lock.
+    pub(crate) fn read<T>(&self, read: impl FnOnce(&Roles) -> T) -> T {
+        read(&self.roles.lock_or_recover())
+    }
+
+    /// Mark the owner's end as begun with `ruling`, then wake. The first
+    /// ruling wins.
+    pub(crate) fn begin_ending(&self, ruling: Ruling) {
+        let raw = match ruling {
+            Ruling::Returning(_) => ENDING_RETURNING,
+            Ruling::Live | Ruling::Gone(_) => ENDING_GONE,
+        };
+        let _ = self
+            .ending
+            .compare_exchange(NOT_ENDING, raw, Ordering::AcqRel, Ordering::Acquire);
+        self.wakers.notify();
+    }
+
+    /// The ruling of the owner's own end, once it began.
+    pub(crate) fn ending(&self) -> Option<Ruling> {
+        match self.ending.load(Ordering::Acquire) {
+            ENDING_GONE => Some(Ruling::Gone(ChildSlotReason::SupervisorShutdown)),
+            ENDING_RETURNING => Some(Ruling::Returning(ChildSlotReason::Restarting)),
+            _ => None,
+        }
+    }
+
+    /// Wake the book's observers without a write: the supervisor's restart
+    /// epoch moved.
+    pub(crate) fn wake(&self) {
+        self.wakers.notify();
+    }
+
+    pub(crate) fn register<T: crate::wake::WakeTarget + 'static>(&self, waker: &Arc<T>) {
+        self.wakers.register(waker);
+    }
+
+    pub(crate) fn set_pool_extent(&self, extent: usize) {
+        let _ = self.pool.set(extent);
+    }
+
+    pub(crate) fn pool_extent(&self) -> Option<usize> {
+        self.pool.get().copied()
+    }
+}
+
+/// What one read of a role found.
+pub(crate) struct RoleView {
+    /// The effective ruling: the role's own, unless a hop on its path from the
+    /// root overrides it.
+    pub(crate) ruling: Ruling,
+    /// The role's own ruling.
+    pub(crate) own: Ruling,
+    pub(crate) occupant: Option<Occupant>,
+    pub(crate) last: Option<Occupant>,
+    pub(crate) latest: Option<NativeWaitTarget>,
+    pub(crate) ended: Option<crate::monitor::TerminalMonitorReason>,
+    pub(crate) held: bool,
+    /// The book that holds the role.
+    pub(crate) book: Arc<RoleBook>,
+}
+
+/// Read role `slot` reached from `root` through the nested slots `path`. A hop
+/// overrides the role's own ruling when its owner is ending, or when its
+/// nested role is being replaced or will not come back; the outermost wins.
+/// `waker`, when given, is registered on every book on the way.
+pub(crate) fn view<T: crate::wake::WakeTarget + 'static>(
+    root: &Arc<RoleBook>,
+    path: &[u32],
+    slot: Slot,
+    waker: Option<&Arc<T>>,
+) -> Option<RoleView> {
+    let mut book = Arc::clone(root);
+    let mut over = None;
+    for &hop in path {
+        if let Some(waker) = waker {
+            book.register(waker);
+        }
+        over = over.or_else(|| book.ending());
+        let (passes, next) = book.read(|roles| {
+            let state = roles.get(Slot::nested(hop))?;
+            Some((
+                state.passes_down(),
+                state.occupant_or_last()?.book().cloned(),
+            ))
+        })?;
+        over = over.or(passes);
+        book = next?;
+    }
+    if let Some(waker) = waker {
+        book.register(waker);
+    }
+    over = over.or_else(|| book.ending());
+    let (own, occupant, last, latest, ended, held) = book.read(|roles| {
+        let state = roles.get(slot)?;
+        Some((
+            state.own(),
+            state.occupant.clone(),
+            state.last.clone(),
+            state.latest.clone(),
+            state.ended,
+            state.is_held(),
+        ))
+    })?;
+    Some(RoleView {
+        ruling: over.unwrap_or(own),
+        own,
+        occupant,
+        last,
+        latest,
+        ended,
+        held,
+        book,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn actor(serial: u64) -> Occupant {
+        Occupant::Actor {
+            actor: ActorIncarnation::from_parts(serial, HewLocalPidId::INVALID),
+            target: None,
+        }
+    }
+
+    fn installed(transient: bool) -> RoleState {
+        // A transient role returns after a terminate, not after a stop; a
+        // permanent one after both.
+        let mut state = RoleState::new([!transient, true, true]);
+        rule(&mut state, Event::Installed(actor(1)));
+        state
+    }
+
+    const RESTARTING: Ruling = Ruling::Returning(ChildSlotReason::Restarting);
+    const GONE: Ruling = Ruling::Gone(ChildSlotReason::BudgetExhausted);
+
+    #[test]
+    fn gone_is_absorbing() {
+        let events: [fn() -> Event; 7] = [
+            || Event::Ruled(Outcome::Restart),
+            || Event::Ruled(Outcome::Delay(ChildSlotReason::BackoffDelay)),
+            || Event::Marked {
+                record: 9,
+                taken: true,
+            },
+            || Event::Settled(9),
+            || Event::Requested(EndCause::Stop),
+            || Event::Faulted {
+                target: ActorIncarnation::from_parts(1, HewLocalPidId::INVALID),
+                record: 3,
+                returns: true,
+            },
+            || Event::Installed(actor(2)),
+        ];
+        for event in events {
+            let mut state = installed(true);
+            rule(&mut state, Event::Ruled(Outcome::Declined));
+            rule(&mut state, event());
+            assert_eq!(state.own(), GONE);
+        }
+    }
+
+    #[test]
+    fn a_fault_never_overrides_a_request() {
+        let mut state = installed(true);
+        rule(
+            &mut state,
+            Event::EndRequested {
+                target: actor(1),
+                cause: EndCause::Stop,
+                budget: true,
+            },
+        );
+        assert_eq!(state.own(), GONE);
+        rule(
+            &mut state,
+            Event::Faulted {
+                target: ActorIncarnation::from_parts(1, HewLocalPidId::INVALID),
+                record: 4,
+                returns: true,
+            },
+        );
+        assert_eq!(state.own(), GONE, "D633(1): the request keeps its ruling");
+    }
+
+    #[test]
+    fn a_fault_rules_a_running_role_once() {
+        let mut state = installed(true);
+        let fault = |returns| Event::Faulted {
+            target: ActorIncarnation::from_parts(1, HewLocalPidId::INVALID),
+            record: 5,
+            returns,
+        };
+        rule(&mut state, fault(true));
+        assert_eq!(state.own(), RESTARTING);
+        rule(&mut state, fault(false));
+        assert_eq!(state.own(), RESTARTING, "a second fault does nothing");
+        let mut other = installed(true);
+        rule(
+            &mut other,
+            Event::Faulted {
+                target: ActorIncarnation::from_parts(7, HewLocalPidId::INVALID),
+                record: 6,
+                returns: false,
+            },
+        );
+        assert_eq!(other.own(), Ruling::Live, "an old incarnation's fault");
+    }
+
+    #[test]
+    fn a_held_request_applies_at_installed() {
+        let mut state = installed(true);
+        rule(
+            &mut state,
+            Event::Faulted {
+                target: ActorIncarnation::from_parts(1, HewLocalPidId::INVALID),
+                record: 5,
+                returns: true,
+            },
+        );
+        assert!(rule(&mut state, Event::Requested(EndCause::Stop))
+            .end
+            .is_none());
+        assert!(state.is_held());
+        rule(&mut state, Event::Ruled(Outcome::Restart));
+        rule(&mut state, Event::Vacated(actor(1), None));
+        let effects = rule(&mut state, Event::Installed(actor(2)));
+        assert_eq!(effects.end.map(|(_, cause)| cause), Some(EndCause::Stop));
+        assert!(!state.is_held());
+        assert_eq!(state.own(), GONE, "a stopped transient role");
+    }
+
+    #[test]
+    fn a_held_request_settles_at_a_delay() {
+        for (transient, after) in [
+            (true, GONE),
+            (false, Ruling::Returning(ChildSlotReason::BackoffDelay)),
+        ] {
+            let mut state = installed(transient);
+            rule(
+                &mut state,
+                Event::Faulted {
+                    target: ActorIncarnation::from_parts(1, HewLocalPidId::INVALID),
+                    record: 5,
+                    returns: true,
+                },
+            );
+            rule(&mut state, Event::Requested(EndCause::Stop));
+            let effects = rule(
+                &mut state,
+                Event::Ruled(Outcome::Delay(ChildSlotReason::BackoffDelay)),
+            );
+            assert_eq!(effects.cancel_restart, transient);
+            assert!(!state.is_held());
+            assert_eq!(state.own(), after);
+        }
+    }
+
+    #[test]
+    fn a_request_during_a_delay_settles_at_once() {
+        let mut state = installed(true);
+        rule(
+            &mut state,
+            Event::Ruled(Outcome::Delay(ChildSlotReason::CircuitOpen)),
+        );
+        let effects = rule(&mut state, Event::Requested(EndCause::Stop));
+        assert!(effects.cancel_restart);
+        assert_eq!(state.own(), GONE);
+    }
+
+    #[test]
+    fn a_mark_returns_a_running_role_until_it_settles() {
+        let mut state = installed(true);
+        rule(
+            &mut state,
+            Event::Marked {
+                record: 7,
+                taken: false,
+            },
+        );
+        assert_eq!(state.own(), RESTARTING);
+        assert_eq!(
+            state.passes_down(),
+            None,
+            "a fault below a nested role does not pass down"
+        );
+        rule(
+            &mut state,
+            Event::Marked {
+                record: 8,
+                taken: true,
+            },
+        );
+        assert_eq!(
+            state.passes_down(),
+            Some(RESTARTING),
+            "a fault whose strategy takes the role passes down"
+        );
+        rule(&mut state, Event::Settled(7));
+        rule(&mut state, Event::Requested(EndCause::Terminate));
+        assert!(state.is_held());
+        let effects = rule(&mut state, Event::Settled(8));
+        assert_eq!(
+            effects.end.map(|(_, cause)| cause),
+            Some(EndCause::Terminate)
+        );
+        assert_eq!(
+            state.own(),
+            RESTARTING,
+            "a terminated transient role returns"
+        );
+    }
+
+    #[test]
+    fn a_live_request_ends_the_occupant() {
+        let mut state = installed(false);
+        let effects = rule(&mut state, Event::Requested(EndCause::Stop));
+        assert_eq!(effects.end.map(|(_, cause)| cause), Some(EndCause::Stop));
+        assert_eq!(state.own(), RESTARTING, "a permanent role returns");
+        rule(&mut state, Event::Vacated(actor(1), None));
+        assert!(state.occupant().is_none());
+    }
+}

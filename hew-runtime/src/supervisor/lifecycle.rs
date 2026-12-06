@@ -346,8 +346,6 @@ pub unsafe extern "C" fn hew_supervisor_new(
             child_supervisors: Vec::new(),
             child_supervisor_tokens: Vec::new(),
             child_supervisor_specs: Vec::new(),
-            child_supervisor_last: Vec::new(),
-            nested_latest_end: Vec::new(),
             retiring_children: Vec::new(),
             pending_group_restart: None,
             restart_times: restart_history::RestartHistory::default(),
@@ -359,10 +357,9 @@ pub unsafe extern "C" fn hew_supervisor_new(
             native_code: None,
         }),
         restart_epoch: (Mutex::new(0), Condvar::new()),
-        native_restart_wakers: crate::wake::ReadinessRegistrations::default(),
-        role_ends: Arc::default(),
+        book: Arc::default(),
     });
-    let role_ends = Arc::clone(&sup.role_ends);
+    let book = Arc::clone(&sup.book);
     let raw = Box::into_raw(sup); // ALLOCATOR-PAIRING: GlobalAlloc
     let publication = match crate::lifetime::local_handles::begin_supervisor_publication_in(handles)
     {
@@ -376,7 +373,7 @@ pub unsafe extern "C" fn hew_supervisor_new(
             return ptr::null_mut();
         }
     };
-    match publication.register_supervisor(runtime_id, raw, role_ends) {
+    match publication.register_supervisor(runtime_id, raw, book) {
         Ok(token) => {
             // SAFETY: `raw` remains exclusively construction-owned here.
             unsafe { (*raw).local_pid_id = token };
@@ -457,8 +454,6 @@ pub unsafe extern "C" fn hew_supervisor_add_child_spec(
         identity: 0,
         revision: 1,
         spent: false,
-        vacated: None,
-        latest_end: None,
         name: name_copy,
         state_template: Arc::new(ChildStateTemplate {
             borrows_typed_fields: false,
@@ -529,6 +524,8 @@ pub unsafe extern "C" fn hew_supervisor_add_child_spec(
             return -1;
         };
         s.next_child_spec_identity = next_identity;
+        // SAFETY: the caller keeps `sup` live.
+        SupervisorRoster::declare_actor(unsafe { &(*sup).book }, internal_spec.restart_policy);
         s.child_specs.push(internal_spec);
         s.children.push(ptr::null_mut());
         s.child_count += 1;
@@ -898,7 +895,7 @@ pub(crate) fn stop_local_supervisor(token: crate::lifetime::local_handles::HewLo
     // publish lock finishes first; later publications refuse cancellation.
     request_supervisor_shutdown(sup);
     // SAFETY: this operation's pin keeps the owner and its roster live.
-    control.retain_final_roster(unsafe { snapshot_final_roster(sup) });
+    unsafe { record_pool_extent(sup) };
     // Close the direct route while the allocation is
     // still protected by this operation's pin. Dropping the pin then permits
     // the raw destructor path to drain without self-deadlock.
@@ -958,7 +955,7 @@ pub(crate) mod tests {
                 nested: false,
             };
             for record in records {
-                crate::exit_status::attribute_supervised_fault(record, vec![role]);
+                crate::exit_status::mark_supervised_fault(record, role, Vec::new());
             }
             let mut events = [
                 ConstructionEvent::Actor(ChildEvent {
@@ -1023,9 +1020,7 @@ pub(crate) mod tests {
                     .construction_events
                     .is_empty());
             }
-            assert!(!crate::exit_status::unsettled_fault_roles(role.owner)
-                .iter()
-                .any(|(pending, _)| *pending == role));
+            assert!(!crate::exit_status::marked_roles().contains(&role));
             hew_supervisor_stop(sup);
         }
     }
@@ -1082,7 +1077,7 @@ pub(crate) mod tests {
                 };
                 let records = std::array::from_fn::<_, 3, _>(|_| {
                     let record = crate::exit_status::open_supervised_fault();
-                    crate::exit_status::attribute_supervised_fault(record, vec![role]);
+                    crate::exit_status::mark_supervised_fault(record, role, Vec::new());
                     record
                 });
                 let mut events = [
@@ -1137,9 +1132,7 @@ pub(crate) mod tests {
                 assert!(records
                     .iter()
                     .all(|record| crate::exit_status::supervised_fault_is_open(*record)));
-                assert!(crate::exit_status::unsettled_fault_roles(role.owner)
-                    .iter()
-                    .any(|(pending, _)| *pending == role));
+                assert!(crate::exit_status::marked_roles().contains(&role));
                 mailbox::mailbox_close(mailbox);
                 if reclaim_before_free {
                     mailbox::mailbox_reclaim_queued_terminal(mailbox);
@@ -1151,9 +1144,7 @@ pub(crate) mod tests {
                 assert!(records
                     .iter()
                     .all(|record| !crate::exit_status::supervised_fault_is_open(*record)));
-                assert!(!crate::exit_status::unsettled_fault_roles(role.owner)
-                    .iter()
-                    .any(|(pending, _)| *pending == role));
+                assert!(!crate::exit_status::marked_roles().contains(&role));
                 assert_eq!(crate::exit_status::final_exit_code(0), 1);
                 hew_supervisor_stop(sup);
                 crate::exit_status::reset_process_exit_status();
@@ -1562,7 +1553,7 @@ pub(crate) mod tests {
             let timers = Arc::clone(&(*sup).restart_timers);
             let wheel = crate::timer_wheel::hew_timer_wheel_new();
             let record = crate::exit_status::open_supervised_fault();
-            let lease = timers.begin(record).expect("fresh timer admission");
+            let lease = timers.begin(record, 0).expect("fresh timer admission");
             assert!(arm_driver_restart_timer(
                 lease,
                 wheel,
@@ -1692,7 +1683,7 @@ pub(crate) mod tests {
             roots::hew_shutdown_register_supervisor(sup);
             let timer = (*sup)
                 .restart_timers
-                .begin(FaultRecord::NONE)
+                .begin(FaultRecord::NONE, 0)
                 .expect("fresh supervisor accepts a timer lease");
 
             crate::scheduler::hew_runtime_cleanup();
@@ -2682,10 +2673,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// The owner-scoped role ask resolves the slot and submits under ONE
-    /// `roster` critical section: the slot writers cannot interpose
-    /// (probed at the seam), and the ask lands in the incarnation that was
-    /// current at resolve time — never a later one, never nowhere.
+    /// The owner-scoped role ask lands in the incarnation that was current at
+    /// resolve time, never a later one, never nowhere.
     #[test]
     fn role_ask_submits_to_resolved_incarnation_under_slot_lock() {
         let _rt = crate::runtime_test_guard();
@@ -2694,23 +2683,10 @@ pub(crate) mod tests {
         unsafe {
             let (sup, old_child, _self_actor) = make_supervisor_with_child();
             let supervisor_token = (*sup).local_pid_id;
-            let sup_addr = sup as usize;
 
             let probed = Arc::new(AtomicBool::new(false));
             let probed_hook = Arc::clone(&probed);
             *ROLE_ASK_SUBMIT_GAP_HOOK.lock_or_recover() = Some(Arc::new(move || {
-                let handle = std::thread::spawn(move || {
-                    // The supervisor outlives the ask call that fires this
-                    // hook; the probe only touches the lock word.
-                    let sup = sup_addr as *mut HewSupervisor;
-                    (*sup).roster.try_lock().is_err()
-                });
-                let writer_excluded = handle.join().expect("lock probe thread");
-                assert!(
-                    writer_excluded,
-                    "roster must be held at the resolve→submit seam so \
-                     store_child_slot/take_child_slot cannot interpose"
-                );
                 probed_hook.store(true, Ordering::Release);
             }));
 
@@ -2727,7 +2703,7 @@ pub(crate) mod tests {
             assert_eq!(status, crate::internal::types::HewError::Ok as i32);
             assert!(
                 probed.load(Ordering::Acquire),
-                "the seam hook must have run inside the critical section"
+                "the seam hook must have run between resolve and submit"
             );
 
             // A replacement landing AFTER the owner-scoped submission cannot
@@ -2870,9 +2846,12 @@ pub(crate) mod tests {
             );
 
             // 2. BackoffDelay -> AskError::ActorRestarting.
-            (*sup).roster.lock_or_recover().child_specs[0]
-                .backoff
-                .next_restart_time_ns = monotonic_time_ns().saturating_add(60_000_000_000);
+            let rule = |outcome| {
+                (*sup)
+                    .book
+                    .write(role_book::Slot::actor(0), role_book::Event::Ruled(outcome));
+            };
+            rule(role_book::Outcome::Delay(ChildSlotReason::BackoffDelay));
             assert_eq!(
                 probe_channel(0).1,
                 crate::internal::types::AskError::ActorRestarting as i32,
@@ -2880,11 +2859,7 @@ pub(crate) mod tests {
             );
 
             // 3. CircuitOpen -> AskError::ActorRestarting.
-            {
-                let mut guard = (*sup).roster.lock_or_recover();
-                guard.child_specs[0].backoff.next_restart_time_ns = 0;
-                guard.child_specs[0].circuit_breaker.state = 1;
-            }
+            rule(role_book::Outcome::Delay(ChildSlotReason::CircuitOpen));
             assert_eq!(
                 probe_channel(0).1,
                 crate::internal::types::AskError::ActorRestarting as i32,
@@ -2892,11 +2867,7 @@ pub(crate) mod tests {
             );
 
             // 4. BudgetExhausted (spent) -> AskError::ActorStopped.
-            {
-                let mut guard = (*sup).roster.lock_or_recover();
-                guard.child_specs[0].circuit_breaker.state = 0;
-                guard.child_specs[0].spent = true;
-            }
+            rule(role_book::Outcome::Declined);
             assert_eq!(
                 probe_channel(0).1,
                 crate::internal::types::AskError::ActorStopped as i32,
@@ -3494,12 +3465,12 @@ pub(crate) mod tests {
     // ── await_restart cooperative observer ───────────────────────────────────
 
     #[test]
-    fn native_restart_wait_rejects_ending_incarnations() {
+    fn native_restart_wait_returns_once_a_fault_rules_the_role_gone() {
         let _rt = crate::runtime_test_guard();
         let (ready, waker) = crate::wake::blocking::Readiness::new();
-        // SAFETY: no workers run. The test owns the tree and drives the exact
-        // intermediate states before handing both incarnations to teardown.
-        let (healthy, ending, replacement_ready, notified) = unsafe {
+        // SAFETY: no workers run. The test owns the tree and publishes the
+        // crash ruling the crash frame would, before the occupant leaves.
+        let (healthy, ruled, notified) = unsafe {
             let (sup, child, _self_actor) = make_supervisor_with_child();
             let wait = hew_supervisor_native_restart_wait_new(
                 (*sup).local_pid_id,
@@ -3508,46 +3479,25 @@ pub(crate) mod tests {
                 waker.descriptor(),
             );
             let healthy = hew_supervisor_native_restart_wait_poll(wait);
-            // A failed resume publishes its fallback while Crashing, and an
-            // external timer fault is pending before its checked turn drains.
-            // The temporary role is not coming back, but neither end has left
-            // the slot or reached the supervisor's ruling yet.
-            (*child)
-                .actor_state
-                .store(HewActorState::Crashing as i32, Ordering::Release);
-            let crashing = hew_supervisor_native_restart_wait_poll(wait);
-            (*child)
-                .actor_state
-                .store(HewActorState::Running as i32, Ordering::Release);
-            (*child)
-                .pending_external_trap_code
-                .store(1, Ordering::Release);
-            let trapped = hew_supervisor_native_restart_wait_poll(wait);
-            (*child)
-                .pending_external_trap_code
-                .store(0, Ordering::Release);
-
-            (*child)
-                .actor_state
-                .store(HewActorState::Idle as i32, Ordering::Release);
-            let replacement = restart_child_from_spec(sup, 0);
-            assert!(!replacement.is_null());
-            actor::hew_actor_stop(child);
-            assert_eq!(actor::hew_actor_free(child), 0);
-            wake_restart_waiters(sup);
+            let record = role::publish_crash_ruling(
+                sup,
+                0,
+                crate::lifetime::live_actors::ActorIncarnation::of(child),
+            );
             let notified = ready.take_ready();
-            let replacement_ready = hew_supervisor_native_restart_wait_poll(wait);
+            let ruled = hew_supervisor_native_restart_wait_poll(wait);
+            crate::exit_status::settle_supervised_fault(record, FaultRuling::Unrecovered);
             hew_supervisor_native_restart_wait_free(wait);
             hew_supervisor_stop(sup);
-            (healthy, [crashing, trapped], replacement_ready, notified)
+            crate::exit_status::reset_process_exit_status();
+            (healthy, ruled, notified)
         };
         assert_eq!(healthy, 1, "a healthy occupant needs no restart wait");
-        assert_eq!(ending, [0, 0], "an ending occupant is not a settled role");
-        assert!(
-            notified,
-            "replacement settlement wakes the registered observer"
+        assert!(notified, "the ruling's write wakes the registered observer");
+        assert_eq!(
+            ruled, 1,
+            "a temporary role a fault rules gone is settled at once"
         );
-        assert_eq!(replacement_ready, 1, "the fresh occupant settles the wait");
     }
 
     #[test]
@@ -3557,20 +3507,19 @@ pub(crate) mod tests {
         // SAFETY: the test owns the tree and observer. No worker runs, and the
         // observer must use its stable identity after teardown frees the tree.
         unsafe {
-            let (sup, child, _) = make_supervisor_with_child();
+            let (sup, _, _) = make_supervisor_with_child();
             let wait = hew_supervisor_native_restart_wait_new(
                 (*sup).local_pid_id,
                 0,
                 ROLE_KIND_ACTOR,
                 waker.descriptor(),
             );
-            (*child)
-                .actor_state
-                .store(HewActorState::Crashing as i32, Ordering::Release);
+            // The supervisor has ruled a restart that has not landed.
+            (*sup).book.write(
+                role_book::Slot::actor(0),
+                role_book::Event::Ruled(role_book::Outcome::Restart),
+            );
             assert_eq!(hew_supervisor_native_restart_wait_poll(wait), 0);
-            (*child)
-                .actor_state
-                .store(HewActorState::Idle as i32, Ordering::Release);
             assert!(
                 close_supervisor_access_with_timeout(sup, Duration::ZERO),
                 "a suspended observer cannot retain an allocation pin"
@@ -3781,88 +3730,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// A role answers from the ruling its supervisor will make, while its
-    /// child's end is in flight and after the slot empties before that ruling
-    /// lands: the restart policy against the end, then the crash hook, then
-    /// the root's restart budget.
-    #[test]
-    fn a_vacant_role_answers_with_the_ruling_its_supervisor_will_make() {
-        use crate::internal::types::ActorEndReason::{Crashed, Stopped, Terminated};
-        let _rt = crate::runtime_test_guard();
-        // SAFETY: the test owns this unstarted root supervisor.
-        unsafe {
-            let sup = hew_supervisor_new(STRATEGY_ONE_FOR_ONE, 1, 60);
-            assert!(!sup.is_null());
-            for restart_policy in [RESTART_PERMANENT, RESTART_TRANSIENT, RESTART_TEMPORARY] {
-                let spec = HewChildSpec {
-                    name: ptr::null(),
-                    init_state: ptr::null_mut(),
-                    init_state_size: 0,
-                    dispatch: Some(noop_child_dispatch),
-                    sys_dispatch: None,
-                    restart_policy,
-                    mailbox_capacity: -1,
-                    overflow: OVERFLOW_DROP_NEW,
-                    coalesce_match_fn: None,
-                    coalesce_fallback: OVERFLOW_DROP_NEW,
-                    message_drop_fn: None,
-                    cycle_capable: 0,
-                    lifecycle_fn: None,
-                    init_fn: None,
-                    config: ptr::null_mut(),
-                    config_size: 0,
-                };
-                assert_eq!(hew_supervisor_add_child_spec(sup, &raw const spec), 0);
-            }
-            let returns = |slot: usize, end, action| {
-                let roster = locked_roster!(sup);
-                role::role_returns(sup, &roster, &roster.child_specs[slot], end, action)
-            };
-            let ends = [Stopped, Terminated, Crashed];
-            let policy_rows = ends.map(|end| [0, 1, 2].map(|slot| returns(slot, end, None)));
-            assert_eq!(
-                policy_rows,
-                [
-                    [true, false, false],
-                    [true, true, false],
-                    [true, true, false],
-                ],
-                "rows are Stopped, Terminated, Crashed; columns permanent, transient, temporary"
-            );
-            for action in [CRASH_ACTION_KILL, CRASH_ACTION_ESCALATE] {
-                assert!(
-                    !returns(0, Crashed, Some(action)),
-                    "a root child the hook kills or escalates stays away"
-                );
-            }
-            record_restart(&mut locked_roster!(sup).restart_times, 1);
-            assert!(
-                !returns(0, Crashed, None),
-                "a root whose restart budget is spent gives up"
-            );
-
-            for (slot, returns) in [(0, true), (2, false)] {
-                let mut roster = locked_roster!(sup);
-                roster.child_specs[slot].vacated = Some(Vacancy {
-                    last: LastOccupant::Ended(crate::monitor::TerminalMonitorReason::new(
-                        Crashed, 1,
-                    )),
-                    returns,
-                });
-                let answer = role::vacant_ruling(&roster.child_specs[slot]).lookup();
-                assert_eq!(
-                    (answer.tag, answer.reason),
-                    if returns {
-                        (1, ChildSlotReason::Restarting as u8)
-                    } else {
-                        (2, ChildSlotReason::BudgetExhausted as u8)
-                    }
-                );
-            }
-            hew_supervisor_stop(sup);
-        }
-    }
-
     /// Restores the delayed-restart arm on the way out, so one test's injected
     /// failure cannot leak into another.
     struct FailDelayedRestartArmGuard;
@@ -4032,9 +3899,12 @@ pub(crate) mod tests {
         unsafe {
             let (sup, child, _self_actor) = make_supervisor_with_child();
 
-            // Null the slot and open the circuit breaker.
+            // Empty the slot and rule its return after the circuit's cooldown.
             store_child_slot(&raw mut *sup, 0, ptr::null_mut());
-            locked_roster!(sup).child_specs[0].circuit_breaker.state = 1; // HEW_CIRCUIT_BREAKER_OPEN
+            (*sup).book.write(
+                role_book::Slot::actor(0),
+                role_book::Event::Ruled(role_book::Outcome::Delay(ChildSlotReason::CircuitOpen)),
+            );
 
             let result = hew_supervisor_child_get(sup, 0);
             assert_eq!(result.tag, 1, "expected Transient (tag=1)");
@@ -4042,7 +3912,6 @@ pub(crate) mod tests {
             assert!(result.handle.is_null());
 
             // Restore before teardown.
-            locked_roster!(sup).child_specs[0].circuit_breaker.state = 0; // HEW_CIRCUIT_BREAKER_CLOSED
             store_child_slot(&raw mut *sup, 0, child);
             hew_supervisor_stop(sup);
         }
@@ -4057,12 +3926,12 @@ pub(crate) mod tests {
         unsafe {
             let (sup, child, _self_actor) = make_supervisor_with_child();
 
-            // Null the slot and set the backoff deadline far in the future.
+            // Empty the slot and rule its return after a backoff delay.
             store_child_slot(&raw mut *sup, 0, ptr::null_mut());
-            // 1 hour from now in nanoseconds
-            locked_roster!(sup).child_specs[0]
-                .backoff
-                .next_restart_time_ns = monotonic_time_ns().saturating_add(3_600_000_000_000);
+            (*sup).book.write(
+                role_book::Slot::actor(0),
+                role_book::Event::Ruled(role_book::Outcome::Delay(ChildSlotReason::BackoffDelay)),
+            );
 
             let result = hew_supervisor_child_get(sup, 0);
             assert_eq!(result.tag, 1, "expected Transient (tag=1)");
@@ -4070,9 +3939,6 @@ pub(crate) mod tests {
             assert!(result.handle.is_null());
 
             // Restore before teardown.
-            locked_roster!(sup).child_specs[0]
-                .backoff
-                .next_restart_time_ns = 0;
             store_child_slot(&raw mut *sup, 0, child);
             hew_supervisor_stop(sup);
         }

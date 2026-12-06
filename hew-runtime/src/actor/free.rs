@@ -2904,6 +2904,7 @@ pub(crate) unsafe fn hew_actor_trap_from_activation(actor: *mut HewActor, error_
 /// carries the id to the supervisor notification. Both are therefore accounted
 /// for before the crash is observable at all.
 fn publish_crash_fault_record(
+    actor: live_actors::ActorIncarnation,
     terminal: i32,
     error_code: i32,
     supervisor: *mut c_void,
@@ -2927,18 +2928,15 @@ fn publish_crash_fault_record(
         }
         return crate::exit_status::FaultRecord::NONE;
     }
-    let record = crate::exit_status::open_supervised_fault();
-    // Attribute the record to the declared role this actor occupies and to
-    // every ancestor role above it, so an `await_restart` on any of them treats
-    // the crash as pending until a ruling settles it. Attribution happens here,
-    // with the record, and therefore also before the first wake.
-    if let Ok(child_index) = u32::try_from(supervisor_child_index) {
-        // SAFETY: the back-pointer was set by `hew_supervisor_add_child` and
-        // the supervisor outlives the child that names it.
-        let roles = unsafe { crate::supervisor::child_role_chain(supervisor.cast(), child_index) };
-        crate::exit_status::attribute_supervised_fault(record, roles);
-    }
-    record
+    let Ok(child_index) = u32::try_from(supervisor_child_index) else {
+        return crate::exit_status::open_supervised_fault();
+    };
+    // The crash frame published the ruling and opened the record before it
+    // released any caller; this finds that record, or publishes both now for
+    // a crash that reached no frame.
+    // SAFETY: the back-pointer was set by `hew_supervisor_add_child` and the
+    // supervisor outlives the child that names it.
+    unsafe { crate::supervisor::publish_crash_ruling(supervisor.cast(), child_index, actor) }
 }
 
 /// Retained terminal observation, published only after native state cleanup.
@@ -3200,8 +3198,13 @@ pub(crate) unsafe fn hew_actor_trap_inner(
         crate::fault::note_actor_crash(actor_id);
     }
 
-    let fault_record =
-        publish_crash_fault_record(terminal, error_code, supervisor, supervisor_child_index);
+    let fault_record = publish_crash_fault_record(
+        live_actors::ActorIncarnation::from_parts(actor_id, a.local_pid_id),
+        terminal,
+        error_code,
+        supervisor,
+        supervisor_child_index,
+    );
     let notice = TerminalNotification {
         actor: live_actors::ActorIncarnation::from_parts(actor_id, a.local_pid_id),
         terminal,

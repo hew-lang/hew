@@ -2886,6 +2886,8 @@ impl NoWorkerSchedulerForTest {
         // matching SCHED_TEST_DRAIN_PTR and registers in the drain counter.
         SCHED_TEST_DRAIN_PTR.store(rt_ptr, Ordering::SeqCst);
         let previous = runtime::test_swap_default(rt_ptr);
+        // A fresh runtime starts with a fresh program, as a stored one does.
+        crate::program_end::reset();
         Self {
             previous,
             _sched_lock: sched_lock,

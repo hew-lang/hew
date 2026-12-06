@@ -255,19 +255,6 @@ impl EndCause {
             Self::Crash => crate::internal::types::ActorEndReason::Crashed,
         }
     }
-
-    /// The end a requested end is ruled as: the restart kind follows the
-    /// request, not the cut or fault that ends it (D633(3)). A stop cut by its
-    /// bound, a stall or its own wait was still asked to stop.
-    const fn requested_end(self) -> crate::internal::types::ActorEndReason {
-        match self {
-            Self::Terminate => crate::internal::types::ActorEndReason::Terminated,
-            Self::Crash => crate::internal::types::ActorEndReason::Crashed,
-            Self::Stop | Self::OwnStop | Self::Bound | Self::Stall => {
-                crate::internal::types::ActorEndReason::Stopped
-            }
-        }
-    }
 }
 
 impl NativeActorCompletion {
@@ -294,18 +281,6 @@ impl NativeActorCompletion {
     /// Why the end began, as escalated since.
     pub(crate) fn cause(&self) -> Option<EndCause> {
         EndCause::from_raw(self.cause.load(Ordering::Acquire))
-    }
-
-    /// The end the role's ruling follows: the request an end began with, or
-    /// `observed` when no end was requested before it (spec 5.10.3, rule 1).
-    /// A fault after a requested end, in a queued turn or a stop hook, does
-    /// not change it.
-    pub(crate) fn ruling_end(
-        &self,
-        observed: crate::internal::types::ActorEndReason,
-    ) -> crate::internal::types::ActorEndReason {
-        EndCause::from_raw(self.request.load(Ordering::Acquire))
-            .map_or(observed, EndCause::requested_end)
     }
 
     pub(crate) fn is_finished(&self) -> bool {
@@ -590,6 +565,9 @@ pub struct HewNativeActorWait {
     completion: Option<Arc<NativeActorCompletion>>,
     imported: crate::platform::host_io::ImportedWaitOperation,
     pub(crate) target: live_actors::ActorIncarnation,
+    /// For `stopped(role)`: the role's book and slot, read again after every
+    /// write while a request is held for the incarnation that returns.
+    role: Option<(Arc<crate::supervisor::RoleBook>, crate::supervisor::Slot)>,
     _waker: Arc<OwnedWaker>,
 }
 
@@ -598,7 +576,6 @@ pub struct HewNativeActorWait {
 pub(crate) struct NativeWaitTarget {
     pub(crate) completion: Arc<NativeActorCompletion>,
     pub(crate) actor: live_actors::ActorIncarnation,
-    pub(crate) supervisor_token: Option<local_handles::HewLocalPidId>,
 }
 
 pub(crate) unsafe fn wait_from_target(
@@ -618,8 +595,68 @@ pub(crate) unsafe fn wait_from_target(
         completion,
         imported: crate::platform::host_io::ImportedWaitOperation::NONE,
         target: actor,
+        role: None,
         _waker: waker,
     }))
+}
+
+/// Wait for `stopped` on a role (spec 5.10.4): the most recent end of the role
+/// that began or was requested. While a request is held there is no end to
+/// wait for yet, so the wait reads the role's book after every write.
+///
+/// # Safety
+/// The caller keeps the descriptor live during retention.
+pub(crate) unsafe fn role_wait(
+    owner: local_handles::HewLocalPidId,
+    slot: u32,
+    nested: bool,
+    waker: *const HewWaker,
+) -> *mut HewNativeActorWait {
+    // SAFETY: forwarded from this function's contract.
+    let owned = Arc::new(unsafe { OwnedWaker::retain(&*waker) });
+    let Some(view) = crate::supervisor::role_view(owner, slot, nested, Some(&owned)) else {
+        // SAFETY: forwarded from this function's contract.
+        return unsafe { wait_from_target(None, waker) };
+    };
+    let target = stopped_target(&view);
+    // SAFETY: as above.
+    let wait = unsafe { wait_from_target(target, waker) };
+    if view.held {
+        // SAFETY: `wait_from_target` returns a fresh, uniquely owned wait.
+        unsafe {
+            (*wait).role = Some((
+                view.book,
+                crate::supervisor::Slot {
+                    index: slot,
+                    nested,
+                },
+            ))
+        };
+    }
+    wait
+}
+
+/// The end a role's `stopped` waits for: none while a request is held, else
+/// the most recent end that began, else the incarnation it holds.
+fn stopped_target(view: &crate::supervisor::RoleView) -> Option<NativeWaitTarget> {
+    if view.held {
+        return None;
+    }
+    view.latest
+        .clone()
+        .or_else(|| match view.occupant.as_ref()? {
+            crate::supervisor::Occupant::Actor { target, .. } => target.clone(),
+            crate::supervisor::Occupant::Nested { token, target, .. } => {
+                target.clone().or_else(|| {
+                    local_handles::current_supervisor_completion(*token).map(|completion| {
+                        NativeWaitTarget {
+                            completion,
+                            actor: live_actors::ActorIncarnation::NONE,
+                        }
+                    })
+                })
+            }
+        })
 }
 
 /// Register before checking completion so a terminal publication cannot pass
@@ -643,6 +680,7 @@ pub unsafe extern "C" fn hew_actor_wait_new(
             completion: Some(completion),
             imported,
             target: live_actors::ActorIncarnation::NONE,
+            role: None,
             _waker: owned,
         }));
     }
@@ -659,18 +697,14 @@ pub unsafe extern "C" fn hew_actor_wait_new(
     }
     // The identity retains its completion after the actor allocation is
     // reclaimed, so a late wait still reads the incarnation's own result.
-    let target = live_actors::token_completion(token).map(|(completion, actor)| NativeWaitTarget {
-        completion,
-        actor,
-        supervisor_token: None,
-    });
+    let target = live_actors::token_completion(token)
+        .map(|(completion, actor)| NativeWaitTarget { completion, actor });
     // A supervisor completion is retained by the shared local-PID control
     // table after its actor route has closed.
     let target = target.or_else(|| {
         local_handles::current_supervisor_completion(token).map(|completion| NativeWaitTarget {
             completion,
             actor: live_actors::ActorIncarnation::NONE,
-            supervisor_token: Some(token),
         })
     });
     // SAFETY: forwarded descriptor contract and exact selected incarnation.
@@ -690,6 +724,29 @@ pub unsafe extern "C" fn hew_actor_wait_poll(wait: *const HewNativeActorWait) ->
     let wait = unsafe { &mut *wait.cast_mut() };
     // SAFETY: the unique wait owner serializes polls of its setup operation.
     unsafe { wait.imported.poll() };
+    if let Some((book, slot)) = &wait.role {
+        let (held, latest) = book.read(|roles| {
+            roles.get(*slot).map_or((false, None), |state| {
+                (state.is_held(), state.latest().cloned())
+            })
+        });
+        if held {
+            return 0;
+        }
+        let changed = match (&wait.completion, &latest) {
+            (Some(current), Some(latest)) => !Arc::ptr_eq(current, &latest.completion),
+            (None, Some(_)) => true,
+            _ => false,
+        };
+        if changed {
+            if let Some(latest) = latest {
+                latest.completion.wake_on_finish(&wait._waker);
+                wait.target = latest.actor;
+                wait.completion = Some(latest.completion);
+            }
+        }
+        wait.role = None;
+    }
     match &wait.completion {
         Some(completion) if !completion.is_settled() => 0,
         Some(completion) if completion.code.load(Ordering::Relaxed) != 0 => 2,
@@ -791,6 +848,7 @@ mod tests {
                 completion: Some(completion),
                 imported: crate::platform::host_io::ImportedWaitOperation::NONE,
                 target: live_actors::ActorIncarnation::NONE,
+                role: None,
                 _waker: waker,
             }));
             actor
@@ -900,6 +958,7 @@ mod tests {
                 completion: Some(completion),
                 imported: crate::platform::host_io::ImportedWaitOperation::NONE,
                 target: live_actors::ActorIncarnation::NONE,
+                role: None,
                 _waker: Arc::new(waker),
             }));
             // SAFETY: this test owns the unique observer until its final free.
@@ -1028,6 +1087,7 @@ mod tests {
                 completion: Some(completion),
                 imported: crate::platform::host_io::ImportedWaitOperation::NONE,
                 target: live_actors::ActorIncarnation::NONE,
+                role: None,
                 _waker: Arc::new(waker),
             }));
             // SAFETY: this test owns its completed observation until final release.
@@ -1060,6 +1120,7 @@ mod tests {
             completion: Some(completion.clone()),
             imported: crate::platform::host_io::ImportedWaitOperation::NONE,
             target: live_actors::ActorIncarnation::NONE,
+            role: None,
             _waker: Arc::new(waker),
         }));
         // SAFETY: the test owns the unique observer until its final free.
@@ -1095,6 +1156,7 @@ mod tests {
             completion: Some(completion),
             imported: crate::platform::host_io::ImportedWaitOperation::NONE,
             target: live_actors::ActorIncarnation::NONE,
+            role: None,
             _waker: Arc::new(waker),
         }));
         // SAFETY: the test owns the unique observer until its final free.

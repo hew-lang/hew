@@ -34,7 +34,7 @@ pub unsafe extern "C" fn hew_supervisor_add_child_supervisor(
     debug_assert_eq!(p.child_supervisors.len(), p.child_supervisor_tokens.len());
     debug_assert_eq!(p.child_supervisors.len(), p.child_supervisor_specs.len());
     // SAFETY: caller guarantees `child` is live through this construction edge.
-    let idx = unsafe { p.push_nested(child, child_token, None) };
+    let idx = unsafe { p.push_nested(&(*parent).book, child, child_token, None) };
     // Set parent back-pointer on the child supervisor.
     // SAFETY: caller guarantees child is valid.
     unsafe {
@@ -88,7 +88,7 @@ pub unsafe extern "C" fn hew_supervisor_add_child_supervisor_with_init(
         backoff: RestartBackoff::default(),
     };
     // SAFETY: caller guarantees `child` is live through this construction edge.
-    let idx = unsafe { p.push_nested(child, child_token, Some(spec)) };
+    let idx = unsafe { p.push_nested(&(*parent).book, child, child_token, Some(spec)) };
     // SAFETY: child and parent are valid pointers per caller contract.
     unsafe {
         (*child).parent = parent;
@@ -448,8 +448,6 @@ pub unsafe extern "C" fn hew_supervisor_add_child_dynamic(
         identity: 0,
         revision: 1,
         spent: false,
-        vacated: None,
-        latest_end: None,
         name: name_copy,
         state_template: Arc::new(ChildStateTemplate {
             borrows_typed_fields: false,
@@ -518,6 +516,8 @@ pub unsafe extern "C" fn hew_supervisor_add_child_dynamic(
             return -1;
         };
         s.next_child_spec_identity = next_identity;
+        // SAFETY: the caller keeps `sup` live.
+        SupervisorRoster::declare_actor(unsafe { &(*sup).book }, internal_spec.restart_policy);
         s.child_specs.push(internal_spec);
         s.children.push(ptr::null_mut());
         s.child_count += 1;
@@ -589,6 +589,8 @@ pub unsafe extern "C" fn hew_supervisor_remove_child(
         let previous_last = s.child_count - 1;
         let child = s.children.swap_remove(idx);
         let removed_spec = s.child_specs.swap_remove(idx);
+        // SAFETY: the caller keeps `sup` live; the book follows the roster.
+        unsafe { &(*sup).book }.swap_remove_actor(u32::try_from(idx).unwrap_or(u32::MAX));
         s.child_count -= 1;
 
         // Static-backed pool membership names child roster indices. Apply the

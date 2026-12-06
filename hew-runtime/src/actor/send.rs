@@ -372,6 +372,9 @@ pub(crate) unsafe fn begin_end(actor: *mut HewActor, cause: crate::actor_native:
     cabi_guard!(actor.is_null());
     // SAFETY: Caller guarantees `actor` is live throughout this request.
     unsafe { record_end_cause(&*actor, cause) };
+    // The role's ruling follows the request before admission closes.
+    // SAFETY: as above; a supervised actor's supervisor outlives it.
+    unsafe { crate::supervisor::record_end_request(actor, cause) };
     match cause {
         // SAFETY: as above.
         crate::actor_native::EndCause::Stop => unsafe { request_stop(actor) },

@@ -334,6 +334,7 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_new(
             roster.native_code = Some(op.code.clone());
             if valid_order {
                 pool::register_native_roster(
+                    &(*op.supervisor).book,
                     &mut roster,
                     &op.children,
                     &declarations,
@@ -674,7 +675,7 @@ impl NativePublication {
                     (*child).index_in_parent = *index;
                     roots::hew_shutdown_unregister_supervisor(child);
 
-                    roster.publish_nested(*index, child, token);
+                    roster.publish_nested(&(*sup).book, *index, child, token);
                     if let Some(spec) = roster.child_supervisor_specs[*index].as_mut() {
                         spec.backoff.published();
                     }
@@ -1380,7 +1381,7 @@ mod tests {
             // when the race is lost, another owner may already be freeing it.
             let (ready, restart_waker) = crate::wake::blocking::Readiness::new();
             let restart_waker = Arc::new(restart_waker);
-            (*parent).native_restart_wakers.register(&restart_waker);
+            (*parent).book.register(&restart_waker);
             drop(pin);
             crate::supervisor::teardown::CONSTRUCTION_CANCELLED_HOOK.set(Some(Box::new(
                 move || {

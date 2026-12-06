@@ -1,6 +1,7 @@
-// `restarted` on a role that is not coming back returns once its ending
-// occupant has left the slot: after its stop hook, for a stopped transient
-// child, a terminated temporary child and a stopped transient pool member.
+// `restarted` on a role that is not coming back returns at its ruling, and
+// `stopped` then waits for the ending occupant's stop hook, for a stopped
+// transient child, a terminated temporary child and a stopped transient pool
+// member.
 actor Worker {
     receive fn get() -> i64 {
         1
@@ -27,16 +28,22 @@ fn main() {
     let s = app.stopped_one;
     stop(s);
     restarted(s);
-    println(f"stopped transient gone: {s.get().is_err()}");
+    let s_gone = s.get().is_err();
+    stopped(s);
+    println(f"stopped transient gone: {s_gone}");
     let t = app.cut_one;
     terminate(t);
     restarted(t);
-    println(f"terminated temporary gone: {t.get().is_err()}");
+    let t_gone = t.get().is_err();
+    stopped(t);
+    println(f"terminated temporary gone: {t_gone}");
     let crew = spawn Crew;
     let m = crew.members[0];
     stop(m);
     restarted(m);
-    println(f"stopped member gone: {m.get().is_err()}");
+    let m_gone = m.get().is_err();
+    stopped(m);
+    println(f"stopped member gone: {m_gone}");
     stop(crew);
     stopped(crew);
     stop(app);

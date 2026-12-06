@@ -46,14 +46,54 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-/// Record why `sup`'s end begins on the completion its observers hold, before
-/// its stop is published: a nested role is ruled by it (spec 5.10.1).
+/// Record why `sup`'s end begins on the completion its observers hold, and
+/// rule its roles (`OwnerEnding`), before its stop is published or anything
+/// wakes: a nested role in its parent is ruled by its restart kind applied to
+/// how the end began, and every role below it answers by that ruling, or by
+/// `Gone` for a root (spec 5.10.1 and 5.10.3, rule 2).
 pub(crate) fn begin_supervisor_end(sup: *mut HewSupervisor, cause: crate::actor_native::EndCause) {
-    // SAFETY: callers keep `sup` live; its identity is immutable.
-    let token = unsafe { (*sup).local_pid_id };
-    if let Some(completion) = crate::lifetime::local_handles::current_supervisor_completion(token) {
+    // SAFETY: callers keep `sup` live; its links are immutable.
+    let (token, parent, index) =
+        unsafe { ((*sup).local_pid_id, (*sup).parent, (*sup).index_in_parent) };
+    let completion = crate::lifetime::local_handles::current_supervisor_completion(token);
+    if let Some(completion) = &completion {
         completion.begin(cause);
     }
+    let gone = role::Ruling::Gone(ChildSlotReason::SupervisorShutdown);
+    let ruling = match u32::try_from(index) {
+        Ok(index) if !parent.is_null() => {
+            let slot = role_book::Slot::nested(index);
+            // The parent's nested role is written first, in the order a
+            // reader walks the path.
+            // SAFETY: a parent outlives its nested supervisors.
+            let parent_book = unsafe { &(*parent).book };
+            parent_book.write(
+                slot,
+                role_book::Event::EndRequested {
+                    target: role_book::Occupant::Nested {
+                        token,
+                        // SAFETY: callers keep `sup` live.
+                        book: Arc::clone(unsafe { &(*sup).book }),
+                        target: completion.map(|completion| {
+                            crate::actor_native::NativeWaitTarget {
+                                completion,
+                                actor: crate::lifetime::live_actors::ActorIncarnation::NONE,
+                            }
+                        }),
+                    },
+                    cause,
+                    budget: true,
+                },
+            );
+            parent_book
+                .read(|roles| roles.get(slot).map(role_book::RoleState::own))
+                .filter(|ruling| matches!(ruling, role::Ruling::Returning(_)))
+                .unwrap_or(gone)
+        }
+        _ => gone,
+    };
+    // SAFETY: callers keep `sup` live.
+    unsafe { &(*sup).book }.begin_ending(ruling);
 }
 
 pub(crate) fn publish_supervisor_cancellation(sup: *mut HewSupervisor) {
@@ -115,20 +155,31 @@ pub(crate) fn mark_child_spec_spent(sup: *mut HewSupervisor, identity: u64) {
         // SAFETY: callers keep `sup` live; the guard serializes this scoped
         // spec mutation with restart publication and dynamic removal.
         let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
-        if let Some(spec) = roster
+        let declined = role_book::Event::Ruled(role_book::Outcome::Declined);
+        // SAFETY: callers keep `sup` live.
+        let book = unsafe { &(*sup).book };
+        if let Some(index) = roster
             .child_specs
-            .iter_mut()
-            .find(|candidate| candidate.identity == identity)
+            .iter()
+            .position(|candidate| candidate.identity == identity)
         {
-            spec.spent = true;
-        }
-        if let Some(spec) = roster
+            roster.child_specs[index].spent = true;
+            book.write(
+                role_book::Slot::actor(u32::try_from(index).unwrap_or(u32::MAX)),
+                declined,
+            );
+        } else if let Some(index) = roster
             .child_supervisor_specs
-            .iter_mut()
-            .flatten()
-            .find(|spec| spec.identity == identity)
+            .iter()
+            .position(|spec| spec.as_ref().is_some_and(|spec| spec.identity == identity))
         {
-            spec.spent = true;
+            if let Some(spec) = roster.child_supervisor_specs[index].as_mut() {
+                spec.spent = true;
+            }
+            book.write(
+                role_book::Slot::nested(u32::try_from(index).unwrap_or(u32::MAX)),
+                declined,
+            );
         }
     }
     wake_restart_waiters(sup);
@@ -261,7 +312,6 @@ pub(crate) fn take_nested_supervisor_roster(
     let supervisors = std::mem::take(&mut roster.child_supervisors);
     let tokens = std::mem::take(&mut roster.child_supervisor_tokens);
     let specs = std::mem::take(&mut roster.child_supervisor_specs);
-    roster.child_supervisor_last.clear();
     supervisors
         .into_iter()
         .zip(tokens)
@@ -1146,12 +1196,22 @@ pub(super) fn publish_restart_snapshot(
     circuit_breaker_record_success(spec, sup_actor_id);
     if !child.is_null() {
         spec.backoff.published();
-        spec.vacated = None;
     }
     // SAFETY: the same roster guard protects child-slot mutation.
     if let Some(slot) = roster.children.get_mut(index) {
         *slot = child;
     }
+    if child.is_null() {
+        return true;
+    }
+    let slot = role_book::Slot::actor(u32::try_from(index).unwrap_or(u32::MAX));
+    // SAFETY: the caller keeps `sup` and `child` live through this publish.
+    let effects = unsafe { &(*sup).book }.write(
+        slot,
+        role_book::Event::Installed(unsafe { actor_occupant(child) }),
+    );
+    drop(roster);
+    apply_effects(sup, slot, effects);
     true
 }
 
@@ -1576,7 +1636,7 @@ pub(crate) unsafe fn restart_child_supervisor_from_spec(
             return ptr::null_mut();
         }
         // SAFETY: `new_child` is the live allocation returned by `init_fn`.
-        unsafe { s.publish_nested(index, new_child, new_token) };
+        unsafe { s.publish_nested(&(*sup).book, index, new_child, new_token) };
         if let Some(spec) = s.child_supervisor_specs[index].as_mut() {
             spec.backoff.published();
         }

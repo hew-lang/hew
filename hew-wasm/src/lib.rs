@@ -219,6 +219,15 @@ pub fn complete(source: &str, offset: usize) -> Result<String, JsValue> {
 #[wasm_bindgen]
 pub fn goto_definition(source: &str, offset: usize) -> Result<String, JsValue> {
     export_optional_json("goto_definition", || {
+        let analysis = parse_and_type_check(source);
+        if let Some(span) = analysis.type_output.as_ref().and_then(|output| {
+            let (_, resolution) = hew_analysis::identity::resolution_at(output, 0, offset)?;
+            let target = hew_analysis::identity::declaration_target(output, resolution)?;
+            (target.occurrence.module() == output.defs.root_module()).then_some(())?;
+            hew_analysis::identity::declaration_name_span(source, &analysis.parse_result, &target)
+        }) {
+            return Ok(Some(span));
+        }
         let parse_result = hew_parser::parse(source);
         let Some(word) = hew_analysis::util::word_at_offset(source, offset) else {
             return Ok(None);
@@ -2372,6 +2381,37 @@ mod tests {
                 result.starts_with('{'),
                 "non-null hover result must be a JSON object"
             );
+        }
+    }
+
+    /// A state or event written in a transition head leads to its own
+    /// declaration and renames with every use.
+    #[test]
+    fn machine_head_names_navigate_and_rename() {
+        let source = "machine Gate {\n    events {\n        Open;\n    }\n    state Closed;\n    state Opened;\n    on Open: Closed => Opened;\n    default { state }\n}\nfn main() {\n    var g: Gate = .Closed;\n    let _ = g.step(.Open);\n}\n";
+        for (head, name, declaration) in [
+            ("Open: Closed", "Open", "        Open;"),
+            ("Closed => Opened", "Closed", "state Closed"),
+        ] {
+            let at = source.find(head).unwrap() + head.find(name).unwrap();
+            let span: serde_json::Value =
+                serde_json::from_str(&ok(goto_definition(source, at))).unwrap();
+            let expected = source.find(declaration).unwrap() + declaration.find(name).unwrap();
+            assert_eq!(span["start"], expected, "{head}");
+            assert_eq!(span["end"], expected + name.len(), "{head}");
+            let edits: Vec<serde_json::Value> =
+                serde_json::from_str(&ok(rename(source, at, "Renamed"))).unwrap();
+            let mut starts: Vec<_> = edits
+                .iter()
+                .map(|edit| edit["span"]["start"].as_u64().unwrap() as usize)
+                .collect();
+            starts.sort_unstable();
+            let uses: Vec<_> = source
+                .match_indices(name)
+                .map(|(start, _)| start)
+                .filter(|start| !source[start + name.len()..].starts_with(char::is_alphanumeric))
+                .collect();
+            assert_eq!(starts, uses, "{head}");
         }
     }
 

@@ -238,6 +238,10 @@ impl std::fmt::Display for Path {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContextVariantExpr {
     pub name: Ident,
+    /// The written variant name, without the leading `.`; empty when
+    /// synthesized.
+    #[serde(default)]
+    pub name_span: Span,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record: Option<Box<ContextVariantRecord>>,
 }
@@ -1013,6 +1017,10 @@ pub enum NominalPatternPayload {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContextVariantPattern {
     pub name: Ident,
+    /// The written variant name, without the leading `.`; empty when
+    /// synthesized.
+    #[serde(default)]
+    pub name_span: Span,
     pub payload: Option<NominalPatternPayload>,
 }
 
@@ -2512,6 +2520,19 @@ pub struct MachineTransition {
     pub source_path: Vec<Ident>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub target_path: Vec<Ident>,
+    /// The span of the event name an event trigger was written with; empty
+    /// for `completion` and `always`.
+    #[serde(default)]
+    pub event_span: Span,
+    /// The span of each written source state segment: one per
+    /// `source_path` segment when qualified, else one for `source_state`.
+    /// Empty for the `_` wildcard.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source_spans: Vec<Span>,
+    /// The span of each written target state segment, as `source_spans`
+    /// describes; a contextual target's span excludes its `.`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub target_spans: Vec<Span>,
     /// True when the target state was authored in the contextual form
     /// (`=> .Variant`) rather than bare (`=> Variant`). `target_state` holds
     /// the final path component either way, so the authored spelling would otherwise

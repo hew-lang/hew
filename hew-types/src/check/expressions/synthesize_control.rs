@@ -821,7 +821,11 @@ impl Checker {
                         actual
                     }
                 };
-                self.record_context_variant_resolution(expected, context.name.name, span);
+                self.record_context_variant_resolution(
+                    expected,
+                    context.name.name,
+                    &context.name_span,
+                );
                 actual
             }
             // Lambda with expected function type — propagate param types!

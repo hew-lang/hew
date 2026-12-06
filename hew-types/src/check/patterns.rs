@@ -1427,6 +1427,7 @@ impl Checker {
                 }
                 return;
             }
+            self.record_context_variant_resolution(ty, context.name.name, &context.name_span);
             match context.payload.as_ref() {
                 None => {
                     if self

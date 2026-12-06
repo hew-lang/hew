@@ -1402,6 +1402,91 @@ pub(super) mod tests {
         assert!(hover.contains("i64"), "hover on `twice`: {hover:?}");
     }
 
+    /// A machine in an imported module shares its name, states and event
+    /// with the root's. Each file's transition heads lead to that file's own
+    /// declarations, colour as their declarations, and rename within it.
+    #[test]
+    fn machine_heads_in_same_leaf_modules_keep_their_own_identities() {
+        use crate::server::offset_range_to_lsp;
+        const MAIN: &str = "import gates.door;\n\nmachine Gate {\n    events {\n        Open;\n    }\n    state Closed;\n    state Opened;\n    on Open: Closed => Opened;\n    default { state }\n}\n\nfn main() {\n    var g: Gate = .Closed;\n    let _ = g.step(.Open);\n    var other = door.start();\n    let _ = other.step(.Open);\n}\n";
+        const DOOR: &str = "pub machine Gate {\n    events {\n        Open;\n    }\n    state Closed;\n    state Opened;\n    on Open: Closed => Opened;\n    default { state }\n}\n\npub fn start() -> Gate {\n    .Closed\n}\n";
+        let root = make_temp_workspace_dir(&[("main.hew", MAIN), ("gates/door.hew", DOOR)]);
+        let main_uri = Url::from_file_path(root.join("main.hew")).expect("absolute path");
+        let door_uri = Url::from_file_path(root.join("gates/door.hew")).expect("absolute path");
+        let documents: DashMap<Url, DocumentState> = DashMap::new();
+        documents.insert(
+            main_uri.clone(),
+            analyze_document(&main_uri, MAIN, &DashMap::new(), &[]),
+        );
+        documents.insert(
+            door_uri.clone(),
+            analyze_document(&door_uri, DOOR, &DashMap::new(), &[]),
+        );
+        for (uri, source) in [(&main_uri, MAIN), (&door_uri, DOOR)] {
+            let doc = documents.get(uri).unwrap();
+            let output = doc.type_output.as_ref().expect("checked");
+            let tokens = hew_analysis::semantic_tokens::build_semantic_tokens_with_analysis(
+                source,
+                &doc.parse_result,
+                Some(output),
+            );
+            for (head, name, declaration) in [
+                ("Open: Closed", "Open", "        Open;"),
+                ("Closed => Opened", "Closed", "state Closed"),
+                ("=> Opened", "Opened", "state Opened"),
+            ] {
+                let at = source.find(head).unwrap() + head.find(name).unwrap();
+                let (span, _) = hew_analysis::identity::resolution_at(output, 0, at)
+                    .unwrap_or_else(|| panic!("{uri:?}: no identity for {head}"));
+                assert_eq!(span.start..span.end, at..at + name.len());
+                let token = tokens.iter().find(|token| token.start == at).unwrap();
+                assert_eq!(token.token_type, hew_analysis::token_types::VARIABLE);
+                let location = super::super::navigation::identity_definition_location(
+                    uri, &doc, at, &documents,
+                )
+                .unwrap_or_else(|| panic!("{uri:?}: no definition for {head}"));
+                let expected = source.find(declaration).unwrap() + declaration.find(name).unwrap();
+                assert_eq!(&location.uri, uri, "{head}");
+                assert_eq!(
+                    location.range,
+                    offset_range_to_lsp(source, &doc.line_offsets, expected, expected + name.len()),
+                    "{head}"
+                );
+            }
+            let at = source.find("Closed =>").unwrap();
+            let edit = super::super::navigation::plan_workspace_rename(
+                uri,
+                &doc,
+                at,
+                "Shut",
+                &documents,
+                &super::super::workspace_index::WorkspaceIndex::new(),
+            )
+            .expect("a free name")
+            .expect("edits");
+            let changes = edit.changes.expect("text edits");
+            let other = if uri == &main_uri {
+                &door_uri
+            } else {
+                &main_uri
+            };
+            assert!(!changes.contains_key(other), "{uri:?}: {changes:?}");
+            let mut edits = changes[uri].clone();
+            edits.sort_by_key(|edit| edit.range.start);
+            let expected: Vec<_> = source
+                .match_indices("Closed")
+                .map(|(start, _)| {
+                    offset_range_to_lsp(source, &doc.line_offsets, start, start + "Closed".len())
+                })
+                .collect();
+            assert_eq!(
+                edits.iter().map(|edit| edit.range).collect::<Vec<_>>(),
+                expected,
+                "{uri:?}"
+            );
+        }
+    }
+
     #[test]
     fn analyze_document_checks_an_uninstantiated_confined_library() {
         const WORKER: &str = include_str!(

@@ -2,7 +2,8 @@
 
 use super::{
     Block, Builder, Expr, Hierarchy, Ident, Literal, MachineDecl, MachineEvent, MachineState,
-    MachineTrigger, MatchArm, NodeId, Pattern, Spanned, Stmt, TypeError, DISPOSITION, INPUT,
+    MachineTransitionBodyForm, MachineTrigger, MatchArm, NodeId, Pattern, Spanned, Stmt, TypeError,
+    DISPOSITION, INPUT,
 };
 
 pub(super) const EVENT: &str = "_$machine_event";
@@ -505,7 +506,13 @@ impl Builder {
             } else {
                 Vec::new()
             };
+            self.synthesized_body = matches!(
+                rule.body_form,
+                MachineTransitionBodyForm::Implicit | MachineTransitionBodyForm::PayloadShorthand
+            )
+            .then(|| rule.body.1.clone());
             let body = self.rewrite_rule_part(&rule.body, index, machine, &state, event);
+            self.synthesized_body = None;
             self.history_target = None;
             self.history_sites.clear();
             self.configuration_root = None;

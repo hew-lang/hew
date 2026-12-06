@@ -180,9 +180,15 @@ impl Parser<'_> {
                 if matches!(self.peek_at(self.pos + 1), Some(Token::Identifier(_))) =>
             {
                 self.advance(); // consume '.'
+                let name_start = self.peek_span().start;
                 let name = self.expect_ident()?;
+                let name_span = name_start..self.last_token_end;
                 let payload = self.parse_nominal_pattern_payload()?;
-                Pattern::ContextVariant(ContextVariantPattern { name, payload })
+                Pattern::ContextVariant(ContextVariantPattern {
+                    name,
+                    name_span,
+                    payload,
+                })
             }
             Some(Token::Identifier(name)) => {
                 let first = self.ident_at(name, &self.peek_span());

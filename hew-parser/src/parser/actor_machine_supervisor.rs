@@ -29,6 +29,8 @@ pub(crate) struct StatePattern {
     pub is_contextual: bool,
     /// Span of the pattern as authored, including a leading `.` when present.
     pub span: Span,
+    /// Span of each written name segment; empty for `_`.
+    pub spans: Vec<Span>,
 }
 
 impl Parser<'_> {
@@ -583,6 +585,7 @@ impl Parser<'_> {
     )]
     pub(crate) fn parse_machine_transition(&mut self) -> Option<MachineTransition> {
         let rule_start = self.peek_span().start;
+        let mut event_span = Span::default();
         let trigger = if self.eat_machine_kw("always") {
             MachineTrigger::Always
         } else {
@@ -591,7 +594,10 @@ impl Parser<'_> {
                 self.advance_contextual_keyword();
                 MachineTrigger::Completion
             } else {
-                MachineTrigger::Event(self.expect_ident()?)
+                event_span = self.peek_span().start..self.peek_span().start;
+                let event = self.expect_ident()?;
+                event_span.end = self.last_token_end;
+                MachineTrigger::Event(event)
             }
         };
 
@@ -623,6 +629,7 @@ impl Parser<'_> {
             path: target_path,
             is_contextual: target_is_contextual,
             span: target_span,
+            spans: target_spans,
         } = target;
 
         // Optional `reenter` contextual keyword (self-transition Mealy
@@ -672,6 +679,7 @@ impl Parser<'_> {
             let body_expr = if target_is_contextual {
                 Expr::ContextVariant(ContextVariantExpr {
                     name: target_state,
+                    name_span: Span::default(),
                     record: None,
                 })
             } else {
@@ -696,6 +704,7 @@ impl Parser<'_> {
             let payload = if target_is_contextual {
                 Expr::ContextVariant(ContextVariantExpr {
                     name: target_state,
+                    name_span: Span::default(),
                     record: Some(Box::new(ContextVariantRecord {
                         fields,
                         field_labels,
@@ -729,6 +738,9 @@ impl Parser<'_> {
             target_is_contextual,
             source_path: source.path,
             target_path,
+            event_span,
+            source_spans: source.spans,
+            target_spans,
             event_bindings: head_bindings,
             guard,
             body: (body, body_start..body_end),
@@ -1105,6 +1117,7 @@ impl Parser<'_> {
                 path: Vec::new(),
                 is_contextual: false,
                 span: start..self.last_token_end,
+                spans: Vec::new(),
             });
         }
         if self.peek() == Some(&Token::Dot) {
@@ -1137,20 +1150,25 @@ impl Parser<'_> {
                 );
                 return None;
             }
+            let name_start = self.peek_span().start;
             let name = self.expect_ident()?;
             return Some(StatePattern {
                 name,
                 path: Vec::new(),
                 is_contextual: true,
                 span: start..self.last_token_end,
+                spans: vec![name_start..self.last_token_end],
             });
         }
         let mut name = self.expect_ident()?;
         let mut path = vec![name];
+        let mut spans = vec![start..self.last_token_end];
         while self.peek() == Some(&Token::Dot) {
             self.advance();
+            let segment_start = self.peek_span().start;
             name = self.expect_ident()?;
             path.push(name);
+            spans.push(segment_start..self.last_token_end);
         }
         if path.len() == 1 {
             path.clear();
@@ -1160,6 +1178,7 @@ impl Parser<'_> {
             path,
             is_contextual: false,
             span: start..self.last_token_end,
+            spans,
         })
     }
 

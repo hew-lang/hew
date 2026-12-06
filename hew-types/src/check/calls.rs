@@ -856,6 +856,7 @@ impl Checker {
         // Resolve the function name first so we can route turbofish for
         // `Vec.new` before the blanket early-return for other constructors.
         let mut contextual_name = None;
+        let mut contextual_name_span = Span::default();
         let func_name = match callee {
             CallCallee::Named { name, .. } => name.to_string(),
             CallCallee::Expr(func) => match &func.0 {
@@ -869,6 +870,7 @@ impl Checker {
                         return Some(Ty::Error);
                     };
                     contextual_name = Some(context.name);
+                    contextual_name_span = context.name_span.clone();
                     format!("{owner}::{}", context.name)
                 }
                 Expr::FieldAccess { object, field } => {
@@ -937,7 +939,7 @@ impl Checker {
             self.record_context_variant_resolution(
                 &resolved_expected,
                 context_ident.name,
-                callee.span(),
+                &contextual_name_span,
             );
         }
 

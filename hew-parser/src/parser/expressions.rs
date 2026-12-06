@@ -793,8 +793,11 @@ impl Parser<'_> {
             }
             Token::Dot if self.peek_at(self.pos + 1).is_some_and(Self::is_ident_token) => {
                 self.advance();
+                let name_start = self.peek_span().start;
+                let name = self.expect_ident()?;
                 Expr::ContextVariant(ContextVariantExpr {
-                    name: self.expect_ident()?,
+                    name,
+                    name_span: name_start..self.last_token_end,
                     record: None,
                 })
             }

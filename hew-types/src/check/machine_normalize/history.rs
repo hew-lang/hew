@@ -363,6 +363,7 @@ impl Builder {
         let some = (
             Pattern::ContextVariant(ContextVariantPattern {
                 name: Ident::new("Some"),
+                name_span: self.span(),
                 payload: Some(NominalPatternPayload::Tuple(vec![binding])),
             }),
             self.span(),

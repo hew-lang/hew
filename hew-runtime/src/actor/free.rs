@@ -2939,6 +2939,32 @@ fn publish_crash_fault_record(
     unsafe { crate::supervisor::publish_crash_ruling(supervisor.cast(), child_index, actor) }
 }
 
+/// Publish a supervised crash's ruling from the frame that took `Crashing`,
+/// before it releases any caller; the terminal publication finds the record
+/// this opens.
+///
+/// # Safety
+///
+/// `actor` is live and owned by the calling crash frame.
+pub(crate) unsafe fn publish_supervised_crash_ruling(actor: *mut HewActor) {
+    // SAFETY: forwarded from this function's contract.
+    let a = unsafe { &*actor };
+    let Ok(index) = u32::try_from(a.supervisor_child_index) else {
+        return;
+    };
+    if a.supervisor.is_null() {
+        return;
+    }
+    // SAFETY: the supervisor outlives the child that names it.
+    unsafe {
+        crate::supervisor::publish_crash_ruling(
+            a.supervisor.cast(),
+            index,
+            live_actors::ActorIncarnation::from_parts(a.id, a.local_pid_id),
+        );
+    }
+}
+
 /// Retained terminal observation, published only after native state cleanup.
 #[derive(Debug)]
 pub(crate) struct TerminalNotification {

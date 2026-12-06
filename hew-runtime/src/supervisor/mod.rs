@@ -1288,7 +1288,9 @@ impl SupervisorRoster {
         self.child_supervisor_specs.push(spec);
         if !child.is_null() {
             // SAFETY: forwarded from this function's contract.
-            unsafe { self.publish_nested(book, index, child, token) };
+            // A new role holds no request to apply.
+            // SAFETY: forwarded from this function's contract.
+            let _ = unsafe { self.publish_nested(book, index, child, token) };
         }
         index
     }
@@ -1298,13 +1300,14 @@ impl SupervisorRoster {
     /// # Safety
     ///
     /// `child` is a live supervisor allocation.
+    #[must_use]
     unsafe fn publish_nested(
         &mut self,
         book: &RoleBook,
         index: usize,
         child: *mut HewSupervisor,
         token: crate::lifetime::local_handles::HewLocalPidId,
-    ) {
+    ) -> role_book::Effects {
         self.child_supervisors[index] = child;
         self.child_supervisor_tokens[index] = token;
         let occupant = role_book::Occupant::Nested {
@@ -1314,9 +1317,9 @@ impl SupervisorRoster {
             target: None,
         };
         let slot = role_book::Slot::nested(u32::try_from(index).unwrap_or(u32::MAX));
-        // A parent never brings back a nested role it ruled gone, so the
-        // install has no end to apply.
-        let _ = book.write(slot, role_book::Event::Installed(occupant));
+        // A held role request applies to the incarnation installed here; the
+        // caller ends it once the roster is unlocked.
+        book.write(slot, role_book::Event::Installed(occupant))
     }
 
     /// Declare actor role `index` in `book`, with its restart kind.

@@ -55,6 +55,8 @@ fn main() {
     let _ = cache.boom();
     stop(cache);
     restarted(cache);
+    // `restarted` returns at the ruling; `stopped` waits for the hook.
+    stopped(cache);
     println(f"after restarted: {answer(cache.get())}");
     stop(app);
     stopped(app);

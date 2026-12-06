@@ -545,19 +545,28 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
 /// Request cooperative stop through a stable actor identity.
 #[no_mangle]
 pub extern "C" fn hew_actor_stop_native(token: local_handles::HewLocalPidId) {
-    local_handles::with_current_actor(token, |actor| {
-        // SAFETY: the guard pins the actor while admission closes.
-        unsafe { crate::actor::begin_end(actor, EndCause::Stop) };
-    });
+    request_end_through(token, EndCause::Stop);
 }
 
 /// Request forceful termination through a stable actor identity.
 #[no_mangle]
 pub extern "C" fn hew_actor_terminate_native(token: local_handles::HewLocalPidId) {
-    local_handles::with_current_actor(token, |actor| {
-        // SAFETY: the guard pins the actor while cancellation is latched.
-        unsafe { crate::actor::begin_end(actor, EndCause::Terminate) };
-    });
+    request_end_through(token, EndCause::Terminate);
+}
+
+/// A role token addresses the request to the role (spec 5.10.3, rule 5); a
+/// direct handle, or `self`, to its incarnation.
+fn request_end_through(token: local_handles::HewLocalPidId, cause: EndCause) {
+    if let Some((owner, slot, local_handles::SupervisorRoleKind::Actor)) =
+        local_handles::current_actor_role_owner_slot(token)
+    {
+        crate::supervisor::role_request(owner, crate::supervisor::Slot::actor(slot), cause);
+        return;
+    }
+    if let Some(pin) = live_actors::pin_actor(token) {
+        // SAFETY: the pin keeps the actor live while its end begins.
+        unsafe { crate::actor::begin_end(pin.as_ptr(), cause) };
+    }
 }
 
 #[derive(Debug)]
@@ -725,6 +734,9 @@ pub unsafe extern "C" fn hew_actor_wait_poll(wait: *const HewNativeActorWait) ->
     // SAFETY: the unique wait owner serializes polls of its setup operation.
     unsafe { wait.imported.poll() };
     if let Some((book, slot)) = &wait.role {
+        // A wake is spent once raised: register again before reading, so the
+        // write that clears the hold is not missed.
+        book.register(&wait._waker);
         let (held, latest) = book.read(|roles| {
             roles.get(*slot).map_or((false, None), |state| {
                 (state.is_held(), state.latest().cloned())

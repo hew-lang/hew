@@ -598,7 +598,8 @@ pub(super) unsafe fn adopt_native_child(
             roots::hew_shutdown_unregister_supervisor(nested);
         }
         // SAFETY: the pin retains this fresh subtree.
-        unsafe { roster.publish_nested(&(*sup).book, index, nested, token) };
+        // A role published at construction holds no request to apply.
+        let _ = unsafe { roster.publish_nested(&(*sup).book, index, nested, token) };
         return true;
     }
     if role_kind != ROLE_KIND_ACTOR {
@@ -741,34 +742,20 @@ pub(crate) unsafe fn record_pool_extent(supervisor: *mut HewSupervisor) {
     }
 }
 
-/// Request a transition for the nested supervisor selected by a stable role.
-/// The parent notification is installed before teardown so a normal stop can
-/// refill a permanent child slot.
+/// Request the end of the nested supervisor role `slot` under `owner`,
+/// addressed to the role (spec 5.10.3, rule 5).
 #[no_mangle]
 pub extern "C" fn hew_supervisor_native_role_request(
     owner: crate::lifetime::local_handles::HewLocalPidId,
     slot: u32,
     terminate: c_int,
 ) {
-    let Some(owner_pin) = crate::lifetime::local_handles::pin_current_supervisor(owner) else {
-        return;
-    };
-    let Some(target) = nested_child_token(owner_pin.supervisor(), slot) else {
-        return;
-    };
-    let Some(child_pin) = crate::lifetime::local_handles::pin_current_supervisor(target) else {
-        return;
-    };
-    child_pin
-        .control()
-        .notify_parent_on_stop(owner_pin.control().direct_id(), slot);
-    drop(child_pin);
-    drop(owner_pin);
-    if terminate != 0 {
-        hew_supervisor_terminate_native(target);
+    let cause = if terminate != 0 {
+        crate::actor_native::EndCause::Terminate
     } else {
-        hew_supervisor_stop_native(target);
-    }
+        crate::actor_native::EndCause::Stop
+    };
+    super::role::role_request(owner, role_book::Slot::nested(slot), cause);
 }
 
 /// Observe the end a role names for `stopped` (spec 5.10.4): the most recent

@@ -390,6 +390,21 @@ pub(crate) unsafe fn begin_end(actor: *mut HewActor, cause: crate::actor_native:
     }
 }
 
+/// The first steps of [`begin_end`], which run no actor code: record `cause`
+/// on the completion and close admission. A role's book takes them under its
+/// lock when a request applies, so no reader woken by that write is admitted.
+///
+/// # Safety
+///
+/// `actor` is live throughout this call.
+pub(crate) unsafe fn close_for_end(actor: *mut HewActor, cause: crate::actor_native::EndCause) {
+    // SAFETY: forwarded from this function's contract.
+    unsafe {
+        record_end_cause(&*actor, cause);
+        close_admission(actor);
+    }
+}
+
 /// Record `cause` on the incarnation's completion. A fault that came first is
 /// recorded before it, so a stop of an actor that has already faulted is not
 /// the request its ruling follows.

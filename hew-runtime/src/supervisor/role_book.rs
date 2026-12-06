@@ -55,14 +55,6 @@ impl Occupant {
         }
     }
 
-    /// The book of the supervisor a nested role holds.
-    pub(crate) fn book(&self) -> Option<&Arc<RoleBook>> {
-        match self {
-            Self::Nested { book, .. } => Some(book),
-            Self::Actor { .. } => None,
-        }
-    }
-
     pub(crate) fn is(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Actor { actor: a, .. }, Self::Actor { actor: b, .. }) => a == b,
@@ -163,11 +155,6 @@ impl RoleState {
         self.requested
     }
 
-    /// How the last occupant ended, as its end event reported it.
-    pub(crate) fn ended(&self) -> Option<crate::monitor::TerminalMonitorReason> {
-        self.ended
-    }
-
     fn gone(&self) -> Ruling {
         Ruling::Gone(if self.nested {
             ChildSlotReason::SupervisorShutdown
@@ -233,8 +220,9 @@ pub(crate) enum Event {
     Settled(u64),
     /// The supervisor ruled the role.
     Ruled(Outcome),
-    /// A request addressed to the role (11.4).
-    Requested(EndCause),
+    /// A request addressed to the role (11.4); `budget` is whether the
+    /// supervisor's restart budget lets a running role return after it.
+    Requested { cause: EndCause, budget: bool },
     /// `target` left the slot, ending as its end event reported, if one did.
     Vacated(Occupant, Option<crate::monitor::TerminalMonitorReason>),
 }
@@ -360,12 +348,16 @@ pub(crate) fn rule(state: &mut RoleState, event: Event) -> Effects {
                 state.held = None;
             }
         },
-        Event::Requested(cause) => match state.own() {
+        Event::Requested { cause, budget } => match state.own() {
             Ruling::Gone(_) => {}
             Ruling::Live if state.occupant.is_some() => {
                 state.latest = state.occupant.as_ref().and_then(Occupant::target);
                 state.requested = true;
-                state.ruling = state.request_ruling(cause);
+                state.ruling = if budget {
+                    state.request_ruling(cause)
+                } else {
+                    state.gone()
+                };
                 effects.end = state.occupant.clone().map(|occupant| (occupant, cause));
             }
             Ruling::Returning(ChildSlotReason::BackoffDelay | ChildSlotReason::CircuitOpen) => {
@@ -493,12 +485,20 @@ impl RoleBook {
 
     /// Write `event` to `slot`, then wake the book's observers once.
     pub(crate) fn write(&self, slot: Slot, event: Event) -> Effects {
-        let effects = self
-            .roles
-            .lock_or_recover()
+        let mut roles = self.roles.lock_or_recover();
+        let effects = roles
             .get_mut(slot)
             .map(|state| rule(state, event))
             .unwrap_or_default();
+        // An incarnation a request applies to stops admitting before any
+        // reader is woken to the ruling that follows the request.
+        if let Some((Occupant::Actor { actor, .. }, cause)) = &effects.end {
+            if let Some(pin) = crate::lifetime::live_actors::pin_incarnation(*actor) {
+                // SAFETY: the pin keeps the incarnation live.
+                unsafe { crate::actor::close_for_end(pin.as_ptr(), *cause) };
+            }
+        }
+        drop(roles);
         self.wakers.notify();
         effects
     }
@@ -561,8 +561,9 @@ pub(crate) struct RoleView {
     pub(crate) latest: Option<NativeWaitTarget>,
     pub(crate) ended: Option<crate::monitor::TerminalMonitorReason>,
     pub(crate) held: bool,
-    /// The book that holds the role.
+    /// The book that holds the role, and the supervisor that keeps it.
     pub(crate) book: Arc<RoleBook>,
+    pub(crate) owner: HewLocalPidId,
 }
 
 /// Read role `slot` reached from `root` through the nested slots `path`. A hop
@@ -571,11 +572,13 @@ pub(crate) struct RoleView {
 /// `waker`, when given, is registered on every book on the way.
 pub(crate) fn view<T: crate::wake::WakeTarget + 'static>(
     root: &Arc<RoleBook>,
+    root_owner: HewLocalPidId,
     path: &[u32],
     slot: Slot,
     waker: Option<&Arc<T>>,
 ) -> Option<RoleView> {
     let mut book = Arc::clone(root);
+    let mut owner = root_owner;
     let mut over = None;
     for &hop in path {
         if let Some(waker) = waker {
@@ -586,11 +589,14 @@ pub(crate) fn view<T: crate::wake::WakeTarget + 'static>(
             let state = roles.get(Slot::nested(hop))?;
             Some((
                 state.passes_down(),
-                state.occupant_or_last()?.book().cloned(),
+                match state.occupant_or_last()? {
+                    Occupant::Nested { token, book, .. } => Some((*token, Arc::clone(book))),
+                    Occupant::Actor { .. } => None,
+                },
             ))
         })?;
         over = over.or(passes);
-        book = next?;
+        (owner, book) = next?;
     }
     if let Some(waker) = waker {
         book.register(waker);
@@ -616,6 +622,7 @@ pub(crate) fn view<T: crate::wake::WakeTarget + 'static>(
         ended,
         held,
         book,
+        owner,
     })
 }
 
@@ -651,7 +658,10 @@ mod tests {
                 taken: true,
             },
             || Event::Settled(9),
-            || Event::Requested(EndCause::Stop),
+            || Event::Requested {
+                cause: EndCause::Stop,
+                budget: true,
+            },
             || Event::Faulted {
                 target: ActorIncarnation::from_parts(1, HewLocalPidId::INVALID),
                 record: 3,
@@ -725,9 +735,15 @@ mod tests {
                 returns: true,
             },
         );
-        assert!(rule(&mut state, Event::Requested(EndCause::Stop))
-            .end
-            .is_none());
+        assert!(rule(
+            &mut state,
+            Event::Requested {
+                cause: EndCause::Stop,
+                budget: true,
+            }
+        )
+        .end
+        .is_none());
         assert!(state.is_held());
         rule(&mut state, Event::Ruled(Outcome::Restart));
         rule(&mut state, Event::Vacated(actor(1), None));
@@ -752,7 +768,13 @@ mod tests {
                     returns: true,
                 },
             );
-            rule(&mut state, Event::Requested(EndCause::Stop));
+            rule(
+                &mut state,
+                Event::Requested {
+                    cause: EndCause::Stop,
+                    budget: true,
+                },
+            );
             let effects = rule(
                 &mut state,
                 Event::Ruled(Outcome::Delay(ChildSlotReason::BackoffDelay)),
@@ -770,7 +792,13 @@ mod tests {
             &mut state,
             Event::Ruled(Outcome::Delay(ChildSlotReason::CircuitOpen)),
         );
-        let effects = rule(&mut state, Event::Requested(EndCause::Stop));
+        let effects = rule(
+            &mut state,
+            Event::Requested {
+                cause: EndCause::Stop,
+                budget: true,
+            },
+        );
         assert!(effects.cancel_restart);
         assert_eq!(state.own(), GONE);
     }
@@ -804,7 +832,13 @@ mod tests {
             "a fault whose strategy takes the role passes down"
         );
         rule(&mut state, Event::Settled(7));
-        rule(&mut state, Event::Requested(EndCause::Terminate));
+        rule(
+            &mut state,
+            Event::Requested {
+                cause: EndCause::Terminate,
+                budget: true,
+            },
+        );
         assert!(state.is_held());
         let effects = rule(&mut state, Event::Settled(8));
         assert_eq!(
@@ -821,7 +855,13 @@ mod tests {
     #[test]
     fn a_live_request_ends_the_occupant() {
         let mut state = installed(false);
-        let effects = rule(&mut state, Event::Requested(EndCause::Stop));
+        let effects = rule(
+            &mut state,
+            Event::Requested {
+                cause: EndCause::Stop,
+                budget: true,
+            },
+        );
         assert_eq!(effects.end.map(|(_, cause)| cause), Some(EndCause::Stop));
         assert_eq!(state.own(), RESTARTING, "a permanent role returns");
         rule(&mut state, Event::Vacated(actor(1), None));

@@ -1912,6 +1912,13 @@ unsafe fn finish_failed_resume(
         let _ = unsafe { crate::coro_exec::abandon_resuming_after_crash(a) };
     }
 
+    // The crash's ruling is published before the fallback releases the caller,
+    // so a request that follows the reply finds the role returning.
+    if took_crashing {
+        // SAFETY: this frame owns the crashing actor.
+        unsafe { crate::actor::publish_supervised_crash_ruling(actor) };
+    }
+
     // If the handler did not already deposit its reply, send the empty crash
     // fallback so the waiting `hew_actor_ask` caller resolves to `Err` rather
     // than deadlocking. Done before publishing `Crashed` so the channel-count

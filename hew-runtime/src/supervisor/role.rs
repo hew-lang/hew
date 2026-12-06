@@ -191,6 +191,7 @@ fn read_role(
         .ok_or(Ruling::Gone(ChildSlotReason::SupervisorShutdown))?;
     role_book::view(
         &root.book,
+        root.token,
         &path,
         Slot {
             index: slot,
@@ -419,6 +420,52 @@ pub(crate) fn apply_effects(sup: *mut HewSupervisor, slot: Slot, effects: role_b
         // SAFETY: callers keep `sup` live.
         unsafe { cancel_armed_restart(sup, slot.index) };
     }
+}
+
+/// Request the end of role `slot` under `owner` (spec 5.10.3, rule 5): the
+/// request is addressed to the role, not to whichever incarnation holds it
+/// now. A running role ends now; a role on its way back holds the request for
+/// the incarnation that returns; a role waiting out a delay settles it at
+/// once; a gone role, or one whose owner above is ending or being replaced,
+/// takes nothing.
+pub(crate) fn role_request(
+    owner: crate::lifetime::local_handles::HewLocalPidId,
+    slot: Slot,
+    cause: crate::actor_native::EndCause,
+) {
+    let Ok(view) = read_role(owner, slot.index, slot.nested, None) else {
+        return;
+    };
+    if view.ruling != view.own {
+        return;
+    }
+    let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(view.owner) else {
+        return;
+    };
+    let sup = pin.supervisor();
+    let budget = slot.nested || {
+        // SAFETY: the pin keeps `sup` and its roster live.
+        let roster = unsafe { &(*sup).roster }.lock_or_recover();
+        roster
+            .child_specs
+            .get(slot.index as usize)
+            // SAFETY: as above.
+            .is_some_and(|spec| unsafe { budget_allows(sup, &roster, spec) })
+    };
+    let effects = view
+        .book
+        .write(slot, role_book::Event::Requested { cause, budget });
+    if slot.nested {
+        if let Some((Occupant::Nested { token, .. }, _)) = &effects.end {
+            if let Some(child) = crate::lifetime::local_handles::pin_current_supervisor(*token) {
+                // A role stop refills a permanent role: the parent hears of it.
+                child
+                    .control()
+                    .notify_parent_on_stop(pin.control().direct_id(), slot.index);
+            }
+        }
+    }
+    apply_effects(sup, slot, effects);
 }
 
 /// End the occupant a held role request applies to.

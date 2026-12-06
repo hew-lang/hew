@@ -1718,12 +1718,18 @@ pub(crate) unsafe fn restart_child_supervisor_from_spec(
             return ptr::null_mut();
         }
         // SAFETY: `new_child` is the live allocation returned by `init_fn`.
-        unsafe { s.publish_nested(&(*sup).book, index, new_child, new_token) };
+        let effects = unsafe { s.publish_nested(&(*sup).book, index, new_child, new_token) };
         if let Some(spec) = s.child_supervisor_specs[index].as_mut() {
             spec.backoff.published();
         }
         debug_assert_eq!(s.child_supervisors.len(), s.child_supervisor_tokens.len());
         debug_assert_eq!(s.child_supervisors.len(), s.child_supervisor_specs.len());
+        drop(guard);
+        apply_effects(
+            sup,
+            role_book::Slot::nested(u32::try_from(index).unwrap_or(u32::MAX)),
+            effects,
+        );
     }
 
     // `old_token` and `new_token` are always distinct here: `local_pid_id` is

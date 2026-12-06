@@ -675,10 +675,16 @@ impl NativePublication {
                     (*child).index_in_parent = *index;
                     roots::hew_shutdown_unregister_supervisor(child);
 
-                    roster.publish_nested(&(*sup).book, *index, child, token);
+                    let effects = roster.publish_nested(&(*sup).book, *index, child, token);
                     if let Some(spec) = roster.child_supervisor_specs[*index].as_mut() {
                         spec.backoff.published();
                     }
+                    drop(roster);
+                    super::role::apply_effects(
+                        sup,
+                        role_book::Slot::nested(u32::try_from(*index).unwrap_or(u32::MAX)),
+                        effects,
+                    );
                     true
                 }
             }

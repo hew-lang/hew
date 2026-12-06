@@ -362,7 +362,7 @@ fn stop_detached_nested_supervisor(
         // live until the deferred stop reclaims it.
         request_supervisor_shutdown(child);
         // SAFETY: the claim above is the unique teardown authority.
-        unsafe { finish_claimed_supervisor(child, false, teardown, true) };
+        unsafe { finish_claimed_supervisor(child, false, teardown) };
     }
 }
 

@@ -412,9 +412,9 @@ unsafe extern "C-unwind" fn stop_probe_dispatch(
 /// `hew_actor_stop` discarded that `bool` (`let _ = ...`). Under memory
 /// pressure a Running actor therefore never observed its own stop. Latching
 /// an atomic bool has no such window, and this test proves it by poisoning
-/// the mailbox allocator across the whole `hew_actor_stop` call.
+/// the mailbox allocator across the whole `hew_actor_terminate` call.
 #[test]
-fn stop_of_running_actor_is_observed_even_when_node_allocation_fails() {
+fn terminate_of_running_actor_is_observed_even_when_node_allocation_fails() {
     let _guard = crate::runtime_test_guard();
     let _scheduler = NativeSchedulerGuard::new();
 
@@ -452,15 +452,15 @@ fn stop_of_running_actor_is_observed_even_when_node_allocation_fails() {
 
     // Poison the allocator for the whole stop. `fail_mailbox_alloc_on_nth`
     // is thread-local and arms the NEXT allocation on THIS thread, which is
-    // the thread `hew_actor_stop` runs on.
+    // the thread `hew_actor_terminate` runs on.
     let alloc_trap = mailbox::fail_mailbox_alloc_on_nth(0);
     // SAFETY: actor is live and Running.
-    unsafe { hew_actor_stop(actor) };
-    // Still armed => `hew_actor_stop` allocated nothing at all. The old
+    unsafe { hew_actor_terminate(actor) };
+    // Still armed => `hew_actor_terminate` allocated nothing at all. The old
     // sentinel path would have consumed this and then dropped the request.
     assert!(
         mailbox::mailbox_alloc_failure_still_armed(),
-        "hew_actor_stop must not allocate; the injected failure must survive it"
+        "hew_actor_terminate must not allocate; the injected failure must survive it"
     );
     drop(alloc_trap);
 
@@ -1229,8 +1229,7 @@ unsafe extern "C-unwind" fn drain_trap_on_stop_dispatch(
 ) -> *mut c_void {
     DRAIN_TRAP_ON_STOP_STARTED.store(true, Ordering::Release);
     // Hold in Running until the test's release thread observes that
-    // drain_actors has called hew_actor_stop (the shutdown system message is
-    // queued). This prevents the dispatch from finishing before the stop is
+    // drain_actors has requested the stop. This prevents the dispatch from finishing before the stop is
     // requested, which would let the actor transition Running→Idle→Stopped
     // instead of crashing mid-drain and yield Drained rather than
     // Incomplete{crashed}.
@@ -5234,7 +5233,7 @@ fn logical_fault_allocation_does_not_publish_an_actor_crash() {
 }
 
 #[test]
-fn stop_queued_continuation_latches_cancellation() {
+fn terminate_queued_continuation_latches_cancellation() {
     let (actor, mailbox) = make_stop_test_actor(HewActorState::Runnable);
     // SAFETY: this fixture owns both allocations. The parked pointer is
     // only a presence marker; no scheduler runs or dereferences it.
@@ -5246,7 +5245,7 @@ fn stop_queued_continuation_latches_cancellation() {
             crate::internal::types::ContTag::Parked as i32,
             Ordering::Release,
         );
-        hew_actor_stop(actor);
+        hew_actor_terminate(actor);
         assert!(mailbox::mailbox_stop_requested(mailbox));
         assert_eq!(
             (*actor).actor_state.load(Ordering::Acquire),
@@ -5798,17 +5797,17 @@ fn close_then_stop_runnable_actor_requests_no_shutdown() {
 }
 
 #[test]
-fn stop_running_actor_latches_the_stop_flag_without_enqueueing() {
+fn terminate_running_actor_latches_the_stop_flag_without_enqueueing() {
     let (actor, mailbox) = make_stop_test_actor(HewActorState::Running);
 
     // SAFETY: actor/mailbox pointers are valid for the duration of the test.
     unsafe {
-        hew_actor_stop(actor);
+        hew_actor_terminate(actor);
         assert!(
             mailbox::mailbox_stop_requested(mailbox),
             "stopping a Running actor must latch the out-of-band stop flag"
         );
-        hew_actor_stop(actor);
+        hew_actor_terminate(actor);
         assert!(
             mailbox::mailbox_stop_requested(mailbox),
             "the latch is idempotent — a repeated stop leaves it set"
@@ -5824,7 +5823,7 @@ fn stop_running_actor_latches_the_stop_flag_without_enqueueing() {
 }
 
 #[test]
-fn close_then_stop_running_actor_latches_the_stop_flag() {
+fn close_then_terminate_running_actor_latches_the_stop_flag() {
     let (actor, mailbox) = make_stop_test_actor(HewActorState::Running);
 
     // SAFETY: actor/mailbox pointers are valid for the duration of the test.
@@ -5840,13 +5839,13 @@ fn close_then_stop_running_actor_latches_the_stop_flag() {
             "close must mark the mailbox closed before stop is requested"
         );
 
-        hew_actor_stop(actor);
+        hew_actor_terminate(actor);
         assert!(
             mailbox::mailbox_stop_requested(mailbox),
             "stop after close must still latch the stop for a running actor"
         );
 
-        hew_actor_stop(actor);
+        hew_actor_terminate(actor);
         assert!(
             mailbox::mailbox_stop_requested(mailbox),
             "repeated stop after close is idempotent"
@@ -6192,15 +6191,11 @@ fn drain_actors_crashed_during_drain_reports_crashed() {
     // Trap-on-stop actor should begin running before drain starts.
     wait_until(|| DRAIN_TRAP_ON_STOP_STARTED.load(Ordering::Acquire));
 
-    // Release the dispatch spin only once drain_actors has actually called
-    // hew_actor_stop AND the out-of-band stop has been latched on the
-    // mailbox. `hew_actor_stop` stores that flag with Release ordering as
-    // its last act on the Running branch, so observing it means the next
-    // loop-top check will take the stop and the actor goes Running→Crashed
-    // (the trap fires on stop) rather than Running→Idle→Stopped. Waiting on
-    // this real condition removes the timing bet: under load a fixed sleep
-    // could elapse before drain reached stop, releasing the dispatch while
-    // the actor was still Idle-bound and yielding Drained.
+    // Release the dispatch spin only once drain_actors has requested the
+    // stop, which closes the actor's admission first. The actor then faults
+    // inside its still-running turn rather than finishing it, so the drain
+    // finds it Crashed. Waiting on this real condition removes the timing bet
+    // a fixed sleep would make.
     //
     // SAFETY: the actor and its mailbox outlive the joined release thread.
     let mailbox_addr = unsafe { (*actor).mailbox } as usize;
@@ -6208,7 +6203,7 @@ fn drain_actors_crashed_during_drain_reports_crashed() {
         let mb = mailbox_addr as *mut HewMailbox;
         // SAFETY: `mb` is the live actor's mailbox; it stays valid until
         // the test joins this thread and frees the actor below.
-        while !unsafe { mailbox::mailbox_stop_requested(mb) } {
+        while !unsafe { mailbox::mailbox_is_closed(mb) } {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         DRAIN_TRAP_ON_STOP_RELEASE.store(true, Ordering::Release);

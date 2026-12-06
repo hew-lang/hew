@@ -346,8 +346,8 @@ impl TestActor {
         unsafe { hew_runtime::actor::hew_actor_terminate(self.ptr) }
     }
 
-    /// Stop the actor immediately (enqueues a system stop message, closes
-    /// the mailbox).
+    /// Stop the actor gracefully: admission closes, and its running turn and
+    /// queued messages finish first.
     pub fn stop(&self) {
         // SAFETY: hew_actor_stop is documented as idempotent + safe to call
         // from any thread.

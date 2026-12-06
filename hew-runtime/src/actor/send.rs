@@ -423,6 +423,10 @@ unsafe fn request_stop(actor: *mut HewActor) {
     {
         return;
     }
+    // SAFETY: as above; admission is closed.
+    if unsafe { end_idle_without_workers(actor) } {
+        return;
+    }
     if a.actor_state
         .compare_exchange(
             HewActorState::Idle as i32,
@@ -478,53 +482,31 @@ pub(crate) unsafe fn request_turn_cancel(actor: *mut HewActor) -> bool {
     true
 }
 
-/// Legacy forceful stop entry used by existing runtime teardown until native
-/// lifecycle lowering switches all callers to explicit stop or terminate.
+/// Request a graceful actor stop without waiting for release: the C ABI form
+/// of [`begin_end`] with `EndCause::Stop`.
 ///
 /// # Safety
 /// `actor` must be a live actor pointer returned by a spawn function.
 #[no_mangle]
 pub unsafe extern "C" fn hew_actor_stop(actor: *mut HewActor) {
-    cabi_guard!(actor.is_null());
-    // SAFETY: caller keeps the actor and its mailbox live.
+    // SAFETY: forwarded from this function's contract.
+    unsafe { begin_end(actor, crate::actor_native::EndCause::Stop) };
+}
+
+/// An idle actor whose end no worker can run ends here: a runtime without
+/// workers, or one whose workers have stopped. True when it ended.
+///
+/// # Safety
+/// `actor` must be a live actor pointer returned by a spawn function, with its
+/// admission already closed.
+unsafe fn end_idle_without_workers(actor: *mut HewActor) -> bool {
+    if crate::driver::active() || crate::platform::executor::actor_progress_available() {
+        return false;
+    }
+    // SAFETY: the caller keeps the actor and its mailbox live.
     let a = unsafe { &*actor };
-    record_end_cause(a, crate::actor_native::EndCause::Stop);
-    // SAFETY: as above.
-    unsafe { close_admission(actor) };
-    let mb = a.mailbox.cast::<HewMailbox>();
-    if a.native
-        .as_ref()
-        .is_some_and(|native| native.cancel_construction(crate::fault::HEW_FAULT_CANCELLED))
-    {
-        return;
-    }
-    // SAFETY: actor and mailbox are one live allocation.
-    if unsafe { try_terminalize_idle_actor(actor, a, mb, true) } {
-        return;
-    }
-    let state = a.actor_state.load(Ordering::Acquire);
-    let queued_continuation =
-        state == HewActorState::Runnable as i32 && crate::coro_exec::has_live_parked_cont(a);
-    if state != HewActorState::Running as i32
-        && state != HewActorState::Suspended as i32
-        && !queued_continuation
-    {
-        return;
-    }
-    // SAFETY: a live actor owns this mailbox; the flag cancels its active turn.
-    unsafe { mailbox::mailbox_request_stop(mb) };
-    if a.actor_state.load(Ordering::Acquire) == HewActorState::Suspended as i32
-        && a.actor_state
-            .compare_exchange(
-                HewActorState::Suspended as i32,
-                HewActorState::Runnable as i32,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .is_ok()
-    {
-        crate::resume::sched_enqueue(actor);
-    }
+    // SAFETY: as above; admission is closed.
+    unsafe { try_terminalize_idle_actor(actor, a, a.mailbox.cast::<HewMailbox>(), true) }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -579,6 +561,10 @@ unsafe fn request_terminate(actor: *mut HewActor) {
     }
     crate::actor_native::cleanup::cancel_stop_hook(a);
 
+    // SAFETY: as above; admission is closed.
+    if unsafe { end_idle_without_workers(actor) } {
+        return;
+    }
     if a.actor_state
         .compare_exchange(
             HewActorState::Idle as i32,

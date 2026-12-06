@@ -715,12 +715,17 @@ impl PendingGroupRestart {
     /// Whether none is still stopping.
     fn advance_stops(&mut self) -> bool {
         self.stopping.retain_mut(|stop| {
+            if stop.left() {
+                // A stall left the child behind: it is never freed.
+                return false;
+            }
             if !stop.poll() {
                 return true;
             }
             if !stop.child().is_null() {
-                // SAFETY: the group owns this detached, terminal incarnation.
-                unsafe { actor::hew_actor_free(stop.child()) };
+                // SAFETY: the group owns this detached, terminal incarnation;
+                // the runtime frees it once its last holder lets go.
+                unsafe { actor::release_ended_actor(stop.child()) };
             }
             false
         });
@@ -1377,8 +1382,6 @@ impl SupervisorRoster {
 
 /// Supervisor managing a set of child actors.
 pub struct HewSupervisor {
-    /// Runtime authority that owns this allocation's stable handle control.
-    runtime: crate::platform::executor::RuntimeHandle,
     /// Exact local-handle authority retained until supervisor teardown drains.
     handles: *const crate::lifetime::local_handles::LocalHandles,
     /// Direct stable identity for this exact supervisor allocation.
@@ -1529,13 +1532,10 @@ impl RestartTimerControl {
         }
     }
 
-    /// Wait until no delayed restart still borrows the supervisor. Called
-    /// after [`Self::cancel`], whose timers each let go on their own.
-    fn wait_until_drained(&self) {
-        let mut state = self.state.lock_or_recover();
-        while state.pending != 0 {
-            state = self.changed.wait_or_recover(state);
-        }
+    /// Whether no delayed restart still borrows the supervisor. After
+    /// [`Self::cancel`] its timers each let go on their own, raising an edge.
+    pub(super) fn is_drained(&self) -> bool {
+        self.state.lock_or_recover().pending == 0
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1667,6 +1667,8 @@ impl Drop for RestartTimerLease {
         debug_assert_eq!(state.pending, state.records.len());
         self.control.changed.notify_all();
         drop(state);
+        // A teardown may be waiting for this borrow to end.
+        crate::program_end::idle_edge();
         run_restart_timer_released_hook_for_test();
     }
 }
@@ -1821,16 +1823,11 @@ mod native_test_hooks {
     }
 
     thread_local! {
-        pub(super) static FAIL_OWNED_DEFERRED_SUPERVISOR_SPAWN: Cell<bool> = const { Cell::new(false) };
         pub(super) static FAIL_NEXT_SUPERVISOR_ACCESS_CLOSE: Cell<bool> = const { Cell::new(false) };
     }
 
     pub(super) fn take_fail_next_supervisor_access_close() -> bool {
         FAIL_NEXT_SUPERVISOR_ACCESS_CLOSE.with(|slot| slot.replace(false))
-    }
-
-    pub(super) fn should_fail_owned_deferred_supervisor_spawn() -> bool {
-        FAIL_OWNED_DEFERRED_SUPERVISOR_SPAWN.with(Cell::get)
     }
 
     /// Test-only: make the next delayed-restart arm refuse, as a failed timer
@@ -1862,10 +1859,6 @@ mod native_test_hooks {
         false
     }
     #[inline]
-    pub(super) fn should_fail_owned_deferred_supervisor_spawn() -> bool {
-        false
-    }
-    #[inline]
     pub(super) fn should_fail_delayed_restart_arm() -> bool {
         false
     }
@@ -1877,14 +1870,12 @@ use native_test_hooks::{
     install_restart_timer_released_hook_for_test, install_supervisor_access_hook_for_test,
     install_supervisor_close_hook_for_test, install_supervisor_teardown_hook_for_test,
     SupervisorTestHookGuard, FAIL_DELAYED_RESTART_ARM, FAIL_NEXT_SUPERVISOR_ACCESS_CLOSE,
-    FAIL_OWNED_DEFERRED_SUPERVISOR_SPAWN,
 };
 use native_test_hooks::{
     run_dynamic_child_reserved_hook_for_test, run_restart_spec_snapshot_hook_for_test,
     run_restart_timer_released_hook_for_test, run_supervisor_access_hook_for_test,
     run_supervisor_close_hook_for_test, run_supervisor_teardown_hook_for_test,
-    should_fail_delayed_restart_arm, should_fail_owned_deferred_supervisor_spawn,
-    take_fail_next_supervisor_access_close,
+    should_fail_delayed_restart_arm, take_fail_next_supervisor_access_close,
 };
 
 /// Close admission immediately; the teardown claim retains allocation ownership
@@ -2286,13 +2277,6 @@ struct DeferredFree(*mut HewActor);
 // SAFETY: `HewActor` is `Send`; the pointer is exclusively owned by the
 // receiving thread after the supervisor nulls its copy.
 unsafe impl Send for DeferredFree {}
-
-/// Wrapper to stop an exhausted child supervisor off the scheduler thread.
-#[derive(Clone, Copy, Debug)]
-struct DeferredSupervisorStop(*mut HewSupervisor);
-// SAFETY: ownership is transferred to the background thread after the parent
-// replaces its slot with a fresh child supervisor.
-unsafe impl Send for DeferredSupervisorStop {}
 
 // ---------------------------------------------------------------------------
 // Internal helpers
@@ -2920,7 +2904,7 @@ fn stop_and_maybe_escalate(sup: *mut HewSupervisor, record: FaultRecord) -> Faul
         // SAFETY: callers keep the allocation live for these scalar reads.
         let (token_owned, token) = unsafe { ((*sup).token_owned, (*sup).local_pid_id) };
         if token_owned {
-            let _ = stop_local_supervisor(token, true);
+            let _ = stop_local_supervisor(token);
         }
         return FaultRuling::Unrecovered;
     }
@@ -2929,37 +2913,6 @@ fn stop_and_maybe_escalate(sup: *mut HewSupervisor, record: FaultRecord) -> Faul
     } else {
         FaultRuling::Unrecovered
     }
-}
-
-fn stop_owned_deferred_supervisor(
-    deferred: DeferredSupervisorStop,
-    teardown: crate::lifetime::local_handles::SupervisorTeardownLease,
-) {
-    // SAFETY: the claimed supervisor and its owning runtime remain live until
-    // this teardown lease is released; leave that runtime before releasing it.
-    let context = unsafe { crate::platform::executor::enter_runtime((*deferred.0).runtime) };
-    // SAFETY: teardown ownership was claimed by the caller before this thread
-    // was spawned, so this background thread is the unique destructor.
-    unsafe { stop_supervisor_owned(deferred.0, &teardown) };
-    drop(context);
-    drop(teardown);
-}
-
-fn spawn_owned_deferred_supervisor_stop(
-    sup: *mut HewSupervisor,
-    teardown: crate::lifetime::local_handles::SupervisorTeardownLease,
-) -> bool {
-    if sup.is_null() {
-        return true;
-    }
-
-    if should_fail_owned_deferred_supervisor_spawn() {
-        return false;
-    }
-
-    crate::platform::executor::schedule_deferred_supervisor_stop(sup, teardown, |sup, teardown| {
-        stop_owned_deferred_supervisor(DeferredSupervisorStop(sup), teardown);
-    })
 }
 
 /// Free a batch of stopped siblings on a background thread during a restart and
@@ -2976,46 +2929,6 @@ fn spawn_deferred_restart_free(deferred: Vec<DeferredFree>) {
         return;
     }
     crate::platform::executor::defer_actor_free(deferred.into_iter().map(|d| d.0).collect());
-}
-
-fn current_actor_supervisor(current: *mut HewActor) -> *mut HewSupervisor {
-    if current.is_null() {
-        return ptr::null_mut();
-    }
-
-    // SAFETY: `current` is the live actor currently dispatched on this thread.
-    unsafe {
-        if !(*current).supervisor.is_null() {
-            return (*current).supervisor.cast::<HewSupervisor>();
-        }
-        let Some(sys_dispatch) = (*current).sys_dispatch else {
-            return ptr::null_mut();
-        };
-        if std::ptr::fn_addr_eq(sys_dispatch, supervisor_sys_dispatch as HewSysDispatchFn)
-            && !(*current).state.is_null()
-        {
-            return (*current).state.cast::<HewSupervisor>();
-        }
-    }
-    ptr::null_mut()
-}
-
-fn current_thread_owns_supervisor_tree(sup: *mut HewSupervisor) -> bool {
-    if sup.is_null() {
-        return false;
-    }
-
-    let current = actor::hew_actor_self();
-    let mut current_sup = current_actor_supervisor(current);
-    while !current_sup.is_null() {
-        if current_sup == sup {
-            return true;
-        }
-        // SAFETY: the current actor keeps each supervisor on its ancestry chain
-        // alive until this dispatch/terminate callback unwinds.
-        current_sup = unsafe { (*current_sup).parent };
-    }
-    false
 }
 
 /// Retain a nested supervisor's completion among `sup`'s retiring children,

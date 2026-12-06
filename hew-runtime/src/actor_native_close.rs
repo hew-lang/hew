@@ -5,7 +5,7 @@ use crate::internal::types::HewActorState;
 use crate::lifetime::{live_actors, local_handles};
 use crate::util::MutexExt;
 use crate::wake::{HewWaker, OwnedWaker, ReadinessRegistrations};
-use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// What a native actor allocation owns for its turns and terminal cleanup:
@@ -203,6 +203,10 @@ pub struct NativeActorCompletion {
     /// escalates it, or 0 when no end was requested before a fault. The
     /// role's ruling follows it (spec 5.10.3, rule 1).
     request: AtomicU8,
+    /// A stall left the incarnation behind (spec 5.10.1, `Left`): its cleanup
+    /// waits on what cannot arrive, its waiters are released, and it is never
+    /// freed.
+    left: AtomicBool,
 }
 
 /// Why an incarnation's end began (spec 5.10.1). A requested end stores it
@@ -308,6 +312,27 @@ impl NativeActorCompletion {
         self.phase.load(Ordering::Acquire) == 2
     }
 
+    /// Whether the incarnation was left behind by a stall.
+    pub(crate) fn is_left(&self) -> bool {
+        self.left.load(Ordering::Acquire)
+    }
+
+    /// Whether a waiter for this end may go on: it finished, or a stall left
+    /// it behind.
+    pub(crate) fn is_settled(&self) -> bool {
+        self.is_finished() || self.is_left()
+    }
+
+    /// A stall leaves the incarnation behind: release every waiter for its
+    /// end. Its cleanup is not taken from it, so it is never freed.
+    pub(crate) fn leave(&self) {
+        if self.left.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.ready.finish();
+        crate::program_end::idle_edge();
+    }
+
     /// How this actor incarnation ended, once its terminal cleanup publishes
     /// the end.
     pub(crate) fn end(&self) -> Option<crate::monitor::TerminalMonitorReason> {
@@ -353,7 +378,7 @@ impl NativeActorCompletion {
     /// caller keeps the waker and checks [`Self::is_finished`] afterwards.
     pub(crate) fn wake_on_finish(&self, waker: &Arc<OwnedWaker>) {
         self.ready.register(waker);
-        if self.is_finished() {
+        if self.is_settled() {
             self.ready.unregister(waker);
         }
     }
@@ -666,7 +691,7 @@ pub unsafe extern "C" fn hew_actor_wait_poll(wait: *const HewNativeActorWait) ->
     // SAFETY: the unique wait owner serializes polls of its setup operation.
     unsafe { wait.imported.poll() };
     match &wait.completion {
-        Some(completion) if completion.phase.load(Ordering::Acquire) != 2 => 0,
+        Some(completion) if !completion.is_settled() => 0,
         Some(completion) if completion.code.load(Ordering::Relaxed) != 0 => 2,
         _ => 1,
     }
@@ -906,6 +931,8 @@ mod tests {
         }
 
         let _rt = crate::runtime_test_guard();
+        // Workers run the published teardown; this thread only requests it.
+        crate::scheduler::init_real_scheduler_for_test();
         let entered = Arc::new(std::sync::Barrier::new(2));
         let release = Arc::new(std::sync::Barrier::new(2));
         let drops = Arc::new(AtomicUsize::new(0));
@@ -971,6 +998,8 @@ mod tests {
             assert_eq!(hew_actor_wait_poll(completed), 1);
             hew_actor_wait_free(completed);
         }
+        crate::scheduler::hew_sched_shutdown();
+        crate::scheduler::hew_runtime_cleanup();
     }
 
     #[cfg(not(target_arch = "wasm32"))]

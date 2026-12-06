@@ -627,7 +627,7 @@ pub unsafe extern "C" fn hew_supervisor_remove_child(
     // Stop and free the extracted actor after releasing the roster lock.
     if !child.is_null() {
         // SAFETY: child pointer is valid.
-        unsafe { actor::hew_actor_stop(child) };
+        unsafe { actor::begin_end(child, crate::actor_native::EndCause::Stop) };
         // SAFETY: child was stopped.
         unsafe { actor::hew_actor_free(child) };
     }
@@ -998,7 +998,7 @@ pub unsafe extern "C" fn hew_supervisor_set_child_state_clone(
 ///
 /// Config-buffer ownership: the supervisor adopts `config` ONCE (the first
 /// non-null registration) and frees it EXACTLY ONCE at teardown
-/// (`stop_supervisor_owned`). Subsequent registrations with the same pointer are
+/// (its published teardown). Subsequent registrations with the same pointer are
 /// idempotent; a conflicting non-null pointer is a codegen ABI error (one config
 /// buffer per supervisor). The thunk only ever READS `config`.
 ///

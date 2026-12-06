@@ -184,7 +184,7 @@ pub(super) unsafe fn discard_native_result(
     unsafe {
         if kind == ROLE_KIND_SUPERVISOR {
             retain_nested_completion(sup, token);
-            stop_local_supervisor(token, true);
+            stop_local_supervisor(token);
         } else if let Some(pin) = crate::lifetime::live_actors::pin_actor(token) {
             // The unadopted actor stays runtime-owned: the runtime frees it
             // once the stop below finishes its terminal cleanup.
@@ -192,7 +192,7 @@ pub(super) unsafe fn discard_native_result(
                 retain_child_completion(sup, completion);
             }
             // SAFETY: the pin keeps the actor live across the stop request.
-            actor::hew_actor_stop(pin.as_ptr());
+            actor::begin_end(pin.as_ptr(), crate::actor_native::EndCause::Stop);
         }
     }
 }
@@ -511,7 +511,7 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_take(
                 crate::fault::hew_fault_drop(op_fault);
             }
             if result != HewLocalPidId::INVALID {
-                super::lifecycle::stop_local_supervisor(result, true);
+                super::lifecycle::stop_local_supervisor(result);
                 local_handles::hew_actor_handle_release(result);
             }
             return HewLocalPidId::INVALID;
@@ -1294,6 +1294,7 @@ mod tests {
                 assert_eq!(destroyed.load(Ordering::Acquire), 0);
                 drop(pin);
                 hew_supervisor_stop(parent);
+                crate::supervisor::lifecycle::tests::wait_for_published_stops();
                 assert_eq!(destroyed.load(Ordering::Acquire), 1);
                 assert_eq!(dropped.load(Ordering::Acquire), 1);
             }
@@ -1399,6 +1400,7 @@ mod tests {
                 },
             )));
             hew_supervisor_stop(parent);
+            crate::supervisor::lifecycle::tests::wait_for_published_stops();
             assert!(!crate::shutdown::is_supervisor_registered_for_test(parent));
             assert_eq!(destroyed.load(Ordering::Acquire), 1);
             assert_eq!(dropped.load(Ordering::Acquire), 1);

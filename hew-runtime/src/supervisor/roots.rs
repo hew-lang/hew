@@ -118,6 +118,16 @@ pub(crate) struct TakenSupervisorRoot {
 }
 
 impl TakenSupervisorRoot {
+    /// The taken allocation, as an identity only.
+    pub(crate) fn supervisor(&self) -> *mut HewSupervisor {
+        self.supervisor
+    }
+
+    /// Whether the taken root holds a teardown lease of its own.
+    pub(crate) fn holds_lease(&self) -> bool {
+        self.teardown.is_some()
+    }
+
     /// Stop the taken root. Once the roots lock is released, a token stop
     /// that already claimed teardown may free the allocation at any moment,
     /// so the claim is taken through the control read under the lock and the
@@ -166,14 +176,4 @@ pub(crate) fn take_supervisor_roots() -> Vec<TakenSupervisorRoot> {
             })
             .collect()
     })
-}
-
-/// Stop roots in reverse registration order while the process driver can
-/// still resume suspended child construction and terminal hooks.
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn stop_registered_supervisors() -> bool {
-    for root in take_supervisor_roots().into_iter().rev() {
-        let _ = root.stop();
-    }
-    with_supervisor_roots(|roots| roots.is_empty())
 }

@@ -229,16 +229,6 @@ fn supervisor() {
             destroyed.fetch_add(1, Ordering::SeqCst);
         }
         assert_eq!(destroyed.load(Ordering::SeqCst), 1);
-        // A distinct, unreclaimed allocation exercises failed ownership handoff.
-        let retry = crate::pin_state::PinState::new();
-        assert!(retry.begin_close());
-        assert!(retry.claim_teardown());
-        retry.release_teardown();
-        assert!(
-            !retry.try_pin(),
-            "lifecycle: teardown rollback reopened supervisor admission"
-        );
-        assert!(retry.claim_teardown());
     });
 }
 

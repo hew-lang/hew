@@ -125,6 +125,36 @@ pub(crate) unsafe fn retire_terminal_runtime_actor(actor: &HewActor) {
     unsafe { live_actors::finish_retirement(raw) };
 }
 
+/// Hand a supervised incarnation whose end has finished back to the runtime,
+/// which frees it once its last lifetime reference is released: a pin held by
+/// a caller, or the activation that published the end. A supervisor's stop
+/// runs as scheduled work, so it never waits for those holders here.
+///
+/// # Safety
+///
+/// `actor` is a detached supervised incarnation whose terminal cleanup has
+/// finished, owned by the caller, which does not use it afterwards.
+pub(crate) unsafe fn release_ended_actor(actor: *mut HewActor) {
+    // SAFETY: the caller owns the live allocation.
+    let a = unsafe { &*actor };
+    live_actors::mark_runtime_owned(a);
+    if !live_actors::begin_retirement(a) {
+        return;
+    }
+    // SAFETY: its terminal cleanup has finished, and it is still tracked.
+    unsafe { prepare_quiescent_actor_for_cleanup(actor) };
+    if !live_actors::untrack_actor(actor) {
+        live_actors::abandon_retirement(a);
+        return;
+    }
+    // SAFETY: retiring and untracked; with no holder left this owner frees
+    // it here, holding no lock its teardown takes.
+    if unsafe { live_actors::finish_retirement_in_place(actor) } {
+        // SAFETY: as above.
+        unsafe { reclaim_retired_actor(actor) };
+    }
+}
+
 /// Free a retired actor whose last lifetime reference was just released.
 ///
 /// # Safety
@@ -206,7 +236,12 @@ pub(crate) fn abandon_parked_activation(a: &HewActor) {
         // A checked turn owns scoped work that may still be cleaning up. Its
         // scheduler activation must cancel and drain before reclaiming it.
         // SAFETY: the caller keeps this actor live throughout teardown.
-        unsafe { hew_actor_stop(std::ptr::from_ref(a).cast_mut()) };
+        unsafe {
+            crate::actor::begin_end(
+                std::ptr::from_ref(a).cast_mut(),
+                crate::actor_native::EndCause::Terminate,
+            );
+        }
         return;
     }
     if !crate::coro_exec::has_live_parked_cont(a) {
@@ -1164,7 +1199,7 @@ unsafe fn hew_actor_free_inner(actor: *mut HewActor) -> c_int {
 mod native_drain {
     use super::{
         actor_free_state_is_quiescent, decide_finalize_by_latch, finalize_quiescent_actor_cleanup,
-        hew_actor_stop, lifetime_quiescent, live_actors, prepare_quiescent_actor_for_cleanup, ptr,
+        lifetime_quiescent, live_actors, prepare_quiescent_actor_for_cleanup, ptr,
         scrub_actor_relationships_after_pin_drain, ActorId, DrainOutcome, DrainOutcomeRepr,
         FinalizeDecision, HashSet, HewActor, HewActorState, Ordering,
     };
@@ -1330,7 +1365,7 @@ mod native_drain {
 
             // SAFETY: `pin` was acquired while actor_id was tracked and keeps the
             // allocation live across this raw-pointer stop operation.
-            unsafe { hew_actor_stop(actor) };
+            unsafe { crate::actor::begin_end(actor, crate::actor_native::EndCause::Stop) };
             pending.push((actor_id, actor));
             // Release exactly after the last unvalidated raw-pointer dereference.
             // Later state/cleanup work acquires a fresh exact-pointer pin.
@@ -3482,7 +3517,7 @@ pub extern "C" fn hew_actor_self_stop() {
         // Checked turns must cancel and release their scoped work first.
         // SAFETY: this is the current, exclusively owned actor activation.
         unsafe {
-            hew_actor_stop(actor);
+            crate::actor::begin_end(actor, crate::actor_native::EndCause::Terminate);
             crate::actor_native::cancel_checked_turn(a);
         }
         return;

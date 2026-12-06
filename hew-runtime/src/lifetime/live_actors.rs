@@ -1176,6 +1176,19 @@ pub(crate) unsafe fn finish_retirement(actor: *mut HewActor) {
     }
 }
 
+/// Publish retirement once the actor is untracked, for an owner that frees it
+/// itself when no reference remains. True when none does; otherwise the last
+/// reference's release frees it.
+///
+/// # Safety
+///
+/// `actor` is live, retiring and no longer tracked.
+pub(crate) unsafe fn finish_retirement_in_place(actor: *mut HewActor) -> bool {
+    // SAFETY: the caller keeps the retiring allocation live.
+    let word = unsafe { &(*actor).send_pin_count };
+    word.fetch_and(!LIFETIME_RUNTIME, Ordering::AcqRel) & LIFETIME_REFS == 0
+}
+
 /// RAII guard holding one lifetime reference to a pinned actor.
 pub(crate) struct ActorPin(*mut HewActor);
 

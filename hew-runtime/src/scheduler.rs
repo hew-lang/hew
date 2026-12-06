@@ -886,8 +886,8 @@ fn teardown_workers(
     for parker in &sched.parkers {
         parker.notify_one();
     }
-    // A teardown thread waiting on a child hands its tree back once no
-    // worker can run the child.
+    // Parked teardowns run on this thread to their next wait, where each one
+    // that cannot finish without a worker hands its tree back.
     crate::program_end::idle_edge();
 
     loop {
@@ -1084,10 +1084,6 @@ pub(crate) fn quiesce_before_exit_status_read() {
     quiesce_until(SHUTDOWN_QUIESCE_TIMEOUT, || {
         !crate::exit_status::has_unsettled_faults()
     });
-}
-
-pub(crate) fn shutdown_requested() -> bool {
-    get_scheduler().is_some_and(|sched| sched.shutdown.load(Ordering::Acquire))
 }
 
 /// Spin a synchronous waiter outside the worker pool within its adaptive
@@ -6392,21 +6388,21 @@ mod tests {
     static STOP_ON_RESUME_TERMINATED: AtomicU64 = AtomicU64::new(0);
 
     /// A resume outline that models the reported race: the continuation is
-    /// executing in `Running` when another thread calls `hew_actor_stop` (which
+    /// executing in `Running` when another thread calls `hew_actor_terminate` (which
     /// observes `Running` and latches the out-of-band flag), and then hits
     /// another await. It leaves the frame's resume slot non-null, so
     /// `hew_cont_poll` reports `Pending` and the executor would re-park it.
     ///
     /// Latching from inside the outline is the deterministic single-threaded
     /// equivalent of the concurrent stop: the actor is `Running` at exactly the
-    /// instant `hew_actor_stop` reads its state, which is the only interleaving
+    /// instant `hew_actor_terminate` reads its state, which is the only interleaving
     /// in which the flag is taken.
     unsafe extern "C-unwind" fn stop_during_resume_outline(_frame: *mut std::ffi::c_void) {
         let actor = STOP_ON_RESUME_ACTOR.swap(ptr::null_mut(), Ordering::AcqRel);
         if !actor.is_null() {
             // SAFETY: the actor is live for the duration of the activation that
             // is driving this resume.
-            unsafe { crate::actor::hew_actor_stop(actor) };
+            unsafe { crate::actor::hew_actor_terminate(actor) };
         }
     }
 
@@ -6421,7 +6417,7 @@ mod tests {
     /// when a live parked continuation is present, so the loop-top stop-latch
     /// check is on the fresh-dispatch path only — a resumed activation never
     /// reaches it. Before this fix, a continuation that was `Running` when
-    /// `hew_actor_stop` latched and then returned `Pending` was CAS'd back to
+    /// `hew_actor_terminate` latched and then returned `Pending` was CAS'd back to
     /// `Suspended` with `stop_requested` still set: if the awaited operation
     /// never woke again the actor never reached `Stopped` and never ran its
     /// terminate callback, and every later wake took the same
@@ -6435,7 +6431,7 @@ mod tests {
     /// uncovered.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn stop_latched_during_resume_terminates_a_reparking_continuation() {
+    fn terminate_latched_during_resume_ends_a_reparking_continuation() {
         let sched = NoWorkerSchedulerForTest::install();
         STOP_ON_RESUME_TERMINATED.store(0, Ordering::Release);
 
@@ -6483,13 +6479,13 @@ mod tests {
         assert_eq!(
             actor.actor_state.load(Ordering::Acquire),
             HewActorState::Stopped as i32,
-            "a stop latched during the resume must drive the actor terminal, \
-             not leave it Suspended with the request stranded"
+            "a termination latched during the resume must drive the actor \
+             terminal, not leave it Suspended with the request stranded"
         );
         assert_eq!(
             STOP_ON_RESUME_TERMINATED.load(Ordering::Acquire),
-            1,
-            "the terminate callback must run exactly once"
+            0,
+            "a termination ends the actor without its stop hook"
         );
         assert!(
             actor.suspended_cont.load(Ordering::Acquire).is_null(),
@@ -6603,9 +6599,9 @@ mod tests {
             "the suspend edge transferred the caller's reply channel to the actor slot"
         );
 
-        // Out-of-band stop: latches, CASes Suspended → Runnable, and enqueues.
+        // Termination: latches, CASes Suspended → Runnable, and enqueues.
         // SAFETY: the actor is live and owned by this test.
-        unsafe { crate::actor::hew_actor_stop(actor_ptr) };
+        unsafe { crate::actor::hew_actor_terminate(actor_ptr) };
         // Drive the activation the stop queued (no workers under this guard).
         // A worker dequeues before it activates; the dequeue releases the
         // queue entry's pin lease on this allocation.

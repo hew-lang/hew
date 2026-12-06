@@ -41,9 +41,8 @@ impl ChildStop {
     /// Begin stopping `child`, detached from its slot: `stop: 0s` cuts it at
     /// once, as does a supervisor stop that already terminates; otherwise its
     /// running turn and queued requests finish first, within the child's own
-    /// `stop:` bound and the bound its supervisor's stop inherits. A
-    /// worker-less runtime stops it synchronously, as no queued request could
-    /// run there. `group` names the group restart the stop belongs to, and
+    /// `stop:` bound and the bound its supervisor's stop inherits. `group`
+    /// names the group restart the stop belongs to, and
     /// `waker` is woken when the bound passes.
     ///
     /// # Safety
@@ -71,10 +70,7 @@ impl ChildStop {
         };
         // SAFETY: as above.
         let groups = unsafe { record_stop_origin(child, group, stop.control.clone()) };
-        if !crate::platform::executor::actor_progress_available() {
-            // SAFETY: as above.
-            unsafe { actor::hew_actor_stop(child) };
-        } else if stop_ns == 0 {
+        if stop_ns == 0 {
             stop.cut = true;
             // SAFETY: as above.
             unsafe { actor::begin_end(child, crate::actor_native::EndCause::Bound) };
@@ -143,7 +139,14 @@ impl ChildStop {
     /// Running yet is not finished either.
     pub(super) fn finished(&self) -> bool {
         self.completion.as_ref().map_or_else(
-            || actor_is_supervisor_quiescent(self.child),
+            || {
+                // SAFETY: the holder owns the detached child until its stop
+                // ends.
+                let child = unsafe { &*self.child };
+                actor_is_supervisor_quiescent(self.child)
+                    && !(child.terminate_called.load(Ordering::Acquire)
+                        && !child.terminate_finished.load(Ordering::Acquire))
+            },
             |completion| completion.is_finished(),
         )
     }
@@ -156,9 +159,17 @@ impl ChildStop {
             && (self.bound.elapsed.load(Ordering::Acquire) || self.terminating())
     }
 
+    /// Whether a stall left the child behind: its cleanup can never finish,
+    /// so the child is never freed.
+    pub(super) fn left(&self) -> bool {
+        self.completion
+            .as_ref()
+            .is_some_and(|completion| completion.is_left())
+    }
+
     /// Whether a poll would find the stop further on.
     pub(super) fn can_advance(&self) -> bool {
-        self.finished() || self.overran()
+        self.finished() || self.left() || self.overran()
     }
 
     /// Take the stop as far as it goes: cut it when it is due, and report
@@ -178,31 +189,13 @@ impl ChildStop {
         self.finished()
     }
 
-    /// Whether a stall could still cut this stop.
-    pub(super) fn can_stall(&self) -> bool {
-        !self.cut && !self.child.is_null() && !self.finished()
-    }
-
-    /// A stall: cut a graceful stop whose hook waits on work that cannot
-    /// arrive. False when there is nothing left to cut.
-    pub(super) fn stall(&mut self) -> bool {
-        if !self.can_stall() {
-            return false;
-        }
-        self.cut_for(crate::actor_native::EndCause::Stall);
-        true
-    }
-
     /// A worker-less runtime finishes a stop begun while workers ran at once:
-    /// nothing else will run the actor's remaining turns.
+    /// nothing else will run the actor's remaining turns, so it is cut.
     pub(super) fn finish_now(&mut self) {
         if self.child.is_null() || self.finished() {
             return;
         }
-        self.cut = true;
-        self.disarm();
-        // SAFETY: the holder owns the detached, unfinished child.
-        unsafe { actor::hew_actor_stop(self.child) };
+        self.cut_for(crate::actor_native::EndCause::Terminate);
     }
 
     fn cut_for(&mut self, cause: crate::actor_native::EndCause) {

@@ -28,22 +28,6 @@ pub(crate) fn claim_supervisor_teardown(
     control.claim_teardown()
 }
 
-pub(crate) fn release_supervisor_teardown(sup: *mut HewSupervisor) {
-    if sup.is_null() {
-        return;
-    }
-    // SAFETY: only used to roll back a failed deferred-spawn attempt while the
-    // supervisor is still live and owned by the caller.
-    let (handles, token) = unsafe { ((*sup).handles, (*sup).local_pid_id) };
-    if handles.is_null() {
-        return;
-    }
-    // SAFETY: the live allocation keeps its runtime authority installed.
-    if let Some(control) = (unsafe { &*handles }).supervisor_control_for_raw(token, sup) {
-        control.release_teardown();
-    }
-}
-
 pub(crate) fn request_supervisor_shutdown(sup: *mut HewSupervisor) {
     if sup.is_null() {
         return;
@@ -185,10 +169,6 @@ pub(super) unsafe fn return_supervisor_to_runtime_cleanup(sup: *mut HewSuperviso
     // SAFETY: a live supervisor's runtime authority outlives its control.
     let control = unsafe { handles.as_ref() }
         .and_then(|handles| handles.supervisor_control_for_raw(token, sup));
-    // A parent stop waiting on this tree no longer waits for its owner.
-    if let Some(control) = control.as_deref() {
-        control.leave_behind();
-    }
     // SAFETY: the deferred owner still holds the live supervisor allocation.
     if unsafe { (*sup).parent.is_null() } {
         // Publish the handback before the root is back: a stop that takes the
@@ -259,6 +239,7 @@ pub(crate) unsafe fn claim_nested_supervisor_for_detach(
     true
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn take_nested_supervisor_roster(
     sup: *mut HewSupervisor,
 ) -> Vec<(
@@ -361,8 +342,8 @@ pub(crate) enum TeardownPoll {
 ///
 /// Each wait ends on an edge its owner raises, never on a clock: a stop hook
 /// or a resource's close takes as long as it needs. The teardown returns at
-/// each wait, so the driver runs it beside the program rather than beneath
-/// it, and a thread drives it with [`drive_teardown`].
+/// each wait; a [`TeardownTask`] runs it as scheduled work, beside the
+/// program rather than beneath it.
 pub(crate) struct SupervisorTeardown {
     sup: *mut HewSupervisor,
     teardown: crate::lifetime::local_handles::SupervisorTeardownLease,
@@ -445,7 +426,7 @@ impl SupervisorTeardown {
         let self_actor = unsafe { (*sup).self_actor };
         if !self_actor.is_null() {
             // SAFETY: the self actor lives as long as its supervisor.
-            unsafe { actor::hew_actor_stop(self_actor) };
+            unsafe { actor::begin_end(self_actor, crate::actor_native::EndCause::Stop) };
         }
         Self {
             sup,
@@ -490,7 +471,7 @@ impl SupervisorTeardown {
         match &self.stage {
             Stage::SelfActor => self.self_actor_quiescent(),
             Stage::Constructor(group) => group.readiness.is_ready() || group.stops_can_advance(),
-            Stage::Pins(access) => !access.control.has_pins(),
+            Stage::Pins(access) => !access.control.has_pins() && self.restart_timers_drained(),
             Stage::Children | Stage::Done => true,
             Stage::Nested {
                 teardown,
@@ -507,97 +488,11 @@ impl SupervisorTeardown {
         }
     }
 
-    /// Nothing can wake what the teardown waits for. The stall cancels every
-    /// handler turn parked where nothing can wake it, and the teardown waits
-    /// again. When nothing more can be cancelled, a stuck stop hook is
-    /// terminated, and a child whose cleanup still waits after that is left in
-    /// its slot for runtime cleanup while its siblings stop. So is a retiring
-    /// incarnation, such as a nested tree that another stop left behind; while
-    /// that stop still drives the tree, it recovers the stall there. False
-    /// when what the teardown waits for is not a child.
-    pub(crate) fn stalled(&mut self) -> bool {
-        match &mut self.stage {
-            Stage::Stopping { stop, index } => {
-                if let Some(_escalation) = crate::program_end::report_stop_stall() {
-                    if !stop.stall() {
-                        store_child_slot(self.sup, *index, stop.child());
-                        self.left_child = true;
-                        self.stage = Stage::Children;
-                    }
-                }
-                true
-            }
-            // A sibling the interrupted group restart still stops: a stuck
-            // stop hook is cut, and one whose cleanup still waits after that
-            // is left with the roster for runtime cleanup while the other
-            // children stop.
-            Stage::Constructor(group)
-                if group.construction.is_none() && !group.stopping.is_empty() =>
-            {
-                if let Some(_escalation) = crate::program_end::report_stop_stall() {
-                    if group.stopping.iter().any(child_stop::ChildStop::can_stall) {
-                        for stop in &mut group.stopping {
-                            stop.stall();
-                        }
-                    } else {
-                        let mut left = PendingGroupRestart::new(self.sup);
-                        left.stopping = std::mem::take(&mut group.stopping);
-                        // SAFETY: the claim keeps `sup` live.
-                        unsafe { &(*self.sup).roster }
-                            .lock_or_recover()
-                            .pending_group_restart = Some(left);
-                        self.left_child = true;
-                    }
-                }
-                true
-            }
-            Stage::Nested {
-                teardown: Some(nested),
-                ..
-            } => nested.stalled(),
-            // Another stop drives the nested tree and recovers its stall.
-            Stage::Nested {
-                teardown: None,
-                control: Some(control),
-                ..
-            } if control.teardown_under_way() => true,
-            Stage::Nested { teardown: None, .. } | Stage::Retiring => {
-                if let Some(_escalation) = crate::program_end::report_stop_stall() {
-                    // SAFETY: the claim keeps `sup` live.
-                    unsafe { &(*self.sup).roster }
-                        .lock_or_recover()
-                        .retiring_children
-                        .retain(|pending| pending.is_finished());
-                    self.left_child = true;
-                }
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// Whether the teardown waits on a nested tree that another stop drives.
-    fn waits_on_another_stop(&self) -> bool {
-        match &self.stage {
-            Stage::Nested {
-                teardown: Some(nested),
-                ..
-            } => nested.waits_on_another_stop(),
-            Stage::Nested {
-                teardown: None,
-                control: Some(control),
-                ..
-            } => control.teardown_under_way(),
-            _ => false,
-        }
-    }
-
-    /// The teardown can never finish: report the stall and hand the tree back
-    /// to runtime cleanup, which frees what is left once the workers stop.
-    pub(crate) fn give_up(&mut self) -> bool {
-        crate::program_end::report_stop_stall();
-        set_last_error("supervisor teardown waits on work that cannot arrive");
-        self.hand_back()
+    /// Whether no delayed restart still borrows the supervisor. Its timers
+    /// saw the cancellation and each lets go on its own, raising an edge.
+    fn restart_timers_drained(&self) -> bool {
+        // SAFETY: the claim keeps `sup` and its timer control live.
+        unsafe { &(*self.sup).restart_timers }.is_drained()
     }
 
     fn control(&self) -> &Arc<crate::lifetime::local_handles::SupervisorControl> {
@@ -620,7 +515,7 @@ impl SupervisorTeardown {
             .lock_or_recover()
             .retiring_children
             .iter()
-            .all(|completion| completion.is_finished())
+            .all(|completion| completion.is_settled())
     }
 
     fn step(&mut self, stage: Stage) -> Move {
@@ -665,12 +560,12 @@ impl SupervisorTeardown {
                     return Move::Wait(Stage::Pins(access), false);
                 }
                 request_supervisor_shutdown(self.sup);
-                self.access = Some(access);
                 // A delayed restart may still hold a raw borrow. Its timer saw
-                // the cancellation above and lets go without the program's
-                // help.
-                // SAFETY: the claim keeps `sup` and its timer control live.
-                unsafe { &(*self.sup).restart_timers }.wait_until_drained();
+                // the cancellation and lets go without the program's help.
+                if !self.restart_timers_drained() {
+                    return Move::Wait(Stage::Pins(access), false);
+                }
+                self.access = Some(access);
                 self.children = self.collect_children();
                 Move::To(Stage::Children)
             }
@@ -689,11 +584,19 @@ impl SupervisorTeardown {
             } => self.step_nested(teardown, control, completion, escalated),
             Stage::Stopping { mut stop, index } => {
                 let due = stop.can_advance();
+                if stop.left() {
+                    // A stall left the child behind: it stays in its slot for
+                    // runtime cleanup while its siblings stop.
+                    store_child_slot(self.sup, index, stop.child());
+                    self.left_child = true;
+                    return Move::To(Stage::Children);
+                }
                 if !stop.poll() {
                     return Move::Wait(Stage::Stopping { stop, index }, due);
                 }
-                // SAFETY: the child's completion has finished all state release.
-                unsafe { actor::hew_actor_free(stop.child()) };
+                // SAFETY: the child's completion has finished all state
+                // release; the runtime frees it once its last holder lets go.
+                unsafe { actor::release_ended_actor(stop.child()) };
                 Move::To(Stage::Children)
             }
             Stage::Retiring => {
@@ -907,11 +810,12 @@ impl SupervisorTeardown {
         let mut s = unsafe { Box::from_raw(self.sup) }; // ALLOCATOR-PAIRING: GlobalAlloc
         if !s.self_actor.is_null() {
             // SAFETY: self_actor was stopped and waited for; it is no longer
-            // dispatching and now only needs final pointer cleanup and free.
+            // dispatching. Its state is this allocation, so it is detached
+            // before the runtime frees the actor once its last holder lets go.
             unsafe {
                 (*s.self_actor).state = ptr::null_mut();
                 (*s.self_actor).state_size = 0;
-                actor::hew_actor_free(s.self_actor);
+                actor::release_ended_actor(s.self_actor);
             }
             s.self_actor = ptr::null_mut();
         }
@@ -990,85 +894,134 @@ impl SupervisorTeardown {
     }
 }
 
-/// Run a teardown to its end on this thread: a deferred teardown thread, or a
-/// caller that waits for the stop it requested.
-pub(crate) fn drive_teardown(stop: SupervisorTeardown) -> bool {
-    if crate::driver::active() {
-        return drive_on_driver(stop);
+/// A supervisor's teardown run as scheduled work (spec 5.10.5): a worker runs
+/// it on the threaded runtime, and the driver as one of its participants. It
+/// runs until its first wait, then parks until the program moves, so the
+/// stop request returns at once and whatever waits for the stop waits on the
+/// tree's completion like any other wait. A parked teardown is a waiter: the
+/// idle point recovers a stall in what it stops.
+pub(crate) struct TeardownTask {
+    ready: crate::wake::scheduled::ReadyState,
+    stop: Mutex<Option<SupervisorTeardown>>,
+}
+
+impl TeardownTask {
+    /// Publish `stop` to run. A runtime without workers runs it here, to its
+    /// end or to the wait it can never leave, where it hands the tree back to
+    /// runtime cleanup.
+    pub(crate) fn publish(stop: SupervisorTeardown) {
+        let task = Arc::new(Self {
+            ready: crate::wake::scheduled::ReadyState::queued(),
+            stop: Mutex::new(Some(stop)),
+        });
+        task.schedule();
     }
-    let stop = Arc::new(Mutex::new(stop));
-    // A teardown thread waiting here wakes nothing until what it waits for
-    // ends.
-    #[cfg(not(target_arch = "wasm32"))]
-    let _blocked = {
-        let stop = Arc::clone(&stop);
-        crate::shutdown::HostBlocked::enter(move || stop.lock_or_recover().can_advance())
-    };
-    loop {
-        let edge = crate::program_end::EdgeSample::take();
-        let mut guard = stop.lock_or_recover();
-        match guard.poll() {
-            TeardownPoll::Done(complete) => return complete,
-            TeardownPoll::Waiting { moved: true } => {
-                drop(guard);
-                // What it waits for changed without an edge of its own.
-                crate::program_end::idle_edge();
-                continue;
+
+    fn schedule(self: Arc<Self>) {
+        if crate::driver::active() {
+            crate::driver::publish_work(self);
+        } else if crate::platform::executor::actor_progress_available() {
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::scheduler::enqueue_work(self);
+        } else {
+            self.run_here();
+        }
+    }
+
+    /// No worker can run what the teardown waits for: take it as far as it
+    /// goes, then give what is left back to runtime cleanup.
+    fn run_here(&self) {
+        if !self.ready.try_begin() {
+            return;
+        }
+        let mut guard = self.stop.lock_or_recover();
+        if let Some(mut stop) = guard.take() {
+            loop {
+                match stop.poll() {
+                    TeardownPoll::Done(_) => break,
+                    TeardownPoll::Waiting { moved: true } => {}
+                    TeardownPoll::Waiting { moved: false } if stop.can_advance() => {}
+                    TeardownPoll::Waiting { moved: false } => {
+                        set_last_error("supervisor teardown outlived its scheduler");
+                        stop.hand_back();
+                        break;
+                    }
+                }
             }
-            TeardownPoll::Waiting { moved: false } => {}
         }
-        if crate::platform::executor::shutdown_requested() {
+        drop(guard);
+        let _ = self.ready.finish(true);
+    }
+}
+
+impl crate::wake::scheduled::ReadyWork for TeardownTask {
+    fn poll(self: Arc<Self>) {
+        if !self.ready.try_begin() {
+            return;
+        }
+        loop {
+            // Sampled before the look, so an edge raised while it looks wakes
+            // it again.
+            let edge = crate::program_end::EdgeSample::take();
+            let outcome = {
+                let mut guard = self.stop.lock_or_recover();
+                let outcome = guard.as_mut().map(SupervisorTeardown::poll);
+                if matches!(outcome, None | Some(TeardownPoll::Done(_))) {
+                    *guard = None;
+                }
+                outcome
+            };
+            match outcome {
+                None | Some(TeardownPoll::Done(_)) => {
+                    let _ = self.ready.finish(true);
+                    return;
+                }
+                // What it waits for changed without an edge of its own.
+                Some(TeardownPoll::Waiting { moved: true }) => continue,
+                Some(TeardownPoll::Waiting { moved: false }) => {
+                    if self.ready.finish(false) {
+                        // Notified while it looked: look again.
+                        self.ready.begin();
+                        continue;
+                    }
+                    crate::program_end::park_until_edge(self, edge);
+                    return;
+                }
+            }
+        }
+    }
+}
+
+impl crate::program_end::EdgeWaiter for TeardownTask {
+    fn wake(self: Arc<Self>) {
+        if self.ready.notify() {
+            self.schedule();
+        }
+    }
+}
+
+impl Drop for TeardownTask {
+    fn drop(&mut self) {
+        // A scheduler that shut down with the task still queued: the tree
+        // goes back to runtime cleanup.
+        if let Some(mut stop) = self.stop.get_mut().ok().and_then(Option::take) {
             set_last_error("supervisor teardown outlived its scheduler");
-            return guard.hand_back();
-        }
-        drop(guard);
-        if !crate::program_end::stop_stalled() {
-            edge.wait(None);
-            continue;
-        }
-        let mut guard = stop.lock_or_recover();
-        let elsewhere = guard.waits_on_another_stop();
-        if !elsewhere && !guard.can_advance() && !guard.stalled() {
-            return guard.give_up();
-        }
-        drop(guard);
-        if elsewhere {
-            // That stop recovers the stall, and what it does raises an edge.
-            edge.wait(None);
+            stop.hand_back();
         }
     }
 }
 
-/// Drive a teardown on the driver's thread. A stop hook that waits on the
-/// program runs beside it, as the driver's other participants do.
-fn drive_on_driver(mut stop: SupervisorTeardown) -> bool {
-    loop {
-        match stop.poll() {
-            TeardownPoll::Done(complete) => return complete,
-            TeardownPoll::Waiting { moved: true } => continue,
-            TeardownPoll::Waiting { moved: false } => {}
-        }
-        if crate::driver::advance_program(|| !stop.can_advance()) == crate::driver::Advance::Recheck
-        {
-            continue;
-        }
-        if !stop.can_advance() && !stop.stalled() {
-            return stop.give_up();
-        }
-    }
-}
-
-/// Tear `sup` down on this thread and reclaim it.
+/// Begin `sup`'s teardown as scheduled work and return.
 ///
 /// # Safety
 ///
 /// The caller holds `sup`'s teardown claim and hands it the live allocation.
-pub(crate) unsafe fn stop_supervisor_owned(
+pub(crate) unsafe fn publish_teardown(
     sup: *mut HewSupervisor,
-    teardown: &crate::lifetime::local_handles::SupervisorTeardownLease,
-) -> bool {
+    teardown: crate::lifetime::local_handles::SupervisorTeardownLease,
+) {
     // SAFETY: forwarded from the caller.
-    drive_teardown(unsafe { SupervisorTeardown::new(sup, teardown.clone()) })
+    TeardownTask::publish(unsafe { SupervisorTeardown::new(sup, teardown) });
 }
 
 /// Restart a child from its spec, returning the new actor pointer.
@@ -1195,7 +1148,7 @@ unsafe fn discard_unpublished_restart(child: *mut HewActor) {
     // SAFETY: the child was freshly spawned but never published in a roster
     // slot, so this thread is its only lifecycle owner.
     unsafe {
-        actor::hew_actor_stop(child);
+        actor::begin_end(child, crate::actor_native::EndCause::Stop);
         let _ = actor::hew_actor_free(child);
     }
 }
@@ -1626,7 +1579,7 @@ pub(crate) unsafe fn restart_child_supervisor_from_spec(
     // whether there was a previous child to retire at all.
     if !old_child.is_null() {
         retain_nested_completion(sup, old_token);
-        stop_local_supervisor(old_token, true);
+        stop_local_supervisor(old_token);
     }
 
     new_child

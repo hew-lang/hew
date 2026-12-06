@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::sync::{Condvar, MutexGuard, OnceLock};
 
 use crate::activation::SchedulerQueueEntry;
-use crate::lifetime::local_handles::{LocalHandles, SupervisorTeardownLease};
+use crate::lifetime::local_handles::LocalHandles;
 use crate::metrics::MetricsState;
 use crate::monitor::MonitorState;
 use crate::runtime_id::RuntimeId;
@@ -48,26 +48,7 @@ impl RuntimeHandle {
     pub(crate) fn as_raw(self) -> *const crate::runtime::RuntimeInner {
         self.0
     }
-
-    /// Enter this handle's runtime on the current thread.
-    ///
-    /// # Safety
-    /// `self` must point to a live [`crate::runtime::RuntimeInner`] for the
-    /// lifetime of the returned guard.
-    #[inline]
-    pub(crate) unsafe fn enter(self) -> RuntimeContextGuard {
-        // SAFETY: forwarded from caller contract.
-        RuntimeContextGuard(unsafe { crate::runtime::enter(&*self.0) })
-    }
 }
-
-pub(crate) struct RuntimeContextGuard(
-    #[expect(
-        dead_code,
-        reason = "guard restores thread-local runtime selection on drop"
-    )]
-    crate::runtime::EnterGuard,
-);
 
 pub(crate) struct ExternalIngressPermit(
     #[expect(
@@ -164,11 +145,6 @@ pub(crate) fn send_abandoned_by_shutdown() -> bool {
 }
 
 #[inline]
-pub(crate) fn shutdown_requested() -> bool {
-    crate::scheduler::shutdown_requested()
-}
-
-#[inline]
 pub(crate) fn actor_progress_available() -> bool {
     crate::scheduler::actor_progress_available()
 }
@@ -257,29 +233,6 @@ pub(crate) fn defer_single_actor_free(actor: *mut crate::actor::HewActor) -> std
     }
 }
 
-pub(crate) fn schedule_deferred_supervisor_stop(
-    sup: *mut crate::supervisor::HewSupervisor,
-    teardown: SupervisorTeardownLease,
-    work: impl FnOnce(*mut crate::supervisor::HewSupervisor, SupervisorTeardownLease) + Send + 'static,
-) -> bool {
-    if crate::driver::active() {
-        crate::driver::publish_supervisor_stop(crate::supervisor::QueuedSupervisorStop {
-            supervisor: sup,
-            root_unregistered: false,
-            teardown,
-        });
-        return true;
-    }
-    let sup_addr = sup as usize;
-    let spawned = spawn_deferred_thread("deferred-sup-stop", move || {
-        work(sup_addr as *mut crate::supervisor::HewSupervisor, teardown);
-    });
-    if !spawned {
-        eprintln!("hew: warning: failed to spawn deferred supervisor-stop thread");
-    }
-    spawned
-}
-
 pub(crate) fn output_drainer_running(drain_entry: fn()) -> bool {
     static DRAINER: OnceLock<bool> = OnceLock::new();
     if crate::runtime::rt_current_opt().is_none() {
@@ -355,6 +308,29 @@ pub(crate) fn program_work_remains() -> bool {
 #[inline]
 pub(crate) fn program_can_progress() -> bool {
     crate::shutdown::can_progress()
+}
+
+/// Close outside admission before the stop order begins.
+#[inline]
+pub(crate) fn close_stop_admission() {
+    crate::shutdown::close_stop_admission();
+}
+
+/// Whether no spawn or wake is still publishing work.
+#[inline]
+pub(crate) fn program_quiet() -> bool {
+    crate::shutdown::runtime_is_quiet()
+}
+
+/// Grows whenever the program moves: a driver pick, or a turn scheduled,
+/// parked or ended on the worker threads.
+#[inline]
+pub(crate) fn progress_stamp() -> u64 {
+    if crate::driver::active() {
+        crate::driver::steps()
+    } else {
+        crate::shutdown::turns_moved()
+    }
 }
 
 pub(crate) fn running_turns() -> Vec<crate::program_end::RunningTurn> {

@@ -4,7 +4,7 @@ intent = "`stopped` on a role after a quit waits for the quitting incarnation, a
 source = "cases/supervisor-role-quit-then-stopped.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi"]
+engines = ["threads", "driver", "wasi", "vm"]
 workers = [1, 2, 8]
 deterministic = "schedule=fifo"
 

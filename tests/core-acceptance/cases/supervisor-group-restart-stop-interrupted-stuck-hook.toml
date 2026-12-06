@@ -4,7 +4,7 @@ intent = "A stop that interrupts a group restart cuts a taken-over sibling whose
 source = "cases/supervisor-group-restart-stop-interrupted-stuck-hook.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi"]
+engines = ["threads", "driver", "wasi", "vm"]
 workers = [1, 2, 8]
 
 [case.expected]

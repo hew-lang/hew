@@ -4,7 +4,7 @@ intent = "`stopped` on a crashed actor returns, whether or not its state close t
 source = "cases/actor-stopped-after-crash.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi"]
+engines = ["threads", "driver", "wasi", "vm"]
 workers = [1, 2, 8]
 deterministic = "schedule=fifo"
 

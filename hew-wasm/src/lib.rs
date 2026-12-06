@@ -1055,9 +1055,10 @@ fn run_analysis(source: &str) -> AnalysisResult {
 
 fn run_analysis_with_inputs(source: &str, inputs: hew_compile::SourceSet) -> AnalysisResult {
     let analysis = parse_and_type_check_with_inputs(source, inputs);
-    let tokens = hew_analysis::semantic_tokens::build_semantic_tokens_with_parse(
+    let tokens = hew_analysis::semantic_tokens::build_semantic_tokens_with_analysis(
         source,
         &analysis.parse_result,
+        analysis.type_output.as_ref(),
     );
     let type_info = analysis
         .type_output

@@ -4,44 +4,14 @@
 //! LSP encoding.  The caller (e.g. `hew-lsp`) is responsible for converting
 //! these into whatever delta-encoded, UTF-16 form the protocol requires.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use hew_lexer::Token;
-use hew_parser::ast::{Item, TypeBodyItem};
 use hew_parser::ParseResult;
-use hew_types::Ty;
+use hew_types::check::scope::Resolution;
+use hew_types::{DeclarationKind, Ty, TypeCheckOutput};
 
 use crate::{token_modifiers, token_types, SemanticToken};
-
-#[cfg(test)]
-const WELL_KNOWN_PRIMITIVE_TYPE_NAMES: &[&str] = &[
-    "i8",
-    "i16",
-    "i32",
-    "i64",
-    "u8",
-    "u16",
-    "u32",
-    "u64",
-    "isize",
-    "usize",
-    "f32",
-    "f64",
-    "bool",
-    "char",
-    "string",
-    "bytes",
-    "void",
-    "never",
-    "duration",
-    "instant",
-    "timestamp",
-];
-
-/// Returns `true` if `name` is a known type name (primitive or builtin).
-fn is_type_name(name: &str) -> bool {
-    Ty::is_well_known_type_name(name)
-}
 
 /// Classify a single lexer token into a semantic token type index.
 fn classify_token(token: &Token<'_>) -> Option<u32> {
@@ -88,106 +58,148 @@ fn is_type_annotation_context(prev: Option<&Token<'_>>) -> bool {
     matches!(prev, Some(Token::Colon | Token::Arrow | Token::Is))
 }
 
-/// Build semantic tokens from Hew source code.
+/// Build semantic tokens from Hew source code alone.
 ///
 /// Returns a list of [`SemanticToken`] values with **absolute byte offsets**
 /// (`start` is a byte offset into `source`, `length` is in bytes).  The token
 /// type and modifier fields use the constants from [`crate::token_types`] and
-/// [`crate::token_modifiers`].
+/// [`crate::token_modifiers`]. With no checker output, identifiers are
+/// classified by the lexical shape around them.
 #[must_use]
 pub fn build_semantic_tokens(source: &str) -> Vec<SemanticToken> {
-    build_tokens(source, None)
+    build_tokens(source, &hew_parser::parse(source), None)
 }
 
-/// Build tokens using the parser's context for the same source snapshot.
+/// Build tokens from the parser's and checker's facts for the same source
+/// snapshot. The parser decides which words are syntax; the checker's
+/// resolutions decide what each name is.
 #[must_use]
-pub fn build_semantic_tokens_with_parse(source: &str, parsed: &ParseResult) -> Vec<SemanticToken> {
-    build_tokens(source, Some(parsed))
+pub fn build_semantic_tokens_with_analysis(
+    source: &str,
+    parsed: &ParseResult,
+    type_output: Option<&TypeCheckOutput>,
+) -> Vec<SemanticToken> {
+    build_tokens(source, parsed, type_output)
 }
 
-fn contextual_keyword_starts(parsed: &ParseResult) -> HashSet<usize> {
-    parsed
-        .program
-        .items
-        .iter()
-        .filter_map(|(item, _)| match item {
-            Item::TypeDecl(decl) => Some(&decl.body),
-            _ => None,
-        })
-        .flatten()
-        .filter_map(|item| match item {
-            TypeBodyItem::Field {
-                private_span: Some(span),
-                ..
-            } => Some(span.start),
-            _ => None,
-        })
-        .chain(parsed.contextual_keyword_starts.iter().copied())
-        .collect()
-}
-
-fn build_tokens(source: &str, parsed: Option<&ParseResult>) -> Vec<SemanticToken> {
-    let lexer_tokens = hew_lexer::lex(source);
-    // Avoid parsing for token-only clients when no contextual word could
-    // occur. The parser decides what those words mean when they are present.
-    let has_contextual_candidate =
-        lexer_tokens
-            .iter()
-            .enumerate()
-            .any(|(index, (token, _))| match token {
-                Token::Identifier("fails") => true,
-                Token::Identifier("private") => {
-                    matches!(lexer_tokens.get(index + 2), Some((Token::Colon, _)))
+/// What the checker resolved the name starting at each offset of the open file
+/// to. Several segments can start at one offset; the narrowest is the name.
+fn resolutions_by_start(output: &TypeCheckOutput) -> HashMap<usize, (usize, Resolution)> {
+    let mut by_start: HashMap<usize, (usize, Resolution)> = HashMap::new();
+    for (key, resolution) in &output.resolutions {
+        if key.module_idx != 0 || key.start >= key.end {
+            continue;
+        }
+        by_start
+            .entry(key.start)
+            .and_modify(|entry| {
+                if key.end < entry.0 {
+                    *entry = (key.end, *resolution);
                 }
-                Token::Return => matches!(
-                    lexer_tokens.get(index + 1),
-                    Some((Token::Identifier("error"), _))
-                ),
-                _ => false,
-            });
-    let contextual_starts = if has_contextual_candidate {
-        parsed.map_or_else(
-            || contextual_keyword_starts(&hew_parser::parse(source)),
-            contextual_keyword_starts,
-        )
-    } else {
-        HashSet::new()
-    };
+            })
+            .or_insert((key.end, *resolution));
+    }
+    by_start
+}
+
+/// The token kind a resolved name has.
+fn resolution_kind(output: &TypeCheckOutput, resolution: Resolution) -> u32 {
+    match resolution {
+        Resolution::Nominal(_) | Resolution::Param(_) | Resolution::Builtin(_) => token_types::TYPE,
+        Resolution::Local(_)
+        | Resolution::Module(_)
+        | Resolution::Variant(..)
+        | Resolution::Field(..) => token_types::VARIABLE,
+        Resolution::Member(_) => token_types::FUNCTION,
+        Resolution::Def(id) => match output.defs.kind(id) {
+            DeclarationKind::Const
+            | DeclarationKind::Variant
+            | DeclarationKind::MachineState
+            | DeclarationKind::MachineEvent => token_types::VARIABLE,
+            DeclarationKind::Type
+            | DeclarationKind::TypeAlias
+            | DeclarationKind::Record
+            | DeclarationKind::Trait
+            | DeclarationKind::CallableType
+            | DeclarationKind::Actor
+            | DeclarationKind::ActorRequestType
+            | DeclarationKind::ActorResponseType
+            | DeclarationKind::ActorStreamType
+            | DeclarationKind::Supervisor
+            | DeclarationKind::Machine
+            | DeclarationKind::MachineEventType
+            | DeclarationKind::RequestProtocol => token_types::TYPE,
+            _ => token_types::FUNCTION,
+        },
+    }
+}
+
+/// Classify an identifier by the tokens around it. This is the whole story
+/// when no checker output exists.
+fn lexical_identifier_kind(name: &str, prev: Option<&Token<'_>>, next: Option<&Token<'_>>) -> u32 {
+    if is_function_decl_context(prev) {
+        return token_types::FUNCTION;
+    }
+    if is_type_decl_context(prev) {
+        return token_types::TYPE;
+    }
+    if Ty::is_well_known_type_name(name)
+        || (is_type_annotation_context(prev) && name.starts_with(|c: char| c.is_ascii_uppercase()))
+    {
+        return token_types::TYPE;
+    }
+    if matches!(next, Some(Token::LeftParen)) {
+        return token_types::FUNCTION;
+    }
+    token_types::VARIABLE
+}
+
+fn build_tokens(
+    source: &str,
+    parsed: &ParseResult,
+    type_output: Option<&TypeCheckOutput>,
+) -> Vec<SemanticToken> {
+    let lexer_tokens = hew_lexer::lex(source);
+    let contextual_starts: HashSet<usize> =
+        parsed.contextual_keyword_starts.iter().copied().collect();
+    let resolutions = type_output.map(resolutions_by_start);
     let mut result = Vec::new();
 
     for (i, (token, span)) in lexer_tokens.iter().enumerate() {
         let Some(mut token_type) = classify_token(token) else {
             continue;
         };
+        let prev = i
+            .checked_sub(1)
+            .and_then(|idx| lexer_tokens.get(idx).map(|(prev, _)| prev));
+        let next = lexer_tokens.get(i + 1).map(|(t, _)| t);
+        let resolved = resolutions
+            .as_ref()
+            .and_then(|by_start| by_start.get(&span.start))
+            .map(|&(end, resolution)| (end, resolution));
         if let Token::Identifier(name) = token {
-            let prev = i
-                .checked_sub(1)
-                .and_then(|idx| lexer_tokens.get(idx).map(|(prev, _)| prev));
-            if matches!(*name, "private" | "fails" | "error")
-                && contextual_starts.contains(&span.start)
-            {
-                token_type = token_types::KEYWORD;
+            token_type = if contextual_starts.contains(&span.start) {
+                token_types::KEYWORD
             } else if is_function_decl_context(prev) {
-                token_type = token_types::FUNCTION;
+                token_types::FUNCTION
             } else if is_type_decl_context(prev) {
-                token_type = token_types::TYPE;
-            } else if is_type_name(name) {
-                // Known primitive/builtin type name — always a type regardless
-                // of position.
-                token_type = token_types::TYPE;
-            } else if is_type_annotation_context(prev)
-                && name.starts_with(|c: char| c.is_ascii_uppercase())
-            {
-                // PascalCase identifier after `:` or `->` — user-defined type.
-                token_type = token_types::TYPE;
-            }
-
-            // If the identifier is followed by `(`, it's a function call.
-            if token_type == token_types::VARIABLE {
-                let next = lexer_tokens.get(i + 1).map(|(t, _)| t);
-                if matches!(next, Some(Token::LeftParen)) {
-                    token_type = token_types::FUNCTION;
-                }
+                token_types::TYPE
+            } else if let (Some(output), Some((_, resolution))) = (type_output, resolved) {
+                resolution_kind(output, resolution)
+            } else if type_output.is_some() {
+                token_types::VARIABLE
+            } else {
+                lexical_identifier_kind(name, prev, next)
+            };
+        } else if let (true, Some(output), Some((end, resolution))) = (
+            hew_parser::parser::Parser::is_ident_token(token),
+            type_output,
+            resolved,
+        ) {
+            // A contextual keyword written as a name (`let after = 0`) is the
+            // name when the checker resolved exactly that span.
+            if end == span.end {
+                token_type = resolution_kind(output, resolution);
             }
         }
 
@@ -317,7 +329,10 @@ gen fn countdown() -> i64 fails string {
         let parsed = hew_parser::parse(source);
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
         let tokens = build_semantic_tokens(source);
-        assert_eq!(tokens, build_semantic_tokens_with_parse(source, &parsed));
+        assert_eq!(
+            tokens,
+            build_semantic_tokens_with_analysis(source, &parsed, None)
+        );
 
         let kinds: Vec<_> = tokens
             .iter()
@@ -343,7 +358,7 @@ gen fn countdown() -> i64 fails string {
         let source = "fn read() -> i64 fails";
         let parsed = hew_parser::parse(source);
         assert!(!parsed.errors.is_empty());
-        let tokens = build_semantic_tokens_with_parse(source, &parsed);
+        let tokens = build_semantic_tokens_with_analysis(source, &parsed, None);
         let marker = tokens.last().expect("failure marker token");
         assert_eq!(&source[marker.start..marker.start + marker.length], "fails");
         assert_eq!(marker.token_type, token_types::KEYWORD);
@@ -363,7 +378,10 @@ enum Mode { Ready { private: i64; } }
         let parsed = hew_parser::parse(source);
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
         let tokens = build_semantic_tokens(source);
-        assert_eq!(tokens, build_semantic_tokens_with_parse(source, &parsed));
+        assert_eq!(
+            tokens,
+            build_semantic_tokens_with_analysis(source, &parsed, None)
+        );
 
         let kinds: Vec<_> = tokens
             .iter()
@@ -567,7 +585,10 @@ enum Mode { Ready { private: i64; } }
 
     #[test]
     fn all_primitive_types_classified() {
-        for ty in super::WELL_KNOWN_PRIMITIVE_TYPE_NAMES {
+        for (ty, _) in hew_types::ty::PRIMITIVE_ALIASES.iter().filter(|(name, _)| {
+            hew_types::Ty::from_name(name)
+                .is_some_and(|ty| !matches!(ty, hew_types::Ty::Unit | hew_types::Ty::Never))
+        }) {
             let source = format!("fn f(x: {ty}) {{}}");
             let tokens = build_semantic_tokens(&source);
             let ty_tok = tokens
@@ -688,5 +709,152 @@ enum Mode { Ready { private: i64; } }
             0,
             "label at usage site should not have DECLARATION modifier"
         );
+    }
+
+    fn checked_tokens(source: &str) -> (Vec<SemanticToken>, hew_parser::ParseResult) {
+        let parsed = hew_parser::parse(source);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        let mut checker =
+            hew_types::Checker::new(hew_types::module_registry::ModuleRegistry::new(vec![]));
+        let output = checker.check_program(&parsed.program);
+        let tokens = build_semantic_tokens_with_analysis(source, &parsed, Some(&output));
+        (tokens, parsed)
+    }
+
+    fn kind_of(source: &str, tokens: &[SemanticToken], text: &str, nth: usize) -> u32 {
+        tokens
+            .iter()
+            .filter(|t| &source[t.start..t.start + t.length] == text)
+            .nth(nth)
+            .unwrap_or_else(|| panic!("no token {nth} for `{text}`"))
+            .token_type
+    }
+
+    #[test]
+    fn resolutions_decide_type_and_variable() {
+        let source = "type Point { x: i32; }\nfn main() { let p = Point { x: 1 }; let Range = 3; let after = 0; let q = Range + after; }\n";
+        let (tokens, _) = checked_tokens(source);
+        // Constructing a record names a type; a binding that borrows a
+        // builtin's spelling is still a variable.
+        assert_eq!(kind_of(source, &tokens, "Point", 1), token_types::TYPE);
+        assert_eq!(kind_of(source, &tokens, "Range", 0), token_types::VARIABLE);
+        assert_eq!(kind_of(source, &tokens, "Range", 1), token_types::VARIABLE);
+        // A contextual keyword used as a name stays a name.
+        assert_eq!(kind_of(source, &tokens, "after", 0), token_types::VARIABLE);
+        assert_eq!(kind_of(source, &tokens, "after", 1), token_types::VARIABLE);
+    }
+
+    #[test]
+    fn unresolved_names_do_not_fall_back_to_spelling_with_checker_output() {
+        let source = "fn main() { let x = Missing + undefined_call(1); }";
+        let parsed = hew_parser::parse(source);
+        let mut checker =
+            hew_types::Checker::new(hew_types::module_registry::ModuleRegistry::new(vec![]));
+        let output = checker.check_program(&parsed.program);
+        let tokens = build_semantic_tokens_with_analysis(source, &parsed, Some(&output));
+        assert_eq!(
+            kind_of(source, &tokens, "Missing", 0),
+            token_types::VARIABLE
+        );
+    }
+
+    #[test]
+    fn contextual_words_are_keywords_exactly_where_the_parser_reads_them() {
+        let source = r#"
+fn take(consume owned: string, consume: i64) -> i64 {
+    let f: fn[once, suspends](consume string) -> i64 = |consume value: string| 1;
+    defer err { }
+    let consume = 1;
+    let handle = 2;
+    let err = 3;
+    let r = work() handle e { 0 };
+    consume + handle + err
+}
+fn work() -> i64 fails string { return error "no"; }
+"#;
+        let parsed = hew_parser::parse(source);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        let tokens = build_semantic_tokens(source);
+        let keyword =
+            |text: &str, nth: usize| kind_of(source, &tokens, text, nth) == token_types::KEYWORD;
+        // Parsed as syntax.
+        assert!(keyword("consume", 0), "parameter modifier");
+        assert!(keyword("once", 0));
+        assert!(keyword("suspends", 0));
+        assert!(keyword("handle", 1), "handle clause");
+        assert!(keyword("err", 0), "defer err");
+        // Parsed as ordinary names.
+        assert!(!keyword("consume", 1), "parameter named consume");
+        assert!(!keyword("handle", 0), "binding named handle");
+        assert!(!keyword("err", 1), "binding named err");
+    }
+
+    #[test]
+    fn every_contextual_site_the_parser_reads_is_a_keyword() {
+        let source = r"
+type Slot { private value: i64; }
+actor Counter {
+    mailbox 8 overflow coalesce(value) fallback drop_new;
+    receive fn ping(consume msg: string) -> i64 { 1 }
+}
+supervisor Root {
+    intensity: 5 within 60s;
+    backoff: policy();
+    child a: Counter() restart: permanent stop: 1s backoff: policy() wired_to: { b };
+    pool ws: Counter() count: 4;
+}
+machine Light {
+    events { Tick }
+    emits { Done }
+    initial state Off {}
+    final state Dead {}
+    parallel state Both { region left { initial state L {} } }
+    always: Off => Dead;
+    on completion: Off => Dead reenter;
+    on Tick: Off => Dead { emit Done; }
+    default { state }
+}
+fn pick(c: Cancel) { select { v from c.recv() => v, after 1s => 0 }; scope within 5s { } }
+";
+        let parsed = hew_parser::parse(source);
+        let tokens = build_semantic_tokens_with_analysis(source, &parsed, None);
+        let promoted: std::collections::BTreeSet<&str> = tokens
+            .iter()
+            .filter(|t| t.token_type == token_types::KEYWORD)
+            .map(|t| &source[t.start..t.start + t.length])
+            .collect();
+        for word in [
+            "private",
+            "mailbox",
+            "overflow",
+            "coalesce",
+            "fallback",
+            "drop_new",
+            "consume",
+            "intensity",
+            "within",
+            "backoff",
+            "stop",
+            "wired_to",
+            "pool",
+            "count",
+            "events",
+            "emits",
+            "initial",
+            "final",
+            "parallel",
+            "region",
+            "always",
+            "completion",
+            "reenter",
+            "emit",
+            "default",
+            "from",
+        ] {
+            assert!(
+                promoted.contains(word),
+                "`{word}` should be promoted: {promoted:?}"
+            );
+        }
     }
 }

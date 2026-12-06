@@ -1,0 +1,10 @@
+[[case]]
+id = "generic-var-parameter-replaced-or-consumed"
+intent = "A generic `var` parameter is mutated when its instantiation copies, after a whole replacement, or as `consume var`, releasing each resource once."
+source = "cases/generic-var-parameter-replaced-or-consumed.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "2\nclose 4\n8\n5\nclose 3\n6\nend\n"
+exit = 0

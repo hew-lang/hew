@@ -1207,6 +1207,11 @@ fn deferred_ownership_matches_native() {
             source_rel: "tests/core-acceptance/cases/var-self-element-handback-writeback-roots.hew",
         },
         ParityCase {
+            test_name: "generic-var-parameter-replaced-or-consumed",
+            source_rel:
+                "tests/core-acceptance/cases/generic-var-parameter-replaced-or-consumed.hew",
+        },
+        ParityCase {
             test_name: "actor-state-tuple-element-and-sibling-loans",
             source_rel:
                 "tests/core-acceptance/cases/actor-state-tuple-element-and-sibling-loans.hew",

@@ -83,6 +83,11 @@
 - A generic function that reads a value twice is refused in an
   instantiation whose type has no copy, naming that type, instead of
   failing inside the compiler.
+- A generic function that mutates a `var` parameter, as in
+  `fn bump<T>(var b: Box<T>) { b.n = b.n + 1; }`, is refused with
+  `E_OWN_MUTATE_BORROWED` in an instantiation whose type has no copy,
+  instead of failing inside the compiler. Mark the parameter `consume var`,
+  or replace it whole before mutating it.
 - Deferred actions can loop with `for` and `while` and call `var self`
   methods on locals and fields, including a field inside a resource.
 - A `var self` method can be called on a collection element, as in

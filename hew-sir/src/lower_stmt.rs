@@ -387,8 +387,29 @@ impl Builder<'_, '_> {
                     place.binding
                 ))
             })?;
-        if !self.source_bindings[declaration].mutable {
+        let binding = &self.source_bindings[declaration];
+        if !binding.mutable {
             return Err(format!("mutable place root `{}` is not mutable", place.binding).into());
+        }
+        // A clone-less `var` parameter owns a private place only once it is
+        // replaced whole; until then it reads the caller's borrowed value.
+        // The checker refuses this for a known type; a generic body is
+        // refused here, per instantiation.
+        if matches!(binding.target, BindingTarget::Place(_))
+            && matches!(self.bindings.get(&place.binding), Some(BindingTarget::Value(value))
+                if self.value_own_kind(*value) == Some(crate::OwnKind::Guaranteed))
+        {
+            let name = &binding.name;
+            return Err(SirLoweringError::Ownership {
+                kind: crate::SirOwnershipError::MutateBorrowed,
+                message: format!(
+                    "cannot mutate through borrowed parameter `{name}`: its type has no \
+                     independent clone in this instantiation; add `consume` to parameter \
+                     `{name}` to transfer ownership"
+                ),
+                span: Some(target.span.clone()),
+                step: None,
+            });
         }
         Ok(place)
     }

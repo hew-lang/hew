@@ -1,0 +1,64 @@
+// A `var` parameter that is not `consume` is a private copy of a borrowed
+// argument. In an instantiation whose type has no independent clone, mutating
+// through it is refused, as the checker refuses it for a known type: a field
+// write, a `var self` call, a runtime receiver and an indexed write.
+
+#[resource]
+type Conn {
+    id: i64;
+}
+
+impl Conn {
+    fn close(consume self) {
+        println(f"close {self.id}");
+    }
+}
+
+type Box<T> {
+    v: T;
+    n: i64;
+}
+
+trait Counter {
+    fn count(var self, k: i64) -> i64;
+}
+
+type Pool {
+    conn: Conn;
+    uses: i64;
+}
+
+impl Counter for Pool {
+    fn count(var self, k: i64) -> i64 {
+        self.uses = self.uses + k;
+        self.uses
+    }
+}
+
+fn bump<T>(var b: Box<T>) -> i64 {
+    b.n = b.n + 1;
+    b.n
+}
+
+fn tally<T: Counter>(var t: T) -> i64 {
+    t.count(1)
+}
+
+fn grow<T>(var v: Vec<T>, consume x: T) -> i64 {
+    v.push(x);
+    v.len()
+}
+
+fn put<T>(var v: Vec<T>, consume x: T) -> i64 {
+    v[0] = x;
+    v.len()
+}
+
+fn main() {
+    println(bump(Box { v: Conn { id: 1 }, n: 1 }));
+    println(tally(Pool { conn: Conn { id: 2 }, uses: 0 }));
+    let a: Vec<Conn> = [Conn { id: 3 }];
+    println(grow(a, Conn { id: 4 }));
+    let b: Vec<Conn> = [Conn { id: 5 }];
+    println(put(b, Conn { id: 6 }));
+}

@@ -1275,24 +1275,12 @@ impl Ty {
         lookup_builtin_type(name).map(BuiltinType::canonical_name)
     }
 
+    /// Whether `name` spells a primitive, a builtin type or a marker trait.
     #[must_use]
     pub fn is_well_known_type_name(name: &str) -> bool {
         Self::from_name(name).is_some()
             || Self::canonical_named_builtin(name).is_some()
-            || matches!(
-                name,
-                "void"
-                    | "never"
-                    | "Self"
-                    | "Ok"
-                    | "Err"
-                    | "Some"
-                    | "None"
-                    | "Arc"
-                    | "Send"
-                    | "Frozen"
-                    | "Copy"
-            )
+            || crate::traits::MarkerTrait::from_name(name).is_some()
     }
 
     #[must_use]

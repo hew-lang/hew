@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # sync-downstream.sh — Comprehensive downstream sync for the Hew ecosystem.
 #
-# Validates syntax-data.json against the lexer, generates artefacts into dist/,
+# Validates syntax-data.json against the compiler tables, generates artefacts into dist/,
 # then distributes them to all downstream repos.
 #
 # Usage:
@@ -178,8 +178,8 @@ else
     info "Mode: generate + distribute"
 fi
 
-# ── Step 1: Sync docs/syntax-data.json version & validate against lexer ──
-next_step "Syncing and validating syntax-data.json against Cargo.toml and lexer..."
+# ── Step 1: Sync docs/syntax-data.json version & validate against compiler tables ──
+next_step "Syncing and validating syntax-data.json against Cargo.toml and the compiler tables..."
 
 if [ ! -f "$SYNTAX_DATA" ]; then
     fail "docs/syntax-data.json not found!"
@@ -208,15 +208,14 @@ else
     ok "docs/syntax-data.json version matches Cargo.toml ($WORKSPACE_VERSION)"
 fi
 
-if cargo test -p hew-lexer -- syntax_data --quiet 2>/dev/null; then
-    ok "syntax-data.json matches ALL_KEYWORDS and workspace version"
+if cargo run -q -p xtask -- syntax-data --check 2>/dev/null; then
+    ok "syntax-data.json matches the lexer, parser and checker tables"
 elif $CHECK_ONLY && [ "$SYNTAX_VERSION" != "$WORKSPACE_VERSION" ]; then
-    warn "Skipped strict lexer version check after reporting syntax-data.json version drift"
+    warn "Skipped strict generator check after reporting syntax-data.json version drift"
 else
-    fail "syntax-data.json is OUT OF SYNC with hew-lexer!"
+    fail "syntax-data.json is OUT OF DATE with the compiler tables!"
     echo ""
-    echo "    Run: cargo test -p hew-lexer -- syntax_data"
-    echo "    Then update docs/syntax-data.json to match ALL_KEYWORDS."
+    echo "    Run: make syntax-data"
     exit 1
 fi
 

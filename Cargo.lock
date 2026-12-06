@@ -6876,6 +6876,7 @@ dependencies = [
 name = "xtask"
 version = "0.11.4"
 dependencies = [
+ "hew-lexer",
  "hew-parser",
  "hew-testutil",
  "hew-types",

@@ -122,29 +122,33 @@ impl MarkerTrait {
         }
     }
 
+    /// Every marker trait, in declaration order.
+    pub const ALL: [Self; 17] = [
+        Self::Send,
+        Self::Sync,
+        Self::Frozen,
+        Self::Copy,
+        Self::Clone,
+        Self::Eq,
+        Self::PartialOrd,
+        Self::Ord,
+        Self::Num,
+        Self::Hash,
+        Self::Display,
+        Self::Debug,
+        Self::Drop,
+        Self::Decode,
+        Self::Encode,
+        Self::Serializable,
+        Self::Resource,
+    ];
+
     /// Parse a trait name string into the corresponding `MarkerTrait`, if it is one.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "Send" => Some(Self::Send),
-            "Sync" => Some(Self::Sync),
-            "Frozen" => Some(Self::Frozen),
-            "Copy" => Some(Self::Copy),
-            "Clone" => Some(Self::Clone),
-            "Eq" => Some(Self::Eq),
-            "PartialOrd" => Some(Self::PartialOrd),
-            "Ord" => Some(Self::Ord),
-            "Num" => Some(Self::Num),
-            "Hash" => Some(Self::Hash),
-            "Display" => Some(Self::Display),
-            "Debug" => Some(Self::Debug),
-            "Drop" => Some(Self::Drop),
-            "Decode" => Some(Self::Decode),
-            "Encode" => Some(Self::Encode),
-            "Serializable" => Some(Self::Serializable),
-            "Resource" => Some(Self::Resource),
-            _ => None,
-        }
+        Self::ALL
+            .into_iter()
+            .find(|marker| marker.to_string() == name)
     }
 }
 

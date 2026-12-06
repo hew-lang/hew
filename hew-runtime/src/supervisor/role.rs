@@ -383,8 +383,15 @@ pub(crate) fn current_actor_role(
     let Ok(view) = read_role(owner, slot, false, None) else {
         return stopped;
     };
-    if let Some(actor) = view.occupant.as_ref().and_then(Occupant::actor) {
-        return RoleOccupant::Occupied(actor);
+    if let Some(occupant) = view.occupant.as_ref() {
+        if let Some(actor) = occupant.actor() {
+            // An occupant whose end has finished leaves the role vacant before
+            // its supervisor takes the slot back.
+            return occupant
+                .target()
+                .and_then(|target| target.completion.end())
+                .map_or(RoleOccupant::Occupied(actor), RoleOccupant::Vacant);
+        }
     }
     let Some(last) = view
         .latest

@@ -577,7 +577,7 @@ pub struct HewNativeActorWait {
     /// For `stopped(role)`: the role's book and slot, read again after every
     /// write while a request is held for the incarnation that returns.
     role: Option<(Arc<crate::supervisor::RoleBook>, crate::supervisor::Slot)>,
-    _waker: Arc<OwnedWaker>,
+    waker: Arc<OwnedWaker>,
 }
 
 /// One role resolution retains the chosen incarnation through owner teardown.
@@ -605,7 +605,7 @@ pub(crate) unsafe fn wait_from_target(
         imported: crate::platform::host_io::ImportedWaitOperation::NONE,
         target: actor,
         role: None,
-        _waker: waker,
+        waker,
     }))
 }
 
@@ -622,8 +622,8 @@ pub(crate) unsafe fn role_wait(
     waker: *const HewWaker,
 ) -> *mut HewNativeActorWait {
     // SAFETY: forwarded from this function's contract.
-    let owned = Arc::new(unsafe { OwnedWaker::retain(&*waker) });
-    let Some(view) = crate::supervisor::role_view(owner, slot, nested, Some(&owned)) else {
+    let retained = Arc::new(unsafe { OwnedWaker::retain(&*waker) });
+    let Some(view) = crate::supervisor::role_view(owner, slot, nested, Some(&retained)) else {
         // SAFETY: forwarded from this function's contract.
         return unsafe { wait_from_target(None, waker) };
     };
@@ -639,8 +639,8 @@ pub(crate) unsafe fn role_wait(
                     index: slot,
                     nested,
                 },
-            ))
-        };
+            ));
+        }
     }
     wait
 }
@@ -690,7 +690,7 @@ pub unsafe extern "C" fn hew_actor_wait_new(
             imported,
             target: live_actors::ActorIncarnation::NONE,
             role: None,
-            _waker: owned,
+            waker: owned,
         }));
     }
     if let Some((owner, slot, kind)) = local_handles::current_actor_role_owner_slot(token) {
@@ -736,7 +736,7 @@ pub unsafe extern "C" fn hew_actor_wait_poll(wait: *const HewNativeActorWait) ->
     if let Some((book, slot)) = &wait.role {
         // A wake is spent once raised: register again before reading, so the
         // write that clears the hold is not missed.
-        book.register(&wait._waker);
+        book.register(&wait.waker);
         let (held, latest) = book.read(|roles| {
             roles.get(*slot).map_or((false, None), |state| {
                 (state.is_held(), state.latest().cloned())
@@ -752,7 +752,7 @@ pub unsafe extern "C" fn hew_actor_wait_poll(wait: *const HewNativeActorWait) ->
         };
         if changed {
             if let Some(latest) = latest {
-                latest.completion.wake_on_finish(&wait._waker);
+                latest.completion.wake_on_finish(&wait.waker);
                 wait.target = latest.actor;
                 wait.completion = Some(latest.completion);
             }
@@ -861,7 +861,7 @@ mod tests {
                 imported: crate::platform::host_io::ImportedWaitOperation::NONE,
                 target: live_actors::ActorIncarnation::NONE,
                 role: None,
-                _waker: waker,
+                waker,
             }));
             actor
                 .actor_state
@@ -971,7 +971,7 @@ mod tests {
                 imported: crate::platform::host_io::ImportedWaitOperation::NONE,
                 target: live_actors::ActorIncarnation::NONE,
                 role: None,
-                _waker: Arc::new(waker),
+                waker: Arc::new(waker),
             }));
             // SAFETY: this test owns the unique observer until its final free.
             unsafe {
@@ -1100,7 +1100,7 @@ mod tests {
                 imported: crate::platform::host_io::ImportedWaitOperation::NONE,
                 target: live_actors::ActorIncarnation::NONE,
                 role: None,
-                _waker: Arc::new(waker),
+                waker: Arc::new(waker),
             }));
             // SAFETY: this test owns its completed observation until final release.
             unsafe {
@@ -1133,7 +1133,7 @@ mod tests {
             imported: crate::platform::host_io::ImportedWaitOperation::NONE,
             target: live_actors::ActorIncarnation::NONE,
             role: None,
-            _waker: Arc::new(waker),
+            waker: Arc::new(waker),
         }));
         // SAFETY: the test owns the unique observer until its final free.
         unsafe {
@@ -1169,7 +1169,7 @@ mod tests {
             imported: crate::platform::host_io::ImportedWaitOperation::NONE,
             target: live_actors::ActorIncarnation::NONE,
             role: None,
-            _waker: Arc::new(waker),
+            waker: Arc::new(waker),
         }));
         // SAFETY: the test owns the unique observer until its final free.
         unsafe {

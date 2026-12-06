@@ -1464,13 +1464,20 @@ impl RestartTimerControl {
     }
 
     fn settle_role(&self, identity: u64, ruling: FaultRuling) {
-        let state = self.state.lock_or_recover();
-        for record in state
+        // Each record is claimed under the lock and settled after it, since a
+        // settlement may end a role whose stop takes a roster.
+        let claimed: Vec<_> = self
+            .state
+            .lock_or_recover()
             .records
             .iter()
-            .filter(|record| record.identity == identity)
-        {
-            record.settle_from(RESTART_TIMER_RECORD_ARMED, ruling);
+            .filter(|record| {
+                record.identity == identity && record.claim(RESTART_TIMER_RECORD_ARMED)
+            })
+            .map(|record| record.record)
+            .collect();
+        for record in claimed {
+            crate::exit_status::settle_supervised_fault(record, ruling);
         }
     }
 
@@ -1479,12 +1486,19 @@ impl RestartTimerControl {
         state.cancelled = true;
         // Rule before releasing timer leases: dropping a cancelled lease
         // publishes drain completion, so settlement must precede that drop.
-        for record in &state.records {
-            record.settle_cancelled();
-        }
+        // Each record is claimed under the lock and settled after it.
+        let claimed: Vec<_> = state
+            .records
+            .iter()
+            .filter(|record| record.claim(RESTART_TIMER_RECORD_ARMED))
+            .map(|record| record.record)
+            .collect();
         let wheel_entries = std::mem::take(&mut state.wheel_entries);
         self.changed.notify_all();
         drop(state);
+        for record in claimed {
+            crate::exit_status::settle_supervised_fault(record, FaultRuling::Unrecovered);
+        }
         // Removal wins ownership only for entries still linked in the wheel.
         // An entry already collected for firing is owned by its callback,
         // which observes `cancelled` before any supervisor access.
@@ -1568,17 +1582,16 @@ impl RestartTimerRecord {
             .is_ok()
     }
 
-    fn settle_cancelled(&self) {
-        self.settle_from(RESTART_TIMER_RECORD_ARMED, FaultRuling::Unrecovered);
-    }
-
     fn settle_failed_fire(&self) {
-        self.settle_from(RESTART_TIMER_RECORD_FIRED, FaultRuling::Unrecovered);
+        if self.claim(RESTART_TIMER_RECORD_FIRED) {
+            crate::exit_status::settle_supervised_fault(self.record, FaultRuling::Unrecovered);
+        }
     }
 
-    fn settle_from(&self, expected: u8, ruling: FaultRuling) {
-        if self
-            .state
+    /// Move the record from `expected` to settled; true when this call did,
+    /// and so owes its settlement.
+    fn claim(&self, expected: u8) -> bool {
+        self.state
             .compare_exchange(
                 expected,
                 RESTART_TIMER_RECORD_SETTLED,
@@ -1586,9 +1599,6 @@ impl RestartTimerRecord {
                 Ordering::Acquire,
             )
             .is_ok()
-        {
-            crate::exit_status::settle_supervised_fault(self.record, ruling);
-        }
     }
 }
 

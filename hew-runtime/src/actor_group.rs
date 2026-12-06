@@ -300,8 +300,8 @@ pub unsafe extern "C" fn hew_actor_group_stop_all(g: *mut HewActorGroup) {
         live_actors::with_actor_send_by_id(actor_id, |a| {
             // SAFETY: `a` is pinned live for the duration of this closure.
             unsafe {
-                crate::supervisor::request_end(a.cast(), crate::actor_native::EndCause::Stop)
-            };
+                crate::supervisor::request_end(a.cast(), crate::actor_native::EndCause::Stop);
+            }
         });
     }
 }

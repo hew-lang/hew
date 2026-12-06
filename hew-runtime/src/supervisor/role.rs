@@ -126,6 +126,7 @@ impl Ruling {
 ///
 /// The caller must hold a supervisor pin keeping `sup` live. A nested
 /// supervisor's parent outlives it.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) unsafe fn supervisor_ending(sup: *mut HewSupervisor) -> bool {
     let mut current = sup;
     while !current.is_null() {
@@ -169,7 +170,7 @@ pub(super) unsafe fn ruling_at(sup: *mut HewSupervisor, slot: Slot) -> (Ruling, 
                 unsafe { &(*parent).book }.read(|roles| {
                     roles
                         .get(Slot::nested(index))
-                        .and_then(|state| state.passes_down())
+                        .and_then(role_book::RoleState::passes_down)
                 })
             });
             over = hop.or(over);
@@ -252,6 +253,7 @@ pub(super) unsafe fn actor_slot_lookup(
 }
 
 /// The ruling of the role `owner` and `slot` name.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn role_ruling(
     owner: crate::lifetime::local_handles::HewLocalPidId,
     slot: u32,

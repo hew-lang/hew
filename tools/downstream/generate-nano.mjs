@@ -31,6 +31,7 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
+import { loadSyntaxModel } from './syntax-model.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '../..');
@@ -39,21 +40,11 @@ const syntaxDataPath = process.env.HEW_SYNTAX_DATA
   || resolve(REPO_ROOT, 'docs/syntax-data.json');
 const outputPath = resolve(REPO_ROOT, 'dist/hew.nanorc');
 
-// -- Validate inputs -------------------------------------------------------
-
-if (!existsSync(syntaxDataPath)) {
-  console.error(`Error: syntax-data.json not found at ${syntaxDataPath}`);
-  console.error('Set HEW_SYNTAX_DATA env var to the correct path.');
-  process.exit(1);
-}
-
 console.log(`Reading syntax data from: ${syntaxDataPath}`);
 console.log(`Writing output to:        ${outputPath}\n`);
 
-const syntaxData = JSON.parse(readFileSync(syntaxDataPath, 'utf8'));
-
-const kw = syntaxData.keywords;
-const types = syntaxData.types;
+const model = loadSyntaxModel(syntaxDataPath);
+const syntaxData = model.data;
 
 // -- Helper: build \<(word1|word2|...)\> regex for nano --------------------
 
@@ -113,121 +104,45 @@ emit('color brightmagenta "\\<0[oO][0-7][0-7_]*\\>"');
 emit('color brightmagenta "\\<[0-9][0-9_]*\\.[0-9][0-9_]*([eE][+-]?[0-9][0-9_]*)?\\>"');
 
 // Duration literals
-const durationSuffixes = syntaxData.literal_suffixes?.duration || ['ns', 'us', 'ms', 's', 'm', 'h'];
-emit(`color brightmagenta "\\<[0-9][0-9_]*(\\.[0-9][0-9_]*)?(${durationSuffixes.join('|')})\\>"`);
+emit(`color brightmagenta "\\<[0-9][0-9_]*(\\.[0-9][0-9_]*)?(${model.durationSuffixes.join('|')})\\>"`);
 emit('color brightmagenta "\\<[0-9][0-9_]*\\>"');
 blank();
 
 // Boolean & None
 emit('# Boolean & None');
-const booleans = [...kw.logical, 'None'];
-emit(`color brightmagenta ${nanoKeywordRegex(booleans)}`);
+emit(`color brightmagenta ${nanoKeywordRegex([...model.logical, ...model.none])}`);
 blank();
 
-// Control flow keywords
-// Actor keywords that serve as control flow are mixed in.
-// `await_restart` is not repeated here — it is already emitted
-// wholesale via kw.actors (the actors category, below).
-emit('# Control flow keywords');
-const controlFlow = [...new Set([
-  ...kw.control_flow,
-  'select', 'race', 'yield', 'after', 'from', 'await', 'await_restart',
-  'scope',
-])];
-// Split across multiple lines for readability if needed
-const cfChunks = chunkArray(controlFlow, 10);
-for (const chunk of cfChunks) {
-  emit(`color brightwhite ${nanoKeywordRegex(chunk)}`);
+function emitKeywords(title, colour, words) {
+  emit(`# ${title}`);
+  for (const chunk of chunkArray(words, 10)) {
+    emit(`color ${colour} ${nanoKeywordRegex(chunk)}`);
+  }
+  blank();
 }
-blank();
 
-// Declaration keywords
-emit('# Declaration keywords');
-const declarations = [...kw.declarations];
-const declChunks = chunkArray(declarations, 10);
-for (const chunk of declChunks) {
-  emit(`color green ${nanoKeywordRegex(chunk)}`);
-}
-blank();
+emitKeywords('Control flow keywords', 'brightwhite', model.control);
+emitKeywords('Declaration keywords', 'green',
+  [...model.declarations, ...model.pointerMutability]);
 
-// Callable qualifiers remain contextual.
+// Callable qualifiers: any number, in any order, inside `fn[...]`.
+const qualifier = `(${model.callableQualifiers.join('|')})`;
 emit('# Callable qualifiers');
-emit('color green "\\<fn[[:space:]]*\\[(clone|var|once)([[:space:]]*,[[:space:]]*(clone|var|once))?\\]"');
+emit(`color green "\\<fn[[:space:]]*\\[[[:space:]]*${qualifier}([[:space:]]*,[[:space:]]*${qualifier})*[[:space:]]*\\]"`);
 blank();
 
-// Actor & concurrency. Control-like actor words are emitted with the control
-// group above so one token has one colour in the generated syntax.
-emit('# Actor & concurrency');
-const actorChunks = chunkArray(
-  kw.actors.filter(k => !['scope', 'select', 'race', 'after', 'await', 'await_restart'].includes(k)),
-  10,
-);
-for (const chunk of actorChunks) {
-  emit(`color brightgreen ${nanoKeywordRegex(chunk)}`);
-}
-blank();
+emitKeywords('Actor & concurrency', 'brightgreen', model.actors);
+emitKeywords('Supervisor configuration', 'brightgreen',
+  [...model.supervisor, ...model.restartPolicy, ...model.supervisorStrategy]);
+emitKeywords('Wire protocol', 'green', model.wire);
+emitKeywords('Machine keywords', 'green', model.machine);
+emitKeywords('Other keywords', 'green', model.other);
 
-// Supervisor configuration (config words + restart strategy / overflow constants)
-emit('# Supervisor configuration');
-const supervisorChunks = chunkArray([...kw.supervisor_config], 10);
-for (const chunk of supervisorChunks) {
-  emit(`color brightgreen ${nanoKeywordRegex(chunk)}`);
-}
-blank();
-
-// Wire protocol
-emit('# Wire protocol');
-emit(`color green ${nanoKeywordRegex(kw.wire)}`);
-blank();
-
-// Machine keywords
-emit('# Machine keywords');
-emit(`color green ${nanoKeywordRegex(kw.machine)}`);
-blank();
-
-// Other keywords
-emit('# Other keywords');
-emit(`color green ${nanoKeywordRegex(kw.other)}`);
-blank();
-
-// Types — primitives
-emit('# Types — primitives');
-const numericTypes = [...types.integer, ...types.float];
-emit(`color brightblue ${nanoKeywordRegex(numericTypes)}`);
-const primitiveTypes = [...types.primitive];
-emit(`color brightblue ${nanoKeywordRegex(primitiveTypes)}`);
-blank();
-
-// Types — generic / collection / concurrency
-emit('# Types — generic / collection / concurrency');
-const genericTypes = [
-  ...types.collections,
-  'Option', 'Result', 'Ok', 'Err', 'Some',
-  'Box', 'Arc', 'Rc', 'Weak',
-  ...types.other,
-];
-emit(`color brightblue ${nanoKeywordRegex(genericTypes)}`);
-const concurrencyTypes = [...types.concurrency];
-emit(`color brightblue ${nanoKeywordRegex(concurrencyTypes)}`);
-blank();
-
-// Traits
-emit('# Traits');
-const traits = [
-  'Send', 'Frozen', 'Copy', 'Drop', 'Clone', 'Eq', 'Ord', 'Hash',
-  'Display', 'Debug', 'Default', 'Iterator', 'AsyncIterator',
-  'IntoIterator', 'Into', 'From', 'Try', 'Allocator',
-];
-const traitChunks = chunkArray(traits, 10);
-for (const chunk of traitChunks) {
-  emit(`color brightblue ${nanoKeywordRegex(chunk)}`);
-}
-blank();
-
-// Self type
-emit('# Self type');
-emit('color brightblue "\\<Self\\>"');
-blank();
+emitKeywords('Types — primitives', 'brightblue',
+  [...model.numericTypes, ...model.primitiveTypes]);
+emitKeywords('Types — generic / collection / concurrency', 'brightblue',
+  [...model.genericTypes, ...model.concurrencyTypes]);
+emitKeywords('Traits', 'brightblue', model.traits);
 
 // PascalCase type names
 emit('# PascalCase type names');
@@ -245,13 +160,18 @@ emit('color brightcyan "\\<macro +[a-zA-Z_][a-zA-Z0-9_]*|[a-zA-Z_][a-zA-Z0-9_]*!
 emit('color brightmagenta "\\$[a-zA-Z_][a-zA-Z0-9_]*"');
 blank();
 
-// Operators
+// Operators: every spelling the lexer tables as an operator, longest first so
+// a compound operator is never read as its prefix. Punctuation (`.`, `@`,
+// `$`, `#[`) has its own rules.
+const operatorSpellings = Object.entries(model.operators)
+  .filter(([category]) => category !== 'other' && category !== 'path_separators')
+  .flatMap(([, spellings]) => spellings);
+const operatorRegex = [...new Set(operatorSpellings)]
+  .sort((a, b) => b.length - a.length || a.localeCompare(b))
+  .map(op => op.replace(/[\\^$.|?*+()[\]{}]/g, '\\$&'))
+  .join('|');
 emit('# Operators');
-emit('color white "->|=>|\\.\\.[ =]?"');
-emit('color white "==[^=]|!=|<=|>="');
-emit('color white "<<=|>>=|&=|\\|=|\\^=|\\+=|-=|\\*=|/=|%="');
-emit('color white "<<|>>"');
-emit('color white "::"');
+emit(`color white "${operatorRegex}"`);
 blank();
 
 // Attributes
@@ -267,21 +187,6 @@ blank();
 // TODO/FIXME in comments
 emit('# TODO/FIXME in comments');
 emit('color brightyellow,cyan "\\<(TODO|FIXME|XXX|NOTE|HACK)\\>"');
-
-// -- Verify keyword coverage -----------------------------------------------
-// Guard against drift: every keyword the lexer recognises (all_keywords, kept
-// in sync with the lexer by a hew-lexer unit test) must fall into a highlighted
-// group. A miss means a new keyword needs a home in one of the groups above.
-
-const coveredKeywords = new Set([
-  ...kw.control_flow, ...kw.declarations, ...kw.actors, ...kw.supervisor_config,
-  ...kw.wire, ...kw.machine, ...kw.other, ...kw.logical,
-]);
-const missingKeywords = syntaxData.all_keywords.filter(k => !coveredKeywords.has(k));
-if (missingKeywords.length > 0) {
-  console.log('\u26a0 Keywords in all_keywords not highlighted in the nano grammar:');
-  console.log(`   ${missingKeywords.join(', ')}\n`);
-}
 
 // -- Write output ----------------------------------------------------------
 

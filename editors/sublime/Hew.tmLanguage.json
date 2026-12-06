@@ -280,7 +280,7 @@
         {
           "comment": "Control flow",
           "name": "keyword.control.hew",
-          "match": "\\b(after|await|break|continue|defer|else|for|from|if|in|loop|match|race|return|scope|select|while|yield)\\b"
+          "match": "\\b(after|await|break|continue|defer|else|for|if|in|loop|match|race|return|scope|select|while|yield)\\b"
         },
         {
           "comment": "Declarations",
@@ -362,17 +362,17 @@
         {
           "comment": "Generic / collection types",
           "name": "storage.type.generic.hew",
-          "match": "\\b(Arc|Err|HashMap|HashSet|Ok|Option|Range|Rc|Result|Some|Vec|Weak)\\b"
+          "match": "\\b(Err|HashMap|HashSet|Ok|Option|Range|Rc|Result|Some|Vec|Weak)\\b"
         },
         {
           "comment": "Concurrency types",
           "name": "storage.type.concurrency.hew",
-          "match": "\\b(Generator|Scope|Sink|Stream|Task)\\b"
+          "match": "\\b(Generator|Sink|Stream|Task)\\b"
         },
         {
           "comment": "Built-in trait names",
           "name": "storage.type.trait.hew",
-          "match": "\\b(Copy|Frozen|Send)\\b"
+          "match": "\\b(Clone|Copy|Debug|Decode|Display|Drop|Encode|Eq|Frozen|Hash|Num|Ord|PartialOrd|Resource|Send|Serializable|Sync)\\b"
         },
         {
           "comment": "Self types",
@@ -895,7 +895,7 @@
         {
           "comment": "Contextual identifiers (special meaning in specific contexts)",
           "name": "variable.language.contextual.hew",
-          "match": "\\b(always|backoff|block|clone|coalesce|completion|default|drop_new|drop_old|emit|emits|error|events|export|fail|fails|fallback|final|handle|history|initial|intensity|json|mailbox|overflow|parallel|pool|reenter|region|repeated|stop|suspends|wired_to|within|yaml)\\b"
+          "match": "\\b(always|backoff|block|clone|coalesce|completion|default|drop_new|drop_old|emit|emits|error|events|fail|fails|fallback|final|handle|history|initial|intensity|mailbox|overflow|parallel|pool|reenter|region|repeated|stop|suspends|wired_to|within)\\b"
         },
         {
           "comment": "Identifier (catch-all for variables, parameters, fields)",

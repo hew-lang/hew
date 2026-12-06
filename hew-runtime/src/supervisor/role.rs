@@ -423,14 +423,16 @@ unsafe fn nested_slot_read(
         token,
         spent,
         restart_policy,
+        ending: ended,
     } = occupant;
     // The roster is released before the token is pinned: no roster and
     // handle-registry nesting.
     let held = crate::lifetime::local_handles::pin_current_supervisor(token)
         .is_some_and(|pin| pin.supervisor() == child);
-    // A nested supervisor whose end has begun is ruled by how it began.
+    // A nested supervisor whose end has begun is ruled by how it began, and
+    // still is once it has ended and until this supervisor rules its role.
     let own = crate::lifetime::local_handles::current_supervisor_completion(token)
-        .filter(|completion| !completion.is_finished())
+        .or(ended)
         .and_then(|completion| completion.cause())
         .map(|cause| nested_stop_ruling(spent, restart_policy, cause.end()));
     if !held {
@@ -556,10 +558,14 @@ struct NestedOccupant {
     token: crate::lifetime::local_handles::HewLocalPidId,
     spent: bool,
     restart_policy: c_int,
+    /// The occupant's completion once its end has begun, kept after its stop
+    /// has closed its route and until this supervisor rules the role.
+    ending: Option<Arc<crate::actor_native::NativeActorCompletion>>,
 }
 
 /// Nested role `slot` of `sup`: its occupant, the occupant's token, whether
-/// the role is spent and its restart kind, or `None` for an unknown slot.
+/// the role is spent, its restart kind and the occupant's end once begun, or
+/// `None` for an unknown slot.
 ///
 /// # Safety
 ///
@@ -569,15 +575,23 @@ unsafe fn nested_slot_occupant(sup: *mut HewSupervisor, slot: u32) -> Option<Nes
     // SAFETY: the caller's pin retains `sup` and its roster.
     let roster = unsafe { &(*sup).roster }.lock_or_recover();
     let child = *roster.child_supervisors.get(index)?;
+    let token = roster.child_supervisor_tokens[index];
     let spec = roster
         .child_supervisor_specs
         .get(index)
         .and_then(Option::as_ref);
+    let ending = roster
+        .nested_latest_end
+        .get(index)
+        .and_then(Option::as_ref)
+        .filter(|latest| latest.supervisor_token == Some(token))
+        .map(|latest| Arc::clone(&latest.completion));
     Some(NestedOccupant {
         child,
-        token: roster.child_supervisor_tokens[index],
+        token,
         spent: spec.is_some_and(|spec| spec.spent),
         restart_policy: spec.map_or(RESTART_TEMPORARY, |spec| spec.restart_policy),
+        ending,
     })
 }
 

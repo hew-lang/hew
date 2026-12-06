@@ -110,6 +110,24 @@
 - On WASI, a call queued behind a message that crashes its actor is answered
   as the call to a stopped actor, as on native targets, instead of waiting
   forever.
+- A supervisor that begins to stop closes its tree to the outside at once: a
+  call from outside the tree answers `Dead`, `restarted` on a role under it
+  returns at once, and members of the tree keep serving one another until
+  each one's own stop begins. Before, an outside call answered by how far the
+  teardown had come.
+- `stop(role)` and `terminate(role)` are addressed to the role. A request made
+  while a crash is still being ruled on is held for the incarnation the
+  restart installs, and `stopped(role)` waits for that incarnation's end; a
+  request during a restart delay settles at once, ending a transient or
+  temporary role for good. Before, the request reached whichever incarnation
+  the schedule left in the slot.
+- A requested end that the restart budget refuses reports that the
+  supervisor gives up, as any other refused restart does.
+- Delayed restarts are armed on the runtime's timer wheel instead of a thread
+  per supervisor, and runtime cleanup waits for C ABI calls in flight on other
+  threads to return instead of leaking a tree after a deadline.
+- A wait cycle crashes the turn that closes it as `CrashKind.WaitCycle`,
+  instead of as an ordinary panic.
 
 ### Diagnostics
 

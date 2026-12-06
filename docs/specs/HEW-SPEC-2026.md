@@ -7010,11 +7010,15 @@ fn main() {
 - `terminate(sup)` — requests cancellation of every child in that order.
 - `stopped(sup)` — waits for the whole tree's terminal cleanup.
 - `stop(sup.child_name)` / `terminate(sup.child_name)` — request a stop of the
-  incarnation the role holds; the child's restart policy then applies as for
-  any other exit. `stopped(sup.child_name)` waits for the most recent
-  incarnation of the role that began to end, by any cause, even once a
-  replacement fills the slot, so `stop(role); stopped(role);` observes one
-  incarnation (§5.10.4).
+  role: of the incarnation it holds, or, while a crash is still being ruled
+  on, of the incarnation the restart installs (§5.10.3 rule 5); the child's
+  restart policy then applies as for any other exit. A request during a
+  restart delay settles at once: it ends a transient or temporary role for
+  good and leaves a permanent one to its delayed return.
+  `stopped(sup.child_name)` waits for the most recent incarnation of the role
+  that began to end, or that a held request will end, even once a replacement
+  fills the slot, so `stop(role); stopped(role);` observes one incarnation
+  (§5.10.4).
 
 **Transient restarts and terminal destinations (normative).**
 
@@ -7913,9 +7917,14 @@ in §5.10.3 reads it:
 |---|---|
 | `Live` | The role holds a `Running` incarnation and no fault that restarts it is unsettled. |
 | `Returning` | The occupant is ending, or the slot is vacant, and the restart kind, the budget and the crash hook, once it has answered, bring the role back. This includes a backoff delay, an open circuit breaker, a crash hook that has yet to answer, and a group restart that takes the role. |
-| `Gone` | The budget is spent, the restart kind declines, the crash hook answered `GiveUp`, or the occupant has begun to end, or the slot is vacant, while the supervisor or any supervisor above it is ending. |
+| `Gone` | The budget is spent, the restart kind declines, a requested stop or termination of the role is one its restart kind does not bring back, the crash hook answered `GiveUp`, or the supervisor or any supervisor above it is ending. |
 
 An unsupervised actor reads as `Gone` once it has begun to end.
+
+The supervisor alone writes a role's ruling, at one point per event, and
+every waiter that depends on it is woken after the write. A fault writes
+`Returning` before the faulting turn's caller is answered, so a request that
+follows that answer always finds the role `Returning`.
 
 #### 5.10.2 Transitions
 
@@ -7962,12 +7971,14 @@ Four rules make every answer independent of scheduling:
    while the actor drains does not turn the stop into a restart, although
    monitors and links see `Crashed(kind)`. A discarded request is answered
    from the ruling, never from the actor's state.
-2. **An ending supervisor is marked before its own fault settles and before
-   its waiters wake.** A supervisor is ending when it, or any supervisor above
-   it, has begun to stop. Its ending does not end its children early: a child
-   still `Running` serves calls as `Live` until its own end begins (§5.9.4),
-   so a dependent's stop hook can still call the sibling it is wired to. From
-   then on the child's role is `Gone`.
+2. **A stopping tree is closed to the outside.** A supervisor is ending when
+   it, or any supervisor above it, has begun to stop. From that moment, before
+   its own fault settles and before any waiter wakes, every role under it is
+   `Gone`, and every incarnation under it refuses a call or send from outside
+   the tree with `Dead`. Members of the tree keep serving one another until
+   each one's own end begins (§5.9.4), so a dependent's stop hook can still
+   call the sibling it is wired to. A call admitted before the supervisor
+   began to stop was queued before the end began, and runs.
 3. **A turn that a stall cancels answers `Dead`** and its queued messages are
    discarded, although the actor lives on and serves later messages. The
    ruling is not consulted, because nothing ended.
@@ -7976,6 +7987,20 @@ Four rules make every answer independent of scheduling:
    made before the stop or while the hook ran, but the ruling stays the one
    the stop set: a requested stop is not turned into a restart. The fault is
    not passed to a caller waiting in `stopped`, which returns (§4.10).
+5. **`stop(role)` and `terminate(role)` are addressed to the role**, not to
+   whichever incarnation the caller last saw. By the role's ruling when the
+   request arrives:
+   - `Live`: the running incarnation ends by the request, and the ruling
+     follows the request.
+   - `Returning` with no delay to wait out (a crash not yet ruled on, a crash
+     hook yet to answer, a group restart): the request is held and applied to
+     the incarnation the return installs, which runs its `#[on(start)]` and
+     then its stop. A later `terminate` escalates a held stop.
+   - `Returning` through a restart delay (a backoff, an open circuit breaker):
+     the request settles at once. A transient or temporary role becomes
+     `Gone`, its armed restart is cancelled and the crash that armed it is
+     unrecovered; a permanent role keeps its delayed return.
+   - `Gone`: nothing happens.
 
 #### 5.10.4 Waiting for an end, and stop bounds
 
@@ -7983,7 +8008,8 @@ Four rules make every answer independent of scheduling:
 `Ended` or `Left`, or the whole tree's terminal cleanup.
 
 `stopped(role)` waits for the most recent incarnation of the role that began
-to end, by any cause, to reach `Ended` or `Left`. A role that has never had an
+to end, by any cause, or whose end a held request will begin (§5.10.3 rule 5),
+to reach `Ended` or `Left`. A role that has never had an
 ending incarnation waits for the incarnation it holds. It therefore returns
 once that incarnation's hooks have finished, or once its cleanup after a cut
 has finished, and it never waits for a replacement, whether or not the

@@ -468,6 +468,55 @@ pub(crate) fn role_request(
     apply_effects(sup, slot, effects);
 }
 
+/// Request the end of `actor` for `cause` (spec 5.10.2): the funnel every
+/// stop request passes through. The graceful stop of a supervised child is
+/// bounded by its `stop:` clause, whichever verb asked for it: `stop: 0s` ends
+/// it at once, and a longer bound, held by the role, cuts it when it passes.
+///
+/// # Safety
+///
+/// `actor` is live; a supervised actor's supervisor outlives it.
+pub(crate) unsafe fn request_end(actor: *mut HewActor, cause: crate::actor_native::EndCause) {
+    use crate::actor_native::EndCause;
+    // SAFETY: forwarded from this function's contract.
+    let a = unsafe { &*actor };
+    let sup = a.supervisor.cast::<HewSupervisor>();
+    let target = ActorIncarnation::from_parts(a.id, a.local_pid_id);
+    let role = match u32::try_from(a.supervisor_child_index) {
+        Ok(index) if !sup.is_null() && cause == EndCause::Stop => Some(Slot::actor(index)),
+        _ => None,
+    };
+    // SAFETY: as above.
+    let book = role.map(|_| unsafe { &(*sup).book });
+    let stop_ns = role.zip(book).and_then(|(slot, book)| {
+        book.read(|roles| {
+            roles
+                .get(slot)
+                .filter(|state| state.occupant().and_then(Occupant::actor) == Some(target))
+                .map(role_book::RoleState::stop_ns)
+        })
+    });
+    let cause = if stop_ns == Some(0) {
+        EndCause::Bound
+    } else {
+        cause
+    };
+    // SAFETY: as above.
+    unsafe { actor::begin_end(actor, cause) };
+    if let (Some(slot), Some(book), Some(stop_ns)) = (role, book, stop_ns) {
+        if let Ok(stop_ns) = u64::try_from(stop_ns) {
+            if stop_ns > 0 {
+                let bound = super::child_stop::StopBound::arm(
+                    target,
+                    crate::clock::runtime_now_ns().saturating_add(stop_ns),
+                    None,
+                );
+                book.write(slot, role_book::Event::Bounded { target, bound });
+            }
+        }
+    }
+}
+
 /// End the occupant a held role request applies to.
 pub(crate) fn end_held(end: Option<(Occupant, crate::actor_native::EndCause)>) {
     if let Some((occupant, cause)) = end {
@@ -475,7 +524,7 @@ pub(crate) fn end_held(end: Option<(Occupant, crate::actor_native::EndCause)>) {
             Occupant::Actor { actor, .. } => {
                 if let Some(pin) = crate::lifetime::live_actors::pin_incarnation(actor) {
                     // SAFETY: the pin keeps the incarnation live.
-                    unsafe { actor::begin_end(pin.as_ptr(), cause) };
+                    unsafe { request_end(pin.as_ptr(), cause) };
                 }
             }
             Occupant::Nested { token, .. } => {

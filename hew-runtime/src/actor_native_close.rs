@@ -565,7 +565,7 @@ fn request_end_through(token: local_handles::HewLocalPidId, cause: EndCause) {
     }
     if let Some(pin) = live_actors::pin_actor(token) {
         // SAFETY: the pin keeps the actor live while its end begins.
-        unsafe { crate::actor::begin_end(pin.as_ptr(), cause) };
+        unsafe { crate::supervisor::request_end(pin.as_ptr(), cause) };
     }
 }
 

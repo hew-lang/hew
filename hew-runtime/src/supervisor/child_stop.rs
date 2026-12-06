@@ -8,18 +8,103 @@
 )]
 use super::*;
 
-/// What a stop's bound sets when it passes.
+/// What a stop's bound does when it passes: it cuts the incarnation itself,
+/// then wakes its holder.
+#[derive(Debug)]
 struct Bound {
-    elapsed: AtomicBool,
+    /// The incarnation the bound cuts.
+    actor: crate::lifetime::live_actors::ActorIncarnation,
     /// The holder that looks again when the bound passes: a group restart's
     /// waker. A teardown looks again on the idle edge the bound raises.
     waker: Option<Arc<crate::wake::OwnedWaker>>,
 }
 
+/// A graceful stop's bound, armed on the process wheel: when it passes it ends
+/// the incarnation with `Bound` if the stop has not finished. Dropping it
+/// disarms it.
+#[derive(Debug)]
+pub(crate) struct StopBound {
+    timer: Option<crate::timer_wheel::HewTimerHandle>,
+    at_ns: u64,
+}
+
+// SAFETY: the handle only names the wheel entry for its removal, which the
+// wheel's generation check makes safe from any thread.
+unsafe impl Send for StopBound {}
+
+impl StopBound {
+    /// Arm a bound on `actor` at the runtime-clock instant `at_ns`. A wheel
+    /// that cannot hold it cuts at once.
+    pub(crate) fn arm(
+        actor: crate::lifetime::live_actors::ActorIncarnation,
+        at_ns: u64,
+        waker: Option<Arc<crate::wake::OwnedWaker>>,
+    ) -> Self {
+        let bound = Arc::new(Bound { actor, waker });
+        Self {
+            timer: arm_stop_bound(bound, at_ns),
+            at_ns,
+        }
+    }
+
+    /// The runtime-clock instant the bound cuts at.
+    pub(crate) fn at_ns(&self) -> u64 {
+        self.at_ns
+    }
+}
+
+impl Drop for StopBound {
+    fn drop(&mut self) {
+        let Some(timer) = self.timer.take() else {
+            return;
+        };
+        // SAFETY: the handle names this wheel's entry; a fired entry is not
+        // found, and its callback released the reference.
+        let data = unsafe {
+            crate::timer_wheel::hew_timer_wheel_remove(
+                crate::timer_periodic::global_wheel(),
+                timer.entry,
+                timer.generation,
+            )
+        };
+        if !data.is_null() {
+            // SAFETY: removal handed the unfired reference back.
+            drop(unsafe { Arc::from_raw(data.cast::<Bound>()) });
+        }
+    }
+}
+
+/// Stop a child no slot holds, one never published or one removed, within
+/// its declaration's `stop:` bound (`stop_ns`, negative for none). Its owner frees it once the
+/// stop ends; the bound, once armed, cuts it by itself.
+///
+/// # Safety
+///
+/// `child` is live and owned by the caller.
+pub(super) unsafe fn stop_detached(child: *mut HewActor, stop_ns: i64) {
+    if stop_ns == 0 {
+        // SAFETY: forwarded from this function's contract.
+        unsafe { actor::begin_end(child, crate::actor_native::EndCause::Bound) };
+        return;
+    }
+    // SAFETY: as above.
+    unsafe { actor::begin_end(child, crate::actor_native::EndCause::Stop) };
+    if let Ok(stop_ns) = u64::try_from(stop_ns) {
+        // SAFETY: as above.
+        let a = unsafe { &*child };
+        // Nothing holds this stop: the bound fires once and releases itself.
+        std::mem::forget(StopBound::arm(
+            crate::lifetime::live_actors::ActorIncarnation::from_parts(a.id, a.local_pid_id),
+            crate::clock::runtime_now_ns().saturating_add(stop_ns),
+            None,
+        ));
+    }
+}
+
 /// One child's stop: begun as the supervisor stops any child, and finished
 /// when the child's cleanup, stop hooks included, has run. A graceful stop
-/// that outlasts its bound, or whose supervisor's stop turns into
-/// termination, is cut.
+/// that outlasts its bound is cut by the bound; one whose supervisor's stop
+/// turns into termination is cut by its holder.
 pub(super) struct ChildStop {
     /// The stopping actor; null for a nested supervisor, which its own
     /// teardown stops and frees.
@@ -28,8 +113,7 @@ pub(super) struct ChildStop {
     /// The stopping supervisor's control: the bound it inherits and whether
     /// its stop terminates.
     control: Option<Arc<crate::lifetime::local_handles::SupervisorControl>>,
-    bound: Arc<Bound>,
-    timer: Option<crate::timer_wheel::HewTimerHandle>,
+    bound: Option<StopBound>,
     cut: bool,
 }
 
@@ -42,8 +126,9 @@ impl ChildStop {
     /// once, as does a supervisor stop that already terminates; otherwise its
     /// running turn and queued requests finish first, within the child's own
     /// `stop:` bound and the bound its supervisor's stop inherits. `group`
-    /// names the group restart the stop belongs to, and
-    /// `waker` is woken when the bound passes.
+    /// names the group restart the stop belongs to, `waker` is woken when the
+    /// bound passes, and `taken_over` is the bound of a stop of the child
+    /// already under way.
     ///
     /// # Safety
     ///
@@ -51,6 +136,7 @@ impl ChildStop {
     pub(super) unsafe fn begin(
         child: *mut HewActor,
         stop_ns: i64,
+        taken_over: Option<StopBound>,
         group: Option<Arc<GroupStop>>,
         control: Option<Arc<crate::lifetime::local_handles::SupervisorControl>>,
         waker: Option<Arc<crate::wake::OwnedWaker>>,
@@ -61,11 +147,7 @@ impl ChildStop {
             child,
             completion,
             control,
-            bound: Arc::new(Bound {
-                elapsed: AtomicBool::new(false),
-                waker,
-            }),
-            timer: None,
+            bound: None,
             cut: false,
         };
         // SAFETY: as above.
@@ -79,10 +161,26 @@ impl ChildStop {
             // SAFETY: as above.
             unsafe { actor::begin_end(child, crate::actor_native::EndCause::Terminate) };
         } else {
-            let at_ns = stop.bound_at(stop_ns);
             // SAFETY: as above.
             unsafe { actor::begin_end(child, crate::actor_native::EndCause::Stop) };
-            stop.timer = at_ns.and_then(|at_ns| arm_stop_bound(&stop.bound, at_ns));
+            // A stop already under way keeps its own bound: the holder takes
+            // it over, and arms another only for an earlier one it inherits.
+            stop.bound = match (stop.bound_at(stop_ns), taken_over) {
+                (Some(at_ns), Some(taken)) if taken.at_ns() <= at_ns => Some(taken),
+                (None, taken) => taken,
+                (Some(at_ns), _) => {
+                    // SAFETY: as above.
+                    let a = unsafe { &*child };
+                    Some(StopBound::arm(
+                        crate::lifetime::live_actors::ActorIncarnation::from_parts(
+                            a.id,
+                            a.local_pid_id,
+                        ),
+                        at_ns,
+                        waker,
+                    ))
+                }
+            };
         }
         for group in &groups {
             group.wake_waits();
@@ -97,11 +195,7 @@ impl ChildStop {
             child: ptr::null_mut(),
             completion: Some(completion),
             control: None,
-            bound: Arc::new(Bound {
-                elapsed: AtomicBool::new(false),
-                waker: None,
-            }),
-            timer: None,
+            bound: None,
             cut: false,
         }
     }
@@ -152,12 +246,10 @@ impl ChildStop {
         )
     }
 
-    /// Whether the stop is due a cut: graceful still, and its bound has
-    /// passed or its supervisor's stop now terminates.
-    fn overran(&self) -> bool {
-        !self.cut
-            && !self.child.is_null()
-            && (self.bound.elapsed.load(Ordering::Acquire) || self.terminating())
+    /// Whether the holder is due to cut the stop: graceful still, and its
+    /// supervisor's stop now terminates. A bound cuts by itself.
+    fn due(&self) -> bool {
+        !self.cut && !self.child.is_null() && self.terminating()
     }
 
     /// Whether a stall left the child behind: its cleanup can never finish,
@@ -170,7 +262,7 @@ impl ChildStop {
 
     /// Whether a poll would find the stop further on.
     pub(super) fn can_advance(&self) -> bool {
-        self.finished() || self.left() || self.overran()
+        self.finished() || self.left() || self.due()
     }
 
     /// Take the stop as far as it goes: cut it when it is due, and report
@@ -179,13 +271,8 @@ impl ChildStop {
         if self.finished() {
             return true;
         }
-        if self.overran() {
-            let cause = if self.terminating() {
-                crate::actor_native::EndCause::Terminate
-            } else {
-                crate::actor_native::EndCause::Bound
-            };
-            self.cut_for(cause);
+        if self.due() {
+            self.cut_for(crate::actor_native::EndCause::Terminate);
         }
         self.finished()
     }
@@ -201,59 +288,39 @@ impl ChildStop {
 
     fn cut_for(&mut self, cause: crate::actor_native::EndCause) {
         self.cut = true;
-        self.disarm();
+        self.bound = None;
         // SAFETY: the holder owns the detached child until its stop ends, and
         // an unfinished one has not been freed.
         unsafe { actor::begin_end(self.child, cause) };
     }
-
-    fn disarm(&mut self) {
-        let Some(timer) = self.timer.take() else {
-            return;
-        };
-        // SAFETY: the handle names this wheel's entry; a fired entry is not
-        // found, and its callback released the reference.
-        let data = unsafe {
-            crate::timer_wheel::hew_timer_wheel_remove(
-                crate::timer_periodic::global_wheel(),
-                timer.entry,
-                timer.generation,
-            )
-        };
-        if !data.is_null() {
-            // SAFETY: removal handed the unfired reference back.
-            drop(unsafe { Arc::from_raw(data.cast::<Bound>()) });
-        }
-    }
-}
-
-impl Drop for ChildStop {
-    fn drop(&mut self) {
-        self.disarm();
-    }
 }
 
 unsafe extern "C" fn stop_bound_elapsed(data: *mut c_void) {
-    // SAFETY: the stop handed this timer one reference; firing releases it.
+    // SAFETY: the bound handed this timer one reference; firing releases it.
     let bound = unsafe { Arc::from_raw(data.cast::<Bound>()) };
-    bound.elapsed.store(true, Ordering::Release);
+    // A stop that has finished left no incarnation to pin.
+    if let Some(pin) = crate::lifetime::live_actors::pin_incarnation(bound.actor) {
+        // SAFETY: the pin keeps the incarnation live while its end is cut.
+        unsafe { actor::begin_end(pin.as_ptr(), crate::actor_native::EndCause::Bound) };
+    }
     if let Some(waker) = &bound.waker {
         waker.wake();
     }
     crate::program_end::idle_edge();
 }
 
-/// Arm a stop's bound, a runtime-clock instant, on the process wheel. A
-/// wheel that cannot hold it leaves the bound passed.
-fn arm_stop_bound(bound: &Arc<Bound>, at_ns: u64) -> Option<crate::timer_wheel::HewTimerHandle> {
+/// Arm a bound, a runtime-clock instant, on the process wheel. A wheel that
+/// cannot hold it cuts at once.
+fn arm_stop_bound(bound: Arc<Bound>, at_ns: u64) -> Option<crate::timer_wheel::HewTimerHandle> {
     let wheel = crate::timer_periodic::global_wheel();
+    let data = Arc::into_raw(bound).cast_mut().cast::<c_void>();
     if wheel.is_null() {
-        bound.elapsed.store(true, Ordering::Release);
+        // SAFETY: the reference is ours; the callback consumes it.
+        unsafe { stop_bound_elapsed(data) };
         return None;
     }
-    let data = Arc::into_raw(Arc::clone(bound)).cast_mut().cast::<c_void>();
     // SAFETY: the process wheel lives for the process; the callback or the
-    // removal in `ChildStop::disarm` releases the one reference it holds.
+    // removal in `StopBound::drop` releases the one reference it holds.
     let timer = unsafe {
         crate::timer_wheel::timer_wheel_schedule_precise_handle(
             wheel,
@@ -264,8 +331,7 @@ fn arm_stop_bound(bound: &Arc<Bound>, at_ns: u64) -> Option<crate::timer_wheel::
     };
     if timer.entry.is_null() {
         // SAFETY: the wheel refused the entry, so the reference is ours.
-        drop(unsafe { Arc::from_raw(data.cast::<Bound>()) });
-        bound.elapsed.store(true, Ordering::Release);
+        unsafe { stop_bound_elapsed(data) };
         return None;
     }
     Some(timer)

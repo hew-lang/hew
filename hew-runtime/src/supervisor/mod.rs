@@ -1322,9 +1322,10 @@ impl SupervisorRoster {
         book.write(slot, role_book::Event::Installed(occupant))
     }
 
-    /// Declare actor role `index` in `book`, with its restart kind.
-    fn declare_actor(book: &RoleBook, policy: c_int) {
-        book.declare(false, role_state(policy));
+    /// Declare actor role `index` in `book`, with its restart kind and its
+    /// child's `stop:` bound.
+    fn declare_actor(book: &RoleBook, policy: c_int, stop_ns: i64) {
+        book.declare(false, role_state(policy).with_stop_bound(stop_ns));
     }
 }
 
@@ -2726,7 +2727,10 @@ fn take_child_slot(sup: *mut HewSupervisor, index: usize) -> *mut HewActor {
 /// Detach the current slot for one stable spec identity, with the child's
 /// stop bound. The identity lookup and null publication are indivisible with
 /// dynamic swap-remove.
-fn take_child_slot_by_identity(sup: *mut HewSupervisor, identity: u64) -> (*mut HewActor, i64) {
+fn take_child_slot_by_identity(
+    sup: *mut HewSupervisor,
+    identity: u64,
+) -> (*mut HewActor, i64, Option<child_stop::StopBound>) {
     // SAFETY: every caller keeps the supervisor live for this synchronous
     // operation; `roster` is the roster authority.
     let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
@@ -2735,9 +2739,10 @@ fn take_child_slot_by_identity(sup: *mut HewSupervisor, identity: u64) -> (*mut 
         .iter()
         .position(|candidate| candidate.identity == identity)
     else {
-        return (ptr::null_mut(), 0);
+        return (ptr::null_mut(), 0, None);
     };
     let child = roster.children[index];
+    let mut taken = None;
     if !child.is_null() {
         // The group restarts this role: it returns until its replacement is
         // installed, and `stopped` follows the child it stops.
@@ -2745,6 +2750,7 @@ fn take_child_slot_by_identity(sup: *mut HewSupervisor, identity: u64) -> (*mut 
         // SAFETY: callers keep `sup` live; the roster keeps `child` live.
         let book = unsafe { &(*sup).book };
         book.write(slot, role_book::Event::Ruled(role_book::Outcome::Restart));
+        taken = book.write(slot, role_book::Event::StopTaken).stop;
         // SAFETY: as above.
         book.write(
             slot,
@@ -2752,7 +2758,30 @@ fn take_child_slot_by_identity(sup: *mut HewSupervisor, identity: u64) -> (*mut 
         );
     }
     roster.children[index] = ptr::null_mut();
-    (child, roster.child_specs[index].stop_ns)
+    (child, roster.child_specs[index].stop_ns, taken)
+}
+
+/// Take over the bound of a stop of actor role `index`'s occupant already
+/// under way, before a teardown detaches it.
+fn take_role_stop(sup: *mut HewSupervisor, index: usize) -> Option<child_stop::StopBound> {
+    // SAFETY: callers keep `sup` live.
+    unsafe { &(*sup).book }
+        .write(
+            role_book::Slot::actor(u32::try_from(index).ok()?),
+            role_book::Event::StopTaken,
+        )
+        .stop
+}
+
+/// The `stop:` bound of actor role `index`'s declaration, in nanoseconds;
+/// negative for none.
+fn child_stop_ns(sup: *mut HewSupervisor, index: usize) -> i64 {
+    // SAFETY: callers keep `sup` live.
+    unsafe { &(*sup).roster }
+        .lock_or_recover()
+        .child_specs
+        .get(index)
+        .map_or(-1, |spec| spec.stop_ns)
 }
 
 /// Cancel the armed restart of actor role `index`: a role request settled it

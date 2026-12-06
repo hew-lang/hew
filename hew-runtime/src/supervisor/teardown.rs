@@ -59,6 +59,21 @@ pub(crate) fn begin_supervisor_end(sup: *mut HewSupervisor, cause: crate::actor_
     if let Some(completion) = &completion {
         completion.begin(cause);
     }
+    // The tree closes to the outside before its ruling is written or anything
+    // wakes: every incarnation below takes calls only from inside the
+    // outermost tree whose end has begun (spec 5.10.3).
+    let mut outermost = sup;
+    loop {
+        // SAFETY: each parent outlives its children; the links are immutable.
+        let parent = unsafe { (*outermost).parent };
+        // SAFETY: as above.
+        if parent.is_null() || unsafe { &(*parent).book }.ending().is_none() {
+            break;
+        }
+        outermost = parent;
+    }
+    // SAFETY: as above.
+    close_to_outside(sup, unsafe { (*outermost).local_pid_id });
     let gone = role::Ruling::Gone(ChildSlotReason::SupervisorShutdown);
     let ruling = match u32::try_from(index) {
         Ok(index) if !parent.is_null() => {
@@ -94,21 +109,6 @@ pub(crate) fn begin_supervisor_end(sup: *mut HewSupervisor, cause: crate::actor_
     };
     // SAFETY: callers keep `sup` live.
     unsafe { &(*sup).book }.begin_ending(ruling);
-    // The tree closes to the outside before the request returns: every
-    // incarnation below takes calls only from inside the outermost tree whose
-    // end has begun (spec 5.10.3).
-    let mut outermost = sup;
-    loop {
-        // SAFETY: each parent outlives its children; the links are immutable.
-        let parent = unsafe { (*outermost).parent };
-        // SAFETY: as above.
-        if parent.is_null() || unsafe { &(*parent).book }.ending().is_none() {
-            break;
-        }
-        outermost = parent;
-    }
-    // SAFETY: as above.
-    close_to_outside(sup, unsafe { (*outermost).local_pid_id });
 }
 
 /// Close the mailbox of every incarnation below `sup`, depth first, to every
@@ -917,6 +917,7 @@ impl SupervisorTeardown {
     }
 
     fn start_child(&mut self, index: usize, stop_ns: i64) -> Move {
+        let taken_over = take_role_stop(self.sup, index);
         let child = take_child_slot(self.sup, index);
         if child.is_null() {
             return Move::To(Stage::Children);
@@ -927,6 +928,7 @@ impl SupervisorTeardown {
             child_stop::ChildStop::begin(
                 child,
                 stop_ns,
+                taken_over,
                 None,
                 Some(Arc::clone(self.control())),
                 None,
@@ -1297,14 +1299,15 @@ pub(super) fn publish_restart_snapshot(
     true
 }
 
-unsafe fn discard_unpublished_restart(child: *mut HewActor) {
+unsafe fn discard_unpublished_restart(child: *mut HewActor, stop_ns: i64) {
     if child.is_null() {
         return;
     }
     // SAFETY: the child was freshly spawned but never published in a roster
-    // slot, so this thread is its only lifecycle owner.
+    // slot, so this thread is its only lifecycle owner; its stop is bounded by
+    // its declaration's `stop:` clause.
     unsafe {
-        actor::begin_end(child, crate::actor_native::EndCause::Stop);
+        child_stop::stop_detached(child, stop_ns);
         let _ = actor::hew_actor_free(child);
     }
 }
@@ -1344,6 +1347,7 @@ pub(crate) unsafe fn restart_child_from_spec_expected(
         lifecycle_fn,
         init_fn,
         config,
+        stop_ns,
     ) = {
         // SAFETY: caller guarantees `sup` is live; the guard serializes roster access.
         let roster = unsafe { &(*sup).roster }.lock_or_recover();
@@ -1387,6 +1391,7 @@ pub(crate) unsafe fn restart_child_from_spec_expected(
             spec.lifecycle_fn,
             spec.init_fn,
             spec.config,
+            spec.stop_ns,
         )
     };
     run_restart_spec_snapshot_hook_for_test();
@@ -1594,7 +1599,7 @@ pub(crate) unsafe fn restart_child_from_spec_expected(
         // a later identity mismatch simply tears it down below.
         if !restart_snapshot_is_current(sup, index, spec_identity, spec_revision, &template) {
             // SAFETY: the actor has not been stored in the supervisor roster.
-            unsafe { discard_unpublished_restart(new_child) };
+            unsafe { discard_unpublished_restart(new_child, stop_ns) };
             return ptr::null_mut();
         }
 
@@ -1641,7 +1646,7 @@ pub(crate) unsafe fn restart_child_from_spec_expected(
         )
     {
         // SAFETY: publication failed, so no supervisor slot owns this actor.
-        unsafe { discard_unpublished_restart(new_child) };
+        unsafe { discard_unpublished_restart(new_child, stop_ns) };
         return ptr::null_mut();
     }
     new_child

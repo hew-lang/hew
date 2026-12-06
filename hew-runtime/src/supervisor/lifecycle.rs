@@ -525,7 +525,11 @@ pub unsafe extern "C" fn hew_supervisor_add_child_spec(
         };
         s.next_child_spec_identity = next_identity;
         // SAFETY: the caller keeps `sup` live.
-        SupervisorRoster::declare_actor(unsafe { &(*sup).book }, internal_spec.restart_policy);
+        SupervisorRoster::declare_actor(
+            unsafe { &(*sup).book },
+            internal_spec.restart_policy,
+            internal_spec.stop_ns,
+        );
         s.child_specs.push(internal_spec);
         s.children.push(ptr::null_mut());
         s.child_count += 1;

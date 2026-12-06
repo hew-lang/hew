@@ -92,6 +92,11 @@ pub(crate) struct RoleState {
     ended: Option<crate::monitor::TerminalMonitorReason>,
     /// A nested role: a gone one names its supervisor's shutdown.
     nested: bool,
+    /// The child's declared `stop:` bound in nanoseconds; negative for none.
+    stop_ns: i64,
+    /// The bound of the occupant's graceful stop, while it runs. It cuts the
+    /// stop by itself; leaving the slot disarms it.
+    stop: Option<super::child_stop::StopBound>,
 }
 
 impl RoleState {
@@ -108,6 +113,29 @@ impl RoleState {
             pending: Vec::new(),
             ended: None,
             nested: false,
+            stop_ns: -1,
+            stop: None,
+        }
+    }
+
+    /// The role with its child's declared `stop:` bound.
+    pub(crate) fn with_stop_bound(mut self, stop_ns: i64) -> Self {
+        self.stop_ns = stop_ns;
+        self
+    }
+
+    /// The child's declared `stop:` bound in nanoseconds; negative for none.
+    pub(crate) fn stop_ns(&self) -> i64 {
+        self.stop_ns
+    }
+
+    /// The cause a request with `cause` ends the occupant with: `stop: 0s`
+    /// ends a stop at once.
+    fn end_cause(&self, cause: EndCause) -> EndCause {
+        if cause == EndCause::Stop && self.stop_ns == 0 {
+            EndCause::Bound
+        } else {
+            cause
         }
     }
 
@@ -225,6 +253,13 @@ pub(crate) enum Event {
     Requested { cause: EndCause, budget: bool },
     /// `target` left the slot, ending as its end event reported, if one did.
     Vacated(Occupant, Option<crate::monitor::TerminalMonitorReason>),
+    /// The graceful stop of `target` is bounded by `bound`.
+    Bounded {
+        target: ActorIncarnation,
+        bound: super::child_stop::StopBound,
+    },
+    /// A teardown or group restart takes the occupant's stop over.
+    StopTaken,
 }
 
 /// The side effects a write leaves to run after the book lock is dropped.
@@ -234,6 +269,9 @@ pub(crate) struct Effects {
     pub(crate) end: Option<(Occupant, EndCause)>,
     /// The role's armed restart is cancelled.
     pub(crate) cancel_restart: bool,
+    /// The bound of a stop under way that a teardown or group restart takes
+    /// over.
+    pub(crate) stop: Option<super::child_stop::StopBound>,
 }
 
 /// The only writer of a [`RoleState`].
@@ -250,7 +288,9 @@ pub(crate) fn rule(state: &mut RoleState, event: Event) -> Effects {
             if gone {
                 // Nothing brings a gone role back: an incarnation installed
                 // over it is stopped at once.
-                effects.end = Some((occupant, state.held.take().unwrap_or(EndCause::Stop)));
+                let held = state.held.take().unwrap_or(EndCause::Stop);
+                let cause = state.end_cause(held);
+                effects.end = Some((occupant, cause));
                 return effects;
             }
             state.ruling = Ruling::Live;
@@ -258,6 +298,7 @@ pub(crate) fn rule(state: &mut RoleState, event: Event) -> Effects {
                 state.latest = state.occupant.as_ref().and_then(Occupant::target);
                 state.ruling = state.request_ruling(cause);
                 state.requested = true;
+                let cause = state.end_cause(cause);
                 effects.end = state.occupant.clone().map(|occupant| (occupant, cause));
             }
         }
@@ -326,6 +367,7 @@ pub(crate) fn rule(state: &mut RoleState, event: Event) -> Effects {
                     state.latest = state.occupant.as_ref().and_then(Occupant::target);
                     state.requested = true;
                     state.ruling = state.request_ruling(cause);
+                    let cause = state.end_cause(cause);
                     effects.end = state.occupant.clone().map(|occupant| (occupant, cause));
                 }
             }
@@ -358,6 +400,7 @@ pub(crate) fn rule(state: &mut RoleState, event: Event) -> Effects {
                 } else {
                     state.gone()
                 };
+                let cause = state.end_cause(cause);
                 effects.end = state.occupant.clone().map(|occupant| (occupant, cause));
             }
             Ruling::Returning(ChildSlotReason::BackoffDelay | ChildSlotReason::CircuitOpen) => {
@@ -375,12 +418,21 @@ pub(crate) fn rule(state: &mut RoleState, event: Event) -> Effects {
         Event::Vacated(target, ended) => {
             if state.occupant.as_ref().is_some_and(|held| held.is(&target)) {
                 state.occupant = None;
+                state.stop = None;
                 state.ended = ended;
                 if let Some(left) = target.target() {
                     state.latest = Some(left);
                 }
             }
         }
+        Event::Bounded { target, bound } => {
+            if state.stop.is_none()
+                && state.occupant.as_ref().and_then(Occupant::actor) == Some(target)
+            {
+                state.stop = Some(bound);
+            }
+        }
+        Event::StopTaken => effects.stop = state.stop.take(),
     }
     effects
 }

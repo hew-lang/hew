@@ -516,7 +516,7 @@ fn register_native_child(
             // SAFETY: the name remains live until strdup has copied it.
             spec.name = unsafe { crate::cabi::cstr_strdup(name.as_ptr()) };
         }
-        SupervisorRoster::declare_actor(book, spec.restart_policy);
+        SupervisorRoster::declare_actor(book, spec.restart_policy, spec.stop_ns);
         s.child_specs.push(spec);
         s.children.push(ptr::null_mut());
         s.child_count += 1;

@@ -517,7 +517,11 @@ pub unsafe extern "C" fn hew_supervisor_add_child_dynamic(
         };
         s.next_child_spec_identity = next_identity;
         // SAFETY: the caller keeps `sup` live.
-        SupervisorRoster::declare_actor(unsafe { &(*sup).book }, internal_spec.restart_policy);
+        SupervisorRoster::declare_actor(
+            unsafe { &(*sup).book },
+            internal_spec.restart_policy,
+            internal_spec.stop_ns,
+        );
         s.child_specs.push(internal_spec);
         s.children.push(ptr::null_mut());
         s.child_count += 1;
@@ -626,10 +630,11 @@ pub unsafe extern "C" fn hew_supervisor_remove_child(
         (child, removed_spec)
     };
 
-    // Stop and free the extracted actor after releasing the roster lock.
+    // Stop and free the extracted actor after releasing the roster lock, within
+    // its declaration's `stop:` bound.
     if !child.is_null() {
-        // SAFETY: child pointer is valid.
-        unsafe { actor::begin_end(child, crate::actor_native::EndCause::Stop) };
+        // SAFETY: child pointer is valid and now owned here.
+        unsafe { child_stop::stop_detached(child, removed_spec.stop_ns) };
         // SAFETY: child was stopped.
         unsafe { actor::hew_actor_free(child) };
     }

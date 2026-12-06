@@ -178,6 +178,7 @@ impl Drop for NativeInvocation {
 pub(super) unsafe fn discard_native_result(
     sup: *mut HewSupervisor,
     kind: c_int,
+    slot: usize,
     token: HewLocalPidId,
 ) {
     // SAFETY: The invocation transfers one unpublished result into the existing terminal owner joined to its retained parent.
@@ -191,8 +192,9 @@ pub(super) unsafe fn discard_native_result(
             if let Some(completion) = pin.actor().native_completion().cloned() {
                 retain_child_completion(sup, completion);
             }
+            // Its stop is bounded by its declaration's `stop:` clause.
             // SAFETY: the pin keeps the actor live across the stop request.
-            actor::begin_end(pin.as_ptr(), crate::actor_native::EndCause::Stop);
+            child_stop::stop_detached(pin.as_ptr(), child_stop_ns(sup, slot));
         }
     }
 }
@@ -429,7 +431,7 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_poll(
                 Ok(token) => {
                     let kind = op.children[declaration].role_kind;
                     if cancelled || !pool::adopt_native_child(op.supervisor, slot, kind, token) {
-                        discard_native_result(op.supervisor, kind, token);
+                        discard_native_result(op.supervisor, kind, slot, token);
                         if op.fault.is_null() {
                             op.fault = crate::fault::hew_fault_new(
                                 if cancelled || (*op.supervisor).cancelled.load(Ordering::Acquire) {
@@ -563,6 +565,12 @@ impl NativePublication {
         match self {
             Self::Actor { .. } => ROLE_KIND_ACTOR,
             Self::Supervisor { .. } => ROLE_KIND_SUPERVISOR,
+        }
+    }
+
+    fn index(&self) -> usize {
+        match self {
+            Self::Actor { index, .. } | Self::Supervisor { index, .. } => *index,
         }
     }
 
@@ -774,7 +782,12 @@ impl NativeReconstruction {
                         if publication.publish(sup, token) {
                             true
                         } else {
-                            discard_native_result(sup, publication.kind(), token);
+                            discard_native_result(
+                                sup,
+                                publication.kind(),
+                                publication.index(),
+                                token,
+                            );
                             false
                         }
                     }
@@ -809,7 +822,9 @@ impl NativeReconstruction {
                 return false;
             };
             match outcome {
-                Ok(token) => discard_native_result(sup, publication.kind(), token),
+                Ok(token) => {
+                    discard_native_result(sup, publication.kind(), publication.index(), token);
+                }
                 Err(fault) => crate::fault::hew_fault_drop(fault),
             }
             self.invocation.take();

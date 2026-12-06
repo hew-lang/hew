@@ -501,14 +501,15 @@ pub(crate) unsafe fn request_turn_cancel(actor: *mut HewActor) -> bool {
 }
 
 /// Request a graceful actor stop without waiting for release: the C ABI form
-/// of [`begin_end`] with `EndCause::Stop`.
+/// of the stop request, bounded by a supervised child's `stop:` clause.
 ///
 /// # Safety
 /// `actor` must be a live actor pointer returned by a spawn function.
 #[no_mangle]
 pub unsafe extern "C" fn hew_actor_stop(actor: *mut HewActor) {
+    cabi_guard!(actor.is_null());
     // SAFETY: forwarded from this function's contract.
-    unsafe { begin_end(actor, crate::actor_native::EndCause::Stop) };
+    unsafe { crate::supervisor::request_end(actor, crate::actor_native::EndCause::Stop) };
 }
 
 /// An idle actor whose end no worker can run ends here: a runtime without
@@ -535,14 +536,15 @@ thread_local! {
 }
 
 /// Request forceful actor termination without waiting for release: the C ABI
-/// form of [`begin_end`] with `EndCause::Terminate`.
+/// form of the terminate request.
 ///
 /// # Safety
 /// `actor` must be a live actor pointer returned by a spawn function.
 #[no_mangle]
 pub unsafe extern "C" fn hew_actor_terminate(actor: *mut HewActor) {
+    cabi_guard!(actor.is_null());
     // SAFETY: forwarded from this function's contract.
-    unsafe { begin_end(actor, crate::actor_native::EndCause::Terminate) };
+    unsafe { crate::supervisor::request_end(actor, crate::actor_native::EndCause::Terminate) };
 }
 
 /// A cut: admission closes immediately, queued messages are discarded by the

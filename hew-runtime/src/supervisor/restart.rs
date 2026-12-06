@@ -252,7 +252,7 @@ unsafe fn stop_group_role(
         RestartChildRole::Actor(identity) => {
             // SAFETY: the caller keeps `sup` live.
             unsafe { &(*sup).restart_timers }.absorb_role(identity);
-            let (child, stop_ns) = take_child_slot_by_identity(sup, identity);
+            let (child, stop_ns, taken_over) = take_child_slot_by_identity(sup, identity);
             if child.is_null() {
                 return;
             }
@@ -271,6 +271,7 @@ unsafe fn stop_group_role(
                 child_stop::ChildStop::begin(
                     child,
                     stop_ns,
+                    taken_over,
                     Some(Arc::clone(&group.shared)),
                     control,
                     Some(Arc::clone(&group.waker)),

@@ -15,7 +15,7 @@ use std::ffi::c_void;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock};
 
-use crate::actor::{self, HewActor};
+use crate::actor::HewActor;
 use crate::internal::types::{HewActorState, HewError};
 use crate::lifetime::live_actors;
 use crate::util::{CondvarExt, MutexExt};
@@ -291,7 +291,7 @@ pub unsafe extern "C" fn hew_actor_group_stop_all(g: *mut HewActorGroup) {
         // `with_actor_send_by_id` increments `send_pin_count` under
         // `LIVE_ACTORS` before releasing the registry lock, so the free path's
         // quiescence loop waits for the pin to drop before calling
-        // `untrack_actor` + `finalize`.  `begin_end` does NOT hold
+        // `untrack_actor` + `finalize`.  `request_end` does NOT hold
         // `LIVE_ACTORS`, so the terminate callback (user `#[on(stop)]` code)
         // can safely call `hew_actor_send_by_id` without self-deadlocking.
         //
@@ -299,7 +299,9 @@ pub unsafe extern "C" fn hew_actor_group_stop_all(g: *mut HewActorGroup) {
         // terminal and requires no stop signal.
         live_actors::with_actor_send_by_id(actor_id, |a| {
             // SAFETY: `a` is pinned live for the duration of this closure.
-            unsafe { actor::begin_end(a.cast(), crate::actor_native::EndCause::Stop) };
+            unsafe {
+                crate::supervisor::request_end(a.cast(), crate::actor_native::EndCause::Stop)
+            };
         });
     }
 }

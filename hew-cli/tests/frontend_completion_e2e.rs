@@ -8,46 +8,28 @@ use support::{describe_output, hew_binary, run_bounded_command};
 fn completed_source_forms_execute_at_both_optimization_levels() {
     support::require_codegen();
     let dir = support::tempdir();
-    for (name, expected) in [
-        ("qualified-record-bindings", "let 7\nfor 8\nselect 9\n"),
-        (
-            "irrefutable-iteration-bindings",
-            "tuple 7\nrecord 8\nunit\nunit\nrange\nrange\n1\n3\n",
-        ),
-        (
-            "selected-product-patterns",
-            "tuple 7\nrecord 8\ndiscarded\nreleased 9\nprepared unit\nunit\nprepared unit\n",
-        ),
-        ("whole-owner-index", "1\n2\n2\n"),
-        ("lifecycle-function-values", "stopped\nterminated\nother\n"),
-        (
-            "scalar-constant-composition",
-            "131\n124\n1\n1\n6.5\n0\ntrue\ntrue\n42\nconstant\n",
-        ),
-        ("associated-record-constructor", "ready 42\n"),
-        ("execution-context-readers", "true\n"),
-        (
-            "intrinsic-function-values",
-            "stored\npassed\n42\nowned\ninferred\nresumed\n",
-        ),
-        (
-            "scalar-pattern-composition",
-            "five\nother\nnegative\ntimed five\ntimed other\nunit\neffect\ntrue\n",
-        ),
-        (
-            "generic-numeric-bounds",
-            "9 24\n9 24\n9 24\n0 1\n43\n3 3.5\nfirst\nsecond\n",
-        ),
-        (
-            "guarded-aggregate-match",
-            "equal kept\nother fallback 2 4\nlarge selected 8\nempty\nunpacked 7\nempty unpack\n",
-        ),
-        (
-            "range-adapter-composition",
-            "first\nsecond\n8\n4\n0\n-7\n-1\n5\n9223372036854775806\n-1\n-9223372036854775808\n0\n",
-        ),
+    // Each case's manifest is the one record of its expected output.
+    for name in [
+        "qualified-record-bindings",
+        "irrefutable-iteration-bindings",
+        "selected-product-patterns",
+        "whole-owner-index",
+        "lifecycle-function-values",
+        "scalar-constant-composition",
+        "associated-record-constructor",
+        "execution-context-readers",
+        "intrinsic-function-values",
+        "scalar-pattern-composition",
+        "generic-numeric-bounds",
+        "guarded-aggregate-match",
+        "range-adapter-composition",
     ] {
-        let source = support::repo_root().join(format!("tests/core-acceptance/cases/{name}.hew"));
+        let cases = support::repo_root().join("tests/core-acceptance/cases");
+        let source = cases.join(format!("{name}.hew"));
+        let manifest: toml::Table =
+            toml::from_str(&std::fs::read_to_string(cases.join(format!("{name}.toml"))).unwrap())
+                .unwrap();
+        let expected = manifest["case"][0]["expected"]["stdout"].as_str().unwrap();
         for level in ["0", "2"] {
             let binary = hew_testutil::compiled_binary_path(dir.path(), &format!("{name}-{level}"));
             let mut build = Command::new(hew_binary());

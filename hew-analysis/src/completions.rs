@@ -2634,6 +2634,30 @@ fn fill(me: Sink) {
             .unwrap_or_else(|| panic!("`{label}` should be offered; got {items:?}"))
     }
 
+    /// Before a destination is written, a request's `to` accepts any actor
+    /// with a compatible handler, so its signature names no destination.
+    #[test]
+    fn an_unwritten_request_redirect_leaves_the_destination_open() {
+        let source = r#"actor Worker { receive fn echo(value: string) -> string { value } }
+fn main() {
+    let worker = policy(spawn Worker, on_full: .Reject);
+    match worker.echo("owned") {
+        .Err(ActorError.Rejected(failure)) => {
+            let _ = failure./*cursor*/reason;
+        }
+        _ => {}
+    }
+}
+"#;
+        let tc = type_check(&source.replace(CURSOR, ""));
+        assert!(tc.errors.is_empty(), "{:?}", tc.errors);
+        let items = items_at_cursor(source, Some(&tc));
+        let to = detail_of(&items, "to");
+        assert!(to.starts_with("fn to(actor: _) -> Result<string, "), "{to}");
+        assert!(to.contains("Message<_, "), "{to}");
+        assert!(detail_of(&items, "retry").contains("Message<Worker, "));
+    }
+
     /// A written `.to(actor)` shows the checker's signature for that
     /// destination: another actor with a compatible handler, or a mailbox
     /// view whose policy the resubmission takes.

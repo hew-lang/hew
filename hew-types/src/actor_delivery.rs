@@ -393,9 +393,11 @@ pub struct RecoveryMethod {
 
 /// The methods a value of type `ty` offers once the actor refused its message:
 /// `.retry()` and `.to(actor)`, on the message itself or on the
-/// `SendFailure` that carries a request. `to` is described for a destination
-/// of the original target's type; the checker gives a written call the result
-/// for its own destination through the same functions.
+/// `SendFailure` that carries a request. A message readdresses to an actor of
+/// its target's type, so `to` is described for that destination. A request
+/// redirects to any actor with a compatible handler, so its destination is
+/// left open, written `_`. The checker gives a written call the result for its
+/// own destination through the same functions.
 #[must_use]
 pub fn recovery_methods(ty: &Ty) -> Vec<RecoveryMethod> {
     let Some(message_ty) = recoverable_message(ty) else {
@@ -404,11 +406,20 @@ pub fn recovery_methods(ty: &Ty) -> Vec<RecoveryMethod> {
     let Some((target, payload, policy)) = message_parts(message_ty) else {
         return Vec::new();
     };
-    let (retry, to, retry_documentation, to_documentation) =
+    let (retry, to, destination, retry_documentation, to_documentation) =
         if let Some((method, params, success, failure)) = request_parts(payload) {
+            let destination = Ty::Var(crate::ty::TypeVar::fresh());
             (
                 request_result(success, failure, message_ty.clone()),
-                redirected_request(target.clone(), method, params, success, failure, policy),
+                redirected_request(
+                    destination.clone(),
+                    method,
+                    params,
+                    success,
+                    failure,
+                    policy,
+                ),
+                destination,
                 "Consume the unaccepted request and wait for completion on its original actor.",
                 "Consume the unaccepted request and wait for completion on any actor whose \
                  handler of the same name takes the same parameters and reply.",
@@ -417,6 +428,7 @@ pub fn recovery_methods(ty: &Ty) -> Vec<RecoveryMethod> {
             (
                 result_type(ty.clone()),
                 readdressed_message(target, payload, policy, target).result,
+                target.clone(),
                 "Resubmit the returned message to its original actor.",
                 "Readdress the returned message to another actor of the same type, or a mailbox \
                  view of one whose policy the resubmission then uses.",
@@ -431,7 +443,7 @@ pub fn recovery_methods(ty: &Ty) -> Vec<RecoveryMethod> {
         },
         RecoveryMethod {
             name: "to",
-            parameter: Some(("actor", target.clone())),
+            parameter: Some(("actor", destination)),
             result: to,
             documentation: to_documentation,
         },

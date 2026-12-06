@@ -528,6 +528,38 @@ unsafe fn budget_allows(
             && restart_within_window(window_secs, &roster.restart_times) < max_restarts)
 }
 
+/// Whether `caller` is inside the tree of the supervisor `owner`: the actor
+/// it names is the current one (a task counts as its actor), and `owner` is
+/// on that actor's supervisor chain. Any other sender is outside.
+pub(crate) fn sender_inside(
+    caller: crate::actor_caller::HewCallerStamp,
+    owner: crate::lifetime::local_handles::HewLocalPidId,
+) -> bool {
+    let Some(serial) = caller.actor_serial() else {
+        return false;
+    };
+    let context = crate::execution_context::current_context();
+    // SAFETY: a non-null TLS context lives throughout the current execution.
+    let Some(context) = (unsafe { context.as_ref() }) else {
+        return false;
+    };
+    if context.actor.is_null() || crate::pid::hew_pid_serial(context.actor_id) != serial {
+        return false;
+    }
+    // SAFETY: the running actor's supervisor, and each parent above it,
+    // outlives the actor; the links are immutable.
+    let mut sup = unsafe { (*context.actor).supervisor }.cast::<HewSupervisor>();
+    while !sup.is_null() {
+        // SAFETY: as above.
+        let (token, parent) = unsafe { ((*sup).local_pid_id, (*sup).parent) };
+        if token == owner {
+            return true;
+        }
+        sup = parent;
+    }
+    false
+}
+
 /// Publish the ruling of a supervised crash, and open its record: the
 /// crashed role's own ruling, from its restart kind and budget, and a pending
 /// mark on each sibling its supervisor's strategy takes and on each nested

@@ -2702,6 +2702,8 @@ fn store_child_slot(sup: *mut HewSupervisor, index: usize, child: *mut HewActor)
         );
     }
     if !child.is_null() && previous != child {
+        // SAFETY: as above.
+        unsafe { close_child_if_ending(sup, child) };
         // A child put back into its own role holds no request to apply.
         // SAFETY: as above.
         let _ = book.write(

@@ -1598,6 +1598,10 @@ pub struct HewMailbox {
     /// Closed bit and number of producers inside admission. A single atomic
     /// makes close and the last accepted publication one ordering decision.
     admission: AtomicUsize,
+    /// The token of the outermost supervisor whose end began above this
+    /// mailbox's actor, or zero. Once set, only a sender inside that tree, or
+    /// a timer, is admitted: the tree is closed to the outside (spec 5.10.3).
+    closed_outside: AtomicUsize,
     /// Whether a stop has been requested on this mailbox.
     ///
     /// This flag IS the stop signal — there is no queued node. See
@@ -1736,6 +1740,25 @@ impl HewMailbox {
                 Err(current) => state = current,
             }
         }
+    }
+
+    /// Close this mailbox to every sender outside the tree of the ending
+    /// supervisor `owner`.
+    pub(crate) fn close_outside(&self, owner: crate::lifetime::local_handles::HewLocalPidId) {
+        self.closed_outside
+            .store(owner.as_usize(), Ordering::Release);
+    }
+
+    /// Whether `caller` may send here: always, unless the tree is closed to
+    /// the outside, and then only a timer or an actor inside that tree.
+    fn admits(&self, caller: crate::actor_caller::HewCallerStamp) -> bool {
+        let owner = self.closed_outside.load(Ordering::Acquire);
+        owner == 0
+            || caller.is_timer()
+            || crate::supervisor::sender_inside(
+                caller,
+                crate::lifetime::local_handles::HewLocalPidId::from_usize(owner),
+            )
     }
 
     fn is_closed(&self) -> bool {
@@ -1906,6 +1929,7 @@ pub unsafe extern "C" fn hew_mailbox_new() -> *mut HewMailbox {
         has_message_drop_fn: std::sync::atomic::AtomicBool::new(false),
         message_drop_fn: Mutex::new(None),
         admission: AtomicUsize::new(0),
+        closed_outside: AtomicUsize::new(0),
         stop_requested: std::sync::atomic::AtomicBool::new(false),
         terminate_requested: std::sync::atomic::AtomicBool::new(false),
         turn_cancel: AtomicU8::new(TURN_CANCEL_NONE),
@@ -1956,6 +1980,7 @@ pub unsafe extern "C" fn hew_mailbox_new_bounded(capacity: i32) -> *mut HewMailb
         has_message_drop_fn: std::sync::atomic::AtomicBool::new(false),
         message_drop_fn: Mutex::new(None),
         admission: AtomicUsize::new(0),
+        closed_outside: AtomicUsize::new(0),
         stop_requested: std::sync::atomic::AtomicBool::new(false),
         terminate_requested: std::sync::atomic::AtomicBool::new(false),
         turn_cancel: AtomicU8::new(TURN_CANCEL_NONE),
@@ -2015,6 +2040,7 @@ pub unsafe extern "C" fn hew_mailbox_new_with_policy(
         has_message_drop_fn: std::sync::atomic::AtomicBool::new(false),
         message_drop_fn: Mutex::new(None),
         admission: AtomicUsize::new(0),
+        closed_outside: AtomicUsize::new(0),
         stop_requested: std::sync::atomic::AtomicBool::new(false),
         terminate_requested: std::sync::atomic::AtomicBool::new(false),
         turn_cancel: AtomicU8::new(TURN_CANCEL_NONE),
@@ -2169,6 +2195,9 @@ unsafe fn send_with_overflow(
     let Some(_admission) = mb.enter_admission() else {
         return SendOutcome::Closed;
     };
+    if !mb.admits(caller) {
+        return SendOutcome::Closed;
+    }
 
     // Lock-free bounded mailboxes must claim capacity before allocating or
     // publishing a node so concurrent producers cannot all pass the same
@@ -2701,6 +2730,9 @@ pub(crate) unsafe fn reserve_native_request(
     caller: crate::actor_caller::HewCallerStamp,
 ) -> Result<NativeReservation<'_>, SendOutcome> {
     let admission = mb.enter_admission().ok_or(SendOutcome::Closed)?;
+    if !mb.admits(caller) {
+        return Err(SendOutcome::Closed);
+    }
     // SAFETY: the producer exclusively owns this unpublished envelope.
     unsafe {
         (*envelope).admission_pending = false;

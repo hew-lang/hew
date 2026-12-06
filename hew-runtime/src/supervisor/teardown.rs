@@ -94,6 +94,86 @@ pub(crate) fn begin_supervisor_end(sup: *mut HewSupervisor, cause: crate::actor_
     };
     // SAFETY: callers keep `sup` live.
     unsafe { &(*sup).book }.begin_ending(ruling);
+    // The tree closes to the outside before the request returns: every
+    // incarnation below takes calls only from inside the outermost tree whose
+    // end has begun (spec 5.10.3).
+    let mut outermost = sup;
+    loop {
+        // SAFETY: each parent outlives its children; the links are immutable.
+        let parent = unsafe { (*outermost).parent };
+        // SAFETY: as above.
+        if parent.is_null() || unsafe { &(*parent).book }.ending().is_none() {
+            break;
+        }
+        outermost = parent;
+    }
+    // SAFETY: as above.
+    close_to_outside(sup, unsafe { (*outermost).local_pid_id });
+}
+
+/// Close the mailbox of every incarnation below `sup`, depth first, to every
+/// sender outside the tree of `owner`.
+fn close_to_outside(sup: *mut HewSupervisor, owner: crate::lifetime::local_handles::HewLocalPidId) {
+    let nested = {
+        // SAFETY: callers keep `sup` live.
+        let roster = unsafe { &(*sup).roster }.lock_or_recover();
+        for &child in &roster.children {
+            if !child.is_null() {
+                // SAFETY: the roster lock keeps its children and their
+                // mailboxes live.
+                if let Some(mailbox) = unsafe {
+                    (*child)
+                        .mailbox
+                        .cast::<crate::mailbox::HewMailbox>()
+                        .as_ref()
+                } {
+                    mailbox.close_outside(owner);
+                }
+            }
+        }
+        roster
+            .child_supervisor_tokens
+            .iter()
+            .copied()
+            .filter(|token| *token != crate::lifetime::local_handles::HewLocalPidId::INVALID)
+            .collect::<Vec<_>>()
+    };
+    for token in nested {
+        if let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(token) {
+            close_to_outside(pin.supervisor(), owner);
+        }
+    }
+}
+
+/// Close a child published below `sup` after its end began, as the mark pass
+/// closed the children it found.
+///
+/// # Safety
+///
+/// `sup` and `child` are live.
+pub(super) unsafe fn close_child_if_ending(sup: *mut HewSupervisor, child: *mut HewActor) {
+    let mut outermost = None;
+    let mut hop = sup;
+    while !hop.is_null() {
+        // SAFETY: forwarded; each parent outlives its children.
+        if unsafe { &(*hop).book }.ending().is_some() {
+            // SAFETY: as above.
+            outermost = Some(unsafe { (*hop).local_pid_id });
+        }
+        // SAFETY: as above.
+        hop = unsafe { (*hop).parent };
+    }
+    if let Some(owner) = outermost {
+        // SAFETY: forwarded from this function's contract.
+        if let Some(mailbox) = unsafe {
+            (*child)
+                .mailbox
+                .cast::<crate::mailbox::HewMailbox>()
+                .as_ref()
+        } {
+            mailbox.close_outside(owner);
+        }
+    }
 }
 
 pub(crate) fn publish_supervisor_cancellation(sup: *mut HewSupervisor) {
@@ -1206,6 +1286,8 @@ pub(super) fn publish_restart_snapshot(
     }
     let slot = role_book::Slot::actor(u32::try_from(index).unwrap_or(u32::MAX));
     // SAFETY: the caller keeps `sup` and `child` live through this publish.
+    unsafe { close_child_if_ending(sup, child) };
+    // SAFETY: as above.
     let effects = unsafe { &(*sup).book }.write(
         slot,
         role_book::Event::Installed(unsafe { actor_occupant(child) }),

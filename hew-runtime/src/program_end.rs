@@ -67,7 +67,7 @@ use crate::wake::blocking::Readiness;
 /// or safepoint before it is reported unresponsive. It bounds noticing a
 /// cancellation, not doing work, and runs on the wall clock: only foreign code
 /// can overrun it.
-const CANCELLATION_GRACE: Duration = Duration::from_secs(1);
+pub(crate) const CANCELLATION_GRACE: Duration = Duration::from_secs(1);
 
 /// The externally visible step a program has reached, published to the
 /// platform for its readers (`hew_shutdown_phase`, blocked sends).

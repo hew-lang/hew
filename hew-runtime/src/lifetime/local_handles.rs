@@ -777,44 +777,6 @@ impl LocalHandles {
             .accepting = false;
     }
 
-    /// Wait until every supervisor teardown under way has finished. Each one
-    /// releases its lease when it finishes, which is the edge this waits on.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn wait_for_supervisor_teardowns(&self) {
-        let mut state = self
-            .supervisor_teardown_gate
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        #[cfg(all(test, not(target_arch = "wasm32")))]
-        if state.in_flight != 0 {
-            drop(state);
-            self.run_supervisor_teardown_drain_hook();
-            state = self
-                .supervisor_teardown_gate
-                .state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-        }
-        while state.in_flight != 0 {
-            if crate::driver::active() {
-                drop(state);
-                crate::driver::step();
-                state = self
-                    .supervisor_teardown_gate
-                    .state
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                continue;
-            }
-            state = self
-                .supervisor_teardown_gate
-                .idle
-                .wait(state)
-                .unwrap_or_else(PoisonError::into_inner);
-        }
-    }
-
     #[cfg(test)]
     fn reopen_after_shutdown(&self) {
         self.publication_gate.admitted.reopen();
@@ -1273,10 +1235,44 @@ pub(crate) fn current_supervisor_teardown_leases() -> usize {
     current_handles().map_or(0, LocalHandles::supervisor_teardowns_in_flight)
 }
 
+/// Wait until every supervisor teardown under way has finished. Each one
+/// releases its lease when it finishes, which is the edge this waits on.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn wait_for_current_supervisor_teardowns() {
-    if let Some(handles) = current_handles() {
-        handles.wait_for_supervisor_teardowns();
+    let Some(handles) = current_handles() else {
+        return;
+    };
+    let mut state = handles
+        .supervisor_teardown_gate
+        .state
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    if state.in_flight != 0 {
+        drop(state);
+        handles.run_supervisor_teardown_drain_hook();
+        state = handles
+            .supervisor_teardown_gate
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+    }
+    while state.in_flight != 0 {
+        if crate::driver::active() {
+            drop(state);
+            crate::driver::step();
+            state = handles
+                .supervisor_teardown_gate
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            continue;
+        }
+        state = handles
+            .supervisor_teardown_gate
+            .idle
+            .wait(state)
+            .unwrap_or_else(PoisonError::into_inner);
     }
 }
 

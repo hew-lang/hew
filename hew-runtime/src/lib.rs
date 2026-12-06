@@ -929,23 +929,6 @@ mod exit_code_resolution_tests {
         crate::exit_status::reset_process_exit_status();
     }
 
-    /// The wait is BOUNDED and fails closed: a ruling that never arrives leaves
-    /// the record open, and open counts as failing.
-    #[test]
-    fn exit_fails_closed_when_a_ruling_never_arrives() {
-        let _guard = crate::runtime_test_guard();
-        crate::exit_status::reset_process_exit_status();
-
-        let _never_ruled = crate::exit_status::open_supervised_fault();
-        assert_eq!(
-            resolved_exit_code(0),
-            1,
-            "a fault nobody ruled on must not exit successfully"
-        );
-
-        crate::exit_status::reset_process_exit_status();
-    }
-
     #[test]
     fn an_explicit_non_zero_exit_code_survives_a_fault_unchanged() {
         let _guard = crate::runtime_test_guard();

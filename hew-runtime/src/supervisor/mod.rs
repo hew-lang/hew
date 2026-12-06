@@ -643,6 +643,9 @@ struct PendingGroupRestart {
     waker: Arc<crate::wake::OwnedWaker>,
     /// The roles this restart takes, shared with what it stops.
     shared: Arc<GroupStop>,
+    /// Whether the group waits on the program's next idle edge for a stop no
+    /// completion reports; it waits there once, however often it looks.
+    edge_parked: Arc<AtomicBool>,
 }
 
 impl PendingGroupRestart {
@@ -660,6 +663,7 @@ impl PendingGroupRestart {
                 supervisor,
                 roles: Mutex::new(Vec::new()),
             }),
+            edge_parked: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -689,8 +693,15 @@ impl PendingGroupRestart {
         // With nothing to run the actor, its stop never moves on its own.
         if self.stopping.iter().any(|stop| !stop.reports_end())
             && (crate::driver::active() || crate::platform::executor::actor_progress_available())
+            && !self.edge_parked.swap(true, Ordering::AcqRel)
         {
-            crate::program_end::park_until_edge(Arc::new(GroupEdge(Arc::clone(&self.waker))), edge);
+            crate::program_end::park_until_edge(
+                Arc::new(GroupEdge {
+                    waker: Arc::clone(&self.waker),
+                    parked: Arc::clone(&self.edge_parked),
+                }),
+                edge,
+            );
         }
         self.stopping.is_empty()
     }
@@ -876,11 +887,15 @@ fn group_restart_waker(
 }
 
 /// A group restart's waker, parked until the program's next idle edge.
-struct GroupEdge(Arc<crate::wake::OwnedWaker>);
+struct GroupEdge {
+    waker: Arc<crate::wake::OwnedWaker>,
+    parked: Arc<AtomicBool>,
+}
 
 impl crate::program_end::EdgeWaiter for GroupEdge {
     fn wake(self: Arc<Self>) {
-        self.0.wake();
+        self.parked.store(false, Ordering::Release);
+        self.waker.wake();
     }
 }
 

@@ -825,13 +825,10 @@ pub extern "C" fn hew_sched_init() -> c_int {
 /// scheduler — deques, parkers, stealers — as the final teardown step). The
 /// scheduler is owned by the runtime, so detaching the runtime is what frees
 /// the scheduler.
-/// Maximum total time worker teardown will wait for ALL workers to exit.
-///
-/// Chosen to match `shutdown::DEFAULT_DRAIN_TIMEOUT_MS` (5s): by the time
-/// teardown runs, the drain phase has already had its own budget, so this is a
-/// backstop against a worker that cannot return (parked in a blocking syscall),
-/// not a second drain window.
-const WORKER_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long worker teardown waits for ALL workers to exit. A worker that does
+/// not return is in foreign code or a blocking syscall, which the cancellation
+/// grace already bounds: foreign code has one bound, not two.
+const WORKER_JOIN_GRACE: Duration = crate::program_end::CANCELLATION_GRACE;
 
 /// Poll interval while waiting for a worker to finish.
 const WORKER_JOIN_POLL_INTERVAL: Duration = Duration::from_millis(2);
@@ -843,7 +840,7 @@ struct WorkerTeardown {
 
 fn join_worker_handles(mut handles: Vec<Option<JoinHandle<()>>>) -> (Vec<JoinHandle<()>>, usize) {
     let current_id = thread::current().id();
-    let deadline = Instant::now() + WORKER_JOIN_TIMEOUT;
+    let deadline = Instant::now() + WORKER_JOIN_GRACE;
     let mut pending = Vec::new();
     let mut timed_out = 0;
     for handle in &mut handles {
@@ -933,7 +930,7 @@ fn teardown_workers(
         if timed_out > 0 {
             eprintln!(
                 "hew: scheduler shutdown timed out joining {timed_out} worker thread(s) after \
-                 {WORKER_JOIN_TIMEOUT:?}; preserving their handles for a later cleanup"
+                 {WORKER_JOIN_GRACE:?}; preserving their handles for a later cleanup"
             );
         }
         return WorkerTeardown {
@@ -996,7 +993,7 @@ fn teardown_after_spawn_failure(handles: Vec<Option<JoinHandle<()>>>) {
 /// Gracefully shut down the scheduler.
 ///
 /// Sets the shutdown flag, wakes all parked workers, then joins every worker
-/// thread subject to a bounded overall deadline (`WORKER_JOIN_TIMEOUT`). A
+/// thread subject to a bounded overall deadline (the cancellation grace). A
 /// worker that has not exited by the deadline remains scheduler-owned and is
 /// retried by later shutdown or cleanup calls. Safe to call if the scheduler was
 /// never initialized.
@@ -1018,8 +1015,9 @@ pub extern "C" fn hew_sched_shutdown() {
     //
     // Together these make the immediate (supervisor-program) shutdown path
     // report the same exit status as the graceful one for the same program.
-    // Both waits are bounded: an actor that never yields cannot hold exit open.
-    quiesce_before_worker_teardown(SHUTDOWN_QUIESCE_TIMEOUT);
+    // A crash's publication guard is dropped by its own frame and a ruling is
+    // a supervisor turn, so both are edges the wait sleeps on.
+    quiesce_before_worker_teardown();
 
     if !sched.shutdown.load(Ordering::Acquire) && !crate::shutdown::stop_remaining_actors() {
         return;
@@ -1030,46 +1028,43 @@ pub extern "C" fn hew_sched_shutdown() {
     }
 }
 
-/// Ceiling on the pre-teardown quiesce. Reached only by a program whose
-/// scheduler never goes idle (an actor spinning without yielding) or whose
-/// supervisor never rules — both already-degenerate cases whose exit is allowed
-/// to cost a bounded wait. A healthy program observes idle on the first poll.
-const SHUTDOWN_QUIESCE_TIMEOUT: Duration = Duration::from_millis(500);
-
-/// Wait, bounded, until `settled` holds. The one wait loop every termination
-/// path runs; what each waits FOR is the only thing that differs. The driver
-/// steps until nothing it could run would change the answer, within the
-/// window on its clock; threads wait for idle edges within the window.
-fn quiesce_until(timeout: Duration, settled: impl Fn() -> bool) {
+/// Wait until `settled` holds. The one wait loop every termination path
+/// runs; what each waits FOR is the only thing that differs. The driver steps
+/// until nothing it could run would change the answer; threads sleep on idle
+/// edges.
+fn quiesce_until(settled: impl Fn() -> bool) {
     if crate::driver::active() {
-        let until = crate::clock::runtime_now_ns()
-            .saturating_add(u64::try_from(timeout.as_nanos()).unwrap_or(u64::MAX));
         while !settled()
-            && crate::clock::runtime_now_ns() < until
             && crate::driver::advance_program(|| !settled()) == crate::driver::Advance::Recheck
         {
         }
         return;
     }
-    let until = Instant::now() + timeout;
     loop {
         let edge = crate::program_end::EdgeSample::take();
-        if settled() || Instant::now() >= until {
+        if settled() {
             return;
         }
-        edge.wait(Some(until));
+        edge.wait(None);
     }
 }
 
-/// Wait, bounded, for queued work to run and for every crash it raised to be
-/// published and ruled on.
-fn quiesce_before_worker_teardown(timeout: Duration) {
-    quiesce_until(timeout, || {
-        drain_is_idle() && !crate::exit_status::has_unsettled_faults()
-    });
+/// Wait for queued work to run and for every crash it raised to be published
+/// and ruled on.
+fn quiesce_before_worker_teardown() {
+    quiesce_until(|| drain_is_idle() && !crate::exit_status::has_unsettled_faults());
 }
 
-/// Wait, bounded, for the exit-status authority to stop moving.
+/// Whether the calling thread is the scheduler's only worker, so no other
+/// thread can run a turn while it waits.
+fn caller_is_the_only_worker() -> bool {
+    let bound = CURRENT_WORKER.with(std::cell::Cell::get);
+    // SAFETY: a bound worker's scheduler outlives its `worker_loop` frame,
+    // which is on this thread's stack.
+    !bound.sched.is_null() && unsafe { (*bound.sched).worker_count } == 1
+}
+
+/// Wait for the exit-status authority to stop moving.
 ///
 /// The precondition for RESOLVING an exit code, and the one every termination
 /// path shares: a crash still publishing its fault, or a record still awaiting
@@ -1077,13 +1072,16 @@ fn quiesce_before_worker_teardown(timeout: Duration) {
 /// whichever answer the threads happened to reach first.
 ///
 /// Deliberately NOT the teardown wait above. `exit()` can be called from inside
-/// an actor's own dispatch, where the scheduler is by definition not idle and
-/// waiting for idleness would spend the whole ceiling on every call. What has to
-/// settle before an exit code is read is the STATUS, not the queue.
+/// an actor's own dispatch, where the scheduler is by definition not idle. What
+/// has to settle before an exit code is read is the STATUS, not the queue. A
+/// caller that is the only worker holds the thread a ruling would run on, so
+/// it reads the status as it stands: an open record counts as a failure.
 pub(crate) fn quiesce_before_exit_status_read() {
-    quiesce_until(SHUTDOWN_QUIESCE_TIMEOUT, || {
-        !crate::exit_status::has_unsettled_faults()
-    });
+    if caller_is_the_only_worker() {
+        return;
+    }
+    flush_current_worker_lifo_slot();
+    quiesce_until(|| !crate::exit_status::has_unsettled_faults());
 }
 
 /// Spin a synchronous waiter outside the worker pool within its adaptive
@@ -1131,6 +1129,11 @@ pub(crate) fn actor_progress_available() -> bool {
 /// In compiled native Hew programs this is called automatically from the shared
 /// `main` return tail after graceful drain or immediate supervisor-safe worker
 /// shutdown. It is a no-op if the scheduler was never initialized.
+///
+/// C ABI contract: cleanup waits for C ABI calls in flight on other threads to
+/// return. A supervisor pin or lease never outlives the call that took it, so
+/// the thread that runs cleanup holds none, and each release is the edge the
+/// wait sleeps on; there is no deadline.
 #[no_mangle]
 pub extern "C" fn hew_runtime_cleanup() {
     crate::shutdown_signal::disarm_runtime_handlers();
@@ -3264,7 +3267,7 @@ mod tests {
             "a normally-exiting worker must be joined, not abandoned"
         );
         assert!(
-            elapsed < WORKER_JOIN_TIMEOUT,
+            elapsed < WORKER_JOIN_GRACE,
             "teardown must return as soon as workers exit, took {elapsed:?}"
         );
     }
@@ -3281,12 +3284,12 @@ mod tests {
         let elapsed = start.elapsed();
 
         assert!(
-            elapsed >= WORKER_JOIN_TIMEOUT,
+            elapsed >= WORKER_JOIN_GRACE,
             "teardown must actually wait out the deadline, took {elapsed:?}"
         );
         // The bound is the point: teardown RETURNED.
         assert!(
-            elapsed < WORKER_JOIN_TIMEOUT * 3,
+            elapsed < WORKER_JOIN_GRACE * 3,
             "teardown must be bounded near the deadline, took {elapsed:?}"
         );
 
@@ -3315,7 +3318,7 @@ mod tests {
         let elapsed = start.elapsed();
 
         assert!(
-            elapsed < WORKER_JOIN_TIMEOUT * 2,
+            elapsed < WORKER_JOIN_GRACE * 2,
             "3 stuck workers must share one deadline, not multiply it: took {elapsed:?}"
         );
 

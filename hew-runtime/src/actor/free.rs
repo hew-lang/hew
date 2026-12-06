@@ -141,7 +141,8 @@ pub(crate) unsafe fn release_after_end(actor: *mut HewActor) {
     live_actors::mark_runtime_owned(a);
     // Pairs with the fence in [`retire_terminal_runtime_actor`].
     std::sync::atomic::fence(Ordering::SeqCst);
-    if actor_free_state_is_quiescent(a.actor_state.load(Ordering::Acquire)) {
+    let state = a.actor_state.load(Ordering::Acquire);
+    if state == HewActorState::Stopped as i32 || state == HewActorState::Crashed as i32 {
         // Its end may have passed retirement before the hand-back. The free
         // takes the allocation back unless retirement has claimed it, in
         // which case the runtime frees it.
@@ -3356,6 +3357,13 @@ pub(crate) unsafe fn hew_actor_trap_inner(
         unsafe { crate::actor_native::finish_native_terminal(a) };
     }
 
+    if terminal == HewActorState::Crashed as i32 && a.native.is_none() {
+        // A raw actor handed back to the runtime is freed once its crash has
+        // run; one its holder still owns is left to that holder.
+        // SAFETY: the crash's terminal cleanup has run, and the trap keeps the
+        // actor live for the call.
+        unsafe { retire_terminal_runtime_actor(a) };
+    }
     if let Some(notice) = notice {
         // SAFETY: legacy terminal publication retains the same supervisor
         // lifetime through this tail as the original trap activation.

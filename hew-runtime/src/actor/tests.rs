@@ -5969,6 +5969,23 @@ fn free_current_actor_from_dispatch_hands_it_to_its_end() {
     }
 }
 
+#[test]
+fn released_raw_actor_that_crashes_is_freed_by_its_crash() {
+    let _guard = crate::runtime_test_guard();
+    let _scheduler = NativeSchedulerGuard::new();
+    // SAFETY: this test fully owns the spawned actor until it hands it back.
+    unsafe {
+        let actor = hew_actor_spawn(ptr::null_mut(), 0, Some(noop_dispatch));
+        let actor_id = actor_id_of(actor);
+        assert!(!actor.is_null());
+        // Handed back while its stop runs; the stop ends in a crash instead.
+        crate::actor::release_after_end(actor);
+        assert!(live_actors::is_actor_live_with_id(actor_id, actor));
+        hew_actor_trap(actor, 9);
+        assert!(!live_actors::is_actor_live_with_id(actor_id, actor));
+    }
+}
+
 static SELF_FREE_FROM_TERMINATE_RC: AtomicI32 = AtomicI32::new(i32::MIN);
 
 unsafe extern "C-unwind" fn terminate_frees_itself(_state: *mut c_void) {

@@ -54,7 +54,7 @@ pub use lifetime::{CleanupMode, LeafContents, PlaceLifetimes};
 pub use lower::{
     lower_analyzed_module_with_roots, lower_module, lower_module_with_demand,
     lower_module_with_roots, LoweredModule, SirLoweringDemand, SirLoweringStatus,
-    SirRootSelectionError, SirSourceStatus,
+    SirRootSelectionError, SirSourceRefusal, SirSourceStatus,
 };
 pub use lower_error::{SirLoweringError, SirOwnershipError};
 pub use managed_storage::{

@@ -1007,6 +1007,13 @@ impl DefTable {
         self.module_package(a) == self.module_package(b)
     }
 
+    /// Whether a module belongs to the standard library, by the package
+    /// anchor the checker assigned it.
+    #[must_use]
+    pub fn is_standard_library(&self, module: ModuleId) -> bool {
+        self.module_package(module) == &PackageOrigin::StandardLibrary
+    }
+
     pub(crate) fn module_package(&self, module: ModuleId) -> &PackageOrigin {
         &self.modules[module.0 as usize].package
     }

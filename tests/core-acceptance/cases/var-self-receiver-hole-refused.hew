@@ -1,6 +1,6 @@
 // Moving a field out of a var self receiver across a step that can fail is
 // refused at that step, naming the field: a failing var self method hands its
-// receiver back whole.
+// receiver back whole. `touch` is never called; it is refused all the same.
 #[resource]
 type Conn {
     fd: i64;
@@ -54,6 +54,5 @@ fn main() {
     println(holder.swap(2));
     println(holder.take_spare());
     holder.bump();
-    holder.touch(2);
     println(holder.conn.fd);
 }

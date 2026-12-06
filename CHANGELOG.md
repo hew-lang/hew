@@ -106,6 +106,12 @@
 - Every ownership refusal in a program is reported, one for each function
   it refuses, rather than only the first. A refusal in an imported module
   names its file and line, where it had no location.
+- An ownership refusal in a non-generic function, method or actor handler
+  of the program's own source is reported whether or not anything calls it
+  or spawns its actor; a generic body is refused for each instantiation
+  that exists. A `var self` method that moves a field out of `self` across
+  a step that can fail is refused with `E_OWN_RECEIVER_HOLE` at that step,
+  where it was `E_OWN_PARTIAL_CONSUME` at the operation.
 - An actor state field of type `Option`, `Vec` or tuple can move into a
   `consume` parameter, a literal, a `move` closure, a spawned actor, a
   message or a forked task, including while a sibling field is borrowed.

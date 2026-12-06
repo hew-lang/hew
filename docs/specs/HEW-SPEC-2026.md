@@ -2631,19 +2631,19 @@ fn main() {
 A `var self` method that fails leaves the receiver, as last written, in the
 caller's binding, field, capture or actor state field, whatever its type; the
 place is never left empty. A receiver that is a collection element, as in
-`points[0].bump()`, is read out of the collection and written back through
-the index when the call returns; a failing call leaves the collection as it
-was and releases the receiver it handed back.
+`points[0].bump()`, is read out of the collection and written back through the
+index when the call returns and when it fails, as last written. If that write
+fails, the collection keeps its value from before the call and the original
+failure continues.
 The method must therefore keep `self` whole wherever it can fail. While a field
-of `self` is moved out, the checker refuses every operation that can fail - a
-call, checked integer arithmetic, an index, an assignment or scope exit that
-releases a value with a `close` - naming the field and the operation
-(`E_OWN_PARTIAL_CONSUME`). A call to a source function or method can always
-fail; a built-in operation can fail only where it can index out of bounds,
-overflow, call back into source code or release a value with a `close`, so
-`len()` is admitted. Call the field's own methods in place, move it out of an
-`Option` field with `take()`, or assign a replacement to the field before
-anything that can fail.
+of `self` is moved out, a step that can fail is refused with
+`E_OWN_RECEIVER_HOLE` at that step: a source call, checked arithmetic, an
+index, or releasing a value with a `close`. The compiler decides which steps
+can fail where it lowers the failure edge, so a generic method is refused for
+each instantiation whose operations can fail, and every non-generic method is
+checked whether or not it is called. Call the field's own methods in place,
+move it out of an `Option` field with `take()`, or assign a replacement to the
+field before anything that can fail.
 
 The consuming receiver is spelled `consume self`, matching a consuming
 parameter such as `consume value: T`. Both inherent and trait methods use the

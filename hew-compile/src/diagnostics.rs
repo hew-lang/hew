@@ -655,7 +655,7 @@ pub const REFUSAL_STEP_NOTE: &str = "this step can fail while it is empty";
 /// Locate each ownership refusal in the file that declares its function.
 #[must_use]
 pub fn refusals_to_frontend(
-    refusals: Vec<crate::session::SourceRefusal>,
+    refusals: Vec<hew_sir::SirSourceRefusal>,
     sources: &SourceSnapshot,
 ) -> Vec<FrontendDiagnostic> {
     refusals

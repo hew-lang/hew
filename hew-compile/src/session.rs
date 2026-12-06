@@ -411,7 +411,7 @@ pub enum SessionError {
     Selection(String),
     /// The `E_OWN_*` refusals of source constructs, one per refused
     /// callable, in source order with the root file first.
-    Refusals(Vec<SourceRefusal>),
+    Refusals(Vec<hew_sir::SirSourceRefusal>),
     Lowering {
         callable: Option<hew_sir::CallableId>,
         error: hew_sir::SirLoweringError,
@@ -420,19 +420,6 @@ pub enum SessionError {
         /// of its own (a missing entry, an unresolved root).
         span: Option<Range<usize>>,
     },
-}
-
-/// An `E_OWN_*` refusal of one source construct.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SourceRefusal {
-    pub kind: hew_sir::SirOwnershipError,
-    pub message: String,
-    /// The refused step in the file `source` names, when known.
-    pub span: Option<Range<usize>>,
-    /// The step that can fail which left the refused place empty, in the
-    /// same file, when it is not `span` itself.
-    pub step: Option<Range<usize>>,
-    pub source: hew_sir::FunctionSourceOrigin,
 }
 
 impl SessionError {
@@ -493,8 +480,16 @@ fn require_complete_semantics(
             span: None,
         });
     }
-    let mut refusals = Vec::new();
+    // Bodies the program does not reach are refused as well; one reached
+    // and swept alike is reported once.
+    let mut refusals = sir.unreached_refusals.clone();
     for (callable, status) in &sir.callable_statuses {
+        // Each refused callable reports its source step; a compiler failure
+        // is reported alone, named by its emitted symbol.
+        if let Some(refusal) = hew_sir::SirSourceRefusal::of_status(status) {
+            refusals.push(refusal);
+            continue;
+        }
         let hew_sir::SirLoweringStatus::Failed {
             reason,
             span,
@@ -503,24 +498,6 @@ fn require_complete_semantics(
         else {
             continue;
         };
-        // Each refused callable reports its source step; a compiler failure
-        // is reported alone, named by its emitted symbol.
-        if let hew_sir::SirLoweringError::Ownership {
-            kind,
-            message,
-            step,
-            ..
-        } = reason
-        {
-            refusals.push(SourceRefusal {
-                kind: *kind,
-                message: message.clone(),
-                span: span.clone(),
-                step: step.clone(),
-                source: source.clone(),
-            });
-            continue;
-        }
         let name = sir
             .module
             .callable(*callable)
@@ -537,7 +514,9 @@ fn require_complete_semantics(
         });
     }
     if !refusals.is_empty() {
-        let at = |refusal: &SourceRefusal| refusal.span.as_ref().map(|span| (span.start, span.end));
+        let at = |refusal: &hew_sir::SirSourceRefusal| {
+            refusal.span.as_ref().map(|span| (span.start, span.end))
+        };
         refusals.sort_by(|a, b| a.source.cmp(&b.source).then_with(|| at(a).cmp(&at(b))));
         refusals.dedup();
         return Err(SessionError::Refusals(refusals));
@@ -696,7 +675,7 @@ mod session_completion_tests {
         };
         assert_eq!(
             refusals,
-            [SourceRefusal {
+            [hew_sir::SirSourceRefusal {
                 kind: hew_sir::SirOwnershipError::ConsumeBorrowed,
                 message: "deliberate ownership refusal".into(),
                 span: None,

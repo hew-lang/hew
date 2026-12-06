@@ -4,7 +4,8 @@ intent = "A supervisor stopped, or ended with the program, while its group resta
 source = "cases/supervisor-group-restart-stop-interrupted.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2, 8]
 deterministic = "schedule=fifo"
 
 [case.expected]

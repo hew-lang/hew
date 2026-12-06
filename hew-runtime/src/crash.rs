@@ -188,7 +188,6 @@ pub(crate) fn describe_current_actor(record: &mut FailureRecord) {
     describe_actor(record, id, msg_type, dispatch);
     record.actor.spawn_serial = serial;
     record.worker_id = crate::observe::current_worker_id();
-    #[cfg(not(target_arch = "wasm32"))]
     if !supervisor.is_null() {
         copy_name(
             &mut record.supervisor,
@@ -200,8 +199,6 @@ pub(crate) fn describe_current_actor(record: &mut FailureRecord) {
             child_index,
         );
     }
-    #[cfg(target_arch = "wasm32")]
-    let _ = (supervisor, child_index);
 }
 
 /// Fill the actor identity of `record` from its id and dispatch registration.
@@ -220,17 +217,14 @@ fn describe_actor(record: &mut FailureRecord, id: u64, msg_type: i32, dispatch: 
 /// The last incarnation seen failing in each supervisor child slot, keyed by
 /// the supervisor's identity, which a later supervisor at the same address
 /// does not take. `(supervisor, child index)` to `(actor id, spawn serial)`.
-#[cfg(not(target_arch = "wasm32"))]
 type Incarnations = Vec<(
     (crate::lifetime::local_handles::HewLocalPidId, i32),
     (u64, u64),
 )>;
-#[cfg(not(target_arch = "wasm32"))]
 static INCARNATIONS: PoisonSafe<Incarnations> = PoisonSafe::new(Vec::new());
 
 /// Link a failing actor to the incarnation its supervisor slot held before,
 /// then remember it as that slot's latest.
-#[cfg(not(target_arch = "wasm32"))]
 fn note_incarnation(
     record: &mut FailureRecord,
     supervisor: crate::lifetime::local_handles::HewLocalPidId,

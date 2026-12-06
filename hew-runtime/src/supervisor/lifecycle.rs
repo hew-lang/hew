@@ -5510,7 +5510,6 @@ pub(crate) fn child_is_background(sup: *mut HewSupervisor, slot: u32) -> bool {
 
 /// A supervisor's identity, which no later supervisor takes, unlike its
 /// address.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn supervisor_identity(
     sup: *mut HewSupervisor,
 ) -> crate::lifetime::local_handles::HewLocalPidId {

@@ -253,6 +253,70 @@ fn main() {
     );
 }
 
+/// A supervised child's failure report names its role and, once it has been
+/// restarted, the incarnation it replaced, the same on WASI as natively.
+#[test]
+fn supervised_failure_report_names_role_and_replaced_incarnation_on_native_and_wasi() {
+    require_wasi_runner();
+    support::require_codegen();
+
+    let dir = support::tempdir();
+    let source = dir.path().join("supervised_failure_report.hew");
+    fs::write(
+        &source,
+        r#"actor Fragile {
+    receive fn fail() -> i64 {
+        panic("fragile failed")
+    }
+}
+
+supervisor App {
+    child fragile: Fragile restart: permanent;
+}
+
+fn main() {
+    let app = spawn App;
+    let fragile = app.fragile;
+    let _ = fragile.fail();
+    restarted(fragile);
+    let _ = fragile.fail();
+    restarted(fragile);
+    stop(app);
+    stopped(app);
+    println("done");
+}
+"#,
+    )
+    .expect("write supervised failure report probe");
+
+    let detail = |output: &Output| -> Vec<String> {
+        String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .filter(|line| {
+                line.starts_with("hew:   supervised as ")
+                    || line.starts_with("hew:   restarted from actor #")
+            })
+            .map(str::to_owned)
+            .collect()
+    };
+    let native = support::run_bounded_hew_run(&source, dir.path());
+    let wasi = run_wasi_example(&source);
+    let native_detail = detail(&native);
+    assert_eq!(
+        native_detail.len(),
+        3,
+        "native must name the role twice and the replaced incarnation once\nstderr:\n{}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+    assert_eq!(
+        detail(&wasi),
+        native_detail,
+        "WASI failure reports must name the role and the replaced incarnation\nWASI stderr:\n{}",
+        String::from_utf8_lossy(&wasi.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&wasi.stdout), "done\n");
+}
+
 /// An actor's `default`/`init`/`#[on(start)]`/`receive`/`#[on(stop)]` state
 /// writes produce the same stdout and the same exit status on both targets.
 #[test]

@@ -6633,13 +6633,13 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1826] = {
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_rc_strong_count",
-     "{\"native\": \"fn hew_rc_strong_count( *mut u8) -> usize\", "
-     "\"wasm32-wasip1\": \"fn hew_rc_strong_count( *mut u8) -> usize\"}",
+     "{\"native\": \"fn hew_rc_strong_count( *mut u8) -> u64\", "
+     "\"wasm32-wasip1\": \"fn hew_rc_strong_count( *mut u8) -> u64\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_rc_weak_count",
-     "{\"native\": \"fn hew_rc_weak_count( *mut u8) -> usize\", "
-     "\"wasm32-wasip1\": \"fn hew_rc_weak_count( *mut u8) -> usize\"}",
+     "{\"native\": \"fn hew_rc_weak_count( *mut u8) -> u64\", "
+     "\"wasm32-wasip1\": \"fn hew_rc_weak_count( *mut u8) -> u64\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_read_file",

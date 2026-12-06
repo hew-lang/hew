@@ -4,6 +4,8 @@ intent = "Actor-owned strong Rc cycles close exactly once after state cleanup, i
 source = "cases/actor-rc-survivors.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 120
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2, 8]
 
 [case.expected]
 stdout = "argument\ninit\nplain 3\nclose 1\nclose 2\nclose 4\nstopped\nclose 6\nclose 7\nconstruction refused\nplain 10\n"

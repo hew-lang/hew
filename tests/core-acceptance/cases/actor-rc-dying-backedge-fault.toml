@@ -4,7 +4,7 @@ intent = "A close that reads its dying Rc backedge faults without stranding the 
 source = "cases/actor-rc-dying-backedge-fault.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "driver"]
+engines = ["threads", "driver", "wasi"]
 workers = [1, 2, 8]
 deterministic = "schedule=fifo"
 

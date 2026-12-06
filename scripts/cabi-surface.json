@@ -16789,8 +16789,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_rc_strong_count( *mut u8) -> usize",
-        "wasm32-wasip1": "fn hew_rc_strong_count( *mut u8) -> usize"
+        "native": "fn hew_rc_strong_count( *mut u8) -> u64",
+        "wasm32-wasip1": "fn hew_rc_strong_count( *mut u8) -> u64"
       },
       "symbol": "hew_rc_strong_count"
     },
@@ -16804,8 +16804,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_rc_weak_count( *mut u8) -> usize",
-        "wasm32-wasip1": "fn hew_rc_weak_count( *mut u8) -> usize"
+        "native": "fn hew_rc_weak_count( *mut u8) -> u64",
+        "wasm32-wasip1": "fn hew_rc_weak_count( *mut u8) -> u64"
       },
       "symbol": "hew_rc_weak_count"
     },

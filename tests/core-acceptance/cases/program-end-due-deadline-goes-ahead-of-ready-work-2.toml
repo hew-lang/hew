@@ -4,7 +4,7 @@ intent = "Work that renews itself is cut as well."
 source = "cases/program-end-due-deadline-goes-ahead-of-ready-work-2.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["driver", "wasi"]
+engines = ["driver", "wasi", "vm"]
 
 [case.expected]
 stdout = ""

@@ -4,7 +4,7 @@ intent = "A stop hook that sends to `main` runs beside it: `main` drains what th
 source = "cases/program-end-stop-hook-feeds-main.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["driver", "wasi"]
+engines = ["driver", "wasi", "vm"]
 deterministic = ""
 
 [case.expected]

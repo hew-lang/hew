@@ -4,7 +4,7 @@ intent = "A sibling a group restart stops, whose turn waits for a role the same 
 source = "cases/supervisor-group-restart-wait-cycle.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver"]
+engines = ["threads", "driver", "vm"]
 deterministic = "schedule=fifo"
 
 [case.expected]

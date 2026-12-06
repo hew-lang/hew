@@ -4,7 +4,7 @@ intent = "Root admission closes."
 source = "cases/program-end-request-refuses-mains-later-calls-and-sends.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi"]
+engines = ["threads", "driver", "wasi", "vm"]
 
 [case.expected]
 stdout = "Rejected: LocalShutdown: the local node is shutting down before the send could complete\nNodeNotRunning: the local node is not running or is shutting down\nstopped\n"

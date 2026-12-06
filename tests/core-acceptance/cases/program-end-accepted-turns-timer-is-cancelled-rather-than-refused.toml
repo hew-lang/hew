@@ -4,7 +4,7 @@ intent = "A self-rearming poller stops cleanly."
 source = "cases/program-end-accepted-turns-timer-is-cancelled-rather-than-refused.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi"]
+engines = ["threads", "driver", "wasi", "vm"]
 
 [case.expected]
 stdout = "polled\nflushed\n"

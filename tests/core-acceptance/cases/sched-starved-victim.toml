@@ -4,7 +4,7 @@ intent = "An actor queued before a rally that wakes two actors every turn still 
 source = "cases/sched-starved-victim.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "driver"]
+engines = ["threads", "driver", "vm"]
 workers = [1]
 deterministic = "schedule=fifo"
 

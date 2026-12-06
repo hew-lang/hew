@@ -4,7 +4,7 @@ intent = "Accepted work finishes behind a restart."
 source = "cases/program-end-supervisor-restarts-a-child-that-crashes-after-the-request.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi"]
+engines = ["threads", "driver", "wasi", "vm"]
 
 [case.expected]
 stdout = "answered 4\nchild stopped\n"

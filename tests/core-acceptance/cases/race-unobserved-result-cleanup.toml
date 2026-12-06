@@ -5,7 +5,7 @@ source = "cases/race-unobserved-result-cleanup.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
 env = { HEW_ACTOR_LEAK_CHECK = "1" }
-engines = ["driver", "wasi"]
+engines = ["driver", "wasi", "vm"]
 deterministic = "schedule=fifo"
 
 [case.expected]

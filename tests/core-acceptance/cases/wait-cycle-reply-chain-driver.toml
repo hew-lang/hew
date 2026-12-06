@@ -5,7 +5,7 @@ source = "cases/wait-cycle-reply-chain.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
 argv = ["require-overtake"]
-engines = ["driver"]
+engines = ["driver", "vm"]
 deterministic = "schedule=random,seed=1"
 
 [case.expected]

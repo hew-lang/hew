@@ -4,7 +4,7 @@ intent = "A nested supervisor that gives up because a child's graceful stop spen
 source = "cases/supervisor-nested-graceful-give-up-succeeds.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi"]
+engines = ["threads", "driver", "wasi", "vm"]
 
 [case.expected]
 stdout = "root gave up\n"

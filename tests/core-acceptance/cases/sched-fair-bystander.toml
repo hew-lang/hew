@@ -4,7 +4,7 @@ intent = "With two workers saturated by eight relay pairs, a bystander asked fro
 source = "cases/sched-fair-bystander.hew"
 suites = ["acceptance"]
 timeout_seconds = 60
-engines = ["threads", "driver"]
+engines = ["threads", "driver", "vm"]
 workers = [1, 2]
 deterministic = "schedule=fifo"
 

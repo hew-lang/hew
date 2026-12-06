@@ -4,7 +4,7 @@ intent = "A reply chain whose tail calls back into the waiting head after answer
 source = "cases/wait-cycle-reply-chain.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads"]
+engines = ["threads", "vm"]
 workers = [1, 2]
 
 [case.expected]

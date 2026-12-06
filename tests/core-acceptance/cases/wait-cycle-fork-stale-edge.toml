@@ -4,7 +4,7 @@ intent = "A call back into an actor whose forked task already holds its reply is
 source = "cases/wait-cycle-fork-stale-edge.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads"]
+engines = ["threads", "vm"]
 workers = [1]
 
 [case.expected]

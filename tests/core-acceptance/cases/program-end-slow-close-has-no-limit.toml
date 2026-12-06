@@ -4,7 +4,7 @@ intent = "A terminated child's resource close takes as long as it needs: the tea
 source = "cases/program-end-slow-close-has-no-limit.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "wasi"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "main done\nc stop\nholder lease closed\na stop\n"

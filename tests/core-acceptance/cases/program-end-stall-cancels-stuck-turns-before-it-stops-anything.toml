@@ -4,7 +4,7 @@ intent = "A later supervisor's hook call to an earlier supervisor's stuck child 
 source = "cases/program-end-stall-cancels-stuck-turns-before-it-stops-anything.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi"]
+engines = ["threads", "driver", "wasi", "vm"]
 
 [case.expected]
 stdout = "main done\nreporter saw 3\nconsumer stop\n"

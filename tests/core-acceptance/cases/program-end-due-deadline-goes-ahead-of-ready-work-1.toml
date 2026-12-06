@@ -4,7 +4,7 @@ intent = "`within: 0s` cuts what is queued before it runs."
 source = "cases/program-end-due-deadline-goes-ahead-of-ready-work-1.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["driver", "wasi"]
+engines = ["driver", "wasi", "vm"]
 
 [case.expected]
 stdout = ""

@@ -4,7 +4,7 @@ intent = "The waits inside std.pipeline lose nothing."
 source = "cases/program-end-pipeline-finishes-the-items-an-accepted-turn-gave-it-2.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["driver", "wasi"]
+engines = ["driver", "wasi", "vm"]
 
 [case.expected]
 stdout = "20\n"

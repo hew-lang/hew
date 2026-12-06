@@ -4,7 +4,7 @@ intent = "The stuck turn is cancelled, and its actor stops in order with its hoo
 source = "cases/program-end-stall-is-reported-once-and-every-hook-runs.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["driver", "wasi"]
+engines = ["driver", "wasi", "vm"]
 
 [case.expected]
 stdout = "consumer stopped\nproducer stopped\n"

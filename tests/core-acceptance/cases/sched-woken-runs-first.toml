@@ -4,7 +4,7 @@ intent = "An actor woken during a turn runs before that turn ends, although the 
 source = "cases/sched-woken-runs-first.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "driver"]
+engines = ["threads", "driver", "vm"]
 workers = [1]
 deterministic = "schedule=fifo"
 

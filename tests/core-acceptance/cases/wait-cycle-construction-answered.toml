@@ -4,7 +4,7 @@ intent = "A call back into an actor whose construction already holds its reply i
 source = "cases/wait-cycle-construction-answered.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver"]
+engines = ["threads", "driver", "vm"]
 workers = [1]
 deterministic = "schedule=fifo"
 

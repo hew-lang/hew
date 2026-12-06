@@ -576,8 +576,13 @@ impl Checker {
             self.expect_type(&inferred, &result, &body.1);
         }
         let Some(error) = self.current_failure_edge.clone() else {
+            // An exit already refused is not one that never produces a value.
             return if result == Ty::Never {
-                result
+                if refused_exit {
+                    Ty::Error
+                } else {
+                    result
+                }
             } else {
                 self.subst.resolve(&inferred)
             };

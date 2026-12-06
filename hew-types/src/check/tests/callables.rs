@@ -1633,3 +1633,29 @@ fn extern_function_values_require_the_same_unsafe_authority_as_calls() {
     let output = check_source("extern \"C\" { fn foreign_number() -> i64; } fn main() { let read: fn() -> i64 = unsafe { foreign_number }; }");
     assert!(output.errors.is_empty(), "{:#?}", output.errors);
 }
+
+#[test]
+fn calling_an_unsettled_closure_parameter_asks_for_its_type() {
+    for (source, at) in [
+        ("fn main() { let f = |x| x(x); }", "x(x)"),
+        (
+            "fn main() { let f = |x| x(1); println(f(|n: i64| n + 1)); }",
+            "x(1)",
+        ),
+    ] {
+        let output = check_source(source);
+        let start = source.find(at).expect("callee");
+        assert_eq!(output.errors.len(), 1, "{source}: {:?}", output.errors);
+        let error = &output.errors[0];
+        assert_eq!(error.kind, TypeErrorKind::InferenceFailed, "{source}");
+        assert_eq!(error.span, start..start + 1, "{source}");
+        assert!(error.message.contains("parameter `x`"), "{}", error.message);
+    }
+}
+
+#[test]
+fn a_closure_whose_body_was_refused_adds_no_never_type_error() {
+    let output = check_source("fn main() { let f = |x: i64| nothere(x); println(f(1)); }");
+    assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
+    assert_eq!(output.errors[0].kind, TypeErrorKind::UndefinedFunction);
+}

@@ -3344,8 +3344,10 @@ impl Checker {
                     let (expr, sp) = arg.expr();
                     self.synthesize(expr, sp);
                 }
-                // Don't cascade errors from already-failed expressions.
-                if !matches!(resolved, Ty::Error | Ty::Var(_)) {
+                if matches!(resolved, Ty::Var(_)) {
+                    self.report_unsettled_callee(func);
+                } else if !matches!(resolved, Ty::Error) {
+                    // Don't cascade errors from already-failed expressions.
                     self.report_error(
                         TypeErrorKind::Mismatch {
                             expected: "function".to_string(),
@@ -3358,6 +3360,29 @@ impl Checker {
                 Ty::Error
             }
         }
+    }
+
+    /// Nothing has settled the callee's type, and a call does not choose
+    /// between a function and a closure type, so ask for an annotation.
+    fn report_unsettled_callee(&mut self, func: &Spanned<Expr>) {
+        let subject = match &func.0 {
+            Expr::Ident(ident)
+                if self
+                    .env
+                    .lookup_ref(*ident)
+                    .is_some_and(crate::env::Binding::is_param) =>
+            {
+                format!("parameter `{}`", ident.name)
+            }
+            Expr::Ident(ident) => format!("`{}`", ident.name),
+            _ => "this callee".to_string(),
+        };
+        self.report_error_with_suggestions(
+            TypeErrorKind::InferenceFailed,
+            &func.1,
+            format!("cannot infer the type of {subject}; annotate it"),
+            vec!["give it a function type, such as `fn(i64) -> i64`".to_string()],
+        );
     }
 
     /// Type-check `handle(msg)` on a lambda-actor handle, or the same call

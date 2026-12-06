@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 
 use hew_lexer::Token;
+use hew_parser::contextual::{ContextualPosition, CONTEXTUAL_WORDS};
 use hew_parser::ParseResult;
 use hew_types::check::scope::Resolution;
 use hew_types::{DeclarationKind, Ty, TypeCheckOutput};
@@ -184,6 +185,26 @@ fn lexical_identifier_kind(name: &str, prev: Option<&Token<'_>>, next: Option<&T
     token_types::VARIABLE
 }
 
+/// Source the checker never sees: macro declarations, whose templates are
+/// token trees until a call expands them.
+fn unchecked_ranges(parsed: &ParseResult) -> Vec<std::ops::Range<usize>> {
+    parsed
+        .program
+        .items
+        .iter()
+        .filter(|(item, _)| matches!(item, hew_parser::ast::Item::Macro(_)))
+        .map(|(_, span)| span.clone())
+        .collect()
+}
+
+/// Whether the contextual table lets an editor without a parser colour this
+/// spelling as a keyword wherever it appears.
+fn is_anywhere_word(name: &str) -> bool {
+    CONTEXTUAL_WORDS
+        .iter()
+        .any(|entry| entry.position == ContextualPosition::Anywhere && entry.word == name)
+}
+
 fn build_tokens(
     source: &str,
     parsed: &ParseResult,
@@ -193,6 +214,7 @@ fn build_tokens(
     let contextual_starts: HashSet<usize> =
         parsed.contextual_keyword_starts.iter().copied().collect();
     let facts = type_output.map(|output| name_facts(source, output));
+    let unchecked = unchecked_ranges(parsed);
     let mut result = Vec::new();
 
     for (i, (token, span)) in lexer_tokens.iter().enumerate() {
@@ -214,6 +236,14 @@ fn build_tokens(
                 token_types::FUNCTION
             } else if is_type_decl_context(prev) {
                 token_types::TYPE
+            } else if unchecked.iter().any(|range| range.contains(&span.start)) {
+                // Neither the parser nor the checker reads this text as code.
+                // Colour it the way an editor without a parser does.
+                if is_anywhere_word(name) {
+                    token_types::KEYWORD
+                } else {
+                    lexical_identifier_kind(name, prev, next)
+                }
             } else if let (Some(output), Some(facts)) = (type_output, facts.as_ref()) {
                 let kind = match resolved {
                     _ if facts.receivers.contains(&span.start) => token_types::VARIABLE,
@@ -830,92 +860,121 @@ fn work() -> i64 fails string { return error "no"; }
         assert!(!keyword("err", 1), "binding named err");
     }
 
+    /// Every word in the contextual table is promoted at a site the parser
+    /// reads, and nothing outside the lexer and contextual tables is.
     #[test]
     fn every_contextual_site_the_parser_reads_is_a_keyword() {
-        let source = r"
+        let source = r#"
+import std.restart;
+
 type Slot { private value: i64; }
+
+#[wire]
+type Record { added: string @2 repeated since 3; }
+
 actor Counter {
-    mailbox 8 overflow coalesce(value) fallback drop_new;
+    let n: i64;
+    mailbox 8 overflow coalesce(n) fallback drop_new;
     receive fn ping(consume msg: string) -> i64 { 1 }
 }
-supervisor Root {
-    intensity: 5 within 60s;
-    backoff: policy();
-    child a: Counter() restart: permanent stop: 1s backoff: policy() wired_to: { b };
-    pool ws: Counter() count: 4;
-}
-machine Light {
-    events { Tick; }
-    emits { Done; }
-    initial state Off {}
-    final state Dead {}
-    parallel state Both { region left { initial state L {} } }
-    always: Off => Dead;
-    on completion: Off => Dead reenter;
-    on Tick: Off => Dead { emit Done; }
-    default { state }
-}
-fn pick(c: Cancel) { select { v from c.recv() => v, after 1s => 0 }; scope within 5s { } }
-";
-        let more = r#"
-#[wire]
-type Wire { added: String @2 repeated since 3; }
-fn run() -> i64 fails string {
-    defer err { cleanup(); }
-    let copy = clone original;
-    let r = risky() handle error { 0 };
-    return error "bad";
-}
-fn twice(f: fn[once, clone, suspends]() -> i64) -> i64 { 1 }
-trait Step { fn[suspends] go(self); }
+
 actor Bounded {
     mailbox 4 overflow block;
+    receive fn go() {}
+}
+
+actor Dropping {
     mailbox 4 overflow drop_old;
-    mailbox 4 overflow coalesce(k) fallback fail;
+    receive fn go() {}
 }
-machine Memo {
-    events { Go; }
-    state A {}
-    state B {}
-    on Go: A => B history;
+
+actor Failing {
+    let key: i64;
+    mailbox 4 overflow coalesce(key) fallback fail;
+    receive fn go() {}
 }
-macro forward {
-    #[()] $m:method fails => items { fn once() {} }
+
+supervisor Root {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+    backoff: restart.immediate();
+    child a: Counter { n: 0 } restart: permanent stop: 1s backoff: restart.immediate();
+    child b: Counter { n: 1 } wired_to: { peer: a };
+    pool ws: Counter { n: 2 } count: 4;
 }
-"#;
-        for source in [source, more] {
-            let parsed = hew_parser::parse(source);
-            let tokens = build_semantic_tokens_with_analysis(source, &parsed, None);
-            let promoted: std::collections::BTreeSet<&str> = tokens
-                .iter()
-                .filter(|t| t.token_type == token_types::KEYWORD)
-                .map(|t| &source[t.start..t.start + t.length])
-                .collect();
-            for word in hew_parser::contextual::CONTEXTUAL_WORDS
-                .iter()
-                .filter(|w| w.position != hew_parser::contextual::ContextualPosition::Attribute)
-                .map(|w| w.word)
-                .filter(|w| contains_word(source, w))
-            {
-                assert!(
-                    promoted.contains(word),
-                    "`{word}` should be promoted: {promoted:?}"
-                );
-            }
-            for spelling in &promoted {
-                let known = hew_parser::contextual::CONTEXTUAL_WORDS
-                    .iter()
-                    .any(|w| w.word == *spelling)
-                    || hew_lexer::ALL_KEYWORDS.contains(spelling);
-                assert!(known, "`{spelling}` is promoted but is in no table");
-            }
+
+machine Light {
+    events { Tick; Resume; }
+    emits { Done; }
+    state Off;
+    parallel state Both {
+        region left {
+            initial state Low;
+            final state High;
         }
     }
+    final state Dead {
+        entry { emit Done; }
+    }
+    always: Off => Dead when false;
+    on completion: Both => Dead;
+    on Tick: Off => Off reenter;
+    on Resume: Dead => Both history;
+    default { state }
+}
 
-    fn contains_word(source: &str, word: &str) -> bool {
-        source
-            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-            .any(|w| w == word)
+macro forward {
+    #[()] $m: method fails => items { fn $m.name() {} }
+}
+
+macro double {
+    ($e:expr) => expr { $e + $e }
+}
+
+fn risky() -> i64 fails string { return error "bad"; }
+
+fn run(original: string) -> i64 fails string {
+    defer err { println("failed"); }
+    let copy = clone original;
+    let r = risky() handle problem { 0 };
+    r
+}
+
+fn twice(f: fn[once, clone, suspends]() -> i64) -> i64 { 1 }
+
+trait Step { fn[suspends] go(self); }
+
+fn pick(rx: Stream<i64>) -> i64 {
+    let r = select {
+        v from rx.recv() => v,
+        after 1s => 0,
+    };
+    scope within 5s { }
+    r
+}
+"#;
+        let parsed = hew_parser::parse(source);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        let tokens = build_semantic_tokens_with_analysis(source, &parsed, None);
+        let promoted: std::collections::BTreeSet<&str> = tokens
+            .iter()
+            .filter(|t| t.token_type == token_types::KEYWORD)
+            .map(|t| &source[t.start..t.start + t.length])
+            .collect();
+        for word in hew_parser::contextual::CONTEXTUAL_WORDS {
+            assert!(
+                promoted.contains(word.word),
+                "`{}` should be promoted: {promoted:?}",
+                word.word
+            );
+        }
+        for spelling in &promoted {
+            let known = hew_parser::contextual::CONTEXTUAL_WORDS
+                .iter()
+                .any(|w| w.word == *spelling)
+                || hew_lexer::ALL_KEYWORDS.contains(spelling);
+            assert!(known, "`{spelling}` is promoted but is in no table");
+        }
     }
 
     #[test]
@@ -957,5 +1016,69 @@ fn main() { let p = Point { x: 1, y: 2 }; let t = p.sum(); }
         }
         // The trait receiver is a value, though the checker resolves it to `Self`.
         assert_eq!(kind_of(source, &checked, "self", 0), token_types::VARIABLE);
+    }
+
+    #[test]
+    fn checker_names_declarations_pattern_paths_and_spawn_targets() {
+        let source = "enum Shape { Circle(i64); Square(i64); }
+actor Counter { let n: i64; receive fn bump(by: i64) -> i64 { n + by } }
+type Pair<T> { first: T; second: T; }
+fn first_of<T>(p: Pair<T>) -> T { p.first }
+fn area(s: Shape) -> i64 {
+    match s {
+        Shape.Circle(r) => r * r,
+        Shape.Square(w) => w * w,
+    }
+}
+fn main() { let k = spawn Counter { n: 0 }; let p = Pair { first: 1, second: 2 }; }
+";
+        let (tokens, _) = checked_tokens(source);
+        // `type Pair<T>` and `fn first_of<T>` declare their parameters.
+        assert_eq!(kind_of(source, &tokens, "T", 0), token_types::TYPE);
+        assert_eq!(kind_of(source, &tokens, "T", 3), token_types::TYPE);
+        // The enum named by a variant pattern's path.
+        assert_eq!(kind_of(source, &tokens, "Shape", 2), token_types::TYPE);
+        assert_eq!(kind_of(source, &tokens, "Shape", 3), token_types::TYPE);
+        // The actor a spawn names.
+        assert_eq!(kind_of(source, &tokens, "Counter", 1), token_types::TYPE);
+    }
+
+    #[test]
+    fn machine_event_payload_annotations_are_types() {
+        let source = "type Visitor { name: string; }
+machine Door {
+    events {
+        Open { by: Visitor; }
+        Close;
+    }
+    state Shut;
+    state Ajar { by: Visitor; }
+    on Open { by }: Shut => Ajar { by: by }
+    on Close: Ajar => Shut;
+    default { state }
+}
+";
+        let (tokens, _) = checked_tokens(source);
+        // The event payload field's annotation, then the state field's.
+        assert_eq!(kind_of(source, &tokens, "Visitor", 1), token_types::TYPE);
+        assert_eq!(kind_of(source, &tokens, "Visitor", 2), token_types::TYPE);
+    }
+
+    #[test]
+    fn macro_templates_take_lexical_kinds_and_distinctive_keywords() {
+        let source = "macro make {
+    ($e:expr) => expr { Vec.new().len() + within($e) }
+}
+fn within(n: i64) -> i64 { n }
+fn main() { let p = make!(1); }
+";
+        let (tokens, _) = checked_tokens(source);
+        // The checker never reads a template: its names keep their lexical
+        // kinds, and a word an editor colours anywhere is a keyword there too.
+        assert_eq!(kind_of(source, &tokens, "Vec", 0), token_types::TYPE);
+        assert_eq!(kind_of(source, &tokens, "within", 0), token_types::KEYWORD);
+        assert_eq!(kind_of(source, &tokens, "within", 1), token_types::FUNCTION);
+        // The rule's expansion category, which the parser reads.
+        assert_eq!(kind_of(source, &tokens, "expr", 1), token_types::KEYWORD);
     }
 }

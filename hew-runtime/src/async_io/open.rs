@@ -246,9 +246,9 @@ impl DarwinOpen {
             unsafe extern "C" {
                 fn thread_abort_safely(thread: libc::mach_port_t) -> libc::kern_return_t;
             }
+            use crate::util::CondvarExt as _;
             // SAFETY: dispatch_async_f invokes this callback exactly once.
             let opening = unsafe { Arc::from_raw(context.cast::<DarwinOpen>()) };
-            use crate::util::CondvarExt as _;
             let mut active = opening.active.lock_or_recover();
             loop {
                 if !*active {

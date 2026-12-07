@@ -325,6 +325,7 @@ pub unsafe extern "C" fn hew_supervisor_new(
     let sup = Box::new(HewSupervisor {
         handles: std::ptr::from_ref(handles),
         local_pid_id: crate::lifetime::local_handles::HewLocalPidId::INVALID,
+        type_name: None,
         strategy,
         max_restarts,
         window_secs,
@@ -5198,12 +5199,14 @@ pub(crate) enum GiveupChild {
     Supervisor(usize),
 }
 
-/// A supervisor's display label: its actor type and id.
+/// A supervisor's display label: its type name and id.
 fn supervisor_label(sup: *mut HewSupervisor) -> String {
+    // SAFETY: callers keep the supervisor live for this read.
+    let type_name = unsafe { (*sup).type_name.as_deref() };
     // SAFETY: callers keep the supervisor live for this read.
     let self_actor = unsafe { (*sup).self_actor };
     if self_actor.is_null() {
-        return "supervisor".to_owned();
+        return type_name.unwrap_or("supervisor").to_owned();
     }
     // SAFETY: the self actor belongs to the live supervisor.
     let (id, dispatch) = unsafe {
@@ -5214,9 +5217,10 @@ fn supervisor_label(sup: *mut HewSupervisor) -> String {
                 .map_or(0, |dispatch| dispatch as usize),
         )
     };
-    // Supervisors register no type name of their own.
-    let name =
-        crate::actor_names::registered_type(dispatch).unwrap_or_else(|| "supervisor".to_owned());
+    let name = type_name
+        .map(str::to_owned)
+        .or_else(|| crate::actor_names::registered_type(dispatch))
+        .unwrap_or_else(|| "supervisor".to_owned());
     format!("{name}#{}", crate::pid::hew_pid_serial(id))
 }
 

@@ -1015,8 +1015,21 @@ pub(crate) unsafe fn dispatch_group_restart(sup: *mut HewSupervisor) {
         return;
     }
     if !crate::program_end::permits_restart() {
-        // A shutdown cut began while the group stopped its siblings: nothing
-        // restarts, so the failures it answers go unrecovered.
+        // A shutdown cut began while the group stopped its siblings or
+        // constructed replacements: drain any live constructor invocation
+        // before abandoning the restart so failures stay unrecovered.
+        if let Some(construction) = group.construction.as_mut() {
+            group.readiness.clear();
+            // SAFETY: this serialized dispatch keeps `sup` live and owns `group`.
+            if !unsafe { construction.drain_cancelled(sup) } {
+                // SAFETY: the dispatch keeps `sup` live for this roster update.
+                unsafe { &(*sup).roster }
+                    .lock_or_recover()
+                    .pending_group_restart = Some(group);
+                return;
+            }
+            group.construction.take();
+        }
         group.abandon();
         wake_restart_waiters(sup);
         return;

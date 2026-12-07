@@ -235,6 +235,23 @@ impl HewSupervisorConstruction {
     }
 }
 
+/// Extract a non-empty supervisor type name from a caller-provided C string.
+///
+/// # Safety
+/// When non-null, `name` must point to a valid NUL-terminated C string for
+/// the duration of this call.
+unsafe fn supervisor_type_name(name: *const std::ffi::c_char) -> Option<String> {
+    if name.is_null() {
+        return None;
+    }
+    // SAFETY: forwarded from this helper's contract.
+    unsafe { std::ffi::CStr::from_ptr(name) }
+        .to_str()
+        .ok()
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
 /// Adopt config and copy descriptors without invoking child code.
 ///
 /// # Safety
@@ -252,6 +269,7 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_new(
     pool_count: i64,
     waker: *const HewWaker,
     code_owner: *const hew_cabi::code::HewCodeLeaseSlot,
+    name: *const std::ffi::c_char,
 ) -> *mut HewSupervisorConstruction {
     // SAFETY: The caller transfers config and lends readable descriptors and a retained waker; this operation owns the private parent.
     unsafe {
@@ -316,6 +334,7 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_new(
         }
         // Only the token reaches the program, so a spent root may retire itself.
         (*op.supervisor).token_owned = true;
+        (*op.supervisor).type_name = supervisor_type_name(name);
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
@@ -869,6 +888,7 @@ pub(crate) unsafe fn native_spawn_for_test(
             pool_count,
             waker.descriptor(),
             ptr::null(),
+            ptr::null(),
         );
         while hew_supervisor_native_spawn_poll(op, 0) == 0 {
             ready.wait();
@@ -1211,6 +1231,7 @@ mod tests {
                     0,
                     waker.descriptor(),
                     ptr::null(),
+                    ptr::null(),
                 );
                 assert_eq!(hew_supervisor_native_spawn_poll(op, 0), 0);
                 assert_eq!(destroyed.load(Ordering::Acquire), 0);
@@ -1309,6 +1330,7 @@ mod tests {
                     0,
                     waker.descriptor(),
                     ptr::null(),
+                    ptr::null(),
                 );
                 assert_eq!(hew_supervisor_native_spawn_poll(op, 0), 0);
                 assert_eq!(hew_supervisor_native_spawn_poll(op, 0), 1);
@@ -1394,6 +1416,7 @@ mod tests {
                 0,
                 waker.descriptor(),
                 ptr::null(),
+                ptr::null(),
             );
             assert_eq!(hew_supervisor_native_spawn_poll(op, 0), 0);
             assert_eq!(hew_supervisor_native_spawn_poll(op, 0), 1);
@@ -1473,6 +1496,7 @@ mod tests {
                 0,
                 ptr::null(),
                 ptr::null(),
+                ptr::null(),
             )
             .is_null());
             assert_eq!(CONFIG_DROPS.load(Ordering::SeqCst), 1);
@@ -1490,6 +1514,7 @@ mod tests {
                 1,
                 0,
                 waker.descriptor(),
+                ptr::null(),
                 ptr::null(),
             )
             .is_null());
@@ -1552,6 +1577,7 @@ mod tests {
                 -1,
                 waker.descriptor(),
                 ptr::null(),
+                ptr::null(),
             );
             assert!(!op_fail.is_null());
             assert_eq!(hew_supervisor_native_spawn_poll(op_fail, 0), 1);
@@ -1572,6 +1598,7 @@ mod tests {
                 0,
                 0,
                 waker.descriptor(),
+                ptr::null(),
                 ptr::null(),
             );
             assert!(!op_ok.is_null());

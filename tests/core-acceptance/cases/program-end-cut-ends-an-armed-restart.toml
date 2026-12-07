@@ -10,4 +10,4 @@ workers = [1, 2, 8]
 [case.expected]
 stdout = "shutdown requested\nsteady stop\n"
 exit = 1
-reports = "hew: shutdown deadline (1s) reached; cancelled 1 actor\nhew:   supervisor#3/fragile: restart pending\n"
+reports = "hew: shutdown deadline (1s) reached; cancelled 1 actor\nhew:   Tree#3/fragile: restart pending\n"

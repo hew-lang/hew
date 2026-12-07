@@ -652,6 +652,18 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         } else {
             children_table
         };
+        let hew_types::ResolvedTy::Named { head, .. } = &supervisor.handle_ty else {
+            return Err(CodegenError::FailClosed(format!(
+                "supervisor {} has a handle type without a name: {}",
+                supervisor.id.0, supervisor.handle_ty
+            )));
+        };
+        let type_name = c_string_literal(
+            self.ctx,
+            self.llvm,
+            head.registry_key(),
+            &symbol(supervisor, "type_name"),
+        );
         let spawn = get_or_declare_external(
             self.llvm,
             "hew_supervisor_native_spawn_new",
@@ -665,6 +677,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     ptr.into(),
                     word.into(),
                     self.ctx.i64_type().into(),
+                    ptr.into(),
                     ptr.into(),
                     ptr.into(),
                 ],
@@ -712,6 +725,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                         .get_global("HewLiveCodeOwner")
                         .map_or_else(|| ptr.const_null(), |owner| owner.as_pointer_value())
                         .into(),
+                    type_name.into(),
                 ],
                 "supervisor.operation",
             )

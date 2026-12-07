@@ -1,0 +1,28 @@
+// A replacement actor still running its #[on(start)] hook when a shutdown
+// deadline fires has its restart cancelled cleanly: the hook is cut, the
+// pending restart is named on stderr, and the run exits 1.
+actor Flaky {
+    receive fn boom() {
+        sleep(500ms);
+        panic("boom");
+    }
+
+    #[on(start)]
+    fn begin() {
+        println("flaky started");
+        sleep(10s);
+        println("flaky ready");
+    }
+}
+
+supervisor Tree {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+    child flaky: Flaky;
+}
+
+fn main() {
+    let tree = spawn Tree;
+    let _ = mailbox(tree.flaky).boom();
+    shutdown(within: 1s);
+}

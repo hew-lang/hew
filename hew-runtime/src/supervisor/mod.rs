@@ -1372,6 +1372,8 @@ pub struct HewSupervisor {
     handles: *const crate::lifetime::local_handles::LocalHandles,
     /// Direct stable identity for this exact supervisor allocation.
     local_pid_id: crate::lifetime::local_handles::HewLocalPidId,
+    /// Source-declared supervisor type name when spawned natively (`Tree`, `Cache`).
+    type_name: Option<String>,
     strategy: c_int,
     max_restarts: c_int,
     window_secs: c_int,

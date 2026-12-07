@@ -19,7 +19,7 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
-use parking_lot::Mutex as PlMutex;
+use parking_lot::{Mutex as PlMutex, MutexGuard as PlMutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -81,11 +81,11 @@ struct HewWsConnInner {
     write_ws: Option<PlMutex<Option<HewWs>>>,
     /// Plain-TCP split-framer serialization gate.
     ///
-    /// LOCK ORDER: acquire a framer mutex (`ws` / `write_ws`) before this gate;
-    /// this gate covers writes through both socket handles. It is held across
-    /// the complete tungstenite operation (`send` or `read` auto-flush), so
-    /// short socket writes cannot
-    /// allow another framer to splice control-frame bytes into a data frame.
+    /// Held across each complete tungstenite operation (`send` or `read`
+    /// auto-flush) so short socket writes cannot splice control-frame bytes
+    /// into a data frame. Acquisition requires a held framer mutex guard
+    /// (`ws` or `write_ws`), enforcing framer-before-gate lock order at
+    /// compile time.
     write_operation_gate: Option<WriteOperationGate>,
     shutdown_stream: Option<TcpStream>,
     reader: Mutex<Option<ReaderControl>>,
@@ -102,8 +102,52 @@ struct HewWsConnInner {
 }
 
 type HewWs = WebSocket<MaybeTlsStream<DeadlineTcp>>;
-type WriteOperationGate = Arc<PlMutex<()>>;
 type PreparedWebsockets = (HewWs, Option<HewWs>, Option<WriteOperationGate>);
+
+mod write_gate {
+    use super::{HewWs, PlMutex, PlMutexGuard};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    /// Plain-TCP split-framer serialization gate.
+    ///
+    /// Every acquisition requires a mutable proof reference to a held framer
+    /// mutex guard (`ws` or `write_ws`), making framer-before-gate lock order
+    /// a compile-time invariant rather than a convention.
+    #[derive(Debug, Clone)]
+    pub(super) struct WriteOperationGate(Arc<PlMutex<()>>);
+
+    impl WriteOperationGate {
+        pub(super) fn new() -> Self {
+            Self(Arc::new(PlMutex::new(())))
+        }
+
+        pub(super) fn lock<'a>(
+            &'a self,
+            _framer: &mut PlMutexGuard<'_, Option<HewWs>>,
+        ) -> PlMutexGuard<'a, ()> {
+            self.0.lock()
+        }
+
+        pub(super) fn try_lock_until<'a>(
+            &'a self,
+            _framer: &mut PlMutexGuard<'_, Option<HewWs>>,
+            deadline: Instant,
+        ) -> Option<PlMutexGuard<'a, ()>> {
+            self.0.try_lock_until(deadline)
+        }
+
+        pub(super) fn try_lock_for<'a>(
+            &'a self,
+            _framer: &mut PlMutexGuard<'_, Option<HewWs>>,
+            timeout: Duration,
+        ) -> Option<PlMutexGuard<'a, ()>> {
+            self.0.try_lock_for(timeout)
+        }
+    }
+}
+
+use write_gate::WriteOperationGate;
 
 /// A deadline below both the TLS record layer and the WebSocket framer.
 /// Progress through partial records never restarts the operation's clock.
@@ -507,9 +551,11 @@ impl HewWsConnInner {
             }
         }
         let mut guard = self.ws.lock();
-        if let Some(ws) = guard.as_mut() {
-            with_write_operation_gate(self.write_operation_gate.as_ref(), || {
-                self.begin_close_handshake(ws);
+        if guard.is_some() {
+            with_write_operation_gate(self.write_operation_gate.as_ref(), &mut guard, |slot| {
+                if let Some(ws) = slot.as_mut() {
+                    self.begin_close_handshake(ws);
+                }
             });
         }
     }
@@ -559,7 +605,7 @@ fn prepare_websockets(ws: HewWs, role: Role) -> PreparedWebsockets {
         }),
         _ => None,
     };
-    let gate = write_ws.as_ref().map(|_| Arc::new(PlMutex::new(())));
+    let gate = write_ws.as_ref().map(|_| WriteOperationGate::new());
     (ws, write_ws, gate)
 }
 
@@ -597,30 +643,33 @@ fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// `parking_lot::Mutex` does not poison; the lock cannot fail. This wrapper
 /// matches the call shape of `lock_or_recover` for readability across the
 /// two lock kinds in this crate.
-fn pl_lock<T>(mutex: &PlMutex<T>) -> parking_lot::MutexGuard<'_, T> {
+fn pl_lock<T>(mutex: &PlMutex<T>) -> PlMutexGuard<'_, T> {
     mutex.lock()
 }
 
-fn with_write_operation_gate<R>(gate: Option<&WriteOperationGate>, op: impl FnOnce() -> R) -> R {
-    if let Some(gate) = gate {
-        let _operation_guard = pl_lock(gate);
-        op()
-    } else {
-        op()
-    }
+fn with_write_operation_gate<R>(
+    gate: Option<&WriteOperationGate>,
+    framer: &mut PlMutexGuard<'_, Option<HewWs>>,
+    op: impl FnOnce(&mut Option<HewWs>) -> R,
+) -> R {
+    let _operation_guard = gate.map(|gate| gate.lock(framer));
+    op(framer)
 }
 
 fn read_ws_with_operation_gate(
     inner: &HewWsConnInner,
-    ws: &mut HewWs,
+    framer: &mut PlMutexGuard<'_, Option<HewWs>>,
     deadline: Instant,
 ) -> Result<Message, tungstenite::Error> {
     let _gate = match &inner.write_operation_gate {
         Some(gate) => Some(
-            gate.try_lock_until(deadline)
+            gate.try_lock_until(framer, deadline)
                 .ok_or_else(|| io::Error::from(io::ErrorKind::TimedOut))?,
         ),
         None => None,
+    };
+    let Some(ws) = framer.as_mut() else {
+        return Err(tungstenite::Error::ConnectionClosed);
     };
     if Instant::now() >= deadline {
         return Err(io::Error::from(io::ErrorKind::TimedOut).into());
@@ -656,14 +705,19 @@ fn read_ws_with_operation_gate(
 
 fn send_ws_with_operation_gate(
     inner: &HewWsConnInner,
-    ws: &mut HewWs,
+    framer: &mut PlMutexGuard<'_, Option<HewWs>>,
     message: Message,
     cancellation: Option<&SocketCancellation>,
 ) -> Result<(), tungstenite::Error> {
     let _gate = match &inner.write_operation_gate {
-        Some(gate) if cancellation.is_some() => Some(lock_for_send(inner, gate, cancellation)?),
-        Some(gate) => Some(pl_lock(gate)),
+        Some(gate) if cancellation.is_some() => {
+            Some(lock_gate_for_send(inner, gate, framer, cancellation)?)
+        }
+        Some(gate) => Some(gate.lock(framer)),
         None => None,
+    };
+    let Some(ws) = framer.as_mut() else {
+        return Err(tungstenite::Error::AlreadyClosed);
     };
     if inner
         .session
@@ -676,13 +730,12 @@ fn send_ws_with_operation_gate(
 }
 
 /// Native send jobs own their inputs, but lock waits must still relinquish the
-/// producer promptly when their caller cancels. Keep the established framer →
-/// operation-gate order and serialize the complete tungstenite send.
+/// producer promptly when their caller cancels.
 fn lock_for_send<'a, T>(
     inner: &HewWsConnInner,
     mutex: &'a PlMutex<T>,
     cancellation: Option<&SocketCancellation>,
-) -> Result<parking_lot::MutexGuard<'a, T>, tungstenite::Error> {
+) -> Result<PlMutexGuard<'a, T>, tungstenite::Error> {
     loop {
         if inner.closed.load(Ordering::Acquire) {
             return Err(tungstenite::Error::AlreadyClosed);
@@ -691,6 +744,25 @@ fn lock_for_send<'a, T>(
             return Err(io::Error::from(io::ErrorKind::WouldBlock).into());
         }
         if let Some(guard) = mutex.try_lock_for(READER_WAIT_POLL) {
+            return Ok(guard);
+        }
+    }
+}
+
+fn lock_gate_for_send<'a>(
+    inner: &HewWsConnInner,
+    gate: &'a WriteOperationGate,
+    framer: &mut PlMutexGuard<'_, Option<HewWs>>,
+    cancellation: Option<&SocketCancellation>,
+) -> Result<PlMutexGuard<'a, ()>, tungstenite::Error> {
+    loop {
+        if inner.closed.load(Ordering::Acquire) {
+            return Err(tungstenite::Error::AlreadyClosed);
+        }
+        if cancellation.is_some_and(SocketCancellation::is_cancelled) {
+            return Err(io::Error::from(io::ErrorKind::WouldBlock).into());
+        }
+        if let Some(guard) = gate.try_lock_for(framer, READER_WAIT_POLL) {
             return Ok(guard);
         }
     }
@@ -710,7 +782,7 @@ fn send_close_frame(inner: &Arc<HewWsConnInner>) {
         return;
     };
     let _gate = match &inner.write_operation_gate {
-        Some(gate) => match gate.try_lock_until(deadline) {
+        Some(gate) => match gate.try_lock_until(&mut guard, deadline) {
             Some(guard) => Some(guard),
             None => return,
         },
@@ -851,10 +923,14 @@ fn spawn_attach_reader(conn: &HewWsConn, delivery: ActorDelivery) -> Result<(), 
 
             let read_result = {
                 let mut guard = pl_lock(&inner.ws);
-                let Some(ws) = guard.as_mut() else {
+                if guard.is_none() {
                     break;
-                };
-                read_ws_with_operation_gate(&inner, ws, Instant::now() + READER_READ_TIMEOUT)
+                }
+                read_ws_with_operation_gate(
+                    &inner,
+                    &mut guard,
+                    Instant::now() + READER_READ_TIMEOUT,
+                )
             };
 
             match read_result {
@@ -983,13 +1059,13 @@ fn receive_wire(
         let Some(mut guard) = inner.ws.try_lock_for(slice) else {
             continue;
         };
-        let Some(ws) = guard.as_mut() else {
+        if guard.is_none() {
             return Received::Closed;
-        };
+        }
         let operation_deadline = deadline
             .unwrap_or_else(|| Instant::now() + READER_READ_TIMEOUT)
             .min(Instant::now() + READER_READ_TIMEOUT);
-        let read = read_ws_with_operation_gate(inner, ws, operation_deadline);
+        let read = read_ws_with_operation_gate(inner, &mut guard, operation_deadline);
         drop(guard);
         match read {
             Ok(Message::Text(text)) => return Received::Text(text.as_str().to_owned()),
@@ -1265,16 +1341,16 @@ fn send_ws_message(
     }
     if let Some(write_ws_mutex) = inner.write_ws.as_ref() {
         let mut guard = lock_for_send(inner, write_ws_mutex, cancellation)?;
-        let Some(ws) = guard.as_mut() else {
+        if guard.is_none() {
             return Err(tungstenite::Error::AlreadyClosed);
-        };
-        return send_ws_with_operation_gate(inner, ws, message, cancellation);
+        }
+        return send_ws_with_operation_gate(inner, &mut guard, message, cancellation);
     }
     let mut guard = lock_for_send(inner, &inner.ws, cancellation)?;
-    let Some(ws) = guard.as_mut() else {
+    if guard.is_none() {
         return Err(tungstenite::Error::AlreadyClosed);
-    };
-    send_ws_with_operation_gate(inner, ws, message, cancellation)
+    }
+    send_ws_with_operation_gate(inner, &mut guard, message, cancellation)
 }
 
 type SendCompletion = Result<(), (i64, String)>;
@@ -2483,21 +2559,23 @@ mod tests {
 
     #[test]
     fn write_operation_gate_spans_short_write_drain() {
-        let gate = Arc::new(PlMutex::new(()));
+        let gate = WriteOperationGate::new();
         let log = Arc::new(Mutex::new(Vec::new()));
         let ready = Arc::new(Barrier::new(2));
         let (first_short_write_tx, first_short_write_rx) = mpsc::channel();
         let (pong_attempt_tx, pong_attempt_rx) = mpsc::channel();
 
-        let user_gate = Arc::clone(&gate);
+        let user_gate = gate.clone();
         let user_ready = Arc::clone(&ready);
         let mut user_writer = ShortWriteLog {
             bytes: Arc::clone(&log),
             max_per_write: 4,
         };
         let user = std::thread::spawn(move || {
+            let user_framer = PlMutex::new(None::<HewWs>);
+            let mut user_framer_guard = user_framer.lock();
             user_ready.wait();
-            with_write_operation_gate(Some(&user_gate), || {
+            with_write_operation_gate(Some(&user_gate), &mut user_framer_guard, |_| {
                 let mut written = 0;
                 let data = b"USERFRAME";
                 while written < data.len() {
@@ -2520,19 +2598,21 @@ mod tests {
             });
         });
 
-        let pong_gate = Arc::clone(&gate);
+        let pong_gate = gate;
         let pong_ready = Arc::clone(&ready);
         let mut pong_writer = ShortWriteLog {
             bytes: Arc::clone(&log),
             max_per_write: 4,
         };
         let pong = std::thread::spawn(move || {
+            let pong_framer = PlMutex::new(None::<HewWs>);
+            let mut pong_framer_guard = pong_framer.lock();
             pong_ready.wait();
             first_short_write_rx
                 .recv()
                 .expect("first short user write should happen");
             pong_attempt_tx.send(()).expect("user writer waits");
-            with_write_operation_gate(Some(&pong_gate), || {
+            with_write_operation_gate(Some(&pong_gate), &mut pong_framer_guard, |_| {
                 let mut written = 0;
                 let data = b"PONG";
                 while written < data.len() {

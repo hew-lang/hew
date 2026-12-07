@@ -46,7 +46,7 @@ pub(super) fn allocate_slot<'ctx>(
     let usize_ty = module.ctx.ptr_sized_int_type(module.target_data, None);
     let prepare = get_or_declare_external(
         &module.llvm,
-        "hew_live_slot_storage",
+        hew_cabi::live::SYMBOL_SLOT_STORAGE,
         pointer.fn_type(&[pointer.into(), usize_ty.into(), pointer.into()], false),
     )?;
     Ok(suspend::call_value(
@@ -168,7 +168,7 @@ pub(super) fn register_leaves<'ctx>(
     }
     let register = get_or_declare_external(
         &module.llvm,
-        "hew_live_slot_register",
+        hew_cabi::live::SYMBOL_SLOT_REGISTER,
         pointer.fn_type(
             &[
                 pointer.into(),
@@ -222,7 +222,7 @@ impl FunctionEmitter<'_, '_> {
         let usize_ty = self.ctx.ptr_sized_int_type(self.target_data, None);
         let publish = get_or_declare_external(
             self.llvm,
-            "hew_live_slot_changed",
+            hew_cabi::live::SYMBOL_SLOT_CHANGED,
             self.ctx
                 .void_type()
                 .fn_type(&[pointer.into(), usize_ty.into()], false),

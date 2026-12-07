@@ -56,7 +56,9 @@ pub(super) fn build_module_with_host<'ctx>(
     };
     if host.is_some_and(|export| export.live_code_ownership) {
         let pointer = ctx.ptr_type(AddressSpace::default());
-        let owner = emitter.llvm.add_global(pointer, None, "HewLiveCodeOwner");
+        let owner = emitter
+            .llvm
+            .add_global(pointer, None, hew_cabi::live::SYMBOL_CODE_OWNER);
         owner.set_initializer(&pointer.const_null());
     }
     // Fault sites must refer to this module's tables, including for embedded

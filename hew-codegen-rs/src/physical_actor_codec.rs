@@ -136,10 +136,10 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         if registrations.is_empty() {
             return Ok(());
         }
-        let live_owner = self.llvm.get_global("HewLiveCodeOwner");
+        let live_owner = self.llvm.get_global(hew_cabi::live::SYMBOL_CODE_OWNER);
         let init = self.llvm.add_function(
             if live_owner.is_some() {
-                "HewLiveInitialize"
+                hew_cabi::live::SYMBOL_INITIALIZE
             } else {
                 "hew_module_init_actor_codecs"
             },
@@ -187,7 +187,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             .llvm_ctx("finish actor codec registration")?;
         if let Some(owner) = live_owner {
             let finalize = self.llvm.add_function(
-                "HewLiveFinalize",
+                hew_cabi::live::SYMBOL_FINALIZE,
                 self.ctx.void_type().fn_type(&[], false),
                 Some(Linkage::External),
             );

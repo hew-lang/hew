@@ -6,7 +6,7 @@ with the Hew compiler, runtime, and tools. Hew itself is dual-licensed under
 MIT OR Apache-2.0 (see LICENSE-MIT and LICENSE-APACHE in this archive).
 
 License summary by SPDX identifier:
-  Apache License 2.0 (394 packages)
+  Apache License 2.0 (396 packages)
   MIT License (106 packages)
   Unicode License v3 (19 packages)
   ISC License (9 packages)
@@ -6435,6 +6435,7 @@ Apache License 2.0
   * jobserver 0.1.35 — https://github.com/rust-lang/jobserver-rs
   * js-sys 0.3.106 — https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys
   * lazy_static 1.5.1 — https://github.com/rust-lang-nursery/lazy-static.rs
+  * leb128fmt 0.1.0 — https://github.com/bluk/leb128fmt
   * linux-raw-sys 0.12.1 — https://github.com/sunfishcode/linux-raw-sys
   * lock_api 0.4.14 — https://github.com/Amanieu/parking_lot
   * log 0.4.34 — https://github.com/rust-lang/log
@@ -8642,6 +8643,7 @@ Apache License 2.0
   * hew-testutil 0.11.4
   * hew-types 0.11.4 — https://github.com/hew-lang/hew
   * hew-wasm 0.11.4 — https://github.com/hew-lang/hew
+  * hew-runtime-protocol-verification 0.1.0
   * hew-std-text-template 0.11.4 — https://github.com/hew-lang/hew
   * xtask 0.11.4 — https://github.com/hew-lang/hew
   * allocator-api2 0.2.21 — https://github.com/zakarumych/allocator-api2

@@ -91,10 +91,15 @@
 
 - A child that stops itself gracefully no longer fails the run when its
   supervisor stops before restarting it: a graceful stop carries no fault.
-- `stopped(role)` waits for the incarnation the role's latest `stop` or
-  `terminate` selected, so `stop(role); stopped(role);` on a permanent child
-  returns once that incarnation's cleanup is done instead of waiting on its
-  replacement.
+- `stopped(role)` waits for the role's latest ending incarnation (by any
+  cause), or the incarnation its latest held request selects, so
+  `stop(role); stopped(role);` on a permanent child returns once that
+  incarnation's cleanup is done instead of waiting on its replacement; once a
+  role has ended before, `stopped(role)` returns at once (use `monitor` to
+  observe a live replacement's future end).
+- Supervised children stop serially in reverse start order — at `stop(sup)`,
+  during a group restart and at program end — so a child stops before the
+  dependency it is `wired_to`.
 - A child's `stop:` bound may be a constant, a call or arithmetic over the
   supervisor's parameters, evaluated once at construction; such a bound
   previously stopped the build with an internal error.

@@ -1,0 +1,13 @@
+[[case]]
+id = "spinner-beside-sleeping-main-host-clock"
+intent = "On the host clock a sleeping main wakes beside a foreground self-sender and halts it so the run exits 0."
+source = "cases/spinner-beside-sleeping-main.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads"]
+workers = [1, 2, 8]
+
+[case.expected]
+stdout = "main woke\n"
+exit = 0
+reports = ""

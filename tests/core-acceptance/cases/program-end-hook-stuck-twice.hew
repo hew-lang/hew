@@ -1,0 +1,50 @@
+// An unsupervised actor is stuck in a turn and its stop hook waits on the same
+// unfed pipe. An idle unsupervised actor and an idle supervised child have
+// hooks that print.
+import std.stream;
+
+actor Consumer {
+    var input: Stream<i64>;
+    var out: Sink<i64>;
+
+    init() {
+        let (tx, rx): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+        self.input = rx;
+        self.out = tx;
+    }
+
+    receive fn drain() {
+        if let .Some(value) = input.recv() {
+            println(f"got {value}");
+        }
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println("consumer stop begins");
+        if let .Some(value) = input.recv() {
+            println(f"late {value}");
+        }
+        println("consumer stop ends");
+    }
+}
+
+actor Idle {
+    let name: string;
+    #[on(stop)]
+    fn finish() {
+        println(f"{name} stop");
+    }
+}
+
+supervisor App {
+    child svc: Idle { name: "supervised" };
+}
+
+fn main() {
+    let _app = spawn App;
+    let _idle = spawn Idle { name: "idle" };
+    let consumer = spawn Consumer;
+    let _ = mailbox(consumer).drain();
+    println("main done");
+}

@@ -1709,10 +1709,16 @@ fn confined_supplied_services_keep_generic_and_erased_cleanup_authority() {
 
 #[test]
 fn every_ownership_refusal_is_reported_at_its_step() {
-    let source =
-        include_str!("../../tests/core-acceptance/cases/for-walk-holds-collection-refused.hew");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/core-acceptance");
+    let manifest =
+        std::fs::read_to_string(root.join("cases/for-walk-holds-collection-refused.toml"))
+            .expect("shared native manifest");
+    let manifest: toml::Value = toml::from_str(&manifest).expect("valid manifest");
+    let case = &manifest["case"][0];
+    let source = std::fs::read_to_string(root.join(case["source"].as_str().unwrap()))
+        .expect("shared native source");
     let rejected = hew_wasm::sandbox::compile_to_sandbox_bytecode_with_inputs(
-        source,
+        &source,
         Some("sandbox-vm-export"),
         hew_compile::SourceSet::in_memory(),
     )
@@ -1728,15 +1734,27 @@ fn every_ownership_refusal_is_reported_at_its_step() {
         .iter()
         .map(|diagnostic| {
             (
-                diagnostic.severity.as_str(),
-                diagnostic.kind.as_str(),
+                diagnostic.severity.clone(),
+                diagnostic.kind.clone(),
                 line_and_column(diagnostic.start_offset),
             )
         })
         .collect::<Vec<_>>();
-    // The positions the native check case expects, one per refused function.
-    let expected = [(16, 13), (26, 28), (38, 9), (48, 9), (61, 32), (69, 13)]
-        .map(|position| ("error", "E_OWN_CONSUME_BORROWED", position));
+    let expected = case["expected"]["diagnostics"]
+        .as_array()
+        .expect("expected diagnostics")
+        .iter()
+        .map(|diagnostic| {
+            (
+                diagnostic["severity"].as_str().unwrap().to_string(),
+                diagnostic["code"].as_str().unwrap().to_string(),
+                (
+                    usize::try_from(diagnostic["line"].as_integer().unwrap()).unwrap(),
+                    usize::try_from(diagnostic["column"].as_integer().unwrap()).unwrap(),
+                ),
+            )
+        })
+        .collect::<Vec<_>>();
     assert_eq!(refusals, expected);
 }
 
@@ -2212,11 +2230,12 @@ fn displaced_resource_faults_drain_shared_vector_and_array_owners() {
 
 #[test]
 fn map_removal_owns_its_result_before_retiring_the_query() {
-    let trace = execute_expected(
-        include_str!("../../tests/core-acceptance/cases/resource-close-fault-map-remove.hew"),
+    assert_native_manifest_options(
+        "resource-close-fault-map-remove",
+        hew_compile::SourceSet::in_memory(),
+        "{}",
         "panic",
     );
-    assert_eq!(stdout(&trace), "close 1\nclose 3\nclose 2\nclose 99\n");
 }
 
 #[test]

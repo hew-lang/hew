@@ -1,0 +1,42 @@
+// A failing element call on a nested path in actor state is written back leaf
+// outwards, and the next turn sees the handed-back element.
+
+type Point {
+    x: i64;
+    y: i64;
+}
+
+fn boom(k: i64) -> i64 {
+    let v: Vec<i64> = [7];
+    v[k]
+}
+
+impl Point {
+    fn bump(var self, k: i64) -> i64 {
+        defer {
+            self.y = self.y + 100;
+        }
+        self.x = self.x + 1;
+        boom(k)
+    }
+}
+
+actor Grid {
+    var rows: Vec<Vec<Point>>;
+    receive fn poke(k: i64) -> i64 {
+        let r = scope {
+            rows[0][1].bump(k)
+        } handle _ { -1 };
+        println(f"r={r} x={rows[0][1].x} y={rows[0][1].y}");
+        r
+    }
+}
+
+fn main() {
+    let g = spawn Grid { rows: [[Point { x: 0, y: 0 }, Point { x: 1, y: 2 }]] };
+    for k in 0..2 {
+        let _r = g.poke(k);
+    }
+    stop(g);
+    stopped(g);
+}

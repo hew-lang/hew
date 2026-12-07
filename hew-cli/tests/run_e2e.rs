@@ -2444,17 +2444,24 @@ fn ampersand_expression_is_rejected() {
 /// `clone` on a type with no clone method fails closed, exactly as the
 /// equivalent `.clone()` call would — no silent success.
 #[test]
-fn clone_on_unsupported_scalar_fails_closed() {
+fn clone_on_unsupported_type_fails_closed() {
     require_codegen();
 
     let dir = support::tempdir();
     let path = dir.path().join("clone_unsupported.hew");
     std::fs::write(
         &path,
-        "fn main() {\n\
-         \x20   let n = 5;\n\
-         \x20   let m = clone n;\n\
-         \x20   println(m);\n\
+        "#[resource]\n\
+         type Handle {\n\
+         \x20   fd: i64;\n\
+         }\n\
+         impl Handle {\n\
+         \x20   fn close(consume self) {}\n\
+         }\n\
+         fn main() {\n\
+         \x20   let handle = Handle { fd: 5 };\n\
+         \x20   let copy = clone handle;\n\
+         \x20   println(copy.fd);\n\
          }\n",
     )
     .unwrap();
@@ -2466,14 +2473,29 @@ fn clone_on_unsupported_scalar_fails_closed() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
     );
-    let combined = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        combined.contains("clone") && combined.contains("i64"),
-        "expected a fail-closed `clone`-on-`i64` diagnostic; got: {combined}"
+    assert!(output.stdout.is_empty());
+    let check = Command::new(hew_binary())
+        .args(["check", "--format", "json"])
+        .arg(&path)
+        .output()
+        .expect("hew check must run");
+    let diagnostics: serde_json::Value =
+        serde_json::from_slice(&check.stdout).expect("hew check --format json emits JSON");
+    let [diagnostic] = diagnostics
+        .as_array()
+        .expect("a diagnostic array")
+        .as_slice()
+    else {
+        panic!("{diagnostics:#}")
+    };
+    assert_eq!(diagnostic["code"], "InvalidOperation", "{diagnostic:#}");
+    assert_eq!(
+        (
+            &diagnostic["span"]["start_line"],
+            &diagnostic["span"]["start_col"]
+        ),
+        (&serde_json::json!(10), &serde_json::json!(16)),
+        "the refusal points at `clone handle`: {diagnostic:#}"
     );
 }
 

@@ -124,7 +124,6 @@ impl Checker {
                 .cloned(),
         };
         self.record_binary_expression_effect(span, last.op, left_ty);
-        self.check_receiver_whole_at_binary(span, last.op, &result);
         self.expression_value_candidates.remove(&key);
         let candidates = self.binary_value_candidates(span);
         self.expression_value_candidates.insert(key, candidates);

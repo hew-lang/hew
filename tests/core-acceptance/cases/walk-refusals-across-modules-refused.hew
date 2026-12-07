@@ -1,0 +1,17 @@
+// Each refused function is reported at its own step in the file that
+// declares it: the root file first, then the imported module.
+import walk_refusal_support.seats as seats;
+
+fn replace_while_walking() -> i64 {
+    var walked: Vec<seats.Seat> = [seats.Seat { number: 2 }];
+    var t = 0;
+    for s in walked {
+        t = t + s.number;
+        walked = [seats.Seat { number: 70 }];
+    }
+    t
+}
+
+fn main() {
+    println(seats.push_while_walking() + replace_while_walking());
+}

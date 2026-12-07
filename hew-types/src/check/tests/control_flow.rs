@@ -1420,7 +1420,7 @@ fn main() {
     }
 
     #[test]
-    fn closure_escape_higher_order_arg_is_escapes() {
+    fn closure_argument_is_local_when_its_parameter_is_only_invoked() {
         // Case: `g(|| captured)` — anonymous lambda as
         // argument to a free function.
         let output = check_source(
@@ -1433,8 +1433,8 @@ fn main() {
         );
         assert_escape_kind(
             &output,
-            ClosureEscapeKind::Escapes,
-            "higher-order-arg lambda",
+            ClosureEscapeKind::Local,
+            "synchronously invoked callback",
         );
     }
 

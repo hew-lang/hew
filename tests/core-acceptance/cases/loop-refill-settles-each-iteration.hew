@@ -1,0 +1,64 @@
+// A loop iteration that moves a local out leaves it settled for the next
+// iteration when every exit of the step that can fail refills it: a deferred
+// refill, a refill before the recovered scope, or a `handle` block that
+// assigns it again.
+#[resource]
+type Seat { number: i64; }
+impl Seat { fn close(consume self) { println(f"close {self.number}"); } }
+
+fn take(consume s: Seat) -> i64 { s.number }
+fn open(n: i64) -> Seat { Seat { number: n } }
+fn pick(at: i64) -> i64 { let values: Vec<i64> = [7]; values[at] }
+
+fn deferred_refill() -> i64 {
+    var seat = Seat { number: 1 };
+    var total = 0;
+    for i in 0..2 {
+        defer { seat = open(10 + i); }
+        total = total + take(seat);
+    }
+    total + seat.number
+}
+
+fn refill_first(k: i64) -> i64 {
+    var seat = Seat { number: 2 };
+    var total = 0;
+    for i in 0..2 {
+        seat = Seat { number: 20 + i };
+        let r = scope {
+            let n = take(seat);
+            let v = pick(k * i);
+            seat = Seat { number: 30 };
+            n + v
+        } handle _ { -1 };
+        total = total + r;
+    }
+    total
+}
+
+fn handler_refills(k: i64) -> i64 {
+    var seat = Seat { number: 3 };
+    var i = 0;
+    while i < 2 {
+        let r = scope {
+            let n = take(seat);
+            let v = pick(k * i);
+            seat = Seat { number: 40 };
+            n + v
+        } handle _ {
+            seat = Seat { number: 50 };
+            -1
+        };
+        println(f"round {r}");
+        i = i + 1;
+    }
+    seat.number
+}
+
+fn main() {
+    println(deferred_refill());
+    for k in 0..2 {
+        println(refill_first(k));
+        println(handler_refills(k));
+    }
+}

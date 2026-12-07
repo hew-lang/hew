@@ -1,0 +1,43 @@
+// An `if` condition releases its temporaries before the branch it chooses,
+// whether the temporary is read directly or passed to a call, and in a loop
+// on each evaluation.
+
+#[resource]
+type Ticket {
+    id: i64;
+}
+
+impl Ticket {
+    fn close(consume self) {
+        println(f"close {self.id}");
+    }
+}
+
+fn issue(id: i64) -> Ticket {
+    Ticket { id: id }
+}
+
+fn pos(n: i64) -> bool {
+    n > 0
+}
+
+fn main() {
+    if issue(1).id > 0 {
+        println("then 1");
+    }
+    if pos(issue(2).id) {
+        println("then 2");
+    } else {
+        println("else 2");
+    }
+    let r = if issue(3).id == 3 { "three" } else { "other" };
+    println(r);
+    for i in 0..2 {
+        if pos(issue(10 + i).id - 10) {
+            println(f"pos {i}");
+            continue;
+        }
+        println(f"zero {i}");
+    }
+    println("after");
+}

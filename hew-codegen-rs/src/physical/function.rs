@@ -1450,9 +1450,33 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         if self.destroy_certified_contents(source, cleanup)? {
             return Ok(());
         }
+        // An actor state seat is its own single leaf. A take earlier in the
+        // turn may have left it empty on some paths, and its occupancy flag
+        // records which.
+        let next = match cleanup.leaf(source) {
+            Some(hew_mir::physical::LeafContents::Absent) => return Ok(()),
+            Some(hew_mir::physical::LeafContents::Conditional) => {
+                let initialized = self.place_initialized(source)?;
+                let drop = self.ctx.append_basic_block(self.value, "seat.drop");
+                let next = self.ctx.append_basic_block(self.value, "seat.next");
+                self.builder
+                    .build_conditional_branch(initialized, drop, next)
+                    .llvm_ctx("test actor state seat occupancy before release")?;
+                self.builder.position_at_end(drop);
+                Some(next)
+            }
+            Some(hew_mir::physical::LeafContents::Present) | None => None,
+        };
         let value = self.load(source, "destroy.source")?;
         self.clear_owned(source)?;
-        self.release_loaded(value, &self.storage(source)?.layout, action)
+        self.release_loaded(value, &self.storage(source)?.layout, action)?;
+        if let Some(next) = next {
+            self.builder
+                .build_unconditional_branch(next)
+                .llvm_ctx("finish actor state seat release")?;
+            self.builder.position_at_end(next);
+        }
+        Ok(())
     }
 
     /// Release an operand this emitter still owns on an operation's own

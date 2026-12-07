@@ -2,7 +2,7 @@
 mod wire;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 
 use crate::model::dyn_passing_admits;
@@ -106,12 +106,12 @@ pub enum SirLoweringStatus {
     },
     Failed {
         reason: SirLoweringError,
-        /// The declaring function's extent, when one is known. A diagnostic
-        /// renders this as its provoking construct's span (#3384); it is the
-        /// enclosing declaration, not the exact expression that refused,
-        /// since refusal reasons form deep inside body lowering with no span
-        /// of their own to report.
+        /// The refused source step for an ownership refusal, otherwise the
+        /// declaring function's extent, when one is known. It indexes the
+        /// file `source` names.
         span: Option<Span>,
+        /// The unit that declares the failed function.
+        source: FunctionSourceOrigin,
     },
     /// The declaration has an admitted SIR callable header but the entry
     /// closure never reached it, so no body was attempted.
@@ -186,6 +186,50 @@ pub struct LoweredModule {
     /// This lets strict component selection diagnose a failed concrete generic
     /// instance without pretending that its generic HIR template was a body.
     pub callable_statuses: Vec<(CallableId, SirLoweringStatus)>,
+    /// Ownership refusals in the program's own non-generic bodies that
+    /// nothing reaches. Their bodies are lowered only to be refused; nothing
+    /// else from them reaches the module.
+    pub unreached_refusals: Vec<SirSourceRefusal>,
+}
+
+/// An `E_OWN_*` refusal of one source construct.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SirSourceRefusal {
+    pub kind: crate::SirOwnershipError,
+    pub message: String,
+    /// The refused step in the file `source` names, when known.
+    pub span: Option<Span>,
+    /// A second place the refusal names, in the same file.
+    pub step: Option<crate::SirRefusalNote>,
+    pub source: FunctionSourceOrigin,
+}
+
+impl SirSourceRefusal {
+    /// The refusal a failed callable reports, if its failure is one.
+    #[must_use]
+    pub fn of_status(status: &SirLoweringStatus) -> Option<Self> {
+        let SirLoweringStatus::Failed {
+            reason:
+                SirLoweringError::Ownership {
+                    kind,
+                    message,
+                    step,
+                    ..
+                },
+            span,
+            source,
+        } = status
+        else {
+            return None;
+        };
+        Some(Self {
+            kind: *kind,
+            message: message.clone(),
+            span: span.clone(),
+            step: step.as_deref().cloned(),
+            source: source.clone(),
+        })
+    }
 }
 
 impl LoweredModule {
@@ -291,7 +335,85 @@ pub fn lower_analyzed_module_with_roots(
     service.request_roots(roots)?;
     service.request_entry();
     service.lower_pending();
-    Ok(service.finish(crate::SemDebugFacts::project(analysis)))
+    let unreached_refusals = sweep_unreached_bodies(module, facts, &service);
+    let mut lowered = service.finish(crate::SemDebugFacts::project(analysis));
+    lowered.unreached_refusals = unreached_refusals;
+    Ok(lowered)
+}
+
+/// Lower the program's own non-generic bodies that `ordinary` did not reach,
+/// and its actors no spawn reached, in a separate service, and keep only
+/// their ownership refusals. An ownership rule holds for every body the
+/// program declares, whether or not it runs; a generic body is refused per
+/// instantiation, and the standard library where a program reaches it.
+fn sweep_unreached_bodies(
+    module: &HirModule,
+    facts: &TypeCheckOutput,
+    ordinary: &InstanceService<'_>,
+) -> Vec<SirSourceRefusal> {
+    let defs = &module.defs;
+    let own = |declaration: DefId| {
+        defs.module(declaration)
+            .is_some_and(|module| !defs.is_standard_library(module))
+    };
+    let mut sweep = InstanceService::new(module, facts);
+    let mut seeded = false;
+    for declaration in ordinary.table.admissible_order.iter().copied() {
+        if own(declaration)
+            && !ordinary
+                .table
+                .monomorphic_by_declaration
+                .contains_key(&declaration)
+        {
+            if let Ok(id) = sweep.admit_monomorphic(declaration) {
+                sweep.callable_facts.opaque_entries.insert(id);
+                sweep.request_body(id);
+                seeded = true;
+            }
+        }
+    }
+    for item in &module.items {
+        let HirItem::Actor(actor) = item else {
+            continue;
+        };
+        if !actor.type_params.is_empty()
+            || actor.lambda_handle_ty.is_some()
+            || !own(actor.declaration)
+            || ordinary
+                .actors
+                .iter()
+                .any(|spawned| spawned.declaration == actor.declaration)
+        {
+            continue;
+        }
+        let handle = ResolvedTy::Named {
+            head: hew_types::TypeHead::Actor(hew_types::NominalHead::new(
+                hew_types::NominalId::of_declaration(actor.declaration),
+                defs.path(actor.declaration),
+            )),
+            args: Vec::new(),
+            is_opaque: false,
+        };
+        seeded |= sweep.require_actor(&handle).is_ok();
+    }
+    if !seeded {
+        return Vec::new();
+    }
+    sweep.lower_pending();
+    let lowered: std::collections::HashSet<_> = ordinary
+        .table
+        .callables
+        .iter()
+        .filter(|callable| ordinary.callable_status(callable.id) != SirLoweringStatus::NotReached)
+        .map(|callable| (callable.declaration, &callable.instance))
+        .collect();
+    sweep
+        .table
+        .callables
+        .iter()
+        .filter(|callable| !lowered.contains(&(callable.declaration, &callable.instance)))
+        .filter_map(|callable| SirSourceRefusal::of_status(&sweep.callable_status(callable.id)))
+        .collect()
 }
 
 impl InstanceService<'_> {
@@ -314,6 +436,7 @@ impl InstanceService<'_> {
             module: self.into_module(debug),
             statuses,
             callable_statuses,
+            unreached_refusals: Vec::new(),
         }
     }
 }
@@ -588,6 +711,13 @@ struct InstanceService<'a> {
     callable_specializations: Vec<Vec<ResolvedTy>>,
     callable_demands: BTreeMap<ResolvedTy, BTreeSet<crate::CallableSpecializationId>>,
     callable_coercions: BTreeSet<(ResolvedTy, ResolvedTy)>,
+    /// The seat state a loop's header starts from, by the callable, the loop
+    /// and the state its entry edge carries, once a body lowering found that
+    /// a back edge widens it.
+    loop_headers:
+        HashMap<(CallableId, hew_hir::HirNodeId, deferred::SeatState), deferred::SeatState>,
+    /// A body lowering widened a loop header and must run again.
+    loop_header_widened: bool,
     /// Dispatch tables demanded by the erasure sites this module lowered.
     vtables: Vec<crate::SemVtable>,
     vtables_by_erasure: HashMap<(ResolvedTy, ResolvedTy), crate::SemVtableId>,
@@ -1600,6 +1730,18 @@ fn lower_initial_value_transfer(
     context: &str,
     binding_use: OwnedBindingUse,
 ) -> Result<ValueId, SirLoweringError> {
+    let outer = builder.current_span.replace(expr.span.clone());
+    let value = transfer_initial_value(builder, expr, context, binding_use)?;
+    builder.current_span = outer;
+    Ok(value)
+}
+
+fn transfer_initial_value(
+    builder: &mut Builder<'_, '_>,
+    expr: &HirExpr,
+    context: &str,
+    binding_use: OwnedBindingUse,
+) -> Result<ValueId, SirLoweringError> {
     let ty = builder.ty(&expr.ty);
     if expr.intent == IntentKind::Borrow && binding_use == OwnedBindingUse::Probe {
         if let Some(place) = builder.expression_projection(expr)? {
@@ -1784,14 +1926,23 @@ struct ControlState {
     defers: Vec<deferred::PendingDefer>,
     task_scopes: Vec<tasks::TaskScopeFrame>,
     cleanup_may_fail: bool,
-    cleanup_draining: bool,
+    drain: Drain,
     deferred_initialized: BTreeSet<PlaceId>,
-    state_taken: BTreeSet<PlaceId>,
+    seats: deferred::SeatState,
+    fault_restores: Vec<(ValueId, PlaceId)>,
+}
+
+/// Whether a scope drain is being emitted, and whether a fault may already be
+/// parked on it: a failure-only defer runs on a normal drain only then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Drain {
+    Idle,
+    Clean,
+    FaultPending,
 }
 
 /// The scope loans one `let` binding holds on a borrowed collection.
 struct BindingLoans {
-    root: crate::OwnerRoot,
     loans: Vec<ValueId>,
     /// The loop nesting the binding was declared in. A loan taken inside a
     /// loop is defined by ops that do not dominate the code after it, so it
@@ -1939,6 +2090,13 @@ struct ScalarAggregateParent {
     fields: Vec<ValueDef>,
 }
 
+#[derive(Clone, Copy)]
+enum ValueSite {
+    Argument(BlockId, usize),
+    Result(BlockId, usize, usize),
+    Terminator(BlockId),
+}
+
 struct Builder<'hir, 'service> {
     function: Cow<'hir, HirFn>,
     service: &'service mut InstanceService<'hir>,
@@ -1948,9 +2106,17 @@ struct Builder<'hir, 'service> {
     /// The source site of the most recently lowered expression, which is the
     /// point a sealed terminator belongs to.
     current_site: Option<hew_hir::SiteId>,
+    /// The innermost source expression being lowered: the step an
+    /// ownership refusal names.
+    current_span: Option<Span>,
+    /// The step that can fail whose fault exit is being lowered.
+    failing_step: Option<Span>,
     current: BlockId,
     values: u32,
     ops: u32,
+    /// Where each block argument, operation result and terminator result
+    /// was defined, so a value's type and ownership are found directly.
+    value_sites: HashMap<ValueId, ValueSite>,
     bindings: HashMap<BindingId, BindingTarget>,
     binding_declarations: HashMap<BindingId, usize>,
     owned_live: BTreeMap<ValueId, ResolvedTy>,
@@ -1993,29 +2159,43 @@ struct Builder<'hir, 'service> {
     /// A terminating path must end these loans before owner cleanup; a probe
     /// loan also ends before its candidate fails or its owner transfers.
     argument_receiver_loans: Vec<ValueId>,
+    /// Names a guard binds that its arm would own once selected. A guard
+    /// that consumes one meets the guard rule, not the loan it reads through.
+    guard_owners: HashSet<BindingId>,
     defers: Vec<deferred::PendingDefer>,
     defer_bodies: Vec<deferred::BodyBoundary>,
     recovery_bodies: Vec<deferred::BodyBoundary>,
     failure_exit: bool,
     task_scopes: Vec<tasks::TaskScopeFrame>,
     cleanup_may_fail: bool,
-    cleanup_draining: bool,
+    drain: Drain,
     /// Deferred actor state seats (D447) this init body has initialized on
     /// the current path. The checker rejects a join whose arms disagree, so
     /// the set is exact at every fault exit and names what init must release.
     deferred_initialized: BTreeSet<PlaceId>,
-    /// Mutable actor-state seats consumed on this path and awaiting `StoreInit`.
-    state_taken: BTreeSet<PlaceId>,
+    /// The actor-state fields, receiver fields and locals this path may
+    /// have emptied or a fault path left unsettled.
+    seats: deferred::SeatState,
     /// Collections an indexed write took from their place, with that place.
     /// A fault before the write publishes puts each one back unchanged.
     fault_restores: Vec<(ValueId, PlaceId)>,
+    /// The fault park each deferred action's cleanup scope uses.
+    scope_parks: BTreeMap<crate::DeferScopeId, crate::FaultParkId>,
+    /// The one park this body's receiver handbacks use: a handback body makes
+    /// no `var self` call, so handbacks never nest in one activation.
+    handback_park: Option<crate::FaultParkId>,
     /// A stream producer body: the caller's sink it yields into and the
     /// element type each yield transfers.
     stream_sink: Option<(ValueId, ResolvedTy)>,
-    /// A `var self` method's dual return while its exit cleanup runs. The
-    /// receiver has already moved into it, so a failing cleanup hands the
-    /// receiver back out of it.
-    dual_return: Option<ValueId>,
+    /// The place a `var self` method's receiver lives in. The method hands it
+    /// back to the caller on return and when it fails.
+    receiver_seat: Option<PlaceId>,
+    /// The receiver an exit's drain took from `receiver_seat` for the caller,
+    /// once the body's deferred actions had run.
+    returned_receiver: Option<ValueId>,
+    /// The seat state each loop edge carries to its target block, so a loop
+    /// header and exit join what reaches them.
+    loop_edge_seats: Vec<(BlockId, deferred::SeatState)>,
     /// The fault cleanup rungs this body has emitted. Rungs are blocks, not
     /// lexical state, so control-state snapshots never carry them.
     cleanup_ladder: cleanup::CleanupLadder,

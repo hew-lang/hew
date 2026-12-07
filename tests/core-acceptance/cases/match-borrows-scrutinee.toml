@@ -1,0 +1,10 @@
+[[case]]
+id = "match-borrows-scrutinee"
+intent = "A `match`, `if let`, `while let` or `let ... else` borrows the enum it tests; only an arm that binds a payload by value takes it, on that arm's path, so cursor loops, inspections and declined guards leave the value usable."
+source = "cases/match-borrows-scrutinee.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "close 0\nclose 1\nclose 2\ndrained true\nhas\nclose 10\n10\ndeclined 0\nclose 21\nfell 22\nclose 20\ntag 3\nclose 30\n30\none\nclose 31\n31\nok\nclose 32\n32\nsecond 4\nclose 33\n1\nheld\nclose 40\n40\n9\nclose 50\n50\n-1\n"
+exit = 0

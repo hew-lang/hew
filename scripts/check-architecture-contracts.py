@@ -355,6 +355,8 @@ def check_stdlib_contract(root: Path) -> list[str]:
     # 1. std/**/*.hew surface checks
     if std_dir.exists():
         for path in sorted(std_dir.rglob("*.hew")):
+            if not path.is_file() or ".hew" in path.relative_to(root).parts:
+                continue
             rel = path.relative_to(root).as_posix()
             lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
             for lineno, raw in enumerate(lines, 1):
@@ -392,6 +394,8 @@ def check_stdlib_contract(root: Path) -> list[str]:
     # 2. examples/**/*.hew must not use invalid `let mut`
     if examples_dir.exists():
         for path in sorted(examples_dir.rglob("*.hew")):
+            if not path.is_file() or ".hew" in path.relative_to(root).parts:
+                continue
             rel = path.relative_to(root).as_posix()
             for lineno, raw in enumerate(
                 path.read_text(encoding="utf-8", errors="replace").splitlines(), 1

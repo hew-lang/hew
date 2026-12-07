@@ -4,6 +4,7 @@
 )]
 use super::*;
 use crate::check::types::GenericCallee;
+use crate::error::ActorMethodRefusal;
 
 /// Migration guidance for a builtin retained solely to diagnose old source.
 #[must_use]
@@ -463,7 +464,7 @@ impl Checker {
     /// The parameter a call label names. An unused parameter `_depth` is
     /// labelled `depth`, which keeps an impl's call sites aligned with its
     /// trait.
-    fn named_parameter_slot(param_names: &[String], name: &str) -> Option<usize> {
+    pub(super) fn named_parameter_slot(param_names: &[String], name: &str) -> Option<usize> {
         param_names
             .iter()
             .position(|param| param == name)
@@ -648,7 +649,7 @@ impl Checker {
     /// Check argument `i` against its parameter type; an index widens.
     fn check_positional_argument(&mut self, sig: &FnSig, i: usize, arg: (&Expr, &Span), ty: &Ty) {
         if Self::is_index_parameter(sig, i) {
-            self.check_widening_operand(arg.0, arg.1, &Ty::I64);
+            self.check_numeric_index(arg.0, arg.1);
         } else {
             self.check_against(arg.0, arg.1, ty);
         }
@@ -1757,44 +1758,62 @@ impl Checker {
 
     /// A forked call or a `select` source runs apart from the actor's turn, so
     /// it cannot be a call to one of the actor's own methods.
-    pub(super) fn refuse_concurrent_actor_method(&mut self, call: &Span) {
+    pub(super) fn refuse_concurrent_actor_method(
+        &mut self,
+        call: &Span,
+        reason: ActorMethodRefusal,
+    ) {
         let key = SpanKey::in_module(call, self.current_module_idx);
-        let Some(CallTarget::User(declaration)) = self.direct_call_targets.get(&key) else {
+        let Some(CallTarget::User(declaration)) = self.call_target(&key) else {
             return;
         };
         let declaration = *declaration;
         if let Some(owner) = self.actor_method_owner(declaration) {
-            self.report_actor_method_outside(declaration, owner, call);
+            self.report_actor_method_outside(declaration, owner, call, reason);
         }
     }
 
-    fn report_actor_method_outside(
+    pub(super) fn report_actor_method_outside(
         &mut self,
         method: crate::DefId,
         owner: crate::DefId,
         span: &Span,
+        reason: ActorMethodRefusal,
     ) {
-        let leaf = self.defs.name(method).to_string();
-        let actor = self.defs.path(owner).to_string();
-        let (remedy, suggestions) = if self.current_actor_declaration() == Some(owner) {
-            (
-                "this code runs apart from the actor's turn",
-                vec![format!(
-                    "call `{leaf}` in the handler and capture its result"
-                )],
-            )
-        } else {
-            ("send a message instead", Vec::new())
-        };
-        self.report_error_with_suggestions(
-            TypeErrorKind::ActorMethodOutsideActor,
-            span,
-            format!(
-                "E_ACTOR_METHOD_OUTSIDE: actor methods are reachable only from inside the actor; \
-                 {remedy} (`{leaf}` is declared in actor `{actor}`)"
-            ),
-            suggestions,
+        let mut error = self.actor_method_refusal_error(method, owner, span, reason);
+        error.source_module.clone_from(&self.current_module);
+        self.errors.push(error);
+    }
+
+    pub(super) fn actor_method_refusal_error(
+        &self,
+        method: crate::DefId,
+        owner: crate::DefId,
+        span: &Span,
+        reason: ActorMethodRefusal,
+    ) -> TypeError {
+        let leaf = self.defs.name(method);
+        let actor = self.defs.path(owner);
+        let message = format!(
+            "E_ACTOR_METHOD_OUTSIDE: cannot call actor method `{actor}.{leaf}` here: {reason}"
         );
+        let suggestion = match &reason {
+            ActorMethodRefusal::OutsideActor => None,
+            ActorMethodRefusal::MethodWrites | ActorMethodRefusal::MethodSuspends | ActorMethodRefusal::SnapshotUnavailable { .. } =>
+                Some(format!("process each input on the actor's turn and call `{leaf}` directly")),
+            ActorMethodRefusal::CallbackWrites =>
+                Some(format!("call `{leaf}` directly on the actor's turn before updating the field")),
+            ActorMethodRefusal::StateChanged | ActorMethodRefusal::CallSuspends | ActorMethodRefusal::CallbackSuspends | ActorMethodRefusal::DeferredIterator =>
+                Some("finish the callback on the actor's turn before changing state, suspending or deferring work".to_owned()),
+            _ => Some("pass the required field values into the callback, or send a message to the owning actor".to_owned()),
+        };
+        let mut error = TypeError::new(
+            TypeErrorKind::ActorMethodOutsideActor { reason },
+            span.clone(),
+            message,
+        );
+        error.suggestions.extend(suggestion);
+        error
     }
 
     fn current_actor_declaration(&self) -> Option<crate::DefId> {
@@ -1806,7 +1825,7 @@ impl Checker {
     }
 
     /// The owning actor of a callable method, excluding runtime lifecycle hooks.
-    fn actor_method_owner(&self, declaration: crate::DefId) -> Option<crate::DefId> {
+    pub(super) fn actor_method_owner(&self, declaration: crate::DefId) -> Option<crate::DefId> {
         if self.defs.kind(declaration) != crate::DeclarationKind::ActorMethod
             || !self.fn_def_spans.contains_key(self.defs.path(declaration))
         {
@@ -2710,21 +2729,14 @@ impl Checker {
             || func_name.clone(),
             |id| self.callable_spelling(id).to_string(),
         );
-        // An actor method reads and writes the actor's own state, so it is
-        // entered with the caller's execution context and state pointer. Only
-        // the actor's own handlers, hooks, `init`, and sibling methods hold
-        // those. A closure, task, generator or lambda actor written inside one
-        // runs apart from the turn with captured values alone, so it stands
-        // outside the actor too. Refuse the call here rather than letting it
-        // type-check and reach HIR with a target no call site can supply.
-        if let Some(owner) = declaration.and_then(|id| self.actor_method_owner(id)) {
-            if self.current_actor_declaration() != Some(owner)
-                || self.lambda_capture_depth.is_some()
-            {
+        let actor_method = declaration.and_then(|id| Some((id, self.actor_method_owner(id)?)));
+        if let Some((method, owner)) = actor_method {
+            if self.current_actor_declaration() != Some(owner) {
                 self.report_actor_method_outside(
-                    declaration.expect("selected method has a declaration"),
+                    method,
                     owner,
                     span,
+                    ActorMethodRefusal::OutsideActor,
                 );
             } else if self.checking_actor_init {
                 // A method reads the whole state, so `init` may call one only
@@ -2829,6 +2841,15 @@ impl Checker {
                 true,
                 Some(GenericCallee::Function { declaration }),
             );
+            // The method reads its inputs after its arguments are evaluated.
+            // A consuming argument can itself have moved a state field out.
+            if let Some((method, _)) = actor_method {
+                if self.lambda_capture_depth.is_some() {
+                    self.check_callback_method_call(method, span);
+                } else {
+                    self.check_direct_actor_state_inputs(method, span);
+                }
+            }
             if assertion {
                 self.record_unrendered_assertion_operands(args);
             }
@@ -3325,8 +3346,10 @@ impl Checker {
                     let (expr, sp) = arg.expr();
                     self.synthesize(expr, sp);
                 }
-                // Don't cascade errors from already-failed expressions.
-                if !matches!(resolved, Ty::Error | Ty::Var(_)) {
+                if matches!(resolved, Ty::Var(_)) {
+                    self.report_unsettled_callee(func);
+                } else if !matches!(resolved, Ty::Error) {
+                    // Don't cascade errors from already-failed expressions.
                     self.report_error(
                         TypeErrorKind::Mismatch {
                             expected: "function".to_string(),
@@ -3339,6 +3362,29 @@ impl Checker {
                 Ty::Error
             }
         }
+    }
+
+    /// Nothing has settled the callee's type, and a call does not choose
+    /// between a function and a closure type, so ask for an annotation.
+    fn report_unsettled_callee(&mut self, func: &Spanned<Expr>) {
+        let subject = match &func.0 {
+            Expr::Ident(ident)
+                if self
+                    .env
+                    .lookup_ref(*ident)
+                    .is_some_and(crate::env::Binding::is_param) =>
+            {
+                format!("parameter `{}`", ident.name)
+            }
+            Expr::Ident(ident) => format!("`{}`", ident.name),
+            _ => "this callee".to_string(),
+        };
+        self.report_error_with_suggestions(
+            TypeErrorKind::InferenceFailed,
+            &func.1,
+            format!("cannot infer the type of {subject}; annotate it"),
+            vec!["give it a function type, such as `fn(i64) -> i64`".to_string()],
+        );
     }
 
     /// Type-check `handle(msg)` on a lambda-actor handle, or the same call
@@ -3495,7 +3541,7 @@ impl Checker {
         // Synthesize the operand without executing the ordinary await's
         // ownership transition. Select prepares every handle before choosing.
         let ty = self.synthesize(operand, operand_span);
-        self.refuse_concurrent_actor_method(operand_span);
+        self.refuse_concurrent_actor_method(operand_span, ActorMethodRefusal::Select);
         let ty = self.subst.resolve(&ty);
         if let Ty::Task(result) = &ty {
             return (

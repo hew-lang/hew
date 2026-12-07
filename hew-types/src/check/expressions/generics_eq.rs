@@ -267,10 +267,18 @@ impl Checker {
     }
 
     fn generic_obligation_owners(&self, types: &[&Ty]) -> Vec<crate::DefId> {
+        // Nested closures can capture an actor parameter bound by its nominal
+        // declaration. The spawn supplies its substitution for every handler.
+        let actor = self
+            .current_actor_type
+            .as_ref()
+            .and_then(|ty| self.ty_type_def(ty));
+        let actor_parameters = actor.iter().flat_map(|definition| &definition.type_params);
         let mut owners = self
             .fn_sigs
             .values()
             .flat_map(|signature| &signature.type_params)
+            .chain(actor_parameters)
             .filter(|parameter| {
                 types
                     .iter()
@@ -323,7 +331,9 @@ impl Checker {
                 }
             }
             if let [declaration] = mentioned_owners.as_slice() {
-                if self.fn_sigs.contains_key(declaration) {
+                if self.fn_sigs.contains_key(declaration)
+                    || self.defs.kind(*declaration) == crate::DeclarationKind::Actor
+                {
                     owner = Some(*declaration);
                 }
             }
@@ -463,7 +473,12 @@ impl Checker {
                     .generic_obligation_owners(&substitution.values().collect::<Vec<_>>())
                     .as_slice()
                 {
-                    [owner] if self.fn_sigs.contains_key(owner) => Some(*owner),
+                    [owner]
+                        if self.fn_sigs.contains_key(owner)
+                            || self.defs.kind(*owner) == crate::DeclarationKind::Actor =>
+                    {
+                        Some(*owner)
+                    }
                     _ => enclosing,
                 }
             } else {
@@ -709,9 +724,13 @@ impl Checker {
                     "declare the parameter `consume {root}: ...` before consuming it"
                 ))
             }
-            GenericRequirementKind::CaptureSnapshot { root } if !self.capture_is_cloneable(concrete) => {
+            GenericRequirementKind::CaptureSnapshot { root, method } if !self.capture_is_cloneable(concrete) => {
+                if let Some((method, owner)) = method.and_then(|method| Some((method, self.actor_method_owner(method)?))) {
+                    self.actor_method_refusal_error(method, owner, span, crate::error::ActorMethodRefusal::SnapshotUnavailable { field: root.clone() })
+                } else {
                 TypeError::new(TypeErrorKind::ClosureExplicitMoveRequired { name: root.clone(), ty: concrete.user_facing().to_string() }, span.clone(),
                     format!("capture `{root}` has no independent snapshot operation; use `move` to transfer it into the closure"))
+                }
             }
             GenericRequirementKind::Eq | GenericRequirementKind::BorrowedTransfer { .. } | GenericRequirementKind::CaptureSnapshot { .. } | GenericRequirementKind::ResourceClose => return None,
         };

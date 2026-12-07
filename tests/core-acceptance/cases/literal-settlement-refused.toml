@@ -1,0 +1,39 @@
+[[case]]
+id = "literal-settlement-refused"
+intent = "Literal patterns fit their nested scrutinee. Integer-only uses require a cast to float, and the result of a method or negation retains its width."
+source = "cases/literal-settlement-refused.hew"
+kind = "check"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 8
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 9
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 12
+
+[[case.expected.diagnostics]]
+code = "Mismatch"
+line = 18
+
+[[case.expected.diagnostics]]
+code = "Mismatch"
+line = 22
+
+[[case.expected.diagnostics]]
+code = "Mismatch"
+line = 26
+
+[[case.expected.diagnostics]]
+code = "Mismatch"
+line = 34
+
+[[case.expected.diagnostics]]
+code = "Mismatch"
+line = 40

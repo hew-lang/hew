@@ -1,0 +1,13 @@
+[[case]]
+id = "actor-field-scrutinee-peek-refused"
+intent = "An arm that binds an actor field's payload by value without refilling it takes the field, so the turn's exit is refused."
+source = "cases/actor-field-scrutinee-peek-refused.hew"
+kind = "check"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "UseAfterConsume"
+line = 21
+column = 13

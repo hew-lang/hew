@@ -26,16 +26,8 @@ impl Builder<'_, '_> {
             .iter()
             .map(|&binding| self.scalar_binding(binding).map(|value| Operand { value }))
             .collect::<Result<Vec<_>, SirLoweringError>>()?;
-        let dead = self
-            .owned_live
-            .keys()
-            .filter(|value| !scope.preserved.contains(value))
-            .copied()
-            .collect::<Vec<_>>();
-        for value in dead.into_iter().rev() {
-            self.emit_destroy(value)?;
-        }
-        self.end_scopes(scope.scope_floor)?;
+        self.drain_exit(scope.scope_floor, &preserved)?;
+        self.loop_edge_seats.push((target, self.seat_state()));
         let terminal = self.current;
         self.restore_control_state(&saved);
         self.recovery_bodies = recovery;
@@ -66,6 +58,71 @@ impl Builder<'_, '_> {
         self.set_terminator(SemTerminator::Goto(edge))
     }
 
+    /// The seat state a loop's header starts from: the state its entry edge
+    /// carries, widened by what its back edges brought on an earlier
+    /// lowering of this body.
+    fn loop_header_seats(
+        &self,
+        node: hew_hir::HirNodeId,
+        entry: &super::deferred::SeatState,
+    ) -> super::deferred::SeatState {
+        self.service
+            .loop_headers
+            .get(&(self.callable.id, node, entry.clone()))
+            .cloned()
+            .unwrap_or_else(|| entry.clone())
+    }
+
+    /// The seat state where the edges recorded into `target` meet, if any
+    /// reached it.
+    fn loop_target_seats(
+        &self,
+        target: BlockId,
+    ) -> Result<Option<super::deferred::SeatState>, SirLoweringError> {
+        let reaching = self
+            .loop_edge_seats
+            .iter()
+            .filter(|(block, _)| *block == target)
+            .map(|(_, seats)| seats.clone())
+            .collect::<Vec<_>>();
+        if reaching.is_empty() {
+            return Ok(None);
+        }
+        super::deferred::SeatState::meet(&reaching).map(Some)
+    }
+
+    /// Check that the body lowered from `assumed` brings no wider state back
+    /// to the header. Otherwise record the joined state for the next lowering
+    /// of this body and stop this one.
+    fn settle_loop_header(
+        &mut self,
+        node: hew_hir::HirNodeId,
+        entry: super::deferred::SeatState,
+        assumed: &super::deferred::SeatState,
+        header: BlockId,
+    ) -> Result<(), SirLoweringError> {
+        let Some(joined) = self.loop_target_seats(header)? else {
+            return Ok(());
+        };
+        if &joined == assumed {
+            return Ok(());
+        }
+        self.service
+            .loop_headers
+            .insert((self.callable.id, node, entry), joined);
+        self.service.loop_header_widened = true;
+        Err("a loop header's seat state widened; the body is lowered again".into())
+    }
+
+    /// Resume after a loop from what every edge into its exit carries.
+    fn enter_loop_exit(&mut self, exit: &ControlState) -> Result<(), SirLoweringError> {
+        self.restore_control_state(exit);
+        if let Some(seats) = self.loop_target_seats(exit.block)? {
+            self.set_seat_state(seats);
+        }
+        Ok(())
+    }
+
     /// Give each loop-carried binding a fresh SSA argument at a CFG join.
     fn loop_join(&mut self, carried: &[BindingId]) -> Result<ControlState, SirLoweringError> {
         let mut state = self.control_state();
@@ -89,12 +146,16 @@ impl Builder<'_, '_> {
 
     pub(super) fn lower_while(
         &mut self,
+        node: hew_hir::HirNodeId,
         label: Option<&str>,
         condition: Option<&HirExpr>,
         body: &HirBlock,
     ) -> Result<(), SirLoweringError> {
         let carried = self.mutable_bindings();
-        let header = self.loop_join(&carried)?;
+        let entry_seats = self.seat_state();
+        let assumed = self.loop_header_seats(node, &entry_seats);
+        let mut header = self.loop_join(&carried)?;
+        header.seats = assumed.clone();
         let exit = self.loop_join(&carried)?;
         let scope = LoopScope {
             label: label.map(str::to_owned),
@@ -110,7 +171,11 @@ impl Builder<'_, '_> {
         self.lower_safepoint()?;
         let body_block = self.new_block(Vec::new());
         if let Some(condition) = condition {
+            let live_before = self.owned_live.clone();
             let condition = self.lower_read_operand(condition, "while condition")?;
+            // Each evaluation's temporaries end before the branch (D634(5)),
+            // so the body, the exit and the back edge agree on what is live.
+            self.end_evaluation_temporaries(live_before)?;
             let exit_edge = self.loop_edge(&scope, exit.block)?;
             self.set_terminator(SemTerminator::Branch {
                 condition,
@@ -139,13 +204,14 @@ impl Builder<'_, '_> {
             self.set_terminator(SemTerminator::Goto(edge))?;
         }
         self.loops.pop();
+        self.settle_loop_header(node, entry_seats, &assumed, header.block)?;
         let mut has_exit = false;
         for block in &self.blocks {
             if let Some(term) = &block.terminator {
                 term.visit_successors(|edge| has_exit |= edge.target == exit.block);
             }
         }
-        self.restore_control_state(&exit);
+        self.enter_loop_exit(&exit)?;
         if !has_exit {
             self.set_terminator(SemTerminator::Unreachable)?;
         }
@@ -154,6 +220,7 @@ impl Builder<'_, '_> {
 
     pub(super) fn lower_for_range(
         &mut self,
+        node: hew_hir::HirNodeId,
         label: Option<&str>,
         loop_binding: &HirBinding,
         range: &HirExpr,
@@ -172,7 +239,10 @@ impl Builder<'_, '_> {
         self.bind_source_value(loop_binding, first.value)?;
         let mut carried = self.mutable_bindings();
         carried.push(loop_binding.id);
-        let header = self.loop_join(&carried)?;
+        let entry_seats = self.seat_state();
+        let assumed = self.loop_header_seats(node, &entry_seats);
+        let mut header = self.loop_join(&carried)?;
+        header.seats = assumed.clone();
         let increment = self.loop_join(&carried)?;
         let exit = self.loop_join(&carried)?;
         let scope = LoopScope {
@@ -236,7 +306,11 @@ impl Builder<'_, '_> {
             self.set_terminator(SemTerminator::Goto(edge))?;
         }
         self.loops.pop();
+        // The step runs from what the body's back edges carry.
         self.restore_control_state(&increment);
+        if let Some(seats) = self.loop_target_seats(increment.block)? {
+            self.set_seat_state(seats);
+        }
         let counter = Operand {
             value: self.scalar_binding(loop_binding.id)?,
         };
@@ -245,7 +319,8 @@ impl Builder<'_, '_> {
             .insert(loop_binding.id, BindingTarget::Value(next));
         let edge = self.loop_edge(&scope, header.block)?;
         self.set_terminator(SemTerminator::Goto(edge))?;
-        self.restore_control_state(&exit);
+        self.settle_loop_header(node, entry_seats, &assumed, header.block)?;
+        self.enter_loop_exit(&exit)?;
         self.end_scopes(outer_floor)?;
         self.leave_scope();
         Ok(())

@@ -1,0 +1,39 @@
+// A deferred body's moves and stores apply at every exit that runs it, in
+// LIFO order, from the state the exit leaves.
+#[resource]
+type Conn { id: i64; }
+impl Conn { fn close(consume self) { println(f"close {self.id}"); } }
+
+fn take(consume c: Conn) -> i64 { c.id }
+
+// The later defer runs first and may take `c`, so the earlier one cannot read it.
+fn conditional_take(flag: bool) {
+    let c = Conn { id: 1 };
+    defer println(f"after {c.id}");
+    defer { if flag { println(take(c)); } }
+    println("body");
+}
+
+// A store on one path through a deferred body leaves `c` moved on the other.
+fn conditional_store(flag: bool) -> i64 {
+    var c = Conn { id: 1 };
+    defer println(f"after {c.id}");
+    defer { if flag { c = Conn { id: 2 }; } }
+    take(c)
+}
+
+// An inner scope's defer moves an outer binding when that scope exits.
+fn inner_scope_take() {
+    let c = Conn { id: 1 };
+    {
+        defer println(take(c));
+        println("inner");
+    }
+    println(c.id);
+}
+
+fn main() {
+    conditional_take(true);
+    println(conditional_store(true));
+    inner_scope_take();
+}

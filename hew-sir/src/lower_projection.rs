@@ -157,7 +157,6 @@ impl Builder<'_, '_> {
             &place.root_ty,
             SemOpKind::LoadTake { place: root },
         )?;
-        self.note_taken_seat(root);
         let mut levels = Vec::with_capacity(place.projections.len());
         for (ty, shape, index) in &place.projections {
             let fields = self.emit_destructure_value(value, ty, *shape, provenance.clone())?;
@@ -340,7 +339,6 @@ impl Builder<'_, '_> {
             provenance,
         )?;
         self.owned_live.remove(&value);
-        self.state_taken.remove(&place);
         Ok(())
     }
 
@@ -350,6 +348,8 @@ impl Builder<'_, '_> {
         value: ValueId,
         provenance: Provenance,
     ) -> Result<(), SirLoweringError> {
+        // The replaced value ends here, so the loans on it end first.
+        self.end_binding_loans_on(place)?;
         self.note_release_may_fault(&self.places[place.0 as usize].ty.clone());
         self.emit_place_operation(
             SemOpKind::StoreAssign {
@@ -359,8 +359,7 @@ impl Builder<'_, '_> {
             provenance,
         )?;
         self.owned_live.remove(&value);
-        self.state_taken.remove(&place);
-        if self.cleanup_may_fail && !self.cleanup_draining {
+        if self.cleanup_may_fail && self.drain == super::Drain::Idle {
             self.dispatch_value_cleanup()?;
         }
         Ok(())

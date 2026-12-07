@@ -2185,6 +2185,15 @@ const HANDWRITTEN_CATALOG: &[BuiltinEntry] = &[
         },
     ),
     direct(
+        "math.fmod",
+        BuiltinClass::ClassB,
+        F64_F64,
+        BuiltinTy::F64,
+        BuiltinLinkage::CompilerIntrinsic {
+            intrinsic: "math.fmod",
+        },
+    ),
+    direct(
         "math.fma",
         BuiltinClass::ClassB,
         F64_F64_F64,

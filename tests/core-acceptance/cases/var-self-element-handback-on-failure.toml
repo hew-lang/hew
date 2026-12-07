@@ -1,0 +1,10 @@
+[[case]]
+id = "var-self-element-handback-on-failure"
+intent = "A failing `var self` call on a collection element hands the element back as last written, as a local receiver does."
+source = "cases/var-self-element-handback-on-failure.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "local r=7 x=2 y=102\nelem r=7 x=2 y=102\nlocal r=-1 x=2 y=102\nelem r=-1 x=2 y=102\n"
+exit = 0

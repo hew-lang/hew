@@ -1,0 +1,10 @@
+[[case]]
+id = "conditional-path-temporaries"
+intent = "A temporary created on one conditional path, an `else if` condition, the right side of `??`, `&&` or `||`, or a `match` arm, is released where the paths meet."
+source = "cases/conditional-path-temporaries.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "close 2\ntwo\nclose 3\nthree\nclose 4\nv 4\nclose 5\nt true\nu true\nclose 7\nm true\nclose 9\ne 8\n"
+exit = 0

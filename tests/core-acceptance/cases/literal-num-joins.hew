@@ -1,0 +1,20 @@
+fn choose<T: Num>(x: T, take_literal: bool) -> Vec<T> {
+    let k = 5;
+    let left = [k, x];
+    let right = [x, 5];
+    let arm = match take_literal { true => k, false => x };
+    let branch = if take_literal { k } else { x };
+    let nested = Option.Some(5);
+    var changed = 5;
+    changed = x;
+    var items = [5];
+    items.push(x);
+    [left[0], right[0], arm, branch, nested ?? x, changed, items[1]]
+}
+
+fn main() {
+    let a: Vec<i16> = choose(2, true);
+    let b: Vec<f64> = choose(2.5, false);
+    for value in a { println(value); }
+    for value in b { println(value); }
+}

@@ -830,10 +830,10 @@ fn main() -> i64 {
         .any(|op| matches!(op.kind, SemOpKind::StoreInit { place, .. } if place == pool)));
 }
 
-#[test]
-fn a_plain_receiver_is_copied_back_before_its_defers_read_it() {
+/// A `var self` method whose deferred action writes its receiver.
+fn deferred_receiver_write() -> (SemModule, usize, hew_sir::PlaceId) {
     let module = lower(
-        r#"type Point {
+        r"type Point {
     x: i64;
     y: i64;
 }
@@ -844,7 +844,9 @@ trait Bump {
 
 impl Bump for Point {
     fn bump(var self) -> i64 {
-        defer println(f"{self.x}");
+        defer {
+            self.y = self.x;
+        }
         self.x = self.x + 1;
         self.x
     }
@@ -852,17 +854,16 @@ impl Bump for Point {
 
 fn main() -> i64 {
     var point = Point { x: 1, y: 2 };
-    point.bump() + point.x
+    point.bump() + point.y
 }
-"#,
+",
     );
     let method = module
         .functions
         .iter()
         .position(|f| module.defs.path(f.declaration).ends_with("bump"))
         .unwrap();
-    let function = &module.functions[method];
-    let BindingTarget::Place(receiver) = function
+    let BindingTarget::Place(receiver) = module.functions[method]
         .bindings
         .iter()
         .find(|binding| binding.name == "self")
@@ -871,61 +872,112 @@ fn main() -> i64 {
     else {
         panic!("a mutated receiver has canonical local storage")
     };
-    // The checked add's fault edge hands back a copy and leaves the place to
-    // the defer, which reads it after the handback is made. A fault in the
-    // return's own cleanup hands back the receiver the return already holds.
-    let copies: Vec<_> = function
+    (module, method, receiver)
+}
+
+#[test]
+fn a_receiver_is_handed_back_as_its_defers_leave_it() {
+    let (module, method, receiver) = deferred_receiver_write();
+    let function = &module.functions[method];
+    let takes: Vec<_> = function
         .blocks
         .iter()
         .flat_map(hew_sir::SemBlock::operations)
-        .filter(|op| matches!(op.kind, SemOpKind::LoadCopy { place } if place == receiver))
+        .filter(|op| matches!(op.kind, SemOpKind::LoadTake { place } if place == receiver))
         .map(|op| op.results[0].id)
         .collect();
-    let handbacks: Vec<_> = function
-        .blocks
-        .iter()
-        .filter_map(|block| match &block.terminator {
-            SemTerminator::ResumeUnwind {
-                handback: Some(handback),
-            } => Some(handback.operand.value),
-            _ => None,
-        })
-        .collect();
-    let returned: Vec<_> = function
-        .blocks
-        .iter()
-        .flat_map(hew_sir::SemBlock::operations)
-        .filter(|op| matches!(op.kind, SemOpKind::Destructure { .. }))
-        .flat_map(|op| op.results.iter().map(|result| result.id))
-        .collect();
-    assert!(handbacks.iter().any(|value| copies.contains(value)));
-    assert!(handbacks
-        .iter()
-        .all(|value| copies.contains(value) || returned.contains(value)));
-    assert!(!function
-        .blocks
-        .iter()
-        .flat_map(hew_sir::SemBlock::operations)
-        .any(|op| matches!(op.kind, SemOpKind::LoadTake { place } if place == receiver)));
-
-    // Taking the receiver there instead leaves the defer an empty place.
-    let mut taken = module;
-    for op in taken.functions[method]
-        .blocks
-        .iter_mut()
-        .flat_map(hew_sir::SemBlock::operations_mut)
-    {
-        if matches!(op.kind, SemOpKind::LoadCopy { place } if place == receiver)
-            && handbacks.contains(&op.results[0].id)
-        {
-            op.kind = SemOpKind::LoadTake { place: receiver };
+    // Every exit hands the caller the receiver taken from its place, the
+    // return as the second field of its result.
+    for block in &function.blocks {
+        match &block.terminator {
+            SemTerminator::ResumeUnwind { handback } => {
+                let handback = handback.as_ref().expect("a `var self` fault hands back");
+                assert_eq!(handback.decision, BoundaryDecision::Copy);
+                assert!(takes.contains(&handback.operand.value));
+            }
+            SemTerminator::Return { value: Some(value) } => {
+                let made = function
+                    .blocks
+                    .iter()
+                    .flat_map(hew_sir::SemBlock::operations)
+                    .find(|op| op.results.iter().any(|r| r.id == value.operand.value))
+                    .unwrap();
+                let SemOpKind::AggregateMake { fields, .. } = &made.kind else {
+                    panic!("{made:?}")
+                };
+                assert!(takes.contains(&fields[1].value));
+            }
+            _ => {}
         }
     }
-    assert!(verify_module(&taken).iter().any(|diagnostic| matches!(
-        &diagnostic.kind,
-        hew_sir::SirDiagnosticKind::FaultLifetime { reason, .. }
-            if reason.contains("defer dependency is not initialized")
-    )));
+    // No path takes the receiver while the defer it registered is pending.
+    let mut pending = vec![(function.entry, false)];
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some((id, mut deferred)) = pending.pop() {
+        if !seen.insert((id, deferred)) {
+            continue;
+        }
+        let block = &function.blocks[id.0 as usize];
+        for op in block.operations() {
+            match op.kind {
+                SemOpKind::RegisterDefer { .. } => deferred = true,
+                SemOpKind::LoadTake { place } if place == receiver => assert!(!deferred),
+                _ => {}
+            }
+        }
+        if matches!(block.terminator, SemTerminator::FinishDefer { .. }) {
+            deferred = false;
+        }
+        block
+            .terminator
+            .visit_successors(|edge| pending.push((edge.target, deferred)));
+    }
+}
+
+#[test]
+fn taking_a_receiver_before_its_defer_runs_is_refused() {
+    let (mut module, method, receiver) = deferred_receiver_write();
+    // Move the return's take ahead of the deferred action that writes the
+    // receiver: the action then finds an ended place.
+    let function = &mut module.functions[method];
+    let late = function
+        .blocks
+        .iter()
+        .position(|block| {
+            block.ops.first().is_some_and(
+                |op| matches!(op.kind, SemOpKind::LoadTake { place } if place == receiver),
+            ) && matches!(block.terminator, SemTerminator::CleanupDispatch { .. })
+        })
+        .unwrap();
+    let moved: Vec<_> = function.blocks[late].ops.drain(..2).collect();
+    let body = function
+        .blocks
+        .iter()
+        .position(|block| {
+            block
+                .ops
+                .iter()
+                .any(|op| matches!(op.kind, SemOpKind::Destructure { .. }))
+        })
+        .unwrap();
+    function.blocks[body].ops.extend(moved);
+    let within_receiver = |place: hew_sir::PlaceId| {
+        place == receiver
+            || module.functions[method].places.iter().any(|decl| {
+                decl.id == place
+                    && matches!(decl.origin, hew_sir::PlaceOrigin::Aggregate {
+                        base: hew_sir::PlaceBase::Place(base), ..
+                    } if base == receiver)
+            })
+    };
+    let diagnostics = verify_module(&module);
+    assert!(
+        diagnostics.iter().any(|diagnostic| matches!(
+            diagnostic.kind,
+            hew_sir::SirDiagnosticKind::PlaceLifetime { place, .. } if within_receiver(place)
+        )),
+        "{diagnostics:#?}"
+    );
 }
 
 #[test]
@@ -993,4 +1045,233 @@ fn main() -> i64 {
         checked += 1;
     }
     assert_eq!(checked, 2, "{}", hew_sir::dump_sir(&module));
+}
+
+/// The ownership refusal SIR gives `source`: its kind, the refused step's
+/// text and the text its note labels.
+fn refusal(source: &str) -> (hew_sir::SirOwnershipError, String, Option<String>) {
+    let parsed = hew_parser::parse(source);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let checked = Checker::new(ModuleRegistry::new(Vec::new())).check_program(&parsed.program);
+    assert!(checked.errors.is_empty(), "{:?}", checked.errors);
+    let hir = lower_program_host_target(&parsed.program, &checked, &ResolutionCtx);
+    let lowered = lower_module(&hir.module, &checked);
+    let mut refusals = lowered.callable_statuses.iter().filter_map(|(_, status)| {
+        let SirLoweringStatus::Failed {
+            reason: hew_sir::SirLoweringError::Ownership { kind, step, .. },
+            span: Some(span),
+            ..
+        } = status
+        else {
+            return None;
+        };
+        Some((
+            *kind,
+            source[span.clone()].to_string(),
+            step.as_deref()
+                .map(|note| source[note.span.clone()].to_string()),
+        ))
+    });
+    let refused = refusals
+        .next()
+        .unwrap_or_else(|| panic!("no ownership refusal: {:?}", lowered.callable_statuses));
+    assert!(refusals.next().is_none(), "one refused callable");
+    refused
+}
+
+const HOLDER: &str = r"#[resource]
+type Conn {
+    fd: i64;
+}
+
+impl Conn {
+    fn close(consume self) {}
+    fn weight(self) -> i64 {
+        self.fd
+    }
+}
+
+type Holder {
+    conn: Conn;
+    count: i64;
+    spare: Option<Conn>;
+    items: Vec<i64>;
+    pool: Vec<Conn>;
+}
+
+fn work() -> i64 {
+    1
+}
+
+trait Touch {
+    fn touch(var self, divisor: i64) -> i64;
+}
+
+fn main() -> i64 {
+    var holder = Holder { conn: Conn { fd: 1 }, count: 0, spare: .Some(Conn { fd: 5 }), items: [4], pool: [Conn { fd: 6 }] };
+    holder.touch(2)
+}
+";
+
+fn touch(body: &str) -> String {
+    format!("{HOLDER}impl Touch for Holder {{ fn touch(var self, divisor: i64) -> i64 {{ {body} }} }}\n")
+}
+
+#[test]
+fn a_receiver_field_moved_out_is_refused_at_the_step_that_can_fail() {
+    for (body, step) in [
+        (
+            "let conn = self.conn; self.count = 8 / divisor; self.conn = conn; 0",
+            "8 / divisor",
+        ),
+        (
+            "let conn = self.conn; let n = work(); self.conn = conn; n",
+            "work()",
+        ),
+        (
+            "let conn = self.conn; let n = self.items[0]; self.conn = conn; n",
+            "self.items[0]",
+        ),
+        (
+            "let conn = self.conn; self.count += 1; self.conn = conn; 0",
+            "self.count += 1",
+        ),
+        // Releasing the replaced value can run an authored `close`.
+        (
+            "let conn = self.conn; self.spare = .Some(Conn { fd: 2 }); self.conn = conn; 0",
+            "self.spare = .Some(Conn { fd: 2 })",
+        ),
+        (
+            "let conn = self.conn; { let extra = Conn { fd: 3 }; } self.conn = conn; 0",
+            "{ let extra = Conn { fd: 3 }; }",
+        ),
+        (
+            "let conn = self.conn; let n = conn.weight(); self.conn = conn; n",
+            "conn.weight()",
+        ),
+        (
+            "let conn = self.conn; let label = f\"{divisor}\"; self.conn = conn; label.len()",
+            "divisor",
+        ),
+        // Clearing releases elements that can reach a `close`.
+        (
+            "let conn = self.conn; self.pool.clear(); self.conn = conn; 0",
+            "self.pool.clear()",
+        ),
+        // The step is the operation that can fail, not its statement.
+        (
+            "let c = self.conn; let n = c.fd + work(); self.conn = c; n",
+            "work()",
+        ),
+    ] {
+        let (kind, refused, labelled) = refusal(&touch(body));
+        assert_eq!(kind, hew_sir::SirOwnershipError::ReceiverHole, "{body}");
+        assert_eq!(refused, step, "{body}");
+        assert_eq!(labelled, None, "{body}");
+    }
+}
+
+#[test]
+fn a_receiver_kept_whole_where_steps_can_fail_lowers() {
+    for body in [
+        // Replaced before anything that can fail.
+        "let old = self.conn; self.conn = Conn { fd: divisor }; old.fd * 2",
+        // Fields stay in place.
+        "self.count += 1; self.conn.fd = self.conn.fd + work(); self.count",
+        // A runtime operation fails only where its contract says so.
+        "let conn = self.conn; self.count = self.items.len(); self.conn = conn; 0",
+        "let label = f\"{divisor}\"; let conn = self.conn; self.count = label.len(); self.conn = conn; 0",
+        "let conn = self.conn; self.items.clear(); self.conn = conn; 0",
+    ] {
+        lower(&touch(body));
+    }
+}
+
+#[test]
+fn a_receiver_hole_across_a_selected_display_is_refused_at_the_interpolation() {
+    for (parameter, argument) in [("Caption", "Caption {}"), ("i64", "3")] {
+        for suffix in ["", ":?"] {
+            let source = format!(
+                r#"#[resource]
+type Conn {{ fd: i64; }}
+impl Conn {{ fn close(consume self) {{}} }}
+type Caption {{}}
+impl Display for Caption {{ fn fmt(self) -> string {{ "caption" }} }}
+type Holder {{ conn: Conn; }}
+impl Holder {{
+    fn render(var self, caption: {parameter}) -> string {{
+        let conn = self.conn;
+        let label = f"{{caption{suffix}}}";
+        self.conn = conn;
+        label
+    }}
+}}
+fn main() -> i64 {{
+    var holder = Holder {{ conn: Conn {{ fd: 1 }} }};
+    holder.render({argument}).len()
+}}
+"#
+            );
+            let (kind, refused, _) = refusal(&source);
+            assert_eq!(kind, hew_sir::SirOwnershipError::ReceiverHole, "{source}");
+            // The step is the selected `Display` call on the interpolated value.
+            assert_eq!(refused, "caption", "{source}");
+            lower(
+                &source
+                    .replace("let conn = self.conn;\n        let label =", "let label =")
+                    .replace(
+                        "self.conn = conn;",
+                        "let conn = self.conn; self.conn = conn;",
+                    ),
+            );
+        }
+    }
+}
+
+#[test]
+fn a_receiver_field_a_deferred_action_leaves_unsettled_names_the_step_that_can_fail() {
+    let source = format!(
+        "{HOLDER}impl Touch for Holder {{ fn touch(var self, divisor: i64) -> i64 {{ \
+         defer {{ let c = self.conn; let n = divisor + 1; self.conn = c; self.count = n; }} 0 }} }}\n"
+    );
+    let (kind, refused, labelled) = refusal(&source);
+    assert_eq!(kind, hew_sir::SirOwnershipError::UnsettledSeat);
+    // The return has no step of its own: the refusal is the step that can
+    // fail, and the note names the deferred action that ran after it.
+    assert_eq!(refused, "divisor + 1");
+    assert_eq!(
+        labelled.as_deref(),
+        Some("{ let c = self.conn; let n = divisor + 1; self.conn = c; self.count = n; }")
+    );
+}
+
+#[test]
+fn a_later_use_of_an_unsettled_local_labels_the_step_that_can_fail() {
+    let source = format!(
+        "{HOLDER}impl Touch for Holder {{ fn touch(var self, divisor: i64) -> i64 {{ \
+         var c = Conn {{ fd: 1 }}; \
+         let r = scope {{ let n = c.fd; let old = c; let v = 8 / divisor; c = old; n + v }} handle _ {{ -1 }}; \
+         r + c.fd }} }}\n"
+    );
+    let (kind, refused, labelled) = refusal(&source);
+    assert_eq!(kind, hew_sir::SirOwnershipError::UnsettledLocal);
+    assert_eq!(refused, "c.fd");
+    assert_eq!(labelled.as_deref(), Some("8 / divisor"));
+}
+
+#[test]
+fn a_receiver_field_a_recovered_scope_leaves_unsettled_notes_the_handle_block() {
+    let source = format!(
+        "{HOLDER}fn consume_conn(consume c: Conn) -> i64 {{ c.fd }}\n\
+         impl Touch for Holder {{ fn touch(var self, divisor: i64) -> i64 {{ \
+         scope {{ let n = consume_conn(self.conn); self.conn = Conn {{ fd: 8 / divisor }}; n }} \
+         handle _ {{ -1 }} }} }}\n"
+    );
+    let (kind, refused, labelled) = refusal(&source);
+    assert_eq!(kind, hew_sir::SirOwnershipError::UnsettledSeat);
+    // The return is refused at the first step that can fail while the field
+    // is empty, the call that moves it, and the note names the `handle`
+    // block that continued after it.
+    assert_eq!(refused, "consume_conn(self.conn)");
+    assert_eq!(labelled.as_deref(), Some("{ -1 }"));
 }

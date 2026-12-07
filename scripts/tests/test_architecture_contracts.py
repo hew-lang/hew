@@ -138,6 +138,16 @@ pub fn close(self) -> i64 { 0 }
         assert any("consume self" in e for e in errors), errors
         assert any("return unit" in e for e in errors), errors
 
+        # Ignored `.hew/` cache directories (and any files inside them) must not
+        # fail the `*.hew` scan with IsADirectoryError.
+        (root / "examples/generate/jsonschema/.hew/cache").mkdir(parents=True)
+        write(
+            root,
+            "examples/generate/jsonschema/.hew/cached.hew",
+            "fn f() { let mut x = 1; }\n",
+        )
+        assert len(mod.check_stdlib_contract(root)) == 5
+
 
 def test_shortcut_comments_require_why_when_what() -> None:
     with tempfile.TemporaryDirectory(prefix="hew-arch-shim-") as tmp:

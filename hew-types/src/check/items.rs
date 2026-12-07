@@ -4,6 +4,13 @@
 )]
 use super::*;
 
+pub(super) struct ActorStateHole {
+    pub(super) field: u32,
+    pub(super) place: String,
+    pub(super) moved_at: Span,
+    declaration: Span,
+}
+
 impl Checker {
     /// The function's type parameters as a resolver scope. Every parameter is
     /// present, bounded or not, so a body annotation naming it binds the
@@ -1033,6 +1040,7 @@ impl Checker {
                 self.record_task_return(tail);
             }
             self.record_declared_callable_formals(declaration, &fd.params);
+            self.record_direct_callback_parameters(declaration, fd);
         }
         self.effect_graph.current_body = previous;
     }
@@ -1165,7 +1173,10 @@ impl Checker {
                     }
                 )
             });
-        if !empty_builtin_self_stub && !matches!(self.subst.resolve(&expected_ret), Ty::Error) {
+        if fd.body.trailing_expr.is_none()
+            && !empty_builtin_self_stub
+            && !matches!(self.subst.resolve(&expected_ret), Ty::Error)
+        {
             self.expect_type(
                 &expected_ret,
                 &actual,
@@ -1175,10 +1186,6 @@ impl Checker {
                     .map_or(fd.decl_span.clone(), |(_, s)| s.clone())),
             );
         }
-
-        // A result inferred from the body is the body's own: its open literals
-        // take their defaults here, so no caller chooses them.
-        self.commit_literal_defaults(&expected_ret);
 
         // Borrowed affine parameters must be cloned before they escape.
         if !fd.is_generator {
@@ -1415,6 +1422,8 @@ impl Checker {
         self.effect_graph.current_body = previous_effect_body;
         self.current_function = previous_function;
 
+        self.check_private_actor_methods(ad, &identity);
+
         // Type-check init body if present
         if let Some(init) = &ad.init {
             self.check_actor_init(&identity, init, &ad.fields);
@@ -1474,15 +1483,6 @@ impl Checker {
                 .collect();
 
             if hook_attrs.is_empty() {
-                self.env.push_scope();
-                self.bind_actor_fields(&ad.fields);
-                let qualified = format!("{identity}::{}", method.name);
-                self.check_function_as(method, &qualified);
-                self.reject_unplugged_actor_state_fields(
-                    &ad.fields,
-                    Some(method.name.name.as_str()),
-                );
-                self.env.pop_scope();
                 continue;
             }
 
@@ -1666,11 +1666,11 @@ impl Checker {
     ///
     /// An actor's state outlives every handler invocation and messages arrive
     /// in arbitrary order, so a consuming use of a state field that the body
-    /// does not re-initialise leaves a hole the NEXT message consumes again —
+    /// does not re-initialize leaves a hole the NEXT message consumes again —
     /// `receive fn steal() { return sock.detach(); }` detaches one socket once
     /// per message. No ordering discipline can plug that from outside; the
     /// sound rule is that the body must plug it itself, on every path. Because
-    /// place facts join by union, a field re-initialised on only some paths is
+    /// place facts join by union, a field re-initialized on only some paths is
     /// still reported.
     ///
     /// This is deliberately a CHECKER reject and NOT a lowering change: a naive
@@ -1678,13 +1678,13 @@ impl Checker {
     /// (`state-load-retains-unless-borrow-proven`) and an unconditional
     /// projected-leaf drop double-freed once
     /// (`state-drop-unconditional-projected-leaf-is-borrow`). The escape hatch
-    /// is re-initialisation, which the assignment path already discharges.
+    /// is re-initialization, which the assignment path already discharges.
     ///
     /// Call sites run this AFTER popping any parameter scope, so a parameter
     /// that shadows a field name cannot be mistaken for the field.
     ///
     /// `consumer` names the body for D524: every field it consumed on any
-    /// path, even one it re-initialised, is recorded for the crash-hook read
+    /// path, even one it re-initialized, is recorded for the crash-hook read
     /// rule. A field whose type has a copy path leaves its seat as a copy and
     /// is never emptied, so only copy-less fields are recorded.
     pub(super) fn reject_unplugged_actor_state_fields(
@@ -1695,45 +1695,69 @@ impl Checker {
         if let Some(consumer) = consumer {
             self.record_consumed_actor_state(fields, consumer);
         }
-        for field in fields {
-            let Some(binding) = self.env.lookup_ref(field.name) else {
+        self.report_actor_state_holes(None);
+    }
+
+    /// The actor binding identity remains stable when a local shadows its name.
+    pub(super) fn actor_state_holes(&self) -> Vec<ActorStateHole> {
+        self.env
+            .visible_bindings()
+            .filter_map(|binding| {
+                let (owner, field) = self.actor_field_binding_ids.get(&binding.id)?;
+                if self.current_actor_type.as_ref()?.head()?.nominal() != Some(*owner) {
+                    return None;
+                }
+                let info = self.current_actor_fields.get(*field as usize)?;
+                let (place, moved_at) = if binding.is_moved {
+                    (info.name.clone(), binding.moved_at.clone()?)
+                } else {
+                    let moved = binding.moved_places.first()?;
+                    (
+                        format!("{}.{}", info.name, moved.path.join(".")),
+                        moved.moved_at.clone(),
+                    )
+                };
+                Some(ActorStateHole {
+                    field: *field,
+                    place,
+                    moved_at,
+                    declaration: info.decl_span.clone(),
+                })
+            })
+            .collect()
+    }
+
+    pub(super) fn reports_actor_state_at_exit(&self) -> bool {
+        self.current_actor_type.is_some()
+            && self.lambda_capture_depth.is_none()
+            && !self.in_generator
+    }
+
+    pub(super) fn report_actor_state_holes(&mut self, exit: Option<&Span>) {
+        for hole in self.actor_state_holes() {
+            let place = hole.place;
+            let origin = self.current_diagnostic_source_module();
+            let message = format!(
+                "actor state `{place}` is consumed here and is not re-initialized on every exit"
+            );
+            // A hole already reported names the field's declaration first.
+            if self.errors.iter().any(|error| {
+                error.kind == TypeErrorKind::UseAfterConsume
+                    && error.span == hole.moved_at
+                    && error.source_module == origin
+                    && error
+                        .notes
+                        .first()
+                        .is_some_and(|(span, ..)| *span == hole.declaration)
+            }) {
                 continue;
-            };
-            let (place, moved_at) = if binding.is_moved {
-                let Some(moved_at) = binding.moved_at.clone() else {
-                    continue;
-                };
-                (field.name.to_string(), moved_at)
-            } else {
-                let Some(moved) = binding.moved_places.first() else {
-                    continue;
-                };
-                (
-                    std::iter::once(field.name.name.as_str())
-                        .chain(moved.path.iter().map(String::as_str))
-                        .collect::<Vec<_>>()
-                        .join("."),
-                    moved.moved_at.clone(),
-                )
-            };
-            let mut error = TypeError::new(
-                TypeErrorKind::UseAfterConsume,
-                moved_at,
-                format!(
-                    "actor state `{place}` is consumed here and never re-initialised; \
-                     the next message would consume it again"
-                ),
-            )
-            .with_note(
-                field.ty.1.clone(),
-                "actor state outlives the handler that consumed it",
-            )
-            .with_suggestion(format!(
-                "re-initialise `{place}` before the body returns, or take a copy \
-                 instead of consuming the state"
-            ));
-            if let Some(source_module) = &self.current_module {
-                error = error.with_source_module(source_module.clone());
+            }
+            let mut error = TypeError::new(TypeErrorKind::UseAfterConsume, hole.moved_at, message);
+            error.source_module = origin;
+            error = error.with_note(hole.declaration, "actor state outlives the handler that consumed it")
+                .with_suggestion(format!("re-initialize `{place}` before leaving the body, or finish any fallible arguments before moving the field"));
+            if let Some(exit) = exit {
+                error = error.with_note(exit.clone(), "this exit can leave the actor field empty");
             }
             self.errors.push(error);
         }
@@ -2845,7 +2869,9 @@ impl Checker {
                 }
             }
         }
-        if !matches!(self.subst.resolve(&expected_ret), Ty::Error) {
+        if rf.body.trailing_expr.is_none()
+            && !matches!(self.subst.resolve(&expected_ret), Ty::Error)
+        {
             self.expect_type(
                 &expected_ret,
                 &actual,

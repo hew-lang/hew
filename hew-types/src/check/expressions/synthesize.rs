@@ -25,6 +25,9 @@ use std::collections::VecDeque;
 impl Checker {
     /// Synthesize: infer the type of an expression (bottom-up).
     pub(in crate::check) fn synthesize(&mut self, expr: &Expr, span: &Span) -> Ty {
+        if let Some(ty) = self.checked_numeric_argument(span) {
+            return ty;
+        }
         if self.deferred_body.is_some()
             && matches!(
                 expr,
@@ -601,8 +604,11 @@ impl Checker {
             // PostfixTry: expr? → unwrap Result/Option
             Expr::PostfixTry(inner) => {
                 let ty = self.synthesize(&inner.0, &inner.1);
-                self.record_receiver_output(!self.env.return_edge_defers().is_empty());
+                self.record_receiver_output(self.env.has_pending_defers());
                 let ty = self.subst.resolve(&ty);
+                if ty.as_option().is_some() || ty.as_result().is_some() {
+                    self.check_propagating_actor_exit(span, ty.as_result().is_some());
+                }
                 // `?` on an `Option` propagates absence to an `Option` return;
                 // `?` on a `Result` leaves through the failure edge.
                 //
@@ -776,7 +782,10 @@ impl Checker {
                         span,
                     );
                 }
-                self.recheck_return_edge_defers();
+                self.run_return_edge_defers(true);
+                if self.reports_actor_state_at_exit() {
+                    self.report_actor_state_holes(Some(span));
+                }
                 self.record_receiver_output(false);
                 Ty::Never
             }
@@ -869,7 +878,11 @@ impl Checker {
                 } else if ty.has_inference_var() || resolved.is_numeric_literal() {
                     self.record_deferred_negate_check(span, &ty);
                 }
-                ty
+                if ty.is_numeric_literal() {
+                    self.numeric_operation(&[(&ty, &operand.1)], false, span)
+                } else {
+                    ty
+                }
             }
             UnaryOp::BitNot => {
                 let ty = self.synthesize(&operand.0, &operand.1);
@@ -887,7 +900,11 @@ impl Checker {
                         ),
                     );
                 }
-                self.integer_result(&ty)
+                if ty.is_numeric_literal() {
+                    self.numeric_operation(&[(&ty, &operand.1)], true, span)
+                } else {
+                    ty
+                }
             }
             UnaryOp::RawDeref => {
                 // Raw-pointer dereference is fail-closed.
@@ -932,39 +949,12 @@ impl Checker {
         end: Option<&Spanned<Expr>>,
     ) -> Ty {
         match (start, end) {
-            (Some(s), Some(e)) => {
-                let start_ty = self.synthesize(&s.0, &s.1);
-                let end_ty = self.synthesize(&e.0, &e.1);
-                let start_resolved = self.normalize_for_use(&start_ty);
-                let end_resolved = self.normalize_for_use(&end_ty);
-
-                if start_resolved.is_integer() && end_resolved.is_integer() {
-                    if let Some(common_ty) =
-                        common_integer_type(&start_resolved, &end_resolved, self.pointer_width())
-                    {
-                        Ty::range(common_ty)
-                    } else {
-                        self.report_error(
-                            TypeErrorKind::InvalidOperation,
-                            &s.1,
-                            format!(
-                                "range bounds require compatible integer types; found `{}` and `{}`",
-                                start_resolved.user_facing(),
-                                end_resolved.user_facing()
-                            ),
-                        );
-                        Ty::Error
-                    }
-                } else if self.refuse_non_integer_range_bounds(
-                    (&start_ty, &s.1, Some(&s.0)),
-                    (&end_ty, &e.1, Some(&e.0)),
-                ) {
-                    Ty::Error
-                } else {
-                    self.expect_type(&start_ty, &end_ty, &e.1);
-                    Ty::range(start_ty)
-                }
-            }
+            (Some(s), Some(e)) => self.check_binary_op(
+                BinaryLeft::Operand(s),
+                BinaryOp::Range,
+                e,
+                &(s.1.start..e.1.end),
+            ),
             (Some(bound), None) | (None, Some(bound)) => {
                 let bound_ty = self.synthesize(&bound.0, &bound.1);
                 if self.refuse_non_integer_range_bound(&bound_ty, &bound.1) {
@@ -1366,8 +1356,7 @@ impl Checker {
         else_body: Option<&Spanned<Expr>>,
         span: &Span,
     ) -> Ty {
-        let entry = self.env.ownership_snapshot();
-        self.check_condition(conditions);
+        let entry = self.check_condition(conditions, span);
         if let Some(else_expr) = else_body {
             let [(then_ty, then_exit), (else_ty, else_exit)] = self.check_two_way_join(
                 &entry,
@@ -1429,6 +1418,164 @@ impl Checker {
             }
         }
         Ty::Unit
+    }
+
+    pub(in crate::check) fn read_lexical_binding(
+        &mut self,
+        ident: Ident,
+        method_input: Option<(crate::env::TypeBindingId, crate::DefId)>,
+        span: &Span,
+    ) -> Option<Ty> {
+        let name = ident.name.as_str();
+        let identity = method_input.map(|(id, _)| id);
+        let shadowed = identity.is_some_and(|id| {
+            self.env
+                .lookup_ref(ident)
+                .is_some_and(|binding| binding.id != id)
+        });
+        let (depth, binding) = self.env.lookup_binding_with_depth(ident, identity)?;
+        let moved_projection = shadowed
+            .then(|| binding.moved_places.first().cloned())
+            .flatten();
+        let binding_id = binding.id;
+        let is_moved = binding.is_moved;
+        let uninitialized_read =
+            (binding.init_state == crate::env::InitState::Unassigned).then(|| {
+                Self::uninitialized_read_error(name, binding, span, self.current_module.clone())
+            });
+        let moved_at = binding.moved_at.clone();
+        let ty = binding.ty.clone();
+        let def_span = binding
+            .def_span
+            .clone()
+            .or_else(|| binding.shadow_span.clone());
+        // The outermost place of an assignment target is written, not read:
+        // `sock = Socket { .. }` after `sock.detach()` is the re-initialization
+        // that plugs the hole, not a use of the value that left.
+        let is_write_target =
+            method_input.is_none() && self.place_write_depth > 0 && self.place_base_depth == 0;
+        if !is_write_target {
+            self.reject_crash_hook_consumed_state_read(binding_id, span);
+        }
+        if let Some(error) = uninitialized_read.filter(|_| !is_write_target) {
+            self.errors.push(error);
+        } else if is_moved && !is_write_target {
+            let mut err = self.use_after_move_error(name, &ty, span);
+            if let Some(moved_span) = moved_at {
+                err = err.with_note(moved_span, "value was consumed here");
+            }
+            self.errors.push(err);
+        }
+        // A whole-value use of a partially-moved aggregate would hand a
+        // second owner the storage that already moved out. Projection bases
+        // are exempt (handled inside the reporter, which is the one
+        // authority on that rule) and so are assignment targets, which
+        // write rather than read.
+        if !is_moved && !is_write_target {
+            if !shadowed {
+                self.report_place_use_after_move(ident, &[], span);
+            } else if let Some(moved) = moved_projection {
+                self.report_error(
+                    TypeErrorKind::UseAfterMove,
+                    span,
+                    format!(
+                        "cannot capture actor field `{name}` after its field `{}` was consumed",
+                        moved.path.join(".")
+                    ),
+                );
+            }
+        }
+        // A read inside a generator body captures into the generator frame.
+        // `in_generator` covers `gen fn`, `receive gen fn` and `gen { }`,
+        // and is cleared inside a nested lambda body, whose own capture
+        // rule (`finish_closure_captures`) owns that boundary instead.
+        if self.in_generator && !is_write_target {
+            self.reject_borrowed_generator_capture(ident, span);
+        }
+        if self
+            .lambda_capture_depth
+            .is_some_and(|boundary| depth < boundary)
+        {
+            self.record_lexical_capture(
+                binding_id,
+                name,
+                &ty,
+                def_span,
+                span,
+                method_input.map(|(_, method)| method),
+            );
+        }
+        Some(self.literal_binding_read(binding_id, &ty, span))
+    }
+
+    fn uninitialized_read_error(
+        name: &str,
+        binding: &crate::env::Binding,
+        span: &Span,
+        module: Option<String>,
+    ) -> TypeError {
+        let deferred_field = binding.deferred_init();
+        let (kind, code, subject) = if deferred_field {
+            (
+                TypeErrorKind::InvalidOperation,
+                "E_ACTOR_FIELD_UNINITIALIZED",
+                "state field",
+            )
+        } else {
+            (
+                TypeErrorKind::LocalUninitialized,
+                "E_LOCAL_UNINITIALIZED",
+                "local",
+            )
+        };
+        let mut error = TypeError::new(
+            kind,
+            span.clone(),
+            format!("{code}: {subject} `{name}` is read before initialization; assign it first"),
+        );
+        error.source_module = module;
+        if !deferred_field {
+            error.suggestions = Self::deferred_local_suggestions(name, binding);
+            error.fixes = Self::deferred_local_fixes(binding);
+            if let Some(declaration) = binding.def_span.as_ref().or(binding.shadow_span.as_ref()) {
+                error =
+                    error.with_note(declaration.clone(), "binding declared without a value here");
+            }
+        }
+        error
+    }
+
+    fn record_lexical_capture(
+        &mut self,
+        binding_id: crate::env::TypeBindingId,
+        name: &str,
+        ty: &Ty,
+        def_span: Option<Span>,
+        span: &Span,
+        implicit_actor_method: Option<crate::DefId>,
+    ) {
+        if ty.contains_interceptor_token() {
+            self.report_error(
+                TypeErrorKind::InterceptEscape,
+                span,
+                "Call and Outcome cannot be captured by a closure".to_string(),
+            );
+        }
+        self.lambda_captures.push(ty.clone());
+        self.lambda_capture_facts.push(ClosureCaptureFact {
+            implicit_actor_method,
+            binding_id,
+            value_candidates: IndirectCallCandidates::unknown(),
+            name: name.to_string(),
+            ty: ty.clone(),
+            acquisition: crate::ClosureCaptureAcquisition::Snapshot,
+            access: crate::ClosureCaptureAccess::Read,
+            consumption: crate::ClosureCaptureConsumption::Retained,
+            is_send: false,
+            is_sync: false,
+            use_span: span.clone(),
+            def_span,
+        });
     }
 
     pub(in crate::check) fn synthesize_identifier(
@@ -1537,112 +1684,7 @@ impl Checker {
                 }
             }
         }
-        if let Some((depth, binding)) = self.env.lookup_with_depth(ident) {
-            let binding_id = binding.id;
-            let is_moved = binding.is_moved;
-            let deferred_init = binding.deferred_init();
-            let uninitialized = binding.init_state == crate::env::InitState::Unassigned;
-            let initialization_suggestions =
-                uninitialized.then(|| Self::deferred_local_suggestions(name, binding));
-            let initialization_fixes = uninitialized.then(|| Self::deferred_local_fixes(binding));
-            let moved_at = binding.moved_at.clone();
-            let ty = binding.ty.clone();
-            let def_span = binding
-                .def_span
-                .clone()
-                .or_else(|| binding.shadow_span.clone());
-            // The outermost place of an assignment target is written, not read:
-            // `sock = Socket { .. }` after `sock.detach()` is the re-initialisation
-            // that plugs the hole, not a use of the value that left.
-            let is_write_target = self.place_write_depth > 0 && self.place_base_depth == 0;
-            if !is_write_target {
-                self.reject_crash_hook_consumed_state_read(binding_id, span);
-            }
-            if uninitialized && !is_write_target {
-                self.report_error(
-                    if deferred_init {
-                        TypeErrorKind::InvalidOperation
-                    } else {
-                        TypeErrorKind::LocalUninitialized
-                    },
-                    span,
-                    format!(
-                        "{}: {} `{name}` is read before initialization; assign it first",
-                        if deferred_init {
-                            "E_ACTOR_FIELD_UNINITIALIZED"
-                        } else {
-                            "E_LOCAL_UNINITIALIZED"
-                        },
-                        if deferred_init {
-                            "state field"
-                        } else {
-                            "local"
-                        }
-                    ),
-                );
-                if !deferred_init {
-                    if let (Some(error), Some(suggestions)) =
-                        (self.errors.last_mut(), initialization_suggestions)
-                    {
-                        error.suggestions = suggestions;
-                        error.fixes = initialization_fixes.unwrap_or_default();
-                        if let Some(declaration) = def_span.clone() {
-                            error.notes.push((
-                                declaration,
-                                "binding declared without a value here".to_string(),
-                                self.current_module.clone(),
-                            ));
-                        }
-                    }
-                }
-            } else if is_moved && !is_write_target {
-                let mut err = self.use_after_move_error(name, &ty, span);
-                if let Some(moved_span) = moved_at {
-                    err = err.with_note(moved_span, "value was consumed here");
-                }
-                self.errors.push(err);
-            }
-            // A whole-value use of a partially-moved aggregate would hand a
-            // second owner the storage that already moved out. Projection bases
-            // are exempt (handled inside the reporter, which is the one
-            // authority on that rule) and so are assignment targets, which
-            // write rather than read.
-            if !is_moved && !is_write_target {
-                self.report_place_use_after_move(ident, &[], span);
-            }
-            // A read inside a generator body captures into the generator frame.
-            // `in_generator` covers `gen fn`, `receive gen fn` and `gen { }`,
-            // and is cleared inside a nested lambda body, whose own capture
-            // rule (`finish_closure_captures`) owns that boundary instead.
-            if self.in_generator && !is_write_target {
-                self.reject_borrowed_generator_capture(ident, span);
-            }
-            // Track captures: variable from scope below the lambda boundary
-            if let Some(capture_depth) = self.lambda_capture_depth {
-                if depth < capture_depth {
-                    if ty.contains_interceptor_token() {
-                        self.report_error(
-                            TypeErrorKind::InterceptEscape,
-                            span,
-                            "Call and Outcome cannot be captured by a closure".to_string(),
-                        );
-                    }
-                    self.lambda_captures.push(ty.clone());
-                    self.lambda_capture_facts.push(ClosureCaptureFact {
-                        binding_id,
-                        value_candidates: IndirectCallCandidates::unknown(),
-                        name: name.to_string(),
-                        ty: ty.clone(),
-                        acquisition: crate::ClosureCaptureAcquisition::Snapshot,
-                        access: crate::ClosureCaptureAccess::Read,
-                        consumption: crate::ClosureCaptureConsumption::Retained,
-                        is_send: false,
-                        is_sync: false,
-                        use_span: span.clone(),
-                        def_span,
-                    });
-                }
-            }
+        if let Some(ty) = self.read_lexical_binding(ident, None, span) {
             ty
         } else if self.enclosing_actor_method(ident).is_some() {
             self.report_error_with_suggestions(
@@ -1801,10 +1843,10 @@ impl Checker {
         } = &index.0
         {
             if let Some(s) = start.as_deref() {
-                self.check_widening_operand(&s.0, &s.1, &Ty::I64);
+                self.check_numeric_index(&s.0, &s.1);
             }
             if let Some(e) = end.as_deref() {
-                self.check_widening_operand(&e.0, &e.1, &Ty::I64);
+                self.check_numeric_index(&e.0, &e.1);
             }
             return match &obj_ty {
                 Ty::Named {
@@ -1846,7 +1888,7 @@ impl Checker {
 
         let resolved_obj = self.subst.resolve(&obj_ty);
         if let Some((_, child_ty)) = resolved_obj.as_supervisor_pool() {
-            self.check_widening_operand(&index.0, &index.1, &Ty::I64);
+            self.check_numeric_index(&index.0, &index.1);
             if ctx == IndexContext::AssignTarget {
                 self.report_error(
                     TypeErrorKind::InvalidOperation,
@@ -1922,7 +1964,7 @@ impl Checker {
                 args,
                 ..
             } if !args.is_empty() => {
-                self.check_widening_operand(&index.0, &index.1, &Ty::I64);
+                self.check_numeric_index(&index.0, &index.1);
                 if matches!(ctx, IndexContext::Read) {
                     // D432: an element with no clone is read as a loan of the
                     // slot the vector still owns, never copied out.
@@ -2015,7 +2057,7 @@ impl Checker {
             // at a scalar offset in O(1), fault on OOB. Index is i64. The
             // checker is authoritative; MIR will route to `hew_string_index`.
             Ty::String => {
-                self.check_widening_operand(&index.0, &index.1, &Ty::I64);
+                self.check_numeric_index(&index.0, &index.1);
                 Ty::Char
             }
             // W3 collections-sugar S2: `b[i]` over `bytes` returns a `u8`
@@ -2029,10 +2071,26 @@ impl Checker {
                         crate::RuntimeCallFamily::BytesSet,
                     ),
                 );
-                self.check_widening_operand(&index.0, &index.1, &Ty::I64);
+                self.check_numeric_index(&index.0, &index.1);
                 Ty::U8
             }
             Ty::Named { head, args } => {
+                if self.width_dependent_receiver(&resolved_obj, "at") {
+                    if let Some(trait_id) = self.lang_trait(crate::LangItem::Index) {
+                        if ctx == IndexContext::AssignTarget {
+                            self.report_trait_index_assignment(span);
+                            return Ty::Error;
+                        }
+                        return self.defer_numeric_method(
+                            object,
+                            &resolved_obj,
+                            "at",
+                            &[CallArg::Positional(index.clone())],
+                            crate::check::literals::methods::MethodForm::Index(trait_id),
+                            span,
+                        );
+                    }
+                }
                 if let Some(index_trait) = self
                     .lang_trait(crate::LangItem::Index)
                     .filter(|index_trait| self.type_satisfies_trait(&resolved_obj, *index_trait))
@@ -2048,7 +2106,7 @@ impl Checker {
                     }
                 }
 
-                self.check_widening_operand(&index.0, &index.1, &Ty::I64);
+                self.check_numeric_index(&index.0, &index.1);
                 // Bracket indexing via a named type's `.get()` method is no longer
                 // supported. Use the explicit method call instead.
                 if self.lookup_named_method_sig(*head, args, "get").is_some() {
@@ -2098,7 +2156,7 @@ impl Checker {
                         crate::RuntimeCallFamily::Array(crate::runtime_call::ArrayValueOp::Set),
                     ),
                 );
-                self.check_widening_operand(&index.0, &index.1, &Ty::I64);
+                self.check_numeric_index(&index.0, &index.1);
                 if matches!(ctx, IndexContext::Read) {
                     match self.vec_iteration_element_mode(elem, span) {
                         Some(super::types::VecIterationMode::Borrow) => {
@@ -2112,11 +2170,11 @@ impl Checker {
                 (**elem).clone()
             }
             Ty::Slice(elem) => {
-                self.check_widening_operand(&index.0, &index.1, &Ty::I64);
+                self.check_numeric_index(&index.0, &index.1);
                 (**elem).clone()
             }
             other => {
-                self.check_widening_operand(&index.0, &index.1, &Ty::I64);
+                self.check_numeric_index(&index.0, &index.1);
                 if *other != Ty::Error {
                     self.report_error(
                         TypeErrorKind::InvalidOperation,

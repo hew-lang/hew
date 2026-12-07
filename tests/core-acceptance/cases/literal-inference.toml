@@ -1,10 +1,64 @@
 [[case]]
 id = "literal-inference"
-intent = "A literal without a contextual type takes the type its first constraining use selects through bindings, aggregates, calls, closures, generators, tasks and actors, integer arithmetic on literals stays integer arithmetic in a float context, and unconstrained literals default."
+intent = "All uses select a literal’s type through aggregates, results and closures. An immutable literal widens at wider uses, methods and trait objects see its selected type, and float context reaches arithmetic operands."
 source = "cases/literal-inference.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
 
 [case.expected]
-stdout = "42\n42\n42\n5\n5 2\n2\n200\n1 2.5\n3 3 3\n6\n8\n11\n11 42 9 7\n1\n2\n0\n1\n6\n4\n7\n8\n4\n6\n42\n6 5\n7\n6\n5 5 i32\n5\ntoo wide\n300\n44\n9\n18446744073709551615\ntrue 3\ncell of i64\n3 6 8 3\ntrue 3.5 1\n1\n2.5\n3 5 1.5 3\n3 3\n7 1.5 1\n"
+stdout = """
+42
+42
+42
+5
+5 2
+2
+200
+1 2.5
+3 3 3
+6
+8
+11
+11 42 9 7
+1
+2
+0
+1
+6
+4
+7
+8
+4
+6
+42
+6 5
+7
+6
+5 5 i32
+5
+too wide
+300
+44
+9
+18446744073709551615
+true 3
+cell of i64
+i32 i32 -5 -5
+i32 i32 -5 -5
+4294967291 4294967291 -3
+7 -7
+250 250
+i64
+3 3 3 4 i32
+true
+3.5 7 9 3
+false 3.5 1
+1
+3.5 3.5 3.5
+2.5
+true true true
+3 5 1.5 3
+3 3
+7 1.5 1
+"""
 exit = 0

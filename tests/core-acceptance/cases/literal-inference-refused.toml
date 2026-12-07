@@ -1,6 +1,6 @@
 [[case]]
 id = "literal-inference-refused"
-intent = "A literal whose value does not fit the type its uses select is refused at the literal, and a use at a second width, a method selected at a width and an inferred result refuse a conflicting one."
+intent = "Literal misfits, incompatible mutable and aggregate widths, unordered integer widths and mixed numeric classes are refused in either use order."
 source = "cases/literal-inference-refused.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
@@ -8,65 +8,90 @@ kind = "check"
 
 [[case.expected.diagnostics]]
 code = "Mismatch"
-line = 73
+line = 52
 column = 18
 
 [[case.expected.diagnostics]]
 code = "Mismatch"
-line = 76
+line = 55
 column = 23
 
 [[case.expected.diagnostics]]
 code = "Mismatch"
-line = 82
-column = 20
-
-[[case.expected.diagnostics]]
-code = "Mismatch"
-line = 85
-column = 25
-
-[[case.expected.diagnostics]]
-code = "Mismatch"
-line = 89
-column = 20
-
-[[case.expected.diagnostics]]
-code = "InvalidOperation"
-line = 90
+line = 61
 column = 18
 
 [[case.expected.diagnostics]]
 code = "Mismatch"
-line = 92
-column = 24
+line = 67
+column = 18
 
 [[case.expected.diagnostics]]
 code = "Mismatch"
-line = 104
+line = 75
+column = 21
+
+[[case.expected.diagnostics]]
+code = "Mismatch"
+line = 81
+column = 21
+
+[[case.expected.diagnostics]]
+code = "Mismatch"
+line = 87
 column = 5
 
 [[case.expected.diagnostics]]
+code = "Mismatch"
+line = 99
+column = 24
+
+[[case.expected.diagnostics]]
 code = "InvalidOperation"
-line = 50
+line = 29
 column = 31
 
 [[case.expected.diagnostics]]
 code = "InvalidOperation"
-line = 56
+line = 35
 column = 17
 
 [[case.expected.diagnostics]]
 code = "InvalidOperation"
-line = 61
+line = 40
 column = 17
 
 [[case.expected.diagnostics]]
 code = "InvalidOperation"
-line = 66
+line = 45
 column = 16
 
 [[case.expected.diagnostics]]
 code = "InvalidOperation"
-line = 98
+line = 91
+column = 13
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 97
+column = 18
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 105
 column = 20
+
+[[case.expected.diagnostics]]
+code = "Mismatch"
+line = 111
+column = 18
+
+[[case.expected.diagnostics]]
+code = "UndefinedMethod"
+line = 127
+column = 13
+
+[[case.expected.diagnostics]]
+code = "Mismatch"
+line = 129
+column = 33

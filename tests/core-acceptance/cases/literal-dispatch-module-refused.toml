@@ -1,0 +1,25 @@
+[[case]]
+id = "literal-dispatch-module-refused"
+intent = "A cyclic method selection reports the incompatible argument, and independent conversion errors retain their source locations in an imported module."
+source = "cases/literal-dispatch-module-refused.hew"
+kind = "check"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+file = "literal_inference_support/dispatch.hew"
+code = "Mismatch"
+line = 14
+column = 18
+
+[[case.expected.diagnostics]]
+code = "Mismatch"
+file = "literal_inference_support/dispatch.hew"
+line = 21
+column = 29
+
+[[case.expected.diagnostics]]
+code = "E_ERROR_NO_CONVERSION"
+file = "literal_inference_support/dispatch.hew"
+line = 27
+column = 16

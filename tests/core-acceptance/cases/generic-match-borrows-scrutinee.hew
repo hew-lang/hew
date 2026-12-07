@@ -1,0 +1,53 @@
+// A generic body that only tests an enum borrows it, so it may test it
+// again or return it, in every instantiation: one whose payload has no copy
+// as well as one whose payload has a copy.
+#[resource]
+type Conn { id: i64; }
+impl Conn { fn close(consume self) { println(f"close {self.id}"); } }
+
+type Wrap<T> { inner: Option<T>; n: i64; }
+
+impl<T> Wrap<T> {
+    fn has(self) -> bool { match self.inner { .Some(_) => true, .None => false } }
+}
+
+fn present<T>(consume o: Option<T>) -> i64 {
+    let first = match o { .Some(_) => 1, .None => 0 };
+    let second = match o { .Some(_) => 1, .None => 0 };
+    first + second
+}
+
+fn tap<T>(consume o: Option<T>) -> Option<T> {
+    match o {
+        .Some(_) => println("some"),
+        .None => println("none"),
+    }
+    o
+}
+
+fn count<T>(consume first: Option<T>) -> i64 {
+    var cur = first;
+    var n = 0;
+    while let .Some(_) = cur {
+        n = n + 1;
+        cur = .None;
+    }
+    n
+}
+
+fn peek<T>(consume w: Wrap<T>) -> Wrap<T> {
+    match w.inner { .Some(_) => println("held"), .None => println("empty") }
+    w
+}
+
+fn main() {
+    println(present(.Some(1)));
+    println(tap(.Some(2)).is_some());
+    println(present(.Some(Conn { id: 3 })));
+    println(tap(.Some(Conn { id: 4 })).is_some());
+    println(count(.Some("s")));
+    println(count(.Some(Conn { id: 5 })));
+    let w = peek(Wrap { inner: .Some(Conn { id: 6 }), n: 1 });
+    println(w.has());
+    println(w.n);
+}

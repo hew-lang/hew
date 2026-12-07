@@ -82,42 +82,47 @@ pub(super) struct CallReturn {
     pub(super) declaration_result: super::Ty,
     pub(super) arguments: HashMap<crate::ParamHead, super::Ty>,
     pub(super) site_result: super::Ty,
-    pub(super) span: Span,
-    pub(super) source: Option<String>,
+    pub(super) site: super::literals::NumericSite,
 }
 
 impl super::Checker {
-    pub(super) fn defer_inferred_call_return(
+    pub(super) fn inferred_call_result(
         &mut self,
         sig: &super::FnSig,
-        result: &super::Ty,
+        result: super::Ty,
         resolved_type_args: &[super::Ty],
         receiver_type_args: &[super::Ty],
         span: &Span,
-    ) {
-        if sig.inferred_return && self.subst.resolve(&sig.return_type).has_inference_var() {
-            let mut arguments: HashMap<_, _> = sig
-                .type_params
-                .iter()
-                .copied()
-                .zip(resolved_type_args.iter().cloned())
-                .collect();
-            if let Some(receiver) = sig.impl_method.as_ref().and_then(|method| {
-                crate::method_resolution::impl_receiver_substitution(
-                    &method.receiver_parameters,
-                    &method.receiver_args,
-                    receiver_type_args,
-                )
-            }) {
-                arguments.extend(receiver);
-            }
+    ) -> super::Ty {
+        if !sig.inferred_return {
+            return result;
+        }
+        let mut arguments: HashMap<_, _> = sig
+            .type_params
+            .iter()
+            .copied()
+            .zip(resolved_type_args.iter().cloned())
+            .collect();
+        if let Some(receiver) = sig.impl_method.as_ref().and_then(|method| {
+            crate::method_resolution::impl_receiver_substitution(
+                &method.receiver_parameters,
+                &method.receiver_args,
+                receiver_type_args,
+            )
+        }) {
+            arguments.extend(receiver);
+        }
+        let site = self.numeric_site(span);
+        if self.subst.resolve(&sig.return_type).has_inference_var() {
             self.deferred_call_returns.push(CallReturn {
                 declaration_result: sig.return_type.clone(),
                 site_result: result.clone(),
                 arguments,
-                span: span.clone(),
-                source: self.current_diagnostic_source_module(),
+                site,
             });
+            result
+        } else {
+            self.instantiate_result_literals(&result, &arguments, &site)
         }
     }
 
@@ -131,12 +136,19 @@ impl super::Checker {
                     return true;
                 }
                 let instantiated = declared.substitute_type_params_parallel(&call.arguments);
-                let actual = self.subst.resolve(&instantiated);
+                let actual = self.instantiate_result_literals(
+                    &self.subst.resolve(&instantiated),
+                    &call.arguments,
+                    &call.site,
+                );
                 let expected = self.subst.resolve(&call.site_result);
                 if !self.try_unify_with_owner_identity(&expected, &actual) {
-                    let mut error =
-                        super::TypeError::mismatch(call.span.clone(), &expected, &actual);
-                    error.source_module.clone_from(&call.source);
+                    let mut error = super::TypeError::mismatch(
+                        call.site.key.start..call.site.key.end,
+                        &expected,
+                        &actual,
+                    );
+                    error.source_module.clone_from(&call.site.module);
                     self.errors.push(error);
                 }
                 false

@@ -1,0 +1,10 @@
+[[case]]
+id = "var-self-element-handback-heap-owning"
+intent = "A heap-owning element is handed back once on failure, recovered or crashing the actor."
+source = "cases/var-self-element-handback-heap-owning.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "hit 7\nhit -1\na++ 2\ncrashed\nend\n"
+exit = 1

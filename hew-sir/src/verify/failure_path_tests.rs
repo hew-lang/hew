@@ -107,3 +107,58 @@ fn a_deep_cleanup_ladder_reaches_its_exit_without_native_recursion() {
         assert!(paths.matches_exit(&edge(id), None));
     }
 }
+
+#[test]
+fn a_defer_drain_admits_releases_and_the_receiver_writeback_only() {
+    use crate::{
+        AggregateShapeRef, DeferId, FaultParkId, OpId, OwnKind, PlaceId, SemOp, SemOpKind, ValueDef,
+    };
+    use hew_types::ResolvedTy;
+    let op = |kind| SemOp {
+        id: OpId(0),
+        kind,
+        results: Vec::new(),
+        provenance: Provenance::Synthesized,
+    };
+    let drains = |ops: Vec<SemOp>| {
+        let mut failed = block(0, SemTerminator::Goto(edge(1)));
+        failed.ops = ops;
+        let finish = block(
+            1,
+            SemTerminator::FinishDefer {
+                defer: Some(DeferId(0)),
+                park: FaultParkId(0),
+                next: edge(2),
+            },
+        );
+        let blocks = [failed, finish];
+        let blocks = blocks.iter().map(|b| (b.id, b)).collect();
+        super::defer_drain_suffix(BlockId(0), &blocks, &mut std::collections::BTreeSet::new())
+    };
+    let receiver = Operand { value: ValueId(1) };
+    // A failed `var self` call rebuilds the owner around its handed-back
+    // receiver and stores it into the seat; neither step can fail.
+    let rebuilt = SemOp {
+        results: vec![ValueDef {
+            id: ValueId(2),
+            ty: ResolvedTy::Tuple(vec![ResolvedTy::I64]),
+            own: OwnKind::None,
+        }],
+        ..op(SemOpKind::AggregateMake {
+            shape: AggregateShapeRef::Tuple,
+            fields: vec![receiver.clone()],
+        })
+    };
+    let stored = op(SemOpKind::StoreInit {
+        place: PlaceId(0),
+        value: Operand { value: ValueId(2) },
+    });
+    assert!(drains(vec![rebuilt, stored]));
+    // An assignment releases the value it replaces, and a copy can run user
+    // code: neither belongs on a failed call's way out of a deferred body.
+    assert!(!drains(vec![op(SemOpKind::StoreAssign {
+        place: PlaceId(0),
+        value: receiver.clone(),
+    })]));
+    assert!(!drains(vec![op(SemOpKind::CopyValue { source: receiver })]));
+}

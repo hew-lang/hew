@@ -1,0 +1,19 @@
+[[case]]
+id = "stream-send-consumes-on-failure"
+intent = "A failed send or try_send has already acquired an affine element, including in a generic forwarding loop."
+source = "cases/stream-send-consumes-on-failure.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "UseAfterMove"
+line = 7
+column = 59
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "UseAfterMove"
+line = 16
+column = 50

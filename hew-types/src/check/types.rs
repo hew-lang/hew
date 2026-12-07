@@ -992,6 +992,8 @@ pub struct TypeCheckOutput {
 /// Checker-owned capture record for one binding referenced by a closure body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClosureCaptureFact {
+    /// A method-only field input is always a snapshot, even in a move closure.
+    pub(crate) implicit_actor_method: Option<crate::DefId>,
     /// Checker-local identity of the captured lexical binding.
     pub binding_id: TypeBindingId,
     pub value_candidates: IndirectCallCandidates,
@@ -1051,6 +1053,8 @@ pub enum ClosureEscapeRule {
     NoUsesInScope,
     /// Every use of the closure-bound name is a direct call `f(args)`.
     DirectCallOnly,
+    /// The callee invokes this callback within the enclosing call.
+    BoundedByCall { start: usize, end: usize },
     /// Closure literal sits directly inside a `fork { ... }` body, OR
     /// the closure-bound name is invoked inside such a body.
     InsideForkBlock,
@@ -1068,6 +1072,8 @@ pub enum ClosureEscapeRule {
     /// to a field, sent through a channel, used by a sibling closure
     /// classified `Escapes`).
     StoredOrSent,
+    /// The callback value is delivered as a message.
+    Sent,
     /// Closure has no statically resolvable introducing `let f = ...`
     /// binding (anonymous literal in a non-fork position).
     NoStaticBinding,
@@ -1756,6 +1762,28 @@ pub struct ArmResolution {
     /// `VariantCtor` arm, declaration-order fields for `StructPattern`, and
     /// element positions for `TuplePattern`.
     pub payload_variant_patterns: Vec<PayloadVariantPattern>,
+    /// How this arm reads the place its scrutinee names.
+    pub scrutinee_read: ScrutineeRead,
+}
+
+/// How a pattern arm reads its scrutinee.
+///
+/// A `match`, `if let`, `while let` or `let … else` over an enum held in a
+/// place this body owns borrows the place to test it. Only an arm that binds
+/// a payload by value takes the place, and only on that arm's path, so a
+/// cursor loop and a wildcard inspection leave the place full. A payload whose
+/// type is a type parameter is listed as taken; lowering copies it instead
+/// for an instantiation whose payload has a copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrutineeRead {
+    /// The scrutinee is a value the match reads whole: a temporary, a value
+    /// with a copy, or a loan.
+    Value,
+    /// The match borrows the scrutinee's place, and this arm leaves it there.
+    Borrow,
+    /// The match borrows the scrutinee's place, and this arm takes it once
+    /// selected.
+    Take,
 }
 
 impl TypeCheckOutput {
@@ -2250,6 +2278,8 @@ pub enum MethodCallRewrite {
     /// re-derived.
     BuiltinVecHigherOrder {
         op: VecHigherOrderOp,
+        /// Snapshot of a place receiver for this pipeline's own element type.
+        source_clone: Box<crate::ResolvedCall>,
         /// Receiver element type.
         elem_ty: crate::resolved_ty::ResolvedTy,
         /// `Map`: the mapped element type; `Filter`: equals `elem_ty`;
@@ -2539,6 +2569,61 @@ pub(super) struct PendingLoweringFact {
     pub(super) source_module: Option<String>,
 }
 
+/// Declaration, bounds and diagnostic origin of an expression elaborated after
+/// numeric inference. The body owns effects even when it is a nested closure.
+#[derive(Debug, Clone)]
+pub(super) struct ElaborationScope {
+    module: Option<String>,
+    index: u32,
+    source: Option<std::path::PathBuf>,
+    declaration: Option<crate::DefId>,
+    bounds: Vec<ParamBounds>,
+    body: Option<crate::ty::EffectBody>,
+    inferred_edge: bool,
+}
+
+impl ElaborationScope {
+    pub(super) fn capture(checker: &Checker) -> Self {
+        Self {
+            module: checker.current_module.clone(),
+            index: checker.current_module_idx,
+            source: checker.current_item_source.clone(),
+            declaration: checker.checking_declaration,
+            bounds: checker.current_type_param_bounds.clone(),
+            body: checker.effect_graph.current_body.clone(),
+            inferred_edge: checker.failure_edge_inferred,
+        }
+    }
+
+    fn swap(&mut self, checker: &mut Checker) {
+        use std::mem::swap;
+        swap(&mut self.module, &mut checker.current_module);
+        swap(&mut self.index, &mut checker.current_module_idx);
+        swap(&mut self.source, &mut checker.current_item_source);
+        swap(&mut self.declaration, &mut checker.checking_declaration);
+        swap(&mut self.bounds, &mut checker.current_type_param_bounds);
+        swap(&mut self.body, &mut checker.effect_graph.current_body);
+        swap(&mut self.inferred_edge, &mut checker.failure_edge_inferred);
+    }
+
+    pub(super) fn with_checker(mut self, checker: &mut Checker, check: impl FnOnce(&mut Checker)) {
+        self.swap(checker);
+        let errors = checker.errors.len();
+        let warnings = checker.warnings.len();
+        check(checker);
+        let source = checker.current_diagnostic_source_module();
+        for diag in checker.errors[errors..]
+            .iter_mut()
+            .chain(&mut checker.warnings[warnings..])
+        {
+            if diag.source_module.is_none() || diag.source_module == checker.current_module {
+                diag.source_module.clone_from(&source);
+            }
+        }
+        self.swap(checker);
+    }
+}
+
 /// A `HashMap` key/value admission check deferred until after all inference
 /// has settled and every declaration is registered. Recorded by
 /// `validate_hashmap_key_value_types`; drained by
@@ -2665,8 +2750,13 @@ pub(super) struct GenericRequirement {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum GenericRequirementKind {
     Eq,
-    BorrowedTransfer { root: String },
-    CaptureSnapshot { root: String },
+    BorrowedTransfer {
+        root: String,
+    },
+    CaptureSnapshot {
+        root: String,
+        method: Option<crate::DefId>,
+    },
     ResourceClose,
 }
 
@@ -4059,6 +4149,10 @@ pub struct Checker {
     pub(super) error_conversions: HashMap<SpanKey, ErrorConversion>,
     /// Every declared `impl From<Source> for Target`, in registration order.
     pub(super) from_impls: Vec<FromImpl>,
+    pub(super) deferred_literal_conversions: BTreeMap<
+        (SpanKey, super::coerce::ConversionSite),
+        super::coerce::DeferredLiteralConversion,
+    >,
     /// Side-table populated during method-call type-checking on a `dyn Trait`
     /// receiver. Keyed by the `SpanKey` of the method-call expression. Moved
     /// into `TypeCheckOutput::dyn_trait_method_calls` at the end of
@@ -4092,8 +4186,6 @@ pub struct Checker {
     /// written bare inside it (§3.11.3); everywhere else they follow the
     /// variant spelling rule (D550).
     pub(super) machine_body_owner: Option<String>,
-    /// Operations already refused for a hole in the `var self` receiver.
-    pub(super) var_self_hole_reports: HashSet<SpanKey>,
     /// Captured variable types accumulated during lambda body checking.
     pub(super) lambda_captures: Vec<Ty>,
     /// Binding-accurate capture facts accumulated during lambda body checking.
@@ -4361,6 +4453,8 @@ pub struct Checker {
     pub(super) current_self_type: Option<(String, Ty)>,
     /// The actor type currently being checked (for `this` keyword resolution).
     pub(super) current_actor_type: Option<Ty>,
+    pub(super) callback_lifetimes: super::callback_lifetimes::CallbackLifetimes,
+    pub(super) actor_callbacks: super::actor_callbacks::ActorCallbacks,
     /// Handler-local checker bindings that name one authored actor field.
     pub(super) actor_field_binding_ids: HashMap<TypeBindingId, (crate::NominalId, u32)>,
     /// State fields of the current actor: name, declared mutability, and
@@ -4392,8 +4486,11 @@ pub struct Checker {
     /// A target is written, not read: it neither consumes the old value nor
     /// requires one to still be there. Combined with `place_base_depth == 0`
     /// it identifies the OUTERMOST target place, which is exactly the place a
-    /// plain `=` re-initialises.
+    /// plain `=` re-initializes.
     pub(super) place_write_depth: usize,
+    /// How each arm leaf over a borrowed scrutinee place reads it, keyed by
+    /// the leaf's pattern span until its resolution is recorded.
+    pub(super) pattern_reads: HashMap<SpanKey, ScrutineeRead>,
     /// The place the pattern about to be bound destructures, when the source
     /// is a place at all (`match booking { … }`, `let Booking { … } = booking`).
     ///
@@ -4454,7 +4551,6 @@ pub struct Checker {
     pub(super) in_stdlib_registration: bool,
     /// Allows test fixtures to redeclare prelude traits/types (`Iterator`,
     /// `Display`, `Option`, `Result`) in the root module.
-    #[cfg(any(test, feature = "test"))]
     pub(crate) allow_prelude_redeclaration: bool,
     /// The compilation's one builtin AST, including nested builtin checking.
     pub(super) selected_builtin_program: Option<std::sync::Arc<hew_parser::ast::Program>>,
@@ -4473,8 +4569,10 @@ pub struct Checker {
     /// resolution passes don't emit duplicate diagnostics.
     /// Method rewrites recorded while a type they carry was open.
     pub(super) open_rewrites: Vec<super::literals::OpenRewrite>,
+    pub(super) literal_inference: super::literals::LiteralInference,
     /// Literals whose types were open when they were checked.
-    pub(super) open_literals: HashMap<SpanKey, super::literals::OpenLiteral>,
+    pub(super) deferred_literal_patterns: Vec<super::patterns::DeferredLiteralPattern>,
+    pub(super) open_literals: Vec<super::literals::OpenLiteral>,
     /// Source constants are owned by their declarations, independently of lexical aliases.
     pub(super) source_constants: HashMap<crate::DefId, SourceConstant>,
     /// Inferred type arguments for generic function calls that omit explicit
@@ -4667,14 +4765,7 @@ impl Checker {
         )
     )]
     pub(super) fn allows_prelude_redeclaration(&self) -> bool {
-        #[cfg(any(test, feature = "test"))]
-        {
-            self.allow_prelude_redeclaration
-        }
-        #[cfg(not(any(test, feature = "test")))]
-        {
-            false
-        }
+        self.allow_prelude_redeclaration
     }
 
     /// Allow the root compilation unit in a unit or integration test to
@@ -4874,6 +4965,7 @@ impl Checker {
             trait_object_layouts: HashMap::new(),
             error_conversions: HashMap::new(),
             from_impls: Vec::new(),
+            deferred_literal_conversions: BTreeMap::new(),
             dyn_trait_method_calls: HashMap::new(),
             closure_capture_facts: HashMap::new(),
             generator_capture_facts: HashMap::new(),
@@ -4886,7 +4978,6 @@ impl Checker {
             lambda_capture_depth: None,
             var_self_receiver: None,
             machine_body_owner: None,
-            var_self_hole_reports: HashSet::new(),
             lambda_captures: Vec::new(),
             lambda_capture_facts: Vec::new(),
             reportable_imports: Vec::new(),
@@ -4936,11 +5027,14 @@ impl Checker {
             current_self_type: None,
             current_actor_type: None,
             actor_field_binding_ids: HashMap::new(),
+            actor_callbacks: super::actor_callbacks::ActorCallbacks::default(),
+            callback_lifetimes: super::callback_lifetimes::CallbackLifetimes::default(),
             current_actor_fields: Vec::new(),
             actor_consumed_state: HashMap::new(),
             crash_hook_consumed_fields: HashMap::new(),
             place_base_depth: 0,
             place_write_depth: 0,
+            pattern_reads: HashMap::new(),
             pattern_place: None,
             actor_protocol_descriptors: HashMap::new(),
             lambda_actor_declarations: HashMap::new(),
@@ -4951,7 +5045,6 @@ impl Checker {
             repl_fragment: false,
             is_stdlib_source: false,
             in_stdlib_registration: false,
-            #[cfg(any(test, feature = "test"))]
             allow_prelude_redeclaration: false,
             selected_builtin_program: None,
             must_use_types: HashSet::new(),
@@ -4960,7 +5053,9 @@ impl Checker {
             wasm_warning_spans: HashSet::new(),
             wasm_reject_spans: HashSet::new(),
             open_rewrites: Vec::new(),
-            open_literals: HashMap::new(),
+            literal_inference: super::literals::LiteralInference::default(),
+            deferred_literal_patterns: Vec::new(),
+            open_literals: Vec::new(),
             source_constants: HashMap::new(),
             call_type_args: HashMap::new(),
             callable_value_specializations: BTreeMap::new(),

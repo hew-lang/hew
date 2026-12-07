@@ -66,7 +66,7 @@ impl Origins {
 
     pub(super) fn join(&mut self, other: &Self) -> bool {
         let mut changed = false;
-        for (root, tree) in &other.0 {
+        for (root, tree) in other.0.iter().filter(|(_, tree)| !tree.is_empty()) {
             let target = self.0.entry(*root).or_default();
             for (path, origin) in tree {
                 let entry = target.entry(path.clone()).or_default();
@@ -162,6 +162,11 @@ impl Origins {
             let mut path = prefix.clone();
             path.extend(tail);
             tree.insert(path, origin);
+        }
+        // An absent root has no origins; keeping emptied ones would make
+        // every later copy of the state pay for each place ever written.
+        if tree.is_empty() {
+            self.0.remove(&root);
         }
     }
 

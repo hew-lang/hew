@@ -966,32 +966,20 @@ fn int_literal_locals_unify_to_concrete_integer_binary_width() {
         "literal-seeded operands should infer the i32 binary width: {:#?}",
         output.errors
     );
-    let literal_key = span_key_for(source, "7");
-    assert_eq!(
-        output.expr_types.get(&literal_key),
-        Some(&Ty::I32),
-        "literal-backed binding should resolve to the concrete i32 width"
-    );
+    let key = span_key_for(source, "7");
+    assert_eq!(output.expr_types.get(&key), Some(&Ty::I32));
 }
 
 #[test]
 fn concrete_integer_float_comparison_stays_rejected() {
-    let output = check_source(
-        r"
-        fn bad(x: i32, y: f64) -> bool {
-            return x == y;
-        }
-        ",
-    );
-
-    assert!(
-        output
-            .errors
-            .iter()
-            .any(|e| e.message.contains("convert one operand with `as`")),
-        "expected i32 vs f64 comparison to require an explicit conversion: {:#?}",
-        output.errors
-    );
+    let source = "fn bad(x: i32, y: f64) -> bool { return x == y; }";
+    let output = check_source(source);
+    let [error] = output.errors.as_slice() else {
+        panic!("{:#?}", output.errors)
+    };
+    assert_eq!(error.kind, TypeErrorKind::BinaryOperandTypes);
+    let left = source.find("x == y").unwrap();
+    assert_eq!(error.span, left..left + 1);
 }
 
 #[test]
@@ -1016,10 +1004,6 @@ fn integer_string_comparison_stays_rejected() {
 // `let` or `var`, then compared/computed with a concrete-width integer.  The
 // checker must propagate the concrete width back to the literal local so the
 // HIR and MIR see matching widths at binary operation sites.
-//
-// The binding shares its literal's identity, so the first use that fixes a
-// width fixes both. A binding that kept its own default would hand MIR
-// `IntCmp{I32, I64}` or `IntArithChecked{I32, I64}`.
 //
 // This cluster also tests that the for-range loop variable adopts the correct
 // element width (the checker infers the element type from the range bounds;
@@ -1697,10 +1681,12 @@ fn typecheck_rejects_implicit_integer_to_float_in_call() {
     let mut checker = Checker::new(ModuleRegistry::new(vec![]));
     let output = checker.check_program(&result.program);
     assert!(
-        output
-            .errors
-            .iter()
-            .any(|e| e.message.contains("use an explicit `as f64` cast")),
+        output.errors.iter().any(|e| e.kind
+            == TypeErrorKind::Mismatch {
+                expected: "f64".into(),
+                actual: "i64".into()
+            }
+            && &source[e.span.clone()] == "n"),
         "expected explicit coercion diagnostic, got: {:?}",
         output.errors
     );

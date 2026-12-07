@@ -314,9 +314,12 @@ fn float_limits_round_to_the_type() {
     assert_accepted(
         "fn main() { let a: f32 = 3.40282347e38; let b: f32 = 1.17549435e-38; let c: f64 = 1.7976931348623158e308; println(a); println(b); println(c); }",
     );
-    let (error, _) = single_error("fn main() { let a: f32 = 1.0e-39; println(a); }");
+    assert_accepted(
+        "fn main() { let a: f32 = 1.0e-39; let b: f32 = 1.0e-45; let c: f64 = 5.0e-324; println(a); println(b); println(c); }",
+    );
+    let (error, _) = single_error("fn main() { let a: f32 = 1.0e-46; println(a); }");
     assert!(
-        error.message.contains("`1.0e-39`"),
+        error.message.contains("`1.0e-46`"),
         "the value is spelled as a Hew literal: {error:?}"
     );
 }

@@ -80,13 +80,10 @@ impl Builder<'_, '_> {
         // rename the parameter `x` already named.
         let value = self.coerce_value(value, &self.ty(&binding.ty), Provenance::Synthesized)?;
         // The binding names the initializer's loans: they end at its last use
-        // rather than at this scope's exit. Their root is the collection the
-        // read borrowed.
+        // rather than at this scope's exit.
         if self.scope_loans.len() > loan_floor {
             let loans = self.scope_loans[loan_floor..].to_vec();
-            let root = self.value_borrow_root(loans[0])?;
             self.binding_loans.push(BindingLoans {
-                root,
                 loans,
                 loop_depth: self.loops.len(),
                 branch_depth: self.branch_depth,
@@ -100,10 +97,20 @@ impl Builder<'_, '_> {
         block: &HirBlock,
         tail_binding_use: OwnedBindingUse,
     ) -> Result<Option<Operand>, SirLoweringError> {
+        self.lower_block_with_temporaries(block, tail_binding_use, true)
+    }
+
+    pub(super) fn lower_block_with_temporaries(
+        &mut self,
+        block: &HirBlock,
+        tail_binding_use: OwnedBindingUse,
+        release_temporaries: bool,
+    ) -> Result<Option<Operand>, SirLoweringError> {
         for statement in &block.statements {
             if !self.is_open() {
                 break;
             }
+            let live_before = release_temporaries.then(|| self.owned_live.clone());
             match &statement.kind {
                 HirStmtKind::Let(binding, value) => {
                     self.lower_let_statement(binding, value.as_ref())?;
@@ -127,7 +134,9 @@ impl Builder<'_, '_> {
                     value,
                     first_store,
                 } => {
+                    let outer = self.current_span.replace(statement.span.clone());
                     self.lower_assignment(target, value, *first_store)?;
+                    self.current_span = outer;
                 }
                 HirStmtKind::Destructure { value, fields } => {
                     self.lower_destructure(value, fields)?;
@@ -138,6 +147,11 @@ impl Builder<'_, '_> {
                     failure_only,
                 } => {
                     self.register_defer(body, scope_id.0, *failure_only)?;
+                }
+            }
+            if self.is_open() {
+                if let Some(live_before) = live_before {
+                    self.end_evaluation_temporaries(live_before)?;
                 }
             }
         }
@@ -173,26 +187,64 @@ impl Builder<'_, '_> {
         block: &HirBlock,
         tail_binding_use: OwnedBindingUse,
     ) -> Result<Option<Operand>, SirLoweringError> {
+        self.lower_scoped_block_with_temporaries(block, tail_binding_use, true)
+    }
+
+    pub(super) fn lower_scoped_block_with_temporaries(
+        &mut self,
+        block: &HirBlock,
+        tail_binding_use: OwnedBindingUse,
+        release_temporaries: bool,
+    ) -> Result<Option<Operand>, SirLoweringError> {
         let floor = self.scopes.len();
-        let live_before = self.owned_live.clone();
+        let live_before = release_temporaries.then(|| self.owned_live.clone());
         self.open_scope();
-        let result = self.lower_block(block, tail_binding_use)?;
+        let result =
+            self.lower_block_with_temporaries(block, tail_binding_use, release_temporaries)?;
         if self.is_open() {
             self.end_scopes(floor)?;
-            // Temporaries created inside the block die with it, exactly as its
-            // bindings do. Only the block's own result leaves; without this a
-            // conditional block hands its leftover owners to the join, which
-            // then sees predecessors with different live temporaries.
-            let mut keep = live_before;
-            if let Some(result) = &result {
-                if let Some(ty) = self.owned_live.get(&result.value) {
-                    keep.insert(result.value, ty.clone());
-                }
+            self.leave_scope();
+            if let Some(live_before) = live_before {
+                self.destroy_temporaries_since(live_before, result.as_ref())?;
             }
-            self.destroy_live_since(&keep)?;
+        } else {
+            self.leave_scope();
         }
-        self.leave_scope();
         Ok(result)
+    }
+
+    /// Temporaries end with their evaluation, in reverse creation order
+    /// (D630(5), D632(2), D634(2)): a statement, or one evaluation of a
+    /// `while` condition. Calls and runtime operations do not end their
+    /// argument temporaries early. Only what the evaluation bound or stored
+    /// survives; a temporary that a binding's loan still names lives on with
+    /// that loan and ends with the block.
+    pub(super) fn end_evaluation_temporaries(
+        &mut self,
+        mut keep: std::collections::BTreeMap<ValueId, ResolvedTy>,
+    ) -> Result<(), SirLoweringError> {
+        self.retain_loaned_owners(&mut keep)?;
+        self.destroy_live_since(&keep)
+    }
+
+    /// Temporaries that a block's result expression created, and those a
+    /// binding's loan kept past their statement, die with the block after
+    /// its bindings. Only the block's own result leaves; without this a
+    /// conditional block hands its leftover owners to the join, which then
+    /// sees predecessors with different live temporaries. The block's scope
+    /// has already ended, so a failing release does not end its bindings
+    /// again.
+    pub(super) fn destroy_temporaries_since(
+        &mut self,
+        mut keep: std::collections::BTreeMap<ValueId, ResolvedTy>,
+        result: Option<&Operand>,
+    ) -> Result<(), SirLoweringError> {
+        if let Some(result) = result {
+            if let Some(ty) = self.owned_live.get(&result.value) {
+                keep.insert(result.value, ty.clone());
+            }
+        }
+        self.destroy_live_since(&keep)
     }
 
     pub(super) fn lower_assignment(
@@ -254,7 +306,10 @@ impl Builder<'_, '_> {
             lower_initial_value_transfer(self, value, "assignment value", OwnedBindingUse::Copy)?;
         let new = self.coerce_value(new, &ty, Provenance::Site(value.site))?;
         match target {
-            BindingTarget::Place(place) if first_store || self.state_taken.contains(&place) => {
+            // A seat every path emptied has no previous value to release.
+            BindingTarget::Place(place)
+                if first_store || (self.is_seat(place) && self.seats.empty.contains(&place)) =>
+            {
                 let initialized = match self.places[place.0 as usize].origin {
                     PlaceOrigin::ActorState { initialized, .. } => initialized,
                     PlaceOrigin::Local if first_store => true,
@@ -269,7 +324,6 @@ impl Builder<'_, '_> {
                     Provenance::Site(value.site),
                 )?;
                 self.owned_live.remove(&new);
-                self.state_taken.remove(&place);
                 if !initialized {
                     self.deferred_initialized.insert(place);
                 }
@@ -359,8 +413,29 @@ impl Builder<'_, '_> {
                     place.binding
                 ))
             })?;
-        if !self.source_bindings[declaration].mutable {
+        let binding = &self.source_bindings[declaration];
+        if !binding.mutable {
             return Err(format!("mutable place root `{}` is not mutable", place.binding).into());
+        }
+        // A clone-less `var` parameter owns a private place only once it is
+        // replaced whole; until then it reads the caller's borrowed value.
+        // The checker refuses this for a known type; a generic body is
+        // refused here, per instantiation.
+        if matches!(binding.target, BindingTarget::Place(_))
+            && matches!(self.bindings.get(&place.binding), Some(BindingTarget::Value(value))
+                if self.value_own_kind(*value) == Some(crate::OwnKind::Guaranteed))
+        {
+            let name = &binding.name;
+            return Err(SirLoweringError::Ownership {
+                kind: crate::SirOwnershipError::MutateBorrowed,
+                message: format!(
+                    "cannot mutate through borrowed parameter `{name}`: its type has no \
+                     independent clone in this instantiation; add `consume` to parameter \
+                     `{name}` to transfer ownership"
+                ),
+                span: Some(target.span.clone()),
+                step: None,
+            });
         }
         Ok(place)
     }
@@ -495,7 +570,10 @@ impl Builder<'_, '_> {
     /// no semantic value to define, but the call itself must remain in SIR so
     /// later lowering can realize its call/continuation CFG edge.
     pub(super) fn lower_discarded_expr(&mut self, expr: &HirExpr) -> Result<(), SirLoweringError> {
-        hew_parser::stack::ensure_sufficient_stack(|| self.lower_discarded_expr_inner(expr))
+        let outer = self.current_span.replace(expr.span.clone());
+        hew_parser::stack::ensure_sufficient_stack(|| self.lower_discarded_expr_inner(expr))?;
+        self.current_span = outer;
+        Ok(())
     }
 
     #[expect(
@@ -620,8 +698,13 @@ impl Builder<'_, '_> {
                 self.lower_borrowed_read(expr, &mut loans)?;
                 return self.end_call_loans(&loans);
             }
-            HirExprKind::Block(block) => {
-                if let Some(value) = self.lower_scoped_block(block, OwnedBindingUse::Copy)? {
+            HirExprKind::Block(block) | HirExprKind::CollectionLiteralBlock(block) => {
+                let release_temporaries = matches!(expr.kind, HirExprKind::Block(_));
+                if let Some(value) = self.lower_scoped_block_with_temporaries(
+                    block,
+                    OwnedBindingUse::Copy,
+                    release_temporaries,
+                )? {
                     if self.owned_live.contains_key(&value.value)
                         && !live_before_expression.contains(&value.value)
                     {
@@ -654,18 +737,26 @@ impl Builder<'_, '_> {
                 condition,
                 body,
             } => {
-                return self.lower_while(label.as_deref(), Some(condition), body);
+                return self.lower_while(expr.node, label.as_deref(), Some(condition), body);
             }
             HirExprKind::Loop { label, body } => {
-                return self.lower_while(label.as_deref(), None, body);
+                return self.lower_while(expr.node, label.as_deref(), None, body);
             }
             HirExprKind::ForRange {
                 label,
                 binding,
                 range,
                 body,
+                walks,
             } => {
-                return self.lower_for_range(label.as_deref(), binding, range, body);
+                if let Some(walks) = walks {
+                    // The walk holds its collection until the loop statement
+                    // ends, so the body cannot mutate or drain it.
+                    let mut loans = Vec::new();
+                    self.lower_borrowed_read(walks, &mut loans)?;
+                    self.scope_loans.extend(loans);
+                }
+                return self.lower_for_range(expr.node, label.as_deref(), binding, range, body);
             }
             _ => {}
         }

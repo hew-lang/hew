@@ -130,79 +130,6 @@ fn semantic_value_callees(
         .expect("verified selected value capability")
 }
 
-/// Release reaches the selected consuming close, or the concrete fields of a
-/// structural value. Erased callables and dynamic objects retain their runtime
-/// release descriptor, so their callers must allow a continuation.
-fn semantic_release_dependencies(
-    module: &hew_sir::SemModule,
-    ty: &hew_types::ResolvedTy,
-    body: Option<CallableId>,
-) -> (bool, BTreeSet<CallableId>) {
-    use hew_types::{BuiltinType, ResolvedTy};
-    let mut pending = vec![ty.clone()];
-    let mut seen = BTreeSet::new();
-    let mut callees = BTreeSet::new();
-    let mut intrinsic = false;
-    while let Some(ty) = pending.pop() {
-        if !seen.insert(ty.clone()) {
-            continue;
-        }
-        let own_record_close = matches!(module.resources.get(&ty),
-            Some(hew_sir::ResourceRelease::RecordClose { close, .. }) if Some(*close) == body);
-        if let Some(release) = module.resources.get(&ty).filter(|_| !own_record_close) {
-            match release {
-                hew_sir::ResourceRelease::RecordClose { close, .. }
-                | hew_sir::ResourceRelease::OpaqueClose { close, .. } => {
-                    callees.insert(*close);
-                }
-                hew_sir::ResourceRelease::Generator
-                | hew_sir::ResourceRelease::ActorCall
-                | hew_sir::ResourceRelease::ActorRequest
-                | hew_sir::ResourceRelease::Stream
-                | hew_sir::ResourceRelease::Sink => intrinsic = true,
-                _ => {}
-            }
-            continue;
-        }
-        match &ty {
-            ResolvedTy::GenericCallable { .. }
-            | ResolvedTy::Function { .. }
-            | ResolvedTy::Closure { .. }
-            | ResolvedTy::TraitObject { .. } => intrinsic = true,
-            ResolvedTy::Tuple(fields) => pending.extend(fields.iter().cloned()),
-            ResolvedTy::Array(element, size) if *size != 0 => pending.push((**element).clone()),
-            ResolvedTy::Named {
-                head:
-                    hew_types::TypeHead::Builtin(
-                        BuiltinType::Vec
-                        | BuiltinType::HashMap
-                        | BuiltinType::HashSet
-                        | BuiltinType::Rc,
-                    ),
-                args,
-                ..
-            } => pending.extend(args.iter().cloned()),
-            _ => {
-                if let Some(shape) = module.aggregate_shape_for_type(&ty) {
-                    pending.extend(shape.fields.iter().map(|field| field.ty.clone()));
-                }
-                if let Some(shape) = module
-                    .variant_shapes
-                    .iter()
-                    .find(|shape| shape.enum_ty == ty)
-                {
-                    pending.extend(
-                        shape.variants.iter().flat_map(|variant| {
-                            variant.fields.iter().map(|field| field.ty.clone())
-                        }),
-                    );
-                }
-            }
-        }
-    }
-    (intrinsic, callees)
-}
-
 fn actor_release_types<'a>(
     actors: &'a [hew_sir::SemActor],
     operation: &'a hew_sir::ActorOperation,
@@ -299,7 +226,7 @@ pub(super) fn semantic_callables(checked: &hew_sir::CheckedModule<'_>) -> BTreeS
                 };
                 if let Some(ty) = ty {
                     let (intrinsic, dependencies) =
-                        semantic_release_dependencies(module, ty, Some(function.callable));
+                        hew_sir::semantic_release_dependencies(module, ty, Some(function.callable));
                     if intrinsic {
                         resumable.insert(function.callable);
                     }
@@ -332,7 +259,7 @@ pub(super) fn semantic_callables(checked: &hew_sir::CheckedModule<'_>) -> BTreeS
                             .skip(1)
                         {
                             let (intrinsic, dependencies) =
-                                semantic_release_dependencies(module, &param.ty, None);
+                                hew_sir::semantic_release_dependencies(module, &param.ty, None);
                             if intrinsic || !dependencies.is_empty() {
                                 resumable.insert(function.callable);
                             }
@@ -344,7 +271,8 @@ pub(super) fn semantic_callables(checked: &hew_sir::CheckedModule<'_>) -> BTreeS
                     }
                 }
                 for ty in actor_release_types(&module.actors, operation) {
-                    let (intrinsic, dependencies) = semantic_release_dependencies(module, ty, None);
+                    let (intrinsic, dependencies) =
+                        hew_sir::semantic_release_dependencies(module, ty, None);
                     // Actor payload/state cleanup uses the checked continuation
                     // ABI even for a pure close, so a retained fault cannot
                     // unwind through the scheduler's synchronous drop callback.
@@ -366,7 +294,7 @@ pub(super) fn semantic_callables(checked: &hew_sir::CheckedModule<'_>) -> BTreeS
                     // A non-parking send can still yield while invoking an
                     // encoder. Its operation never waits for sink capacity.
                     resumable.insert(function.callable);
-                    let (_, dependencies) = semantic_release_dependencies(
+                    let (_, dependencies) = hew_sir::semantic_release_dependencies(
                         module,
                         types[&inputs[1].operand.value],
                         None,
@@ -447,7 +375,7 @@ pub(super) fn semantic_callables(checked: &hew_sir::CheckedModule<'_>) -> BTreeS
                 hew_sir::SemTerminator::WireCodec { codec, plan, .. } if !codec.is_serialize() => {
                     plan.visit_types(&mut |ty| {
                         let (intrinsic, dependencies) =
-                            semantic_release_dependencies(module, ty, None);
+                            hew_sir::semantic_release_dependencies(module, ty, None);
                         if intrinsic {
                             resumable.insert(function.callable);
                         }
@@ -468,7 +396,7 @@ pub(super) fn semantic_callables(checked: &hew_sir::CheckedModule<'_>) -> BTreeS
                         resumable.insert(function.callable);
                     }
                     if family.releases_receiver_contents() {
-                        let (intrinsic, dependencies) = semantic_release_dependencies(
+                        let (intrinsic, dependencies) = hew_sir::semantic_release_dependencies(
                             module,
                             types[&args[0].operand.value],
                             None,
@@ -556,7 +484,7 @@ pub(super) fn operation_suspends(
     clippy::too_many_lines,
     reason = "one suspension authority for direct and selected callback edges"
 )]
-fn terminator_dependencies(
+pub(super) fn terminator_dependencies(
     module: &PhysicalModule,
     function: &super::PhysicalFunction,
     terminator: &PhysicalTerminator,

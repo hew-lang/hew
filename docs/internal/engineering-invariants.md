@@ -94,7 +94,9 @@ specifications.
 - Every acquire, register, borrow, send, or spawn operation has a clearly
   defined release, unregister, return, or join path.
 - Cleanup must cover success, error, cancellation, timeout, and partial
-  initialization paths.
+  initialization paths. A path that ends in `unreachable` never runs and owes
+  no cleanup; the ownership and physical verifiers still refuse an active
+  fault there.
 - Resource ownership is transferred at explicit boundaries; aliases and
   borrowed values must not outlive their owner.
 - Cleanup operations are idempotent or are guarded so that each owned resource

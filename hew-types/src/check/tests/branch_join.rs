@@ -561,7 +561,7 @@ fn a_write_inside_a_branch_arm_still_counts_as_a_mutation() {
 //
 // The checker walks a loop body once. A consume of a value declared outside
 // the loop reaches the next iteration through the body's end and every
-// `continue`; a use the next iteration makes before re-initialising the value
+// `continue`; a use the next iteration makes before re-initializing the value
 // is a use of a moved value.
 
 /// The loop-carried diagnostics, with the span they point at.
@@ -791,7 +791,7 @@ fn a_field_reinitialization_after_the_consume_is_accepted() {
     );
     assert!(
         output.errors.is_empty(),
-        "a field re-initialised on every iteration must be accepted, got: {:#?}",
+        "a field re-initialized on every iteration must be accepted, got: {:#?}",
         output.errors
     );
 }

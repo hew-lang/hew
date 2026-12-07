@@ -69,32 +69,36 @@ fn existing_method_clone_still_typechecks() {
 }
 
 #[test]
-fn clone_on_unsupported_scalar_fails_closed() {
-    // `i64` has no `clone` method; `clone n` must fail closed exactly as
-    // `n.clone()` does, via the shared method-resolution diagnostic.
+fn clone_of_an_open_scalar_copies_at_the_settled_width() {
     let source = r"
         fn main() {
             let n = 5;
-            let m = clone n;
-            println(m);
+            let m = CLONE;
+            let bits = m.reverse_bits();
+            let result: i16 = bits.wrapping_add(1);
+            println(result);
         }
     ";
-    let output = typecheck(source);
-    let undefined = output
-        .errors
-        .iter()
-        .find(|e| e.kind == TypeErrorKind::UndefinedMethod)
-        .unwrap_or_else(|| {
-            panic!(
-                "expected an UndefinedMethod error for `clone` on i64, got: {:?}",
-                output.errors
-            )
-        });
-    assert!(
-        undefined.message.contains("clone") && undefined.message.contains("i64"),
-        "diagnostic should name the missing `clone` method on `i64`, got: {}",
-        undefined.message
-    );
+    for clone in ["clone n", "n.clone()"] {
+        let output = typecheck(&source.replace("CLONE", clone));
+        assert!(output.errors.is_empty(), "{:?}", output.errors);
+        let warning = output
+            .warnings
+            .iter()
+            .find(|warning| warning.kind == TypeErrorKind::Lint(hew_types::LintId::CloneOnCopy))
+            .expect("copy lint");
+        let source = source.replace("CLONE", clone);
+        let literal = source.find('5').unwrap();
+        assert_eq!(
+            output.expr_types[&hew_types::check::SpanKey::from(&(literal..literal + 1))],
+            hew_types::Ty::I16,
+            "{warning:?}"
+        );
+        assert!(output
+            .method_call_rewrites
+            .values()
+            .any(|rewrite| matches!(rewrite, hew_types::MethodCallRewrite::CopyCloneNoop)));
+    }
 }
 
 #[test]

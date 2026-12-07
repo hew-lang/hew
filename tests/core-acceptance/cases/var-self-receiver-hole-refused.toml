@@ -1,6 +1,6 @@
 [[case]]
 id = "var-self-receiver-hole-refused"
-intent = "Moving a field out of a var self receiver across checked arithmetic is refused at check time, naming the field and the operation."
+intent = "Moving a field out of a var self receiver across checked arithmetic is refused at that step, naming the field."
 source = "cases/var-self-receiver-hole-refused.hew"
 kind = "check"
 suites = ["acceptance"]
@@ -8,6 +8,6 @@ timeout_seconds = 30
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "E_OWN_PARTIAL_CONSUME"
-line = 30
+code = "E_OWN_RECEIVER_HOLE"
+line = 31
 column = 22

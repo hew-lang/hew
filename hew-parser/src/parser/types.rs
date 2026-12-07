@@ -800,6 +800,7 @@ impl Parser<'_> {
         context: TypeParseContext,
     ) -> Vec<Param> {
         let mut params = Vec::new();
+        let mut names = std::collections::HashSet::new();
 
         while !self.at_end() && self.peek() != Some(&Token::RightParen) {
             let is_consume = if self.peek_is_consume_param_modifier() {
@@ -885,6 +886,8 @@ impl Parser<'_> {
                 break;
             }
 
+            self.check_parameter_name(&mut names, name, &name_span);
+
             if !self.eat(&Token::Colon) {
                 self.error(format!(
                     "expected ':' and type annotation for parameter '{name}'"
@@ -912,6 +915,24 @@ impl Parser<'_> {
         }
 
         params
+    }
+
+    /// A `_` parameter takes its argument without naming it, and `_` is
+    /// never read as a value, so it may repeat; every other name binds once.
+    fn check_parameter_name(
+        &mut self,
+        names: &mut std::collections::HashSet<Ident>,
+        name: Ident,
+        span: &Span,
+    ) {
+        if name.name != sym::UNDERSCORE && !names.insert(name) {
+            self.error_at_with_kind_and_hint(
+                format!("duplicate parameter `{name}`"),
+                span.clone(),
+                "give each parameter a distinct name",
+                ParseDiagnosticKind::DuplicateParameter,
+            );
+        }
     }
 
     /// Recognise and consume a `consume self` receiver at the current

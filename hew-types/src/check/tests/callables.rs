@@ -161,6 +161,39 @@ fn zero_argument_function_item_remains_a_callable_value() {
 }
 
 #[test]
+fn generic_snapshots_check_the_bound_and_the_concrete_capture_class() {
+    let store = "fn apply<T>(f: fn() -> T) -> T { f() }\n\
+                 actor Store<T: Clone> { let value: T; fn get() -> T { value }\n\
+                     receive fn snapshot() -> T { apply(|| get()) }\n\
+                     receive fn nested() -> T { apply(|| apply(|| value)) } }\n\
+                 fn main() { let store = spawn Store { value: \"owned\" }; }";
+    let checked = check_source(store);
+    assert!(checked.errors.is_empty(), "{:?}", checked.errors);
+    let unbounded = check_source(&store.replace("Store<T: Clone>", "Store<T>"));
+    assert!(
+        unbounded.errors.iter().any(|error| matches!(
+            error.kind,
+            TypeErrorKind::ClosureExplicitMoveRequired { .. }
+        )),
+        "{:?}",
+        unbounded.errors
+    );
+    // Rc supplies an explicit retain operation, but it stays affine.
+    let affine = check_source(
+        "fn capture<T: Clone>(consume value: T) { let f = || value; }\n\
+         fn main() { capture(Rc.new(3)); }",
+    );
+    assert!(
+        affine.errors.iter().any(|error| matches!(
+            &error.kind,
+            TypeErrorKind::ClosureExplicitMoveRequired { ty, .. } if ty == "Rc<i64>"
+        )),
+        "{:?}",
+        affine.errors
+    );
+}
+
+#[test]
 fn resource_capture_requires_move_and_body_consumption_requires_once() {
     let declarations = "#[resource]\ntype Socket {\n    fd: i64;\n}\n\nimpl Socket {\n    fn close(consume self) {}\n    fn take(consume self) -> i64 {\n        self.fd\n    }\n}\n";
     let output = check_source(&format!(
@@ -1599,4 +1632,30 @@ fn extern_function_values_require_the_same_unsafe_authority_as_calls() {
     );
     let output = check_source("extern \"C\" { fn foreign_number() -> i64; } fn main() { let read: fn() -> i64 = unsafe { foreign_number }; }");
     assert!(output.errors.is_empty(), "{:#?}", output.errors);
+}
+
+#[test]
+fn calling_an_unsettled_closure_parameter_asks_for_its_type() {
+    for (source, at) in [
+        ("fn main() { let f = |x| x(x); }", "x(x)"),
+        (
+            "fn main() { let f = |x| x(1); println(f(|n: i64| n + 1)); }",
+            "x(1)",
+        ),
+    ] {
+        let output = check_source(source);
+        let start = source.find(at).expect("callee");
+        assert_eq!(output.errors.len(), 1, "{source}: {:?}", output.errors);
+        let error = &output.errors[0];
+        assert_eq!(error.kind, TypeErrorKind::InferenceFailed, "{source}");
+        assert_eq!(error.span, start..start + 1, "{source}");
+        assert!(error.message.contains("parameter `x`"), "{}", error.message);
+    }
+}
+
+#[test]
+fn a_closure_whose_body_was_refused_adds_no_never_type_error() {
+    let output = check_source("fn main() { let f = |x: i64| nothere(x); println(f(1)); }");
+    assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
+    assert_eq!(output.errors[0].kind, TypeErrorKind::UndefinedFunction);
 }

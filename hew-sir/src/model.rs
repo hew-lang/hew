@@ -136,7 +136,8 @@ pub enum Provenance {
 /// path owns diagnostic attribution instead of borrowing it from a legacy
 /// lowered function template.  The variants deliberately match the proven
 /// attribution model in HIR: absence is `Unknown`, never an inferred root.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+/// The order puts the root unit first, so reports read root file first.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum FunctionSourceOrigin {
     RootUnit,
     Foreign(String),
@@ -335,6 +336,24 @@ pub struct SemFunction {
 }
 
 impl SemFunction {
+    /// Types of the SSA definitions in this function, including edge results.
+    pub(crate) fn value_types(&self) -> BTreeMap<ValueId, &ResolvedTy> {
+        let mut types: BTreeMap<_, _> = self.params.iter().map(|p| (p.value, &p.ty)).collect();
+        for block in &self.blocks {
+            types.extend(block.args.iter().map(|arg| (arg.value, &arg.ty)));
+            types.extend(
+                block
+                    .ops
+                    .iter()
+                    .flat_map(|op| op.results.iter().map(|result| (result.id, &result.ty))),
+            );
+            block.terminator.visit_results(|result| {
+                types.insert(result.id, &result.ty);
+            });
+        }
+        types
+    }
+
     /// The binding a §1.6 diagnostic should name for `value`: the most recent
     /// one, because a later `let` shadows an earlier name for the same value.
     #[must_use]
@@ -2126,15 +2145,17 @@ pub enum SemTerminator {
         normal: Edge,
         failure: Edge,
     },
-    /// Pop the pending action and park the optional active fault before entry.
+    /// Park the optional active fault for a bounded cleanup body. `defer`
+    /// names the source action it runs, which entry pops from the pending
+    /// actions, or none for a compiler-made body such as a receiver handback.
     EnterDefer {
-        defer: DeferId,
+        defer: Option<DeferId>,
         park: FaultParkId,
         body: Edge,
     },
     /// Combine owned faults after body-local cleanup, then continue the drain.
     FinishDefer {
-        defer: DeferId,
+        defer: Option<DeferId>,
         park: FaultParkId,
         next: Edge,
     },

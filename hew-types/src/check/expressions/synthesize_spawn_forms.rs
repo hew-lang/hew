@@ -265,21 +265,38 @@ impl Checker {
             }
         }
         let resolved = self.normalize_for_use(&obj_ty);
-        if matches!(&resolved, Ty::Named { head, .. }
+        if matches!(resolved, Ty::Var(_)) {
+            return self.defer_numeric_field(&resolved, field, field_span, span);
+        }
+        self.field_of_resolved_value(&resolved, field, field_span, span)
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "supplies tuple, builtin, nominal and supervisor field semantics"
+    )]
+    pub(in crate::check) fn field_of_resolved_value(
+        &mut self,
+        resolved: &Ty,
+        field: &str,
+        field_span: Option<&Span>,
+        span: &Span,
+    ) -> Ty {
+        if matches!(resolved, Ty::Named { head, .. }
             if (field == "request" && *head == crate::KnownDecl::Call.head())
                 || (field == "response" && *head == crate::KnownDecl::Outcome.head()))
         {
-            if let Ok(ty) = crate::ResolvedTy::from_ty(&resolved) {
+            if let Ok(ty) = crate::ResolvedTy::from_ty(resolved) {
                 if let Some(fields) = crate::actor_protocol::interceptor_fields(&self.defs, &ty) {
                     return fields[0].1.to_ty();
                 }
             }
         }
 
-        if self.reject_sealed_delivery_access(&resolved, span) {
+        if self.reject_sealed_delivery_access(resolved, span) {
             return Ty::Error;
         }
-        match &resolved {
+        match resolved {
             // `Range<T>` exposes its bounds as `start`/`end`. It carries no
             // `TypeDef` (it is a compiler builtin, not a user declaration), so
             // the two fields resolve straight from the type's own argument
@@ -468,7 +485,7 @@ impl Checker {
                 }
             }
             _ => {
-                if resolved != Ty::Error {
+                if *resolved != Ty::Error {
                     self.report_error(
                         TypeErrorKind::UndefinedField,
                         span,
@@ -518,6 +535,7 @@ impl Checker {
 
         let scrutinee_place = self.expr_place(&scrutinee.0);
         let scrutinee_loan = self.collection_borrow_origin(&scrutinee.0, &scrutinee.1);
+        self.record_scrutinee_take(scrutinee, scrutinee_ty, scrutinee_loan.as_ref());
         // If the enclosing context supplies a concrete expected type (e.g. the
         // function's declared return type), pre-seed result_ty so every arm body
         // is checked with check_against rather than having the first arm's
@@ -825,11 +843,15 @@ impl Checker {
         is_fork_body: bool,
     ) -> Ty {
         let key = SpanKey::in_module(span, self.current_module_idx);
+        if self.in_generator && self.current_actor_type.is_some() {
+            self.record_generator_callback(span);
+        }
         let owner = super::effects::EffectBody::Closure(key.clone());
         if is_fork_body || is_actor_body {
             self.record_constructed_effect_body(&owner);
         }
         self.effect_graph.bodies.entry(owner.clone()).or_default();
+        let capture_owner = self.current_callable_declaration();
         let previous = self.effect_graph.current_body.replace(owner);
         let result = self.check_lambda_body(
             is_move,
@@ -841,6 +863,7 @@ impl Checker {
             span,
             is_actor_body,
             is_fork_body,
+            capture_owner,
         );
         self.record_task_return(body);
         self.effect_graph.current_body = previous;
@@ -863,6 +886,7 @@ impl Checker {
         span: &Span,
         is_actor_body: bool,
         is_fork_body: bool,
+        capture_owner: Option<crate::DefId>,
     ) -> Ty {
         let body_environment = self.env.closure_environment();
         let outer_environment = std::mem::replace(&mut self.env, body_environment);
@@ -1132,6 +1156,7 @@ impl Checker {
             is_move,
             span,
             is_fork_body,
+            capture_owner,
         );
         let capabilities = self.closure_capabilities(&capture_facts);
         self.record_once_capture_cleanup(
@@ -1156,7 +1181,10 @@ impl Checker {
                     .binding_name_by_id(fact.binding_id)
                     .map(|(name, _)| *name);
                 if name
-                    .and_then(|name| self.env.lookup_with_depth(name))
+                    .and_then(|name| {
+                        self.env
+                            .lookup_binding_with_depth(name, Some(fact.binding_id))
+                    })
                     .is_some_and(|(binding_depth, _)| binding_depth < depth)
                 {
                     self.lambda_capture_facts.push(fact.clone());

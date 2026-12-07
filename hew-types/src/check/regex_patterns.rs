@@ -1,7 +1,8 @@
 //! Named regex groups introduce lexical bindings in their match arm.
 
 use super::{
-    ArmResolution, Checker, PatternKind, PayloadBinding, Span, SpanKey, Ty, TypeErrorKind,
+    ArmResolution, Checker, PatternKind, PayloadBinding, ScrutineeRead, Span, SpanKey, Ty,
+    TypeErrorKind,
 };
 
 impl Checker {
@@ -89,6 +90,7 @@ impl Checker {
                 variant_match: None,
                 payload_bindings,
                 payload_variant_patterns: Vec::new(),
+                scrutinee_read: ScrutineeRead::Value,
             },
         );
     }

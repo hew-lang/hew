@@ -54,9 +54,9 @@ pub use lifetime::{CleanupMode, LeafContents, PlaceLifetimes};
 pub use lower::{
     lower_analyzed_module_with_roots, lower_module, lower_module_with_demand,
     lower_module_with_roots, LoweredModule, SirLoweringDemand, SirLoweringStatus,
-    SirRootSelectionError, SirSourceStatus,
+    SirRootSelectionError, SirSourceRefusal, SirSourceStatus,
 };
-pub use lower_error::{SirLoweringError, SirOwnershipError};
+pub use lower_error::{SirLoweringError, SirOwnershipError, SirRefusalNote};
 pub use managed_storage::{
     managed_array_payload, managed_callable_carrier, managed_generator_payload, managed_slot,
     managed_slot_is_plain, managed_storage_shape, managed_variant_payload, ManagedHandleKind,
@@ -88,7 +88,8 @@ pub use ownership::{
 };
 pub use projection::{place_plan, AggregateProjection, AggregateProjectionStep, PlacePlan};
 pub use resource::{
-    verify_resource_release, ExternSignature, ResourceCarrier, ResourceExtern, ResourceRelease,
+    semantic_release_dependencies, verify_resource_release, ExternSignature, ReleaseGraph,
+    ResourceCarrier, ResourceExtern, ResourceRelease,
 };
 pub use supervisor::{
     SemRestartPolicy, SemRestartStrategy, SemStopDeadline, SemSupervisedRole, SemSupervisor,

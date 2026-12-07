@@ -1,8 +1,8 @@
 //! Binding-resolved callable construction and invocation contracts.
 
 use super::{
-    Checker, ClosureCaptureFact, Expr, FnSig, HashMap, HashSet, MarkerTrait, ResolvedTy, Span,
-    Spanned, Ty, TypeError, TypeErrorKind,
+    Checker, ClosureCaptureFact, Expr, FnSig, HashMap, MarkerTrait, ResolvedTy, ScrutineeRead,
+    Span, Spanned, Ty, TypeDefKind, TypeError, TypeErrorKind,
 };
 use crate::env::TypeEnv;
 use crate::{
@@ -10,6 +10,13 @@ use crate::{
     ClosureCaptureConsumption,
 };
 use hew_parser::ast::Ident;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SnapshotSupport {
+    Proven,
+    CheckInstance,
+    Unavailable,
+}
 
 impl Checker {
     /// Check structural actor operands after destination and later-call
@@ -341,6 +348,9 @@ impl Checker {
     /// value: binding reads through the loan and takes nothing out of the
     /// place, while a later consuming use of a binder is refused as a
     /// consumption of the loan.
+    ///
+    /// An enum held in a place is borrowed to test it: the pattern's own
+    /// variant node takes the place only when it binds a payload by value.
     pub(super) fn bind_scrutinee_pattern(
         &mut self,
         pattern: &Spanned<hew_parser::ast::Pattern>,
@@ -349,7 +359,11 @@ impl Checker {
         place: Option<(hew_parser::ast::Ident, crate::env::PlacePath)>,
         loan: Option<Span>,
     ) {
-        self.pattern_place = if loan.is_some() { None } else { place };
+        let place = if loan.is_some() { None } else { place };
+        if place.is_some() && self.borrows_variant_place(ty) {
+            self.mark_arm_reads(&pattern.0, &pattern.1, ScrutineeRead::Borrow);
+        }
+        self.pattern_place = place;
         self.bind_pattern(&pattern.0, ty, is_mutable, &pattern.1);
         self.pattern_place = None;
         let Some(loan) = loan else {
@@ -375,6 +389,128 @@ impl Checker {
         }
     }
 
+    /// A pattern over a value kept whole that is not an enum - a resource or
+    /// another record whose fields are not places of their own - takes the
+    /// value out of the place it names once, before any arm, since the
+    /// pattern takes it apart. A tuple or plain record is read in place and
+    /// gives up only the fields its binders take, and an enum is borrowed to
+    /// test it (`bind_scrutinee_pattern`). A scrutinee read through a loan
+    /// gives up nothing: a collection element, a borrowed parameter or
+    /// receiver, an actor state field or a closure capture.
+    pub(super) fn record_scrutinee_take(
+        &mut self,
+        scrutinee: &Spanned<Expr>,
+        ty: &Ty,
+        loan: Option<&Span>,
+    ) {
+        if loan.is_some() {
+            return;
+        }
+        let Some((root, path)) = self.expr_place(&scrutinee.0) else {
+            return;
+        };
+        let ty = self.subst.resolve(ty);
+        // A machine with no copy is refused where a step stages it, naming
+        // the payload at fault; its generated step matches the staged copy.
+        if !self.place_read_transfers_ownership(&ty)
+            || self.has_independent_fields(&ty)
+            || self.is_variant_ty(&ty)
+            || self.is_machine_ty(&ty)
+        {
+            return;
+        }
+        if !self.owns_scrutinee_place(root, &path) {
+            return;
+        }
+        if path.is_empty() {
+            self.move_binding(root, &scrutinee.1);
+        } else {
+            self.move_place(root, path, &scrutinee.1);
+        }
+    }
+
+    /// Whether `ty` is an enum: `Option`, `Result` or a declared enum. A
+    /// machine is not one: a step matches the staged copy it works on.
+    pub(super) fn is_variant_ty(&self, ty: &Ty) -> bool {
+        ty.as_option().is_some()
+            || ty.as_result().is_some()
+            || (!self.is_machine_ty(ty)
+                && self
+                    .ty_type_def(ty)
+                    .is_some_and(|definition| definition.kind == TypeDefKind::Enum))
+    }
+
+    fn is_machine_ty(&self, ty: &Ty) -> bool {
+        ty.head()
+            .and_then(crate::TypeHead::nominal)
+            .is_some_and(|nominal| {
+                self.defs.kind(nominal.declaration()) == crate::DeclarationKind::Machine
+            })
+    }
+
+    /// Whether a match over an enum in a place borrows that place: when
+    /// reading it could transfer ownership, in this body or in an
+    /// instantiation of it. An enum with a copy is read whole as before.
+    fn borrows_variant_place(&self, ty: &Ty) -> bool {
+        let ty = self.subst.resolve(ty);
+        self.is_variant_ty(&ty)
+            && (self.place_read_transfers_ownership(&ty) || ty.has_type_parameters())
+    }
+
+    /// Whether a value of `ty` bound out of a payload may own it: it has no
+    /// copy here, or in some instantiation of this body.
+    pub(super) fn binder_may_own(&self, ty: &Ty) -> bool {
+        let ty = self.subst.resolve(ty);
+        self.place_read_transfers_ownership(&ty) || ty.has_type_parameters()
+    }
+
+    /// Whether this body owns the place `root.path` names, so an arm may take
+    /// it: not a borrowed receiver or parameter or a closure capture. Over
+    /// those the arm's names read through the loan. An actor state field is
+    /// owned by its handler like a local (D634(4)); a take leaves it empty
+    /// until the arm refills it.
+    pub(super) fn owns_scrutinee_place(
+        &self,
+        root: hew_parser::ast::Ident,
+        path: &[String],
+    ) -> bool {
+        let Some(binding) = self.env.lookup_ref(root) else {
+            return false;
+        };
+        let borrowed_receiver = binding.is_receiver()
+            && !binding.is_mutable
+            && binding.parameter_ownership == crate::env::ParameterOwnership::Borrow;
+        !(borrowed_receiver
+            || self.is_current_closure_capture(root)
+            || self.env.place_borrows_parameter(root, path))
+    }
+
+    /// Record how each arm leaf of `pattern` reads a borrowed scrutinee. An
+    /// or-pattern's alternatives are the leaves, each lowered as its own arm.
+    /// A take only upgrades a leaf already borrowing: a node that is not an
+    /// arm leaf has no read of its own.
+    pub(super) fn mark_arm_reads(
+        &mut self,
+        pattern: &hew_parser::ast::Pattern,
+        span: &Span,
+        read: ScrutineeRead,
+    ) {
+        if let hew_parser::ast::Pattern::Or(alternatives) = pattern {
+            for (alternative, alternative_span) in alternatives {
+                self.mark_arm_reads(alternative, alternative_span, read);
+            }
+            return;
+        }
+        let key = super::SpanKey::in_module(span, self.current_module_idx);
+        if read == ScrutineeRead::Take {
+            if let Some(leaf) = self.pattern_reads.get_mut(&key) {
+                *leaf = read;
+            }
+        } else {
+            self.pattern_reads.insert(key, read);
+        }
+    }
+
     /// A pattern binder takes one field out of the place it destructures.
     /// Same class facts and same refusals as the projected `let` that spells
     /// the transfer out (`let t = booking.ticket`), so the two agree on what
@@ -395,9 +531,9 @@ impl Checker {
         // A binder over the whole scrutinee (`whole => ...`) takes the root
         // itself, not a strict sub-place of it.
         if path.is_empty() {
-            self.env.mark_moved(root, span.clone());
+            self.move_binding(root, span);
         } else {
-            self.env.mark_place_moved(root, path, span.clone());
+            self.move_place(root, path, span);
         }
     }
 
@@ -440,8 +576,13 @@ impl Checker {
             self.expect_type(&inferred, &result, &body.1);
         }
         let Some(error) = self.current_failure_edge.clone() else {
+            // An exit already refused is not one that never produces a value.
             return if result == Ty::Never {
-                result
+                if refused_exit {
+                    Ty::Error
+                } else {
+                    result
+                }
             } else {
                 self.subst.resolve(&inferred)
             };
@@ -520,13 +661,27 @@ impl Checker {
         is_move: bool,
         span: &Span,
         is_fork_body: bool,
+        capture_owner: Option<crate::DefId>,
     ) -> Vec<ClosureCaptureFact> {
-        let mut seen = HashSet::new();
-        let mut captures = Vec::new();
-        for mut fact in facts {
-            if !seen.insert(fact.binding_id) {
-                continue;
+        // Acquisition depends on whether the source names a field anywhere in
+        // the closure. Preserve the descriptor order of the first use.
+        let mut fields: indexmap::IndexMap<_, ClosureCaptureFact> = indexmap::IndexMap::new();
+        for fact in facts {
+            match fields.entry(fact.binding_id) {
+                indexmap::map::Entry::Vacant(slot) => {
+                    slot.insert(fact);
+                }
+                indexmap::map::Entry::Occupied(mut slot)
+                    if slot.get().implicit_actor_method.is_some()
+                        && fact.implicit_actor_method.is_none() =>
+                {
+                    slot.insert(fact);
+                }
+                indexmap::map::Entry::Occupied(_) => {}
             }
+        }
+        let mut captures = Vec::with_capacity(fields.len());
+        for mut fact in fields.into_values() {
             fact.value_candidates = self
                 .env
                 .value_candidates(fact.binding_id)
@@ -536,7 +691,13 @@ impl Checker {
             let fork_snapshot = is_fork_body
                 && !matches!(fact.ty, Ty::Borrow { .. })
                 && self.parameter_has_independent_clone(&fact.ty);
-            fact.acquisition = if is_move && !fork_snapshot {
+            // Copy preserves the source owner, including handles acquired by
+            // retain and a generic parameter with a checked Copy bound.
+            let moving = is_move
+                && !fork_snapshot
+                && fact.implicit_actor_method.is_none()
+                && !self.type_has_marker(&fact.ty, MarkerTrait::Copy);
+            fact.acquisition = if moving {
                 ClosureCaptureAcquisition::Move
             } else {
                 ClosureCaptureAcquisition::Snapshot
@@ -559,54 +720,72 @@ impl Checker {
             };
             fact.is_send = self.registry.implements_marker(&fact.ty, MarkerTrait::Send);
             fact.is_sync = self.registry.is_sync(&fact.ty);
-            let is_copy = self.registry.implements_marker(&fact.ty, MarkerTrait::Copy);
-            if is_move && !fork_snapshot {
-                if !is_copy
-                    && !self.reject_borrowed_consumption(&Expr::Ident(Ident::new(&fact.name)), span)
-                {
-                    // The move into the closure is this capture's use in the
-                    // enclosing body; the body's own reads ran in the closure's
-                    // environment, outside the enclosing loops.
-                    self.env
-                        .note_loop_use(Ident::new(&fact.name), &[], span, false);
-                    self.env.mark_moved(Ident::new(&fact.name), span.clone());
+            let snapshot = self.capture_snapshot_support(&fact.ty);
+            // Acquiring the capture, by move or by snapshot, is its use in the
+            // enclosing body; the body's own reads ran in the closure's
+            // environment, outside the enclosing loops and deferred bodies.
+            self.env.note_use_by_id(
+                fact.binding_id,
+                &[],
+                span,
+                crate::env::PlaceUse::Read {
+                    projection_base: false,
+                },
+            );
+            if moving {
+                if !self.reject_borrowed_consumption(&Expr::Ident(Ident::new(&fact.name)), span) {
+                    self.move_binding(Ident::new(&fact.name), span);
                 }
-            } else if fact.ty.has_inference_var() {
-                self.record_generic_requirement(
+            } else if fact.ty.has_inference_var() || snapshot == SnapshotSupport::CheckInstance {
+                self.record_owned_generic_requirement(
+                    capture_owner,
                     super::types::GenericRequirementKind::CaptureSnapshot {
                         root: fact.name.clone(),
+                        method: fact.implicit_actor_method,
                     },
                     &fact.ty,
                     &fact.use_span,
                 );
-            } else if !self.capture_is_cloneable(&fact.ty) && !matches!(fact.ty, Ty::Error) {
-                // `move` transfers an owner into the closure, so a borrowed
-                // parameter needs one first. Name both steps rather than
-                // sending the programmer back for a second diagnostic.
-                let mut suggestions = vec![format!(
-                    "write `move ||` to transfer `{}` into the closure",
-                    fact.name
-                )];
-                if self
-                    .env
-                    .place_borrows_parameter(Ident::new(&fact.name), &[])
-                {
-                    suggestions.push(format!(
-                        "`{}` is a borrowed parameter with no owner to move; declare it `consume {}: {}`",
-                        fact.name, fact.name, fact.ty.user_facing()
-                    ));
+            } else if snapshot == SnapshotSupport::Unavailable && !matches!(fact.ty, Ty::Error) {
+                if fact.implicit_actor_method.is_some() {
+                    self.missing_callback_snapshot(&fact.use_span, &fact.name);
+                } else {
+                    self.report_unsnapshotable_capture(&fact);
                 }
-                self.report_error_with_suggestions(
-                    TypeErrorKind::ClosureExplicitMoveRequired {
-                        name: fact.name.clone(), ty: fact.ty.user_facing().to_string(),
-                    }, &fact.use_span,
-                    format!("capture `{}` has no independent snapshot operation; use `move` to transfer it into the closure", fact.name),
-                    suggestions,
-                );
             }
             captures.push(fact);
         }
         captures
+    }
+
+    fn report_unsnapshotable_capture(&mut self, fact: &ClosureCaptureFact) {
+        // `move` transfers an owner into the closure, so a borrowed
+        // parameter needs one first. Name both steps rather than
+        // sending the programmer back for a second diagnostic.
+        let mut suggestions = vec![format!(
+            "write `move ||` to transfer `{}` into the closure",
+            fact.name
+        )];
+        if self
+            .env
+            .place_borrows_parameter(Ident::new(&fact.name), &[])
+        {
+            suggestions.push(format!(
+                "`{}` is a borrowed parameter with no owner to move; declare it `consume {}: {}`",
+                fact.name,
+                fact.name,
+                fact.ty.user_facing()
+            ));
+        }
+        self.report_error_with_suggestions(
+            TypeErrorKind::ClosureExplicitMoveRequired {
+                name: fact.name.clone(),
+                ty: fact.ty.user_facing().to_string(),
+            },
+            &fact.use_span,
+            format!("capture `{}` has no independent snapshot operation; use `move` to transfer it into the closure", fact.name),
+            suggestions,
+        );
     }
 
     pub(super) fn closure_capabilities(
@@ -630,7 +809,15 @@ impl Checker {
             call,
             clone: captures
                 .iter()
-                .all(|fact| self.capture_is_cloneable(&fact.ty)),
+                .all(|fact| match self.capture_snapshot_support(&fact.ty) {
+                    SnapshotSupport::Proven => true,
+                    // A checked snapshot owes this proof at each instantiation.
+                    // A move still admits an affine instance without copying it.
+                    SnapshotSupport::CheckInstance => {
+                        fact.acquisition == ClosureCaptureAcquisition::Snapshot
+                    }
+                    SnapshotSupport::Unavailable => false,
+                }),
             suspends: false,
         }
     }
@@ -779,29 +966,46 @@ impl Checker {
     }
 
     pub(super) fn capture_is_cloneable(&self, ty: &Ty) -> bool {
-        // An actor handle's copy proof does not depend on its state arguments.
-        if matches!(
-            ty,
-            Ty::Named {
-                head: crate::TypeHead::Actor(_),
-                ..
-            }
-        ) {
-            return self.registry.implements_marker(ty, MarkerTrait::Copy);
+        self.capture_snapshot_support(ty) == SnapshotSupport::Proven
+    }
+
+    fn capture_snapshot_support(&self, ty: &Ty) -> SnapshotSupport {
+        use crate::value_class::{ClassContext, ClassError, ValueClass};
+        // Copying an actor handle copies its identity, even when an associated
+        // type in the actor's state parameters is still abstract.
+        if ty.head().is_some_and(crate::TypeHead::is_actor) {
+            return if self.registry.implements_marker(ty, MarkerTrait::Copy) {
+                SnapshotSupport::Proven
+            } else {
+                SnapshotSupport::Unavailable
+            };
         }
         let Ok(resolved) = ResolvedTy::from_ty(&ty.materialize_literal_defaults()) else {
-            return false;
+            return SnapshotSupport::Unavailable;
         };
         let declarations = self.class_declarations();
-        let context = crate::value_class::ClassContext::new(&declarations);
-        matches!(
-            crate::value_class::ValueClass::of_ty(&resolved, &context),
-            Ok(crate::value_class::ValueClass::BitCopy
-                | crate::value_class::ValueClass::CowValue
-                | crate::value_class::ValueClass::PersistentShare
-                | crate::value_class::ValueClass::View)
-        ) && (self.registry.implements_marker(ty, MarkerTrait::Copy)
-            || self.registry.implements_marker(ty, MarkerTrait::Clone))
+        match ValueClass::of_ty(&resolved, &ClassContext::new(&declarations)) {
+            Ok(
+                ValueClass::BitCopy
+                | ValueClass::CowValue
+                | ValueClass::PersistentShare
+                | ValueClass::View,
+            ) if self.registry.implements_marker(ty, MarkerTrait::Copy)
+                || self.registry.implements_marker(ty, MarkerTrait::Clone) =>
+            {
+                SnapshotSupport::Proven
+            }
+            // A Clone bound promises a clone operation. An affine handle may
+            // implement Clone via retain, which is insufficient for an
+            // independent snapshot. Check the concrete class at each use.
+            Err(ClassError::TypeParam { .. })
+                if self.type_has_marker(ty, MarkerTrait::Clone)
+                    || self.type_has_marker(ty, MarkerTrait::Copy) =>
+            {
+                SnapshotSupport::CheckInstance
+            }
+            _ => SnapshotSupport::Unavailable,
+        }
     }
 
     pub(super) fn check_callable_receiver(&mut self, ty: &Ty, callee: &Spanned<Expr>) {
@@ -849,7 +1053,7 @@ impl Checker {
                     }
                     if let Some((root, _)) = place {
                         self.env.discount_mutation_receiver_read(root);
-                        self.env.mark_written(root);
+                        self.mark_binding_written(root, &callee.1);
                     }
                 } else {
                     let error = TypeError::new(

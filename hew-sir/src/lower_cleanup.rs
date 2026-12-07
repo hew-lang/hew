@@ -10,7 +10,7 @@
 //! whose remaining cleanup is the same suffix jumps into the same blocks, and
 //! the cleanup a body emits grows with its owners, not with its fault sites.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::SirLoweringError;
 
@@ -30,14 +30,25 @@ pub(super) enum ExitStep {
     EndLoan(ValueId),
     Destroy(ValueId),
     /// Run a pending defer. `view` is the binding environment its body is
-    /// lowered against: a scalar `var` rebinds to a new value on assignment,
-    /// so the body reads whatever its bindings name at this exit.
+    /// lowered against.
+    ///
+    /// A body that assigns an emptied place initializes it, and one that
+    /// assigns a present place replaces it, so the body is lowered per entry
+    /// state: `seats` is the exit's place state when it began and `after`
+    /// the defers it ran before this one, whose takes and stores carry into
+    /// this body.
     Defer {
         id: DeferId,
         view: Vec<(BindingId, BindingTarget)>,
+        /// Shared by every defer step of one drain plan.
+        seats: std::rc::Rc<super::deferred::SeatState>,
+        after: Vec<DeferId>,
     },
     /// End a local binding's storage, or a deferred actor-state seat (D447).
     EndLifetime(PlaceId),
+    /// Take a `var self` method's receiver from its place for the caller,
+    /// after the body's deferred actions have run, then end the place.
+    HandBackReceiver(PlaceId),
 }
 
 /// Where a fault exit ends once its cleanup has run.
@@ -49,18 +60,27 @@ pub(super) enum ExitEnd {
     Finish(crate::BlockId),
 }
 
-/// The fault cleanup rungs a body has emitted: `(step, next rung)` to the
+/// The fault cleanup rungs a body has emitted: `(next rung, step)` to the
 /// rung's block. A rung's block runs the step and continues at the next rung.
+/// The next rung leads the key: it tells most rungs apart without comparing
+/// the steps' seat states.
 #[derive(Default)]
 pub(super) struct CleanupLadder {
-    rungs: BTreeMap<(ExitStep, crate::BlockId), crate::BlockId>,
+    rungs: BTreeMap<(crate::BlockId, ExitStep), crate::BlockId>,
     unwind: Option<crate::BlockId>,
+    /// The seat state each deferred-body rung leaves. Other rungs leave the
+    /// seats as they found them.
+    defer_exits: BTreeMap<crate::BlockId, super::deferred::SeatState>,
 }
 
 /// The ordered releases of a scope drain, and whether its outcome must be
 /// dispatched afterwards.
 pub(super) struct DrainPlan {
     steps: Vec<ExitStep>,
+    /// On a fault drain, the ends of immutable bindings that every path has
+    /// moved out, which run before the drain's defers: see
+    /// [`Builder::plan_scope_drain`].
+    hoisted: Vec<ExitStep>,
     ran_defer: bool,
     may_fault: bool,
 }
@@ -118,16 +138,43 @@ impl Builder<'_, '_> {
     /// Drain the scopes at or above `floor`, innermost first: run each scope's
     /// defers, end the loans taken inside it (a loan is a dependent of what it
     /// borrows), then end its bindings in reverse declaration order.
-    pub(super) fn plan_scope_drain(&self, floor: usize) -> DrainPlan {
+    ///
+    /// A fault drain (`hoist`) ends an immutable binding that every path has
+    /// moved out, and that no pending defer can name, before any defer runs:
+    /// it holds nothing, so ending it releases nothing. The fault sites of a
+    /// body then reach its defers with the same seats and the same rungs
+    /// below, and share one copy of each deferred body.
+    pub(super) fn plan_scope_drain(&self, floor: usize, hoist: bool) -> DrainPlan {
         let mut steps = Vec::new();
+        let mut hoisted = Vec::new();
         let mut ran_defer = false;
         let mut may_fault = false;
+        let mut ran = Vec::new();
+        if hoist {
+            let named: BTreeSet<BindingId> = self
+                .defers
+                .iter()
+                .flat_map(|action| action.visible.iter().copied())
+                .collect();
+            for index in (floor..self.scopes.len()).rev() {
+                for binding in self.scopes[index].iter().rev() {
+                    if let Some(place) = self.moved_out_binding(*binding, &named) {
+                        hoisted.push(place);
+                    }
+                }
+            }
+        }
+        let hoisted_set: BTreeSet<PlaceId> = hoisted.iter().copied().collect();
         let mut defers = self.defers.len();
         let mut loans = self.scope_loans.len();
+        let mut seats = None;
         for index in (floor..self.scopes.len()).rev() {
             while defers > 0 && self.defers[defers - 1].floor == index {
                 defers -= 1;
-                steps.push(self.defer_step(&self.defers[defers]));
+                let seats = seats
+                    .get_or_insert_with(|| std::rc::Rc::new(self.seats_after_ends(&hoisted_set)));
+                steps.push(self.defer_step(&self.defers[defers], seats, &ran));
+                ran.push(self.defers[defers].id);
                 ran_defer = true;
             }
             let loan_floor = self
@@ -148,21 +195,68 @@ impl Builder<'_, '_> {
                 let declaration = self.binding_declarations[binding];
                 if let BindingTarget::Place(place) = self.source_bindings[declaration].target {
                     let decl = &self.places[place.0 as usize];
-                    if decl.origin == PlaceOrigin::Local {
+                    if self.is_handed_back_receiver(*binding) {
                         may_fault |= self.release_may_fault(&decl.ty);
-                        steps.push(ExitStep::EndLifetime(place));
+                        steps.push(ExitStep::HandBackReceiver(place));
+                    } else if decl.origin == PlaceOrigin::Local {
+                        may_fault |= self.release_may_fault(&decl.ty);
+                        if !hoisted_set.contains(&place) {
+                            steps.push(ExitStep::EndLifetime(place));
+                        }
                     }
                 }
             }
         }
         DrainPlan {
             steps,
+            hoisted: hoisted.into_iter().map(ExitStep::EndLifetime).collect(),
             ran_defer,
             may_fault,
         }
     }
 
-    fn defer_step(&self, action: &super::deferred::PendingDefer) -> ExitStep {
+    /// The local of an immutable `binding` that every path here has moved
+    /// out, unless a pending defer can name it (`named`).
+    fn moved_out_binding(
+        &self,
+        binding: BindingId,
+        named: &BTreeSet<BindingId>,
+    ) -> Option<PlaceId> {
+        let declaration = &self.source_bindings[self.binding_declarations[&binding]];
+        let BindingTarget::Place(place) = declaration.target else {
+            return None;
+        };
+        (!declaration.mutable
+            && self.places[place.0 as usize].origin == PlaceOrigin::Local
+            && !self.is_handed_back_receiver(binding)
+            && self.seats.empty.contains(&place)
+            && !self.seats.unsettled.contains_key(&place)
+            && !named.contains(&binding))
+        .then_some(place)
+    }
+
+    /// The seat state once the `ended` locals have ended, as following their
+    /// `EndLifetime` operations leaves it: nothing within them is tracked.
+    fn seats_after_ends(&self, ended: &BTreeSet<PlaceId>) -> super::deferred::SeatState {
+        let kept = |place: &PlaceId| {
+            self.tracked_root(*place)
+                .is_none_or(|root| !ended.contains(&root))
+        };
+        let mut seats = self.seats.clone();
+        if !ended.is_empty() {
+            seats.maybe_empty.retain(kept);
+            seats.empty.retain(kept);
+            seats.unsettled.retain(|place, _| kept(place));
+        }
+        seats
+    }
+
+    fn defer_step(
+        &self,
+        action: &super::deferred::PendingDefer,
+        seats: &std::rc::Rc<super::deferred::SeatState>,
+        after: &[DeferId],
+    ) -> ExitStep {
         ExitStep::Defer {
             id: action.id,
             view: action
@@ -170,6 +264,8 @@ impl Builder<'_, '_> {
                 .iter()
                 .filter_map(|binding| self.bindings.get(binding).map(|target| (*binding, *target)))
                 .collect(),
+            seats: std::rc::Rc::clone(seats),
+            after: after.to_vec(),
         }
     }
 
@@ -205,12 +301,18 @@ impl Builder<'_, '_> {
                     Provenance::Synthesized,
                 )
             }
-            ExitStep::EndLoan(loan) => self.emit_place_operation(
-                SemOpKind::EndBorrow {
-                    borrow: crate::Operand { value: *loan },
-                },
-                Provenance::Synthesized,
-            ),
+            ExitStep::EndLoan(loan) => {
+                self.emit_place_operation(
+                    SemOpKind::EndBorrow {
+                        borrow: crate::Operand { value: *loan },
+                    },
+                    Provenance::Synthesized,
+                )?;
+                // A later take of the loan's owner on this path, such as a
+                // `var self` receiver handed back, must not end it again.
+                self.ended_loans.insert(*loan);
+                Ok(())
+            }
             ExitStep::Destroy(value) => {
                 self.emit_place_operation(
                     SemOpKind::DestroyValue {
@@ -246,18 +348,69 @@ impl Builder<'_, '_> {
                     Provenance::Synthesized,
                 )
             }
+            ExitStep::HandBackReceiver(place) => self.take_receiver_for_caller(*place),
         }
+    }
+
+    /// Add to `keep` every live owner that a lexical loan still names, so a
+    /// release that runs before the loan's scope ends leaves its parent.
+    pub(super) fn retain_loaned_owners(
+        &self,
+        keep: &mut BTreeMap<ValueId, ResolvedTy>,
+    ) -> Result<(), SirLoweringError> {
+        for loan in &self.scope_loans {
+            if self.live_loans.contains(loan) {
+                if let crate::OwnerRoot::Value(owner) = self.value_borrow_root(*loan)? {
+                    if let Some(ty) = self.owned_live.get(&owner) {
+                        keep.insert(owner, ty.clone());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Release an exit's temporaries, then drain its scopes down to `floor`.
+    /// An owner that a binding's loan still names is released after the
+    /// drain has ended that loan; the scopes are left first, so a failing
+    /// release does not end their bindings again.
+    pub(super) fn drain_exit(
+        &mut self,
+        floor: usize,
+        preserved: &BTreeMap<ValueId, ResolvedTy>,
+    ) -> Result<(), SirLoweringError> {
+        let mut retained = preserved.clone();
+        self.retain_loaned_owners(&mut retained)?;
+        self.destroy_live_since(&retained)?;
+        self.end_scopes(floor)?;
+        if retained.len() > preserved.len() {
+            while self.scopes.len() > floor {
+                self.leave_scope();
+            }
+            self.destroy_live_since(preserved)?;
+        }
+        Ok(())
     }
 
     /// Emit an exit's scope drain inline, without changing the declaration
     /// context used to generate another successor. A failed drain escalates
     /// through the enclosing cleanup boundary instead of resuming the exit.
     pub(super) fn end_scopes(&mut self, floor: usize) -> Result<(), SirLoweringError> {
-        let plan = self.plan_scope_drain(floor);
-        let previous_draining = self.cleanup_draining;
-        self.cleanup_draining = true;
+        let plan = self.plan_scope_drain(floor, false);
+        let entry = if self.cleanup_may_fail {
+            super::Drain::FaultPending
+        } else {
+            super::Drain::Clean
+        };
+        let previous_drain = std::mem::replace(&mut self.drain, entry);
         for step in &plan.steps {
             self.emit_exit_step(step, false)?;
+            if let ExitStep::EndLifetime(place) | ExitStep::HandBackReceiver(place) = step {
+                let ty = self.places[place.0 as usize].ty.clone();
+                if self.release_may_fault(&ty) {
+                    self.drain = super::Drain::FaultPending;
+                }
+            }
         }
         let loan_floor = self
             .scope_loan_floors
@@ -266,7 +419,7 @@ impl Builder<'_, '_> {
             .unwrap_or(self.scope_loans.len())
             .min(self.scope_loans.len());
         self.scope_loans.truncate(loan_floor);
-        self.cleanup_draining = previous_draining;
+        self.drain = previous_drain;
         self.cleanup_may_fail |= plan.may_fault;
         if plan.ran_defer || self.cleanup_may_fail {
             self.cleanup_may_fail = false;
@@ -284,6 +437,7 @@ impl Builder<'_, '_> {
             self.finish_fault_exit()?;
             self.restore_control_state(&saved);
             self.current = normal;
+            self.settle_clean_seats();
         }
         Ok(())
     }
@@ -301,17 +455,11 @@ impl Builder<'_, '_> {
         // temporary collection snapshot. Keep that parent until its scope's
         // defers and dependent loans have finished.
         let mut retained = preserved.clone();
-        for loan in &self.scope_loans {
-            if self.live_loans.contains(loan) {
-                if let crate::OwnerRoot::Value(owner) = self.value_borrow_root(*loan)? {
-                    if let Some(ty) = self.owned_live.get(&owner) {
-                        retained.insert(owner, ty.clone());
-                    }
-                }
-            }
-        }
+        self.retain_loaned_owners(&mut retained)?;
         let mut steps = self.plan_destroys(&retained);
-        steps.extend(self.plan_scope_drain(floor).steps);
+        let drain = self.plan_scope_drain(floor, true);
+        steps.extend(drain.hoisted);
+        steps.extend(drain.steps);
         steps.extend(
             retained
                 .keys()
@@ -334,22 +482,24 @@ impl Builder<'_, '_> {
 
     /// Emit `steps` as rungs of the body's cleanup ladder ending at `end`,
     /// reusing every rung whose step and remaining cleanup were already
-    /// emitted, and return the first rung. New rungs are emitted top-down
-    /// from the current lexical state, which each step advances; once a rung
-    /// exists, so does everything below it.
+    /// emitted, and return the first rung with the seat state the ladder
+    /// reaches `end` with. New rungs are emitted top-down from the current
+    /// lexical state, which each step advances; once a rung exists, so does
+    /// everything below it.
     pub(super) fn enter_cleanup_ladder(
         &mut self,
         steps: &[ExitStep],
         end: ExitEnd,
-    ) -> Result<crate::BlockId, SirLoweringError> {
+    ) -> Result<(crate::BlockId, super::deferred::SeatState), SirLoweringError> {
         let site = self.current_site.take();
+        let mut seats = self.seat_state();
         let bottom = match end {
             ExitEnd::Finish(block) => block,
             ExitEnd::Unwind => self.unwind_block()?,
         };
         let mut rungs = vec![(bottom, false); steps.len() + 1];
         for (index, step) in steps.iter().enumerate().rev() {
-            let key = (step.clone(), rungs[index + 1].0);
+            let key = (rungs[index + 1].0, step.clone());
             rungs[index] = if let Some(&block) = self.cleanup_ladder.rungs.get(&key) {
                 (block, false)
             } else {
@@ -365,10 +515,21 @@ impl Builder<'_, '_> {
             }
             self.current = block;
             self.emit_exit_step(step, true)?;
+            if matches!(step, ExitStep::Defer { .. }) {
+                self.cleanup_ladder
+                    .defer_exits
+                    .insert(block, self.seat_state());
+            }
             self.set_terminator(SemTerminator::Goto(edge(rungs[index + 1].0)))?;
         }
+        if let Some(index) = steps
+            .iter()
+            .rposition(|step| matches!(step, ExitStep::Defer { .. }))
+        {
+            seats.clone_from(&self.cleanup_ladder.defer_exits[&rungs[index].0]);
+        }
         self.current_site = site;
-        Ok(rungs[0].0)
+        Ok((rungs[0].0, seats))
     }
 
     /// The body's one `resume_unwind`, the bottom of every ladder that

@@ -1,0 +1,10 @@
+[[case]]
+id = "var-self-field-empty-on-some-paths"
+intent = "A `var self` receiver field without a copy may be moved out on some paths and assigned on all of them, for a concrete receiver and in a generic instantiation; the assignment releases the old value only where one is present and every seat closes exactly once."
+source = "cases/var-self-field-empty-on-some-paths.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "close 1\n1\nclose 9\n0\nclose 20\n1\nclose 21\n0\n1\n6\ndone\nclose 22\nclose 9\n"
+exit = 0

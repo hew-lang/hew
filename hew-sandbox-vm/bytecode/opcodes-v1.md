@@ -151,7 +151,8 @@ owned environment; an indirect call uses the selected entry's signature.
 | ---------------- | ----- | -------------------------------- |
 | `register_defer` | —     | `defer`, `scope`, `dependencies` |
 
-`enter_defer` and `finish_defer` are terminators.
+`enter_defer` and `finish_defer` are terminators. Their `defer` is null for a body the compiler makes, such as a
+failing `var self` call handing its element receiver back.
 
 ## Concurrency
 

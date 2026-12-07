@@ -1,0 +1,10 @@
+[[case]]
+id = "literal-num-joins"
+intent = "An open literal meeting a Num parameter takes that parameter in either element or arm order and across optional and mutable values."
+source = "cases/literal-num-joins.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "5\n2\n5\n5\n5\n2\n2\n5\n2.5\n2.5\n2.5\n5\n2.5\n2.5\n"
+exit = 0

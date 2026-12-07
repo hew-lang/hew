@@ -281,7 +281,7 @@ fn compact_unreachable(
         .blocks
         .iter()
         .filter_map(|block| match block.terminator {
-            SemTerminator::EnterDefer { defer, .. } => Some(defer),
+            SemTerminator::EnterDefer { defer, .. } => defer,
             _ => None,
         })
         .collect::<BTreeSet<_>>();
@@ -600,7 +600,10 @@ impl<'a> PlaceFlow<'a> {
                         }
                     }
                 }
-                if let SemTerminator::EnterDefer { defer, .. } = block.terminator {
+                if let SemTerminator::EnterDefer {
+                    defer: Some(defer), ..
+                } = block.terminator
+                {
                     if let Some(registration) = defers.registrations.get(&defer) {
                         out.extend(
                             registration

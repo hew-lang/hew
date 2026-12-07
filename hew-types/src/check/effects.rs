@@ -7,6 +7,7 @@
 //! spelled `fn[suspends]`; a closure or named function flowing into a written
 //! type that never suspends is an obligation checked once every body is known.
 
+use crate::error::ActorMethodRefusal;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use hew_parser::ast::{Expr, Span, Spanned};
@@ -106,9 +107,35 @@ impl SuspensionEffect {
     }
 }
 
+/// Field indices a private method can access, including through sibling calls.
+#[derive(Debug, Clone)]
+pub enum ActorMethodFields {
+    Borrow(Vec<u32>),
+    Snapshot(Vec<u32>),
+}
+
+impl ActorMethodFields {
+    #[must_use]
+    pub fn fields(&self) -> &[u32] {
+        match self {
+            Self::Borrow(fields) | Self::Snapshot(fields) => fields,
+        }
+    }
+
+    #[must_use]
+    pub fn snapshots(&self) -> Option<&[u32]> {
+        match self {
+            Self::Borrow(_) => None,
+            Self::Snapshot(fields) => Some(fields),
+        }
+    }
+}
+
 /// Complete body summaries and invocation verdicts.
 #[derive(Debug, Clone, Default)]
 pub struct SuspensionEffects {
+    /// Checked state access and call convention for each private actor method.
+    pub actor_method_inputs: HashMap<crate::DefId, ActorMethodFields>,
     /// Type-level Send uses whose inferred generator capabilities require
     /// instantiated retained-frame verification before execution.
     pub send_obligations: HashMap<SpanKey, Vec<Ty>>,
@@ -371,8 +398,12 @@ impl Checker {
 
     /// Record owning task inputs after invocation checking has resolved their
     /// types and consumption. Rechecking expressions here would repeat moves.
-    pub(super) fn record_fork_call_inputs(&mut self, branch: &Spanned<Expr>) {
-        self.refuse_concurrent_actor_method(&branch.1);
+    pub(super) fn record_fork_call_inputs(
+        &mut self,
+        branch: &Spanned<Expr>,
+        reason: ActorMethodRefusal,
+    ) {
+        self.refuse_concurrent_actor_method(&branch.1, reason);
         match &branch.0 {
             Expr::Call { function, args, .. } => {
                 if let Some(ty) = self.callee_value_type(function) {
@@ -673,7 +704,7 @@ impl Checker {
                         target: target.clone(),
                         receiver: receiver.clone(),
                     },
-                    source_module: self.current_module.clone(),
+                    source_module: self.current_diagnostic_source_module(),
                 });
             }
         }
@@ -1037,7 +1068,7 @@ impl Checker {
         self.mark_body_suspends(witness);
     }
 
-    fn call_target(&self, key: &SpanKey) -> Option<&CallTarget> {
+    pub(super) fn call_target(&self, key: &SpanKey) -> Option<&CallTarget> {
         self.direct_call_targets
             .get(key)
             .or_else(|| self.resolved_calls.get(key).map(|call| &call.target))
@@ -1148,25 +1179,25 @@ impl Checker {
         let mut substitutions = receiver.map_or_else(HashMap::new, |receiver| {
             self.receiver_cleanup_substitutions(declaration, receiver, enclosing)
         });
-        let parameters: Vec<_> = signature
-            .type_params
-            .iter()
-            .copied()
-            .filter(|parameter| !substitutions.contains_key(parameter))
-            .collect();
-        substitutions.extend(
-            parameters.into_iter().zip(
-                site.authored_span()
-                    .and_then(|key| self.call_type_args.get(key))
-                    .into_iter()
-                    .flatten()
-                    .map(|ty| {
-                        self.subst
-                            .resolve(ty)
-                            .substitute_type_params_parallel(enclosing)
-                    }),
-            ),
-        );
+        if let Some(arguments) = site
+            .authored_span()
+            .and_then(|key| self.call_type_args.get(key))
+        {
+            // Checked applications publish impl and method arguments in declaration
+            // order. A trait slot can carry only the method's own arguments.
+            let complete = arguments.len() == signature.type_params.len();
+            let parameters: Vec<_> = signature
+                .type_params
+                .iter()
+                .copied()
+                .filter(|parameter| complete || !substitutions.contains_key(parameter))
+                .collect();
+            substitutions.extend(parameters.into_iter().zip(arguments.iter().map(|ty| {
+                self.subst
+                    .resolve(ty)
+                    .substitute_type_params_parallel(enclosing)
+            })));
+        }
         // A checked `for` can call `next` on an associated cursor such as
         // `I.IntoIter`. Its binder belongs to the same generic declaration;
         // instantiate it from the actual `I` before resolving that call.
@@ -1363,37 +1394,51 @@ impl Checker {
             drop(solver);
         }
         let mut output = SuspensionEffects {
-            send_obligations: graph
-                .send_obligations
-                .iter()
-                .map(|(key, types)| {
-                    (
-                        key.clone(),
-                        types.iter().map(|ty| self.normalize_for_use(ty)).collect(),
-                    )
-                })
-                .collect(),
+            send_obligations: graph.send_obligations.clone(),
             construct_calls: graph.construct_calls.clone(),
             call_owners: graph.expression_owners.clone(),
             value_operations: graph
                 .value_operations
                 .iter()
-                .map(|(key, (ty, capability))| (key.clone(), (self.subst.resolve(ty), *capability)))
+                .map(|(key, (ty, capability))| {
+                    (
+                        key.clone(),
+                        (
+                            self.subst.resolve(ty).materialize_literal_defaults(),
+                            *capability,
+                        ),
+                    )
+                })
                 .collect(),
             rendering_operations: graph
                 .rendering_operations
                 .iter()
-                .map(|(key, ty)| (key.clone(), self.subst.resolve(ty)))
+                .map(|(key, ty)| {
+                    (
+                        key.clone(),
+                        self.subst.resolve(ty).materialize_literal_defaults(),
+                    )
+                })
                 .collect(),
             iteration_operations: graph
                 .iteration_operations
                 .iter()
-                .map(|(key, ty)| (key.clone(), self.subst.resolve(ty)))
+                .map(|(key, ty)| {
+                    (
+                        key.clone(),
+                        self.subst.resolve(ty).materialize_literal_defaults(),
+                    )
+                })
                 .collect(),
             receivers: graph
                 .receivers
                 .iter()
-                .map(|(key, ty)| (key.clone(), self.subst.resolve(ty)))
+                .map(|(key, ty)| {
+                    (
+                        key.clone(),
+                        self.subst.resolve(ty).materialize_literal_defaults(),
+                    )
+                })
                 .collect(),
             unresolved_calls: graph
                 .seen_calls
@@ -1425,6 +1470,9 @@ impl Checker {
                 output
                     .calls
                     .insert(key.clone(), SuspensionEffect::from_bool(suspends));
+            }
+            if suspends && site.authored_span().is_none() {
+                self.actor_callbacks.suspensions.insert(key.clone());
             }
             if suspends && invocation.deferred {
                 let mut error = crate::error::TypeError::new(
@@ -1502,6 +1550,15 @@ impl Checker {
             flows,
             &graph,
         );
+        // Both transfer checks append exact generator producers. Finalize the
+        // complete list together so a literal instance names its concrete frame.
+        for types in output.send_obligations.values_mut() {
+            for ty in types.iter_mut() {
+                *ty = self.finalize_type_for_handoff(ty);
+            }
+            let mut seen = HashSet::new();
+            types.retain(|ty| seen.insert(ty.clone()));
+        }
         output
     }
 }

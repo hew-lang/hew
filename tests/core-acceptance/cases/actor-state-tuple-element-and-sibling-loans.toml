@@ -1,0 +1,10 @@
+[[case]]
+id = "actor-state-tuple-element-and-sibling-loans"
+intent = "An actor reads one element of a tuple state field that holds a resource without copying the tuple; a loan of one state field's element leaves the other fields free to change, and a binding's element loan ends at its last use before its own field is taken."
+source = "cases/actor-state-tuple-element-and-sibling-loans.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "17\nclose 4\n11\nclose 80\n13\n7\nclose 2\nclose 3\n4\n93\nclose 90\nclose 6\nclose 81\n"
+exit = 0

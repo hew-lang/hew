@@ -1,0 +1,10 @@
+[[case]]
+id = "actor-turn-callback-effects"
+intent = "Deferred callbacks read state at cleanup, stacked iterator callbacks finish in the turn, and a move closure leaves scalar actor fields available."
+source = "cases/actor-turn-callback-effects.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "8\n20\n6\n6\n6\ntea\n"
+exit = 0

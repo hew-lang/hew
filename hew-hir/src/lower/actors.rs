@@ -1,6 +1,7 @@
 //! Actor, supervisor and machine lowering.
 
 use super::*;
+use hew_types::check::effects::ActorMethodFields;
 
 pub(super) fn lower_supervisor_strategy(strategy: SupervisorStrategy) -> HirSupervisorStrategy {
     match strategy {
@@ -12,6 +13,73 @@ pub(super) fn lower_supervisor_strategy(strategy: SupervisorStrategy) -> HirSupe
 }
 
 impl LowerCtx<'_> {
+    /// Supply checked read-only actor methods with the exact same field
+    /// bindings as explicit reads. In a closure these become snapshot captures.
+    pub(super) fn supply_actor_method_fields(&mut self, expression: &mut HirExpr) {
+        let HirExprKind::Call {
+            target: CallTarget::User(declaration),
+            args,
+            evaluation_order,
+            ..
+        } = &mut expression.kind
+        else {
+            return;
+        };
+        let Some(fields) = self
+            .actor_method_inputs
+            .get(declaration)
+            .and_then(|inputs| inputs.snapshots())
+        else {
+            return;
+        };
+        let Some(owner) = self
+            .defs
+            .owner(*declaration)
+            .map(hew_types::NominalId::of_declaration)
+        else {
+            return;
+        };
+        for &index in fields {
+            let Some((binding, ty)) = self.lookup_checked_field(owner, index) else {
+                self.diagnostics.push(HirDiagnostic::new(
+                    HirDiagnosticKind::CheckerBoundaryViolation {
+                        name: self.defs.path(*declaration).to_string(),
+                        reason: format!("missing state field {index} at actor method call"),
+                    },
+                    expression.span.clone(),
+                    "actor method input has no lexical binding",
+                ));
+                return;
+            };
+            if !evaluation_order.is_empty() {
+                evaluation_order.push(args.len());
+            }
+            args.push(HirExpr {
+                node: self.ids.node(),
+                site: self.ids.site(),
+                ty,
+                intent: IntentKind::Read,
+                kind: HirExprKind::BindingRef {
+                    name: self
+                        .checked_type_defs
+                        .get(&owner.declaration())
+                        .and_then(|actor| actor.field_order.get(index as usize))
+                        .cloned()
+                        .unwrap_or_else(|| format!("field {index}")),
+                    resolved: ResolvedRef::Binding(binding),
+                },
+                span: expression.span.clone(),
+            });
+        }
+        if let Some((_, _, parameters)) = self.declaration_type_parameters.get(&owner.declaration())
+        {
+            if !parameters.is_empty() {
+                let args = self.call_site_type_args.entry(expression.site).or_default();
+                args.splice(0..0, parameters.iter().copied().map(ResolvedTy::param));
+            }
+        }
+    }
+
     pub(super) fn source_supervisor_declarations(
         &mut self,
         span: &Span,
@@ -688,8 +756,9 @@ impl LowerCtx<'_> {
                     "down" => Some(HirLifecycleHookKind::Down),
                     _ => None,
                 });
-            match hook_kind {
-                Some(kind) => hooks.push(HirLifecycleHook {
+            let method_inputs = self.actor_method_inputs.get(declaration);
+            match (hook_kind, method_inputs) {
+                (Some(kind), _) => hooks.push(HirLifecycleHook {
                     declaration: *declaration,
                     state_bindings,
                     kind,
@@ -699,7 +768,38 @@ impl LowerCtx<'_> {
                     body,
                     span: method.fn_span.clone(),
                 }),
-                None => plain.push(HirActorMethod {
+                (None, Some(ActorMethodFields::Snapshot(fields))) => {
+                    let (name, entry) = &self.source_fn_entries[declaration];
+                    let mut params = params;
+                    for field in fields {
+                        let mut snapshot = state_bindings[*field as usize].clone();
+                        snapshot.mutable = false;
+                        params.push(snapshot);
+                    }
+                    let mut type_params = self
+                        .current_actor_nominal
+                        .and_then(|id| self.declaration_type_parameters.get(&id.declaration()))
+                        .map_or_else(Vec::new, |(_, _, params)| params.clone());
+                    type_params.extend(entry.type_params.iter().copied());
+                    self.snapshot_methods.push(HirFn {
+                        failure_domain: hew_types::CallableFailureDomain::HewFault,
+                        id: entry.id,
+                        declaration: *declaration,
+                        name: name.clone(),
+                        node: self.ids.node(),
+                        type_params,
+                        params,
+                        var_self_receiver: None,
+                        terminal_receiver: None,
+                        return_ty,
+                        body,
+                        span: method.fn_span.clone(),
+                        is_generator: false,
+                        intrinsic_id: None,
+                    });
+                }
+                (None, inputs) => plain.push(HirActorMethod {
+                    state_inputs: inputs.map(|inputs| inputs.fields().to_vec()),
                     declaration: *declaration,
                     type_params,
                     state_bindings,

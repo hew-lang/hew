@@ -1,0 +1,61 @@
+// Element handback through each writable root: a record field, a field of a
+// `var self` receiver, an index evaluated once, and a nested collection.
+
+type Point {
+    x: i64;
+    y: i64;
+}
+
+fn boom(k: i64) -> i64 {
+    let v: Vec<i64> = [7];
+    v[k]
+}
+
+impl Point {
+    fn bump(var self, k: i64) -> i64 {
+        self.x = self.x + 1;
+        boom(k)
+    }
+}
+
+type Bag {
+    ps: Vec<Point>;
+    n: i64;
+}
+
+impl Bag {
+    fn poke(var self, k: i64) -> i64 {
+        self.n = self.n + 1;
+        self.ps[0].bump(k)
+    }
+}
+
+fn next() -> i64 {
+    println("next");
+    0
+}
+
+fn main() {
+    var b = Bag { ps: [Point { x: 0, y: 0 }], n: 0 };
+    let r1 = scope {
+        b.ps[0].bump(1)
+    } handle _ { -1 };
+    println(f"field r={r1} x={b.ps[0].x}");
+    let r2 = scope {
+        b.poke(1)
+    } handle _ { -1 };
+    println(f"method r={r2} x={b.ps[0].x} n={b.n}");
+    var ps: Vec<Point> = [Point { x: 0, y: 0 }];
+    let r3 = scope {
+        ps[next()].bump(1)
+    } handle _ { -1 };
+    println(f"index r={r3} x={ps[0].x}");
+    var grid: Vec<Vec<Point>> = [[Point { x: 0, y: 0 }]];
+    let r4 = scope {
+        grid[0][0].bump(1)
+    } handle _ { -1 };
+    let r5 = scope {
+        grid[0][0].bump(0)
+    } handle _ { -1 };
+    println(f"nested r={r4} {r5} x={grid[0][0].x}");
+}

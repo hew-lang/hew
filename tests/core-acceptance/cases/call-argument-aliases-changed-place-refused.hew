@@ -1,0 +1,41 @@
+// A borrowed argument with no copy cannot alias what the call changes: a
+// field or element an actor's own method names, or a part of a `var self`
+// receiver. Each call is refused at that step.
+#[resource]
+type Seat { number: i64; }
+impl Seat { fn close(consume self) { println(f"close {self.number}"); } }
+
+type Hall { lone: Seat; seats: Vec<Seat>; count: i64; }
+impl Hall {
+    fn add(var self, s: Seat) { self.count = self.count + s.number; }
+}
+
+fn add_field() -> i64 {
+    var h = Hall { lone: Seat { number: 3 }, seats: [], count: 0 };
+    h.add(h.lone);
+    h.count
+}
+
+fn add_element() -> i64 {
+    var h = Hall { lone: Seat { number: 3 }, seats: [Seat { number: 4 }], count: 0 };
+    h.add(h.seats[0]);
+    h.count
+}
+
+actor Desk {
+    var seats: Vec<Seat>;
+    var lone: Seat;
+    var served: i64;
+    fn eat(s: Seat) { seats = []; served = served + s.number; }
+    fn swap(s: Seat) { lone = Seat { number: 9 }; served = served + s.number; }
+    receive fn element() -> i64 { eat(seats[0]); served }
+    receive fn field() -> i64 { swap(lone); served }
+}
+
+fn main() {
+    println(add_field() + add_element());
+    let d = spawn Desk { seats: [Seat { number: 1 }], lone: Seat { number: 4 }, served: 0 };
+    println(d.element().expect("element") + d.field().expect("field"));
+    stop(d);
+    stopped(d);
+}

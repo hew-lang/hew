@@ -1,0 +1,31 @@
+[[case]]
+id = "generic-borrowed-var-parameter-mutation-refused"
+intent = "Mutating through a clone-less generic `var` parameter is refused per instantiation at the mutated place: a field write, a `var self` call, a runtime receiver and an indexed write."
+source = "cases/generic-borrowed-var-parameter-mutation-refused.hew"
+kind = "check"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_MUTATE_BORROWED"
+line = 39
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_MUTATE_BORROWED"
+line = 44
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_MUTATE_BORROWED"
+line = 48
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_MUTATE_BORROWED"
+line = 53
+column = 5

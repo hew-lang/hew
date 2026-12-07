@@ -481,6 +481,7 @@ impl LowerCtx<'_> {
                 pattern_bindings: Vec::new(),
                 guard: None,
                 body: some_body,
+                takes_scrutinee: false,
                 span: body.1.clone(),
             },
             HirMatchArm {
@@ -492,6 +493,7 @@ impl LowerCtx<'_> {
                 pattern_bindings: Vec::new(),
                 guard: None,
                 body: none_body,
+                takes_scrutinee: false,
                 span: span.clone(),
             },
         ];
@@ -582,6 +584,7 @@ impl LowerCtx<'_> {
                 pattern_bindings: Vec::new(),
                 guard: None,
                 body: success_body,
+                takes_scrutinee: false,
                 span: span.clone(),
             },
             HirMatchArm {
@@ -593,6 +596,7 @@ impl LowerCtx<'_> {
                 pattern_bindings: Vec::new(),
                 guard: None,
                 body: failure_body,
+                takes_scrutinee: false,
                 span: body.1.clone(),
             },
         ];
@@ -752,6 +756,7 @@ impl LowerCtx<'_> {
                 pattern_bindings: Vec::new(),
                 guard: None,
                 body: ok_body,
+                takes_scrutinee: false,
                 span: span.clone(),
             },
             HirMatchArm {
@@ -769,6 +774,7 @@ impl LowerCtx<'_> {
                 pattern_bindings: Vec::new(),
                 guard: None,
                 body: err_body,
+                takes_scrutinee: false,
                 span: span.clone(),
             },
         ];
@@ -822,6 +828,7 @@ impl LowerCtx<'_> {
                 pattern_bindings: Vec::new(),
                 guard: None,
                 body: some_body,
+                takes_scrutinee: false,
                 span: span.clone(),
             },
             HirMatchArm {
@@ -833,6 +840,7 @@ impl LowerCtx<'_> {
                 pattern_bindings: Vec::new(),
                 guard: None,
                 body: none_body,
+                takes_scrutinee: false,
                 span: span.clone(),
             },
         ];

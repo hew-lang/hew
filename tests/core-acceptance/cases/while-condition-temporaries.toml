@@ -1,0 +1,10 @@
+[[case]]
+id = "while-condition-temporaries"
+intent = "Each evaluation of a `while` condition releases its temporaries before the branch, including through `&&`, a `continue` and an element read from a temporary vector."
+source = "cases/while-condition-temporaries.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "close 0\nbody 0\nclose 1\nbody 1\nclose 2\nafter 2\nclose 10\nclose 11\nclose 12\nafter 2\nclose 30\nclose 20\nclose 31\nclose 21\nclose 22\nafter 2\nafter 1\n"
+exit = 0

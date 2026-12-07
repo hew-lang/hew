@@ -1,0 +1,25 @@
+[[case]]
+id = "match-move-twice-refused"
+intent = "An arm that binds a payload by value takes the scrutinee on its path; a second `match` that binds it again, directly or in a deferred action that runs later, and the `else` of an `if let` whose later condition failed after the pattern took it, use a value that may have moved."
+source = "cases/match-move-twice-refused.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "UseAfterMove"
+line = 15
+column = 11
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "UseAfterMove"
+line = 21
+column = 19
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "UseAfterMove"
+line = 27
+column = 75

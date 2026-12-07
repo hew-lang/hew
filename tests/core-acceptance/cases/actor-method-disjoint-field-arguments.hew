@@ -1,0 +1,69 @@
+// An actor's own method borrows only the fields it names. A loop walking
+// another field, an element read from one, or that field itself may be passed
+// to the method as a borrowed argument and stays lent across the call, inside
+// a nested path, a `match` and a loop left early through a deferred call. A
+// copyable field the method names travels as a copy.
+#[resource]
+type Seat { number: i64; }
+impl Seat { fn close(consume self) { println(f"close {self.number}"); } }
+type Row { seats: Vec<Seat>; }
+
+actor Desk {
+    var seats: Vec<Seat>;
+    var rows: Vec<Row>;
+    var lone: Seat;
+    var pick: Option<Seat>;
+    var served: i64;
+    fn show(s: Seat) { served = served + s.number; }
+    fn bump() { served = served + 1; }
+    fn add(n: i64) { served = served + n; }
+    receive fn walk_argument() -> i64 {
+        for s in seats { show(s); }
+        served
+    }
+    receive fn element_argument() -> i64 {
+        let first = seats[0];
+        show(first);
+        served + first.number
+    }
+    receive fn field_argument() -> i64 {
+        show(lone);
+        served
+    }
+    receive fn nested_walk() -> i64 {
+        for s in rows[0].seats { bump(); served = served + s.number; }
+        served
+    }
+    receive fn matched() -> i64 {
+        match pick { .Some(_) => { bump(); served }, .None => 0 }
+    }
+    receive fn left_early(k: i64) -> i64 {
+        defer { bump(); }
+        for s in seats { if s.number == k { return served; } }
+        served
+    }
+    receive fn copied() -> i64 {
+        add(served);
+        served
+    }
+}
+
+fn main() {
+    let d = spawn Desk {
+        seats: [Seat { number: 1 }, Seat { number: 2 }],
+        rows: [Row { seats: [Seat { number: 5 }] }],
+        lone: Seat { number: 4 },
+        pick: .Some(Seat { number: 7 }),
+        served: 0,
+    };
+    println(d.walk_argument().expect("walk"));
+    println(d.element_argument().expect("element"));
+    println(d.field_argument().expect("field"));
+    println(d.nested_walk().expect("nested"));
+    println(d.matched().expect("matched"));
+    println(d.left_early(1).expect("early"));
+    println(d.left_early(9).expect("late"));
+    println(d.copied().expect("copied"));
+    stop(d);
+    stopped(d);
+}

@@ -147,6 +147,8 @@ impl<'checked> LowerCtx<'checked> {
             actor_protocol_descriptors: HashMap::new(),
             lambda_actor_declarations: tc_output.lambda_actor_declarations.clone(),
             pending_lambda_actors: Vec::new(),
+            actor_method_inputs: &tc_output.suspension_effects.actor_method_inputs,
+            snapshot_methods: Vec::new(),
             call_site_type_args: HashMap::new(),
             record_registry: HashMap::new(),
             extern_backed_record_names: HashSet::new(),

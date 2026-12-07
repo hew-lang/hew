@@ -1,0 +1,10 @@
+[[case]]
+id = "defer-settles-moved-values"
+intent = "A deferred refill or replacement of a moved local or actor state field compiles when every path into a later reader leaves the value settled, and each seat closes exactly once."
+source = "cases/defer-settles-moved-values.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "close 1\nliteral sees 9\nclose 9\n1\nclose 2\nprepared sees 10\nclose 10\n2\nclose 3\nclose 13\nclose 12\n3\nclose 4\nclose 14\n18\nclose 5\nclose 20\n12\nclose 5\n0\nclose 0\n0\nclose 20\n20\n20\nclose 30\n30\nclose 50\nclose 51\nclose 52\n102\nclose 40\nbooth sees 70\n40\nclose 70\n70\n21\n21\nclose 50\nclose 52\n102\nclose 21\nbooth sees 71\n21\nclose 71\n71\n60\nclose 60\ndone\n"
+exit = 0

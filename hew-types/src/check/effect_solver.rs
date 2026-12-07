@@ -208,6 +208,9 @@ fn call_parameter_transfer(
             }
         }
     }
+    if let Some(element) = try_send_element(checker, site, call) {
+        type_parameters(&element, parameters, Demand::Exact);
+    }
     match checker.effect_call_target(site) {
         Some(
             CallTarget::User(id)
@@ -239,6 +242,22 @@ fn call_parameter_transfer(
                 }
             })
         }
+        _ => None,
+    }
+}
+
+/// A failed non-parking send destroys the element it acquired.
+fn try_send_element(checker: &Checker, site: &EffectCallSite, call: &Invocation) -> Option<Ty> {
+    match checker.effect_call_target(site)? {
+        CallTarget::Runtime(crate::RuntimeCallFamily::StreamTrySendLayout)
+        | CallTarget::DeclaredRuntime {
+            family: crate::RuntimeCallFamily::StreamTrySendLayout,
+            ..
+        } => checker
+            .subst
+            .resolve(call.receiver.as_ref()?)
+            .as_sink()
+            .cloned(),
         _ => None,
     }
 }
@@ -708,16 +727,34 @@ impl<'a> EffectSolver<'a> {
 
     pub(super) fn invocation(&mut self, site: &EffectCallSite, invocation: &Invocation) -> bool {
         let mut dependencies = Dependencies::default();
-        self.invocation_dependencies(
-            site,
-            invocation,
-            Application {
-                types: &Actuals::new(),
-                values: 0,
-                unknown: false,
-            },
-            &mut dependencies,
-        );
+        let mut check = |types: &Actuals| {
+            self.invocation_dependencies(
+                site,
+                invocation,
+                Application {
+                    types,
+                    values: 0,
+                    unknown: false,
+                },
+                &mut dependencies,
+            );
+        };
+        check(&Actuals::new());
+        // Each instance must satisfy a defer even when the generic template
+        // alone cannot identify the callee or the value being released.
+        if invocation.deferred {
+            if let Some(owner) = &invocation.owner {
+                for (types, _) in self.checker.effect_construction_contexts(
+                    owner,
+                    self.graph,
+                    &mut HashSet::new(),
+                ) {
+                    if !types.is_empty() {
+                        check(&types);
+                    }
+                }
+            }
+        }
         let ids: Vec<_> = dependencies
             .bodies
             .into_iter()
@@ -1077,6 +1114,33 @@ impl<'a> EffectSolver<'a> {
         }
     }
 
+    fn direct_call_dependency(
+        &self,
+        site: &EffectCallSite,
+        invocation: &Invocation,
+        application: Application<'_>,
+        result: &mut Dependencies,
+    ) {
+        let Some((id, applied)) =
+            self.checker
+                .instantiated_effect_target(site, invocation, application.types)
+        else {
+            result.suspends(&invocation.name);
+            return;
+        };
+        let body = EffectBody::Declaration(id);
+        let mut instance = Self::instance(&body, &applied, application.unknown, false);
+        let value_types = self.body_value_types(&body, &applied);
+        instance.values = self.checker.callable_environment(
+            &body,
+            site.authored_span(),
+            (&value_types, application.values),
+            None,
+            &mut self.values.borrow_mut(),
+        );
+        result.body(instance, &invocation.name);
+    }
+
     fn invocation_dependencies(
         &self,
         site: &EffectCallSite,
@@ -1084,17 +1148,21 @@ impl<'a> EffectSolver<'a> {
         application: Application<'_>,
         result: &mut Dependencies,
     ) {
-        let Application {
-            types: actuals,
-            values,
-            unknown,
-        } = application;
         if let Some(suspends) = site
             .authored_span()
             .and_then(|key| self.graph.submission_effects.get(key))
         {
             if *suspends {
                 result.suspends(&invocation.name);
+            }
+            return;
+        }
+        if let Some(element) = try_send_element(&self.checker, site, invocation) {
+            for target in
+                self.checker
+                    .cleanup_type_targets(&element, application.types, application.unknown)
+            {
+                self.cleanup_dependency(target, application, &invocation.name, result);
             }
             return;
         }
@@ -1110,24 +1178,7 @@ impl<'a> EffectSolver<'a> {
                 | CallTarget::ImplMethod(_)
                 | CallTarget::StaticTraitMethod { .. },
             ) => {
-                let Some((id, applied)) = self
-                    .checker
-                    .instantiated_effect_target(site, invocation, actuals)
-                else {
-                    result.suspends(&invocation.name);
-                    return;
-                };
-                let body = EffectBody::Declaration(id);
-                let mut instance = Self::instance(&body, &applied, unknown, false);
-                let value_types = self.body_value_types(&body, &applied);
-                instance.values = self.checker.callable_environment(
-                    &body,
-                    site.authored_span(),
-                    (&value_types, values),
-                    None,
-                    &mut self.values.borrow_mut(),
-                );
-                result.body(instance, &invocation.name);
+                self.direct_call_dependency(site, invocation, application, result);
             }
             Some(CallTarget::Runtime(family) | CallTarget::DeclaredRuntime { family, .. }) => {
                 if family.is_async_suspending().is_some() {

@@ -102,7 +102,6 @@ impl LowerCtx<'_> {
             Ok((kind, ty)) => self.finish_inner_expr(kind, ty, site, intent, span.clone()),
             Err(done) => *done,
         };
-        let lowered = self.apply_tail_coercion(lowered, &span);
         self.finish_lowered_expr(lowered, &span, intent)
     }
 
@@ -175,7 +174,6 @@ impl LowerCtx<'_> {
             // The value is the next step's left operand: apply the facts the
             // checker keyed to its span, and keep chaining when none wraps it.
             let node = finished.node;
-            let finished = self.apply_tail_coercion(finished, step_span);
             let finished = self.finish_lowered_expr(finished, step_span, IntentKind::Read);
             chain = if finished.node == node && matches!(finished.kind, HirExprKind::Binary { .. })
             {

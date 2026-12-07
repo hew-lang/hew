@@ -1,0 +1,10 @@
+[[case]]
+id = "actor-field-empty-on-some-paths"
+intent = "An actor state field without a copy may be empty on some paths inside a turn, after a branch, match, loop, deferred action, failing step or recovered scope, as a local may; a store, in a handler or a private method it calls, releases the old value only where one is present, and every seat closes exactly once on normal and fault exits."
+source = "cases/actor-field-empty-on-some-paths.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "close 1\n1\nclose 9\n0\nclose 9\n9\nclose 10\n5\nclose 11\n11\nclose 20\n0\nclose 20\nclose 30\n20\nclose 31\n31\nclose 31\nclose 4\n31\nclose 6\n6\nclose 6\nclose 7\n6\nclose 8\n8\nclose 8\n8\nclose 50\nclose 40\nclose 41\n50\nclose 50\n57\nclose 60\n7\nclose 60\n67\nclose 70\n7\nclose 70\n69\nclose 70\n-1\nclose 70\nclose 80\nclose 81\n80\nclose 82\nclose 80\nclose 81\n0\nclose 82\n82\nclose 91\n1\nclose 90\n120\nclose 30\n30\n30\nclose 30\nclose 100\nclose 60\nfailed\nclose 200\nclose 60\nfailed\nclose 300\nclose 90\nfailed\ndone\n"
+exit = 1

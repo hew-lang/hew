@@ -1519,6 +1519,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             M::Expm1 => Some("expm1"),
             M::Cbrt => Some("cbrt"),
             M::Hypot => Some("hypot"),
+            M::Fmod => Some("fmod"),
             _ => None,
         };
         let mut arguments = transfers
@@ -1565,7 +1566,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 M::Trunc => "llvm.trunc",
                 M::Copysign => "llvm.copysign",
                 M::Powi => "llvm.powi",
-                M::Log1p | M::Expm1 | M::Cbrt | M::Hypot => {
+                M::Log1p | M::Expm1 | M::Cbrt | M::Hypot | M::Fmod => {
                     unreachable!("libm-only kinds are handled by the `libm_symbol` branch above")
                 }
                 M::FromBits => {

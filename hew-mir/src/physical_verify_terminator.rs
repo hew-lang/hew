@@ -35,12 +35,13 @@ pub(crate) fn terminator_successors(
     ) {
         return defer::successors(function, borrows, defer_plan, terminator, state, block);
     }
+    // Control never reaches `Unreachable`, so it owes no cleanup; it may still
+    // not abandon an active fault.
     if matches!(
         terminator,
         PhysicalTerminator::Return { .. }
             | PhysicalTerminator::PropagateFault { .. }
             | PhysicalTerminator::Trap(_)
-            | PhysicalTerminator::Unreachable
     ) && (!state.defers.pending.is_empty() || !state.defers.active.is_empty())
     {
         return Err(PhysicalError::new(
@@ -51,7 +52,6 @@ pub(crate) fn terminator_successors(
         terminator,
         PhysicalTerminator::Return { .. }
             | PhysicalTerminator::Trap(_)
-            | PhysicalTerminator::Unreachable
             | PhysicalTerminator::PropagateFault { .. }
     ) && function.storage.iter().any(|slot| {
         slot.borrow_parent.is_some() && state.slots[slot.id.0 as usize] != InitState::Uninitialized
@@ -64,7 +64,6 @@ pub(crate) fn terminator_successors(
         terminator,
         PhysicalTerminator::Return { .. }
             | PhysicalTerminator::Trap(_)
-            | PhysicalTerminator::Unreachable
             | PhysicalTerminator::PropagateFault { .. }
     ) && state
         .active

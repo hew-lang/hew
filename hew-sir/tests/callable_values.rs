@@ -38,6 +38,44 @@ fn lower_source(source: &str) -> SemModule {
 }
 
 #[test]
+fn defer_verifies_the_body_reached_through_a_callback_parameter() {
+    let mut module = lower_source(
+        "fn apply(f: fn(i64) -> i64) -> i64 { f(2) }
+         fn delayed(x: i64) -> i64 { sleep(1ms); x }
+         fn main() { defer println(apply(|x| x + 1)); println(delayed(0)); }",
+    );
+    let callable = |name: &str| {
+        module
+            .functions
+            .iter()
+            .find(|f| module.defs.name(f.declaration).as_str() == name)
+            .unwrap()
+            .callable
+    };
+    let (delayed, main) = (callable("delayed"), callable("main"));
+    let apply = module
+        .functions
+        .iter_mut()
+        .find(|f| module.defs.name(f.declaration).as_str() == "apply")
+        .unwrap();
+    let targets = apply
+        .blocks
+        .iter_mut()
+        .find_map(|block| match &mut block.terminator {
+            SemTerminator::IndirectCall { targets, .. } => Some(targets),
+            _ => None,
+        })
+        .unwrap();
+    targets.known.push(delayed);
+    // The unchanged module verifies; once `apply` may reach a suspending body,
+    // the deferred call in `main` is refused.
+    assert!(verify_module(&module)
+        .iter()
+        .any(|d| d.callable == Some(main)
+            && matches!(d.kind, hew_sir::SirDiagnosticKind::InvalidTerminator { .. })));
+}
+
+#[test]
 fn function_values_demand_their_bodies_and_share_indirect_call_cleanup() {
     let module = lower_source(
         r"

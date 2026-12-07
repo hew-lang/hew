@@ -788,8 +788,6 @@ impl LowerCtx<'_> {
         else_block: &Block,
         span: &Span,
     ) -> Option<HirStmt> {
-        let scrutinee_hir = self.lower_expr(scrutinee_expr, IntentKind::Read);
-
         let pattern_span = pattern.1.clone();
         let arms: Vec<PatternArm<'_>> = flatten_or_pattern(pattern)
             .into_iter()
@@ -799,6 +797,7 @@ impl LowerCtx<'_> {
                 body: PatternArmBody::Bindings(pattern_span.clone()),
             })
             .collect();
+        let scrutinee_hir = self.lower_expr(scrutinee_expr, self.scrutinee_intent(&arms));
 
         // `block_result_ty` only matters to `PatternArmBody::Condition`; our
         // synthesized arms carry `Bindings`, which ignores it.

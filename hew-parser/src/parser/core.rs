@@ -716,9 +716,10 @@ impl<'src> Parser<'src> {
         });
     }
 
-    /// The value of the float literal `written` at `span`. A value beyond
-    /// `f64`, or one too small to be a normal `f64` (it would round towards
-    /// zero), is refused here but still returned, so parsing goes on.
+    /// The value of the float literal `written` at `span`. A value that
+    /// rounds to infinity, or a non-zero spelling that rounds to zero, is
+    /// refused here but still returned, so parsing goes on. A subnormal
+    /// value is accepted.
     pub(crate) fn float_literal_value(&mut self, written: &str, span: Span) -> Option<f64> {
         let cleaned: String = written.chars().filter(|c| *c != '_').collect();
         let parsed = cleaned.parse::<f64>();
@@ -726,7 +727,7 @@ impl<'src> Parser<'src> {
         let nonzero = mantissa.bytes().any(|b| matches!(b, b'1'..=b'9'));
         let message = match parsed {
             Err(_) => format!("invalid float literal '{written}'"),
-            Ok(value) if value.is_infinite() || (nonzero && value.abs() < f64::MIN_POSITIVE) => {
+            Ok(value) if value.is_infinite() || (nonzero && value == 0.0) => {
                 format!("float literal `{written}` does not fit in `f64`")
             }
             Ok(value) => return Some(value),

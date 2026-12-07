@@ -559,21 +559,22 @@ fn compile_from_semantics(
     let mut semantics = match session.lower_program(program, type_output) {
         Ok(output) => output,
         Err(error) => {
+            let sources = &state
+                .typecheck_result
+                .as_ref()
+                .expect("checked frontend")
+                .sources;
             match error {
-                hew_compile::SessionError::Ownership(findings) => {
-                    diagnostics.extend(
-                        hew_compile::ownership_diagnostics_to_frontend(
-                            findings,
-                            &state
-                                .typecheck_result
-                                .as_ref()
-                                .expect("checked frontend")
-                                .sources,
-                        )
+                hew_compile::SessionError::Ownership(findings) => diagnostics.extend(
+                    hew_compile::ownership_diagnostics_to_frontend(findings, sources)
                         .iter()
                         .map(frontend_diagnostic),
-                    );
-                }
+                ),
+                hew_compile::SessionError::Refusals(refusals) => diagnostics.extend(
+                    hew_compile::refusals_to_frontend(refusals, sources)
+                        .iter()
+                        .map(frontend_diagnostic),
+                ),
                 error => diagnostics.push(semantic_diagnostic(&error)),
             }
             return Ok((
@@ -645,7 +646,7 @@ fn semantic_diagnostic(error: &hew_compile::SessionError) -> Diagnostic {
         severity: "error".to_string(),
         phase: "sir".to_string(),
         message: error.to_string(),
-        span: DiagnosticSpan { start: 0, end: 0 },
+        span: DiagnosticSpan::from_span(&(0..0)),
         start_offset: 0,
         end_offset: 0,
         kind: "E_SIR_VERIFY".to_string(),

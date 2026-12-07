@@ -90,6 +90,7 @@ impl LowerCtx<'_> {
             pattern_bindings: Vec::new(),
             guard: None,
             body: fallthrough,
+            takes_scrutinee: false,
             span: span.clone(),
         });
         HirExpr {
@@ -212,6 +213,7 @@ impl LowerCtx<'_> {
                 }
             }
             HirExprKind::Block(block)
+            | HirExprKind::CollectionLiteralBlock(block)
             | HirExprKind::Scope { body: block, .. }
             | HirExprKind::ForkBlock { body: block, .. } => {
                 self.wrap_var_self_explicit_returns_in_block(block, receiver, abi_return_ty);

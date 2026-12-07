@@ -1,0 +1,75 @@
+// A deferred action can loop over the values it names and call `var self`
+// methods on a local, a field, a tuple leaf or a field inside a resource.
+// When the method fails inside the deferred action, the failure reaches the
+// caller's `scope ... handle`, the receiver keeps its last written value and
+// the resource that holds it still closes once.
+#[resource]
+type Seat { number: i64; }
+impl Seat { fn close(consume self) { println(f"close seat {self.number}"); } }
+
+type Counter { n: i64; label: string; }
+impl Counter {
+    fn bump(var self, k: i64) {
+        let steps: Vec<i64> = [1];
+        self.n = self.n + steps[k];
+    }
+}
+
+type Pair { c: Counter; tag: i64; }
+type Inner { c: Counter; }
+
+#[resource]
+type Holder { inner: Inner; id: i64; }
+impl Holder {
+    fn close(consume self) { println(f"close holder {self.id} {self.inner.c.n} {self.inner.c.label}"); }
+}
+
+fn loops() {
+    let numbers: Vec<i64> = [1, 2, 3];
+    let names: Vec<string> = ["a", "b"];
+    let seats: Vec<Seat> = [Seat { number: 1 }, Seat { number: 2 }];
+    defer { for x in numbers { println(x); } }
+    defer {
+        var i = 0;
+        while i < names.len() {
+            println(names[i]);
+            i = i + 1;
+        }
+    }
+    defer { for s in seats { println(s.number); } }
+    println("loops body");
+}
+
+fn local(k: i64) -> i64 {
+    var c = Counter { n: 0, label: "local" };
+    defer { c.bump(k); println(f"local bumped {c.n}"); }
+    k
+}
+
+fn field(k: i64) -> i64 {
+    var p = Pair { c: Counter { n: 0, label: "field" }, tag: 1 };
+    defer { p.c.bump(k); println(f"field bumped {p.c.n} {p.tag}"); }
+    k
+}
+
+fn tuple_leaf(k: i64) -> i64 {
+    var t = (Counter { n: 0, label: "leaf" }, 5);
+    defer { t.0.bump(k); println(f"leaf bumped {t.0.n} {t.1}"); }
+    k
+}
+
+fn inside_resource(k: i64) -> i64 {
+    var h = Holder { inner: Inner { c: Counter { n: 0, label: "held" } }, id: 7 };
+    defer { h.inner.c.bump(k); println(f"held bumped {h.inner.c.n}"); }
+    k
+}
+
+fn main() {
+    loops();
+    for k in 0..2 {
+        println(scope { local(k) } handle _ { -1 });
+        println(scope { field(k) } handle _ { -1 });
+        println(scope { tuple_leaf(k) } handle _ { -1 });
+        println(scope { inside_resource(k) } handle _ { -1 });
+    }
+}

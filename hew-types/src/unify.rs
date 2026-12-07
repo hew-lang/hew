@@ -83,7 +83,22 @@ pub fn bind(subst: &mut Substitution, var: TypeVar, ty: &Ty) -> Result<(), Unify
         return Err(UnifyError::OccursCheck { var, ty });
     }
 
+    if let Ty::Var(other) = ty {
+        let (newer, older) = newer_first(var, other);
+        return subst.insert(newer, &Ty::Var(older));
+    }
     subst.insert(var, &ty)
+}
+
+/// Joining two unbound variables binds the newer to the older. A variable
+/// that many fresh ones join, such as an accumulator's open literal, stays
+/// the representative, so no chain grows with the number of its uses.
+fn newer_first(a: TypeVar, b: TypeVar) -> (TypeVar, TypeVar) {
+    if a.0 > b.0 {
+        (a, b)
+    } else {
+        (b, a)
+    }
 }
 
 /// Give an open literal the type a use selects for it. `None` when `selected`
@@ -96,6 +111,8 @@ fn select_literal_type(
     subst: &mut Substitution,
     literal: &Ty,
     selected: &Ty,
+    numeric_parameter: &dyn Fn(&Ty) -> bool,
+    defer_width: &dyn Fn(&Ty, &Ty) -> bool,
 ) -> Option<Result<(), UnifyError>> {
     let (var, replacement) = match (literal, selected) {
         // Two open literals become one, which keeps the narrower choice.
@@ -109,13 +126,38 @@ fn select_literal_type(
             Ty::IntLiteral { var, widens: true },
         ) => (*var, literal),
         (Ty::IntLiteral { var, widens }, concrete)
-            if concrete.is_integer() || (*widens && concrete.is_float()) =>
+            if concrete.is_integer()
+                || (*widens && (concrete.is_float() || numeric_parameter(concrete))) =>
         {
             (*var, selected)
         }
         (Ty::FloatLiteral(var), concrete) if concrete.is_float() => (*var, selected),
         _ => return None,
     };
+    // Two literals of one class and flag are interchangeable: keep the older
+    // variable as the representative, as `bind` does for plain variables.
+    let same_class = match (literal, replacement) {
+        (Ty::IntLiteral { widens: a, .. }, Ty::IntLiteral { widens: b, .. }) => a == b,
+        (Ty::FloatLiteral(_), Ty::FloatLiteral(_)) => true,
+        _ => false,
+    };
+    let (var, replacement) = match replacement.literal_var() {
+        Some(other) if same_class && other.0 > var.0 => {
+            let bound = if std::ptr::eq(replacement, selected) {
+                literal
+            } else {
+                selected
+            };
+            (other, bound)
+        }
+        _ => (var, replacement),
+    };
+    if replacement.is_numeric()
+        && !replacement.is_numeric_literal()
+        && defer_width(literal, replacement)
+    {
+        return Some(Ok(()));
+    }
     Some(subst.insert(var, replacement))
 }
 
@@ -128,7 +170,7 @@ fn select_literal_type(
     reason = "unification errors carry both types for diagnostics"
 )]
 pub fn unify(subst: &mut Substitution, expected: &Ty, actual: &Ty) -> Result<(), UnifyError> {
-    relate_types(subst, expected, actual, false)
+    relate_types(subst, expected, actual, false, &|_| false, &|_, _| false)
 }
 
 /// Make two types exactly equal after applying any inferred substitutions.
@@ -179,7 +221,29 @@ pub(crate) fn unify_exact(
     reason = "unification errors carry both types for diagnostics"
 )]
 pub fn coerce(subst: &mut Substitution, expected: &Ty, actual: &Ty) -> Result<(), UnifyError> {
-    relate_types(subst, expected, actual, true)
+    coerce_in_scope(subst, expected, actual, &|_| false, &|_, _| false)
+}
+
+/// Relate aggregate members under the numeric parameter bounds in scope.
+#[allow(
+    clippy::result_large_err,
+    reason = "unification errors carry both types for diagnostics"
+)]
+pub(crate) fn coerce_in_scope(
+    subst: &mut Substitution,
+    expected: &Ty,
+    actual: &Ty,
+    numeric_parameter: &dyn Fn(&Ty) -> bool,
+    defer_width: &dyn Fn(&Ty, &Ty) -> bool,
+) -> Result<(), UnifyError> {
+    relate_types(
+        subst,
+        expected,
+        actual,
+        true,
+        numeric_parameter,
+        defer_width,
+    )
 }
 
 /// Unify two types, updating the substitution.
@@ -197,8 +261,20 @@ pub fn coerce(subst: &mut Substitution, expected: &Ty, actual: &Ty) -> Result<()
     clippy::result_large_err,
     reason = "UnifyError intentionally carries concrete Ty values for diagnostics"
 )]
-fn relate_types(subst: &mut Substitution, a: &Ty, b: &Ty, weaken: bool) -> Result<(), UnifyError> {
-    let relate = |subst: &mut Substitution, a: &Ty, b: &Ty| relate_types(subst, a, b, weaken);
+fn relate_types(
+    subst: &mut Substitution,
+    a: &Ty,
+    b: &Ty,
+    weaken: bool,
+    numeric_parameter: &dyn Fn(&Ty) -> bool,
+    defer_width: &dyn Fn(&Ty, &Ty) -> bool,
+) -> Result<(), UnifyError> {
+    let relate = |subst: &mut Substitution, a: &Ty, b: &Ty| {
+        relate_types(subst, a, b, weaken, numeric_parameter, defer_width)
+    };
+    let invariant = |subst: &mut Substitution, a: &Ty, b: &Ty| {
+        relate_types(subst, a, b, false, numeric_parameter, defer_width)
+    };
     let a_resolved = subst.resolve(a);
     let b_resolved = subst.resolve(b);
 
@@ -238,7 +314,7 @@ fn relate_types(subst: &mut Substitution, a: &Ty, b: &Ty, weaken: bool) -> Resul
                     }
                     let mut candidate = subst.clone();
                     for ((pa, a), (pb, b)) in a.arguments.iter().zip(&b.arguments) {
-                        if pa != pb || unify(&mut candidate, a, b).is_err() {
+                        if pa != pb || invariant(&mut candidate, a, b).is_err() {
                             return None;
                         }
                     }
@@ -252,8 +328,8 @@ fn relate_types(subst: &mut Substitution, a: &Ty, b: &Ty, weaken: bool) -> Resul
                 };
                 *subst = matched;
             }
-            unify(subst, ay, by)?;
-            unify(subst, ar, br)
+            invariant(subst, ay, by)?;
+            invariant(subst, ar, br)
         }
         (
             Ty::Named {
@@ -270,20 +346,22 @@ fn relate_types(subst: &mut Substitution, a: &Ty, b: &Ty, weaken: bool) -> Resul
 
         // An open literal takes the numeric type it meets.
         (literal @ (Ty::IntLiteral { .. } | Ty::FloatLiteral(_)), other) => {
-            select_literal_type(subst, literal, other).unwrap_or_else(|| {
-                Err(UnifyError::Mismatch {
-                    expected: a_resolved.clone(),
-                    actual: b_resolved.clone(),
+            select_literal_type(subst, literal, other, numeric_parameter, defer_width)
+                .unwrap_or_else(|| {
+                    Err(UnifyError::Mismatch {
+                        expected: a_resolved.clone(),
+                        actual: b_resolved.clone(),
+                    })
                 })
-            })
         }
         (other, literal @ (Ty::IntLiteral { .. } | Ty::FloatLiteral(_))) => {
-            select_literal_type(subst, literal, other).unwrap_or_else(|| {
-                Err(UnifyError::Mismatch {
-                    expected: a_resolved.clone(),
-                    actual: b_resolved.clone(),
+            select_literal_type(subst, literal, other, numeric_parameter, defer_width)
+                .unwrap_or_else(|| {
+                    Err(UnifyError::Mismatch {
+                        expected: a_resolved.clone(),
+                        actual: b_resolved.clone(),
+                    })
                 })
-            })
         }
 
         // Structural: tuples
@@ -422,7 +500,7 @@ fn relate_types(subst: &mut Substitution, a: &Ty, b: &Ty, weaken: bool) -> Resul
                 (&a_resolved, &b_resolved)
             {
                 for (a, b) in a.iter().zip(b) {
-                    unify(subst, a, b)?;
+                    invariant(subst, a, b)?;
                 }
             }
             for (a, b) in ap.iter().zip(bp) {
@@ -432,9 +510,9 @@ fn relate_types(subst: &mut Substitution, a: &Ty, b: &Ty, weaken: bool) -> Resul
                         actual: b_resolved.clone(),
                     });
                 }
-                unify(subst, &a.ty, &b.ty)?;
+                invariant(subst, &a.ty, &b.ty)?;
             }
-            unify(subst, ar, br)
+            invariant(subst, ar, br)
         }
 
         // Named types with one head identity — unify type args (rule R5: no
@@ -815,7 +893,7 @@ mod tests {
     }
 
     #[test]
-    fn integer_arithmetic_does_not_become_a_float() {
+    fn integer_only_operators_cannot_adopt_a_float_width() {
         for (swapped, other) in [
             (false, Ty::F64),
             (true, Ty::F64),

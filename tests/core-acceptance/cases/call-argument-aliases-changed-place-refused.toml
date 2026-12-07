@@ -1,0 +1,31 @@
+[[case]]
+id = "call-argument-aliases-changed-place-refused"
+intent = "A borrowed argument with no copy that aliases what the call changes, a field or element an actor's own method names or a part of a `var self` receiver, is refused at the call."
+source = "cases/call-argument-aliases-changed-place-refused.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_MUTATE_BORROWED"
+line = 15
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_MUTATE_BORROWED"
+line = 21
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_MUTATE_BORROWED"
+line = 31
+column = 35
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_MUTATE_BORROWED"
+line = 32
+column = 33

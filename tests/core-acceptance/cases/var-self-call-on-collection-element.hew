@@ -1,0 +1,57 @@
+// A `var self` method called on a collection element updates the element in
+// place: the call reads the element out, and the updated receiver is written
+// back through the index. A failing call hands the element back as last
+// written, through the same index, as a local receiver is.
+
+type Point { x: i64; y: i64; }
+impl Point {
+    fn bump(var self) -> i64 {
+        self.x = self.x + 1;
+        self.x
+    }
+}
+
+type Booth { name: string; visits: i64; }
+impl Booth {
+    fn visit(var self, at: i64) {
+        self.visits = self.visits + 1;
+        let limits: Vec<i64> = [5];
+        self.visits = self.visits + limits[at];
+    }
+}
+
+type Row { points: Vec<Point>; label: string; }
+
+fn rows() -> i64 {
+    var row = Row { points: [Point { x: 1, y: 2 }, Point { x: 10, y: 20 }], label: "r" };
+    let first = row.points[1].bump();
+    let second = row.points[1].bump();
+    first + second + row.points[0].x
+}
+
+actor Hall {
+    var booths: Vec<Booth>;
+    receive fn visit(at: i64) -> i64 {
+        let outcome = scope {
+            booths[0].visit(at);
+            0
+        } handle _ { -1 };
+        booths[0].visits + outcome * 100
+    }
+}
+
+fn main() {
+    var points: Vec<Point> = [Point { x: 1, y: 2 }];
+    println(points[0].bump());
+    println(points[0].x);
+    var slots: Vec<Option<i64>> = [.Some(1)];
+    let taken = slots[0].take();
+    println(f"{taken.is_some()} {slots[0].is_some()}");
+    println(rows());
+    let hall = spawn Hall { booths: [Booth { name: "north", visits: 0 }] };
+    println(hall.visit(0).expect("first visit"));
+    println(hall.visit(1).expect("failed visit"));
+    println(hall.visit(0).expect("second visit"));
+    stop(hall);
+    stopped(hall);
+}

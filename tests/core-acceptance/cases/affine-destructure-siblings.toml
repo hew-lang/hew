@@ -6,5 +6,5 @@ suites = ["acceptance", "safety"]
 timeout_seconds = 30
 
 [case.expected]
-stdout = "close LET\nLET\nclose MATCH\nMATCH\nclose TUPLE\nSIBLING\nWILDCARD\nclose WILDCARD\nTEMPORARY\nGUARDED\nclose TEMPORARY\nclose GUARDED\n"
+stdout = "close LET\nLET\nclose MATCH\nMATCH\nclose TUPLE\nSIBLING\nWILDCARD\nclose WILDCARD\nclose TEMPORARY\nTEMPORARY\nGUARDED\nclose GUARDED\n"
 exit = 0

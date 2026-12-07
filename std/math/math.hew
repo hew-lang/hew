@@ -188,6 +188,13 @@ pub fn hypot(x: f64, y: f64) -> f64 {
     0.0
 }
 
+/// Return the remainder of `x / y` truncated toward zero; the result takes
+/// the sign of `x`. `fmod(7.5, 2.0)` is `1.5` and `fmod(-7.5, 2.0)` is `-1.5`.
+#[intrinsic("math.fmod")]
+pub fn fmod(x: f64, y: f64) -> f64 {
+    0.0
+}
+
 /// Return `a * b + c`, computed as one correctly-rounded ternary operation
 /// (fused multiply-add).
 #[intrinsic("math.fma")]

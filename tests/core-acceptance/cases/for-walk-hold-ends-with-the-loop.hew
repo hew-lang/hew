@@ -1,0 +1,121 @@
+// A `for` loop holds the collection it walks only until the loop ends: an
+// outer deferred action may drain it on an exit from inside the loop, code
+// after the loop may take or replace it, and the body may change a sibling
+// field, walk it again or call the actor's own methods once an element loan
+// has ended. An actor's own method that names only other fields may run while
+// a walk or an element loan holds one. A collection of copies is not held.
+#[resource]
+type Seat { number: i64; }
+impl Seat { fn close(consume self) { println(f"close {self.number}"); } }
+
+fn take_seats(consume v: Vec<Seat>) -> i64 { v.len() }
+fn pick(at: i64) -> i64 { let values: Vec<i64> = [7]; values[at] }
+
+fn drained_on_exit(k: i64) -> i64 {
+    var seats: Vec<Seat> = [Seat { number: 1 }, Seat { number: 2 }];
+    defer {
+        let n = take_seats(seats);
+        println(f"drained {n}");
+        seats = [];
+    }
+    var t = 0;
+    for s in seats {
+        t = t + s.number + pick(k);
+        if t > 100 {
+            return t;
+        }
+    }
+    t
+}
+
+fn taken_after_break() -> i64 {
+    var seats: Vec<Seat> = [Seat { number: 3 }, Seat { number: 4 }];
+    for s in seats {
+        if s.number == 3 {
+            break;
+        }
+    }
+    let n = take_seats(seats);
+    seats = [Seat { number: 5 }];
+    var t = n;
+    for s in seats {
+        t = t + s.number;
+    }
+    t
+}
+
+type Hall { seats: Vec<Seat>; count: i64; }
+
+fn sibling_field() -> i64 {
+    var hall = Hall { seats: [Seat { number: 6 }, Seat { number: 7 }], count: 0 };
+    for s in hall.seats {
+        hall.count = hall.count + s.number;
+    }
+    hall.count
+}
+
+fn nested_walks() -> i64 {
+    let seats: Vec<Seat> = [Seat { number: 1 }, Seat { number: 2 }];
+    var t = 0;
+    for a in seats {
+        for b in seats {
+            t = t + a.number * b.number;
+        }
+    }
+    t
+}
+
+fn copies_not_held() -> string {
+    var nums: Vec<i64> = [1, 2];
+    var t = 0;
+    for n in nums {
+        t = t + n;
+        nums.push(n * 10);
+    }
+    f"{t} {nums.len()}"
+}
+
+fn replaced_after_element_read() -> i64 {
+    var seats: Vec<Seat> = [Seat { number: 8 }];
+    let first = seats[0];
+    let n = first.number;
+    seats = [Seat { number: 9 }];
+    n + seats.len()
+}
+
+actor Booth {
+    var seats: Vec<Seat>;
+    var total: i64;
+    fn add(n: i64) { total = total + n; }
+    receive fn tally() -> i64 {
+        let first = seats[0];
+        add(first.number);
+        total
+    }
+    receive fn walk_tally() -> i64 {
+        for s in seats { add(s.number); }
+        total
+    }
+    receive fn loan_across_call() -> i64 {
+        let first = seats[0];
+        add(2);
+        first.number + total
+    }
+}
+
+fn main() {
+    println(drained_on_exit(0));
+    let r = scope { drained_on_exit(1) } handle _ { -1 };
+    println(r);
+    println(taken_after_break());
+    println(sibling_field());
+    println(nested_walks());
+    println(copies_not_held());
+    println(replaced_after_element_read());
+    let booth = spawn Booth { seats: [Seat { number: 10 }], total: 1 };
+    println(booth.tally().expect("tally"));
+    println(booth.walk_tally().expect("walk tally"));
+    println(booth.loan_across_call().expect("loan across call"));
+    stop(booth);
+    stopped(booth);
+}

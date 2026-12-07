@@ -68,10 +68,36 @@ const PARITY_CASES: &[ParityCase] = &[
         source_rel: "tests/core-acceptance/cases/actor-field-capture-move.hew",
     },
     ParityCase {
-        // A literal's width follows its first constraining use through every
-        // value built from it.
+        test_name: "actor_method_callback",
+        source_rel: "tests/core-acceptance/cases/actor-method-callback.hew",
+    },
+    ParityCase {
+        test_name: "actor_turn_callback_effects",
+        source_rel: "tests/core-acceptance/cases/actor-turn-callback-effects.hew",
+    },
+    ParityCase {
+        test_name: "actor_callback_bare_names",
+        source_rel: "tests/core-acceptance/cases/actor-callback-bare-names.hew",
+    },
+    ParityCase {
+        test_name: "literal_failure_conversions",
+        source_rel: "tests/core-acceptance/cases/literal-failure-conversions.hew",
+    },
+    ParityCase {
         test_name: "literal_inference",
         source_rel: "tests/core-acceptance/cases/literal-inference.hew",
+    },
+    ParityCase {
+        test_name: "literal_operand_widths",
+        source_rel: "tests/core-acceptance/cases/literal-operand-widths.hew",
+    },
+    ParityCase {
+        test_name: "literal_num_joins",
+        source_rel: "tests/core-acceptance/cases/literal-num-joins.hew",
+    },
+    ParityCase {
+        test_name: "literal_binding_overflow",
+        source_rel: "tests/core-acceptance/cases/literal-binding-overflow.hew",
     },
     ParityCase {
         test_name: "task_race",
@@ -551,7 +577,7 @@ const PARITY_CASES: &[ParityCase] = &[
     },
     ParityCase {
         // Resources declared outside a loop and consumed inside it: whole and
-        // field re-initialisation each iteration, and a consume that breaks.
+        // field re-initialization each iteration, and a consume that breaks.
         test_name: "loop_consume_reinitialized",
         source_rel: "examples/sandbox-graduation/loop_consume_reinitialized.hew",
     },
@@ -1095,6 +1121,165 @@ fn supervisor_wiring_matches_native() {
         ParityCase {
             test_name: "supervisor-wired-caught-crash-rollback",
             source_rel: "tests/core-acceptance/cases/supervisor-wired-caught-crash-rollback.hew",
+        },
+    ] {
+        assert_case(&case, "");
+    }
+}
+
+// Deferred actions, recovered scopes and `var self` receivers settle moved
+// values, refill seats and close resources in the same order on both targets.
+#[cfg(unix)]
+#[test]
+fn deferred_ownership_matches_native() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    for case in [
+        ParityCase {
+            test_name: "defer-runs-loops-and-var-self-calls",
+            source_rel: "tests/core-acceptance/cases/defer-runs-loops-and-var-self-calls.hew",
+        },
+        ParityCase {
+            test_name: "defer-settles-moved-values",
+            source_rel: "tests/core-acceptance/cases/defer-settles-moved-values.hew",
+        },
+        ParityCase {
+            test_name: "var-self-defer-writes-receiver",
+            source_rel: "tests/core-acceptance/cases/var-self-defer-writes-receiver.hew",
+        },
+        ParityCase {
+            test_name: "var-self-loop-and-match-exits",
+            source_rel: "tests/core-acceptance/cases/var-self-loop-and-match-exits.hew",
+        },
+        ParityCase {
+            test_name: "actor-field-moves-and-refills",
+            source_rel: "tests/core-acceptance/cases/actor-field-moves-and-refills.hew",
+        },
+        ParityCase {
+            test_name: "actor-field-empty-on-some-paths",
+            source_rel: "tests/core-acceptance/cases/actor-field-empty-on-some-paths.hew",
+        },
+        ParityCase {
+            test_name: "actor-field-scrutinee-take",
+            source_rel: "tests/core-acceptance/cases/actor-field-scrutinee-take.hew",
+        },
+        ParityCase {
+            test_name: "var-self-field-empty-on-some-paths",
+            source_rel: "tests/core-acceptance/cases/var-self-field-empty-on-some-paths.hew",
+        },
+        ParityCase {
+            test_name: "temporaries-end-with-their-statement",
+            source_rel: "tests/core-acceptance/cases/temporaries-end-with-their-statement.hew",
+        },
+        ParityCase {
+            test_name: "borrowed-temporary-outlives-its-statement",
+            source_rel: "tests/core-acceptance/cases/borrowed-temporary-outlives-its-statement.hew",
+        },
+        ParityCase {
+            test_name: "defer-refill-settles-before-failing-step",
+            source_rel: "tests/core-acceptance/cases/defer-refill-settles-before-failing-step.hew",
+        },
+        ParityCase {
+            test_name: "loop-refill-settles-each-iteration",
+            source_rel: "tests/core-acceptance/cases/loop-refill-settles-each-iteration.hew",
+        },
+        ParityCase {
+            test_name: "var-self-call-on-collection-element",
+            source_rel: "tests/core-acceptance/cases/var-self-call-on-collection-element.hew",
+        },
+        ParityCase {
+            test_name: "var-self-element-handback-on-failure",
+            source_rel: "tests/core-acceptance/cases/var-self-element-handback-on-failure.hew",
+        },
+        ParityCase {
+            test_name: "var-self-element-handback-nested-path",
+            source_rel: "tests/core-acceptance/cases/var-self-element-handback-nested-path.hew",
+        },
+        ParityCase {
+            test_name: "var-self-element-handback-heap-owning",
+            source_rel: "tests/core-acceptance/cases/var-self-element-handback-heap-owning.hew",
+        },
+        ParityCase {
+            test_name: "var-self-element-handback-in-defer-and-loop",
+            source_rel:
+                "tests/core-acceptance/cases/var-self-element-handback-in-defer-and-loop.hew",
+        },
+        ParityCase {
+            test_name: "var-self-element-handback-writeback-roots",
+            source_rel: "tests/core-acceptance/cases/var-self-element-handback-writeback-roots.hew",
+        },
+        ParityCase {
+            test_name: "generic-var-parameter-replaced-or-consumed",
+            source_rel:
+                "tests/core-acceptance/cases/generic-var-parameter-replaced-or-consumed.hew",
+        },
+        ParityCase {
+            test_name: "actor-state-tuple-element-and-sibling-loans",
+            source_rel:
+                "tests/core-acceptance/cases/actor-state-tuple-element-and-sibling-loans.hew",
+        },
+        ParityCase {
+            test_name: "for-walk-hold-ends-with-the-loop",
+            source_rel: "tests/core-acceptance/cases/for-walk-hold-ends-with-the-loop.hew",
+        },
+        ParityCase {
+            test_name: "actor-method-disjoint-field-arguments",
+            source_rel: "tests/core-acceptance/cases/actor-method-disjoint-field-arguments.hew",
+        },
+    ] {
+        assert_case(&case, "");
+    }
+}
+
+// Temporaries end with their statement or condition in reverse creation
+// order, and a conditional path releases its own where the paths meet.
+#[cfg(unix)]
+#[test]
+fn evaluation_temporaries_match_native() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    for case in [
+        ParityCase {
+            test_name: "temporaries-reverse-statement-order",
+            source_rel: "tests/core-acceptance/cases/temporaries-reverse-statement-order.hew",
+        },
+        ParityCase {
+            test_name: "while-condition-temporaries",
+            source_rel: "tests/core-acceptance/cases/while-condition-temporaries.hew",
+        },
+        ParityCase {
+            test_name: "conditional-path-temporaries",
+            source_rel: "tests/core-acceptance/cases/conditional-path-temporaries.hew",
+        },
+        ParityCase {
+            test_name: "if-condition-temporaries",
+            source_rel: "tests/core-acceptance/cases/if-condition-temporaries.hew",
+        },
+        ParityCase {
+            test_name: "temporaries-close-fault-order",
+            source_rel: "tests/core-acceptance/cases/temporaries-close-fault-order.hew",
+        },
+    ] {
+        assert_case(&case, "");
+    }
+}
+
+// A pattern borrows the enum it tests and an arm that binds a payload by value
+// takes it, so both targets close each resource once, where the arm took it or
+// where its owner ends.
+#[cfg(unix)]
+#[test]
+fn match_reads_match_native() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    for case in [
+        ParityCase {
+            test_name: "match-borrows-scrutinee",
+            source_rel: "tests/core-acceptance/cases/match-borrows-scrutinee.hew",
+        },
+        ParityCase {
+            test_name: "generic-match-borrows-scrutinee",
+            source_rel: "tests/core-acceptance/cases/generic-match-borrows-scrutinee.hew",
         },
     ] {
         assert_case(&case, "");
@@ -2652,6 +2837,30 @@ hew: actor crash in Worker.run (actor 2): UserPanic\nuser stderr\n";
 #[cfg(unix)]
 fn assert_exact_stdout(case: &ParityCase, native: &Output) {
     let manifest = match case.test_name {
+        "actor_method_callback" => Some(include_str!(
+            "../../tests/core-acceptance/cases/actor-method-callback.toml"
+        )),
+        "literal_failure_conversions" => Some(include_str!(
+            "../../tests/core-acceptance/cases/literal-failure-conversions.toml"
+        )),
+        "literal_inference" => Some(include_str!(
+            "../../tests/core-acceptance/cases/literal-inference.toml"
+        )),
+        "literal_operand_widths" => Some(include_str!(
+            "../../tests/core-acceptance/cases/literal-operand-widths.toml"
+        )),
+        "literal_num_joins" => Some(include_str!(
+            "../../tests/core-acceptance/cases/literal-num-joins.toml"
+        )),
+        "actor_turn_callback_effects" => Some(include_str!(
+            "../../tests/core-acceptance/cases/actor-turn-callback-effects.toml"
+        )),
+        "actor_callback_bare_names" => Some(include_str!(
+            "../../tests/core-acceptance/cases/actor-callback-bare-names.toml"
+        )),
+        "literal_binding_overflow" => Some(include_str!(
+            "../../tests/core-acceptance/cases/literal-binding-overflow.toml"
+        )),
         "error_display" => Some(include_str!(
             "../../tests/core-acceptance/cases/error-display.toml"
         )),

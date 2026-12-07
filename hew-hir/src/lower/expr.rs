@@ -4,15 +4,27 @@ use super::*;
 
 impl LowerCtx<'_> {
     pub(super) fn lower_expr(&mut self, expr: &Spanned<Expr>, intent: IntentKind) -> HirExpr {
-        let lowered = hew_parser::stack::ensure_sufficient_stack(|| {
-            self.lower_expr_with_tail_coercion(expr, intent)
-        });
+        let lowered =
+            hew_parser::stack::ensure_sufficient_stack(|| self.lower_expr_inner(expr, intent));
         self.finish_lowered_expr(lowered, &expr.1, intent)
     }
 
-    /// The checker's type-declaration facts, callable specialization and
-    /// numeric widening for a lowered expression at `span`.
+    /// Convert a value at its use before wrapping a failing return's success payload.
     pub(super) fn finish_lowered_expr(
+        &mut self,
+        lowered: HirExpr,
+        span: &Span,
+        intent: IntentKind,
+    ) -> HirExpr {
+        let value = self.coerce_expr_value(lowered, span, intent);
+        if self.tail_ok_coercions.contains(&self.mk_key(span)) {
+            self.wrap_tail_ok(value, span)
+        } else {
+            value
+        }
+    }
+
+    fn coerce_expr_value(
         &mut self,
         mut lowered: HirExpr,
         span: &Span,
@@ -64,31 +76,6 @@ impl LowerCtx<'_> {
             }
         }
         lowered
-    }
-
-    /// Apply the checker's explicit function-tail Result coercion.
-    pub(super) fn lower_expr_with_tail_coercion(
-        &mut self,
-        expr: &Spanned<Expr>,
-        intent: IntentKind,
-    ) -> HirExpr {
-        let lowered = self.lower_expr_inner(expr, intent);
-        self.apply_tail_coercion(lowered, &expr.1)
-    }
-
-    pub(super) fn apply_tail_coercion(&mut self, lowered: HirExpr, span: &Span) -> HirExpr {
-        // Function-tail Ok-coercion: the checker marked this tail expression's
-        // span when a `Result<Ok, Err>`-returning function's tail yields the
-        // `Ok` payload (e.g. `db.find(id)?` typed `User` under
-        // `-> Result<User, E>`). Wrap the lowered value in `Ok(..)` so the
-        // function returns the declared `Result`. The marker is keyed by the
-        // tail span and is set only at genuine tail positions, so this fires
-        // exactly once per coerced tail and never on a non-tail sub-expression.
-        if self.tail_ok_coercions.contains(&self.mk_key(span)) {
-            self.wrap_tail_ok(lowered, span)
-        } else {
-            lowered
-        }
     }
 
     pub(super) fn subsumed_value(
@@ -903,20 +890,14 @@ impl LowerCtx<'_> {
                     return self.unsupported_expr(span, "fork block result type is unresolved");
                 };
                 let task_ty = ResolvedTy::Task(Box::new(output_ty.clone()));
-                let outer_bindings = self.visible_outer_bindings();
-                let lowered_body = self.with_current_return_type(output_ty.clone(), |ctx| {
-                    ctx.lower_block(body, &output_ty)
-                });
                 let Some(checker_facts) = self.closure_capture_facts.get(&checker_key).cloned()
                 else {
                     return self.unsupported_expr(span, "fork block has no checked captures");
                 };
-                let captures = self.materialize_closure_block_captures(
-                    &lowered_body,
-                    &outer_bindings,
-                    checker_facts,
-                    span.clone(),
-                );
+                let captures = self.materialize_closure_captures(checker_facts, &span);
+                let lowered_body = self.with_current_return_type(output_ty.clone(), |ctx| {
+                    ctx.lower_block(body, &output_ty)
+                });
                 (
                     HirExprKind::ForkBlock {
                         body: lowered_body,
@@ -1849,7 +1830,7 @@ impl LowerCtx<'_> {
         span: Span,
     ) -> HirExpr {
         let kind = self.normalize_collection_call(kind, &ty, &span);
-        let inner = HirExpr {
+        let mut inner = HirExpr {
             node: self.ids.node(),
             site,
             ty,
@@ -1857,6 +1838,7 @@ impl LowerCtx<'_> {
             kind,
             span: span.clone(),
         };
+        self.supply_actor_method_fields(&mut inner);
         // Checker-authority: if the checker recorded a static-pool accessor for
         // this expression span (`sup.pool[i]` / `.get(i)` / `.len()`), propagate
         // it into the SiteId-keyed accumulator. MIR reads

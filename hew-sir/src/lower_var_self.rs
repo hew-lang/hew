@@ -3,6 +3,7 @@
 use crate::SirLoweringError;
 
 use super::projection::OpenOwner;
+use super::writable::{WritablePath, Writeback};
 use super::{BindingPlace, Builder, PreparedCallee, ScalarAggregateParent};
 use crate::{
     BoundaryDecision, BoundaryOperand, Operand, OwnKind, PlaceId, Provenance, SemOpKind,
@@ -14,7 +15,6 @@ use hew_types::{CallTarget, ResolvedTy};
 
 /// Where a `var self` call's receiver comes from and returns to, on the
 /// normal edge and, handed back, on the fault edge.
-#[derive(Clone)]
 pub(super) enum ReceiverSeat {
     /// A place of this body the call took: re-initialized on both edges.
     Taken(PlaceId),
@@ -31,6 +31,30 @@ pub(super) enum ReceiverSeat {
     /// A staged copy of a field beneath a whole owner, assigned back through
     /// the owner.
     StagedBeneath { root: PlaceId, base: BindingPlace },
+    /// A collection element read out through an indexed path: the updated
+    /// element is published back through the path, leaf outwards.
+    Element(Writeback),
+}
+
+impl ReceiverSeat {
+    /// Where a failing call hands its receiver back: where the normal edge
+    /// publishes it, so the caller sees the receiver as last written.
+    fn on_fault(&self) -> Self {
+        match self {
+            Self::Taken(place) => Self::Taken(*place),
+            Self::Copied(place) => Self::Copied(*place),
+            Self::Scalar { binding, parents } => Self::Scalar {
+                binding: *binding,
+                parents: parents.clone(),
+            },
+            Self::Opened(owner) => Self::Opened(owner.clone()),
+            Self::StagedBeneath { root, base } => Self::StagedBeneath {
+                root: *root,
+                base: base.clone(),
+            },
+            Self::Element(writeback) => Self::Element(writeback.clone()),
+        }
+    }
 }
 
 impl Builder<'_, '_> {
@@ -171,19 +195,22 @@ impl Builder<'_, '_> {
                 "mutable method receiver passing differs from its exact ownership contract".into(),
             );
         }
-        let place = self.resolve_mutable_place(receiver)?;
+        let path = self.resolve_writable_path(receiver)?;
         let provenance = Provenance::Site(expr.site);
-        let mut live_before_arguments: std::collections::HashSet<ValueId> =
-            self.owned_live.keys().copied().collect();
         let mut loans = Vec::new();
         let mut arguments =
             self.lower_user_arguments(args, evaluation_order, &signature.params[1..], &mut loans)?;
+        // Argument temporaries end with their evaluation (D634(2)), after
+        // the receiver is back in its place. Only what acquiring the receiver
+        // makes belongs to this call.
+        let mut outside: std::collections::HashSet<ValueId> =
+            self.owned_live.keys().copied().collect();
 
         // Later arguments may replace this binding or one of its sibling fields.
         // Acquire its current value only after those effects have completed.
         let staged = *receiver_update == hew_types::ReceiverUpdate::Staged;
         let (value, seat) = self.acquire_receiver(
-            &place,
+            path,
             &receiver_ty,
             owns_receiver,
             staged,
@@ -191,10 +218,12 @@ impl Builder<'_, '_> {
             &mut loans,
             &provenance,
         )?;
-        // An opened owner's other fields outlive the call; they are not call
-        // temporaries.
-        if let ReceiverSeat::Opened(owner) = &seat {
-            live_before_arguments.extend(owner.siblings());
+        // An opened owner's other fields, and the collections an indexed
+        // path holds, outlive the call; they are not call temporaries.
+        match &seat {
+            ReceiverSeat::Opened(owner) => outside.extend(owner.siblings()),
+            ReceiverSeat::Element(writeback) => outside.extend(writeback.held()),
+            _ => {}
         }
         let value = if owns_receiver {
             self.owned_live.remove(&value);
@@ -231,17 +260,17 @@ impl Builder<'_, '_> {
                 } else {
                     OwnKind::None
                 },
-                seat: (!staged).then(|| seat.clone()),
+                seat: (!staged).then(|| seat.on_fault()),
                 provenance: provenance.clone(),
             });
-        // Argument temporaries are released only once the receiver is back in
-        // its place: a temporary's close can fail, and cleanup must then find
-        // the receiver's owner whole.
-        let temporaries: Vec<ValueId> = self
+        // The call's own intermediates (snapshot copies) are released once
+        // the receiver is back in its place: cleanup on a failing release
+        // must find the receiver's owner whole.
+        let intermediates: Vec<ValueId> = self
             .owned_live
             .keys()
             .filter(|value| {
-                !live_before_arguments.contains(value)
+                !outside.contains(value)
                     && !arguments.iter().any(|argument| {
                         argument.decision == BoundaryDecision::Move
                             && argument.operand.value == **value
@@ -249,7 +278,6 @@ impl Builder<'_, '_> {
             })
             .copied()
             .collect();
-        live_before_arguments.extend(temporaries.iter().copied());
         let result = self
             .finish_user_call(
                 PreparedCallee::Direct {
@@ -259,7 +287,7 @@ impl Builder<'_, '_> {
                 signature,
                 arguments,
                 &loans,
-                &live_before_arguments,
+                &[],
                 true,
                 handback,
             )?
@@ -272,7 +300,7 @@ impl Builder<'_, '_> {
         let fields =
             self.emit_destructure_value(result, &dual_return_ty, shape, provenance.clone())?;
         self.publish_receiver(seat, fields[1].id, provenance)?;
-        for value in temporaries.into_iter().rev() {
+        for value in intermediates.into_iter().rev() {
             self.emit_destroy(value)?;
         }
         Ok(fields[0].id)
@@ -325,7 +353,7 @@ impl Builder<'_, '_> {
     )]
     fn acquire_receiver(
         &mut self,
-        place: &BindingPlace,
+        path: WritablePath,
         receiver_ty: &ResolvedTy,
         owns_receiver: bool,
         staged: bool,
@@ -333,6 +361,23 @@ impl Builder<'_, '_> {
         loans: &mut Vec<ValueId>,
         provenance: &Provenance,
     ) -> Result<(ValueId, ReceiverSeat), SirLoweringError> {
+        let place = &path.base;
+        if Self::path_is_indexed(&path) {
+            // The element is read out of its collection, so arguments that
+            // borrow the collection are snapshotted first.
+            let owner = match self.whole_owner_root(place)? {
+                Some(root) => root,
+                None => self.owned_projection(place)?.ok_or(SirLoweringError::from(
+                    "indexed receiver has no owning seat",
+                ))?,
+            };
+            let root = self.place_borrow_root(owner)?;
+            self.snapshot_arguments_rooted_at(root, arguments, loans, provenance)?;
+            let (container, root) = self.stage_indexed_base(place, provenance)?;
+            let (value, writeback) =
+                self.acquire_indexed_path(path, container, root, true, provenance)?;
+            return Ok((value, ReceiverSeat::Element(writeback)));
+        }
         if let Some(selected) = self.owned_projection(place)? {
             let root = self.place_borrow_root(selected)?;
             self.snapshot_arguments_rooted_at(root, arguments, loans, provenance)?;
@@ -381,7 +426,7 @@ impl Builder<'_, '_> {
         Ok((
             value,
             ReceiverSeat::Scalar {
-                binding: place.binding,
+                binding: path.base.binding,
                 parents,
             },
         ))
@@ -404,6 +449,66 @@ impl Builder<'_, '_> {
             ReceiverSeat::StagedBeneath { root, base } => {
                 self.assign_through_whole_owner(root, &base, value, provenance)
             }
+            ReceiverSeat::Element(writeback) => {
+                self.publish_indexed_path(writeback, value, &provenance)
+            }
         }
+    }
+
+    /// Hand a failing call's receiver back to where it came from. With the
+    /// call's fault active, an element is written back through its index
+    /// path inside a fault park, since a write can itself fail. If it does,
+    /// the collection keeps its value from before the call, the handed-back
+    /// element is released, and the call's fault continues.
+    pub(super) fn publish_fault_handback(
+        &mut self,
+        seat: ReceiverSeat,
+        value: ValueId,
+        provenance: Provenance,
+    ) -> Result<(), SirLoweringError> {
+        let ReceiverSeat::Element(writeback) = seat else {
+            return self.publish_receiver(seat, value, provenance);
+        };
+        // Inside the park the handback owns the receiver and everything its
+        // path holds; only the path's own collection is put back on failure.
+        let mut preserved = self.owned_live.clone();
+        preserved.remove(&value);
+        for held in writeback.held() {
+            preserved.remove(&held);
+        }
+        let root = writeback.taken_root();
+        let mut outer_restores = std::mem::take(&mut self.fault_restores);
+        self.fault_restores = outer_restores
+            .iter()
+            .filter(|(_, leaf)| Some(*leaf) == root)
+            .copied()
+            .collect();
+        let (drain, cleanup_may_fail) = (self.drain, self.cleanup_may_fail);
+        let park = self.handback_park();
+        let parked = self.enter_parked_body(None, park, preserved, None)?;
+        self.publish_indexed_path(writeback, value, &provenance)?;
+        let (open, faults) = self.leave_parked_body(&parked)?;
+        let clean = open.is_some().then_some(0);
+        let paths: Vec<_> = open.into_iter().chain(faults).collect();
+        self.finish_parked_body(parked, &paths, clean)?;
+        // The call's fault stays active through the finish; the caller's
+        // fault exit continues from the dispatch's fault edge.
+        let next = self.new_block(Vec::new());
+        self.set_terminator(crate::SemTerminator::CleanupDispatch {
+            normal: crate::Edge {
+                target: next,
+                args: Vec::new(),
+            },
+            fault: crate::Edge {
+                target: next,
+                args: Vec::new(),
+            },
+        })?;
+        self.current = next;
+        outer_restores.retain(|(_, leaf)| Some(*leaf) != root);
+        self.fault_restores = outer_restores;
+        self.drain = drain;
+        self.cleanup_may_fail = cleanup_may_fail;
+        Ok(())
     }
 }

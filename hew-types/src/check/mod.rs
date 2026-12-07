@@ -21,6 +21,7 @@ use hew_parser::ast::{Ident, Symbol};
 use std::collections::{hash_map::Entry, BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
 
+mod actor_callbacks;
 mod actor_codec;
 mod actor_delivery;
 mod actor_intercept;
@@ -29,6 +30,7 @@ pub(crate) mod assertion;
 mod bounds;
 mod branch_join;
 mod callables;
+mod callback_lifetimes;
 mod calls;
 pub use self::calls::retired_builtin_call;
 pub mod cleanup_effects;
@@ -98,7 +100,6 @@ mod type_members;
 use self::type_members::DottedTypeMemberUse;
 mod types;
 mod util;
-mod var_self;
 mod visibility;
 
 #[cfg(any(test, feature = "test"))]
@@ -125,11 +126,12 @@ pub use self::types::{
     OpaqueResourceLifecycleConflict, OpaqueResourceLifecycleConflictKind, ParamBounds, PatternKind,
     PatternPlan, PayloadBinding, PayloadLiteralPattern, PayloadVariantPattern, PlanField, PlanSub,
     PoolAccessor, PoolAccessorKind, RaceOperandKind, RcIntrinsicOp, ReceiverObligation,
-    ReceiverUpdate, RecoveryKind, ResolvedTraitDefault, ResultReturnKind, SpanKey, SpawnSlot,
-    StackHint, StructuralWitness, TestEntryPlan, TraitRef, TryConversionKind, TryWidthCastLowering,
-    TypeAliasDef, TypeCheckOutput, TypeDef, TypeDefKind, TypeDefView, UserComparisonDispatch,
-    VariantConstructorField, VariantConstructorPlan, VariantConstructorValue, VariantDef,
-    VariantMatch, VecHigherOrderOp, WidthCastKind, WidthCastLowering,
+    ReceiverUpdate, RecoveryKind, ResolvedTraitDefault, ResultReturnKind, ScrutineeRead, SpanKey,
+    SpawnSlot, StackHint, StructuralWitness, TestEntryPlan, TraitRef, TryConversionKind,
+    TryWidthCastLowering, TypeAliasDef, TypeCheckOutput, TypeDef, TypeDefKind, TypeDefView,
+    UserComparisonDispatch, VariantConstructorField, VariantConstructorPlan,
+    VariantConstructorValue, VariantDef, VariantMatch, VecHigherOrderOp, WidthCastKind,
+    WidthCastLowering,
 };
 use self::util::{
     collect_unresolved_inference_vars, extract_float_literal_value, extract_integer_literal_value,
@@ -2900,12 +2902,37 @@ impl Checker {
 
     /// Check all declarations and bodies, then publish the finalized output.
     pub fn check_program(&mut self, program: &Program) -> TypeCheckOutput {
-        let source_program = program;
         if self.has_checked_program {
             self.reset_for_program();
         } else {
             self.has_checked_program = true;
         }
+        let initial = self.fork_input_state();
+        let mut previous = Vec::new();
+        loop {
+            let normalized = self.check_program_bodies(program);
+            self.settle_literal_constraints();
+            let Some(inputs) = self.revised_actor_callback_inputs() else {
+                return self.finish_program(program, normalized);
+            };
+            if previous.contains(&inputs) {
+                self.report_error(
+                    TypeErrorKind::InvalidOperation,
+                    &(0..0),
+                    "cannot resolve the inputs of these mutually dependent actor callbacks".into(),
+                );
+                return self.finish_program(program, normalized);
+            }
+            previous.push(inputs.clone());
+            *self = initial.fork_input_state();
+            self.actor_callbacks.inferred_inputs = inputs;
+        }
+    }
+
+    fn check_program_bodies(
+        &mut self,
+        program: &Program,
+    ) -> Option<std::sync::Arc<machine_normalize::NormalizedProgram>> {
         let (normalized_program, normalization_errors) = match machine_normalize::normalize(program)
         {
             Ok(normalized) => (normalized, Vec::new()),
@@ -2929,7 +2956,7 @@ impl Checker {
         self.check_dependency_bodies(program);
         self.check_embedded_builtin_impl_bodies(program);
         self.check_root_bodies(program);
-        self.finish_program(source_program, normalized_program)
+        normalized_program
     }
 
     /// Register generated Error rendering providers and publish the exact
@@ -3035,7 +3062,7 @@ impl Checker {
         self.current_module = saved_module;
     }
 
-    /// Deep-copy a sealed dependency-only checkpoint. Callers never copy a
+    /// Fork a configured input or a sealed dependency checkpoint. Callers never copy a
     /// checker that has registered or checked a real request root. Mutable
     /// inference, scope, effect and diagnostic tables remain branch-owned;
     /// shared declaration IDs refer to the identical immutable prefix.
@@ -3047,7 +3074,7 @@ impl Checker {
         clippy::too_many_lines,
         reason = "one explicit deep fork prevents omitted mutable checker tables"
     )]
-    fn fork_dependency_state(&self) -> Self {
+    fn fork_input_state(&self) -> Self {
         Self {
             file_span_indices: std::sync::Arc::clone(&self.file_span_indices),
             expansions: self.expansions.clone(),
@@ -3238,6 +3265,7 @@ impl Checker {
             trait_object_layouts: self.trait_object_layouts.clone(),
             error_conversions: self.error_conversions.clone(),
             from_impls: self.from_impls.clone(),
+            deferred_literal_conversions: self.deferred_literal_conversions.clone(),
             dyn_trait_method_calls: self.dyn_trait_method_calls.clone(),
             closure_capture_facts: self.closure_capture_facts.clone(),
             generator_capture_facts: self.generator_capture_facts.clone(),
@@ -3250,7 +3278,6 @@ impl Checker {
             lambda_capture_depth: self.lambda_capture_depth.clone(),
             var_self_receiver: self.var_self_receiver.clone(),
             machine_body_owner: self.machine_body_owner.clone(),
-            var_self_hole_reports: self.var_self_hole_reports.clone(),
             lambda_captures: self.lambda_captures.clone(),
             lambda_capture_facts: self.lambda_capture_facts.clone(),
             reportable_imports: self.reportable_imports.clone(),
@@ -3300,11 +3327,14 @@ impl Checker {
             current_self_type: self.current_self_type.clone(),
             current_actor_type: self.current_actor_type.clone(),
             actor_field_binding_ids: self.actor_field_binding_ids.clone(),
+            actor_callbacks: self.actor_callbacks.clone(),
+            callback_lifetimes: self.callback_lifetimes.clone(),
             current_actor_fields: self.current_actor_fields.clone(),
             actor_consumed_state: self.actor_consumed_state.clone(),
             crash_hook_consumed_fields: self.crash_hook_consumed_fields.clone(),
             place_base_depth: self.place_base_depth.clone(),
             place_write_depth: self.place_write_depth.clone(),
+            pattern_reads: self.pattern_reads.clone(),
             pattern_place: self.pattern_place.clone(),
             actor_protocol_descriptors: self.actor_protocol_descriptors.clone(),
             lambda_actor_declarations: self.lambda_actor_declarations.clone(),
@@ -3315,7 +3345,6 @@ impl Checker {
             repl_fragment: self.repl_fragment.clone(),
             is_stdlib_source: self.is_stdlib_source.clone(),
             in_stdlib_registration: self.in_stdlib_registration.clone(),
-            #[cfg(any(test, feature = "test"))]
             allow_prelude_redeclaration: self.allow_prelude_redeclaration,
             selected_builtin_program: self.selected_builtin_program.clone(),
             has_checked_program: self.has_checked_program.clone(),
@@ -3323,6 +3352,8 @@ impl Checker {
             wasm_warning_spans: self.wasm_warning_spans.clone(),
             wasm_reject_spans: self.wasm_reject_spans.clone(),
             open_rewrites: self.open_rewrites.clone(),
+            literal_inference: self.literal_inference.clone(),
+            deferred_literal_patterns: self.deferred_literal_patterns.clone(),
             open_literals: self.open_literals.clone(),
             source_constants: self.source_constants.clone(),
             call_type_args: self.call_type_args.clone(),
@@ -3676,14 +3707,9 @@ impl Checker {
         let program = normalized_program
             .as_ref()
             .map_or(program, |normalized| &normalized.program);
-        // Closure escape classification — runs after all bodies have
-        // been type-checked. Walks each fn body (root + modules) looking
-        // for closure literal sites and computes per-closure
-        // `ClosureEscapeFact`. Conservative default: `Escapes` unless
-        // positively proven `Local` or `Forked`.
-        self.classify_closure_escapes(program);
 
         self.prepare_associated_schema_parameters();
+        self.finish_literal_conversions();
 
         // Apply final substitutions to all recorded types
         let expr_types: HashMap<SpanKey, Ty> = self
@@ -3735,7 +3761,8 @@ impl Checker {
 
         self.emit_dead_code_warnings();
 
-        self.report_literal_misfits(&expr_types);
+        self.report_literal_misfits();
+        self.check_settled_literal_patterns();
         self.settle_open_rewrites();
         // Drain deferred trait-bound checks after inference/defaulting settles,
         // but before unresolved-hole reporting so concrete bound failures stay
@@ -3804,7 +3831,10 @@ impl Checker {
         let checked_impl_body_callees = self.checked_impl_body_callees();
         self.call_type_args = resolved_call_type_args;
         let callable_argument_flows = self.finish_callable_argument_flows();
-        let suspension_effects = self.finish_suspension_effects(&callable_argument_flows);
+        self.solve_callback_arguments(&callable_argument_flows);
+        self.classify_closure_escapes(program);
+        let mut suspension_effects = self.finish_suspension_effects(&callable_argument_flows);
+        self.finish_actor_callbacks(&mut suspension_effects);
         let mut resolved_call_type_args = std::mem::take(&mut self.call_type_args);
         self.finish_task_lifetimes(&callable_argument_flows);
         self.pending_callable_arguments.clear();
@@ -4881,13 +4911,13 @@ impl Checker {
                 }
             }
         }
-        // Recurse into every statement for nested blocks / nested
-        // closures (anonymous lambdas, lambdas inside expressions).
-        for (stmt, _) in &block.stmts {
-            self.classify_escapes_in_stmt(stmt, in_fork);
-        }
+        // Visit consumers before their bindings, so a lazy adapter's sole
+        // terminal use can bound the callback retained in its initializer.
         if let Some(tail) = &block.trailing_expr {
             self.classify_escapes_in_expr(&tail.0, &tail.1, in_fork, AnonContext::Tail);
+        }
+        for (stmt, span) in block.stmts.iter().rev() {
+            self.classify_escapes_in_stmt(stmt, span, in_fork);
         }
     }
 
@@ -4896,13 +4926,26 @@ impl Checker {
         reason = "Statement visitor traverses all stmt shapes; splitting \
                   by category would scatter related logic"
     )]
-    fn classify_escapes_in_stmt(&mut self, stmt: &Stmt, in_fork: bool) {
+    fn classify_escapes_in_stmt(&mut self, stmt: &Stmt, span: &Span, in_fork: bool) {
+        if matches!(
+            stmt,
+            Stmt::Loop { .. } | Stmt::While { .. } | Stmt::WhileLet { .. } | Stmt::For { .. }
+        ) && self.has_pending_actor_callbacks()
+        {
+            self.actor_callbacks
+                .loops
+                .push(SpanKey::in_module(span, self.current_module_idx));
+        }
         match stmt {
             Stmt::Let {
-                value, else_block, ..
+                pattern,
+                value,
+                else_block,
+                ..
             } => {
                 if let Some((e, span)) = value {
-                    self.classify_escapes_in_expr(e, span, in_fork, AnonContext::StoredInBinding);
+                    let ctx = self.stored_iterator_context(pattern);
+                    self.classify_escapes_in_expr(e, span, in_fork, ctx);
                 }
                 if let Some(block) = else_block {
                     self.classify_escapes_in_block(block, in_fork);
@@ -4945,7 +4988,7 @@ impl Checker {
                         self.classify_escapes_in_block(b, in_fork);
                     }
                     if let Some(if_stmt) = &eb.if_stmt {
-                        self.classify_escapes_in_stmt(&if_stmt.0, in_fork);
+                        self.classify_escapes_in_stmt(&if_stmt.0, &if_stmt.1, in_fork);
                     }
                 }
             }
@@ -4992,7 +5035,7 @@ impl Checker {
                     &iterable.0,
                     &iterable.1,
                     in_fork,
-                    AnonContext::Other,
+                    AnonContext::ConsumedIterator(span.start, span.end),
                 );
                 self.classify_escapes_in_block(body, in_fork);
             }
@@ -5022,6 +5065,11 @@ impl Checker {
                 }
             }
             Stmt::Defer { body: boxed, .. } => {
+                if self.has_pending_actor_callbacks() {
+                    self.actor_callbacks
+                        .deferred
+                        .push(SpanKey::in_module(&boxed.1, self.current_module_idx));
+                }
                 self.classify_escapes_in_expr(&boxed.0, &boxed.1, in_fork, AnonContext::Other);
             }
             Stmt::Expression((e, s)) => {
@@ -5054,6 +5102,10 @@ impl Checker {
         in_fork: bool,
         ctx: AnonContext,
     ) {
+        if matches!(expr, Expr::Ident(_)) {
+            self.record_iterator_use(expr_span, ctx, in_fork);
+        }
+        self.record_callback_detached_regions(expr, expr_span);
         match expr {
             Expr::Lambda { body, .. } | Expr::SpawnLambdaActor { body, .. } => {
                 // Anonymous closure literal — classify by parent ctx.
@@ -5068,6 +5120,10 @@ impl Checker {
                     }
                 } else {
                     match ctx {
+                        AnonContext::BoundedByCall(start, end) => ClosureEscapeFact {
+                            kind: ClosureEscapeKind::Local,
+                            rule: ClosureEscapeRule::BoundedByCall { start, end },
+                        },
                         AnonContext::InForkBody => ClosureEscapeFact {
                             kind: ClosureEscapeKind::Forked,
                             rule: ClosureEscapeRule::InsideForkBlock,
@@ -5080,9 +5136,15 @@ impl Checker {
                             kind: ClosureEscapeKind::Escapes,
                             rule: ClosureEscapeRule::EscapesViaBlockValue,
                         },
-                        AnonContext::PassedToHigherOrder => ClosureEscapeFact {
+                        AnonContext::ConsumedIterator(..) | AnonContext::PassedToHigherOrder => {
+                            ClosureEscapeFact {
+                                kind: ClosureEscapeKind::Escapes,
+                                rule: ClosureEscapeRule::PassedToHigherOrder,
+                            }
+                        }
+                        AnonContext::Sent => ClosureEscapeFact {
                             kind: ClosureEscapeKind::Escapes,
-                            rule: ClosureEscapeRule::PassedToHigherOrder,
+                            rule: ClosureEscapeRule::Sent,
                         },
                         AnonContext::StoredInBinding => ClosureEscapeFact {
                             kind: ClosureEscapeKind::Escapes,
@@ -5180,34 +5242,18 @@ impl Checker {
                     self.classify_escapes_in_expr(&arm.body.0, &arm.body.1, in_fork, ctx);
                 }
             }
-            Expr::Call { function, args, .. } => {
-                self.classify_escapes_in_expr(
-                    &function.0,
-                    &function.1,
-                    in_fork,
-                    AnonContext::Other,
-                );
-                for arg in args {
-                    let (e, s) = arg.expr();
-                    self.classify_escapes_in_expr(e, s, in_fork, AnonContext::PassedToHigherOrder);
-                }
-            }
-            Expr::MethodCall { receiver, args, .. } => {
-                self.classify_escapes_in_expr(
-                    &receiver.0,
-                    &receiver.1,
-                    in_fork,
-                    AnonContext::Other,
-                );
-                for arg in args {
-                    let (e, s) = arg.expr();
-                    self.classify_escapes_in_expr(e, s, in_fork, AnonContext::PassedToHigherOrder);
-                }
+            Expr::Call { function, args, .. }
+            | Expr::MethodCall {
+                receiver: function,
+                args,
+                ..
+            } => {
+                self.classify_call_argument_escapes(expr, expr_span, function, args, in_fork, ctx);
             }
             Expr::Spawn { target, args, .. } => {
                 self.classify_escapes_in_expr(&target.0, &target.1, in_fork, AnonContext::Other);
                 for (_, (e, s)) in args {
-                    self.classify_escapes_in_expr(e, s, in_fork, AnonContext::PassedToHigherOrder);
+                    self.classify_escapes_in_expr(e, s, in_fork, AnonContext::Sent);
                 }
             }
             Expr::StructInit { fields, base, .. } => {
@@ -5421,6 +5467,9 @@ impl Checker {
 /// gives them a name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AnonContext {
+    Sent,
+    BoundedByCall(usize, usize),
+    ConsumedIterator(usize, usize),
     /// Inside a `fork { ... }` body or `fork name = ...` child binding.
     InForkBody,
     /// In a `return expr` position.

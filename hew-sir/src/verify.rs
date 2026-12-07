@@ -960,28 +960,13 @@ fn verify_required_value_capabilities(
     use hew_types::runtime_call::{MapValueOp, SetValueOp};
     use hew_types::{RuntimeCallFamily, ValueCapability};
 
-    let mut types = function
-        .params
-        .iter()
-        .map(|param| (param.value, param.ty.clone()))
-        .collect::<HashMap<_, _>>();
-    for block in &function.blocks {
-        types.extend(block.args.iter().map(|arg| (arg.value, arg.ty.clone())));
-        types.extend(block.ops.iter().flat_map(|op| {
-            op.results
-                .iter()
-                .map(|result| (result.id, result.ty.clone()))
-        }));
-        block.terminator.visit_results(|result| {
-            types.insert(result.id, result.ty.clone());
-        });
-    }
+    let types = function.value_types();
     for block in &function.blocks {
         let mut required = Vec::new();
         if let SemTerminator::RtCall { family, args, .. } = &block.terminator {
             if let Some((_, [element, ..])) = args
                 .first()
-                .and_then(|argument| types.get(&argument.operand.value))
+                .and_then(|argument| types.get(&argument.operand.value).copied())
                 .and_then(hew_types::runtime_call::collection_type_arguments)
             {
                 required.extend(
@@ -1325,15 +1310,16 @@ fn check_function_with_context(
         ));
     }
     verify_function_callable_identity(function, callable_context, &mut diagnostics);
-    if let Err(reason) = verify_capture_places(function, callable_context).and_then(|()| {
-        crate::actor::verify_places(
-            function,
-            callable_context.map(|c| c.actors),
-            callable_context
-                .and_then(|c| c.callable(function.callable))
-                .map(|c| &c.instance),
-        )
-    }) {
+    let callable = callable_context.and_then(|context| context.callable(function.callable));
+    let actor = callable.and_then(|callee| match callee.kind {
+        SemCallableKind::HewActor(id) => callable_context
+            .and_then(|context| context.actors.get(id.0 as usize))
+            .filter(|actor| actor.bodies().any(|body| body == function.callable)),
+        _ => None,
+    });
+    if let Err(reason) = verify_capture_places(function, callable_context)
+        .and_then(|()| crate::actor::verify_places(function, actor, callable.map(|c| &c.instance)))
+    {
         diagnostics.push(diag(
             function,
             SirDiagnosticKind::InvalidCallable {
@@ -1602,15 +1588,7 @@ fn check_function_with_context(
                 &mut diagnostics,
             );
             if let Some(result) = crate::projection::verify_operation(function, op, &types, facts)
-                .or_else(|| {
-                    crate::actor::verify_operation(
-                        function,
-                        op,
-                        &types,
-                        facts,
-                        callable_context.map(|c| c.actors),
-                    )
-                })
+                .or_else(|| crate::actor::verify_operation(function, op, &types, facts, actor))
                 .or_else(|| verify_capture_operation(function, op, &types, facts, callable_context))
             {
                 if let Err(reason) = result {
@@ -1713,6 +1691,7 @@ fn check_function_with_context(
     if let Ok(projections) = projections {
         let analysis = crate::lifetime::verify(
             function,
+            actor,
             &projections,
             facts,
             aggregate_shapes,
@@ -5183,12 +5162,18 @@ pub(crate) fn defer_drain_suffix(
     let Some(body) = blocks.get(&block) else {
         return false;
     };
+    // Releases, and the infallible moves that return a `var self` receiver:
+    // a failed call's handback rebuilt into the owners around its seat and
+    // stored there, and a method's own receiver taken for its caller.
     if body.ops.iter().any(|op| {
         !matches!(
             op.kind,
             SemOpKind::EndBorrow { .. }
                 | SemOpKind::DestroyValue { .. }
                 | SemOpKind::EndLifetime { .. }
+                | SemOpKind::AggregateMake { .. }
+                | SemOpKind::StoreInit { .. }
+                | SemOpKind::LoadTake { .. }
         )
     }) {
         return false;

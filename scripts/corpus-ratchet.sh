@@ -806,6 +806,12 @@ is_separately_gated_or_reject_fixture() {
         # their owning context, including deliberate diagnostic cases.
         return 0
         ;;
+    tests/core-acceptance/cases/*/*)
+        # Subdirectories under cases/ hold multi-file programs and support
+        # modules exercised by owning case manifests in cases/, including
+        # deliberate diagnostic cases.
+        return 0
+        ;;
     tests/core-acceptance/cases/*)
         # The sibling manifest owns check/compile/run expectations, including
         # deliberate diagnostics. Rechecking it here duplicates that oracle.

@@ -941,10 +941,19 @@ fn nested_affine_payloads_are_probed_without_consuming_their_enum() {
     let loans = ops()
         .filter(|op| matches!(op.kind, SemOpKind::VariantProjectBorrow { .. }))
         .collect::<Vec<_>>();
+    let generator_loans = loans
+        .iter()
+        .filter(|op| {
+            op.results[0]
+                .ty
+                .user_facing()
+                .to_string()
+                .contains("Generator")
+        })
+        .count();
     assert_eq!(
-        loans.len(),
-        3,
-        "each candidate borrows the generator payload"
+        generator_loans, 4,
+        "each candidate probes the generator payload, and the non-binding arm reads it again once selected"
     );
     assert!(
         loans
@@ -965,12 +974,25 @@ fn nested_affine_payloads_are_probed_without_consuming_their_enum() {
                 .contains("Choice")),
         "the affine Choice is never copied"
     );
+    let scrutinee = ops()
+        .find_map(|op| match op.kind {
+            SemOpKind::LoadBorrow { place } => Some(place),
+            _ => None,
+        })
+        .expect("the match borrows its scrutinee's place");
     let takes = ops()
+        .filter(|op| matches!(op.kind, SemOpKind::LoadTake { place } if place == scrutinee))
+        .count();
+    assert_eq!(
+        takes, 2,
+        "only the two arms that bind the generator take the scrutinee"
+    );
+    let destructures = ops()
         .filter(|op| matches!(op.kind, SemOpKind::VariantDestructure { .. }))
         .count();
     assert_eq!(
-        takes, 4,
-        "each selected candidate transfers its payload exactly once"
+        destructures, 4,
+        "each taking arm destructures the Option and then the Choice it holds"
     );
 }
 
@@ -999,9 +1021,12 @@ fn probe_cannot_consume_its_enum_while_a_payload_loan_is_live() {
         .iter()
         .position(|op| matches!(op.kind, SemOpKind::VariantDestructure { .. }))
         .unwrap();
+    // The payload loan ends first, then the loans it depends on, then the
+    // scrutinee's place is taken. Ending the payload loan after the take
+    // leaves it live while its enum is consumed.
     let loan_end = block.ops[..take]
         .iter()
-        .rposition(|op| matches!(op.kind, SemOpKind::EndBorrow { .. }))
+        .position(|op| matches!(op.kind, SemOpKind::EndBorrow { .. }))
         .expect("the probe loan ends before the take");
     let ended = block.ops.remove(loan_end);
     block.ops.insert(take, ended);
@@ -1011,6 +1036,7 @@ fn probe_cannot_consume_its_enum_while_a_payload_loan_is_live() {
         diagnostics.iter().any(|diagnostic| matches!(
             &diagnostic.kind,
             SirDiagnosticKind::OwnershipLifetime { reason, .. }
+                | SirDiagnosticKind::PlaceLifetime { reason, .. }
                 if reason.contains("dependent borrow is live")
         )),
         "{diagnostics:#?}"

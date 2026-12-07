@@ -50,19 +50,19 @@ fn physical_defer_verifies_optional_parks_and_rejects_reuse_and_skipped_actions(
     for body in &mut probe(&mut nested).blocks {
         match &mut body.terminator {
             PhysicalTerminator::EnterDefer {
-                defer: DeferId(3),
+                defer: Some(DeferId(3)),
                 park,
                 ..
             }
             | PhysicalTerminator::FinishDefer {
-                defer: DeferId(3),
+                defer: Some(DeferId(3)),
                 park,
                 ..
             } => *park = FaultParkId(0),
             _ => {}
         }
     }
-    refuses(&nested, "overwrites a live park");
+    refuses(&nested, "would overwrite a live park");
 
     let mut wrong = module(false);
     let PhysicalTerminator::FinishDefer { park, .. } = &mut block(probe(&mut wrong), 7).terminator
@@ -148,6 +148,37 @@ fn physical_defer_rejects_fault_loops_and_ordinary_return_after_fault() {
 }
 
 #[test]
+fn physical_defer_call_failure_drains_without_assignment() {
+    // A failed call's way out of a deferred body releases values and returns
+    // a handed-back receiver to its seat. An assignment there is refused.
+    let detour = |assign: bool| {
+        let mut detoured = module(false);
+        let function = probe(&mut detoured);
+        let ops = block(function, 5)
+            .ops
+            .iter()
+            .filter(|op| assign && matches!(op, PhysicalOp::Assign { .. }))
+            .cloned()
+            .collect();
+        let PhysicalTerminator::Call { unwind, .. } = &mut block(function, 5).terminator else {
+            unreachable!()
+        };
+        let unwind = unwind.as_mut().unwrap();
+        let finish = unwind.clone();
+        unwind.target = BlockId(16);
+        function.blocks.push(PhysicalBlock {
+            id: BlockId(16),
+            arguments: vec![],
+            ops,
+            terminator: PhysicalTerminator::Goto(finish),
+        });
+        detoured
+    };
+    verify_physical_module(&detour(false)).unwrap();
+    refuses(&detour(true), "call failure bypasses bounded cleanup");
+}
+
+#[test]
 fn physical_defer_preserves_failed_result_absence() {
     let mut failed = module(false);
     let function = probe(&mut failed);
@@ -208,7 +239,7 @@ fn physical_defer_keeps_the_parked_linear_cleanup_cause() {
             1,
             vec![local_fixture::destroy(2)],
             SemTerminator::EnterDefer {
-                defer: DeferId(0),
+                defer: Some(DeferId(0)),
                 park: FaultParkId(0),
                 body: fixture::edge(2),
             },
@@ -217,7 +248,7 @@ fn physical_defer_keeps_the_parked_linear_cleanup_cause() {
             2,
             vec![local_fixture::end()],
             SemTerminator::FinishDefer {
-                defer: DeferId(0),
+                defer: Some(DeferId(0)),
                 park: FaultParkId(0),
                 next: fixture::edge(3),
             },
@@ -245,4 +276,49 @@ fn physical_defer_keeps_the_parked_linear_cleanup_cause() {
     block(function, 0).ops.pop();
     block(function, 1).ops.clear();
     refuses(&physical, "trap-only cleanup lost its fault exit cause");
+}
+
+fn handback() -> PhysicalModule {
+    let semantic = fixture::handback();
+    lower_physical_module(&semantic, tests::target_for_inventory(&semantic))
+        .unwrap()
+        .into_unverified()
+}
+
+#[test]
+fn physical_defer_verifies_a_compiler_made_park_around_a_failing_body() {
+    let parked = handback();
+    verify_physical_module(&parked).unwrap();
+
+    let mut wrong = handback();
+    let finish = probe(&mut wrong)
+        .blocks
+        .iter_mut()
+        .find(|b| {
+            matches!(
+                b.terminator,
+                PhysicalTerminator::FinishDefer { defer: None, .. }
+            )
+        })
+        .unwrap();
+    let PhysicalTerminator::FinishDefer { park, .. } = &mut finish.terminator else {
+        unreachable!()
+    };
+    *park = FaultParkId(1);
+    refuses(&wrong, "finishes the wrong park");
+
+    let mut escaping = handback();
+    let function = probe(&mut escaping);
+    let body = function
+        .blocks
+        .iter()
+        .find_map(|b| match &b.terminator {
+            PhysicalTerminator::EnterDefer {
+                defer: None, body, ..
+            } => Some(body.target),
+            _ => None,
+        })
+        .unwrap();
+    block(function, body.0).terminator = PhysicalTerminator::PropagateFault { handback: None };
+    refuses(&escaping, "physical defer body escapes its matching finish");
 }

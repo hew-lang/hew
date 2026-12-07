@@ -1,0 +1,59 @@
+// An element call inside a deferred action and inside a loop body hands its
+// element back on each failure.
+
+type Point {
+    x: i64;
+    y: i64;
+}
+
+fn boom(k: i64) -> i64 {
+    let v: Vec<i64> = [7];
+    v[k]
+}
+
+impl Point {
+    fn bump(var self, k: i64) -> i64 {
+        self.x = self.x + 1;
+        boom(k)
+    }
+}
+
+actor W {
+    var ps: Vec<Point>;
+    receive fn in_defer(k: i64) -> i64 {
+        defer {
+            let _r = scope {
+                ps[0].bump(k)
+            } handle _ { -1 };
+        }
+        k
+    }
+    receive fn in_loop(k: i64) -> i64 {
+        var t = 0;
+        for i in 0..3 {
+            let r = scope {
+                ps[1].bump(k * i)
+            } handle _ { -1 };
+            t = t + r;
+        }
+        t
+    }
+    receive fn show() -> string {
+        f"{ps[0].x} {ps[1].x}"
+    }
+}
+
+fn main() {
+    let w = spawn W { ps: [Point { x: 0, y: 0 }, Point { x: 0, y: 0 }] };
+    let _a = w.in_defer(1);
+    match w.in_loop(1) {
+        .Ok(v) => println(v),
+        .Err(_) => println("failed"),
+    }
+    match w.show() {
+        .Ok(s) => println(s),
+        .Err(_) => println("failed"),
+    }
+    stop(w);
+    stopped(w);
+}

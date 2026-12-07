@@ -222,7 +222,7 @@ impl Checker {
     /// `checker-output-boundary` guarantee — a user FFI symbol that happens to
     /// collide with a catalog name must never be reclassified into a typed
     /// runtime descriptor.
-    pub(super) fn record_runtime_method_family_rewrite(
+    pub(in crate::check) fn record_runtime_method_family_rewrite(
         &mut self,
         span: &Span,
         family: crate::runtime_call::RuntimeCallFamily,
@@ -554,7 +554,7 @@ impl Checker {
         true
     }
 
-    pub(super) fn record_named_extern_symbol_rewrite_if_any(
+    pub(in crate::check) fn record_named_extern_symbol_rewrite_if_any(
         &mut self,
         receiver_type_name: &str,
         type_args: &[Ty],
@@ -617,7 +617,11 @@ impl Checker {
             return false;
         };
         // The endpoint spells the element's width.
-        let resolved_type_arg = self.commit_literal_defaults(type_arg);
+        let resolved_type_arg = self.subst.resolve(type_arg);
+        if resolved_type_arg.contains_open_literal() || resolved_type_arg.has_inference_var() {
+            self.defer_numeric_extern(receiver_type_name, method, sig, receiver_ty, span);
+            return true;
+        }
         let expanded = match spec
             .template
             .expand(&resolved_type_arg, self.type_def_view())

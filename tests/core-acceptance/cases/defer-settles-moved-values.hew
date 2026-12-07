@@ -1,0 +1,138 @@
+// A deferred action may refill or replace a value the body moved when every
+// path into a later reader leaves the value settled: full on all of them or
+// empty on all of them. A refill that cannot fail, a refill prepared before
+// the move, a refill with no later reader and a recovered fault the reader
+// never sees all qualify, for locals and actor state fields alike. Each seat
+// closes exactly once.
+#[resource]
+type Seat { number: i64; }
+impl Seat { fn close(consume self) { println(f"close {self.number}"); } }
+
+fn take(consume s: Seat) -> i64 { s.number }
+fn open(n: i64) -> Seat { Seat { number: n } }
+fn boom(i: i64) -> i64 {
+    let values: Vec<i64> = [7];
+    values[i]
+}
+
+fn literal_refill() -> i64 {
+    var c = Seat { number: 1 };
+    defer println(f"literal sees {c.number}");
+    defer { c = Seat { number: 9 }; }
+    take(c)
+}
+
+fn prepared_refill(k: i64) -> i64 {
+    var c = Seat { number: 2 };
+    let refill = open(10 + k);
+    defer println(f"prepared sees {c.number}");
+    defer { c = refill; }
+    take(c)
+}
+
+fn unread_refills(k: i64) -> i64 {
+    var c = open(3);
+    defer { c = open(12); }
+    defer { c = open(13); }
+    take(c) + k
+}
+
+fn inner_refill(k: i64) -> i64 {
+    var c = open(4);
+    var n = 0;
+    {
+        defer { c = open(14); }
+        n = take(c) + k;
+    }
+    n + c.number
+}
+
+fn recovered(k: i64) -> i64 {
+    var c = Seat { number: 5 };
+    let r = scope {
+        let n = take(c);
+        let v = boom(k);
+        c = Seat { number: 15 + n };
+        n + v
+    } handle _ { 0 };
+    r
+}
+
+actor Booth {
+    var seat: Seat;
+
+    fn number() -> i64 { seat.number }
+
+    receive fn both_arms(k: i64) -> i64 {
+        defer {
+            if k == 0 { seat = Seat { number: 20 }; } else { seat = Seat { number: 21 }; }
+        }
+        take(seat)
+    }
+
+    receive fn arm_moves_and_refills(k: i64) -> i64 {
+        defer {
+            if k == 0 {
+                println(take(seat));
+                seat = Seat { number: 30 };
+            }
+        }
+        seat.number
+    }
+
+    receive fn replaces_when_full(k: i64) -> i64 {
+        defer { if k == 0 { seat = Seat { number: 40 }; } }
+        seat.number
+    }
+
+    receive fn local_refilled_after(k: i64) -> i64 {
+        var n = 0;
+        var c = Seat { number: 50 };
+        {
+            defer { if k == 0 { c = Seat { number: 51 }; } }
+            n = take(c);
+        }
+        c = Seat { number: 52 };
+        n + c.number
+    }
+
+    receive fn inner_block_then_method(k: i64) -> i64 {
+        {
+            defer {
+                let n = take(seat);
+                let items: Vec<i64> = [n];
+                println(items[k]);
+                seat = Seat { number: 60 };
+            }
+        }
+        number()
+    }
+
+    receive fn prepared(k: i64) -> i64 {
+        let refill = open(70 + k);
+        defer println(f"booth sees {seat.number}");
+        defer { seat = refill; }
+        take(seat)
+    }
+}
+
+fn main() {
+    println(literal_refill());
+    println(prepared_refill(0));
+    println(unread_refills(0));
+    println(inner_refill(0));
+    println(recovered(0));
+    println(recovered(1));
+    let b = spawn Booth { seat: Seat { number: 0 } };
+    for k in 0..2 {
+        println(b.both_arms(k).expect("both arms"));
+        println(b.arm_moves_and_refills(k).expect("arm"));
+        println(b.replaces_when_full(k).expect("replace"));
+        println(b.local_refilled_after(k).expect("local"));
+        println(b.prepared(k).expect("prepared"));
+    }
+    println(b.inner_block_then_method(0).expect("inner block"));
+    stop(b);
+    stopped(b);
+    println("done");
+}

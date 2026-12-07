@@ -409,6 +409,9 @@ pub enum SessionError {
     /// Source ownership obligations diagnosed by the semantic lifetime flow.
     Ownership(Vec<hew_sir::SirDiagnostic>),
     Selection(String),
+    /// The `E_OWN_*` refusals of source constructs, one per refused
+    /// callable, in source order with the root file first.
+    Refusals(Vec<hew_sir::SirSourceRefusal>),
     Lowering {
         callable: Option<hew_sir::CallableId>,
         error: hew_sir::SirLoweringError,
@@ -446,6 +449,15 @@ impl std::fmt::Display for SessionError {
                 write!(formatter, "SIR verification failed: {diagnostics:?}")
             }
             Self::Lowering { error, .. } => error.fmt(formatter),
+            Self::Refusals(refusals) => {
+                for (at, refusal) in refusals.iter().enumerate() {
+                    if at > 0 {
+                        formatter.write_str("; ")?;
+                    }
+                    write!(formatter, "{}: {}", refusal.kind.code(), refusal.message)?;
+                }
+                Ok(())
+            }
             Self::Selection(message) => formatter.write_str(message),
         }
     }
@@ -468,20 +480,46 @@ fn require_complete_semantics(
             span: None,
         });
     }
+    // Bodies the program does not reach are refused as well; one reached
+    // and swept alike is reported once.
+    let mut refusals = sir.unreached_refusals.clone();
     for (callable, status) in &sir.callable_statuses {
-        if let hew_sir::SirLoweringStatus::Failed { reason, span } = status {
-            let name = sir
-                .module
-                .callable(*callable)
-                .map_or("<unknown>", |item| item.symbol.as_str());
-            return Err(SessionError::Lowering {
-                callable: Some(*callable),
-                error: reason
-                    .clone()
-                    .with_context(&format!("semantic lowering of `{name}`")),
-                span: span.clone(),
-            });
+        // Each refused callable reports its source step; a compiler failure
+        // is reported alone, named by its emitted symbol.
+        if let Some(refusal) = hew_sir::SirSourceRefusal::of_status(status) {
+            refusals.push(refusal);
+            continue;
         }
+        let hew_sir::SirLoweringStatus::Failed {
+            reason,
+            span,
+            source,
+        } = status
+        else {
+            continue;
+        };
+        let name = sir
+            .module
+            .callable(*callable)
+            .map_or("<unknown>", |item| item.symbol.as_str());
+        return Err(SessionError::Lowering {
+            callable: Some(*callable),
+            error: reason
+                .clone()
+                .with_context(&format!("semantic lowering of `{name}`")),
+            // The renderer reads the span against the root file.
+            span: span
+                .clone()
+                .filter(|_| *source == hew_sir::FunctionSourceOrigin::RootUnit),
+        });
+    }
+    if !refusals.is_empty() {
+        let at = |refusal: &hew_sir::SirSourceRefusal| {
+            refusal.span.as_ref().map(|span| (span.start, span.end))
+        };
+        refusals.sort_by(|a, b| a.source.cmp(&b.source).then_with(|| at(a).cmp(&at(b))));
+        refusals.dedup();
+        return Err(SessionError::Refusals(refusals));
     }
     let body_index = sir.module.function_index();
     for callable in sir
@@ -626,14 +664,25 @@ mod session_completion_tests {
             reason: hew_sir::SirLoweringError::Ownership {
                 kind: hew_sir::SirOwnershipError::ConsumeBorrowed,
                 message: "deliberate ownership refusal".into(),
+                span: None,
+                step: None,
             },
             span: None,
+            source: hew_sir::FunctionSourceOrigin::Unknown,
         };
-        assert!(matches!(
-            require_complete_semantics(&sir, true),
-            Err(SessionError::Lowering { callable: Some(id), error, .. })
-                if id == entry && matches!(error, hew_sir::SirLoweringError::Ownership { kind: hew_sir::SirOwnershipError::ConsumeBorrowed, .. }) && error.message().contains("deliberate ownership refusal")
-        ));
+        let Err(SessionError::Refusals(refusals)) = require_complete_semantics(&sir, true) else {
+            panic!("the refusal is reported");
+        };
+        assert_eq!(
+            refusals,
+            [hew_sir::SirSourceRefusal {
+                kind: hew_sir::SirOwnershipError::ConsumeBorrowed,
+                message: "deliberate ownership refusal".into(),
+                span: None,
+                step: None,
+                source: hew_sir::FunctionSourceOrigin::Unknown,
+            }]
+        );
     }
 
     #[test]

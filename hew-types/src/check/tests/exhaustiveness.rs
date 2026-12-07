@@ -1883,3 +1883,89 @@ fn classify(t: (bool, i64)) -> i64 {
         "non-exhaustive match: missing (true, _), (false, _)"
     );
 }
+
+#[test]
+fn literal_patterns_fit_the_settled_type_inside_aggregate_patterns() {
+    for (value, ty, pattern) in [
+        ("5", "u8", "300"),
+        ("5", "u8", "-1"),
+        ("1.0", "f32", "340282350000000000000000000000000000000000.0"),
+    ] {
+        for pattern_first in [true, false] {
+            let arm =
+                format!("match (k, Option.Some(k)) {{ (_, .Some({pattern})) => {{}}, _ => {{}} }}");
+            let requirement = format!("let fixed: {ty} = k;");
+            let uses = if pattern_first {
+                format!("{arm} {requirement}")
+            } else {
+                format!("{requirement} {arm}")
+            };
+            let source = format!("fn f() {{ let k = {value}; {uses} }}");
+            let output = check_source(&source);
+            let start = source.rfind(pattern).unwrap();
+            let [error] = output.errors.as_slice() else {
+                panic!("{source}: {:?}", output.errors)
+            };
+            assert_eq!(error.kind, TypeErrorKind::InvalidOperation, "{source}");
+            assert_eq!(error.span, start..start + pattern.len(), "{source}");
+        }
+    }
+}
+
+#[test]
+fn int_pattern_class_points_to_the_float_use_in_both_orders() {
+    for (binding, pattern, required, read) in [
+        (
+            "let k = 5;",
+            "match k { 5 => {}, _ => {} }",
+            "let result: f64 = k;",
+            "let _ = result;",
+        ),
+        (
+            "let k = Option.Some(5);",
+            "match k { .Some(5) => {}, _ => {} }",
+            "let result: Option<f64> = k;",
+            "let _ = result ?? 0.0;",
+        ),
+    ] {
+        for uses in [
+            format!("{pattern} {required}"),
+            format!("{required} {pattern}"),
+        ] {
+            let source = format!("fn f() {{ {binding} {uses} {read} }}");
+            let output = check_source(&source);
+            let use_span = source.find(required).unwrap() + required.rfind("k;").unwrap();
+            let [error] = output.errors.as_slice() else {
+                panic!("{source}: {:?}", output.errors)
+            };
+            assert_eq!(error.span, use_span..use_span + 1, "{source}");
+            assert_eq!(
+                error.kind,
+                TypeErrorKind::Mismatch {
+                    expected: "f64".into(),
+                    actual: "i64".into()
+                },
+                "{source}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_integer_pattern_and_a_float_fallback_conflict_at_the_float() {
+    let source =
+        "fn f() { let o = Option.Some(5); match o { .Some(5) => {}, _ => {} } let _ = o ?? 0.0; }";
+    let output = check_source(source);
+    let start = source.find("0.0").unwrap();
+    let [error] = output.errors.as_slice() else {
+        panic!("{:?}", output.errors)
+    };
+    assert_eq!(error.span, start..start + 3);
+    assert_eq!(
+        error.kind,
+        TypeErrorKind::Mismatch {
+            expected: "i64".into(),
+            actual: "f64".into()
+        }
+    );
+}

@@ -7,7 +7,7 @@
     reason = "chunk files share the parent module's import header"
 )]
 use super::super::branch_join::BranchArmExit;
-use super::super::coerce::{cast_is_valid, common_integer_type, common_numeric_type};
+use super::super::coerce::{cast_is_valid, common_numeric_type};
 #[allow(
     clippy::wildcard_imports,
     reason = "submodules mirror the legacy check namespace during the split"
@@ -19,6 +19,7 @@ use crate::check::types::{
     GenericRequirement, PendingInstantiation,
 };
 use crate::env::{PlaceConflict, PlacePath};
+use crate::error::ActorMethodRefusal;
 use crate::BuiltinType;
 use hew_parser::ast::{Ident, Path};
 use std::collections::VecDeque;
@@ -204,7 +205,7 @@ impl Checker {
                 }
                 let ret_ty = self.synthesize(&child.0, &child.1);
                 for branch in &children {
-                    self.record_fork_call_inputs(branch);
+                    self.record_fork_call_inputs(branch, ActorMethodRefusal::Fork);
                 }
                 Ty::Task(Box::new(ret_ty))
             }
@@ -626,6 +627,10 @@ impl Checker {
         span: &Span,
         expected: &Ty,
     ) -> Ty {
+        if let Some(ty) = self.checked_numeric_argument(span) {
+            self.expect_type(expected, &ty, span);
+            return ty;
+        }
         let shorthand_mark = self.enter_field_shorthands(expr);
         let call_context = matches!(expr, Expr::Call { .. } | Expr::MethodCall { .. });
         if call_context {
@@ -639,16 +644,6 @@ impl Checker {
             self.call_result_expectations.pop();
         }
         self.field_shorthand_values.truncate(shorthand_mark);
-        // A converted integer result has the float type it was checked against.
-        let result = if matches!(
-            self.subst.resolve(&result),
-            Ty::IntLiteral { widens: false, .. }
-        ) && self.subst.resolve(expected).is_float()
-        {
-            expected.clone()
-        } else {
-            result
-        };
         self.publish_checked_expression(expr, span, result)
     }
 
@@ -956,59 +951,11 @@ impl Checker {
 
             (Expr::Binary { first, steps }, _) => self.check_binary_against(first, steps, expected),
 
-            (
-                Expr::Unary {
-                    op: op @ (UnaryOp::BitNot | UnaryOp::Negate),
-                    operand,
-                },
-                ty,
-            ) if (ty.is_integer()
-                && !ty.is_integer_literal()
-                && !(*op == UnaryOp::Negate
-                    && matches!(operand.0, Expr::Literal(Literal::Integer { .. }))))
-                || (*op == UnaryOp::Negate && matches!(ty, Ty::F32 | Ty::F64)) =>
-            {
-                // Complement and negation both use the contextual width for
-                // their operand and result, including nested literal
-                // expressions (`-(1 + 2)` against `i32` narrows the `1 + 2`
-                // arithmetic to `i32` the same way `~(1 + 2)` already did;
-                // otherwise the literal defaults to `i64` and MIR has no
-                // lowering for the resulting mixed-width unary). A bare
-                // `-LITERAL` is excluded: it stays on the `is_integer_literal`
-                // arm below, which negates before the range check so the
-                // most-negative value of each width (`-128i8`, `i32::MIN`,
-                // …) is admitted even though the positive literal alone
-                // would overflow. A float negation likewise checks its
-                // operand at the contextual width, so `-(1.0)` against `f32`
-                // does not default the literal to `f64`.
-                let operand_ty = self.check_against(&operand.0, &operand.1, expected);
-                if matches!(operand_ty, Ty::Never | Ty::Error) {
-                    operand_ty
-                } else if *op == UnaryOp::Negate && ty.is_unsigned() {
-                    self.report_error(
-                        TypeErrorKind::InvalidOperation,
-                        span,
-                        format!("cannot negate type `{}`", ty.user_facing()),
-                    );
-                    Ty::Error
-                } else {
-                    self.record_type(span, expected);
-                    expected.clone()
-                }
-            }
-
             // `Num` includes signed, unsigned and floating-point scalars. A
             // generic literal must fit every admitted instance; its published
             // parameter type is specialized normally by semantic lowering.
             (expr, ty) if is_integer_literal(expr) && self.is_numeric_parameter(ty) => {
-                if !extract_integer_literal_value(expr)
-                    .is_some_and(|value| (0..=127).contains(&value))
-                {
-                    self.report_error(
-                        TypeErrorKind::InvalidOperation,
-                        span,
-                        "an integer literal for a `Num` parameter must be in 0..=127 to fit every signed, unsigned and floating-point instance".into(),
-                    );
+                if !self.require_literal_fit(expr, ty, span) {
                     return Ty::Error;
                 }
                 self.record_literal_type(expr, span, expected);
@@ -1018,7 +965,7 @@ impl Checker {
             // Integer literal can coerce to any integer type (with range check)
             (expr, ty) if is_integer_literal(expr) && ty.is_integer() => {
                 if expected.is_numeric_literal() {
-                    self.note_open_literal(expr, span);
+                    self.note_open_literal(expr, span, expected);
                 } else if !self.require_literal_fit(expr, expected, span) {
                     return Ty::Error;
                 }
@@ -1035,7 +982,7 @@ impl Checker {
             // Float literal can coerce to any float type (with range check)
             (expr, ty) if is_float_literal(expr) && ty.is_float() => {
                 if expected.is_numeric_literal() {
-                    self.note_open_literal(expr, span);
+                    self.note_open_literal(expr, span, expected);
                 } else if !self.require_literal_fit(expr, expected, span) {
                     return Ty::Error;
                 }
@@ -1795,9 +1742,7 @@ impl Checker {
         {
             let rt = self.synthesize(&right.0, &right.1);
             let rt_resolved = self.normalize_for_use(&rt);
-            if self.fixes_literal_operand(&rt_resolved)
-                && self.constant_fits(&left.0, &left.1, &rt_resolved)
-            {
+            if self.takes_operand_type(&left.0, &left.1, &rt_resolved) {
                 let lt = self.check_against(&left.0, &left.1, &rt_resolved);
                 (lt, rt)
             } else {
@@ -1807,9 +1752,7 @@ impl Checker {
         } else if right_is_coercible && !left_is_coercible {
             let lt = self.synthesize_binary_left(left);
             let lt_resolved = self.normalize_for_use(&lt);
-            if self.fixes_literal_operand(&lt_resolved)
-                && self.constant_fits(&right.0, &right.1, &lt_resolved)
-            {
+            if self.takes_operand_type(&right.0, &right.1, &lt_resolved) {
                 let rt = self.check_against(&right.0, &right.1, &lt_resolved);
                 (lt, rt)
             } else {
@@ -1830,10 +1773,87 @@ impl Checker {
             (lt, rt)
         };
 
-        // Resolve type variables through substitution so we check against
-        // concrete types when available (bidirectional inference).
-        let left_resolved = self.normalize_for_use(&left_ty);
-        let right_resolved = self.normalize_for_use(&right_ty);
+        let mut left_resolved = self.normalize_for_use(&left_ty);
+        let mut right_resolved = self.normalize_for_use(&right_ty);
+        if matches!(op, BinaryOp::Range | BinaryOp::RangeInclusive)
+            && (left_resolved.is_float()
+                || right_resolved.is_float()
+                || self.is_numeric_parameter(&left_resolved)
+                || self.is_numeric_parameter(&right_resolved))
+        {
+            if self.refuse_non_integer_range_bounds(
+                (&left_ty, left.span(), left.operand().map(|l| &l.0)),
+                (&right_ty, &right.1, Some(&right.0)),
+            ) {
+                return Ty::Error;
+            }
+            let hint = self.integer_operator_hint(op, &left_resolved, &right_resolved);
+            self.report_error_with_suggestions(
+                TypeErrorKind::BinaryOperandTypes,
+                left.span(),
+                format!(
+                    "`{op}` requires integer operands; found `{}` and `{}`",
+                    left_resolved.user_facing(),
+                    right_resolved.user_facing(),
+                ),
+                vec![hint],
+            );
+            return Ty::Error;
+        }
+        if let Some(parameter) = self.meet_num_literal(&left_resolved, &right_resolved) {
+            left_resolved = parameter.clone();
+            right_resolved = parameter;
+        } else if (left_ty.is_numeric_literal()
+            || right_ty.is_numeric_literal()
+            || left_resolved.is_numeric_literal()
+            || right_resolved.is_numeric_literal())
+            && left_resolved.is_numeric()
+            && right_resolved.is_numeric()
+            && !matches!(op, BinaryOp::And | BinaryOp::Or)
+        {
+            let integer = matches!(
+                op,
+                BinaryOp::WrappingAdd
+                    | BinaryOp::WrappingSub
+                    | BinaryOp::WrappingMul
+                    | BinaryOp::BitAnd
+                    | BinaryOp::BitOr
+                    | BinaryOp::BitXor
+                    | BinaryOp::Shl
+                    | BinaryOp::Shr
+                    | BinaryOp::Range
+                    | BinaryOp::RangeInclusive
+            );
+            if integer && (left_resolved.is_float() || right_resolved.is_float()) {
+                let hint = self.integer_operator_hint(op, &left_resolved, &right_resolved);
+                self.report_error_with_suggestions(
+                    TypeErrorKind::BinaryOperandTypes,
+                    left.span(),
+                    format!(
+                        "`{op}` requires integer operands; found `{}` and `{}`",
+                        left_resolved.user_facing(),
+                        right_resolved.user_facing(),
+                    ),
+                    vec![hint],
+                );
+                return Ty::Error;
+            }
+            let common = self.numeric_operation(
+                &[(&left_ty, left.span()), (&right_ty, &right.1)],
+                integer,
+                expr_span,
+            );
+            return match op {
+                BinaryOp::Equal
+                | BinaryOp::NotEqual
+                | BinaryOp::Less
+                | BinaryOp::Greater
+                | BinaryOp::LessEqual
+                | BinaryOp::GreaterEqual => Ty::Bool,
+                BinaryOp::Range | BinaryOp::RangeInclusive => Ty::range(common),
+                _ => common,
+            };
+        }
         if matches!(left_resolved, Ty::Error) || matches!(right_resolved, Ty::Error) {
             return Ty::Error;
         }
@@ -1843,9 +1863,10 @@ impl Checker {
             // no float. Both operands must be integer types of the same width.
             BinaryOp::WrappingAdd | BinaryOp::WrappingSub | BinaryOp::WrappingMul => {
                 if left_resolved.is_integer() && right_resolved.is_integer() {
-                    if let Some(common_ty) =
-                        common_integer_type(&left_resolved, &right_resolved, self.pointer_width())
-                    {
+                    if let Some(common_ty) = self.common_integer_operands(
+                        (&left_resolved, left.span()),
+                        (&right_resolved, &right.1),
+                    ) {
                         self.settle_numeric_operands(
                             &common_ty,
                             (left.span(), &left_ty),
@@ -1876,7 +1897,15 @@ impl Checker {
                     self.expect_type(&left_ty, &right_ty, &right.1);
                     left_ty
                 } else {
-                    self.report_error(
+                    let numeric = [&left_resolved, &right_resolved]
+                        .iter()
+                        .any(|ty| ty.is_float() || self.is_numeric_parameter(ty));
+                    let hints = if numeric {
+                        vec![self.integer_operator_hint(op, &left_resolved, &right_resolved)]
+                    } else {
+                        Vec::new()
+                    };
+                    self.report_error_with_suggestions(
                         TypeErrorKind::BinaryOperandTypes,
                         left.span(),
                         format!(
@@ -1884,6 +1913,7 @@ impl Checker {
                             left_resolved.user_facing(),
                             right_resolved.user_facing()
                         ),
+                        hints,
                     );
                     Ty::Error
                 }
@@ -1925,21 +1955,22 @@ impl Checker {
                     return left_ty;
                 }
                 if left_resolved.is_integer() && right_resolved.is_integer() {
-                    if let Some(common_ty) =
-                        common_integer_type(&left_resolved, &right_resolved, self.pointer_width())
-                    {
+                    if let Some(common_ty) = self.common_integer_operands(
+                        (&left_resolved, left.span()),
+                        (&right_resolved, &right.1),
+                    ) {
                         self.settle_numeric_operands(
                             &common_ty,
                             (left.span(), &left_ty),
                             (&right.1, &right_ty),
                         );
-                        self.integer_result(&common_ty)
+                        self.subst.resolve(&common_ty)
                     } else {
                         self.report_error(
                             TypeErrorKind::BinaryOperandTypes,
                             left.span(),
                             format!(
-                                "cannot mix `{}` and `{}` in arithmetic; convert one operand with `as`",
+                                "cannot mix `{}` and `{}` in arithmetic; use an explicit cast",
                                 left_resolved.user_facing(),
                                 right_resolved.user_facing()
                             ),
@@ -1961,7 +1992,7 @@ impl Checker {
                             TypeErrorKind::BinaryOperandTypes,
                             left.span(),
                             format!(
-                                "cannot mix `{}` and `{}` in arithmetic; convert one operand with `as`",
+                                "cannot mix `{}` and `{}` in arithmetic; use an explicit cast",
                                 left_resolved.user_facing(),
                                 right_resolved.user_facing()
                             ),
@@ -2015,9 +2046,10 @@ impl Checker {
                     // Non-short-circuiting logical operators: both operands are evaluated.
                     Ty::Bool
                 } else if left_resolved.is_integer() && right_resolved.is_integer() {
-                    if let Some(common_ty) =
-                        common_integer_type(&left_resolved, &right_resolved, self.pointer_width())
-                    {
+                    if let Some(common_ty) = self.common_integer_operands(
+                        (&left_resolved, left.span()),
+                        (&right_resolved, &right.1),
+                    ) {
                         self.settle_numeric_operands(
                             &common_ty,
                             (left.span(), &left_ty),
@@ -2064,9 +2096,10 @@ impl Checker {
             | BinaryOp::Greater
             | BinaryOp::GreaterEqual => {
                 if left_resolved.is_integer() && right_resolved.is_integer() {
-                    if let Some(common_ty) =
-                        common_integer_type(&left_resolved, &right_resolved, self.pointer_width())
-                    {
+                    if let Some(common_ty) = self.common_integer_operands(
+                        (&left_resolved, left.span()),
+                        (&right_resolved, &right.1),
+                    ) {
                         self.settle_numeric_operands(
                             &common_ty,
                             (left.span(), &left_ty),
@@ -2077,7 +2110,7 @@ impl Checker {
                             TypeErrorKind::BinaryOperandTypes,
                             left.span(),
                             format!(
-                                "cannot compare `{}` with `{}`; convert one operand with `as`",
+                                "cannot compare `{}` with `{}`; use an explicit cast",
                                 left_resolved.user_facing(),
                                 right_resolved.user_facing()
                             ),
@@ -2097,7 +2130,7 @@ impl Checker {
                             TypeErrorKind::BinaryOperandTypes,
                             left.span(),
                             format!(
-                                "cannot compare `{}` with `{}`; convert one operand with `as`",
+                                "cannot compare `{}` with `{}`; use an explicit cast",
                                 left_resolved.user_facing(),
                                 right_resolved.user_facing()
                             ),
@@ -2137,18 +2170,18 @@ impl Checker {
             }
             BinaryOp::Range | BinaryOp::RangeInclusive => {
                 if left_resolved.is_integer() && right_resolved.is_integer() {
-                    if let Some(common_ty) =
-                        common_integer_type(&left_resolved, &right_resolved, self.pointer_width())
-                    {
-                        // Literal bounds leave the element an open literal:
-                        // casts and integer methods see an integer at once,
-                        // and the first use that fixes a width fixes both.
+                    if let Some(common_ty) = self.common_integer_operands(
+                        (&left_resolved, left.span()),
+                        (&right_resolved, &right.1),
+                    ) {
+                        // Bounds share the range element width, and a range
+                        // requires integers even when its bounds are open.
                         self.settle_numeric_operands(
                             &common_ty,
                             (left.span(), &left_ty),
                             (&right.1, &right_ty),
                         );
-                        Ty::range(self.subst.resolve(&common_ty))
+                        Ty::range(self.integer_result(&common_ty))
                     } else {
                         self.report_error(
                             TypeErrorKind::RangeBoundTypes,
@@ -2202,12 +2235,25 @@ impl Checker {
         self.record_task_producer(expr, span);
         self.record_aggregate_field_sources(expr, span);
         self.record_call_argument_sources(expr, span);
-        self.check_receiver_whole_at_expr(expr, span);
         let key = SpanKey::in_module(span, self.current_module_idx);
         self.expression_value_candidates.remove(&key);
         let candidates = self.callable_candidates_for_expr(expr, span);
         self.expression_value_candidates.insert(key, candidates);
 
         result
+    }
+}
+
+impl Checker {
+    /// How to repair an integer-only operator, spelled `op`, applied to a
+    /// float or `Num` operand.
+    fn integer_operator_hint(&self, op: BinaryOp, left: &Ty, right: &Ty) -> String {
+        if self.is_numeric_parameter(left) || self.is_numeric_parameter(right) {
+            format!(
+                "a `Num` type parameter admits floats, so `{op}` cannot apply to it; use a concrete integer type"
+            )
+        } else {
+            "cast the operands to an integer type with `as`".to_string()
+        }
     }
 }

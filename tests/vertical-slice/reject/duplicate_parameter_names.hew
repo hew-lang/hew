@@ -1,0 +1,2 @@
+fn value(a: i64, a: i64) -> i64 { a }
+fn main() { println(value(1, 2)); }

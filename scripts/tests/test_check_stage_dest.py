@@ -90,7 +90,9 @@ def test_staging_destinations() -> None:
         _assert_allowed(caller, "build", "std directory copy")
 
         # Out of tree, including a path with spaces and the word `build`.
-        _assert_allowed(caller, str(scratch / "out of tree" / "separate build"), "spaced")
+        _assert_allowed(
+            caller, str(scratch / "out of tree" / "separate build"), "spaced"
+        )
         untracked = scratch / "untracked bin"
         untracked.mkdir()
         _link(scratch / "linked-untracked" / "bin", untracked)
@@ -112,18 +114,27 @@ def test_staging_destinations() -> None:
         _link(caller / "linked" / "bin", caller / "bin")
         _assert_refused(caller, "linked", "linked bin/", "tracked sources")
         _link(scratch / "system-linked" / "bin", Path(os.path.abspath(os.sep)))
-        _assert_refused(caller, str(scratch / "system-linked"), "bin at a root", "system directory")
+        _assert_refused(
+            caller, str(scratch / "system-linked"), "bin at a root", "system directory"
+        )
 
         # A neighbouring checkout is another repository's sources.
         _assert_refused(caller, str(neighbour), "neighbour checkout", "tracked sources")
         _link(scratch / "to-neighbour" / "lib", neighbour / "lib")
-        _assert_refused(caller, str(scratch / "to-neighbour"), "neighbour lib/", "tracked sources")
+        _assert_refused(
+            caller, str(scratch / "to-neighbour"), "neighbour lib/", "tracked sources"
+        )
 
         # Destinations overlapping the caller's std/ form a source/output cycle.
         _assert_refused(caller, "std", "std itself", "standard library sources")
         _assert_refused(caller, "std/out", "inside std", "standard library sources")
         _link(scratch / "into-std" / "bin", caller / "std")
-        _assert_refused(caller, str(scratch / "into-std"), "bin into std", "standard library sources")
+        _assert_refused(
+            caller,
+            str(scratch / "into-std"),
+            "bin into std",
+            "standard library sources",
+        )
 
         # Nothing the checks looked at was changed.
         for checkout in (caller, neighbour):
@@ -137,9 +148,28 @@ def test_staging_destinations() -> None:
             assert status == "", f"{checkout.name} changed: {status}"
 
 
+def _gnu_make() -> str | None:
+    make = os.environ.get("MAKE")
+    if make:
+        return make
+    if sys.platform.startswith("freebsd"):
+        return shutil.which("gmake")
+    return shutil.which("make")
+
+
 def _make_check(build_dir: str, python: str, label: str) -> tuple[int, str]:
+    make = _gnu_make()
+    assert make is not None
     result = subprocess.run(
-        ["make", "-s", "-C", str(ROOT), "check-stage-dest", f"BUILD_DIR={build_dir}", f"PYTHON={python}"],
+        [
+            make,
+            "-s",
+            "-C",
+            str(ROOT),
+            "check-stage-dest",
+            f"BUILD_DIR={build_dir}",
+            f"PYTHON={python}",
+        ],
         capture_output=True,
         text=True,
         check=False,
@@ -183,7 +213,7 @@ def main() -> int:
     test_staging_destinations()
     # Through the Make entry point wherever Make runs: on a Windows host this
     # is the Git Bash path, where only the shell sees `/` as a root.
-    if shutil.which("make"):
+    if _gnu_make():
         test_make_entry_point_refuses_shell_roots()
     print("check-stage-dest: all staging destination cases pass")
     return 0

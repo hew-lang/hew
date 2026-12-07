@@ -49,6 +49,8 @@ def npm_integrity(spec: str, registry: str) -> str | None:
             return None
         raise RuntimeError(f"Cannot determine npm publication state: {error}")
     metadata = json.loads(result.stdout)
+    if isinstance(metadata, list) and len(metadata) == 1:
+        metadata = metadata[0]
     integrity = metadata.get("integrity") if isinstance(metadata, dict) else None
     if not isinstance(integrity, str) or not integrity:
         raise RuntimeError(f"Registry returned no dist.integrity for {spec}")

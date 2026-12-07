@@ -85,7 +85,10 @@ class StdlibUserBuildCleanTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as raw:
             ws, stdlib, stub = self.make_workspace(raw)
             pkg_log = ws / "packages.log"
-            env = {"STUB_PACKAGE_DIRS_LOG": str(pkg_log), "PATH": "/usr/bin:/bin"}
+            env = {
+                "STUB_PACKAGE_DIRS_LOG": str(pkg_log),
+                "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin",
+            }
             result = subprocess.run(
                 [
                     sys.executable,

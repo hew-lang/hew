@@ -4,7 +4,7 @@ intent = "A monitor on a role whose stop: bound cut its stop hook reports Termin
 source = "cases/supervisor-child-stop-bound-monitor.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi"]
+engines = ["threads", "driver", "wasi", "vm"]
 workers = [1, 2, 8]
 deterministic = "schedule=fifo"
 

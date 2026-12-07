@@ -6964,6 +6964,9 @@
           "minimum": 0,
           "type": "integer"
         },
+        "name": {
+          "type": ["string", "null"]
+        },
         "startup_order": {
           "items": {
             "format": "uint",
@@ -8833,6 +8836,54 @@
               "type": "integer"
             },
             "DeliveryDiscarded": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "DownReasonCrashed": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "DownReasonLocalShutdown": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "DownReasonMonitorLost": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "DownReasonStopped": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "DownReasonTerminated": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "DownTargetLocal": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "DownTargetRemote": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "DownTargetRole": {
               "format": "uint32",
               "maximum": 4294967295,
               "minimum": 0,

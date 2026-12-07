@@ -762,6 +762,14 @@ pub enum RuntimeVariantRole {
     DeliveryAccepted,
     DeliveryDiscarded,
     LinkErrorNoContext,
+    DownTargetLocal,
+    DownTargetRemote,
+    DownTargetRole,
+    DownReasonStopped,
+    DownReasonTerminated,
+    DownReasonCrashed,
+    DownReasonMonitorLost,
+    DownReasonLocalShutdown,
 }
 
 impl SemVariantShape {

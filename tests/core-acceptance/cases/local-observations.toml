@@ -4,6 +4,7 @@ intent = "Actor link and monitor registration use the checked native boundary; d
 source = "cases/local-observations.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "local observations own subscriptions and report context\n"

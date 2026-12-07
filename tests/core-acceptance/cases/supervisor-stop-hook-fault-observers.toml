@@ -4,7 +4,7 @@ intent = "A fault in a stop hook stays with the observers: `stopped` returns to 
 source = "cases/supervisor-stop-hook-fault-observers.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi"]
+engines = ["threads", "driver", "wasi", "vm"]
 workers = [1, 2, 8]
 deterministic = "schedule=fifo"
 

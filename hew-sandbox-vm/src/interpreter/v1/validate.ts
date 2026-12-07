@@ -52,7 +52,6 @@ function capabilityMessage(capability: string, native: boolean): string {
     Vector: "This vector operation",
     Map: "This map operation",
     Set: "This set operation",
-    "actor.local_observation": "Actor links and monitors",
     "actor.heap_limit": "Per-actor heap limits",
     "actor.ingress_adapter": "Actor ingress adapters",
     "wire.codec": "Wire encoding",
@@ -109,9 +108,18 @@ export function admitPackage(
         };
       if (
         block.term.op === "actor.call" &&
-        block.term.operation.op === "local_observation"
+        block.term.operation.op === "local_observation" &&
+        !["link", "monitor", "unlink", "demonitor"].includes(
+          block.term.operation.kind,
+        )
       )
-        return unavailable(`actor.${block.term.operation.op}`);
+        return {
+          category: "invalid_package",
+          code: "sandbox.package.invalid_observation",
+          capability: null,
+          message: "actor observation names an unknown operation",
+          span: null,
+        };
       const term = block.term;
       if (
         term.op === "runtime.call" &&
@@ -401,8 +409,6 @@ export function admitPackage(
           "periodic handler lacks its checked interval or zero-argument body",
         span: null,
       };
-    if (actor.exit != null || actor.down != null)
-      return unavailable("actor.local_observation");
     if (
       actor.max_heap_bytes != null &&
       (actor.state_type == null || !pkg.managed_types?.length)

@@ -326,6 +326,8 @@ pub struct CoalesceKey {
 #[ts(rename = "SupervisorShape")]
 pub struct Supervisor {
     pub id: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub strategy: RestartStrategy,
     pub max_restarts: u32,
     pub window_secs: u32,
@@ -566,6 +568,14 @@ pub enum RuntimeVariantRole {
     DeliveryAccepted,
     DeliveryDiscarded,
     LinkErrorNoContext,
+    DownTargetLocal,
+    DownTargetRemote,
+    DownTargetRole,
+    DownReasonStopped,
+    DownReasonTerminated,
+    DownReasonCrashed,
+    DownReasonMonitorLost,
+    DownReasonLocalShutdown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]

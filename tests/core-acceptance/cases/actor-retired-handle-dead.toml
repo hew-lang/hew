@@ -4,7 +4,7 @@ intent = "After a thousand successors, a handle to an ended actor reports Dead, 
 source = "cases/actor-retired-handle-dead.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver"]
+engines = ["threads", "driver", "vm"]
 workers = [2]
 deterministic = "schedule=fifo"
 

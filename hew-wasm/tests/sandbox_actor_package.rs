@@ -1331,11 +1331,11 @@ fn resource_close_faults_drain_remaining_handler_and_actor_owners() {
     ));
     assert_eq!(stdout(&frame), "close 2\nclose 1\nrestarted\n");
     assert_eq!(frame["final_state"]["exit_code"], 0);
-    let state = execute_expected(
-        include_str!("../../tests/core-acceptance/cases/resource-close-fault-actor-state.hew"),
-        "panic",
-    );
+    let state = execute(include_str!(
+        "../../tests/core-acceptance/cases/resource-close-fault-actor-state.hew"
+    ));
     assert_eq!(stdout(&state), "close 2\nclose 1\n");
+    assert_eq!(state["final_state"]["exit_code"], 1);
 }
 
 #[test]
@@ -2069,16 +2069,11 @@ fn main() {
 }
 "#;
     for fails in [false, true] {
-        let trace = execute_expected(
-            &source.replace("FAIL_CLOSE", if fails { "true" } else { "false" }),
-            if fails { "panic" } else { "ok" },
-        );
+        let trace = execute(&source.replace("FAIL_CLOSE", if fails { "true" } else { "false" }));
         let output = stdout(&trace);
         let mut lines: Vec<_> = output.lines().collect();
-        if !fails {
-            assert_eq!(lines.pop(), Some("barrier"));
-            assert_eq!(trace["final_state"]["exit_code"], 0);
-        }
+        assert_eq!(lines.pop(), Some("barrier"));
+        assert_eq!(trace["final_state"]["exit_code"], i32::from(fails));
         lines.sort_unstable();
         assert_eq!(lines, ["closed 1", "closed 2"]);
         assert!(
@@ -2119,16 +2114,9 @@ fn main() {
     let (output, input): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
     let owner = spawn Owner { output: output, ticket: Ticket { id: 7 } };
     owner.ready().expect("ready");
-    scope {
-        stop(owner);
-        stopped(owner);
-        println("incorrect clean close");
-    } handle failure {
-        match failure {
-            .Fault { message } => println("close fault"),
-            .Deadline { message } => println("incorrect deadline"),
-        }
-    };
+    stop(owner);
+    stopped(owner);
+    println("stopped returned");
     println(input.recv().expect("buffered item"));
     let _end = input.recv();
     println("incorrect clean end");
@@ -2136,7 +2124,7 @@ fn main() {
 "#,
         "panic",
     );
-    assert_eq!(stdout(&trace), "7\nclose fault\n42\n");
+    assert_eq!(stdout(&trace), "7\nstopped returned\n42\n");
     assert!(trace["final_state"]["runtime_failures"]
         .to_string()
         .contains("state close failed"));
@@ -3613,7 +3601,7 @@ fn a_supervisor_recovers_a_crash_while_accepted_work_finishes() {
         "flaky started\n",
         &format!(
             "{crash}hew: shutdown deadline (1s) reached; cancelled 1 actor\n\
-             hew:   supervisor#2/flaky: restart pending\n"
+             hew:   Tree#2/flaky: restart pending\n"
         ),
         1,
     );
@@ -3647,7 +3635,7 @@ fn a_restart_in_progress_is_work_that_a_deadline_cuts() {
         "flaky started\nflaky ready\nflaky started\n",
         &format!(
             "{crash}hew: shutdown deadline (1s) reached; cancelled 1 actor\n\
-             hew:   supervisor#2/flaky: restart pending\n"
+             hew:   Tree#2/flaky: restart pending\n"
         ),
         1,
     );
@@ -3704,7 +3692,7 @@ fn main() {
          hew: actor crash in Boom.boom (actor 2): UserPanic\n\
          hew: shutdown deadline (1s) reached; cancelled 2 actors\n\
          hew:   Other#1: sleeping, wakes in 59m\n\
-         hew:   supervisor#3/b: restart pending\n",
+         hew:   Tree#3/b: restart pending\n",
         1,
     );
     assert_eq!(virtual_ms(&trace), 2_000);
@@ -3989,4 +3977,136 @@ fn main() {
     assert_eq!(stdout(&trace), "ping refused\n");
     assert_eq!(exit_code(&trace), 2);
     assert_eq!(virtual_ms(&trace), 10);
+}
+
+#[test]
+fn demonitor_and_monitor_ref_scope_close_remove_subscription_before_peer_crash() {
+    let trace = execute(
+        r#"import std.link_monitor.{DownNotification};
+
+actor Peer {
+    receive fn ping() -> i64 {
+        1
+    }
+    receive fn crash() {
+        panic("boom");
+    }
+}
+
+actor Watcher {
+    var downs: i64;
+    receive fn watch_and_drop(peer: Peer) -> i64 {
+        {
+            let _ref = monitor(peer).expect("monitor");
+        }
+        peer.ping().expect("ping");
+        let _ = mailbox(peer).crash();
+        sleep(10ms);
+        downs
+    }
+    receive fn check() -> i64 {
+        downs
+    }
+    #[on(down)]
+    fn on_down(_note: DownNotification) {
+        downs = downs + 1;
+    }
+}
+
+fn main() {
+    let peer = spawn Peer;
+    let watcher = spawn Watcher { downs: 0 };
+    println(watcher.watch_and_drop(peer).expect("watch"));
+    println(watcher.check().expect("check"));
+    shutdown();
+}
+"#,
+    );
+    assert_eq!(stdout(&trace), "0\n0\n");
+    assert_eq!(exit_code(&trace), 1);
+}
+
+#[test]
+fn giveup_and_role_path_name_the_declared_supervisor_type() {
+    let trace = execute(
+        r#"actor Flaky {
+    receive fn fail() {
+        panic("boom");
+    }
+}
+
+supervisor PoolHost {
+    strategy: one_for_one;
+    intensity: 0 within 60s;
+    child worker: Flaky;
+}
+
+fn main() {
+    let host = spawn PoolHost;
+    let _ = mailbox(host.worker).fail();
+    sleep(10ms);
+    let _ = host.worker.fail();
+}
+"#,
+    );
+    let err = stderr(&trace);
+    assert!(
+        err.contains("PoolHost#2 [one_for_one] giving up on child worker"),
+        "{err}"
+    );
+    assert_eq!(exit_code(&trace), 1);
+}
+
+#[test]
+fn unrun_answer_captures_ruling_before_replacement_refills_slot() {
+    let trace = execute(
+        r#"#[resource]
+type SlowClose {
+    label: string;
+}
+
+impl SlowClose {
+    fn close(consume self) {
+        sleep(50ms);
+        println(f"closed {self.label}");
+    }
+}
+
+actor Worker {
+    receive fn hold() {
+        sleep(10ms);
+    }
+    receive fn queued(_ticket: SlowClose) -> i64 {
+        42
+    }
+    receive fn ping() -> i64 {
+        7
+    }
+}
+
+supervisor Pool {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+    child worker: Worker;
+}
+
+fn main() {
+    let pool = spawn Pool;
+    let _ = mailbox(pool.worker).hold();
+    let second = fork pool.worker.queued(SlowClose { label: "queued" });
+    stop(pool.worker);
+    restarted(pool.worker);
+    println(pool.worker.ping().expect("replacement answers"));
+    match await second {
+        .Ok(_) => println("unexpected ok"),
+        .Err(err) => println(f"queued err {err}"),
+    }
+}
+"#,
+    );
+    assert_eq!(
+        stdout(&trace),
+        "7\nclosed queued\nqueued err Restarting: the supervised destination role is restarting\n"
+    );
+    assert_eq!(exit_code(&trace), 0);
 }

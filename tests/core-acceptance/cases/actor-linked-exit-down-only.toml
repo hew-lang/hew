@@ -4,6 +4,7 @@ intent = "A native actor with only a DOWN hook turns an unhandled linked EXIT in
 source = "cases/actor-linked-exit-down-only.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "unhandled EXIT terminated linked actor\n"

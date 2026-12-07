@@ -4,6 +4,7 @@ intent = "A monitor on a role made while a group restart stops the sibling it to
 source = "cases/supervisor-role-observed-during-group-restart.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "while the sibling winds down: nothing\nonce it stops: Stopped\nonce it stops: Stopped\nreplacement: Ok(1)\n"

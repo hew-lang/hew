@@ -1033,6 +1033,18 @@ pub(crate) fn runtime_variant_tags(
             (Role::ActorErrorPartition, "Partition"),
         ],
         TypeHead::Builtin(BuiltinType::LinkError) => &[(Role::LinkErrorNoContext, "NoContext")],
+        TypeHead::Builtin(BuiltinType::DownTarget) => &[
+            (Role::DownTargetLocal, "Local"),
+            (Role::DownTargetRemote, "Remote"),
+            (Role::DownTargetRole, "Role"),
+        ],
+        TypeHead::Builtin(BuiltinType::DownReason) => &[
+            (Role::DownReasonStopped, "Stopped"),
+            (Role::DownReasonTerminated, "Terminated"),
+            (Role::DownReasonCrashed, "Crashed"),
+            (Role::DownReasonMonitorLost, "MonitorLost"),
+            (Role::DownReasonLocalShutdown, "LocalShutdown"),
+        ],
         TypeHead::Builtin(BuiltinType::CrashKind) => &[
             (Role::CrashKindFault, "Fault"),
             (Role::CrashKindHeapExceeded, "HeapExceeded"),

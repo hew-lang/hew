@@ -1029,7 +1029,15 @@ export type RuntimeVariantRole =
   | "SendErrorWriteTimedOut"
   | "DeliveryAccepted"
   | "DeliveryDiscarded"
-  | "LinkErrorNoContext";
+  | "LinkErrorNoContext"
+  | "DownTargetLocal"
+  | "DownTargetRemote"
+  | "DownTargetRole"
+  | "DownReasonStopped"
+  | "DownReasonTerminated"
+  | "DownReasonCrashed"
+  | "DownReasonMonitorLost"
+  | "DownReasonLocalShutdown";
 export type SafepointDetail = { budget: number };
 export type SchemaVersion = "hew.sandbox.bytecode.v1";
 export type SelectDetail = { has_timeout: boolean; order: SelectionOrder };
@@ -1104,6 +1112,7 @@ export type SupervisorChild = {
 export type SupervisorPoolOp = "Len" | "Member" | "Get";
 export type SupervisorShape = {
   id: number;
+  name?: string | null;
   strategy: RestartStrategy;
   max_restarts: number;
   window_secs: number;

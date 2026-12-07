@@ -4,7 +4,7 @@ intent = "A clean stop is not a failure: an actor linked to a peer that stops cl
 source = "cases/link-cleanly-stopped-peer.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver"]
+engines = ["threads", "driver", "vm"]
 workers = [2]
 deterministic = "schedule=fifo"
 

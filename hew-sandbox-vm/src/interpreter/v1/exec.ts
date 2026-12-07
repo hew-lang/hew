@@ -132,6 +132,7 @@ type Fault = (
       timerOverdue?: boolean;
       waitCycle?: boolean;
       actorSendFailed?: boolean;
+      linkedExit?: boolean;
     }
   | { kind: "trap"; trap: TrapName; message?: string }
 ) & {
@@ -242,6 +243,8 @@ interface ActorMessage {
   obligated: boolean;
   /// Set when its receiver's mailbox drops it unrun as that incarnation ends.
   unrun?: boolean;
+  /// Effective role answer recorded synchronously when the mailbox drained.
+  unrunRoleAnswer?: "Dead" | "Restarting";
   complete(
     value: VmValue | null,
     error: string | null,
@@ -250,6 +253,34 @@ interface ActorMessage {
     actorFault?: Fault,
   ): void;
 }
+
+type CrashKindRole =
+  | "CrashKindFault"
+  | "CrashKindHeapExceeded"
+  | "CrashKindPartitionDetected"
+  | "CrashKindHandlerFailed"
+  | "CrashKindTimerOverdue"
+  | "CrashKindStackOverflow"
+  | "CrashKindWaitCycle";
+
+type NotificationTargetPayload =
+  | { kind: "local"; serial: bigint }
+  | { kind: "role"; roleId: bigint };
+
+type SystemMessage =
+  | {
+      kind: "exit";
+      target: NotificationTargetPayload;
+      fault: Fault;
+      crashKind: CrashKindRole;
+    }
+  | {
+      kind: "down";
+      monitorId: bigint;
+      target: NotificationTargetPayload;
+      reason: "Stopped" | "Terminated" | "Crashed";
+      crashKind: CrashKindRole;
+    };
 
 /** A handler's actual reply envelope and the handler whose descriptor types it. */
 interface DeliveredReply {
@@ -273,6 +304,14 @@ interface ActorInstance {
   layout: ActorShape;
   state: VmValue;
   mailbox: ActorMessage[];
+  sysMailbox: SystemMessage[];
+  links: Set<string>;
+  monitors: Array<{ refId: bigint; watcherId: string }>;
+  endOutcome?: {
+    reason: "Stopped" | "Terminated" | "Crashed";
+    crashKind: CrashKindRole;
+    fault: Fault | null;
+  };
   timers: Set<ActorTimer>;
   disposals: VmValue[];
   disposalLeases: ManagedLease[];
@@ -704,6 +743,10 @@ class ExecutorV1 {
   private completedTasks = 0;
   private actorIdentity = 0n;
   private arenaIdentity = 0n;
+  private nextObservationId = 0n;
+  private readonly monitorByRef = new Map<bigint, string>();
+  private readonly roleObservationIds = new Map<string, bigint>();
+  private nextRoleObservationId = 0n;
   /// The unrecovered faults, each with the supervised role that raised it.
   private readonly faultDebts = new Map<number, string | null>();
   private nextFaultDebt = 0;
@@ -809,6 +852,7 @@ class ExecutorV1 {
       },
       pipes: this.pipes,
       semaphores: this.semaphores,
+      demonitor: (refId) => this.demonitorByRef(refId),
       generatorStream: (value) => {
         const id = this.ids.channel();
         this.generatorStreams.set(id, {
@@ -5929,17 +5973,7 @@ class ExecutorV1 {
     const [code, reason] = faultInfo(origin);
     const kind = this.variant(
       variant(kindType).shape,
-      code === 200
-        ? "CrashKindHeapExceeded"
-        : code === 214
-          ? "CrashKindTimerOverdue"
-          : code === 213
-            ? "CrashKindHandlerFailed"
-            : code === 215
-              ? "CrashKindStackOverflow"
-              : code === 217
-                ? "CrashKindWaitCycle"
-                : "CrashKindFault",
+      faultCrashKindRole(origin),
     );
     const trap = variant(someType(trapType));
     const trapTag = this.pkg.variants[trap.shape]!.cases.findIndex(
@@ -6079,6 +6113,9 @@ class ExecutorV1 {
             ),
           },
           mailbox: [],
+          sysMailbox: [],
+          links: new Set(),
+          monitors: [],
           timers: new Set(),
           disposals: [],
           disposalLeases: [],
@@ -6133,6 +6170,13 @@ class ExecutorV1 {
                 const retained = combineFaults(primary, stateFault)!;
                 this.sweepRcOwner(actor.rcOwner, actor, (sweepFault) => {
                   actor.completed = true;
+                  actor.endOutcome = {
+                    reason: "Crashed",
+                    crashKind: faultCrashKindRole(retained),
+                    fault: retained,
+                  };
+                  this.propagateExitToLinks(actor);
+                  this.notifyMonitorsOnEnd(actor);
                   actor.stateLease?.release();
                   actor.stateLease = undefined;
                   for (const closed of actor.closed.splice(0)) closed();
@@ -6981,8 +7025,16 @@ class ExecutorV1 {
           id: act.context.actor.id,
         });
         return;
-      case "local_observation":
-        throw new Error("actor observations are not admitted in the VM");
+      case "local_observation": {
+        const result = this.handleLocalObservation(
+          act,
+          term,
+          operation.kind,
+          args,
+        );
+        this.completeShim(act, term, result);
+        return;
+      }
       default: {
         const exhaustive: never = operation;
         throw new Error("unhandled actor operation: " + String(exhaustive));
@@ -7054,9 +7106,12 @@ class ExecutorV1 {
         envelope && message
           ? { value: envelope, handler: message.handler }
           : undefined;
+      const isRole = "id" in target && this.roles.has(target.id);
       const answer =
         error === "Dead" && message?.unrun
-          ? this.unrunAnswer(target, receiver)
+          ? isRole
+            ? (message.unrunRoleAnswer ?? "Dead")
+            : "Dead"
           : error;
       if (
         alreadySettled ||
@@ -7551,10 +7606,120 @@ class ExecutorV1 {
       );
       return;
     }
-    if (actor.terminating && actor.mailbox.length > 0) {
+    if (
+      actor.terminating &&
+      (actor.mailbox.length > 0 || actor.sysMailbox.length > 0)
+    ) {
+      actor.sysMailbox.length = 0;
       this.drainMailbox(actor, this.faultText(actor.closingFault), (fault) => {
         actor.closingFault = combineFaults(actor.closingFault, fault);
         this.dispatchActor(actor);
+      });
+      return;
+    }
+    if (actor.sysMailbox.length > 0) {
+      actor.busy = true;
+      this.scheduler.enqueue(actor.id, () => {
+        if (!actor.alive || actor.terminating) {
+          actor.busy = false;
+          if (actor.closing && actor.alive) this.dispatchActor(actor);
+          return;
+        }
+        const sys = actor.sysMailbox.shift();
+        if (!sys) {
+          actor.busy = false;
+          if (actor.closing && actor.alive) this.dispatchActor(actor);
+          return;
+        }
+        if (sys.kind === "exit") {
+          if (actor.layout.exit == null) {
+            actor.busy = false;
+            this.crashActor(actor, sys.fault);
+            return;
+          }
+          const note = this.buildCrashNotification(
+            actor,
+            sys.target,
+            sys.crashKind,
+          );
+          const frame = this.activate(
+            this.functionAt(actor.layout.exit),
+            [actor.state, note],
+            null,
+            null,
+            undefined,
+            null,
+            this.beginTurn({
+              id: actor.id,
+              actor,
+              reply: false,
+              returned: (_value, released) => {
+                released();
+                actor.active = null;
+                actor.turn = null;
+                actor.busy = false;
+                this.dispatchActor(actor);
+              },
+              failed: (fault) => {
+                actor.active = null;
+                actor.turn = null;
+                actor.busy = false;
+                if (fault.kind === "panic" && fault.cancelled) {
+                  this.dispatchActor(actor);
+                } else {
+                  this.crashActor(actor, fault);
+                }
+              },
+            }),
+          );
+          actor.active = frame.context;
+          this.runFrame(frame);
+          return;
+        }
+        if (actor.layout.down == null) {
+          actor.busy = false;
+          this.dispatchActor(actor);
+          return;
+        }
+        const note = this.buildDownNotification(
+          actor,
+          sys.monitorId,
+          sys.target,
+          sys.reason,
+          sys.crashKind,
+        );
+        const frame = this.activate(
+          this.functionAt(actor.layout.down),
+          [actor.state, note],
+          null,
+          null,
+          undefined,
+          null,
+          this.beginTurn({
+            id: actor.id,
+            actor,
+            reply: false,
+            returned: (_value, released) => {
+              released();
+              actor.active = null;
+              actor.turn = null;
+              actor.busy = false;
+              this.dispatchActor(actor);
+            },
+            failed: (fault) => {
+              actor.active = null;
+              actor.turn = null;
+              actor.busy = false;
+              if (fault.kind === "panic" && fault.cancelled) {
+                this.dispatchActor(actor);
+              } else {
+                this.crashActor(actor, fault);
+              }
+            },
+          }),
+        );
+        actor.active = frame.context;
+        this.runFrame(frame);
       });
       return;
     }
@@ -7846,6 +8011,13 @@ class ExecutorV1 {
                 this.reportFault(actor.closingFault);
               }
               actor.completed = true;
+              actor.endOutcome = {
+                reason: "Crashed",
+                crashKind: faultCrashKindRole(fault),
+                fault,
+              };
+              this.propagateExitToLinks(actor);
+              this.notifyMonitorsOnEnd(actor);
               actor.stateLease?.release();
               actor.stateLease = undefined;
               const supervisor = actor.supervisor;
@@ -8469,22 +8641,406 @@ class ExecutorV1 {
     };
   }
 
-  /// A request its receiver's mailbox dropped unrun as that incarnation
-  /// ended answers by the ruling written when the end began: `Restarting`
-  /// when the role it was called through returns, or a later incarnation
-  /// already holds it; `Dead` through a direct handle.
-  private unrunAnswer(target: VmValue, queuedOn: ActorInstance | null): string {
-    const role = "id" in target ? this.roles.get(target.id) : undefined;
-    const owner = role && this.roleOwner(role);
-    if (!owner) return "Dead";
-    const { ruling } = this.effectiveRuling(owner, role.child);
-    if (returning(ruling)) return "Restarting";
-    const occupant = owner.book[role.child]!.occupant;
-    return ruling === "Live" &&
-      occupant?.kind === "actor" &&
-      this.actorFor(occupant) !== queuedOn
+  /// Effective role answer for a message discarded unrun as `actor` ends:
+  /// read synchronously when its mailbox drains, never re-derived afterwards
+  /// (spec 5.10.3).
+  private roleUnrunAnswer(actor: ActorInstance): "Dead" | "Restarting" {
+    if (!actor.closing && !actor.crashing && actor.alive) return "Dead";
+    const slot = actor.supervisor;
+    if (!slot) return "Dead";
+    const state = slot.owner.book[slot.child];
+    if (!state || !sameValue(state.occupant, { kind: "actor", id: actor.id }))
+      return "Dead";
+    return returning(this.effectiveRuling(slot.owner, slot.child).ruling)
       ? "Restarting"
       : "Dead";
+  }
+
+  private roleObservationId(roleId: string): bigint {
+    let id = this.roleObservationIds.get(roleId);
+    if (id === undefined) {
+      id = ++this.nextRoleObservationId;
+      this.roleObservationIds.set(roleId, id);
+    }
+    return id;
+  }
+
+  private linkedExitFault(peerFault: Fault | null): Fault {
+    if (!peerFault) {
+      return {
+        kind: "panic",
+        message: "linked actor exited",
+        linkedExit: true,
+      };
+    }
+    const origin = peerFault.primary ?? peerFault;
+    if (origin.kind === "trap") {
+      return {
+        kind: "trap",
+        trap: origin.trap,
+        message: origin.message,
+      };
+    }
+    return {
+      kind: "panic",
+      message: origin.message,
+      handlerFailed: origin.handlerFailed,
+      timerOverdue: origin.timerOverdue,
+      waitCycle: origin.waitCycle,
+      actorSendFailed: origin.actorSendFailed,
+      linkedExit: true,
+    };
+  }
+
+  private demonitorByRef(refId: bigint): void {
+    const targetId = this.monitorByRef.get(refId);
+    if (targetId !== undefined) {
+      this.monitorByRef.delete(refId);
+      const targetActor = this.actors.get(targetId);
+      if (targetActor) {
+        targetActor.monitors = targetActor.monitors.filter(
+          (entry) => entry.refId !== refId,
+        );
+      }
+    }
+  }
+
+  private deliverSystemMessage(actor: ActorInstance, msg: SystemMessage): void {
+    if (actor.completed || actor.terminating || actor.releasing) return;
+    actor.sysMailbox.push(msg);
+    this.dispatchActor(actor);
+  }
+
+  private propagateExitToLinks(actor: ActorInstance): void {
+    const linked = [...actor.links];
+    actor.links.clear();
+    const end = actor.endOutcome;
+    for (const otherId of linked) {
+      const other = this.actors.get(otherId);
+      if (!other) continue;
+      other.links.delete(actor.id);
+      if (end?.reason === "Crashed") {
+        this.deliverSystemMessage(other, {
+          kind: "exit",
+          target: { kind: "local", serial: actor.identity },
+          fault: this.linkedExitFault(end.fault),
+          crashKind: end.crashKind,
+        });
+      }
+    }
+  }
+
+  private notifyMonitorsOnEnd(actor: ActorInstance): void {
+    const entries = actor.monitors.splice(0);
+    const end = actor.endOutcome;
+    for (const { refId, watcherId } of entries) {
+      this.monitorByRef.delete(refId);
+      if (!end) continue;
+      const watcher = this.actors.get(watcherId);
+      if (!watcher) continue;
+      this.deliverSystemMessage(watcher, {
+        kind: "down",
+        monitorId: refId,
+        target: { kind: "local", serial: actor.identity },
+        reason: end.reason,
+        crashKind: end.crashKind,
+      });
+    }
+  }
+
+  private observeTarget(target: VmValue):
+    | { kind: "actor"; actor: ActorInstance }
+    | {
+        kind: "vacant";
+        roleId: bigint;
+        end: {
+          reason: "Stopped" | "Terminated" | "Crashed";
+          crashKind: CrashKindRole;
+          fault: Fault | null;
+        };
+      } {
+    const role = "id" in target ? this.roles.get(target.id) : undefined;
+    if (!role) return { kind: "actor", actor: this.actorFor(target) };
+    const roleId = this.roleObservationId((target as { id: string }).id);
+    const stopped: {
+      reason: "Stopped" | "Terminated" | "Crashed";
+      crashKind: CrashKindRole;
+      fault: Fault | null;
+    } = { reason: "Stopped", crashKind: "CrashKindFault", fault: null };
+    const owner = this.roleOwner(role);
+    if (!owner) return { kind: "vacant", roleId, end: stopped };
+    const state = owner.book[role.child];
+    if (!state) return { kind: "vacant", roleId, end: stopped };
+    if (state.occupant?.kind === "actor") {
+      const occ = this.actors.get(state.occupant.id);
+      if (occ && !occ.completed) return { kind: "actor", actor: occ };
+      return {
+        kind: "vacant",
+        roleId,
+        end: occ?.endOutcome ?? stopped,
+      };
+    }
+    const last = state.latest ?? state.last;
+    if (last?.kind === "actor") {
+      const lastActor = this.actors.get(last.id);
+      if (lastActor && !lastActor.completed) {
+        return { kind: "actor", actor: lastActor };
+      }
+      return {
+        kind: "vacant",
+        roleId,
+        end: lastActor?.endOutcome ?? stopped,
+      };
+    }
+    return { kind: "vacant", roleId, end: stopped };
+  }
+
+  private buildDownTarget(
+    typeId: number,
+    target: NotificationTargetPayload,
+  ): VmValue {
+    const row = this.managed.row(typeId);
+    if (row.kind !== "variant")
+      throw new Error("notification target is not a variant");
+    return this.variant(
+      row.shape,
+      target.kind === "local" ? "DownTargetLocal" : "DownTargetRole",
+      [
+        {
+          kind: "i64",
+          value: target.kind === "local" ? target.serial : target.roleId,
+        },
+      ],
+    );
+  }
+
+  private buildCrashNotification(
+    actor: ActorInstance,
+    target: NotificationTargetPayload,
+    crashKind: CrashKindRole,
+  ): VmValue {
+    const type = this.functionAt(actor.layout.exit!).params[1]?.managed_type;
+    if (type == null)
+      throw new Error("exit hook lacks its CrashNotification descriptor");
+    const row = this.managed.row(type);
+    if (
+      row.kind !== "aggregate" ||
+      row.shape == null ||
+      row.fields.length !== 2
+    )
+      throw new Error("CrashNotification lacks its two-field descriptor");
+    const [targetType, kindType] = row.fields as [number, number];
+    const kindRow = this.managed.row(kindType);
+    if (kindRow.kind !== "variant")
+      throw new Error("CrashNotification kind is not a variant");
+    return {
+      kind: "record",
+      typeId: this.aggregateName(row.shape),
+      shape: row.shape,
+      fields: [
+        this.buildDownTarget(targetType, target),
+        this.variant(kindRow.shape, crashKind),
+      ],
+    };
+  }
+
+  private buildDownNotification(
+    actor: ActorInstance,
+    monitorId: bigint,
+    target: NotificationTargetPayload,
+    reason: "Stopped" | "Terminated" | "Crashed",
+    crashKind: CrashKindRole,
+  ): VmValue {
+    const type = this.functionAt(actor.layout.down!).params[1]?.managed_type;
+    if (type == null)
+      throw new Error("down hook lacks its DownNotification descriptor");
+    const row = this.managed.row(type);
+    if (
+      row.kind !== "aggregate" ||
+      row.shape == null ||
+      row.fields.length !== 3
+    )
+      throw new Error("DownNotification lacks its three-field descriptor");
+    const [monitorType, targetType, reasonType] = row.fields as [
+      number,
+      number,
+      number,
+    ];
+    const monitorRow = this.managed.row(monitorType);
+    if (monitorRow.kind !== "aggregate" || monitorRow.shape == null)
+      throw new Error("MonitorId lacks its aggregate descriptor");
+    const monitorValue: VmValue = {
+      kind: "record",
+      typeId: this.aggregateName(monitorRow.shape),
+      shape: monitorRow.shape,
+      fields: [{ kind: "i64", value: monitorId }],
+    };
+    const reasonRow = this.managed.row(reasonType);
+    if (reasonRow.kind !== "variant")
+      throw new Error("DownReason is not a variant");
+    const reasonPayload: VmValue[] = [];
+    if (reason === "Crashed") {
+      const crashedTag = runtimeTag(
+        this.pkg.variants[reasonRow.shape]!,
+        "DownReasonCrashed",
+      );
+      const kindType = reasonRow.cases[crashedTag]?.[0];
+      if (kindType == null)
+        throw new Error("DownReason.Crashed lacks its CrashKind descriptor");
+      const kindRow = this.managed.row(kindType);
+      if (kindRow.kind !== "variant")
+        throw new Error("DownReason CrashKind is not a variant");
+      reasonPayload.push(this.variant(kindRow.shape, crashKind));
+    }
+    const reasonRole =
+      reason === "Stopped"
+        ? "DownReasonStopped"
+        : reason === "Terminated"
+          ? "DownReasonTerminated"
+          : "DownReasonCrashed";
+    return {
+      kind: "record",
+      typeId: this.aggregateName(row.shape),
+      shape: row.shape,
+      fields: [
+        monitorValue,
+        this.buildDownTarget(targetType, target),
+        this.variant(reasonRow.shape, reasonRole, reasonPayload),
+      ],
+    };
+  }
+
+  private buildMonitorRef(
+    result: Extract<TermV1, { op: "actor.call" }>["result"],
+    refId: bigint,
+  ): VmValue {
+    if (!result || result === "never" || result.managed_type == null)
+      throw new Error("monitor lacks its MonitorRef managed descriptor");
+    const resultRow = this.managed.row(result.managed_type);
+    if (resultRow.kind !== "variant")
+      throw new Error("monitor result is not a variant");
+    const okTag = runtimeTag(this.pkg.variants[resultRow.shape]!, "ResultOk");
+    const refType = resultRow.cases[okTag]?.[0];
+    if (refType == null)
+      throw new Error("monitor result Ok lacks its MonitorRef descriptor");
+    const refRow = this.managed.row(refType);
+    if (refRow.kind !== "aggregate" || refRow.shape == null)
+      throw new Error("MonitorRef lacks its aggregate descriptor");
+    return {
+      kind: "record",
+      typeId: this.aggregateName(refRow.shape),
+      shape: refRow.shape,
+      fields: [{ kind: "i64", value: refId }],
+    };
+  }
+
+  private handleLocalObservation(
+    act: Activation,
+    term: Extract<TermV1, { op: "actor.call" }>,
+    kind: string,
+    args: VmValue[],
+  ): VmValue {
+    if (kind === "demonitor") {
+      const ref = args[0];
+      if (ref?.kind !== "i64")
+        throw new Error("demonitor requires a monitor reference id");
+      this.demonitorByRef(ref.value);
+      return UNIT;
+    }
+    const current = act.context.actor;
+    if (kind === "unlink") {
+      if (!current) return UNIT;
+      const observed = this.observeTarget(args[0]!);
+      if (observed.kind === "actor") {
+        current.links.delete(observed.actor.id);
+        observed.actor.links.delete(current.id);
+      }
+      return UNIT;
+    }
+    if (kind === "link") {
+      if (!current) {
+        return this.variant(term.result_shape, "ResultErr", [
+          this.variant(term.error_shape, "LinkErrorNoContext"),
+        ]);
+      }
+      const observed = this.observeTarget(args[0]!);
+      if (observed.kind === "vacant") {
+        if (observed.end.reason === "Crashed") {
+          this.deliverSystemMessage(current, {
+            kind: "exit",
+            target: { kind: "role", roleId: observed.roleId },
+            fault: this.linkedExitFault(observed.end.fault),
+            crashKind: observed.end.crashKind,
+          });
+        }
+      } else if (observed.actor.id !== current.id) {
+        const targetActor = observed.actor;
+        if (targetActor.crashing) {
+          this.deliverSystemMessage(current, {
+            kind: "exit",
+            target: { kind: "local", serial: targetActor.identity },
+            fault: this.linkedExitFault(targetActor.crashing),
+            crashKind: faultCrashKindRole(targetActor.crashing),
+          });
+        } else if (targetActor.endOutcome) {
+          if (targetActor.endOutcome.reason === "Crashed") {
+            this.deliverSystemMessage(current, {
+              kind: "exit",
+              target: { kind: "local", serial: targetActor.identity },
+              fault: this.linkedExitFault(targetActor.endOutcome.fault),
+              crashKind: targetActor.endOutcome.crashKind,
+            });
+          }
+        } else {
+          current.links.add(targetActor.id);
+          targetActor.links.add(current.id);
+        }
+      }
+      return this.variant(term.result_shape, "ResultOk", [UNIT]);
+    }
+    if (kind === "monitor") {
+      if (!current) {
+        return this.variant(term.result_shape, "ResultErr", [
+          this.variant(term.error_shape, "LinkErrorNoContext"),
+        ]);
+      }
+      const refId = ++this.nextObservationId;
+      const monitorRef = this.buildMonitorRef(term.result, refId);
+      const observed = this.observeTarget(args[0]!);
+      if (observed.kind === "vacant") {
+        this.deliverSystemMessage(current, {
+          kind: "down",
+          monitorId: refId,
+          target: { kind: "role", roleId: observed.roleId },
+          reason: observed.end.reason,
+          crashKind: observed.end.crashKind,
+        });
+      } else {
+        const targetActor = observed.actor;
+        if (targetActor.crashing) {
+          this.deliverSystemMessage(current, {
+            kind: "down",
+            monitorId: refId,
+            target: { kind: "local", serial: targetActor.identity },
+            reason: "Crashed",
+            crashKind: faultCrashKindRole(targetActor.crashing),
+          });
+        } else if (targetActor.endOutcome) {
+          this.deliverSystemMessage(current, {
+            kind: "down",
+            monitorId: refId,
+            target: { kind: "local", serial: targetActor.identity },
+            reason: targetActor.endOutcome.reason,
+            crashKind: targetActor.endOutcome.crashKind,
+          });
+        } else {
+          targetActor.monitors.push({ refId, watcherId: current.id });
+          this.monitorByRef.set(refId, targetActor.id);
+        }
+      }
+      return this.variant(term.result_shape, "ResultOk", [monitorRef]);
+    }
+    throw new Error(`unknown local observation kind: ${kind}`);
   }
 
   /// The roles a restart of `child` takes with it under the supervisor's
@@ -8780,8 +9336,9 @@ class ExecutorV1 {
           ? `${spec.name}[${child - owner.specs.indexOf(spec)}]`
           : spec.name;
     const outcome = owner.supervisor ? "escalating" : "stopping";
+    const supLabel = `${owner.layout.name ?? "supervisor"}#${owner.identity}`;
     this.trace.writeStderr(
-      `hew: supervisor supervisor#${owner.identity} [${owner.layout.strategy}] giving up on child ${name}: restart intensity ${owner.restartTimes.length} in ${owner.layout.window_secs}s exceeded; ${outcome}\n`,
+      `hew: supervisor ${supLabel} [${owner.layout.strategy}] giving up on child ${name}: restart intensity ${owner.restartTimes.length} in ${owner.layout.window_secs}s exceeded; ${outcome}\n`,
       null,
     );
   }
@@ -8941,6 +9498,7 @@ class ExecutorV1 {
     fault: string | null,
     done: (fault: Fault | null) => void,
   ): void {
+    const roleAnswer = this.roleUnrunAnswer(actor);
     const messages = actor.mailbox.splice(0);
     const leases = [
       ...actor.disposalLeases.splice(0),
@@ -8968,6 +9526,7 @@ class ExecutorV1 {
         actor.drainingMailbox = false;
         for (const message of messages) {
           message.unrun = true;
+          message.unrunRoleAnswer = roleAnswer;
           message.complete(null, "Dead");
         }
         done(closeFault);
@@ -9080,6 +9639,20 @@ class ExecutorV1 {
               }
               actor.completed = true;
               actor.alive = false;
+              const endReason = actor.closingFault
+                ? "Crashed"
+                : actor.terminating
+                  ? "Terminated"
+                  : "Stopped";
+              actor.endOutcome = {
+                reason: endReason,
+                crashKind: actor.closingFault
+                  ? faultCrashKindRole(actor.closingFault)
+                  : "CrashKindFault",
+                fault: actor.closingFault,
+              };
+              this.propagateExitToLinks(actor);
+              this.notifyMonitorsOnEnd(actor);
               actor.stateLease?.release();
               actor.stateLease = undefined;
               actor.busy = false;
@@ -9089,11 +9662,7 @@ class ExecutorV1 {
               );
               this.settleSupervisedEnd(
                 actor,
-                actor.closingFault
-                  ? "Crashed"
-                  : actor.terminating
-                    ? "Terminated"
-                    : "Stopped",
+                endReason,
                 closeDebt === undefined ? [] : [closeDebt],
               );
               for (const wake of actor.closed.splice(0)) wake();
@@ -9191,6 +9760,7 @@ class ExecutorV1 {
         actor.closing ||
         !actor.alive ||
         actor.mailbox.length > 0 ||
+        actor.sysMailbox.length > 0 ||
         actor.disposals.length > 0 ||
         [...actor.timers].some((timer) => timer.dueAt !== undefined))
     );
@@ -9388,6 +9958,13 @@ class ExecutorV1 {
   private leaveBehind(actor: ActorInstance): boolean {
     if (actor.leftBehind) return false;
     actor.leftBehind = true;
+    actor.endOutcome ??= {
+      reason: "Terminated",
+      crashKind: "CrashKindFault",
+      fault: null,
+    };
+    this.propagateExitToLinks(actor);
+    this.notifyMonitorsOnEnd(actor);
     // `stopped` returns for an end left behind.
     this.notifyRoles();
     const owner = actor.supervisor?.owner;
@@ -9456,13 +10033,13 @@ class ExecutorV1 {
         ...[...owner.restartTimers]
           .filter(([child]) => !this.backgroundChild(owner, child))
           .flatMap(([, { debts }]) => debts),
-        ...(owner.alive && owner.joinRestart ? (owner.restarting ?? []) : []),
+        ...(owner.alive ? (owner.restarting ?? []) : []),
       ])
       .flatMap((debt) => this.faultDebts.get(debt) ?? [])
       .sort();
   }
 
-  /// `supervisor#4/supervisor#3/worker`, the outermost supervisor first.
+  /// `Cache#4/cache`, the outermost supervisor first.
   private rolePath(owner: SupervisorInstance, child: number): string {
     let path = owner.specs[child]!.name;
     for (
@@ -9470,7 +10047,7 @@ class ExecutorV1 {
       current;
       current = current.supervisor?.owner
     )
-      path = `supervisor#${current.identity}/${path}`;
+      path = `${current.layout.name ?? "supervisor"}#${current.identity}/${path}`;
     return path;
   }
 
@@ -9709,6 +10286,21 @@ function combineFaults(
   return { ...first!, primary: first!, secondary: rest };
 }
 
+function faultCrashKindRole(fault: Fault): CrashKindRole {
+  const [code] = faultInfo(fault.primary ?? fault);
+  return code === 200
+    ? "CrashKindHeapExceeded"
+    : code === 214
+      ? "CrashKindTimerOverdue"
+      : code === 213
+        ? "CrashKindHandlerFailed"
+        : code === 215
+          ? "CrashKindStackOverflow"
+          : code === 217
+            ? "CrashKindWaitCycle"
+            : "CrashKindFault";
+}
+
 function faultInfo(fault: Fault): [number, string] {
   if (fault.kind === "panic") {
     if (fault.handlerFailed) return [213, "ActorUnhandledFailure"];
@@ -9739,7 +10331,8 @@ function faultApplicationMessage(fault: Fault): string | undefined {
     (fault.cancelled ||
       fault.deadline ||
       fault.timerOverdue ||
-      fault.actorSendFailed)
+      fault.actorSendFailed ||
+      fault.linkedExit)
     ? undefined
     : fault.message;
 }

@@ -113,6 +113,16 @@ fn runtime_role_name(role: SirRuntimeVariantRole) -> super::package::RuntimeVari
         Role::DeliveryAccepted => super::package::RuntimeVariantRole::DeliveryAccepted,
         Role::DeliveryDiscarded => super::package::RuntimeVariantRole::DeliveryDiscarded,
         Role::LinkErrorNoContext => super::package::RuntimeVariantRole::LinkErrorNoContext,
+        Role::DownTargetLocal => super::package::RuntimeVariantRole::DownTargetLocal,
+        Role::DownTargetRemote => super::package::RuntimeVariantRole::DownTargetRemote,
+        Role::DownTargetRole => super::package::RuntimeVariantRole::DownTargetRole,
+        Role::DownReasonStopped => super::package::RuntimeVariantRole::DownReasonStopped,
+        Role::DownReasonTerminated => super::package::RuntimeVariantRole::DownReasonTerminated,
+        Role::DownReasonCrashed => super::package::RuntimeVariantRole::DownReasonCrashed,
+        Role::DownReasonMonitorLost => super::package::RuntimeVariantRole::DownReasonMonitorLost,
+        Role::DownReasonLocalShutdown => {
+            super::package::RuntimeVariantRole::DownReasonLocalShutdown
+        }
     }
 }
 
@@ -966,7 +976,7 @@ impl<'m> Walker<'m> {
                 let hew_sir::SemSupervisor {
                     id,
                     declaration: _,
-                    handle_ty: _,
+                    handle_ty,
                     interceptor_chain: _,
                     config: _,
                     strategy,
@@ -976,8 +986,15 @@ impl<'m> Walker<'m> {
                     children,
                     startup_order,
                 } = supervisor;
+                let hew_types::ResolvedTy::Named { head, .. } = handle_ty else {
+                    return Err(EmitError::new(format!(
+                        "supervisor {} has a handle type without a name: {handle_ty}",
+                        id.0
+                    )));
+                };
                 Ok(Supervisor {
                     id: id.0,
+                    name: Some(head.registry_key().to_owned()),
                     strategy: restart_strategy(*strategy),
                     max_restarts: *max_restarts,
                     window_secs: *window_secs,

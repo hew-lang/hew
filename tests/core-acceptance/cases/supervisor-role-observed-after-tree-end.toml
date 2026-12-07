@@ -4,7 +4,7 @@ intent = "A monitor or link on a supervised role made after or while its tree is
 source = "cases/supervisor-role-observed-after-tree-end.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver"]
+engines = ["threads", "driver", "vm"]
 deterministic = "schedule=fifo"
 
 [case.expected]

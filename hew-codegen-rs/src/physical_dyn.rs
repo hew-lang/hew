@@ -12,6 +12,14 @@
 use super::*;
 use hew_mir::physical::{PhysicalVtable, PhysicalVtableId, PhysicalVtableSlot};
 
+const _: () = {
+    assert!(
+        (hew_mir::physical::VTABLE_PREFIX_WORDS as usize)
+            * std::mem::size_of::<*const std::ffi::c_void>()
+            == std::mem::size_of::<hew_runtime::trait_object::HewVtable>()
+    );
+};
+
 pub(super) fn vtable_symbol(id: PhysicalVtableId) -> String {
     format!("__hew_vtable_{}", id.0)
 }

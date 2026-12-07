@@ -574,6 +574,15 @@ pub struct HewMsgNode {
     pub cancel_token_handle: u64,
 }
 
+const _: () = {
+    assert!(std::mem::offset_of!(HewMsgNode, next) == 0);
+    assert!(std::mem::align_of::<HewMsgNode>() >= std::mem::align_of::<crate::mpsc::MpscNode>());
+    assert!(
+        std::mem::size_of::<AtomicPtr<HewMsgNode>>()
+            == std::mem::size_of::<crate::mpsc::MpscNode>()
+    );
+};
+
 // The envelope representation and lifecycle live in `crate::cow_envelope`.
 // This module retains the native allocator and C-ABI null-error policy.
 

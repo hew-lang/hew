@@ -359,8 +359,9 @@ impl TypeHead {
 
     /// The name a string-keyed registry filed this head's declaration under.
     ///
-    /// TRANSITION(A1 commit 3): deleted when the registries are keyed by the
-    /// head's identity.
+    /// TRANSITION(A1 commit 3): WHY legacy registries still index by rendered
+    /// name. WHEN registries are keyed by head identity. WHAT delete
+    /// `registry_key`.
     #[must_use]
     pub fn registry_key(self) -> &'static str {
         match self {
@@ -911,6 +912,7 @@ pub const STRUCTURAL_ENCODER_HEADS: &[&str] = &[
     "borrow",
     "dyn",
     "task",
+    "gen",
     "unit",
     "never",
     "typeparam",

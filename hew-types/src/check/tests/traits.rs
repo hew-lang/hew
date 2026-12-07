@@ -2577,6 +2577,7 @@ fn structural_hardening_super_trait_generic_method_guard_propagates() {
             name: Ident::new("map"),
             type_params: Some(vec![TypeParam {
                 name: Ident::new("U"),
+                span: 0..0,
                 bounds: vec![],
             }]),
             params: vec![Param {

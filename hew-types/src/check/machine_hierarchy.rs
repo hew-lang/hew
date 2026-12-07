@@ -664,6 +664,25 @@ impl Hierarchy {
         Ok(node)
     }
 
+    /// The node each written segment of a state path `resolve_path` accepted
+    /// names, in order: the resolved node for an unqualified name, and `None`
+    /// for a leading machine name.
+    pub(super) fn segment_nodes(
+        &self,
+        machine: &MachineDecl,
+        node: NodeId,
+        path: &[Ident],
+    ) -> Vec<Option<NodeId>> {
+        if path.is_empty() {
+            return vec![Some(node)];
+        }
+        let mut actual: Vec<_> = self.ancestors(node).into_iter().rev().map(Some).collect();
+        if path.first() == Some(&machine.name) {
+            actual.insert(0, None);
+        }
+        actual.split_off(actual.len().saturating_sub(path.len()))
+    }
+
     pub(super) fn inherited_fields(
         &self,
         machine: &MachineDecl,

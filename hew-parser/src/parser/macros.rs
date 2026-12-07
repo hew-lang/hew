@@ -18,6 +18,7 @@ impl Parser<'_> {
             program,
             errors: self.errors,
             contextual_keyword_starts: self.contextual_keyword_starts,
+            recovered_spans: self.recovered_spans,
         }
     }
 
@@ -111,13 +112,17 @@ impl Parser<'_> {
                 self.expect(&Token::Colon)?;
                 let method = if self.eat(&Token::Fn) {
                     false
-                } else if self.expect_ident()?.name.as_str() == "method" {
+                } else if matches!(self.peek(), Some(Token::Identifier("method"))) {
+                    self.advance_contextual_keyword();
                     true
                 } else {
                     self.error("expected `fn` or `method` fragment".into());
                     return None;
                 };
-                let fails = self.eat(&Token::Identifier("fails"));
+                let fails = matches!(self.peek(), Some(Token::Identifier("fails")));
+                if fails {
+                    self.advance_contextual_keyword();
+                }
                 Some((
                     pattern,
                     crate::macro_syntax::AttributePattern {
@@ -135,14 +140,15 @@ impl Parser<'_> {
                 (self.parse_token_tree(Delimiter::Parenthesis)?, None)
             };
             self.expect(&Token::FatArrow)?;
-            let category = match self.expect_ident()?.name.as_str() {
-                "expr" => ExpansionCategory::Expr,
-                "items" => ExpansionCategory::Items,
+            let category = match self.peek() {
+                Some(Token::Identifier("expr")) => ExpansionCategory::Expr,
+                Some(Token::Identifier("items")) => ExpansionCategory::Items,
                 _ => {
                     self.error("macro rule category must be `expr` or `items`".into());
                     return None;
                 }
             };
+            self.advance_contextual_keyword();
             let template = self.parse_token_tree(Delimiter::Brace)?;
             let end = template.span().end;
             rules.push(MacroRule {

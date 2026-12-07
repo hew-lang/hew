@@ -703,6 +703,10 @@ pub struct TypeCheckOutput {
     /// by the label's token. That token is also the value expression, whose
     /// binding `resolutions` holds; tooling reads both for one occurrence.
     pub shorthand_field_labels: HashMap<SpanKey, (crate::NominalId, u32)>,
+    /// The authored declaration a compiler-generated machine variant stands
+    /// for, in its declaring file: the `state`, compound or `events` entry
+    /// whose name it carries. The variant's own occurrence is generated.
+    pub authored_declarations: HashMap<crate::DefId, Span>,
     /// The compilation's hygiene contexts (identity plan §3.8).
     pub contexts: super::scope::SyntaxContexts,
     /// The checker-selected process entry and its complete exit contract.
@@ -4332,6 +4336,9 @@ pub struct Checker {
     /// they exist so two declarations sharing one namespace name are reported
     /// as a duplicate definition.
     pub(super) nominal_namespace_claims: HashMap<String, crate::def_table::DeclarationOccurrence>,
+    /// Each generated machine variant's identity and declaring file, keyed by
+    /// the variant's span, which `NormalizedProgram::authored_variants` keys.
+    pub(super) machine_variant_ids: HashMap<Span, (crate::DefId, crate::ModuleId)>,
     /// Bare record/type-decl names that genuinely collide across modules
     /// (2+ distinct declaring package/file-import modules share the bare name,
     /// after re-export subsumption). Mirrors the HIR/MIR authoritative
@@ -4921,6 +4928,7 @@ impl Checker {
             contractless_extern_occurrences: std::collections::HashMap::new(),
             reported_declaration_collisions: std::collections::HashSet::new(),
             nominal_namespace_claims: HashMap::new(),
+            machine_variant_ids: HashMap::new(),
             cross_module_colliding_record_names: HashSet::new(),
             current_module_idx: 0,
             local_type_defs: HashSet::new(),

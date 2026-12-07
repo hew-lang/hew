@@ -380,6 +380,7 @@ impl SourceSet {
                     program: (**program).clone(),
                     errors: Vec::new(),
                     contextual_keyword_starts: Vec::new(),
+                    recovered_spans: Vec::new(),
                 };
             }
         }

@@ -57,6 +57,37 @@ pub struct NormalizedProgram {
     evaluator_pairs: Vec<(Span, Span)>,
     /// The expansion context the implied Display impls name `Display` in.
     pub implied_context: Option<hew_parser::ast::SyntaxContext>,
+    /// Each fresh span of a payload type copied from `events { .. }` or
+    /// `emits { .. }` into its generated enum, with the span it was written
+    /// at. The checker publishes the copy's facts at the written span too.
+    pub authored_payload_spans: HashMap<Span, Span>,
+    /// Each generated variant of a machine's state, region and event enums,
+    /// by its span, with the authored names it carries the identity of.
+    pub authored_variants: HashMap<Span, AuthoredVariant>,
+}
+
+/// The authored declaration a generated machine variant stands for and the
+/// written names that refer to it: transition heads, and state names in
+/// bodies, guards and hooks, which normalization rewrites into generated
+/// constructors. All spans are in the machine's own source file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AuthoredVariant {
+    /// The authored `state`, `events` entry or compound declaration.
+    pub declaration: Span,
+    /// Each written state or event name that names this variant.
+    pub uses: Vec<Span>,
+    /// Each written machine name that qualifies a state path (`Door.Shut`).
+    /// Recorded on a variant of the machine's own state enum, whose owner is
+    /// the machine.
+    pub owner_uses: Vec<Span>,
+}
+
+impl AuthoredVariant {
+    fn add(spans: &mut Vec<Span>, span: Span) {
+        if !span.is_empty() && !spans.contains(&span) {
+            spans.push(span);
+        }
+    }
 }
 
 impl NormalizedProgram {
@@ -101,6 +132,12 @@ impl NormalizedProgram {
                 .map(|m| m.evaluator_pairs.clone())
                 .unwrap_or_default(),
             implied_context: Some(displays.context),
+            authored_payload_spans: machines
+                .map(|m| m.authored_payload_spans.clone())
+                .unwrap_or_default(),
+            authored_variants: machines
+                .map(|m| m.authored_variants.clone())
+                .unwrap_or_default(),
         }
     }
 
@@ -276,6 +313,11 @@ pub fn normalize(program: &Program) -> Result<Option<Arc<NormalizedProgram>>, Ve
         history_slots: Vec::new(),
         history_target: None,
         history_sites: Vec::new(),
+        authored_payload_spans: HashMap::new(),
+        copying_authored_payloads: false,
+        authored_variants: HashMap::new(),
+        node_variants: HashMap::new(),
+        synthesized_body: None,
     };
     let mut normalized = program.clone();
     let root_sources = program
@@ -345,6 +387,8 @@ pub fn normalize(program: &Program) -> Result<Option<Arc<NormalizedProgram>>, Ve
         head_bindings: builder.head_bindings,
         evaluator_pairs: builder.evaluator_pairs,
         implied_context: None,
+        authored_payload_spans: builder.authored_payload_spans,
+        authored_variants: builder.authored_variants,
     })))
 }
 
@@ -392,7 +436,8 @@ pub(super) fn same_item_list(left: &[Spanned<Item>], right: &[Spanned<Item>]) ->
 /// Fresh spans for declaration parts copied into a generated declaration: a
 /// span-keyed fact about the copy never lands on the original.
 pub(super) trait FreshSpans {
-    fn fresh_span(&mut self) -> Span;
+    /// A fresh span for the copy of the node written at `copied`.
+    fn fresh_span(&mut self, copied: &Span) -> Span;
 
     /// Give a copy of generic parameters and a where clause fresh spans
     /// inside the generated declaration, so their bounds name the
@@ -402,21 +447,22 @@ pub(super) trait FreshSpans {
         type_params: Option<&mut Vec<hew_parser::ast::TypeParam>>,
         where_clause: Option<&mut hew_parser::ast::WhereClause>,
     ) {
-        let bounds = type_params
-            .into_iter()
-            .flatten()
-            .flat_map(|param| param.bounds.iter_mut());
+        let mut bounds = Vec::new();
+        for param in type_params.into_iter().flatten() {
+            param.span = self.fresh_span(&param.span);
+            bounds.extend(param.bounds.iter_mut());
+        }
         let mut predicates = where_clause
             .into_iter()
             .flat_map(|clause| clause.predicates.iter_mut());
-        let mut written: Vec<&mut hew_parser::ast::TraitBound> = bounds.collect();
+        let mut written: Vec<&mut hew_parser::ast::TraitBound> = bounds;
         for predicate in &mut predicates {
             self.refresh_type(&mut predicate.ty);
             written.extend(predicate.bounds.iter_mut());
         }
         for bound in written {
             for (_, span) in &mut bound.path.segments {
-                *span = self.fresh_span();
+                *span = self.fresh_span(span);
             }
             for arg in bound.type_args.iter_mut().flatten() {
                 self.refresh_type(arg);
@@ -429,11 +475,11 @@ pub(super) trait FreshSpans {
 
     /// Give a copied type expression fresh spans throughout.
     fn refresh_type(&mut self, ty: &mut Spanned<TypeExpr>) {
-        ty.1 = self.fresh_span();
+        ty.1 = self.fresh_span(&ty.1);
         match &mut ty.0 {
             TypeExpr::Named { path, type_args } => {
                 for (_, span) in &mut path.segments {
-                    *span = self.fresh_span();
+                    *span = self.fresh_span(span);
                 }
                 if let Some(args) = type_args {
                     for ty in args {
@@ -486,8 +532,13 @@ pub(super) trait FreshSpans {
 }
 
 impl FreshSpans for Builder {
-    fn fresh_span(&mut self) -> Span {
-        self.span()
+    fn fresh_span(&mut self, copied: &Span) -> Span {
+        let fresh = self.span();
+        if self.copying_authored_payloads {
+            self.authored_payload_spans
+                .insert(fresh.clone(), copied.clone());
+        }
+        fresh
     }
 }
 
@@ -519,6 +570,26 @@ struct Builder {
     history_slots: Vec<history::HistorySlot>,
     history_target: Option<NodeId>,
     history_sites: Vec<Span>,
+    /// See [`NormalizedProgram::authored_payload_spans`].
+    authored_payload_spans: HashMap<Span, Span>,
+    /// Whether fresh spans currently replace authored event or emit payloads.
+    copying_authored_payloads: bool,
+    /// See [`NormalizedProgram::authored_variants`].
+    authored_variants: HashMap<Span, AuthoredVariant>,
+    /// The generated variant span of each configuration node of the machine
+    /// being built.
+    node_variants: HashMap<NodeId, Span>,
+    /// The span of a rule body the parser synthesized from the head's target
+    /// (`=> T;`, `=> T { .. }`), while that body is rewritten: the head
+    /// already publishes that name.
+    synthesized_body: Option<Span>,
+}
+
+fn variant_spans(declaration: &TypeDecl) -> impl Iterator<Item = Span> + '_ {
+    declaration.body.iter().filter_map(|item| match item {
+        TypeBodyItem::Variant(variant) => Some(variant.span.clone()),
+        TypeBodyItem::Field { .. } => None,
+    })
 }
 
 fn machine_companion(machine: &MachineDecl, suffix: &str) -> Ident {
@@ -632,8 +703,10 @@ impl Builder {
         fields: Vec<(Ident, Spanned<Expr>)>,
         field_labels: Vec<FieldLabel>,
     ) -> Spanned<Expr> {
+        let name_span = self.span();
         self.expr(Expr::ContextVariant(ContextVariantExpr {
             name,
+            name_span,
             record: (!fields.is_empty()).then_some(Box::new(ContextVariantRecord {
                 fields,
                 field_labels,
@@ -665,9 +738,11 @@ impl Builder {
         // ends with `..`, so a field it leaves out, such as saved history,
         // is ignored by the ordinary pattern rule.
         let rest = Some(self.span());
+        let name_span = self.span();
         (
             Pattern::ContextVariant(ContextVariantPattern {
                 name,
+                name_span,
                 payload: (!fields.is_empty())
                     .then_some(NominalPatternPayload::Record { fields, rest }),
             }),
@@ -894,6 +969,7 @@ impl Builder {
         key: &ExpansionKey,
     ) -> Result<Vec<Spanned<Item>>, TypeError> {
         self.expansion += 1;
+        self.node_variants.clear();
         super::machine_control::validate(machine)?;
         let mut hierarchy = Hierarchy::check(machine)?;
         let resolved = hierarchy.resolve_relation(machine)?;
@@ -951,6 +1027,7 @@ impl Builder {
         }
         let parallel_groups = hierarchy.parallel_groups(machine);
         let mut region_enums = Vec::new();
+        let mut region_nodes = Vec::new();
         for group in &parallel_groups {
             let group_name = hierarchy.name(machine, *group);
             for region in hierarchy.group_regions(machine, *group) {
@@ -968,6 +1045,7 @@ impl Builder {
                 declaration.type_params.clone_from(&params);
                 declaration.where_clause.clone_from(&machine.where_clause);
                 region_enums.push(declaration);
+                region_nodes.push(region);
             }
         }
         let mut state_variants = hierarchy
@@ -1002,6 +1080,13 @@ impl Builder {
         };
         event_enum.type_params.clone_from(&params);
         event_enum.where_clause.clone_from(&machine.where_clause);
+        self.record_authored_variants(
+            machine,
+            &hierarchy,
+            &state_enum,
+            region_nodes.into_iter().zip(&region_enums),
+            &event_enum,
+        );
         let mut output_enum = self.enum_decl(
             machine_companion(machine, "Output"),
             &machine
@@ -1037,6 +1122,10 @@ impl Builder {
         // These shells contain only ordinary source syntax. All copied source
         // expressions are transformed below, with fresh node spans.
         let source = format!("type {name}Step{generic} {{ outputs: Vec<{name}Output{generic}>; disposition: {name}StepDisposition; input: string; rules: Vec<i64>; }} impl{generic} {name}{generic} {{ fn step(var self, event: {name}.Event{generic}, limit: i64 = 1024) -> Result<{name}Step{generic}, MachineStepError> {{}} fn state_name(self) -> string {{}} fn step_observed_with_limit(var self, event: {name}.Event{generic}, limit: i64, requested: Vec<{name}Scope>) -> Result<MachineObservedStep<{name}Step{generic}, {name}Scope, {name}Subtree{generic}>, MachineStepError> {{}} }} impl{generic} Machine for {name}{generic} {{ type Event = {name}.Event{generic}; type Step = {name}Step{generic}; type Scope = {name}Scope; type Subtree = {name}Subtree{generic}; fn step_info(self, report: {name}Step{generic}) -> MachineStepInfo {{}} }}", name = machine.name);
+        // The shell is parsed at fresh offsets: a node it leaves unrefreshed
+        // must not share a span with authored source or another shell.
+        let shell_base = self.next_span;
+        self.next_span += source.len() + 1;
         let mut contexts = hew_parser::macro_syntax::TokenContexts::default();
         let machine_names = [
             machine.name,
@@ -1059,13 +1148,13 @@ impl Builder {
                             .find(|name| name.name.as_str() == spelling)
                     })
                 {
-                    contexts.insert(span.start..span.end, name.ctx);
+                    contexts.insert(shell_base + span.start..shell_base + span.end, name.ctx);
                 }
             }
         }
         let parsed = hew_parser::parse_generated(
             &source,
-            0,
+            shell_base,
             Arc::new(contexts),
             hew_parser::macro_syntax::FragmentInputs::default(),
         );
@@ -1218,7 +1307,11 @@ impl Builder {
             if index != 0 {
                 if let Item::TypeDecl(decl) = item {
                     self.refresh_generics(decl.type_params.as_mut(), decl.where_clause.as_mut());
+                    // The event and output enums carry the payloads written
+                    // in `events { .. }` and `emits { .. }`.
+                    self.copying_authored_payloads = index <= 2;
                     self.refresh_type_decl(decl);
+                    self.copying_authored_payloads = false;
                 }
             }
             self.span();
@@ -1265,6 +1358,137 @@ impl Builder {
         }
         self.hierarchies.insert(key.clone(), hierarchy);
         Ok(generated.into_iter().zip(spans).collect())
+    }
+
+    /// Link each generated configuration and event variant to its authored
+    /// declaration and to the state and event names the rules' heads write.
+    fn record_authored_variants<'a>(
+        &mut self,
+        machine: &MachineDecl,
+        hierarchy: &Hierarchy,
+        state_enum: &TypeDecl,
+        region_enums: impl Iterator<Item = (NodeId, &'a TypeDecl)>,
+        event_enum: &TypeDecl,
+    ) {
+        self.node_variants.clear();
+        let enums = std::iter::once((None, state_enum))
+            .chain(region_enums.map(|(region, declaration)| (Some(region), declaration)));
+        for (container, declaration) in enums {
+            for (node, variant) in hierarchy
+                .configurations(container)
+                .into_iter()
+                .zip(variant_spans(declaration))
+            {
+                self.node_variants.insert(node, variant.clone());
+                self.authored_variants.insert(
+                    variant,
+                    AuthoredVariant {
+                        declaration: hierarchy.span(machine, node),
+                        ..AuthoredVariant::default()
+                    },
+                );
+            }
+        }
+        for (event, variant) in machine.events.iter().zip(variant_spans(event_enum)) {
+            let mut authored = AuthoredVariant {
+                declaration: event.span.clone(),
+                ..AuthoredVariant::default()
+            };
+            for rule in &machine.transitions {
+                if rule.trigger == MachineTrigger::Event(event.name) {
+                    AuthoredVariant::add(&mut authored.uses, rule.event_span.clone());
+                }
+            }
+            self.authored_variants.insert(variant, authored);
+        }
+        for (index, rule) in machine.transitions.iter().enumerate() {
+            let (source, _) = hierarchy.boundary(index);
+            let heads = [
+                (Some(source), &rule.source_path, &rule.source_spans),
+                (
+                    hierarchy.target(index),
+                    &rule.target_path,
+                    &rule.target_spans,
+                ),
+            ];
+            for (node, path, spans) in heads {
+                let Some(node) = node.filter(|_| !spans.is_empty()) else {
+                    continue;
+                };
+                for (segment, span) in hierarchy
+                    .segment_nodes(machine, node, path)
+                    .into_iter()
+                    .zip(spans)
+                {
+                    match segment {
+                        Some(segment) => self.record_state_use(segment, span.clone()),
+                        None => self.record_machine_use(hierarchy, node, span.clone()),
+                    }
+                }
+            }
+        }
+    }
+
+    /// The written span of the identifier expression being rewritten. An
+    /// identifier expression's span can run on to the next token.
+    fn written_ident(&self, name: Ident) -> Span {
+        self.origin.start..self.origin.start + name.name.as_str().len()
+    }
+
+    /// Record a state name written in a body, guard, hook or initializer.
+    /// The parser spans a body it synthesized from the head's target at the
+    /// whole target path, which the head already publishes.
+    fn record_written_state(&mut self, name: Ident, span: Span) {
+        if self.synthesized_body.as_ref() == Some(&self.origin) {
+            return;
+        }
+        if let Some(node) = self
+            .configuration_hierarchy
+            .as_ref()
+            .and_then(|hierarchy| hierarchy.resolve(name, span.clone()).ok())
+        {
+            self.record_state_use(node, span);
+        }
+    }
+
+    /// Record the machine name qualifying a state written in a body.
+    fn record_written_machine(&mut self, state: Ident, span: Span) {
+        if self.synthesized_body.as_ref() == Some(&self.origin) {
+            return;
+        }
+        if let Some((hierarchy, node)) =
+            self.configuration_hierarchy.clone().and_then(|hierarchy| {
+                let node = hierarchy.resolve(state, span.clone()).ok()?;
+                Some((hierarchy, node))
+            })
+        {
+            self.record_machine_use(&hierarchy, node, span);
+        }
+    }
+
+    /// Record a written name of a configuration state. A name with no
+    /// generated variant of its own (a sequential compound, a region)
+    /// carries no identity to publish.
+    fn record_state_use(&mut self, node: NodeId, span: Span) {
+        if let Some(authored) = self
+            .node_variants
+            .get(&node)
+            .and_then(|variant| self.authored_variants.get_mut(variant))
+        {
+            AuthoredVariant::add(&mut authored.uses, span);
+        }
+    }
+
+    /// Record a written machine name qualifying the path to `node`.
+    fn record_machine_use(&mut self, hierarchy: &Hierarchy, node: NodeId, span: Span) {
+        if let Some(authored) = hierarchy
+            .configuration_path(node)
+            .first()
+            .and_then(|top| self.node_variants.get(top))
+            .and_then(|variant| self.authored_variants.get_mut(variant))
+        {
+            AuthoredVariant::add(&mut authored.owner_uses, span);
+        }
     }
 
     fn step_info_body(&mut self) -> Block {
@@ -1866,6 +2090,7 @@ impl Builder {
                     .clone()
                     .expect("machine hierarchy");
                 let node = hierarchy.resolve(*name, self.origin.clone())?;
+                self.record_written_state(*name, self.written_ident(*name));
                 if let Some(value) =
                     self.complete_compound_constructor(machine, *name, Vec::new())?
                 {
@@ -1878,6 +2103,7 @@ impl Builder {
             }
             Expr::Ident(name) if machine.states.iter().any(|state| state.name == *name) => {
                 let name = *name;
+                self.record_written_state(name, self.written_ident(name));
                 *expr = self.qualified_variant(machine, name, Vec::new()).0;
             }
             Expr::FieldAccess { object, field } if matches!(&object.0, Expr::Ident(name) if name.name.as_str() == "state" && name.ctx == machine.body_context) =>
@@ -1917,6 +2143,8 @@ impl Builder {
                             .any(|group| group.name == field.0)) =>
             {
                 let name = field.0;
+                self.record_written_machine(name, object.1.clone());
+                self.record_written_state(name, field.1.clone());
                 *expr = if let Some(value) =
                     self.complete_compound_constructor(machine, name, Vec::new())?
                 {
@@ -2051,11 +2279,14 @@ impl Builder {
                     .record
                     .as_ref()
                     .map_or_else(Vec::new, |record| record.fields.clone());
+                let written = context.name_span.clone();
                 if let Some(completed) =
                     self.complete_compound_constructor(machine, name, fields.clone())?
                 {
+                    self.record_written_state(name, written);
                     *expr = completed.0;
                 } else if self.configuration_types.contains_key(&name) {
+                    self.record_written_state(name, written);
                     *expr = self.qualified_variant(machine, name, fields).0;
                 }
             }
@@ -2082,11 +2313,21 @@ impl Builder {
                     }
                 }
                 if let Some(name) = state_name {
-                    if let Some(completed) =
-                        self.complete_compound_constructor(machine, name, fields.clone())?
-                    {
+                    let completed =
+                        self.complete_compound_constructor(machine, name, fields.clone())?;
+                    let names_state = completed.is_some()
+                        || machine.states.iter().any(|state| state.name == name);
+                    if names_state {
+                        if let [(_, owner), _] = path.segments.as_slice() {
+                            self.record_written_machine(name, owner.clone());
+                        }
+                        if let Some((_, leaf)) = path.segments.last() {
+                            self.record_written_state(name, leaf.clone());
+                        }
+                    }
+                    if let Some(completed) = completed {
                         *expr = completed.0;
-                    } else if machine.states.iter().any(|state| state.name == name) {
+                    } else if names_state {
                         *expr = self.qualified_variant(machine, name, fields.clone()).0;
                     }
                 }

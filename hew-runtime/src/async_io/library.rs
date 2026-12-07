@@ -94,7 +94,7 @@ impl SocketCancellation {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn has_interrupt(&self) -> bool {
         self.interrupt.lock_or_recover().is_some()
     }

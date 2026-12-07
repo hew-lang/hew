@@ -68,6 +68,12 @@
     "exit",
     "is"
   ],
+  "callable_qualifiers": [
+    "var",
+    "clone",
+    "once",
+    "suspends"
+  ],
   "comment_styles": {
     "block_end": "*/",
     "block_start": "/*",
@@ -85,57 +91,101 @@
     "consume": "By-move parameter modifier in declarations (fn f(consume x: T)), callable types (fn(consume T)) and lambdas (|consume x: T| x); an ordinary identifier otherwise (fn f(consume: T), x.consume()).",
     "count": "Supervisor pool arity clause (pool ws: Worker { .. } count: N)",
     "default": "Machine fallback transition marker (contextual inside a machine body)",
-    "description": "Identifiers that have special meaning in specific parser contexts but are NOT reserved keywords (they can be used as regular identifiers elsewhere).",
     "drop_new": "Overflow policy: discard incoming work and return MessageLost",
     "drop_old": "Overflow policy: evict queued work and return MessageLost",
     "emit": "Machine event emission marker (contextual before an event name)",
     "emits": "Machine Mealy-output manifest block header (contextual inside machine body)",
+    "err": "Failure-only deferred cleanup: defer err { .. }; an ordinary identifier elsewhere.",
     "error": "Explicit error return: return error expression; an ordinary identifier elsewhere.",
     "events": "Machine input-event vocabulary block header (contextual inside machine body)",
-    "export": "FFI export attribute",
+    "expr": "Macro rule expansion category: (pattern) => expr { template }; an ordinary identifier elsewhere.",
     "fail": "Overflow policy: reject the send with Full",
     "fails": "Function return clause: -> Success fails Error; the call returns Result<Success, Error>.",
     "fallback": "Mailbox overflow fallback",
     "final": "Machine final-state declaration modifier (contextual before state).",
+    "from": "Select-arm source clause: pattern from source => body; an ordinary identifier elsewhere.",
     "handle": "Expression-local Result recovery: operand handle error { block }; an ordinary identifier elsewhere.",
     "history": "Machine shallow-history destination modifier (contextual after the target state).",
     "initial": "Machine initial child declaration or constructor (contextual inside a compound or region).",
     "intensity": "Supervisor restart-budget field (intensity: N within <duration>)",
-    "json": "Wire serialization format",
-    "linear": "Type-decl ownership attribute — must be consumed exactly once",
+    "items": "Macro rule expansion category: (pattern) => items { template }; an ordinary identifier elsewhere.",
     "mailbox": "Actor mailbox configuration block",
+    "method": "Macro attribute-fragment kind: $name: method; an ordinary identifier elsewhere.",
     "once": "Consuming invocation capability inside written function type qualifiers: fn[once](...) -> T.",
-    "opaque": "Type-decl attribute — pointer-width opaque runtime handle (empty-body struct only)",
     "overflow": "Mailbox overflow policy",
     "parallel": "Machine parallel-state declaration modifier (contextual before state).",
     "pool": "Supervisor child-pool declaration marker (contextual inside a supervisor body)",
+    "private": "Module-private record field modifier: private name: T; an ordinary identifier elsewhere.",
     "reenter": "Machine transition self-re-entry modifier (contextual after target state name)",
     "region": "Machine region declaration (contextual inside a parallel state).",
     "repeated": "Wire field qualifier",
-    "resource": "Type-decl ownership attribute — move-only, non-duplicable value",
-    "self": "Selects the imported module itself inside a dotted import selection (import path.{self as alias}).",
+    "since": "Wire field version modifier: since N.",
     "stop": "Supervisor child graceful-stop deadline clause",
     "suspends": "Suspending invocation effect inside written function type qualifiers: fn[suspends](...) -> T; an ordinary identifier elsewhere.",
-    "wire": "Type-decl attribute — marks a type/enum for wire (CBOR/JSON) serialization",
     "wired_to": "Supervisor child sibling-wiring clause",
-    "within": "Scope deadline (scope within duration { ... }) and supervisor intensity window separator",
-    "yaml": "Wire serialization format"
+    "within": "Scope deadline (scope within duration { ... }) and supervisor intensity window separator"
   },
-  "description": "Canonical syntax data exported from the Hew compiler. Used by tree-sitter-hew, vscode-hew, hew.sh, and hew.run to generate syntax highlighting grammars.",
+  "contextual_positions": {
+    "anywhere": [
+      "always",
+      "backoff",
+      "clone",
+      "coalesce",
+      "completion",
+      "emit",
+      "emits",
+      "fails",
+      "fallback",
+      "intensity",
+      "mailbox",
+      "overflow",
+      "parallel",
+      "reenter",
+      "suspends",
+      "wired_to",
+      "within"
+    ],
+    "constant": [
+      "block",
+      "drop_new",
+      "drop_old",
+      "fail"
+    ],
+    "structural": [
+      "consume",
+      "count",
+      "default",
+      "err",
+      "error",
+      "events",
+      "expr",
+      "final",
+      "from",
+      "handle",
+      "history",
+      "initial",
+      "items",
+      "method",
+      "once",
+      "pool",
+      "private",
+      "region",
+      "since",
+      "stop"
+    ],
+    "wire_field": [
+      "repeated"
+    ]
+  },
+  "description": "Canonical syntax data exported from the Hew compiler by `make syntax-data`. Used by tree-sitter-hew, vscode-hew, hew.sh, and hew.run to generate syntax highlighting grammars.",
   "keywords": {
     "actors": [
       "actor",
-      "supervisor",
+      "fork",
       "spawn",
       "receive",
       "init",
-      "scope",
-      "fork",
-      "move",
-      "select",
-      "race",
-      "after",
-      "await"
+      "move"
     ],
     "control_flow": [
       "if",
@@ -147,7 +197,12 @@
       "break",
       "continue",
       "return",
+      "scope",
+      "await",
       "in",
+      "select",
+      "race",
+      "after",
       "yield",
       "defer"
     ],
@@ -155,20 +210,19 @@
       "let",
       "var",
       "const",
-      "mut",
       "fn",
       "macro",
-      "gen",
-      "pub",
       "import",
+      "pub",
       "package",
-      "extern",
-      "where",
-      "type",
       "indirect",
       "enum",
       "trait",
       "impl",
+      "type",
+      "extern",
+      "gen",
+      "where",
       "as"
     ],
     "logical": [
@@ -189,20 +243,30 @@
       "unsafe",
       "is"
     ],
-    "supervisor_config": [
-      "child",
-      "restart",
-      "strategy",
+    "pointer_mutability": [
+      "mut"
+    ],
+    "restart_policy": [
       "permanent",
       "transient",
-      "temporary",
+      "temporary"
+    ],
+    "supervisor": [
+      "supervisor",
+      "child",
+      "restart",
+      "strategy"
+    ],
+    "supervisor_strategy": [
       "one_for_one",
       "one_for_all",
       "rest_for_one",
       "simple_one_for_one"
     ],
     "wire": [
-      "reserved",
+      "reserved"
+    ],
+    "wire_field": [
       "optional",
       "deprecated"
     ]
@@ -223,7 +287,10 @@
       "-",
       "*",
       "/",
-      "%"
+      "%",
+      "&+",
+      "&-",
+      "&*"
     ],
     "arrow": [
       "->",
@@ -269,7 +336,6 @@
       "??"
     ],
     "other": [
-      "?",
       "@",
       ".",
       "::",
@@ -303,8 +369,12 @@
       "Stream",
       "Sink",
       "Task",
-      "Scope",
       "Generator"
+    ],
+    "constructors": [
+      "Some",
+      "Ok",
+      "Err"
     ],
     "float": [
       "f32",
@@ -324,19 +394,29 @@
     ],
     "marker_traits": [
       "Send",
+      "Sync",
       "Frozen",
       "Copy",
-      "Arc",
-      "Rc",
-      "Weak"
+      "Clone",
+      "Eq",
+      "PartialOrd",
+      "Ord",
+      "Num",
+      "Hash",
+      "Display",
+      "Debug",
+      "Drop",
+      "Decode",
+      "Encode",
+      "Serializable",
+      "Resource"
+    ],
+    "none": [
+      "None"
     ],
     "option_result": [
       "Option",
-      "Result",
-      "Ok",
-      "Err",
-      "Some",
-      "None"
+      "Result"
     ],
     "other": [
       "Range"
@@ -349,6 +429,10 @@
       "duration",
       "instant",
       "timestamp"
+    ],
+    "smart_pointers": [
+      "Rc",
+      "Weak"
     ]
   },
   "version": "0.11.4"

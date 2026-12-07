@@ -357,6 +357,8 @@ pub struct DeclarationTarget {
     pub occurrence: DeclarationOccurrence,
     pub name: String,
     pub field_index: Option<u32>,
+    /// The authored declaration a generated machine variant stands for.
+    pub authored: Option<OffsetSpan>,
 }
 
 #[must_use]
@@ -404,11 +406,19 @@ pub fn declaration_target(
     } else {
         output.defs.name(id).to_string()
     };
+    let authored = output
+        .authored_declarations
+        .get(&id)
+        .map(|span| OffsetSpan {
+            start: span.start,
+            end: span.end,
+        });
     Some(DeclarationTarget {
         source,
         occurrence,
         name,
         field_index,
+        authored,
     })
 }
 
@@ -419,6 +429,9 @@ pub fn declaration_name_span(
     parsed: &ParseResult,
     target: &DeclarationTarget,
 ) -> Option<OffsetSpan> {
+    if let Some(authored) = &target.authored {
+        return find_identifier(source, authored.start..authored.end, &target.name);
+    }
     let item_span = target.occurrence.span();
     let (item, enclosing_span) = parsed
         .program

@@ -115,6 +115,7 @@ pub(crate) fn frontend_options(target: &TargetSpec, options: &CompileOptions) ->
         repl_fragment: options.repl_fragment,
         lint_levels: options.lint_levels.clone(),
         ignore_lockfile: false,
+        check_recovered_parse: false,
         documents: options.documents.clone(),
     }
 }
@@ -141,6 +142,7 @@ pub(crate) fn frontend_options_for_check(options: &CompileOptions) -> FrontendOp
         repl_fragment: options.repl_fragment,
         lint_levels: options.lint_levels.clone(),
         ignore_lockfile: false,
+        check_recovered_parse: false,
         documents: options.documents.clone(),
     }
 }

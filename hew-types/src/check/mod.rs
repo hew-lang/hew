@@ -2287,6 +2287,12 @@ impl Checker {
                     decl.origin,
                     hew_parser::ast::DeclarationOrigin::MachineEventType { .. }
                 );
+                let machine_generated = generated_event
+                    || matches!(
+                        decl.origin,
+                        hew_parser::ast::DeclarationOrigin::MachineState
+                            | hew_parser::ast::DeclarationOrigin::MachineCompanion
+                    );
                 let (name, path, kind, parent) = if let Some((parent, path)) = &machine_event_owner
                 {
                     (
@@ -2327,7 +2333,7 @@ impl Checker {
                     })
                     .enumerate()
                 {
-                    declare(
+                    let id = declare(
                         member_kind,
                         index,
                         variant.name,
@@ -2335,6 +2341,10 @@ impl Checker {
                         format!("{path}::{member_path} {}", variant.name),
                         false,
                     );
+                    if let (Some(id), Some(module), true) = (id, module, machine_generated) {
+                        self.machine_variant_ids
+                            .insert(variant.span.clone(), (id, module));
+                    }
                 }
                 if let Some(owner) = owner {
                     self.defs
@@ -2694,7 +2704,9 @@ impl Checker {
                         module,
                         owner,
                         region.clone(),
-                        parameters.iter().map(|param| param.name),
+                        parameters
+                            .iter()
+                            .map(|param| (param.name, param.span.clone())),
                     );
                 }
             };
@@ -3280,6 +3292,7 @@ impl Checker {
             contractless_extern_occurrences: self.contractless_extern_occurrences.clone(),
             reported_declaration_collisions: self.reported_declaration_collisions.clone(),
             nominal_namespace_claims: self.nominal_namespace_claims.clone(),
+            machine_variant_ids: self.machine_variant_ids.clone(),
             cross_module_colliding_record_names: self.cross_module_colliding_record_names.clone(),
             current_module_idx: self.current_module_idx.clone(),
             local_type_defs: self.local_type_defs.clone(),
@@ -4146,7 +4159,27 @@ impl Checker {
         self.ensure_handle_bearing_fresh();
         // The checker keeps its table: post-check queries resolve through it.
         let defs = std::sync::Arc::new(self.defs.clone());
-        let resolutions = self.scopes.take_resolutions();
+        let mut resolutions = self.scopes.take_resolutions();
+        for (file, span, id) in self.scopes.type_parameter_declarations() {
+            if let Some(span_file) = self.span_file_of(file) {
+                resolutions
+                    .entry(SpanKey::in_module(span, span_file))
+                    .or_insert(scope::Resolution::Param(id));
+            }
+        }
+        let mut authored_declarations = HashMap::new();
+        if let Some(normalized) = &normalized_program {
+            publish_authored_payloads(
+                &normalized.authored_payload_spans,
+                &mut resolutions,
+                &mut resolved_annotation_types,
+            );
+            self.publish_authored_variants(
+                &normalized.authored_variants,
+                &mut resolutions,
+                &mut authored_declarations,
+            );
+        }
         let shorthand_field_labels = self.scopes.take_shorthand_labels();
         let contexts = self.scopes.contexts().clone();
         let for_loop_plans = self
@@ -4272,6 +4305,7 @@ impl Checker {
             defs,
             resolutions,
             shorthand_field_labels,
+            authored_declarations,
             contexts,
             c_abi: std::mem::take(&mut self.c_abi),
             entry_exit_plan,
@@ -5545,4 +5579,61 @@ fn build_actor_protocol_descriptors(
         descriptors.insert(actor_identity, descriptor);
     }
     descriptors
+}
+
+/// A machine's event and output payloads are checked through their generated
+/// enums. Publish each copy's resolution and annotation type at the span the
+/// payload was written at as well, so tooling reads the authored source.
+impl Checker {
+    /// Publish each authored machine state and event name at the identity of
+    /// the generated variant normalization rewrote it into, and record which
+    /// authored declaration that variant stands for.
+    fn publish_authored_variants(
+        &self,
+        authored: &HashMap<Span, machine_normalize::AuthoredVariant>,
+        resolutions: &mut HashMap<SpanKey, scope::Resolution>,
+        declarations: &mut HashMap<crate::DefId, Span>,
+    ) {
+        for (variant, names) in authored {
+            let Some(&(id, module)) = self.machine_variant_ids.get(variant) else {
+                continue;
+            };
+            let Some(file) = self.span_file_of(module) else {
+                continue;
+            };
+            declarations.insert(id, names.declaration.clone());
+            let resolution = scope::Resolution::of_member(&self.defs, id);
+            for span in &names.uses {
+                resolutions.insert(SpanKey::in_module(span, file), resolution);
+            }
+            if let Some(owner) = self.defs.owner(id) {
+                let machine = scope::Resolution::Nominal(crate::NominalId::of_declaration(owner));
+                for span in &names.owner_uses {
+                    resolutions.insert(SpanKey::in_module(span, file), machine);
+                }
+            }
+        }
+    }
+}
+
+fn publish_authored_payloads(
+    authored: &HashMap<Span, Span>,
+    resolutions: &mut HashMap<SpanKey, scope::Resolution>,
+    annotations: &mut HashMap<SpanKey, ResolvedTy>,
+) {
+    let written = |key: &SpanKey| {
+        authored
+            .get(&(key.start..key.end))
+            .map(|span| SpanKey::in_module(span, key.module_idx))
+    };
+    let copied: Vec<_> = resolutions
+        .iter()
+        .filter_map(|(key, resolution)| Some((written(key)?, *resolution)))
+        .collect();
+    resolutions.extend(copied);
+    let copied: Vec<_> = annotations
+        .iter()
+        .filter_map(|(key, ty)| Some((written(key)?, ty.clone())))
+        .collect();
+    annotations.extend(copied);
 }

@@ -568,7 +568,6 @@ impl CondvarExt for Condvar {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicUsize;
 
     #[test]
     fn json_array_empty_returns_empty_array() {
@@ -608,6 +607,8 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn a_release_after_pool_teardown_uses_the_allocator() {
+        use std::sync::atomic::AtomicUsize;
+
         const BLOCK: Layout = Layout::new::<[usize; 4]>();
         static RELEASED_AFTER_TEARDOWN: AtomicUsize = AtomicUsize::new(0);
 

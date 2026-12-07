@@ -219,6 +219,15 @@ pub fn complete(source: &str, offset: usize) -> Result<String, JsValue> {
 #[wasm_bindgen]
 pub fn goto_definition(source: &str, offset: usize) -> Result<String, JsValue> {
     export_optional_json("goto_definition", || {
+        let analysis = parse_and_type_check(source);
+        if let Some(span) = analysis.type_output.as_ref().and_then(|output| {
+            let (_, resolution) = hew_analysis::identity::resolution_at(output, 0, offset)?;
+            let target = hew_analysis::identity::declaration_target(output, resolution)?;
+            (target.occurrence.module() == output.defs.root_module()).then_some(())?;
+            hew_analysis::identity::declaration_name_span(source, &analysis.parse_result, &target)
+        }) {
+            return Ok(Some(span));
+        }
         let parse_result = hew_parser::parse(source);
         let Some(word) = hew_analysis::util::word_at_offset(source, offset) else {
             return Ok(None);
@@ -307,10 +316,29 @@ pub fn document_symbols(source: &str) -> Result<String, JsValue> {
 /// # Errors
 ///
 /// Returns a JavaScript error if the semantic token list cannot be serialized.
-#[wasm_bindgen]
 pub fn semantic_tokens(source: &str) -> Result<String, JsValue> {
     export_json("semantic_tokens", || {
-        Ok(hew_analysis::semantic_tokens::build_semantic_tokens(source))
+        Ok(analysis_tokens(source, &parse_and_type_check(source)))
+    })
+}
+
+/// Get semantic tokens for source using the supplied browser input files, so
+/// names from imported modules take the kinds `analyze` gives them.
+///
+/// # Errors
+///
+/// Returns a JavaScript error if an input is invalid or the token list cannot be serialized.
+#[wasm_bindgen(js_name = semantic_tokens)]
+pub fn semantic_tokens_with_inputs(
+    source: &str,
+    files: Option<js_sys::Map>,
+) -> Result<String, JsValue> {
+    let inputs = inputs::from_js(files).map_err(|error| JsValue::from_str(&error))?;
+    export_json("semantic_tokens", || {
+        Ok(analysis_tokens(
+            source,
+            &parse_and_type_check_with_inputs(source, inputs),
+        ))
     })
 }
 
@@ -676,6 +704,7 @@ fn parse_and_type_check_with_inputs(
     let mut options = hew_compile::FrontendOptions {
         documents: inputs,
         project_dir: Some(".".into()),
+        check_recovered_parse: true,
         ..Default::default()
     };
     sandbox::add_embedded_standard_library(&mut options);
@@ -704,7 +733,12 @@ fn parse_and_type_check_with_inputs(
         // lets actors/machines pass HIR lowering while still catching
         // CheckerBoundaryViolation diagnostics that arise regardless of target.
         let mut semantic_diagnostics = driver_diagnostics;
-        let hir_diagnostics = if tco.errors.is_empty() {
+        // A program the parser recovered was checked for its facts alone.
+        let parse_recovered = parse_result
+            .errors
+            .iter()
+            .any(|error| error.severity == hew_parser::Severity::Error);
+        let hir_diagnostics = if tco.errors.is_empty() && !parse_recovered {
             let lower_output = hew_hir::lower_program(
                 &parse_result.program,
                 &tco,
@@ -1055,16 +1089,23 @@ fn run_format(source: &str) -> FormatResult {
     }
 }
 
+/// Tokens from the parser's and checker's facts, as every editor surface
+/// colours them.
+fn analysis_tokens(source: &str, analysis: &AnalyzedSource) -> Vec<hew_analysis::SemanticToken> {
+    hew_analysis::semantic_tokens::build_semantic_tokens_with_analysis(
+        source,
+        &analysis.parse_result,
+        analysis.type_output.as_ref(),
+    )
+}
+
 fn run_analysis(source: &str) -> AnalysisResult {
     run_analysis_with_inputs(source, hew_compile::SourceSet::in_memory())
 }
 
 fn run_analysis_with_inputs(source: &str, inputs: hew_compile::SourceSet) -> AnalysisResult {
     let analysis = parse_and_type_check_with_inputs(source, inputs);
-    let tokens = hew_analysis::semantic_tokens::build_semantic_tokens_with_parse(
-        source,
-        &analysis.parse_result,
-    );
+    let tokens = analysis_tokens(source, &analysis);
     let type_info = analysis
         .type_output
         .as_ref()
@@ -1515,10 +1556,47 @@ mod tests {
     }
 
     #[test]
-    fn semantic_tokens_returns_tokens() {
-        let result = ok(semantic_tokens("let x = 42;"));
-        let parsed: serde_json::Value = serde_json::from_str(&result).unwrap();
-        assert!(!parsed.as_array().unwrap().is_empty());
+    fn semantic_tokens_classify_names_as_analyze_does() {
+        // A binding that borrows a builtin type's spelling is a variable only
+        // to the checker; the spelling alone says type.
+        let source = "fn main() { let Range = 3; let n = Range + 1; }";
+        let result = ok(semantic_tokens(source));
+        let tokens: Vec<hew_analysis::SemanticToken> = serde_json::from_str(&result).unwrap();
+        assert_eq!(tokens, run_analysis(source).tokens);
+        let range = tokens
+            .iter()
+            .filter(|token| &source[token.start..token.start + token.length] == "Range")
+            .map(|token| token.token_type)
+            .collect::<Vec<_>>();
+        assert_eq!(range, [hew_analysis::token_types::VARIABLE; 2]);
+    }
+
+    #[test]
+    fn semantic_tokens_read_imported_modules_as_analyze_does() {
+        let source = "import shapes;\nfn main() { let s = shapes.Square { side: 2 }; println(shapes.area(s)); }\n";
+        let inputs = || {
+            let mut inputs = hew_compile::SourceSet::in_memory();
+            inputs.insert(
+                "shapes.hew".to_string(),
+                "pub type Square { side: i64; }\npub fn area(s: Square) -> i64 { s.side * s.side }\n"
+                    .to_string(),
+            );
+            inputs
+        };
+        let analysis = run_analysis_with_inputs(source, inputs());
+        assert!(analysis.diagnostics.is_empty());
+        let tokens = analysis_tokens(source, &parse_and_type_check_with_inputs(source, inputs()));
+        assert_eq!(tokens, analysis.tokens);
+        // Without the sibling module the checker cannot resolve the import.
+        assert_ne!(
+            tokens,
+            analysis_tokens(source, &parse_and_type_check(source))
+        );
+        let square = tokens
+            .iter()
+            .find(|token| &source[token.start..token.start + token.length] == "Square")
+            .map(|token| token.token_type);
+        assert_eq!(square, Some(hew_analysis::token_types::TYPE));
     }
 
     #[test]
@@ -2309,6 +2387,37 @@ mod tests {
                 result.starts_with('{'),
                 "non-null hover result must be a JSON object"
             );
+        }
+    }
+
+    /// A state or event written in a transition head leads to its own
+    /// declaration and renames with every use.
+    #[test]
+    fn machine_head_names_navigate_and_rename() {
+        let source = "machine Gate {\n    events {\n        Open;\n    }\n    state Closed;\n    state Opened;\n    on Open: Closed => Opened;\n    default { state }\n}\nfn main() {\n    var g: Gate = .Closed;\n    let _ = g.step(.Open);\n}\n";
+        for (head, name, declaration) in [
+            ("Open: Closed", "Open", "        Open;"),
+            ("Closed => Opened", "Closed", "state Closed"),
+        ] {
+            let at = source.find(head).unwrap() + head.find(name).unwrap();
+            let span: serde_json::Value =
+                serde_json::from_str(&ok(goto_definition(source, at))).unwrap();
+            let expected = source.find(declaration).unwrap() + declaration.find(name).unwrap();
+            assert_eq!(span["start"], expected, "{head}");
+            assert_eq!(span["end"], expected + name.len(), "{head}");
+            let edits: Vec<serde_json::Value> =
+                serde_json::from_str(&ok(rename(source, at, "Renamed"))).unwrap();
+            let mut starts: Vec<_> = edits
+                .iter()
+                .map(|edit| usize::try_from(edit["span"]["start"].as_u64().unwrap()).unwrap())
+                .collect();
+            starts.sort_unstable();
+            let uses: Vec<_> = source
+                .match_indices(name)
+                .map(|(start, _)| start)
+                .filter(|start| !source[start + name.len()..].starts_with(char::is_alphanumeric))
+                .collect();
+            assert_eq!(starts, uses, "{head}");
         }
     }
 

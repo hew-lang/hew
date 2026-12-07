@@ -12,8 +12,8 @@
  * are preserved in their original positions.
  *
  * Supported categories:
- *   primitive_types, wire_types, wire_attributes, overflow_kinds,
- *   restart_permanence, restart_strategies, duration_suffixes,
+ *   primitive_types, wire_attributes, overflow_kinds,
+ *   restart_permanence, supervisor_strategies, duration_suffixes,
  *   assignment_operators, boolean_literals
  *
  * Usage: node tools/downstream/patch-tree-sitter-keywords.mjs [GRAMMAR_PATH]
@@ -28,6 +28,7 @@
 import { readFileSync, writeFileSync, existsSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
+import { loadSyntaxModel } from './syntax-model.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '../..');
@@ -41,12 +42,6 @@ const grammarPath = process.argv[2]
 
 // -- Validate inputs -------------------------------------------------------
 
-if (!existsSync(syntaxDataPath)) {
-  console.error(`Error: syntax-data.json not found at ${syntaxDataPath}`);
-  console.error('Set HEW_SYNTAX_DATA env var to the correct path.');
-  process.exit(1);
-}
-
 if (!existsSync(grammarPath)) {
   console.error(`Error: grammar.js not found at ${grammarPath}`);
   console.error('Set HEW_TREE_SITTER env var or pass the path as an argument.');
@@ -56,44 +51,21 @@ if (!existsSync(grammarPath)) {
 console.log(`Reading syntax data from: ${syntaxDataPath}`);
 console.log(`Patching grammar at:      ${grammarPath}\n`);
 
-const syntaxData = JSON.parse(readFileSync(syntaxDataPath, 'utf8'));
+const model = loadSyntaxModel(syntaxDataPath);
 let source = readFileSync(grammarPath, 'utf8');
-
-const kw = syntaxData.keywords;
-const types = syntaxData.types;
 
 // -- Category → keyword list mapping --------------------------------------
 
 const categoryKeywords = {
-  primitive_types: [
-    ...types.integer, ...types.float,
-    ...types.primitive.filter(t => t !== 'never'), // 'never' is a type, not a parser keyword
-  ],
-  wire_types: [
-    // Wire types are a subset of primitives usable in wire declarations
-    'u8', 'u16', 'u32', 'u64',
-    'i8', 'i16', 'i32', 'i64',
-    'f32', 'f64',
-    'bool', 'bytes', 'string',
-  ],
-  // Only standalone wire attributes — 'default' and 'reserved' appear in seq() expressions.
-  // 'repeated' is a real bare wire-attribute alternative (hew-parser's wire
-  // attribute parse, grammar.js wire_attribute production) but lives in syntax-data.json's
-  // contextual_identifiers, not keywords.wire — kw.wire alone can never produce
-  // it, so it must be appended explicitly or this category silently drops it
-  // (and deletes it from grammar.js) on every sync run.
-  wire_attributes: kw.wire.filter(w => !['wire', 'default', 'reserved'].includes(w))
-    .concat(['repeated']),
-  overflow_kinds: ['block', 'drop_new', 'drop_old', 'fail'],
-  restart_permanence: kw.supervisor_config.filter(
-    k => ['permanent', 'transient', 'temporary'].includes(k)
-  ),
-  restart_strategies: kw.supervisor_config.filter(
-    k => ['one_for_one', 'one_for_all', 'rest_for_one'].includes(k)
-  ),
-  duration_suffixes: syntaxData.literal_suffixes?.duration || ['ns', 'us', 'ms', 's', 'm', 'h'],
-  assignment_operators: syntaxData.operators.assignment,
-  boolean_literals: kw.logical,
+  primitive_types: [...model.numericTypes, ...model.primitiveTypes],
+  // Bare wire attributes: the field-level keywords and the field qualifiers.
+  wire_attributes: [...model.wireFieldKeywords, ...model.wireFieldQualifiers],
+  overflow_kinds: model.overflowConstants,
+  restart_permanence: model.restartPolicy,
+  supervisor_strategies: model.supervisorStrategy,
+  duration_suffixes: model.durationSuffixes,
+  assignment_operators: model.operators.assignment,
+  boolean_literals: model.logical,
 };
 
 // -- Patch logic -----------------------------------------------------------

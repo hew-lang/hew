@@ -99,6 +99,10 @@ fn read_capture(path: &Path, stream: &str) -> Result<String> {
 pub(crate) mod requests {
     use std::process::Child;
 
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "shares the signature of the unix install, which can fail"
+    )]
     pub(crate) fn install() -> super::Result<()> {
         Ok(())
     }
@@ -118,6 +122,10 @@ pub(crate) mod requests {
             Self
         }
 
+        #[expect(
+            clippy::unused_self,
+            reason = "shares the signature of the unix relay, which records what it passed on"
+        )]
         pub(super) fn pass_on(&mut self, _child: &Child) -> bool {
             false
         }

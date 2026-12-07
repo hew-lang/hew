@@ -4,6 +4,13 @@
 
 syntax "hew" "\.hew$"
 
+# Select arm source clause
+color brightwhite "\<from\>"
+color normal "\<from([^[:alnum:]_[:space:]]|$|[[:space:]]+[^;{}=]*([;{}]|=[^>]|=$|$))"
+
+# Operators
+color white "\.\.=|<<=|>>=|-=|->|::|!=|\?\?|\?\.|\.\.|\*=|/=|&-|&\*|&&|&\+|&=|#\[|%=|\^=|\+=|<<|<=|==|=>|>=|>>|\|=|\|\||-|!|\?|\.|@|\*|/|&|%|\^|\+|<|=|>|\||~|\$"
+
 # Comments
 color cyan "//.*$"
 color cyan start="/\*" end="\*/"
@@ -36,21 +43,22 @@ color brightmagenta "\<[0-9][0-9_]*\>"
 color brightmagenta "\<(true|false|None)\>"
 
 # Control flow keywords
-color brightwhite "\<(if|else|match|loop|for|while|break|continue|return|in)\>"
-color brightwhite "\<(yield|defer|select|race|after|from|await|await_restart|scope)\>"
+color brightwhite "\<(if|else|match|loop|for|while|break|continue|return|scope)\>"
+color brightwhite "\<(await|in|select|race|after|yield|defer)\>"
 
 # Declaration keywords
-color green "\<(let|var|const|mut|fn|macro|gen|pub|import|package)\>"
-color green "\<(extern|where|type|indirect|enum|trait|impl|as)\>"
+color green "\<(let|var|const|fn|macro|import|pub|package|indirect|enum)\>"
+color green "\<(trait|impl|type|extern|gen|where|as|mut)\>"
 
 # Callable qualifiers
-color green "\<fn[[:space:]]*\[(clone|var|once)([[:space:]]*,[[:space:]]*(clone|var|once))?\]"
+color green "\<fn[[:space:]]*\[[[:space:]]*(var|clone|once|suspends)([[:space:]]*,[[:space:]]*(var|clone|once|suspends))*[[:space:]]*\]"
 
 # Actor & concurrency
-color brightgreen "\<(actor|supervisor|spawn|receive|init|fork|move)\>"
+color brightgreen "\<(actor|fork|spawn|receive|init|move)\>"
 
 # Supervisor configuration
-color brightgreen "\<(child|restart|strategy|permanent|transient|temporary|one_for_one|one_for_all|rest_for_one|simple_one_for_one)\>"
+color brightgreen "\<(supervisor|child|restart|strategy|permanent|transient|temporary|one_for_one|one_for_all|rest_for_one)\>"
+color brightgreen "\<(simple_one_for_one)\>"
 
 # Wire protocol
 color green "\<(reserved|optional|deprecated)\>"
@@ -61,20 +69,22 @@ color green "\<(machine|state|event|on|when|entry|exit)\>"
 # Other keywords
 color green "\<(dyn|unsafe|is)\>"
 
+# Contextual words
+color green "\<(always|backoff|clone|coalesce|completion|emit|emits|fails|fallback|intensity)\>"
+color green "\<(mailbox|overflow|parallel|reenter|suspends|wired_to|within|block|drop_new|drop_old)\>"
+color green "\<(fail|repeated)\>"
+
 # Types — primitives
-color brightblue "\<(i8|i16|i32|i64|u8|u16|u32|u64|isize|usize|f32|f64)\>"
-color brightblue "\<(bool|char|string|bytes|duration|instant|timestamp)\>"
+color brightblue "\<(i8|i16|i32|i64|u8|u16|u32|u64|isize|usize)\>"
+color brightblue "\<(f32|f64|bool|char|string|bytes|duration|instant|timestamp)\>"
 
 # Types — generic / collection / concurrency
-color brightblue "\<(HashMap|HashSet|Vec|Option|Result|Ok|Err|Some|Box|Arc|Rc|Weak|Range)\>"
-color brightblue "\<(Stream|Sink|Task|Scope|Generator)\>"
+color brightblue "\<(HashMap|HashSet|Vec|Option|Result|Some|Ok|Err|Rc|Weak)\>"
+color brightblue "\<(Range|Stream|Sink|Task|Generator)\>"
 
 # Traits
-color brightblue "\<(Send|Frozen|Copy|Drop|Clone|Eq|Ord|Hash|Display|Debug)\>"
-color brightblue "\<(Default|Iterator|AsyncIterator|IntoIterator|Into|From|Try|Allocator)\>"
-
-# Self type
-color brightblue "\<Self\>"
+color brightblue "\<(Send|Sync|Frozen|Copy|Clone|Eq|PartialOrd|Ord|Num|Hash)\>"
+color brightblue "\<(Display|Debug|Drop|Decode|Encode|Serializable|Resource)\>"
 
 # PascalCase type names
 color brightblue "\<[A-Z][a-zA-Z0-9_]*\>"
@@ -85,13 +95,6 @@ color brightcyan "\<fn +[a-zA-Z_][a-zA-Z0-9_]*"
 # Macro declarations, invocations and captures
 color brightcyan "\<macro +[a-zA-Z_][a-zA-Z0-9_]*|[a-zA-Z_][a-zA-Z0-9_]*!"
 color brightmagenta "\$[a-zA-Z_][a-zA-Z0-9_]*"
-
-# Operators
-color white "->|=>|\.\.[ =]?"
-color white "==[^=]|!=|<=|>="
-color white "<<=|>>=|&=|\|=|\^=|\+=|-=|\*=|/=|%="
-color white "<<|>>"
-color white "::"
 
 # Attributes
 color magenta "#\[[^\]]*\]"

@@ -3025,6 +3025,7 @@ trait Neat { /// Trait tidy.
             },
             errors: vec![],
             contextual_keyword_starts: vec![],
+            recovered_spans: vec![],
         }
     }
 

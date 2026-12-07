@@ -281,7 +281,6 @@ class VersionBump(unittest.TestCase):
             (base / "scripts/version-locks.py").write_text("raise SystemExit(0)\n")
             inputs = {
                 "Cargo.toml": '[workspace.package]\nversion = "0.6.5"\n',
-                "docs/syntax-data.json": '{"version": "0.6.5"}\n',
                 "hew-sandbox-vm/package.json": '{"version": "0.6.5"}\n',
                 "hew-sandbox-vm/package-lock.json": '{"version": "0.6.5"}\n',
                 "hew-sandbox-vm/bytecode/package-v1.md": "Hew 0.6.5\n",
@@ -338,18 +337,20 @@ class VersionLocks(unittest.TestCase):
             (base / "nested").mkdir()
             (base / "nested/Cargo.toml").write_text('[package]\nname = "consumer"\n')
             (base / "nested/Cargo.lock").write_text(
-                '[[package]]\nname = "hew-example-compiler"\n'
-                'version = "0.10.0-rc2"\n'
+                '[[package]]\nname = "hew-example-compiler"\nversion = "0.10.0-rc2"\n'
             )
             subprocess.run(["git", "init", "-q", str(base)], check=True)
             subprocess.run(["git", "add", "nested/Cargo.lock"], cwd=base, check=True)
-            command = [sys.executable, str(base / "scripts/version-locks.py"), "--check"]
+            command = [
+                sys.executable,
+                str(base / "scripts/version-locks.py"),
+                "--check",
+            ]
             result = subprocess.run(command, cwd=base, text=True, capture_output=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("nested/Cargo.lock", result.stderr)
             (base / "nested/Cargo.lock").write_text(
-                '[[package]]\nname = "hew-example-compiler"\n'
-                'version = "0.11.0-rc1"\n'
+                '[[package]]\nname = "hew-example-compiler"\nversion = "0.11.0-rc1"\n'
             )
             result = subprocess.run(command, cwd=base, text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)

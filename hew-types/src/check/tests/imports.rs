@@ -4000,15 +4000,16 @@ fn struct_variant_rejects_record_update_and_duplicate_fields_on_named_and_contex
         "enum Plain { First; Second { value: i64; } }\nfn ok() -> Plain { .Second { value: 1 } }";
     let ctx_ok_out = check_source(ctx_ok_src);
     assert!(ctx_ok_out.errors.is_empty(), "{:#?}", ctx_ok_out.errors);
-    let ctx_expr = ".Second { value: 1 }";
-    let second_start = ctx_ok_src.find(ctx_expr).expect("second variant");
+    // The variant's name, without its `.`, carries the identity.
+    let second_start = ctx_ok_src.find(".Second").expect("second variant") + 1;
     assert!(
-        ctx_ok_out.resolutions.iter().any(|(key, res)| {
-            key.module_idx == 0
-                && key.start == second_start
-                && key.end >= second_start + ctx_expr.len()
-                && matches!(res, super::super::scope::Resolution::Variant(_, 1))
-        }),
+        matches!(
+            ctx_ok_out.resolutions.get(&SpanKey::in_module(
+                &(second_start..second_start + "Second".len()),
+                0
+            )),
+            Some(super::super::scope::Resolution::Variant(_, 1))
+        ),
         "expected true variant ordinal `1` on `.Second`; resolutions: {:#?}",
         ctx_ok_out.resolutions
     );

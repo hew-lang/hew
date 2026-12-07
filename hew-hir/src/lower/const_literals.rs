@@ -196,6 +196,7 @@ impl LowerCtx<'_> {
             Expr::FieldAccess { field, .. } => &field.1,
             Expr::MethodCall { method, .. } => &method.1,
             Expr::GenericApplySuffix { target, .. } => &target.1,
+            Expr::ContextVariant(context) => &context.name_span,
             _ => target_span,
         };
         let index = match self

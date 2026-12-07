@@ -124,6 +124,7 @@ impl Checker {
         let resolution_span = match target {
             Expr::FieldAccess { field, .. } => &field.1,
             Expr::MethodCall { method, .. } => &method.1,
+            Expr::ContextVariant(context) => &context.name_span,
             _ => target_span,
         };
         matches!(

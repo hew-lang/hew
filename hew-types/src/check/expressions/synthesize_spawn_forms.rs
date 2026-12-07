@@ -920,6 +920,7 @@ impl Checker {
                 .enumerate()
                 .map(|(index, _)| TypeParam {
                     name: Ident::new(&format!("T{index}")),
+                    span: 0..0,
                     bounds: Vec::new(),
                 })
                 .collect::<Vec<_>>(),
@@ -2245,6 +2246,17 @@ impl Checker {
         );
     }
 
+    /// Publish the actor or supervisor a spawn target names.
+    fn publish_spawn_target(&mut self, span: &Span, actor: crate::NominalId) {
+        if let Some(site) = self.scope_site() {
+            self.scopes.record_resolution(
+                site,
+                span,
+                crate::check::scope::Resolution::Nominal(actor),
+            );
+        }
+    }
+
     /// Resolve a `spawn` target expression to the registered actor identity.
     ///
     /// `Ok(Some(identity))` carries the selected declaration. `Ok(None)` is an
@@ -2266,6 +2278,7 @@ impl Checker {
                 match self.resolve_bare_spawn_target_identity(*name) {
                     super::types::BareActorResolution::Resolved(identity) => {
                         self.resolve_import_use(*name);
+                        self.publish_spawn_target(&target.1, identity);
                         Some(identity)
                     }
                     super::types::BareActorResolution::Ambiguous(candidate_modules) => {
@@ -2366,6 +2379,7 @@ impl Checker {
                             return Err(());
                         };
                         self.resolve_import_use(*module);
+                        self.publish_spawn_target(&field.1, actor_identity);
                         // Keep the exact source identity recovered through the
                         // lexical module binding. The surface spelling may be
                         // an alias or share its leaf with another module.

@@ -90,6 +90,7 @@ impl<'src> Parser<'src> {
             plain_doc_until: 0,
             errors,
             contextual_keyword_starts: Vec::new(),
+            recovered_spans: Vec::new(),
             depth: Rc::new(Cell::new(0)),
             depth_error: None,
             unfinished_call: None,
@@ -928,7 +929,7 @@ impl<'src> Parser<'src> {
     /// See `peek_machine_kw` for the contextual-keyword rationale.
     pub(crate) fn eat_machine_kw(&mut self, kw: &str) -> bool {
         if self.peek_machine_kw(kw) {
-            self.advance();
+            self.advance_contextual_keyword();
             true
         } else {
             false
@@ -1052,7 +1053,28 @@ impl<'src> Parser<'src> {
     /// body's own level. Nested brace groups (`{…}`) are consumed whole, so
     /// the skip never stops inside a method body, and one bad declaration
     /// does not cascade into an error per token.
-    pub(crate) fn skip_to_body_member(&mut self, starts_member: impl Fn(&Token<'_>) -> bool) {
+    /// Record that the source from byte `start` to the last consumed token was
+    /// skipped by error recovery.
+    pub(crate) fn note_recovered_from(&mut self, start: usize) {
+        if start < self.last_token_end {
+            self.recovered_spans.push(start..self.last_token_end);
+        }
+    }
+
+    /// Byte start of the token at index `pos`.
+    pub(crate) fn token_start(&self, pos: usize) -> usize {
+        self.tokens
+            .get(pos)
+            .map_or(self.last_token_end, |(_, span)| span.start)
+    }
+
+    /// Skip to the next body member, recording the source from byte `start`
+    /// as recovered.
+    pub(crate) fn skip_to_body_member(
+        &mut self,
+        start: usize,
+        starts_member: impl Fn(&Token<'_>) -> bool,
+    ) {
         let mut depth: usize = 0;
         while let Some(token) = self.peek() {
             match token {
@@ -1064,6 +1086,7 @@ impl<'src> Parser<'src> {
             }
             self.advance();
         }
+        self.note_recovered_from(start);
     }
 
     pub(crate) fn is_match_arm_pattern_start(&self) -> bool {
@@ -1307,6 +1330,7 @@ impl<'src> Parser<'src> {
             error_count: self.errors.len(),
             angle_mutation_count: self.angle_mutations.len(),
             contextual_keyword_count: self.contextual_keyword_starts.len(),
+            recovered_span_count: self.recovered_spans.len(),
             last_token_end: self.last_token_end,
             unfinished_call: self.unfinished_call,
         }
@@ -1321,6 +1345,7 @@ impl<'src> Parser<'src> {
         self.errors.truncate(saved.error_count);
         self.contextual_keyword_starts
             .truncate(saved.contextual_keyword_count);
+        self.recovered_spans.truncate(saved.recovered_span_count);
         self.last_token_end = saved.last_token_end;
         self.unfinished_call = saved.unfinished_call;
         // Undo any token mutations made by eat_closing_angle since this save point

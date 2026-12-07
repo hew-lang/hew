@@ -340,6 +340,7 @@ pub(super) fn make_checker_with_trait(
             let type_params = if with_generic_method {
                 Some(vec![TypeParam {
                     name: Ident::new("U"),
+                    span: 0..0,
                     bounds: vec![],
                 }])
             } else {

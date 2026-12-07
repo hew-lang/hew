@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # sync-downstream.sh — Comprehensive downstream sync for the Hew ecosystem.
 #
-# Validates syntax-data.json against the lexer, generates artefacts into dist/,
+# Regenerates syntax-data.json from the compiler tables, generates artefacts into dist/,
 # then distributes them to all downstream repos.
 #
 # Usage:
@@ -20,7 +20,6 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-SYNTAX_DATA="$REPO_ROOT/docs/syntax-data.json"
 TOOLS_DIR="$REPO_ROOT/tools/downstream"
 DIST_DIR="$REPO_ROOT/dist"
 
@@ -45,7 +44,7 @@ for arg in "$@"; do
     --help | -h)
         echo "Usage: $0 [--check] [--commit] [--push]"
         echo ""
-        echo "  --check   Dry-run: validate syntax-data.json and report drift only"
+        echo "  --check   Dry-run: report drift only"
         echo "  --commit  Commit changes in each downstream repo after distribution"
         echo "  --push    Commit and push changes in each downstream repo"
         echo ""
@@ -178,45 +177,27 @@ else
     info "Mode: generate + distribute"
 fi
 
-# ── Step 1: Sync docs/syntax-data.json version & validate against lexer ──
-next_step "Syncing and validating syntax-data.json against Cargo.toml and lexer..."
-
-if [ ! -f "$SYNTAX_DATA" ]; then
-    fail "docs/syntax-data.json not found!"
-    exit 1
-fi
+# ── Step 1: Regenerate docs/syntax-data.json from the compiler tables ──
+next_step "Generating docs/syntax-data.json from the compiler tables..."
 
 cd "$REPO_ROOT"
 
-WORKSPACE_VERSION="$(awk -F'"' '/^\[workspace\.package\]/ { section = 1; next } /^\[/ { section = 0 } section && /^version[[:space:]]*=/ { print $2; exit }' "$REPO_ROOT/Cargo.toml")"
-if [ -z "$WORKSPACE_VERSION" ]; then
-    fail "Could not read [workspace.package] version from Cargo.toml!"
-    exit 1
-fi
-
-SYNTAX_VERSION="$(node -e 'const fs = require("fs"); const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); process.stdout.write(String(data.version ?? ""));' "$SYNTAX_DATA")"
-if [ "$SYNTAX_VERSION" != "$WORKSPACE_VERSION" ]; then
-    if $CHECK_ONLY; then
-        fail "Drift detected in docs/syntax-data.json (version $SYNTAX_VERSION != Cargo.toml $WORKSPACE_VERSION)"
-        DRIFTS=$((DRIFTS + 1))
+if $CHECK_ONLY; then
+    if cargo run -q -p xtask -- syntax-data --check; then
+        ok "docs/syntax-data.json matches the lexer, parser and checker tables"
     else
-        node -e 'const fs = require("fs"); const file = process.argv[1]; const version = process.argv[2]; const data = JSON.parse(fs.readFileSync(file, "utf8")); data.version = version; fs.writeFileSync(file, JSON.stringify(data, null, 2) + "\n");' "$SYNTAX_DATA" "$WORKSPACE_VERSION"
-        ok "Updated docs/syntax-data.json version ($SYNTAX_VERSION -> $WORKSPACE_VERSION)"
+        fail "Drift detected in docs/syntax-data.json (run make syntax-data)"
+        DRIFTS=$((DRIFTS + 1))
+    fi
+elif cargo run -q -p xtask -- syntax-data --write; then
+    if file_unchanged docs/syntax-data.json; then
+        ok "docs/syntax-data.json already up to date"
+    else
+        ok "Regenerated docs/syntax-data.json"
         UPDATED=$((UPDATED + 1))
     fi
 else
-    ok "docs/syntax-data.json version matches Cargo.toml ($WORKSPACE_VERSION)"
-fi
-
-if cargo test -p hew-lexer -- syntax_data --quiet 2>/dev/null; then
-    ok "syntax-data.json matches ALL_KEYWORDS and workspace version"
-elif $CHECK_ONLY && [ "$SYNTAX_VERSION" != "$WORKSPACE_VERSION" ]; then
-    warn "Skipped strict lexer version check after reporting syntax-data.json version drift"
-else
-    fail "syntax-data.json is OUT OF SYNC with hew-lexer!"
-    echo ""
-    echo "    Run: cargo test -p hew-lexer -- syntax_data"
-    echo "    Then update docs/syntax-data.json to match ALL_KEYWORDS."
+    fail "syntax-data generation failed!"
     exit 1
 fi
 

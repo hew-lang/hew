@@ -154,16 +154,9 @@ pub(crate) fn invalid_int_literal_message(literal: &str) -> String {
 
 pub(crate) fn parse_duration_literal(s: &str) -> Option<i64> {
     let cleaned = s.replace('_', "");
-    let (number, unit) = [
-        ("ns", 1_u128),
-        ("us", 1_000),
-        ("ms", 1_000_000),
-        ("s", 1_000_000_000),
-        ("m", 60_000_000_000),
-        ("h", 3_600_000_000_000),
-    ]
-    .into_iter()
-    .find_map(|(suffix, unit)| cleaned.strip_suffix(suffix).map(|n| (n, unit)))?;
+    let (number, unit) = hew_lexer::DURATION_UNITS
+        .iter()
+        .find_map(|&(suffix, unit)| cleaned.strip_suffix(suffix).map(|n| (n, unit)))?;
     let (negative, number) = number
         .strip_prefix('-')
         .map_or((false, number), |number| (true, number));
@@ -915,6 +908,7 @@ pub(crate) struct SavedPos {
     error_count: usize,
     angle_mutation_count: usize,
     contextual_keyword_count: usize,
+    recovered_span_count: usize,
     /// Preserves `last_token_end` so a backtracking restore does not leave a
     /// stale end position that would corrupt EOF-based span calculations.
     last_token_end: usize,
@@ -935,6 +929,7 @@ pub struct Parser<'src> {
     pub(crate) plain_doc_until: usize,
     pub(crate) errors: Vec<ParseError>,
     pub(crate) contextual_keyword_starts: Vec<usize>,
+    pub(crate) recovered_spans: Vec<Span>,
     pub(crate) depth: Rc<Cell<usize>>,
     /// Index in `errors` of the one "maximum nesting depth exceeded" report.
     /// Past the limit every nested construct fails, so later failures add
@@ -1157,6 +1152,9 @@ pub struct ParseResult {
     pub errors: Vec<ParseError>,
     /// Byte starts of `fails` and `return error` markers admitted by this parse.
     pub contextual_keyword_starts: Vec<usize>,
+    /// Source the parser skipped while recovering from an error. No AST node
+    /// covers it, so no later stage has facts for its names.
+    pub recovered_spans: Vec<Span>,
 }
 
 // ── Public API ──
@@ -1170,6 +1168,7 @@ pub fn parse(source: &str) -> ParseResult {
         program,
         errors: parser.errors,
         contextual_keyword_starts: parser.contextual_keyword_starts,
+        recovered_spans: parser.recovered_spans,
     }
 }
 

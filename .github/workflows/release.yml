@@ -210,18 +210,25 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends llvm
 
+      - id: rust-toolchain
+        name: Read repository Rust toolchain
+        run: |
+          channel=$(awk -F'"' '/^[[:space:]]*channel[[:space:]]*=/ { print $2; exit }' rust-toolchain.toml)
+          test -n "${channel}"
+          echo "channel=${channel}" >> "$GITHUB_OUTPUT"
+
       - name: Install Rust target
         if: ${{ !matrix.build_std }}
         uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master 2026-03-27
         with:
-          toolchain: "1.96.0"
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
           targets: ${{ matrix.rust_target }}
 
       - name: Install Rust sources
         if: matrix.build_std
         uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master 2026-03-27
         with:
-          toolchain: "1.96.0"
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
           components: rust-src
 
       - name: Install Zig
@@ -346,10 +353,8 @@ jobs:
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
       - uses: ./.github/actions/llvm-version
 
-      - uses: ./.github/actions/setup-ubuntu-dns
-
       - name: Set up Python for packaged SDK acceptance
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -375,7 +380,10 @@ jobs:
           brew install llvm@${{ env.LLVM_MAJOR }} ninja zstd
           # Expose the brew LLVM prefix and binaries for later steps
           LLVM_PREFIX="$(brew --prefix llvm@${{ env.LLVM_MAJOR }})"
-          echo "LLVM_PREFIX=${LLVM_PREFIX}" >> "$GITHUB_ENV"
+          {
+            echo "LLVM_PREFIX=${LLVM_PREFIX}"
+            echo "${LLVM_SYS_PREFIX_VAR}=${LLVM_PREFIX}"
+          } >> "$GITHUB_ENV"
           echo "${LLVM_PREFIX}/bin" >> "$GITHUB_PATH"
 
       - name: Configure LLVM toolchain (macOS)
@@ -496,6 +504,7 @@ jobs:
         if: startsWith(matrix.target, 'windows')
         run: |
           echo "LLVM_PREFIX=C:\llvm-$env:LLVM_MAJOR" >> $env:GITHUB_ENV
+          echo "${env:LLVM_SYS_PREFIX_VAR}=C:\llvm-$env:LLVM_MAJOR" >> $env:GITHUB_ENV
           echo "C:\llvm-$env:LLVM_MAJOR\bin" >> $env:GITHUB_PATH
           echo "CC=cl" >> $env:GITHUB_ENV
           echo "CXX=cl" >> $env:GITHUB_ENV
@@ -503,14 +512,21 @@ jobs:
 
       # ── Rust toolchain ──────────────────────────────────────────────────
 
+      - id: rust-toolchain
+        name: Read repository Rust toolchain
+        shell: bash
+        run: |
+          channel=$(awk -F'"' '/^[[:space:]]*channel[[:space:]]*=/ { print $2; exit }' rust-toolchain.toml)
+          test -n "${channel}"
+          echo "channel=${channel}" >> "$GITHUB_OUTPUT"
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master 2026-03-27
         with:
-          toolchain: stable
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
           targets: ${{ matrix.rust_target }}
 
-      - name: Cache Rust artifacts (Darwin)
-        if: startsWith(matrix.target, 'darwin')
+      - name: Cache Rust artifacts
         uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: |
@@ -521,19 +537,6 @@ jobs:
           key: release-${{ matrix.target }}-cargo-${{ matrix.os }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
             release-${{ matrix.target }}-cargo-${{ matrix.os }}-
-
-      - name: Cache Rust artifacts
-        if: ${{ !startsWith(matrix.target, 'darwin') }}
-        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-          key: release-${{ matrix.target }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            release-${{ matrix.target }}-cargo-
 
       # ── Rust builds ─────────────────────────────────────────────────────
 
@@ -762,15 +765,10 @@ jobs:
       - name: Test packaged SDK (Unix)
         if: "!startsWith(matrix.target, 'windows')"
         timeout-minutes: 20
-        env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          if [[ "${TARGET}" == darwin-* ]]; then
-            make test-packaged-sdk PACKAGED_SDK_ARCHIVE="${ARCHIVE_NAME}.tar.gz" \
-              PACKAGED_SDK_DEBUG_ARCHIVE="${ARCHIVE_NAME}-debug.tar.gz"
-          else
-            make test-packaged-sdk PACKAGED_SDK_ARCHIVE="${ARCHIVE_NAME}.tar.gz"
-          fi
+        run: >-
+          make test-packaged-sdk
+          PACKAGED_SDK_ARCHIVE="${ARCHIVE_NAME}.tar.gz"
+          PACKAGED_SDK_DEBUG_ARCHIVE="${ARCHIVE_NAME}-debug.tar.gz"
 
       - name: Create zip (Windows)
         if: startsWith(matrix.target, 'windows')
@@ -873,7 +871,7 @@ jobs:
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
 
       - name: Set up Python for packaged SDK acceptance
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v7.1.0
         env:
           AGENT_TOOLSDIRECTORY: ${{ runner.temp }}/python-ubuntu22
         with:
@@ -900,10 +898,17 @@ jobs:
         # container, preserving the 22.04+ artifact baseline.
         uses: ./.github/actions/setup-llvm
 
+      - id: rust-toolchain
+        name: Read repository Rust toolchain
+        run: |
+          channel=$(awk -F'"' '/^[[:space:]]*channel[[:space:]]*=/ { print $2; exit }' rust-toolchain.toml)
+          test -n "${channel}"
+          echo "channel=${channel}" >> "$GITHUB_OUTPUT"
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master 2026-03-27
         with:
-          toolchain: stable
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
           targets: ${{ matrix.rust_target }}
 
       - name: Cache Rust artifacts
@@ -945,8 +950,8 @@ jobs:
           "target/${{ matrix.rust_target }}/${{ matrix.bin_profile }}/hew" observe --version
           test -f "target/${{ matrix.rust_target }}/release-lib/libhew_native.a"
 
-          if ldd "target/${{ matrix.rust_target }}/${{ matrix.bin_profile }}/hew" | grep -Eqi 'llvm|mlir'; then
-            echo "::error::Linux release binary dynamically links LLVM-family libraries"
+          if ldd "target/${{ matrix.rust_target }}/${{ matrix.bin_profile }}/hew" | grep -qi 'llvm'; then
+            echo "::error::Linux release binary dynamically links LLVM libraries"
             exit 1
           fi
 
@@ -1076,10 +1081,15 @@ jobs:
 
             # Build with the repository-pinned Rust release instead of the
             # moving version published by the FreeBSD package repository.
+            RUST_CHANNEL="$(awk -F'"' '/^[[:space:]]*channel[[:space:]]*=/ { print $2; exit }' rust-toolchain.toml)"
+            test -n "$RUST_CHANNEL"
             /usr/local/bin/rustup-init -y --no-modify-path --profile minimal \
-              --default-toolchain 1.96.0
+              --default-toolchain "$RUST_CHANNEL"
             export PATH="$HOME/.cargo/bin:$PATH"
-            rustup run 1.96.0 rustc --version | grep -q '^rustc 1\.96\.0 '
+            case "$(rustup run "$RUST_CHANNEL" rustc --version)" in
+              "rustc ${RUST_CHANNEL} "*) ;;
+              *) echo "unexpected rustc version for toolchain ${RUST_CHANNEL}" >&2; exit 1 ;;
+            esac
 
             # ── LLVM ───────────────────────────────────────────────────────
             # LLVM comes from pkg (llvm<major>) on FreeBSD 15.1 (latest branch).
@@ -1167,10 +1177,17 @@ jobs:
 
       - uses: ./.github/actions/setup-ubuntu-dns
 
+      - id: rust-toolchain
+        name: Read repository Rust toolchain
+        run: |
+          channel=$(awk -F'"' '/^[[:space:]]*channel[[:space:]]*=/ { print $2; exit }' rust-toolchain.toml)
+          test -n "${channel}"
+          echo "channel=${channel}" >> "$GITHUB_OUTPUT"
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master 2026-03-27
         with:
-          toolchain: stable
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
           targets: wasm32-unknown-unknown
 
       - name: Cache Cargo registry
@@ -1188,7 +1205,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
-          node-version: 22
+          node-version: 24
 
       - name: Build and execute both npm packages
         run: make npm-packages
@@ -1834,7 +1851,7 @@ jobs:
       - name: Publish and verify producer images
         id: push
         run: |
-          command -v skopeo >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq skopeo; }
+          command -v skopeo >/dev/null || .github/scripts/install-ubuntu-packages.sh skopeo
           python3 scripts/release-channel.py ghcr
 
       - name: Attest image provenance

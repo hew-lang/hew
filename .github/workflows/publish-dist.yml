@@ -54,7 +54,8 @@ jobs:
 
       - name: Install the Arch package reader
         if: env.SKIP != '1'
-        run: sudo apt-get install -y -qq libarchive-tools # bsdtar reads .pkg.tar.zst
+        timeout-minutes: 5
+        run: .github/scripts/install-ubuntu-packages.sh libarchive-tools # bsdtar reads .pkg.tar.zst
 
       - name: Publish to stable
         if: env.SKIP != '1'

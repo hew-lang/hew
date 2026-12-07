@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Built-in marker traits that are automatically derived.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, strum::Display, strum::EnumIter,
+)]
 pub enum MarkerTrait {
     /// Can cross actor boundaries safely
     Send,
@@ -48,30 +50,6 @@ pub enum MarkerTrait {
     /// Design contract D3 (@resource) in v0.5. Applies to Duplex, Stream, Sink.
     /// No consumer in slice 2; queried by drop-elaboration in slice 3.
     Resource,
-}
-
-impl std::fmt::Display for MarkerTrait {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            MarkerTrait::Send => write!(f, "Send"),
-            MarkerTrait::Sync => write!(f, "Sync"),
-            MarkerTrait::Frozen => write!(f, "Frozen"),
-            MarkerTrait::Copy => write!(f, "Copy"),
-            MarkerTrait::Clone => write!(f, "Clone"),
-            MarkerTrait::Eq => write!(f, "Eq"),
-            MarkerTrait::PartialOrd => write!(f, "PartialOrd"),
-            MarkerTrait::Ord => write!(f, "Ord"),
-            MarkerTrait::Num => write!(f, "Num"),
-            MarkerTrait::Hash => write!(f, "Hash"),
-            MarkerTrait::Display => write!(f, "Display"),
-            MarkerTrait::Debug => write!(f, "Debug"),
-            MarkerTrait::Drop => write!(f, "Drop"),
-            MarkerTrait::Decode => write!(f, "Decode"),
-            MarkerTrait::Encode => write!(f, "Encode"),
-            MarkerTrait::Serializable => write!(f, "Serializable"),
-            MarkerTrait::Resource => write!(f, "Resource"),
-        }
-    }
 }
 
 impl MarkerTrait {
@@ -122,29 +100,15 @@ impl MarkerTrait {
         }
     }
 
+    /// Every marker trait, in declaration order.
+    pub fn all() -> impl Iterator<Item = Self> {
+        <Self as strum::IntoEnumIterator>::iter()
+    }
+
     /// Parse a trait name string into the corresponding `MarkerTrait`, if it is one.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "Send" => Some(Self::Send),
-            "Sync" => Some(Self::Sync),
-            "Frozen" => Some(Self::Frozen),
-            "Copy" => Some(Self::Copy),
-            "Clone" => Some(Self::Clone),
-            "Eq" => Some(Self::Eq),
-            "PartialOrd" => Some(Self::PartialOrd),
-            "Ord" => Some(Self::Ord),
-            "Num" => Some(Self::Num),
-            "Hash" => Some(Self::Hash),
-            "Display" => Some(Self::Display),
-            "Debug" => Some(Self::Debug),
-            "Drop" => Some(Self::Drop),
-            "Decode" => Some(Self::Decode),
-            "Encode" => Some(Self::Encode),
-            "Serializable" => Some(Self::Serializable),
-            "Resource" => Some(Self::Resource),
-            _ => None,
-        }
+        Self::all().find(|marker| marker.to_string() == name)
     }
 }
 

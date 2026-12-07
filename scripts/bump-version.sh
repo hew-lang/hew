@@ -17,14 +17,13 @@ else
     old_pattern=${old//./\\.}
 
     sed -i "/^\[workspace.package\]/,/^\[/s/^version = \"$old_pattern\"/version = \"$new\"/" Cargo.toml
-    sed -i "s/\"version\": \"$old_pattern\"/\"version\": \"$new\"/" docs/syntax-data.json
     sed -i "s/$old_pattern/$new/g" hew-sandbox-vm/package.json hew-sandbox-vm/package-lock.json \
         hew-sandbox-vm/bytecode/package-v1.md hew-sandbox-vm/test/*.mjs
 fi
 
 # Update only workspace packages in every tracked lock that contains them.
 python3 scripts/version-locks.py --update
-make baselines # fixtures and manifests that embed the version
+make baselines # syntax data, fixtures and manifests that embed the version
 
 echo "bumped $old -> $new; development builds derive -dev metadata from Git"
 echo "before tagging a release, add docs/releases/v$new.md and its changelog entry"

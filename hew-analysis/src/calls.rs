@@ -80,6 +80,7 @@ pub fn collect_calls_in_item(item: &Item, calls: &mut Vec<CallSite>) {
         },
         errors: Vec::new(),
         contextual_keyword_starts: Vec::new(),
+        recovered_spans: Vec::new(),
     };
     ast_visit::walk_parse_result(None, &parse_result, &mut visitor);
     calls.extend(visitor.calls);

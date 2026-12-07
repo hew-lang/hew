@@ -53,6 +53,7 @@ impl Checker {
             .enumerate()
             .map(|(index, _)| TypeParam {
                 name: hew_parser::ast::Ident::new(&format!("T{index}")),
+                span: 0..0,
                 bounds: Vec::new(),
             })
             .collect();
@@ -345,7 +346,9 @@ impl Checker {
                 module,
                 owner,
                 span.clone(),
-                written.iter().map(|parameter| parameter.name),
+                written
+                    .iter()
+                    .map(|parameter| (parameter.name, parameter.span.clone())),
             );
         }
         written

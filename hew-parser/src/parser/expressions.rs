@@ -334,7 +334,7 @@ impl Parser<'_> {
             // followed by an operand token (`peek_is_value_prefix`). Binds at
             // unary precedence so `clone a + b` is `(clone a) + b` and
             // `clone x.field` / `clone foo()` clone the whole postfix chain.
-            self.advance()?; // consume `clone`
+            self.advance_contextual_keyword(); // `clone`
             let operand = self.parse_prefix_operand(UNARY_BP)?;
             let end = self.last_token_end;
             (Expr::Clone(Box::new(operand)), start..end)
@@ -597,7 +597,7 @@ impl Parser<'_> {
             // `handle` remains a contextual identifier: parameter and function
             // names keep their ordinary meaning outside this infix position.
             if matches!(self.peek(), Some(Token::Identifier("handle"))) && min_bp <= 1 {
-                self.advance();
+                self.advance_contextual_keyword();
                 let error_span = self.peek_span();
                 let error = self.expect_ident()?;
                 let error = (error.name != sym::UNDERSCORE).then_some(error);
@@ -793,8 +793,11 @@ impl Parser<'_> {
             }
             Token::Dot if self.peek_at(self.pos + 1).is_some_and(Self::is_ident_token) => {
                 self.advance();
+                let name_start = self.peek_span().start;
+                let name = self.expect_ident()?;
                 Expr::ContextVariant(ContextVariantExpr {
-                    name: self.expect_ident()?,
+                    name,
+                    name_span: name_start..self.last_token_end,
                     record: None,
                 })
             }
@@ -944,7 +947,7 @@ impl Parser<'_> {
                 if self.peek_at(self.pos + 1).is_some_and(Self::is_ident_token) =>
             {
                 let head_start = self.peek_span().start;
-                self.advance();
+                self.advance_contextual_keyword();
                 let event_name = self.expect_ident()?;
                 let mut field_labels = Vec::new();
                 let fields = if self.peek() == Some(&Token::LeftBrace) {
@@ -1327,6 +1330,7 @@ impl Parser<'_> {
                         if self.pos == before && !self.at_end() {
                             self.advance();
                         }
+                        self.note_recovered_from(self.token_start(before));
                     }
                 }
 
@@ -1430,9 +1434,9 @@ impl Parser<'_> {
 
                 // Regular spawn: `spawn Actor`, `spawn module.Actor { key: value }`
                 // or `spawn Actor<T> { .. }` with explicit type arguments.
-                let name = self.expect_ident()?;
-                let name_end = self.last_token_end;
-                let mut target = (Expr::Ident(name), start..name_end);
+                let (name, name_span) = self.expect_ident_spanned()?;
+                let target_start = name_span.start;
+                let mut target = (Expr::Ident(name), name_span);
                 while self.eat(&Token::Dot) {
                     let actor_name = self.expect_ident_spanned()?;
                     let actor_end = self.last_token_end;
@@ -1441,7 +1445,7 @@ impl Parser<'_> {
                             object: Chain::new(target),
                             field: actor_name,
                         },
-                        start..actor_end,
+                        target_start..actor_end,
                     );
                 }
                 let target = Box::new(target);
@@ -1596,7 +1600,7 @@ impl Parser<'_> {
                 self.advance();
                 let duration = if matches!(self.peek(), Some(Token::Identifier(word)) if *word == "within")
                 {
-                    self.advance();
+                    self.advance_contextual_keyword();
                     Some(Box::new(self.parse_cond_expr()?))
                 } else {
                     None
@@ -1873,7 +1877,7 @@ impl Parser<'_> {
 
         while !self.at_end() && self.peek() != Some(&Token::Pipe) {
             let ownership = if self.peek_is_consume_param_modifier() {
-                self.advance();
+                self.advance_contextual_keyword();
                 Some(ParameterOwnership::Consume)
             } else {
                 None
@@ -1907,7 +1911,7 @@ impl Parser<'_> {
 
         while !self.at_end() && self.peek() != Some(&Token::RightParen) {
             let ownership = if self.peek_is_consume_param_modifier() {
-                self.advance();
+                self.advance_contextual_keyword();
                 Some(ParameterOwnership::Consume)
             } else {
                 None

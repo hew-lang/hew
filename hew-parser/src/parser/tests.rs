@@ -3627,6 +3627,64 @@ pub machine Cache<T> where T: Serializable {
     assert!(wire.field_meta.is_empty() && wire.reserved.is_empty());
 }
 
+/// A transition head keeps the span of each name it writes, so a consumer
+/// can publish what each one names.
+#[test]
+fn machine_transition_heads_keep_their_name_spans() {
+    let source = "\
+machine Door {
+    events { Open; Tick; }
+    state Shut;
+    state Ajar;
+    on Open: Door.Shut => .Ajar;
+    always: _ => Shut;
+}
+";
+    let result = parse(source);
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let Item::Machine(machine) = &result.program.items[0].0 else {
+        panic!("expected machine");
+    };
+    let text = |span: &Span| &source[span.clone()];
+    let open = &machine.transitions[0];
+    assert_eq!(text(&open.event_span), "Open");
+    let start = source.find("Door.Shut").unwrap();
+    assert_eq!(open.source_spans, [start..start + 4, start + 5..start + 9]);
+    assert_eq!(
+        open.target_spans.iter().map(text).collect::<Vec<_>>(),
+        ["Ajar"]
+    );
+    let always = &machine.transitions[1];
+    assert!(always.event_span.is_empty());
+    assert!(always.source_spans.is_empty());
+    assert_eq!(
+        always.target_spans.iter().map(text).collect::<Vec<_>>(),
+        ["Shut"]
+    );
+}
+
+/// A contextual variant keeps the span of its name, without the `.`.
+#[test]
+fn contextual_variants_keep_their_name_spans() {
+    let source = "fn f(x: Door) -> Door { match x { .Shut => .Ajar, _ => x } }";
+    let result = parse(source);
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let Item::Function(function) = &result.program.items[0].0 else {
+        panic!("expected function");
+    };
+    let Some((Expr::Match { arms, .. }, _)) = function.body.trailing_expr.as_deref() else {
+        panic!("expected match");
+    };
+    let Pattern::ContextVariant(pattern) = &arms[0].pattern.0 else {
+        panic!("expected contextual pattern");
+    };
+    assert_eq!(&source[pattern.name_span.clone()], "Shut");
+    let Expr::ContextVariant(value) = &arms[0].body.0 else {
+        panic!("expected contextual value");
+    };
+    assert_eq!(&source[value.name_span.clone()], "Ajar");
+}
+
 /// `pub #[wire] enum E { ... }` — the visibility-prefixed dispatch arm
 /// (parser.rs `:1491`-area, inside the `Some(Token::Pub)` branch) must
 /// route through `parse_wire_enum` and preserve `Visibility::Pub` on the

@@ -49,6 +49,7 @@ impl Parser<'_> {
             if self.at_end() {
                 break;
             }
+            let item_pos = self.pos;
             if let Some(item) = self.parse_item() {
                 match item {
                     (Item::Macro(declaration), span) if self.expander.is_some() => {
@@ -83,6 +84,7 @@ impl Parser<'_> {
                 // a single bad declaration (e.g. a reserved keyword used as a
                 // name) does not cascade into one error per remaining token.
                 self.skip_to_top_level_item_boundary();
+                self.note_recovered_from(self.token_start(item_pos));
             }
         }
 
@@ -916,21 +918,25 @@ impl Parser<'_> {
                 wire.reserved.push(self.parse_wire_reserved()?);
                 continue;
             }
+            let before = self.pos;
             if matches!(self.peek(), Some(Token::Fn | Token::Gen | Token::Pub)) {
                 self.report_type_method(name);
                 self.skip_type_method();
+                self.note_recovered_from(self.token_start(before));
                 continue;
             }
-            let before = self.pos;
             if let Some(item) = self.parse_type_body_item(kind, name) {
                 body.push(item);
-            } else if self.pos == before {
-                let found = match self.peek() {
-                    Some(tok) => format!("{tok}"),
-                    None => "end of file".to_string(),
-                };
-                self.error(format!("unexpected {found} in type body"));
-                self.advance();
+            } else {
+                if self.pos == before {
+                    let found = match self.peek() {
+                        Some(tok) => format!("{tok}"),
+                        None => "end of file".to_string(),
+                    };
+                    self.error(format!("unexpected {found} in type body"));
+                    self.advance();
+                }
+                self.note_recovered_from(self.token_start(before));
             }
         }
 
@@ -1214,7 +1220,7 @@ impl Parser<'_> {
                     && self.peek_at(self.pos + 1) != Some(&Token::Colon)
                 {
                     let span = self.peek_span();
-                    self.advance();
+                    self.advance_contextual_keyword();
                     Some(span)
                 } else {
                     None
@@ -1315,7 +1321,7 @@ impl Parser<'_> {
                 if self.pos == item_pos {
                     self.advance();
                 }
-                self.skip_to_body_member(|token| {
+                self.skip_to_body_member(self.token_start(item_pos), |token| {
                     matches!(
                         token,
                         Token::Fn | Token::Type | Token::DocComment(_) | Token::HashBracket
@@ -1432,7 +1438,7 @@ impl Parser<'_> {
             );
             return None;
         }
-        self.advance();
+        self.advance_contextual_keyword();
         self.expect(&Token::RightBracket)?;
         Some(true)
     }
@@ -1495,6 +1501,25 @@ impl Parser<'_> {
             );
         }
         (params, consumes_self)
+    }
+
+    /// Refuse a token that starts no impl member and resume at the next one.
+    fn skip_unexpected_impl_member(&mut self) {
+        let found = self.found_text();
+        self.error_unexpected_token("`fn` or `type` in impl body", found);
+        let start = self.peek_span().start;
+        self.advance();
+        self.skip_to_body_member(start, |token| {
+            matches!(
+                token,
+                Token::Fn
+                    | Token::Type
+                    | Token::Pub
+                    | Token::Package
+                    | Token::DocComment(_)
+                    | Token::HashBracket
+            )
+        });
     }
 
     pub(crate) fn parse_impl_decl(&mut self) -> Option<ImplDecl> {
@@ -1576,24 +1601,11 @@ impl Parser<'_> {
                             method.doc_comment = Some(doc);
                         }
                         methods.extend(self.expand_member_attributes(method));
+                    } else {
+                        self.note_recovered_from(fn_start);
                     }
                 }
-                _ => {
-                    let found = self.found_text();
-                    self.error_unexpected_token("`fn` or `type` in impl body", found);
-                    self.advance();
-                    self.skip_to_body_member(|token| {
-                        matches!(
-                            token,
-                            Token::Fn
-                                | Token::Type
-                                | Token::Pub
-                                | Token::Package
-                                | Token::DocComment(_)
-                                | Token::HashBracket
-                        )
-                    });
-                }
+                _ => self.skip_unexpected_impl_member(),
             }
         }
 
@@ -1684,8 +1696,11 @@ impl Parser<'_> {
                 }
                 let found = self.found_text();
                 self.error_unexpected_token("`fn` in extern block", found);
+                let start = self.peek_span().start;
                 self.advance();
-                self.skip_to_body_member(|token| matches!(token, Token::Fn | Token::HashBracket));
+                self.skip_to_body_member(start, |token| {
+                    matches!(token, Token::Fn | Token::HashBracket)
+                });
             }
         }
 

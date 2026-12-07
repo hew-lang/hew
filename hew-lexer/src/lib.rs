@@ -19,6 +19,21 @@ pub struct Span {
     pub end: usize,
 }
 
+/// Each duration literal suffix with the nanoseconds one unit holds, in the
+/// order the [`Token::Duration`] pattern accepts them.
+pub const DURATION_UNITS: &[(&str, u128)] = &[
+    ("ns", 1),
+    ("us", 1_000),
+    ("ms", 1_000_000),
+    ("s", 1_000_000_000),
+    ("m", 60_000_000_000),
+    ("h", 3_600_000_000_000),
+];
+
+/// The prefixes written before `"` that select a string literal form:
+/// interpolated, raw, regex and byte strings.
+pub const STRING_PREFIXES: &[&str] = &["f", "r", "re", "b"];
+
 /// A logos lexer over `source` that skips a leading UTF-8 byte-order mark.
 /// Spans stay offsets into `source` itself.
 fn source_lexer(source: &str) -> logos::Lexer<'_, Token<'_>> {
@@ -758,6 +773,7 @@ pub enum Token<'src> {
 
     // ── Literals ──────────────────────────────────────────────────────
     /// Unit-bearing duration, including exact decimal fractions such as `0.25s`.
+    /// The suffix alternation spells [`DURATION_UNITS`].
     #[regex(r"[0-9][0-9_]*(\.[0-9][0-9_]*)?(ns|us|ms|[smh])", priority = 5)]
     Duration(&'src str),
 
@@ -924,10 +940,57 @@ impl std::fmt::Display for Token<'_> {
 // ---------------------------------------------------------------------------
 //
 // To add a new keyword: add ONE entry to the `define_keywords!` invocation
-// below. This generates `Token::keyword_str()`, `Token::is_keyword()`, and
-// `ALL_KEYWORDS` automatically.
+// below, naming its category. This generates `Token::keyword_str()`,
+// `Token::keyword_category()`, `Token::is_keyword()` and `KEYWORDS`.
+// `cargo xtask syntax-data` exports the table to `docs/syntax-data.json`.
+
+/// What a keyword is for. Editors scope whole categories, so each category is
+/// the finest split any editor grammar needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeywordCategory {
+    ControlFlow,
+    Declarations,
+    /// `mut`: written only in raw-pointer types, never as a binding modifier.
+    PointerMutability,
+    Actors,
+    /// The supervisor block's structural words.
+    Supervisor,
+    /// The permanence a child's `restart:` clause names.
+    RestartPolicy,
+    /// The strategy a supervisor's `strategy:` clause names.
+    SupervisorStrategy,
+    /// Wire layout declarations (`reserved`).
+    Wire,
+    /// Field-level wire attributes (`optional`, `deprecated`).
+    WireField,
+    Machine,
+    Logical,
+    Other,
+}
+
+impl KeywordCategory {
+    /// The key this category carries in `docs/syntax-data.json`.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::ControlFlow => "control_flow",
+            Self::Declarations => "declarations",
+            Self::PointerMutability => "pointer_mutability",
+            Self::Actors => "actors",
+            Self::Supervisor => "supervisor",
+            Self::RestartPolicy => "restart_policy",
+            Self::SupervisorStrategy => "supervisor_strategy",
+            Self::Wire => "wire",
+            Self::WireField => "wire_field",
+            Self::Machine => "machine",
+            Self::Logical => "logical",
+            Self::Other => "other",
+        }
+    }
+}
+
 macro_rules! define_keywords {
-    ($($variant:ident => $str:literal),* $(,)?) => {
+    ($($variant:ident => $str:literal : $category:ident),* $(,)?) => {
         impl Token<'_> {
             /// If this token is a keyword, return its source string; otherwise `None`.
             #[must_use]
@@ -945,133 +1008,199 @@ macro_rules! define_keywords {
             }
         }
 
-        /// All keyword strings recognised by the lexer, in definition order.
-        ///
-        /// This is the single source of truth for the set of Hew keywords —
-        /// downstream consumers (e.g. the LSP) should use this instead of
-        /// maintaining their own keyword list.
+        /// Every keyword with its category, in definition order. This is the
+        /// single source of truth for the set of Hew keywords.
+        pub const KEYWORDS: &[(&str, KeywordCategory)] =
+            &[$(($str, KeywordCategory::$category)),*];
+
+        /// The keyword spellings alone, in definition order.
         pub const ALL_KEYWORDS: &[&str] = &[$($str),*];
     };
 }
 
 define_keywords! {
-    Let        => "let",
-    Var        => "var",
-    Const      => "const",
-    Mut        => "mut",
-    Fn         => "fn",
-    Macro      => "macro",
-    If         => "if",
-    Else       => "else",
-    Match      => "match",
-    Loop       => "loop",
-    For        => "for",
-    While      => "while",
-    Break      => "break",
-    Continue   => "continue",
-    Return     => "return",
-    Import     => "import",
-    Pub        => "pub",
-    Package    => "package",
-    Indirect   => "indirect",
-    Enum       => "enum",
-    Trait      => "trait",
-    Impl       => "impl",
-    Actor      => "actor",
-    Supervisor => "supervisor",
-    Child      => "child",
-    Restart    => "restart",
-    Strategy   => "strategy",
-    Permanent  => "permanent",
-    Transient  => "transient",
-    Temporary  => "temporary",
-    OneForOne        => "one_for_one",
-    OneForAll        => "one_for_all",
-    RestForOne       => "rest_for_one",
-    SimpleOneForOne  => "simple_one_for_one",
-    Scope      => "scope",
-    Fork       => "fork",
-    Spawn      => "spawn",
-    Await      => "await",
-    Receive    => "receive",
-    Init       => "init",
-    Type       => "type",
-    Dyn        => "dyn",
-    Move       => "move",
-    True       => "true",
-    False      => "false",
-    Reserved   => "reserved",
-    Optional   => "optional",
-    Deprecated => "deprecated",
-    Unsafe     => "unsafe",
-    Extern     => "extern",
-    In         => "in",
-    Select     => "select",
-    Race       => "race",
-    After      => "after",
-    Gen        => "gen",
-    Yield      => "yield",
-    Where      => "where",
-    Defer      => "defer",
-    As         => "as",
-    Machine    => "machine",
-    State      => "state",
-    Event      => "event",
-    On         => "on",
-    When       => "when",
-    Entry      => "entry",
-    Exit       => "exit",
-    Is         => "is",
+    Let        => "let" : Declarations,
+    Var        => "var" : Declarations,
+    Const      => "const" : Declarations,
+    Mut        => "mut" : PointerMutability,
+    Fn         => "fn" : Declarations,
+    Macro      => "macro" : Declarations,
+    If         => "if" : ControlFlow,
+    Else       => "else" : ControlFlow,
+    Match      => "match" : ControlFlow,
+    Loop       => "loop" : ControlFlow,
+    For        => "for" : ControlFlow,
+    While      => "while" : ControlFlow,
+    Break      => "break" : ControlFlow,
+    Continue   => "continue" : ControlFlow,
+    Return     => "return" : ControlFlow,
+    Import     => "import" : Declarations,
+    Pub        => "pub" : Declarations,
+    Package    => "package" : Declarations,
+    Indirect   => "indirect" : Declarations,
+    Enum       => "enum" : Declarations,
+    Trait      => "trait" : Declarations,
+    Impl       => "impl" : Declarations,
+    Actor      => "actor" : Actors,
+    Supervisor => "supervisor" : Supervisor,
+    Child      => "child" : Supervisor,
+    Restart    => "restart" : Supervisor,
+    Strategy   => "strategy" : Supervisor,
+    Permanent  => "permanent" : RestartPolicy,
+    Transient  => "transient" : RestartPolicy,
+    Temporary  => "temporary" : RestartPolicy,
+    OneForOne  => "one_for_one" : SupervisorStrategy,
+    OneForAll  => "one_for_all" : SupervisorStrategy,
+    RestForOne => "rest_for_one" : SupervisorStrategy,
+    SimpleOneForOne => "simple_one_for_one" : SupervisorStrategy,
+    Scope      => "scope" : ControlFlow,
+    Fork       => "fork" : Actors,
+    Spawn      => "spawn" : Actors,
+    Await      => "await" : ControlFlow,
+    Receive    => "receive" : Actors,
+    Init       => "init" : Actors,
+    Type       => "type" : Declarations,
+    Dyn        => "dyn" : Other,
+    Move       => "move" : Actors,
+    True       => "true" : Logical,
+    False      => "false" : Logical,
+    Reserved   => "reserved" : Wire,
+    Optional   => "optional" : WireField,
+    Deprecated => "deprecated" : WireField,
+    Unsafe     => "unsafe" : Other,
+    Extern     => "extern" : Declarations,
+    In         => "in" : ControlFlow,
+    Select     => "select" : ControlFlow,
+    Race       => "race" : ControlFlow,
+    After      => "after" : ControlFlow,
+    Gen        => "gen" : Declarations,
+    Yield      => "yield" : ControlFlow,
+    Where      => "where" : Declarations,
+    Defer      => "defer" : ControlFlow,
+    As         => "as" : Declarations,
+    Machine    => "machine" : Machine,
+    State      => "state" : Machine,
+    Event      => "event" : Machine,
+    On         => "on" : Machine,
+    When       => "when" : Machine,
+    Entry      => "entry" : Machine,
+    Exit       => "exit" : Machine,
+    Is         => "is" : Other,
+}
+
+// ---------------------------------------------------------------------------
+// Operator table — single source of truth
+// ---------------------------------------------------------------------------
+
+/// How an operator token is grouped. `Other` holds punctuation that is
+/// syntax-significant but not an operator in the semantic-token sense.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OperatorCategory {
+    Arithmetic,
+    Arrow,
+    Assignment,
+    Bitwise,
+    Comparison,
+    Logical,
+    Optional,
+    Range,
+    Other,
+}
+
+impl OperatorCategory {
+    /// The key this category carries in `docs/syntax-data.json`.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Arithmetic => "arithmetic",
+            Self::Arrow => "arrow",
+            Self::Assignment => "assignment",
+            Self::Bitwise => "bitwise",
+            Self::Comparison => "comparison",
+            Self::Logical => "logical",
+            Self::Optional => "optional",
+            Self::Range => "range",
+            Self::Other => "other",
+        }
+    }
+}
+
+macro_rules! define_operators {
+    ($($variant:ident => $str:literal : $category:ident),* $(,)?) => {
+        impl Token<'_> {
+            /// The operator category of this token, or `None` when it is not
+            /// one of the tabled operators or punctuation marks.
+            #[must_use]
+            pub fn operator_category(&self) -> Option<OperatorCategory> {
+                match self {
+                    $(Token::$variant => Some(OperatorCategory::$category),)*
+                    _ => None,
+                }
+            }
+        }
+
+        /// Every operator spelling with its category, in definition order.
+        pub const OPERATORS: &[(&str, OperatorCategory)] =
+            &[$(($str, OperatorCategory::$category)),*];
+    };
+}
+
+define_operators! {
+    Plus                => "+" : Arithmetic,
+    Minus               => "-" : Arithmetic,
+    Star                => "*" : Arithmetic,
+    Slash               => "/" : Arithmetic,
+    Percent             => "%" : Arithmetic,
+    AmpPlus             => "&+" : Arithmetic,
+    AmpMinus            => "&-" : Arithmetic,
+    AmpStar             => "&*" : Arithmetic,
+    Arrow               => "->" : Arrow,
+    FatArrow            => "=>" : Arrow,
+    Equal               => "=" : Assignment,
+    PlusEqual           => "+=" : Assignment,
+    MinusEqual          => "-=" : Assignment,
+    StarEqual           => "*=" : Assignment,
+    SlashEqual          => "/=" : Assignment,
+    PercentEqual        => "%=" : Assignment,
+    AmpEqual            => "&=" : Assignment,
+    PipeEqual           => "|=" : Assignment,
+    CaretEqual          => "^=" : Assignment,
+    LessLessEqual       => "<<=" : Assignment,
+    GreaterGreaterEqual => ">>=" : Assignment,
+    Ampersand           => "&" : Bitwise,
+    Pipe                => "|" : Bitwise,
+    Caret               => "^" : Bitwise,
+    Tilde               => "~" : Bitwise,
+    LessLess            => "<<" : Bitwise,
+    GreaterGreater      => ">>" : Bitwise,
+    EqualEqual          => "==" : Comparison,
+    NotEqual            => "!=" : Comparison,
+    Less                => "<" : Comparison,
+    LessEqual           => "<=" : Comparison,
+    Greater             => ">" : Comparison,
+    GreaterEqual        => ">=" : Comparison,
+    AmpAmp              => "&&" : Logical,
+    PipePipe            => "||" : Logical,
+    Bang                => "!" : Logical,
+    Question            => "?" : Optional,
+    QuestionDot         => "?." : Optional,
+    QuestionQuestion    => "??" : Optional,
+    DotDot              => ".." : Range,
+    DotDotEqual         => "..=" : Range,
+    At                  => "@" : Other,
+    Dot                 => "." : Other,
+    DoubleColon         => "::" : Other,
+    HashBracket         => "#[" : Other,
+    Dollar              => "$" : Other,
 }
 
 impl Token<'_> {
     /// Returns `true` if this token is an operator (arithmetic, comparison,
-    /// logical, bitwise, assignment, arrow, or range).
+    /// logical, bitwise, assignment, arrow, optional or range).
     #[must_use]
     pub fn is_operator(&self) -> bool {
-        matches!(
-            self,
-            Token::Plus
-                | Token::Minus
-                | Token::Star
-                | Token::Slash
-                | Token::Percent
-                | Token::AmpPlus
-                | Token::AmpMinus
-                | Token::AmpStar
-                | Token::Equal
-                | Token::Bang
-                | Token::Less
-                | Token::Greater
-                | Token::EqualEqual
-                | Token::NotEqual
-                | Token::LessEqual
-                | Token::GreaterEqual
-                | Token::AmpAmp
-                | Token::PipePipe
-                | Token::Arrow
-                | Token::FatArrow
-                | Token::DotDot
-                | Token::DotDotEqual
-                | Token::PlusEqual
-                | Token::MinusEqual
-                | Token::StarEqual
-                | Token::SlashEqual
-                | Token::PercentEqual
-                | Token::LessLess
-                | Token::GreaterGreater
-                | Token::LessLessEqual
-                | Token::GreaterGreaterEqual
-                | Token::AmpEqual
-                | Token::PipeEqual
-                | Token::CaretEqual
-                | Token::Pipe
-                | Token::Ampersand
-                | Token::Caret
-                | Token::Tilde
-                | Token::Question
-                | Token::QuestionQuestion
-        )
+        self.operator_category()
+            .is_some_and(|category| category != OperatorCategory::Other)
     }
 
     /// Returns `true` if this keyword introduces a named declaration —
@@ -1166,9 +1295,10 @@ mod tests {
     }
 
     #[test]
-    fn all_keywords_matches_keyword_str() {
-        // Lex every entry in ALL_KEYWORDS and verify keyword_str() round-trips.
-        for &kw in ALL_KEYWORDS {
+    fn keyword_table_matches_lexed_spellings() {
+        // The table and the `#[token]` attributes spell each keyword once
+        // each; lexing every entry proves they name the same token.
+        for &(kw, _) in KEYWORDS {
             let toks = tokens(kw);
             assert_eq!(
                 toks.len(),
@@ -1181,18 +1311,28 @@ mod tests {
                 "keyword_str() mismatch for `{kw}`"
             );
         }
-        // Verify ALL_KEYWORDS is exhaustive: lex all keywords as a single
-        // string, confirm every resulting token has a keyword_str() that
-        // appears in ALL_KEYWORDS.
-        let all = ALL_KEYWORDS.join(" ");
-        for tok in tokens(&all) {
-            let s = tok
-                .keyword_str()
-                .expect("token from ALL_KEYWORDS should be a keyword");
-            assert!(
-                ALL_KEYWORDS.contains(&s),
-                "`{s}` returned by keyword_str() but missing from ALL_KEYWORDS"
+    }
+
+    #[test]
+    fn operator_table_matches_lexed_spellings() {
+        for &(op, category) in OPERATORS {
+            let toks = tokens(op);
+            assert_eq!(toks.len(), 1, "expected exactly one token for `{op}`");
+            assert_eq!(
+                toks[0].operator_category(),
+                Some(category),
+                "operator category mismatch for `{op}`"
             );
+        }
+    }
+
+    #[test]
+    fn wrapping_and_optional_dot_are_operators() {
+        for src in ["&+", "&-", "&*", "?."] {
+            assert!(tokens(src)[0].is_operator(), "`{src}` is an operator");
+        }
+        for src in [".", "@", "::", "#[", "$"] {
+            assert!(!tokens(src)[0].is_operator(), "`{src}` is punctuation");
         }
     }
 
@@ -1362,6 +1502,28 @@ mod tests {
                 Token::RegexLiteral(r#"re"https?://""#),
             ]
         );
+    }
+
+    #[test]
+    fn every_tabled_suffix_and_prefix_lexes_as_its_literal() {
+        for (suffix, _) in DURATION_UNITS {
+            let literal = format!("7{suffix}");
+            assert_eq!(tokens(&literal), vec![Token::Duration(&literal)]);
+        }
+        for prefix in STRING_PREFIXES {
+            let literal = format!("{prefix}\"x\"");
+            let lexed = tokens(&literal);
+            assert!(
+                matches!(
+                    lexed.as_slice(),
+                    [Token::InterpolatedString(_)
+                        | Token::RawString(_)
+                        | Token::RegexLiteral(_)
+                        | Token::ByteStringLit(_)]
+                ),
+                "`{literal}` lexed as {lexed:?}"
+            );
+        }
     }
 
     #[test]
@@ -1732,131 +1894,6 @@ mod tests {
         assert!(!Token::Let.is_type_decl_keyword());
         assert!(!Token::Fn.is_type_decl_keyword());
         assert!(!Token::If.is_type_decl_keyword());
-    }
-
-    #[test]
-    fn syntax_data_json_covers_all_keywords() {
-        let json_str = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../docs/syntax-data.json"
-        ));
-        let data: serde_json::Value =
-            serde_json::from_str(json_str).expect("syntax-data.json should be valid JSON");
-
-        // Check all lexer keywords appear in syntax-data in order.
-        let json_all: Vec<&str> = data["all_keywords"]
-            .as_array()
-            .expect("all_keywords should be an array")
-            .iter()
-            .map(|v| v.as_str().expect("keyword should be a string"))
-            .collect();
-        assert_eq!(
-            json_all, ALL_KEYWORDS,
-            "all_keywords in syntax-data.json must exactly match the lexer's ALL_KEYWORDS, in order"
-        );
-
-        // Permanent drift guard: `docs/syntax-data.json`'s `version` field is
-        // synced from `Cargo.toml` by `scripts/sync-downstream.sh` and
-        // `scripts/bump-version.sh`; this assertion keeps the checked-in copy
-        // locked to the workspace version.
-        assert_eq!(
-            data["version"].as_str(),
-            Some(env!("CARGO_PKG_VERSION")),
-            "syntax-data.json's version field must match the workspace version \
-             (hew-lexer/Cargo.toml uses version.workspace = true)"
-        );
-
-        // Verify the union of categorized keywords equals all_keywords.
-        let categories = data["keywords"]
-            .as_object()
-            .expect("keywords should be an object");
-        let mut categorized: Vec<&str> = Vec::new();
-        for (_cat, arr) in categories {
-            for v in arr.as_array().expect("each category should be an array") {
-                categorized.push(v.as_str().expect("keyword should be a string"));
-            }
-        }
-        categorized.sort_unstable();
-        let mut all_sorted: Vec<&str> = json_all;
-        all_sorted.sort_unstable();
-        assert_eq!(
-            categorized, all_sorted,
-            "union of keyword categories must equal all_keywords"
-        );
-    }
-
-    // Permanent grammar drift guard for `editors/sublime/Hew.tmLanguage.json`:
-    // ensures removed keywords (`struct`) stay absent and attribute-only words
-    // (`resource`, `linear`, `opaque`, `wire`) are highlighted only inside the
-    // generic `#[...]` attribute region rather than matching bare identifiers
-    // in `variable.language.contextual.hew`.
-    #[test]
-    fn sublime_grammar_keywords_match_lexer_surface() {
-        let json_str = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../editors/sublime/Hew.tmLanguage.json"
-        ));
-        let data: serde_json::Value =
-            serde_json::from_str(json_str).expect("Hew.tmLanguage.json should be valid JSON");
-
-        let declaration_match = data["repository"]["keywords"]["patterns"]
-            .as_array()
-            .expect("keywords.patterns should be an array")
-            .iter()
-            .find(|p| p["name"] == "keyword.declaration.hew")
-            .expect("keyword.declaration.hew pattern should exist")["match"]
-            .as_str()
-            .expect("match should be a string");
-        assert!(
-            !declaration_match.contains("struct"),
-            "sublime grammar's keyword.declaration.hew still lists the removed `struct` keyword"
-        );
-
-        let contextual_match = data["repository"]["variables"]["patterns"]
-            .as_array()
-            .expect("variables.patterns should be an array")
-            .iter()
-            .find(|p| p["name"] == "variable.language.contextual.hew")
-            .expect("variable.language.contextual.hew pattern should exist")["match"]
-            .as_str()
-            .expect("match should be a string");
-        // Extract the exact alternation words (e.g. `\b(a|b|c)\b` -> ["a", "b", "c"])
-        // rather than substring-matching, so `wire` doesn't false-positive against
-        // the unrelated, still-valid `wired_to` contextual identifier.
-        let contextual_words: Vec<&str> = contextual_match
-            .trim_start_matches("\\b(")
-            .trim_end_matches(")\\b")
-            .split('|')
-            .collect();
-        for attr in ["resource", "linear", "opaque", "wire"] {
-            assert!(
-                !contextual_words.contains(&attr),
-                "sublime grammar's variable.language.contextual.hew should not list the \
-                 attribute-only word `{attr}` (see hew-parser KNOWN_TYPE_ATTRS) — it is only \
-                 valid inside `#[...]`, which the generic attribute region already covers; \
-                 listing it here over-matches ordinary identifiers"
-            );
-        }
-
-        let attribute_region = data["repository"]["attributes"]
-            .as_object()
-            .expect("an `attributes` repository entry should exist");
-        assert_eq!(
-            attribute_region["begin"], "#\\[",
-            "the attribute region should begin at `#[`"
-        );
-        let inner_patterns = attribute_region["patterns"]
-            .as_array()
-            .expect("attribute region should have inner patterns");
-        assert!(
-            inner_patterns.iter().any(|p| {
-                p["name"] == "entity.name.function.attribute.hew"
-                    && p["match"].as_str().is_some_and(|m| !m.is_empty())
-            }),
-            "the attribute region should generically capture any identifier as \
-             entity.name.function.attribute.hew, which is what actually keeps \
-             KNOWN_TYPE_ATTRS words highlighted without a per-word list"
-        );
     }
 
     #[test]

@@ -761,6 +761,78 @@ mod tests {
         }
     }
 
+    const DOOR_MACHINE: &str = r#"type Visitor { name: string; }
+machine Door {
+    events {
+        Open { by: Visitor; }
+        Close;
+    }
+    state Shut;
+    state Ajar { by: Visitor; }
+    on Open { by }: Shut => Ajar { by: by }
+    on Close: Ajar => Door.Shut;
+    on Close: Shut => _ {
+        Shut
+    }
+    default { state }
+}
+fn main() {
+    var door: Door = .Shut;
+    let _ = door.step(.Open { by: Visitor { name: "x" } });
+    match door {
+        .Ajar { by } => println(by.name),
+        Door.Shut => println("shut"),
+    }
+}
+"#;
+
+    /// Renaming a state or event from a transition head reaches its
+    /// declaration, every head, a state named in a rule body, and the
+    /// qualified and contextual uses outside the machine.
+    #[test]
+    fn machine_head_names_rename_with_every_use() {
+        let source = DOOR_MACHINE;
+        let parsed = parse(source);
+        for (name, nth, new_name) in [("Shut", 1, "Closed"), ("Open", 1, "Unlock")] {
+            let offset = starts(source, name)[nth];
+            let edits = plan_rename(source, &parsed, offset, new_name).expect("a free name");
+            assert_eq!(
+                apply_edits(source, &edits),
+                source.replace(name, new_name),
+                "renaming {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn machine_head_names_lead_to_their_declarations() {
+        let source = DOOR_MACHINE;
+        let parsed = parse(source);
+        let output = crate::identity::source_identities(&parsed);
+        for (name, head, declaration) in [
+            ("Shut", "Shut => Ajar", "state Shut"),
+            ("Shut", "Door.Shut;", "state Shut"),
+            ("Ajar", "Ajar => Door", "state Ajar"),
+            ("Open", "Open { by }", "Open { by: Visitor"),
+            ("Close", "Close: Ajar", "Close;"),
+        ] {
+            let at = source.find(head).unwrap() + head.find(name).unwrap();
+            let (span, resolution) =
+                crate::identity::resolution_at(&output, 0, at).expect("a checked head name");
+            assert_eq!(span.start..span.end, at..at + name.len(), "{head}");
+            let target =
+                crate::identity::declaration_target(&output, resolution).expect("a declaration");
+            let found = crate::identity::declaration_name_span(source, &parsed, &target)
+                .expect("an authored name");
+            let expected = source.find(declaration).unwrap() + declaration.find(name).unwrap();
+            assert_eq!(
+                found.start..found.end,
+                expected..expected + name.len(),
+                "{head}"
+            );
+        }
+    }
+
     const ACTOR_WITH_HIDDEN_FUNCTION: &str = "fn tidy(x: i64) -> i64 { x }
 fn sweep(x: i64) -> i64 { tidy(x) }
 actor Svc {

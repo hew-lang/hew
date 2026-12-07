@@ -29,10 +29,11 @@
   the statement that used it moves on. To keep a value until the block ends,
   bind it: `let t = issue(1); let n = t.id;`.
 - Temporaries within one statement are released in reverse order of
-  creation, at the end of the statement. A call, a runtime operation and an
-  f-string piece no longer release their argument temporaries when they
-  return: `let s = sum(issue(3).id, 0) + issue(4).id;`
-  closes `4` then `3`, where it closed `3` then `4`. A `while` condition
+  creation, at the end of the statement. A call, a runtime operation, an
+  f-string piece and a collection literal no longer release their argument or
+  element temporaries early: `let s = sum(issue(3).id, 0) + issue(4).id;`
+  and `let v = [issue(3).id, issue(4).id];` close `4` then `3`, where they
+  closed `3` then `4`. A `while` condition
   releases its temporaries before each branch, so
   `while issue(i).id < 2 { … }` compiles where it failed inside the
   compiler. A temporary created on one side of `&&`, `||`, an `if` or a

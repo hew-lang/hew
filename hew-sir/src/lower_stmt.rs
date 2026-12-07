@@ -97,11 +97,20 @@ impl Builder<'_, '_> {
         block: &HirBlock,
         tail_binding_use: OwnedBindingUse,
     ) -> Result<Option<Operand>, SirLoweringError> {
+        self.lower_block_with_temporaries(block, tail_binding_use, true)
+    }
+
+    pub(super) fn lower_block_with_temporaries(
+        &mut self,
+        block: &HirBlock,
+        tail_binding_use: OwnedBindingUse,
+        release_temporaries: bool,
+    ) -> Result<Option<Operand>, SirLoweringError> {
         for statement in &block.statements {
             if !self.is_open() {
                 break;
             }
-            let live_before = self.owned_live.clone();
+            let live_before = release_temporaries.then(|| self.owned_live.clone());
             match &statement.kind {
                 HirStmtKind::Let(binding, value) => {
                     self.lower_let_statement(binding, value.as_ref())?;
@@ -141,7 +150,9 @@ impl Builder<'_, '_> {
                 }
             }
             if self.is_open() {
-                self.end_evaluation_temporaries(live_before)?;
+                if let Some(live_before) = live_before {
+                    self.end_evaluation_temporaries(live_before)?;
+                }
             }
         }
         if self.is_open() {
@@ -176,14 +187,26 @@ impl Builder<'_, '_> {
         block: &HirBlock,
         tail_binding_use: OwnedBindingUse,
     ) -> Result<Option<Operand>, SirLoweringError> {
+        self.lower_scoped_block_with_temporaries(block, tail_binding_use, true)
+    }
+
+    pub(super) fn lower_scoped_block_with_temporaries(
+        &mut self,
+        block: &HirBlock,
+        tail_binding_use: OwnedBindingUse,
+        release_temporaries: bool,
+    ) -> Result<Option<Operand>, SirLoweringError> {
         let floor = self.scopes.len();
-        let live_before = self.owned_live.clone();
+        let live_before = release_temporaries.then(|| self.owned_live.clone());
         self.open_scope();
-        let result = self.lower_block(block, tail_binding_use)?;
+        let result =
+            self.lower_block_with_temporaries(block, tail_binding_use, release_temporaries)?;
         if self.is_open() {
             self.end_scopes(floor)?;
             self.leave_scope();
-            self.destroy_temporaries_since(live_before, result.as_ref())?;
+            if let Some(live_before) = live_before {
+                self.destroy_temporaries_since(live_before, result.as_ref())?;
+            }
         } else {
             self.leave_scope();
         }
@@ -675,8 +698,13 @@ impl Builder<'_, '_> {
                 self.lower_borrowed_read(expr, &mut loans)?;
                 return self.end_call_loans(&loans);
             }
-            HirExprKind::Block(block) => {
-                if let Some(value) = self.lower_scoped_block(block, OwnedBindingUse::Copy)? {
+            HirExprKind::Block(block) | HirExprKind::CollectionLiteralBlock(block) => {
+                let release_temporaries = matches!(expr.kind, HirExprKind::Block(_));
+                if let Some(value) = self.lower_scoped_block_with_temporaries(
+                    block,
+                    OwnedBindingUse::Copy,
+                    release_temporaries,
+                )? {
                     if self.owned_live.contains_key(&value.value)
                         && !live_before_expression.contains(&value.value)
                     {

@@ -656,14 +656,16 @@ impl Builder<'_, '_> {
                 self.owned_live.remove(&handle);
                 Ok(pattern)
             }
-            HirExprKind::Block(block) => self
-                .lower_scoped_block(block, binding_use)?
-                .map(|value| value.value)
-                .ok_or_else(|| {
-                    SirLoweringError::from(
-                        "a divergent block cannot produce a SIR value".to_string(),
-                    )
-                }),
+            HirExprKind::Block(block) | HirExprKind::CollectionLiteralBlock(block) => {
+                let release_temporaries = matches!(expr.kind, HirExprKind::Block(_));
+                self.lower_scoped_block_with_temporaries(block, binding_use, release_temporaries)?
+                    .map(|value| value.value)
+                    .ok_or_else(|| {
+                        SirLoweringError::from(
+                            "a divergent block cannot produce a SIR value".to_string(),
+                        )
+                    })
+            }
             HirExprKind::If {
                 condition,
                 then_expr,

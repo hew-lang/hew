@@ -328,7 +328,7 @@ impl LowerCtx<'_> {
         }
         let tail = self.make_binding_ref(name, id, ty.clone(), IntentKind::Consume, span.clone());
         self.pop_scope();
-        HirExprKind::Block(HirBlock {
+        HirExprKind::CollectionLiteralBlock(HirBlock {
             node: self.ids.node(),
             scope,
             statements,
@@ -592,7 +592,7 @@ impl LowerCtx<'_> {
         self.pop_scope();
 
         (
-            HirExprKind::Block(HirBlock {
+            HirExprKind::CollectionLiteralBlock(HirBlock {
                 node: self.ids.node(),
                 scope: block_scope,
                 statements,
@@ -812,10 +812,7 @@ impl LowerCtx<'_> {
         // nothing else aliases it, so it is already the SOLE owner. Evaluating it
         // once is required so a side-effecting source runs exactly once (e.g.
         // `[f(); 0]` must still call `f` once and drop it once).
-        let source_is_place = matches!(
-            value.0,
-            Expr::Ident(_) | Expr::FieldAccess { .. } | Expr::Index { .. }
-        );
+        let source_is_place = Self::for_in_iterable_is_place(&value.0);
 
         let value_binding_ref: Option<(String, BindingId)> = if source_is_place {
             None
@@ -911,7 +908,7 @@ impl LowerCtx<'_> {
         self.pop_scope();
 
         (
-            HirExprKind::Block(HirBlock {
+            HirExprKind::CollectionLiteralBlock(HirBlock {
                 node: self.ids.node(),
                 scope: block_scope,
                 statements,

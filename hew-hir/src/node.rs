@@ -1311,6 +1311,7 @@ impl HirExprKind {
                 optional(value, pending);
             }
             Self::Block(body)
+            | Self::CollectionLiteralBlock(body)
             | Self::Scope { body, .. }
             | Self::ForkBlock { body, .. }
             | Self::GenBlock { body, .. }
@@ -1765,6 +1766,10 @@ pub enum HirExprKind {
     /// lowers to this handle.
     ActorSelf,
     Block(HirBlock),
+    /// Compiler-synthesized collection literal (`Vec`, `bytes`, `HashSet`,
+    /// `HashMap`) lowered as one evaluation so element temporaries survive
+    /// until the enclosing evaluation ends in reverse creation order.
+    CollectionLiteralBlock(HirBlock),
     If {
         condition: Box<HirExpr>,
         then_expr: Box<HirExpr>,

@@ -1,7 +1,7 @@
 // Temporaries within one statement are released at its end in reverse order
 // of creation. Calls of every kind, operators, codecs, runtime operations,
-// f-string pieces and actor asks do not release their argument temporaries
-// when they return.
+// f-string pieces, collection literals and actor asks do not release their
+// argument or element temporaries early.
 import std.encoding.json;
 
 #[resource]
@@ -82,6 +82,14 @@ fn main() {
     println(f"g {g}");
     let h = tickets(30, 31).len() + tickets(32, 33).len() + issue(34).id;
     println(f"h {h}");
+    let v = [issue(40).id, issue(41).id, sum(issue(42).id, 1)];
+    println(f"v {v.len()}");
+    let u = issue(43).id + [issue(44).id][0];
+    println(f"u {u}");
+    let m = {"a": issue(45).id, "b": issue(46).id};
+    println(f"m {m.len()}");
+    let rep = [issue(47).id; 2];
+    println(f"rep {rep.len()}");
     let calc = spawn Calc;
     let d = match calc.twice(issue(11).id) {
         .Ok(v) => v + issue(12).id,

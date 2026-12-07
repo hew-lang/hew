@@ -837,7 +837,9 @@ impl Verifier {
                     self.expr(arg);
                 }
             }
-            HirExprKind::Block(block) => self.block(block),
+            HirExprKind::Block(block) | HirExprKind::CollectionLiteralBlock(block) => {
+                self.block(block);
+            }
             HirExprKind::If {
                 condition,
                 then_expr,

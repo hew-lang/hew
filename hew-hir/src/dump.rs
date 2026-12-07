@@ -557,6 +557,9 @@ fn dump_expr_inner(defs: &hew_types::DefTable, out: &mut String, expr: &HirExpr,
         HirExprKind::Block(block) => {
             writeln!(out, "{pad}  block {}", block.scope).expect("write to string");
         }
+        HirExprKind::CollectionLiteralBlock(block) => {
+            writeln!(out, "{pad}  collection-block {}", block.scope).expect("write to string");
+        }
         HirExprKind::If { .. } => {
             writeln!(out, "{pad}  if").expect("write to string");
         }

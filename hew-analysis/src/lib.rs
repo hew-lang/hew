@@ -120,8 +120,10 @@ pub struct SemanticToken {
     pub modifiers: u32,
 }
 
-/// Semantic token type indices. These must match the legend order registered
-/// with the editor.
+/// Semantic token type indices.
+///
+/// [`token_types::LEGEND`] is the single authoritative legend order shared with
+/// editor integrations such as `hew-lsp`.
 pub mod token_types {
     pub const KEYWORD: u32 = 0;
     pub const TYPE: u32 = 1;
@@ -131,14 +133,41 @@ pub mod token_types {
     pub const STRING: u32 = 5;
     pub const OPERATOR: u32 = 6;
     pub const COMMENT: u32 = 7;
+
+    /// Canonical LSP semantic-token type names indexed by the constants above.
+    pub const LEGEND: &[&str] = &[
+        "keyword", "type", "function", "variable", "number", "string", "operator", "comment",
+    ];
 }
 
-/// Semantic token modifier bit flags. These must match the legend order
-/// registered with the editor.
+/// Semantic token modifier bit flags.
+///
+/// [`token_modifiers::LEGEND`] is the single authoritative bit-position legend
+/// order shared with editor integrations such as `hew-lsp`.
 pub mod token_modifiers {
     pub const DECLARATION: u32 = 1 << 0;
     pub const READONLY: u32 = 1 << 1;
+
+    /// Canonical LSP semantic-token modifier names indexed by bit position
+    /// (`1 << index`).
+    pub const LEGEND: &[&str] = &["declaration", "readonly"];
 }
+
+const _: () = {
+    assert!(token_types::LEGEND.len() == 8);
+    assert!(token_types::KEYWORD == 0);
+    assert!(token_types::TYPE == 1);
+    assert!(token_types::FUNCTION == 2);
+    assert!(token_types::VARIABLE == 3);
+    assert!(token_types::NUMBER == 4);
+    assert!(token_types::STRING == 5);
+    assert!(token_types::OPERATOR == 6);
+    assert!(token_types::COMMENT == 7);
+
+    assert!(token_modifiers::LEGEND.len() == 2);
+    assert!(token_modifiers::DECLARATION == 1 << 0);
+    assert!(token_modifiers::READONLY == 1 << 1);
+};
 
 // ── Rename ───────────────────────────────────────────────────────────
 
@@ -288,4 +317,37 @@ pub(crate) fn visible_from_root(
             tc.viewed_source(),
             tc.defs.visibility(declaration),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{token_modifiers, token_types};
+
+    #[test]
+    fn semantic_token_legends_match_indices_and_bits() {
+        let expected_types = [
+            (token_types::KEYWORD, "keyword"),
+            (token_types::TYPE, "type"),
+            (token_types::FUNCTION, "function"),
+            (token_types::VARIABLE, "variable"),
+            (token_types::NUMBER, "number"),
+            (token_types::STRING, "string"),
+            (token_types::OPERATOR, "operator"),
+            (token_types::COMMENT, "comment"),
+        ];
+        assert_eq!(token_types::LEGEND.len(), expected_types.len());
+        for (index, name) in expected_types {
+            assert_eq!(token_types::LEGEND[index as usize], name);
+        }
+
+        let expected_modifiers = [
+            (token_modifiers::DECLARATION, "declaration"),
+            (token_modifiers::READONLY, "readonly"),
+        ];
+        assert_eq!(token_modifiers::LEGEND.len(), expected_modifiers.len());
+        for (bit, name) in expected_modifiers {
+            assert!(bit.is_power_of_two());
+            assert_eq!(token_modifiers::LEGEND[bit.trailing_zeros() as usize], name);
+        }
+    }
 }

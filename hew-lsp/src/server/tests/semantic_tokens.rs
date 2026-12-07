@@ -158,3 +158,84 @@ fn semantic_tokens_reject_delta_underflow() {
         "expected underflow error, got: {err:?}"
     );
 }
+
+#[test]
+fn semantic_token_legend_matches_hew_analysis_indices_and_modifiers() {
+    use tower_lsp_server::ls_types::{SemanticTokenType, SemanticTokensServerCapabilities};
+
+    let caps = build_server_capabilities();
+    let Some(SemanticTokensServerCapabilities::SemanticTokensOptions(options)) =
+        caps.semantic_tokens_provider
+    else {
+        panic!("server capabilities must advertise SemanticTokensOptions");
+    };
+    let legend = options.legend;
+
+    let expected_types = [
+        (
+            hew_analysis::token_types::KEYWORD,
+            SemanticTokenType::KEYWORD,
+        ),
+        (hew_analysis::token_types::TYPE, SemanticTokenType::TYPE),
+        (
+            hew_analysis::token_types::FUNCTION,
+            SemanticTokenType::FUNCTION,
+        ),
+        (
+            hew_analysis::token_types::VARIABLE,
+            SemanticTokenType::VARIABLE,
+        ),
+        (hew_analysis::token_types::NUMBER, SemanticTokenType::NUMBER),
+        (hew_analysis::token_types::STRING, SemanticTokenType::STRING),
+        (
+            hew_analysis::token_types::OPERATOR,
+            SemanticTokenType::OPERATOR,
+        ),
+        (
+            hew_analysis::token_types::COMMENT,
+            SemanticTokenType::COMMENT,
+        ),
+    ];
+    assert_eq!(
+        legend.token_types.len(),
+        hew_analysis::token_types::LEGEND.len(),
+        "LSP token_types legend length must match hew_analysis::token_types::LEGEND"
+    );
+    assert_eq!(legend.token_types.len(), expected_types.len());
+    for (index, expected) in expected_types {
+        assert_eq!(
+            legend.token_types[index as usize], expected,
+            "LSP token_types[{index}] must match hew_analysis::token_types index"
+        );
+    }
+
+    let expected_modifiers = [
+        (
+            hew_analysis::token_modifiers::DECLARATION,
+            SemanticTokenModifier::DECLARATION,
+        ),
+        (
+            hew_analysis::token_modifiers::READONLY,
+            SemanticTokenModifier::READONLY,
+        ),
+    ];
+    assert_eq!(
+        legend.token_modifiers.len(),
+        hew_analysis::token_modifiers::LEGEND.len(),
+        "LSP token_modifiers legend length must match hew_analysis::token_modifiers::LEGEND"
+    );
+    assert_eq!(legend.token_modifiers.len(), expected_modifiers.len());
+    for (bit, expected) in expected_modifiers {
+        assert!(bit.is_power_of_two());
+        let index = bit.trailing_zeros() as usize;
+        assert_eq!(
+            legend.token_modifiers[index], expected,
+            "LSP token_modifiers[{index}] must match hew_analysis::token_modifiers bit"
+        );
+        assert_eq!(
+            modifier_bit(&expected),
+            bit,
+            "modifier_bit({expected:?}) must match hew_analysis bitmask"
+        );
+    }
+}

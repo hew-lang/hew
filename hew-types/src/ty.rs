@@ -433,8 +433,9 @@ impl std::hash::Hash for TypeHead {
     }
 }
 
-/// Ordered by spelling first so sorted output does not depend on mint order;
-/// the identity breaks ties between same-spelled heads.
+/// Ordered strictly by [`HeadIdentity`] (kind rank, then declaration, builtin,
+/// or parameter identity index) so `Ord` agrees with `Eq` and `Hash` even when
+/// the same declaration carries different display spellings.
 impl PartialOrd for TypeHead {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
@@ -2882,5 +2883,39 @@ mod tests {
         // Parallel: A → lookup("A") = B, done. Sequential would then apply B→i64.
         let result = ty.substitute_type_params_parallel(&map);
         assert_eq!(result, named("B"), "parallel must not chain through B→i64");
+    }
+
+    #[test]
+    fn type_head_ord_follows_identity_not_spelling() {
+        let mut defs = crate::DefTable::new();
+        let zzz_id = defs.mint_nominal_for_test("zzz");
+        let aaa_id = defs.mint_nominal_for_test("aaa");
+        assert!(
+            zzz_id.declaration().index_u32() < aaa_id.declaration().index_u32(),
+            "test requires zzz to be minted before aaa"
+        );
+
+        let zzz = TypeHead::Nominal(NominalHead::new(zzz_id, "zzz"));
+        let aaa = TypeHead::Nominal(NominalHead::new(aaa_id, "aaa"));
+        let zzz_aliased = TypeHead::Nominal(NominalHead::new(zzz_id, "alias.zzz"));
+
+        assert_eq!(
+            zzz.cmp(&aaa),
+            std::cmp::Ordering::Less,
+            "TypeHead::Ord must follow minted identity order rather than display spelling"
+        );
+        assert_eq!(zzz, zzz_aliased);
+        assert_eq!(
+            zzz.cmp(&zzz_aliased),
+            std::cmp::Ordering::Equal,
+            "TypeHead::Ord must agree with Eq across different display spellings of one declaration"
+        );
+
+        let set = std::collections::BTreeSet::from([aaa, zzz]);
+        assert!(
+            set.contains(&zzz_aliased),
+            "BTreeSet lookup must find a head under an alternate display spelling of the same NominalId"
+        );
+        assert_eq!(set.into_iter().collect::<Vec<_>>(), vec![zzz, aaa]);
     }
 }

@@ -576,11 +576,16 @@ pub struct HewMsgNode {
 
 const _: () = {
     assert!(std::mem::offset_of!(HewMsgNode, next) == 0);
-    assert!(std::mem::align_of::<HewMsgNode>() >= std::mem::align_of::<crate::mpsc::MpscNode>());
-    assert!(
-        std::mem::size_of::<AtomicPtr<HewMsgNode>>()
-            == std::mem::size_of::<crate::mpsc::MpscNode>()
-    );
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        assert!(
+            std::mem::align_of::<HewMsgNode>() >= std::mem::align_of::<crate::mpsc::MpscNode>()
+        );
+        assert!(
+            std::mem::size_of::<AtomicPtr<HewMsgNode>>()
+                == std::mem::size_of::<crate::mpsc::MpscNode>()
+        );
+    }
 };
 
 // The envelope representation and lifecycle live in `crate::cow_envelope`.

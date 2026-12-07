@@ -1378,10 +1378,14 @@ pub struct HewActor {
 
 const _: () = {
     assert!(std::mem::offset_of!(HewActor, sched_link_next) == 0);
-    assert!(std::mem::align_of::<HewActor>() >= std::mem::align_of::<crate::mpsc::MpscNode>());
-    assert!(
-        std::mem::size_of::<AtomicPtr<HewActor>>() == std::mem::size_of::<crate::mpsc::MpscNode>()
-    );
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        assert!(std::mem::align_of::<HewActor>() >= std::mem::align_of::<crate::mpsc::MpscNode>());
+        assert!(
+            std::mem::size_of::<AtomicPtr<HewActor>>()
+                == std::mem::size_of::<crate::mpsc::MpscNode>()
+        );
+    }
 };
 
 // SAFETY: `HewActor` is designed for concurrent access across worker threads.

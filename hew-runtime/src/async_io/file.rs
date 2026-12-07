@@ -76,6 +76,9 @@ impl FileRequest {
                     use std::io::Read as _;
                     let _guard = cancellation.register_file(&file, &caller)?;
                     let mut content = Vec::new();
+                    if cancellation.is_cancelled() || caller.is_cancelled() {
+                        return Err(std::io::ErrorKind::Interrupted.into());
+                    }
                     file.read_to_end(&mut content)?;
                     Ok(content)
                 });
@@ -98,6 +101,9 @@ impl FileRequest {
                 let written = file.lock().and_then(|mut file| {
                     use std::io::Write as _;
                     let _guard = cancellation.register_file(&file, &caller)?;
+                    if cancellation.is_cancelled() || caller.is_cancelled() {
+                        return Err(std::io::ErrorKind::Interrupted.into());
+                    }
                     file.write_all(&bytes)
                 });
                 #[cfg(not(any(unix, windows)))]
@@ -411,20 +417,25 @@ pub unsafe extern "C" fn hew_async_file_write(
 #[derive(Default)]
 pub(super) struct FileCancellation {
     handle: std::sync::Mutex<Option<std::os::windows::io::OwnedHandle>>,
+    cancelled: std::sync::atomic::AtomicBool,
 }
 
 #[cfg(windows)]
 impl FileCancellation {
+    pub(super) fn is_cancelled(&self) -> bool {
+        self.cancelled.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     /// The file resource lock excludes concurrent users of this handle until
     /// the guard is dropped. A cancel retry can safely target this one request.
-    fn register_file(
+    pub(super) fn register_file(
         &self,
         file: &std::fs::File,
         caller: &super::library::SocketCancellation,
     ) -> std::io::Result<FileCancellationGuard<'_>> {
         use std::os::windows::io::AsRawHandle as _;
         let guard = self.register(Some(file.as_raw_handle() as usize))?;
-        if caller.is_cancelled() {
+        if self.is_cancelled() || caller.is_cancelled() {
             return Err(std::io::ErrorKind::Interrupted.into());
         }
         Ok(guard)
@@ -446,15 +457,21 @@ impl FileCancellation {
                 unsafe { BorrowedHandle::borrow_raw(handle as *mut c_void) }.try_clone_to_owned()
             })
             .transpose()?;
-        *self.handle.lock_or_recover() = handle;
+        let mut slot = self.handle.lock_or_recover();
+        if self.is_cancelled() {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        *slot = handle;
         Ok(FileCancellationGuard(self))
     }
 
     pub(super) fn cancel(&self) -> bool {
         use crate::util::MutexExt;
         use std::os::windows::io::AsRawHandle;
+        use std::sync::atomic::Ordering;
         use windows_sys::Win32::Foundation::ERROR_NOT_FOUND;
         use windows_sys::Win32::System::IO::CancelIoEx;
+        self.cancelled.store(true, Ordering::Release);
         let handle = self.handle.lock_or_recover();
         let Some(handle) = handle.as_ref() else {
             return false;
@@ -467,7 +484,7 @@ impl FileCancellation {
 }
 
 #[cfg(windows)]
-struct FileCancellationGuard<'a>(&'a FileCancellation);
+pub(super) struct FileCancellationGuard<'a>(&'a FileCancellation);
 
 #[cfg(windows)]
 impl Drop for FileCancellationGuard<'_> {

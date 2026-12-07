@@ -531,8 +531,11 @@ impl HewAsyncIo {
         }
         self.cancel_native_hooks(won);
         #[cfg(windows)]
-        if won {
-            self.file_cancel.cancel();
+        if won && self.file_cancel.cancel() {
+            // The worker may be transitioning into the blocking syscall; yield
+            // once and retry before leaving cleanup polling to finish it.
+            std::thread::yield_now();
+            let _ = self.file_cancel.cancel();
         }
         // Releasing a readiness target can call user-supplied runtime callbacks.
         // Never run those callbacks while holding the operation state lock.
@@ -617,12 +620,16 @@ pub unsafe extern "C" fn hew_async_io_cleanup_status(
         && matches!(*operation.state.lock_or_recover(), State::Cancelled)
         && operation.file_cancel.cancel()
     {
-        // A cancellation can precede kernel submission. Retry while this
-        // producer owns the registered handle, before allowing its loan to end.
-        // SAFETY: cleanup borrows the caller's live notification descriptor.
-        if let Some(waker) = unsafe { waker.as_ref() } {
-            // SAFETY: the descriptor stays live through this call.
-            unsafe { OwnedWaker::retain(waker) }.wake();
+        // A cancellation can precede kernel submission. Yield so the worker can
+        // enter the syscall or observe cancellation, then retry before asking
+        // the cleanup waiter to poll again.
+        std::thread::yield_now();
+        if operation.file_cancel.cancel() {
+            // SAFETY: cleanup borrows the caller's live notification descriptor.
+            if let Some(waker) = unsafe { waker.as_ref() } {
+                // SAFETY: the descriptor stays live through this call.
+                unsafe { OwnedWaker::retain(waker) }.wake();
+            }
         }
     }
     ready

@@ -60,6 +60,11 @@ pub(super) fn bind_frame_roots<'ctx>(
     Ok(())
 }
 
+fn managed_value_descriptor_type(ctx: &Context) -> inkwell::types::StructType<'_> {
+    let pointer = ctx.ptr_type(AddressSpace::default());
+    ctx.struct_type(&[ctx.i64_type().into(), pointer.into()], false)
+}
+
 /// A protocol handle exposes only its existing typed provider descendants.
 pub(super) fn operation_layout<'ctx>(
     ctx: &'ctx Context,
@@ -77,7 +82,7 @@ pub(super) fn operation_layout<'ctx>(
         visit,
         ctx.i32_type().fn_type(&[pointer.into(); 2], false),
     )?;
-    let managed_ty = ctx.struct_type(&[ctx.i64_type().into(), pointer.into()], false);
+    let managed_ty = managed_value_descriptor_type(ctx);
     let managed = llvm.add_global(managed_ty, None, &format!("{name}_managed"));
     managed.set_linkage(Linkage::Internal);
     managed.set_constant(true);
@@ -231,9 +236,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         } else {
             self.emit_actor_message_visit(&name, handler, structure, fields)?
         };
-        let descriptor_ty = self
-            .ctx
-            .struct_type(&[self.ctx.i64_type().into(), pointer.into()], false);
+        let descriptor_ty = managed_value_descriptor_type(self.ctx);
         let descriptor = self.llvm.add_global(descriptor_ty, None, &name);
         descriptor.set_linkage(Linkage::Internal);
         descriptor.set_constant(true);
@@ -371,9 +374,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         builder
             .build_return(Some(&self.ctx.i32_type().const_zero()))
             .llvm_ctx("finish actor managed state")?;
-        let descriptor_ty = self
-            .ctx
-            .struct_type(&[self.ctx.i64_type().into(), pointer.into()], false);
+        let descriptor_ty = managed_value_descriptor_type(self.ctx);
         let descriptor = self.llvm.add_global(
             descriptor_ty,
             None,
@@ -416,9 +417,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
 
     pub(super) fn emit_managed_descriptors(&self) -> CodegenResult<()> {
         let pointer = self.ctx.ptr_type(AddressSpace::default());
-        let descriptor = self
-            .ctx
-            .struct_type(&[self.ctx.i64_type().into(), pointer.into()], false);
+        let descriptor = managed_value_descriptor_type(self.ctx);
         let callback = self.ctx.i32_type().fn_type(&[pointer.into(); 2], false);
         let scope_visit =
             get_or_declare_external(&self.llvm, "hew_managed_visit_task_scope", callback)?;
@@ -832,9 +831,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 bytes.checked_add(field.managed_slot_bytes)
             })
             .ok_or_else(|| CodegenError::FailClosed("managed environment width overflow".into()))?;
-        let descriptor = self
-            .ctx
-            .struct_type(&[self.ctx.i64_type().into(), pointer.into()], false);
+        let descriptor = managed_value_descriptor_type(self.ctx);
         let global = self
             .llvm
             .add_global(descriptor, None, &format!("{name}_managed"));
@@ -845,5 +842,52 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             callback.as_global_value().as_pointer_value().into(),
         ]));
         Ok(global.as_pointer_value())
+    }
+}
+
+#[cfg(test)]
+mod abi_tests {
+    use super::super::{c_mirror_mismatch, field_size};
+    use super::*;
+    use hew_cabi::managed::HewManagedValueDescriptor;
+    use std::mem::{align_of, offset_of, size_of};
+
+    #[test]
+    fn managed_value_descriptor_matches_the_cabi_layout() {
+        let ctx = Context::create();
+        let mirror = managed_value_descriptor_type(&ctx);
+        let fields = [
+            (
+                offset_of!(HewManagedValueDescriptor, slot_bytes),
+                field_size(|descriptor: &HewManagedValueDescriptor| &descriptor.slot_bytes),
+            ),
+            (
+                offset_of!(HewManagedValueDescriptor, visit),
+                field_size(|descriptor: &HewManagedValueDescriptor| &descriptor.visit),
+            ),
+        ];
+        assert_eq!(
+            c_mirror_mismatch(
+                mirror,
+                &fields,
+                size_of::<HewManagedValueDescriptor>(),
+                align_of::<HewManagedValueDescriptor>(),
+            ),
+            None
+        );
+        let narrowed = ctx.struct_type(
+            &[
+                ctx.i32_type().into(),
+                ctx.ptr_type(AddressSpace::default()).into(),
+            ],
+            false,
+        );
+        assert!(c_mirror_mismatch(
+            narrowed,
+            &fields,
+            size_of::<HewManagedValueDescriptor>(),
+            align_of::<HewManagedValueDescriptor>(),
+        )
+        .is_some());
     }
 }

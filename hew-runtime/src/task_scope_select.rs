@@ -23,6 +23,13 @@ use std::ptr;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
+/// Poll result when no registered selection source or timer is ready yet.
+pub const HEW_SELECT_POLL_PENDING: i64 = -1;
+/// Poll result when a registered source is invalid or its timer failed.
+pub const HEW_SELECT_POLL_ERROR: i64 = -2;
+/// Poll result when polling diagnosed an actor wait cycle or refusal.
+pub const HEW_SELECT_POLL_CYCLE: i64 = -3;
+
 /// One registered source. Sources keep arm order, so the poll result is the
 /// arm's own index and the timer's index is the source count.
 #[derive(Debug)]
@@ -256,7 +263,7 @@ unsafe fn poll(selection: *mut HewCheckedTaskSelect, first_completion: bool) -> 
     // SAFETY: caller retains the observation throughout this poll.
     let selection = unsafe { &mut *selection };
     if selection.refusal.is_some() {
-        return -3;
+        return HEW_SELECT_POLL_CYCLE;
     }
     let mut alternatives = selection.alternatives();
     loop {
@@ -280,7 +287,7 @@ unsafe fn poll(selection: *mut HewCheckedTaskSelect, first_completion: bool) -> 
     // SAFETY: a selection with a wait retains its invocation.
     if selection.wait.is_null() || unsafe { hew_coro_state_is_cancelled(selection.invocation) } != 0
     {
-        return -1;
+        return HEW_SELECT_POLL_PENDING;
     }
     if selection.join.is_none()
         && selection.timer.is_null()
@@ -299,8 +306,8 @@ unsafe fn poll(selection: *mut HewCheckedTaskSelect, first_completion: bool) -> 
     }
     // SAFETY: all alternatives are still pending after the matching prepare.
     match unsafe { hew_actor_wait_edge_pending(selection.wait) } {
-        0 => -1,
-        _ => -3,
+        0 => HEW_SELECT_POLL_PENDING,
+        _ => HEW_SELECT_POLL_CYCLE,
     }
 }
 
@@ -370,7 +377,7 @@ impl HewCheckedTaskSelect {
                             continue;
                         }
                         if status < 0 {
-                            return Some(-2);
+                            return Some(HEW_SELECT_POLL_ERROR);
                         }
                         let order = COMPLETION_ORDER.fetch_add(1, Ordering::Relaxed);
                         *ready_order = Some(order);
@@ -382,7 +389,7 @@ impl HewCheckedTaskSelect {
                     let state = unsafe { checked(wait.task) }.lock_or_recover();
                     let status = state.outcome();
                     if status == TAKEN {
-                        return Some(-2);
+                        return Some(HEW_SELECT_POLL_ERROR);
                     }
                     if status == PENDING {
                         continue;
@@ -400,7 +407,7 @@ impl HewCheckedTaskSelect {
                         order
                     } else {
                         if stream.is_null() {
-                            return Some(-2);
+                            return Some(HEW_SELECT_POLL_ERROR);
                         }
                         // SAFETY: the stream is borrowed for the selection and
                         // the waker descriptor is live per the caller's contract.
@@ -414,7 +421,7 @@ impl HewCheckedTaskSelect {
                                         SelectReadiness::Generator
                                     )
                                 {
-                                    return Some(-2);
+                                    return Some(HEW_SELECT_POLL_ERROR);
                                 }
                                 // SAFETY: set_context retains the parent invocation,
                                 // and the selection exclusively polls its borrowed Stream.
@@ -445,22 +452,22 @@ impl HewCheckedTaskSelect {
                 }
             };
             if !first_completion {
-                return Some(i64::try_from(index).unwrap_or(-2));
+                return Some(i64::try_from(index).unwrap_or(HEW_SELECT_POLL_ERROR));
             }
             let candidate = (order, index);
             first = Some(first.map_or(candidate, |previous| std::cmp::min(previous, candidate)));
         }
         if let Some((_, index)) = first {
-            return Some(i64::try_from(index).unwrap_or(-2));
+            return Some(i64::try_from(index).unwrap_or(HEW_SELECT_POLL_ERROR));
         }
         if !self.timer.is_null() {
             // SAFETY: the selection owns its timer until detached.
             let status = unsafe { hew_coro_sleep_status(self.timer) };
             if status == CoroStatus::Complete as i32 {
-                return Some(i64::try_from(self.sources.len()).unwrap_or(-2));
+                return Some(i64::try_from(self.sources.len()).unwrap_or(HEW_SELECT_POLL_ERROR));
             }
             if status != CoroStatus::Pending as i32 {
-                return Some(-2);
+                return Some(HEW_SELECT_POLL_ERROR);
             }
         }
         None

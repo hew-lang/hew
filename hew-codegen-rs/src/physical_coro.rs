@@ -685,8 +685,7 @@ impl<'ctx> Frame<'ctx> {
         builder: &Builder<'ctx>,
         roots: &[(PointerValue<'ctx>, PointerValue<'ctx>, PointerValue<'ctx>)],
     ) -> CodegenResult<()> {
-        let pointer = ctx.ptr_type(AddressSpace::default());
-        let row_ty = ctx.struct_type(&[pointer.into(); 3], false);
+        let row_ty = managed_frame_slot_type(ctx);
         if roots.is_empty() {
             return Ok(());
         }
@@ -802,7 +801,7 @@ impl<'ctx> Frame<'ctx> {
             return Ok(operation);
         }
         let pointer = ctx.ptr_type(AddressSpace::default());
-        let row = ctx.struct_type(&[pointer.into(); 2], false);
+        let row = managed_frame_operation_type(ctx);
         let metadata = self.storage(ctx, row.into(), "managed.operation")?;
         let owner = self.storage(ctx, pointer.into(), "managed.operation.owner")?;
         let builder = self.ramp_builder(ctx);
@@ -835,8 +834,7 @@ impl<'ctx> Frame<'ctx> {
         owner: PointerValue<'ctx>,
     ) -> CodegenResult<()> {
         let (metadata, slot) = self.operation_storage(ctx)?;
-        let pointer = ctx.ptr_type(AddressSpace::default());
-        let row = ctx.struct_type(&[pointer.into(); 2], false);
+        let row = managed_frame_operation_type(ctx);
         let field = builder
             .build_struct_gep(row, metadata, 0, "managed.operation.layout")
             .llvm_ctx("address active protocol descriptor")?;
@@ -1117,6 +1115,16 @@ pub(super) fn handle_operation<'ctx>(
     Ok(())
 }
 
+fn managed_frame_slot_type(ctx: &Context) -> inkwell::types::StructType<'_> {
+    let pointer = ctx.ptr_type(AddressSpace::default());
+    ctx.struct_type(&[pointer.into(); 3], false)
+}
+
+fn managed_frame_operation_type(ctx: &Context) -> inkwell::types::StructType<'_> {
+    let pointer = ctx.ptr_type(AddressSpace::default());
+    ctx.struct_type(&[pointer.into(); 2], false)
+}
+
 fn managed_frame_type<'ctx>(
     ctx: &'ctx Context,
     target_data: &TargetData,
@@ -1131,9 +1139,10 @@ fn managed_frame_type<'ctx>(
 
 #[cfg(test)]
 mod abi_tests {
-    use super::super::actor::{c_mirror_mismatch, field_size};
+    use super::super::{c_mirror_mismatch, field_size, host_target_data};
     use super::*;
     use hew_cabi::coro::HewCoroInvocation;
+    use hew_cabi::managed::{HewManagedFrame, HewManagedFrameOperation, HewManagedFrameSlot};
     use std::mem::{align_of, offset_of, size_of};
 
     #[test]
@@ -1190,5 +1199,117 @@ mod abi_tests {
         let mut reordered = record.get_field_types();
         reordered.swap(0, 1);
         assert!(mismatch(ctx.struct_type(&reordered, false)).is_some());
+    }
+
+    #[test]
+    fn managed_frame_matches_the_cabi_layout() {
+        let ctx = Context::create();
+        let target = host_target_data();
+        let mirror = managed_frame_type(&ctx, &target);
+        let fields = [
+            (
+                offset_of!(HewManagedFrame, slots),
+                field_size(|frame: &HewManagedFrame| &frame.slots),
+            ),
+            (
+                offset_of!(HewManagedFrame, count),
+                field_size(|frame: &HewManagedFrame| &frame.count),
+            ),
+            (
+                offset_of!(HewManagedFrame, child),
+                field_size(|frame: &HewManagedFrame| &frame.child),
+            ),
+            (
+                offset_of!(HewManagedFrame, operation),
+                field_size(|frame: &HewManagedFrame| &frame.operation),
+            ),
+        ];
+        assert_eq!(
+            c_mirror_mismatch(
+                mirror,
+                &fields,
+                size_of::<HewManagedFrame>(),
+                align_of::<HewManagedFrame>(),
+            ),
+            None
+        );
+        let truncated = ctx.struct_type(&mirror.get_field_types()[..3], false);
+        assert!(c_mirror_mismatch(
+            truncated,
+            &fields,
+            size_of::<HewManagedFrame>(),
+            align_of::<HewManagedFrame>(),
+        )
+        .is_some());
+    }
+
+    #[test]
+    fn managed_frame_slot_matches_the_cabi_layout() {
+        let ctx = Context::create();
+        let mirror = managed_frame_slot_type(&ctx);
+        let fields = [
+            (
+                offset_of!(HewManagedFrameSlot, layout),
+                field_size(|slot: &HewManagedFrameSlot| &slot.layout),
+            ),
+            (
+                offset_of!(HewManagedFrameSlot, slot),
+                field_size(|slot: &HewManagedFrameSlot| &slot.slot),
+            ),
+            (
+                offset_of!(HewManagedFrameSlot, initialized),
+                field_size(|slot: &HewManagedFrameSlot| &slot.initialized),
+            ),
+        ];
+        assert_eq!(
+            c_mirror_mismatch(
+                mirror,
+                &fields,
+                size_of::<HewManagedFrameSlot>(),
+                align_of::<HewManagedFrameSlot>(),
+            ),
+            None
+        );
+        let truncated = ctx.struct_type(&mirror.get_field_types()[..2], false);
+        assert!(c_mirror_mismatch(
+            truncated,
+            &fields,
+            size_of::<HewManagedFrameSlot>(),
+            align_of::<HewManagedFrameSlot>(),
+        )
+        .is_some());
+    }
+
+    #[test]
+    fn managed_frame_operation_matches_the_cabi_layout() {
+        let ctx = Context::create();
+        let mirror = managed_frame_operation_type(&ctx);
+        let fields = [
+            (
+                offset_of!(HewManagedFrameOperation, layout),
+                field_size(|operation: &HewManagedFrameOperation| &operation.layout),
+            ),
+            (
+                offset_of!(HewManagedFrameOperation, slot),
+                field_size(|operation: &HewManagedFrameOperation| &operation.slot),
+            ),
+        ];
+        assert_eq!(
+            c_mirror_mismatch(
+                mirror,
+                &fields,
+                size_of::<HewManagedFrameOperation>(),
+                align_of::<HewManagedFrameOperation>(),
+            ),
+            None
+        );
+        let wrong = ctx.struct_type(&[ctx.i32_type().into(), ctx.i32_type().into()], false);
+        assert!(c_mirror_mismatch(
+            wrong,
+            &fields,
+            size_of::<HewManagedFrameOperation>(),
+            align_of::<HewManagedFrameOperation>(),
+        )
+        .is_some());
     }
 }

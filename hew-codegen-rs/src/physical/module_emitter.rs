@@ -112,10 +112,9 @@ pub(super) fn build_module_with_host<'ctx>(
 fn keep_frames_walkable(module: &Module<'_>) {
     let ctx = module.get_context();
     let frame_pointer = ctx.create_string_attribute("frame-pointer", "all");
-    // 2 is `uwtable(async)`: tables valid at every instruction.
     let unwind_table = ctx.create_enum_attribute(
         inkwell::attributes::Attribute::get_named_enum_kind_id("uwtable"),
-        2,
+        debug::uwtable_kind_async(),
     );
     for function in module.get_functions() {
         if function.count_basic_blocks() > 0 {
@@ -1198,7 +1197,8 @@ mod verify_tests {
         module.add_basic_value_flag(
             "Debug Info Version",
             inkwell::module::FlagBehavior::Warning,
-            ctx.i32_type().const_int(3, false),
+            ctx.i32_type()
+                .const_int(u64::from(debug::debug_metadata_version()), false),
         );
         let (builder, unit) = module.create_debug_info_builder(
             true,

@@ -3458,62 +3458,14 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
     }
 }
 
-/// Where a codegen mirror of a runtime `#[repr(C)]` struct disagrees with the
-/// struct itself on the host target: each field's `(offset, size)` in
-/// declaration order, then the whole struct's size and alignment.
 #[cfg(test)]
-pub(super) fn c_mirror_mismatch(
-    mirror: StructType<'_>,
-    fields: &[(usize, usize)],
-    size: usize,
-    align: usize,
-) -> Option<String> {
-    let triple = crate::llvm::native_emission_triple();
-    let physical = physical_target_for_triple(&triple).unwrap();
-    let target = TargetData::create(&physical.data_layout);
-    if mirror.count_fields() as usize != fields.len() {
-        return Some(format!(
-            "{} mirror fields for {} runtime fields",
-            mirror.count_fields(),
-            fields.len()
-        ));
-    }
-    for (index, (offset, field_size)) in fields.iter().enumerate() {
-        let index = u32::try_from(index).unwrap();
-        let actual = (
-            target.offset_of_element(&mirror, index),
-            mirror
-                .get_field_type_at_index(index)
-                .map(|field| target.get_abi_size(&field)),
-        );
-        if actual != (Some(*offset as u64), Some(*field_size as u64)) {
-            return Some(format!(
-                "field {index}: mirror (offset, size) {actual:?}, runtime ({offset}, {field_size})"
-            ));
-        }
-    }
-    let (actual_size, actual_align) = (
-        target.get_abi_size(&mirror),
-        target.get_abi_alignment(&mirror),
-    );
-    if actual_size != size as u64 || actual_align as usize != align {
-        return Some(format!(
-            "mirror size/align {actual_size}/{actual_align}, runtime {size}/{align}"
-        ));
-    }
-    None
-}
-
-/// The size of the field `project` names, for [`c_mirror_mismatch`].
-#[cfg(test)]
-pub(super) const fn field_size<T, F>(_project: fn(&T) -> &F) -> usize {
-    std::mem::size_of::<F>()
-}
+pub(super) use super::{c_mirror_mismatch, field_size};
 
 #[cfg(test)]
 mod abi_tests {
     use super::*;
     use hew_runtime::actor::HewNativePeriodicHandler;
+    use hew_runtime::actor_caller::HewCallerStamp;
     use std::mem::{align_of, offset_of, size_of};
 
     fn fields() -> [(usize, usize); 2] {
@@ -3553,6 +3505,49 @@ mod abi_tests {
             &fields(),
             size_of::<HewNativePeriodicHandler>(),
             align_of::<HewNativePeriodicHandler>(),
+        )
+        .is_some());
+    }
+
+    #[test]
+    fn caller_stamp_matches_the_runtime_c_abi() {
+        let ctx = Context::create();
+        let stamp_fields = [
+            (
+                offset_of!(HewCallerStamp, kind),
+                field_size(|stamp: &HewCallerStamp| &stamp.kind),
+            ),
+            (
+                offset_of!(HewCallerStamp, identity.hi),
+                field_size(|stamp: &HewCallerStamp| &stamp.identity.hi),
+            ),
+            (
+                offset_of!(HewCallerStamp, identity.lo),
+                field_size(|stamp: &HewCallerStamp| &stamp.identity.lo),
+            ),
+        ];
+        assert_eq!(
+            c_mirror_mismatch(
+                caller_stamp_type(&ctx),
+                &stamp_fields,
+                size_of::<HewCallerStamp>(),
+                align_of::<HewCallerStamp>(),
+            ),
+            None
+        );
+        let narrowed = ctx.struct_type(
+            &[
+                ctx.i32_type().into(),
+                ctx.i64_type().into(),
+                ctx.i64_type().into(),
+            ],
+            false,
+        );
+        assert!(c_mirror_mismatch(
+            narrowed,
+            &stamp_fields,
+            size_of::<HewCallerStamp>(),
+            align_of::<HewCallerStamp>(),
         )
         .is_some());
     }

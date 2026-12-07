@@ -9,4 +9,4 @@ kind = "reject"
 [[case.expected.diagnostics]]
 code = "E_OWN_CONSUME_BORROWED"
 line = 18
-column = 51
+column = 65

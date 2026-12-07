@@ -8,8 +8,12 @@ actor Feeder {
     }
 
     receive fn feed() {
-        if let .Some(tx) = sink {
-            tx.send(7).expect("send");
+        match sink {
+            .Some(tx) => {
+                sink = .None;
+                tx.send(7).expect("send");
+            }
+            .None => {}
         }
     }
 }

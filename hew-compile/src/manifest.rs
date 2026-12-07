@@ -1,10 +1,11 @@
 //! Project manifest, lockfile, edition, and compiler-version loading.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use serde::{de::DeserializeOwned, Deserialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use crate::diagnostics::FrontendFailure;
 use crate::frontend_options::FrontendOptions;
@@ -158,14 +159,44 @@ mod compiler_range_tests {
     }
 }
 
-/// Hew language editions the compiler accepts. Sources in a package whose
+/// Hew language editions this build understands. Sources in a package whose
 /// `hew.toml` names an edition outside this set are rejected before parsing.
-const SUPPORTED_EDITIONS: &[&str] = &["2026"];
+pub const SUPPORTED_EDITIONS: &[&str] = &["2026"];
 
 /// Edition assumed when `hew.toml` is absent or omits the `edition` field.
-const DEFAULT_EDITION: &str = "2026";
+pub const DEFAULT_EDITION: &str = "2026";
 
-fn default_edition() -> String {
+const _: () = {
+    let mut i = 0;
+    let mut found = false;
+    while i < SUPPORTED_EDITIONS.len() {
+        let candidate = SUPPORTED_EDITIONS[i].as_bytes();
+        let default = DEFAULT_EDITION.as_bytes();
+        if candidate.len() == default.len() {
+            let mut j = 0;
+            let mut equal = true;
+            while j < candidate.len() {
+                if candidate[j] != default[j] {
+                    equal = false;
+                    break;
+                }
+                j += 1;
+            }
+            if equal {
+                found = true;
+                break;
+            }
+        }
+        i += 1;
+    }
+    assert!(found, "DEFAULT_EDITION must appear in SUPPORTED_EDITIONS");
+};
+
+/// The edition used when `hew.toml` omits the `edition` field. During the
+/// cutover this defaults to [`DEFAULT_EDITION`]; a future release will refuse
+/// to load a manifest without an explicit `edition` line.
+#[must_use]
+pub fn default_edition() -> String {
     DEFAULT_EDITION.to_string()
 }
 
@@ -180,48 +211,100 @@ pub(crate) struct PackageSection {
     hew: Option<String>,
 }
 
-/// Table form of a `hew.toml` dependency: `{ version = "^1.0", path = "...",
-/// features = [...], optional = true }`. The field set mirrors hew-pkg's `DepTable`
-/// so the compiler parses exactly the manifests the package manager accepts.
-/// Only dependency *names* (the map keys) are used by the compiler, so these
-/// values are parsed for cross-tool compatibility and are otherwise unused.
-#[derive(Debug, Deserialize)]
-#[allow(
-    dead_code,
-    reason = "manifest compatibility fields are parsed but not all consumed by the compiler"
-)]
-struct DepTable {
-    /// Absent for a path dependency, as in the package manager's table.
-    #[serde(default = "any_version")]
-    version: String,
-    #[serde(default)]
-    path: Option<String>,
-    #[serde(default)]
-    features: Option<Vec<String>>,
-    #[serde(default)]
-    optional: Option<bool>,
-    #[serde(default)]
-    default_features: Option<bool>,
-    #[serde(default)]
-    registry: Option<String>,
-}
-
-fn any_version() -> String {
-    "*".to_string()
-}
-
-/// A `hew.toml` dependency value: a bare version string (`"^1.0"`) or a detailed
-/// table. Untagged to match the package manager's `DepSpec` so the compiler no
-/// longer rejects table/path/feature dependencies that `hew install` accepts.
-#[derive(Debug, Deserialize)]
+/// A `hew.toml` dependency value: either a bare version string (`"^1.0"`) or a
+/// table with additional options.
+///
+/// Single schema authority shared by `hew-compile` and `hew-pkg`.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(untagged)]
-#[allow(
-    dead_code,
-    reason = "manifest compatibility variants preserve package-manager dependency syntax"
-)]
-enum DepSpec {
+pub enum DepSpec {
+    /// Shorthand: `"^1.0"`.
     Version(String),
+    /// Table: `{ version = "^1.0", optional = true, features = ["tls"] }`.
     Table(DepTable),
+}
+
+impl<'de> Deserialize<'de> for DepSpec {
+    /// Hand-written rather than `#[serde(untagged)]`: an untagged enum
+    /// buffers the input and discards each variant's own error on failure,
+    /// so a malformed table (e.g. the unquoted dotted key
+    /// `hew.math.stats = "0.3"` nesting a bogus `math` field under
+    /// `[dev-dependencies]`) surfaces only "data did not match any variant
+    /// of untagged enum `DepSpec`" — it swallows `DepTable`'s
+    /// `deny_unknown_fields` message entirely. Trying the string form
+    /// first, then deserializing the table form directly, preserves that
+    /// message instead of discarding it.
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        match toml::Value::deserialize(deserializer)? {
+            toml::Value::String(s) => Ok(Self::Version(s)),
+            other => DepTable::deserialize(other)
+                .map(Self::Table)
+                .map_err(serde::de::Error::custom),
+        }
+    }
+}
+
+impl PartialEq<&str> for DepSpec {
+    fn eq(&self, other: &&str) -> bool {
+        match self {
+            Self::Version(v) => v == *other,
+            Self::Table(t) => t.version == *other,
+        }
+    }
+}
+
+impl DepSpec {
+    /// Return the version requirement string regardless of form.
+    #[must_use]
+    pub fn version_req(&self) -> &str {
+        match self {
+            Self::Version(v) => v,
+            Self::Table(t) => &t.version,
+        }
+    }
+}
+
+impl fmt::Display for DepSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.version_req())
+    }
+}
+
+/// Table form of a `hew.toml` dependency specification.
+///
+/// Single schema authority shared by `hew-compile` and `hew-pkg`.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct DepTable {
+    /// Semver version requirement (defaults to `"*"` for path dependencies).
+    #[serde(default = "default_dependency_version")]
+    pub version: String,
+    /// If `true`, only included when a feature enables it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optional: Option<bool>,
+    /// Features to activate on this dependency.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub features: Option<Vec<String>>,
+    /// Whether to include the dependency's default features (default: `true`).
+    #[serde(
+        default,
+        rename = "default-features",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub default_features: Option<bool>,
+    /// Non-default registry name for this dependency.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry: Option<String>,
+    /// Local path dependency (not publishable).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+fn default_dependency_version() -> String {
+    "*".to_string()
 }
 
 #[derive(Debug, Deserialize)]
@@ -229,6 +312,12 @@ pub(crate) struct TomlManifest {
     pub(crate) package: Option<PackageSection>,
     #[serde(default)]
     dependencies: BTreeMap<String, DepSpec>,
+    #[serde(default, rename = "dev-dependencies")]
+    #[allow(
+        dead_code,
+        reason = "parsed through the shared DepSpec schema so dev-dependencies reject malformed entries identically to hew-pkg"
+    )]
+    dev_dependencies: BTreeMap<String, DepSpec>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -243,12 +332,12 @@ struct LockedEntry {
     version: String,
 }
 
-fn load_optional_toml_from<T: DeserializeOwned>(
-    path: &Path,
+fn read_optional_source(
     sources: &SourceSet,
-) -> Result<Option<T>, FrontendFailure> {
-    let text = match read_source(sources, path) {
-        Ok(text) => text,
+    path: &Path,
+) -> Result<Option<Arc<str>>, FrontendFailure> {
+    match read_source(sources, path) {
+        Ok(text) => Ok(Some(text)),
         // An optional project file is absent both when the directory does not
         // hold one and when the host has no filesystem to hold it: the browser
         // compiles a buffer with no project behind it, and wasm32 reports that
@@ -259,18 +348,74 @@ fn load_optional_toml_from<T: DeserializeOwned>(
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::Unsupported
             ) =>
         {
-            return Ok(None);
+            Ok(None)
         }
-        Err(err) => {
-            return Err(FrontendFailure::message_only(format!(
-                "Error: cannot read {}: {err}",
-                path.display()
-            )));
-        }
+        Err(err) => Err(FrontendFailure::message_only(format!(
+            "Error: cannot read {}: {err}",
+            path.display()
+        ))),
+    }
+}
+
+fn load_optional_toml_from<T: DeserializeOwned>(
+    path: &Path,
+    sources: &SourceSet,
+) -> Result<Option<T>, FrontendFailure> {
+    let Some(text) = read_optional_source(sources, path)? else {
+        return Ok(None);
     };
     toml::from_str(&text).map(Some).map_err(|err| {
         FrontendFailure::message_only(format!("Error: cannot parse {}: {err}", path.display()))
     })
+}
+
+fn parse_manifest_text(path: &Path, text: &str) -> Result<TomlManifest, FrontendFailure> {
+    let manifest: TomlManifest = toml::from_str(text).map_err(|err| {
+        FrontendFailure::message_only(format!("Error: cannot parse {}: {err}", path.display()))
+    })?;
+    if let Some(package) = &manifest.package {
+        if let Some(requirement) = &package.hew {
+            let supported = compiler_supports(requirement).map_err(|error| {
+                FrontendFailure::coded_message(
+                    "E_COMPILER_VERSION",
+                    format!(
+                        "{} has an invalid package.hew requirement: {error}",
+                        path.display()
+                    ),
+                )
+            })?;
+            if !supported {
+                return Err(FrontendFailure::coded_message(
+                    "E_COMPILER_VERSION",
+                    format!(
+                        "{} requires Hew {requirement}; this compiler implements Hew \
+                         {COMPILER_VERSION}",
+                        path.display()
+                    ),
+                ));
+            }
+        }
+        if !SUPPORTED_EDITIONS.contains(&package.edition.as_str()) {
+            return Err(FrontendFailure::message_only(format!(
+                "Error: E_UNSUPPORTED_EDITION: {} declares edition = \"{}\", which this compiler does not support (supported: {:?})",
+                path.display(),
+                package.edition,
+                SUPPORTED_EDITIONS
+            )));
+        }
+    }
+    Ok(manifest)
+}
+
+/// Validate `hew.toml` text with the frontend manifest loader (shared `DepSpec`
+/// schema, `[package] hew` compatibility, and edition checks).
+///
+/// # Errors
+///
+/// Returns [`FrontendFailure`] when the manifest fails TOML parsing,
+/// dependency-schema checks, compiler-version checks, or edition checks.
+pub fn validate_manifest_text(text: &str) -> Result<(), FrontendFailure> {
+    parse_manifest_text(Path::new("hew.toml"), text).map(|_| ())
 }
 
 #[cfg(test)]
@@ -283,41 +428,10 @@ pub(crate) fn load_manifest_from(
     sources: &SourceSet,
 ) -> Result<Option<TomlManifest>, FrontendFailure> {
     let path = dir.join("hew.toml");
-    let manifest: Option<TomlManifest> = load_optional_toml_from(&path, sources)?;
-    if let Some(m) = &manifest {
-        if let Some(package) = &m.package {
-            if let Some(requirement) = &package.hew {
-                let supported = compiler_supports(requirement).map_err(|error| {
-                    FrontendFailure::coded_message(
-                        "E_COMPILER_VERSION",
-                        format!(
-                            "{} has an invalid package.hew requirement: {error}",
-                            path.display()
-                        ),
-                    )
-                })?;
-                if !supported {
-                    return Err(FrontendFailure::coded_message(
-                        "E_COMPILER_VERSION",
-                        format!(
-                            "{} requires Hew {requirement}; this compiler implements Hew \
-                             {COMPILER_VERSION}",
-                            path.display()
-                        ),
-                    ));
-                }
-            }
-            if !SUPPORTED_EDITIONS.contains(&package.edition.as_str()) {
-                return Err(FrontendFailure::message_only(format!(
-                    "Error: E_UNSUPPORTED_EDITION: {} declares edition = \"{}\", which this compiler does not support (supported: {:?})",
-                    path.display(),
-                    package.edition,
-                    SUPPORTED_EDITIONS
-                )));
-            }
-        }
-    }
-    Ok(manifest)
+    let Some(text) = read_optional_source(sources, &path)? else {
+        return Ok(None);
+    };
+    parse_manifest_text(&path, &text).map(Some)
 }
 
 pub(crate) fn verify_locked_project_package(
@@ -369,6 +483,7 @@ pub(crate) fn load_manifest_metadata_from(
         Some(TomlManifest {
             package,
             dependencies,
+            dev_dependencies: _,
         }) => Ok((
             Some(dependencies.into_keys().collect()),
             package.map(|package| package.name),
@@ -406,4 +521,63 @@ pub(crate) fn load_package_name(dir: &Path) -> Result<Option<String>, FrontendFa
 #[cfg(test)]
 pub(crate) fn load_dependencies(dir: &Path) -> Result<Option<Vec<String>>, FrontendFailure> {
     Ok(load_manifest(dir)?.map(|manifest| manifest.dependencies.into_keys().collect()))
+}
+
+#[cfg(test)]
+mod schema_tests {
+    use super::*;
+
+    #[test]
+    fn dep_table_accepts_hyphenated_default_features_and_rejects_underscore() {
+        let manifest = parse_manifest_text(
+            Path::new("hew.toml"),
+            concat!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+                "\n[dependencies]\n",
+                "pkg = { version = \"^1.0\", default-features = false }\n",
+            ),
+        )
+        .expect("hyphenated default-features must be accepted");
+        let DepSpec::Table(dep) = &manifest.dependencies["pkg"] else {
+            panic!("expected table dependency");
+        };
+        assert_eq!(dep.default_features, Some(false));
+
+        let err = validate_manifest_text(concat!(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+            "\n[dependencies]\n",
+            "pkg = { version = \"^1.0\", default_features = false }\n",
+        ))
+        .expect_err("underscore default_features must be rejected");
+        assert!(
+            err.message.contains("default_features"),
+            "expected unknown field name in diagnostic: {}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn dep_spec_preserves_unknown_field_diagnostic_for_table_and_dotted_keys() {
+        for (toml, expected_field) in [
+            (
+                "[dependencies]\npkg = { version = \"^1.0\", bogus = true }\n",
+                "bogus",
+            ),
+            ("[dependencies]\nhew.math.stats = \"0.3\"\n", "math"),
+            ("[dev-dependencies]\nhew.math.stats = \"0.3\"\n", "math"),
+        ] {
+            let err = validate_manifest_text(toml).expect_err("unknown field must be rejected");
+            assert!(
+                err.message.contains(expected_field),
+                "{toml}: expected `{expected_field}` in error: {}",
+                err.message
+            );
+        }
+    }
+
+    #[test]
+    fn default_edition_is_supported() {
+        assert!(SUPPORTED_EDITIONS.contains(&DEFAULT_EDITION));
+        assert_eq!(default_edition(), DEFAULT_EDITION);
+    }
 }

@@ -841,7 +841,7 @@ impl Checker {
         self.check_lambda_actor_call(receiver_ty, type_args, args, span, None)
     }
 
-    pub(super) fn ty_to_dispatch_pattern(&self, ty: &Ty) -> TyPattern {
+    pub(in crate::check) fn ty_to_dispatch_pattern(&self, ty: &Ty) -> TyPattern {
         let resolved = self.subst.resolve(ty).materialize_literal_defaults();
         if let Some(name) = Self::dispatch_primitive_pattern_name(&resolved) {
             return TyPattern::Primitive(name.to_string());

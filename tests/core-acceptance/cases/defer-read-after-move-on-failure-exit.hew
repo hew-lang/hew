@@ -1,0 +1,45 @@
+// A call that can fail while a value is moved into it runs the pending defers
+// before the body assigns the value again. A defer that reads the value -
+// an actor field through one of the actor's own methods, an actor field
+// directly, or a local - is refused at that call even though every normal
+// exit restores the value.
+#[resource]
+type Seat { label: string; }
+impl Seat { fn close(consume self) { println(f"close {self.label}"); } }
+
+fn take_seat(consume seat: Seat) -> i64 { seat.label.len() }
+fn fresh(n: i64) -> Seat { Seat { label: f"seat{n}" } }
+
+actor Ticket {
+    var seat: Seat;
+    fn label_len() -> i64 { seat.label.len() }
+    receive fn through_method() -> i64 {
+        defer println(label_len());
+        let n = take_seat(seat);
+        seat = fresh(5);
+        n
+    }
+    receive fn direct() -> i64 {
+        defer println(seat.label.len());
+        let n = take_seat(seat);
+        seat = fresh(6);
+        n
+    }
+}
+
+fn local() -> i64 {
+    var seat = fresh(1);
+    defer println(seat.label.len());
+    let n = take_seat(seat);
+    seat = fresh(2);
+    n
+}
+
+fn main() {
+    let t = spawn Ticket { seat: fresh(0) };
+    println(t.through_method().expect("method"));
+    println(t.direct().expect("direct"));
+    stop(t);
+    stopped(t);
+    println(local());
+}

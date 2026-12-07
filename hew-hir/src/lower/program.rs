@@ -2113,6 +2113,12 @@ pub fn lower_program(
         ctx.current_module_name = None;
     }
 
+    items.extend(
+        std::mem::take(&mut ctx.snapshot_methods)
+            .into_iter()
+            .map(HirItem::Function),
+    );
+
     // Every `actor |msg| { .. }` lowered above synthesized an ordinary actor
     // declaration. Publish them as items so the mono closure, the layout
     // passes and SIR see them exactly as they see a named actor.

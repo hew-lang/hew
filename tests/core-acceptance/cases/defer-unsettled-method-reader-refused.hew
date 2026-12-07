@@ -1,0 +1,28 @@
+// A deferred refill with checked arithmetic can fail while the actor state
+// field it refills is empty. A later deferred action that reads the field
+// through one of the actor's own methods could find it empty or full, so the
+// compiler refuses it, as it refuses a direct read.
+#[resource]
+type Seat { number: i64; }
+impl Seat { fn close(consume self) { println(f"close {self.number}"); } }
+
+fn take(consume s: Seat) -> i64 { s.number }
+
+actor Booth {
+    var seat: Seat;
+
+    fn number() -> i64 { seat.number }
+
+    receive fn run(k: i64) -> i64 {
+        defer println(f"at exit {number()}");
+        defer { seat = Seat { number: 20 + k }; }
+        take(seat)
+    }
+}
+
+fn main() {
+    let b = spawn Booth { seat: Seat { number: 1 } };
+    println(b.run(0).expect("run"));
+    stop(b);
+    stopped(b);
+}

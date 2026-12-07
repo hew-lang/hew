@@ -1077,6 +1077,10 @@ pub enum ParseDiagnosticKind {
     ClosurePipeSyntax,
     /// Retired `for await` syntax; `for` waits per item on its own.
     ForAwait,
+    /// Two parameters of one declaration share a name.
+    DuplicateParameter,
+    /// `_` was read as a value; it only discards one.
+    WildcardValue,
     /// A record literal named more than one `..base`.
     DuplicateRecordBase,
     /// A testing attribute has an invalid literal, arity or named argument.
@@ -1117,6 +1121,8 @@ impl ParseDiagnosticKind {
             Self::LegacyPrivateCapture => "E_CAPTURE_INFERRED",
             Self::ClosurePipeSyntax => "ClosurePipeSyntax",
             Self::ForAwait => "E_FOR_AWAIT",
+            Self::DuplicateParameter => "E_DUPLICATE_PARAMETER",
+            Self::WildcardValue => "E_WILDCARD_VALUE",
             Self::DuplicateRecordBase => "E_RECORD_ONE_BASE",
             Self::ReservedName => "E_RESERVED_NAME",
             Self::AttributeArgument => "E_ATTRIBUTE_ARGUMENT",

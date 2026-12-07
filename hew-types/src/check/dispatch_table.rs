@@ -122,6 +122,16 @@ impl DispatchTable {
             .any(|(instance, method)| instance.head == head && *method == name)
     }
 
+    pub(super) fn instances(
+        &self,
+        head: TypeHead,
+        method: Symbol,
+    ) -> impl Iterator<Item = &ReceiverInstance> {
+        self.specialized.keys().filter_map(move |(instance, name)| {
+            (instance.head == head && *name == method).then_some(instance)
+        })
+    }
+
     /// Select the method a dot call `recv.name()` reaches (rule R1): the
     /// inherent method wins; otherwise exactly one trait method of the name;
     /// two or more is ambiguous.

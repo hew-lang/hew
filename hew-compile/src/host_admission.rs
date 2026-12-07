@@ -2058,9 +2058,7 @@ fn check_profile(
                     if output.suspension_effects.call_owners.get(span) != Some(&caller) {
                         continue;
                     }
-                    let ty = ty
-                        .substitute_type_params_parallel(&substitutions)
-                        .materialize_literal_defaults();
+                    let ty = ty.substitute_type_params_parallel(&substitutions);
                     if unbound_parameter(&ty, &substitutions) {
                         continue;
                     }
@@ -2141,9 +2139,7 @@ fn check_profile(
                     }
                 }
                 for (span, ty, capability) in value_demands {
-                    let ty = ty
-                        .substitute_type_params_parallel(&substitutions)
-                        .materialize_literal_defaults();
+                    let ty = ty.substitute_type_params_parallel(&substitutions);
                     if unbound_parameter(&ty, &substitutions) {
                         continue;
                     }

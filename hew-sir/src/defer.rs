@@ -27,6 +27,9 @@ pub(crate) struct Plan {
     /// Indexed by the `EnterDefer` block, allowing a source action to have
     /// separately elaborated drains for different lexical exit paths.
     pub regions: BTreeMap<BlockId, Region>,
+    /// The `EnterDefer` blocks whose region holds each block; nested bodies
+    /// put one block in several regions.
+    pub entries: BTreeMap<BlockId, Vec<BlockId>>,
 }
 
 /// Inspect inline body boundaries and their exact free-place dependencies.
@@ -73,22 +76,31 @@ pub(crate) fn plan(function: &SemFunction) -> Result<Plan, &'static str> {
         let SemTerminator::EnterDefer { defer, park, body } = &block.terminator else {
             continue;
         };
-        let registration = plan
-            .registrations
-            .get(defer)
-            .ok_or("defer entry has no registration")?;
-        if parks
-            .insert(registration.scope, *park)
-            .is_some_and(|old| old != *park)
-        {
-            return Err("one cleanup scope must reuse one fault park");
-        }
-        entered.insert(*defer);
+        // A source action has a registration naming its scope and free
+        // places; a compiler-made body has neither.
+        let registration = match defer {
+            Some(defer) => {
+                let registration = plan
+                    .registrations
+                    .get(defer)
+                    .ok_or("defer entry has no registration")?;
+                if parks
+                    .insert(registration.scope, *park)
+                    .is_some_and(|old| old != *park)
+                {
+                    return Err("one cleanup scope must reuse one fault park");
+                }
+                entered.insert(*defer);
+                Some(registration)
+            }
+            None => None,
+        };
         let mut region = Region::default();
         let mut used = BTreeSet::new();
         let mut pending = vec![body.target];
         let mut finished = false;
         let mut diverged = false;
+        let mut operations = 0_usize;
         while let Some(id) = pending.pop() {
             if !region.blocks.insert(id) {
                 continue;
@@ -100,6 +112,7 @@ pub(crate) fn plan(function: &SemFunction) -> Result<Plan, &'static str> {
                 region.values.insert(arg.value);
             }
             for op in block.operations() {
+                operations += 1;
                 if let SemOpKind::AllocPlace { place } = op.kind {
                     region.locals.insert(place);
                 }
@@ -118,6 +131,8 @@ pub(crate) fn plan(function: &SemFunction) -> Result<Plan, &'static str> {
                 region.values.insert(value.id);
             });
             match &block.terminator {
+                // Compiler-made bodies never nest in one another, so the
+                // first finish without an action is this body's.
                 SemTerminator::FinishDefer {
                     defer: done,
                     park: finished_park,
@@ -131,6 +146,16 @@ pub(crate) fn plan(function: &SemFunction) -> Result<Plan, &'static str> {
                 // Divergence is not escape: a body that calls a `Never`-typed
                 // function never returns control, so it owes no finish.
                 SemTerminator::Unreachable => diverged = true,
+                SemTerminator::Suspend {
+                    kind:
+                        crate::SuspendKind::StreamSend { park: false }
+                        | crate::SuspendKind::StreamNext { park: false },
+                    ..
+                } => {
+                    block
+                        .terminator
+                        .visit_successors(|edge| pending.push(edge.target));
+                }
                 SemTerminator::Return { .. }
                 | SemTerminator::ResumeUnwind { .. }
                 | SemTerminator::Trap { .. }
@@ -169,8 +194,16 @@ pub(crate) fn plan(function: &SemFunction) -> Result<Plan, &'static str> {
             false
         };
         used.retain(|place| !local_place(*place));
-        if used != registration.dependencies {
+        // An entry that runs nothing is a failure-only body skipped on a
+        // drain where no fault can be pending; the other entries name the
+        // dependencies.
+        if registration
+            .is_some_and(|registration| used != registration.dependencies && operations != 0)
+        {
             return Err("defer dependencies do not equal the body's free places");
+        }
+        for &member in &region.blocks {
+            plan.entries.entry(member).or_default().push(block.id);
         }
         plan.regions.insert(block.id, region);
     }
@@ -191,8 +224,10 @@ pub(crate) struct Schedule {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Frame {
-    pub defer: DeferId,
-    pub scope: DeferScopeId,
+    /// The source action this body runs, with its cleanup scope; none for a
+    /// compiler-made body, which pops no pending action.
+    pub defer: Option<DeferId>,
+    pub scope: Option<DeferScopeId>,
     pub park: FaultParkId,
     pub entry: BlockId,
     pub pending_base: usize,
@@ -234,10 +269,10 @@ impl Schedule {
     }
 
     pub fn register(&mut self, defer: DeferId, scope: DeferScopeId) -> Result<(), &'static str> {
-        if self.pending.contains(&defer) || self.active.iter().any(|f| f.defer == defer) {
+        if self.pending.contains(&defer) || self.active.iter().any(|f| f.defer == Some(defer)) {
             return Err("defer registration is already pending or active");
         }
-        if self.active.iter().any(|f| f.scope == scope) {
+        if self.active.iter().any(|f| f.scope == Some(scope)) {
             return Err("defer registration must use a nested scope while a body is active");
         }
         self.pending.push(defer);
@@ -245,25 +280,31 @@ impl Schedule {
     }
 
     pub fn enter(&mut self, frame: Frame) -> Result<(), &'static str> {
-        if self.pending.last() != Some(&frame.defer) {
-            return Err("defer entry must consume the pending top action");
-        }
         if self.active.iter().any(|f| f.park == frame.park) {
             return Err("defer entry would overwrite a live fault park");
         }
-        if self
-            .active
-            .last()
-            .is_some_and(|f| self.pending.len() <= f.pending_base)
-        {
-            return Err("defer body cannot enter an older action before finishing");
+        if frame.defer.is_some() {
+            if self.pending.last() != frame.defer.as_ref() {
+                return Err("defer entry must consume the pending top action");
+            }
+            if self
+                .active
+                .last()
+                .is_some_and(|f| self.pending.len() <= f.pending_base)
+            {
+                return Err("defer body cannot enter an older action before finishing");
+            }
+            self.pending.pop();
         }
-        self.pending.pop();
         self.active.push(frame);
         Ok(())
     }
 
-    pub fn finish(&mut self, defer: DeferId, park: FaultParkId) -> Result<Frame, &'static str> {
+    pub fn finish(
+        &mut self,
+        defer: Option<DeferId>,
+        park: FaultParkId,
+    ) -> Result<Frame, &'static str> {
         let frame = self
             .active
             .last()
@@ -278,25 +319,38 @@ impl Schedule {
     }
 }
 
-/// A direct call may recurse, but every reachable callee must have a body
-/// whose effects are known. Unknown callable and callback effects fail closed.
+/// Follow calls made during a defer, including callbacks reached through an
+/// ordinary callee. A checked synchronous callable type bounds open targets.
 pub(crate) fn verify_calls(
     module: &crate::SemModule,
     function: &SemFunction,
 ) -> Result<(), &'static str> {
-    fn callee_body(
-        module: &crate::SemModule,
-        callee: crate::CallableId,
-        seen: &mut BTreeSet<crate::CallableId>,
-    ) -> Result<(), &'static str> {
-        if !seen.insert(callee) {
-            return Ok(());
+    let plan = plan(function)?;
+    if plan.regions.is_empty() {
+        return Ok(());
+    }
+    let body_blocks: BTreeSet<_> = plan
+        .regions
+        .values()
+        .flat_map(|r| r.blocks.iter().copied())
+        .collect();
+    let mut callees = Vec::new();
+    let mut seen = BTreeSet::new();
+    let types = function.value_types();
+    for block in &function.blocks {
+        if body_blocks.contains(&block.id) {
+            deferred_callees(module, &block.terminator, &types, &mut callees)?;
         }
-        let body = module
-            .functions
-            .iter()
-            .find(|f| f.callable == callee)
+    }
+    let functions = module.function_index();
+    while let Some(callee) = callees.pop() {
+        if !seen.insert(callee) {
+            continue;
+        }
+        let body = functions
+            .function(callee)
             .ok_or("defer call has no proven non-suspending body")?;
+        let types = body.value_types();
         let mut pending = vec![body.entry];
         let mut visited = BTreeSet::new();
         while let Some(id) = pending.pop() {
@@ -307,78 +361,105 @@ pub(crate) fn verify_calls(
                 .blocks
                 .iter()
                 .find(|block| block.id == id)
-                .expect("verified block");
-            // Deferred invocation suppresses structural polls throughout its
-            // call chain; their cancellation exits cannot execute here.
+                .ok_or("defer call has no reachable block")?;
+            // Structural polls are suppressed throughout a deferred invocation.
             if let SemTerminator::Safepoint { resume, .. } = &block.terminator {
                 pending.push(resume.target);
             } else {
-                inspect(module, &block.terminator, seen)?;
+                deferred_callees(module, &block.terminator, &types, &mut callees)?;
                 block
                     .terminator
                     .visit_successors(|edge| pending.push(edge.target));
             }
         }
-        Ok(())
     }
+    Ok(())
+}
 
-    fn inspect(
-        module: &crate::SemModule,
-        term: &SemTerminator,
-        seen: &mut BTreeSet<crate::CallableId>,
-    ) -> Result<(), &'static str> {
-        match term {
-            SemTerminator::Call { callee, .. } => callee_body(module, *callee, seen)?,
-            SemTerminator::ValueCall { ty, capability, .. } => {
-                for callee in crate::value_capability_callees(module, ty, *capability)
-                    .map_err(|_| "defer value call has no proven selected capability")?
-                {
-                    callee_body(module, callee, seen)?;
-                }
-            }
-            // The module's tables are the closed set of erasures a trait
-            // object can hold, so a dispatch is proven by every body that
-            // fills its slot.
-            SemTerminator::DynCall { method, .. } => {
-                let fillers: Vec<_> = module
+fn deferred_callees(
+    module: &crate::SemModule,
+    term: &SemTerminator,
+    types: &BTreeMap<ValueId, &hew_types::ResolvedTy>,
+    callees: &mut Vec<crate::CallableId>,
+) -> Result<(), &'static str> {
+    let mut capability_callees = |ty, capability| -> Result<(), &'static str> {
+        callees.extend(
+            crate::value_capability_callees(module, ty, capability)
+                .map_err(|_| "defer value call has no proven selected capability")?,
+        );
+        Ok(())
+    };
+    match term {
+        SemTerminator::Call { callee, .. } => callees.push(*callee),
+        SemTerminator::ValueCall { ty, capability, .. } => capability_callees(ty, *capability)?,
+        SemTerminator::DynCall { method, .. } => {
+            callees.extend(
+                module
                     .vtables
                     .iter()
                     .flat_map(|table| &table.slots)
                     .filter(|slot| slot.method == *method)
-                    .map(|slot| slot.callee)
-                    .collect();
-                for callee in fillers {
-                    callee_body(module, callee, seen)?;
+                    .map(|slot| slot.callee),
+            );
+        }
+        SemTerminator::IndirectCall {
+            targets, callee, ..
+        } => {
+            let ty = types
+                .get(&callee.operand.value)
+                .ok_or("defer indirect call has no typed receiver")?;
+            callees.extend(targets.deferred_callees(ty)?);
+        }
+        SemTerminator::Suspend {
+            kind: crate::SuspendKind::StreamNext { park: false },
+            ..
+        } => {}
+        SemTerminator::Suspend {
+            kind: crate::SuspendKind::StreamSend { park: false },
+            inputs,
+            ..
+        } => {
+            let element = inputs
+                .get(1)
+                .and_then(|input| types.get(&input.operand.value))
+                .ok_or("defer send has no element type")?;
+            let (unbounded, cleanup) = crate::semantic_release_dependencies(module, element, None);
+            if unbounded {
+                return Err("defer send has unproven element release effects");
+            }
+            callees.extend(cleanup);
+        }
+        SemTerminator::Suspend { .. } => {
+            return Err("defer call has unproven or suspending effects")
+        }
+        SemTerminator::RtCall { family, args, .. } => {
+            let contract = family
+                .semantic_contract()
+                .ok_or("defer call has unproven or suspending effects")?;
+            if family.is_async_suspending().is_some() {
+                return Err("defer call has unproven or suspending effects");
+            }
+            if contract
+                .failures
+                .contains(&hew_types::RuntimeLogicalFailure::CallbackFault)
+            {
+                let capabilities = family.value_callback_capabilities();
+                let Some((_, [element, ..])) = args
+                    .first()
+                    .and_then(|arg| types.get(&arg.operand.value))
+                    .and_then(|ty| hew_types::runtime_call::collection_type_arguments(ty))
+                else {
+                    return Err("defer call has unproven or suspending effects");
+                };
+                if capabilities.is_empty() {
+                    return Err("defer call has unproven or suspending effects");
+                }
+                for capability in capabilities {
+                    capability_callees(element, *capability)?;
                 }
             }
-            SemTerminator::Suspend { .. } | SemTerminator::IndirectCall { .. } => {
-                return Err("defer call has unproven or suspending effects");
-            }
-            SemTerminator::RtCall { family, .. }
-                if family.is_async_suspending().is_some()
-                    || family.semantic_contract().is_none_or(|contract| {
-                        contract
-                            .failures
-                            .contains(&hew_types::RuntimeLogicalFailure::CallbackFault)
-                    }) =>
-            {
-                return Err("defer call has unproven or suspending effects");
-            }
-            _ => {}
         }
-        Ok(())
-    }
-    let plan = plan(function)?;
-    let body_blocks: BTreeSet<_> = plan
-        .regions
-        .values()
-        .flat_map(|r| r.blocks.iter().copied())
-        .collect();
-    let mut seen = BTreeSet::new();
-    for block in &function.blocks {
-        if body_blocks.contains(&block.id) {
-            inspect(module, &block.terminator, &mut seen)?;
-        }
+        _ => {}
     }
     Ok(())
 }

@@ -1,0 +1,20 @@
+trait Pick {
+    fn pick(self, _: i64, _: i64) -> i64;
+}
+
+type Fixed { value: i64; }
+
+impl Pick for Fixed {
+    fn pick(self, _: i64, _: i64) -> i64 { self.value }
+}
+
+fn ignore(_: i64, _: i64) -> i64 { 1 }
+
+fn apply(f: fn(i64, i64) -> i64) -> i64 { f(1, 2) }
+
+fn main() {
+    let closure = |_: i64, _: i64| 2;
+    println(ignore(1, 2) + closure(3, 4));
+    println(apply(|_, _| 5));
+    println(Fixed { value: 7 }.pick(1, 2));
+}

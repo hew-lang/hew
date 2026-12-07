@@ -312,7 +312,7 @@ impl CollectionTyCx {
 
 /// Map a checked receiver type to its `RuntimeCallFamily::IntMethod`/
 /// `IntArith` width, covering every integer width Hew has.
-fn int_method_width(ty: &Ty) -> Option<IntMethodWidth> {
+pub(super) fn int_method_width(ty: &Ty) -> Option<IntMethodWidth> {
     match ty {
         Ty::I8 => Some(IntMethodWidth::I8),
         Ty::I16 => Some(IntMethodWidth::I16),

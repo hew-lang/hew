@@ -1,0 +1,50 @@
+fn unsigned(value: u8) {}
+fn floating(value: f64) {}
+fn narrow(value: i8) {}
+
+fn patterns() {
+    let k = 5;
+    match Option.Some(k) {
+        .Some(300) => println("too large"),
+        .Some(-1) => println("negative"),
+        _ => {}
+    }
+    match (k, k) { (5, 300) => {}, _ => {} }
+    unsigned(k);
+}
+
+fn pattern_class() {
+    let k = 5;
+    floating(k);
+    match k { 5 => {}, _ => {} }
+}
+
+fn integer_only() -> f64 { 1 << 3 }
+
+fn mixed() {
+    let n = 7;
+    let result: f64 = n / 2;
+    println(n.count_ones());
+    println(result);
+}
+
+fn method_width() -> i64 {
+    let k = 127;
+    narrow(k);
+    k.saturating_add(1)
+}
+
+fn negation_width() -> i64 {
+    let k = -128;
+    narrow(k);
+    -k
+}
+
+fn main() {
+    patterns();
+    pattern_class();
+    println(integer_only());
+    mixed();
+    println(method_width());
+    println(negation_width());
+}

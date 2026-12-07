@@ -528,6 +528,9 @@ pub enum HirActorStateGuard {
 /// Lowered plain method on an actor (not a lifecycle hook).
 #[derive(Debug, Clone, PartialEq)]
 pub struct HirActorMethod {
+    /// The transitive fields required from the live state receiver. Synthesized
+    /// bodies without a source contract borrow the complete state.
+    pub state_inputs: Option<Vec<u32>>,
     pub declaration: DefId,
     /// The method's own type parameters. SIR requests one body per argument
     /// list its calls select.
@@ -1311,6 +1314,7 @@ impl HirExprKind {
                 optional(value, pending);
             }
             Self::Block(body)
+            | Self::CollectionLiteralBlock(body)
             | Self::Scope { body, .. }
             | Self::ForkBlock { body, .. }
             | Self::GenBlock { body, .. }
@@ -1320,9 +1324,6 @@ impl HirExprKind {
                 body,
                 ..
             }
-            | Self::ForRange {
-                range: value, body, ..
-            }
             | Self::ScopeDeadline {
                 duration: value,
                 body,
@@ -1330,6 +1331,13 @@ impl HirExprKind {
             } => {
                 take(value, pending);
                 block(body, pending);
+            }
+            Self::ForRange {
+                range, body, walks, ..
+            } => {
+                take(range, pending);
+                block(body, pending);
+                optional(walks, pending);
             }
             Self::If {
                 condition,
@@ -1761,6 +1769,10 @@ pub enum HirExprKind {
     /// lowers to this handle.
     ActorSelf,
     Block(HirBlock),
+    /// Compiler-synthesized collection literal (`Vec`, `bytes`, `HashSet`,
+    /// `HashMap`) lowered as one evaluation so element temporaries survive
+    /// until the enclosing evaluation ends in reverse creation order.
+    CollectionLiteralBlock(HirBlock),
     If {
         condition: Box<HirExpr>,
         then_expr: Box<HirExpr>,
@@ -2272,6 +2284,10 @@ pub enum HirExprKind {
         range: Box<HirExpr>,
         /// Loop body.
         body: HirBlock,
+        /// The collection place a `for x in place` walk lends elements with
+        /// no clone from. The loop holds it, so its body cannot mutate or
+        /// drain it.
+        walks: Option<Box<HirExpr>>,
     },
     /// `match scrutinee { arm; arm; ... }` — tag-dispatch over an enum-typed
     /// scrutinee. Produced exclusively from `Expr::Match` when the type
@@ -2538,6 +2554,11 @@ pub struct HirMatchArm {
     pub guard: Option<HirExpr>,
     /// Arm body expression. Evaluates only when this arm's predicate wins.
     pub body: HirExpr,
+    /// The selected arm takes the scrutinee's place: the match borrowed the
+    /// place to test it, and this arm binds a payload by value. The checker
+    /// decides it from the pattern's binding modes; lowering copies instead
+    /// for an instantiation whose bound payloads have a copy.
+    pub takes_scrutinee: bool,
     /// Source span of the arm (pattern through body).
     pub span: std::ops::Range<usize>,
 }
@@ -2768,6 +2789,7 @@ mod chain_tests {
             pattern_bindings: Vec::new(),
             guard: None,
             body,
+            takes_scrutinee: false,
             span: 0..1,
         }
     }

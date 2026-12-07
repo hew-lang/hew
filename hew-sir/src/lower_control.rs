@@ -3,9 +3,9 @@
 use crate::SirLoweringError;
 
 use super::{
-    require_type_facts, BlockArg, BlockId, Builder, CheckedFailure, Edge, HirExpr, MatchExit, OpId,
-    Operand, OwnKind, PendingBlock, Provenance, ResolvedTy, SemOp, SemOpKind, SemTerminator,
-    ValueDef, ValueId,
+    require_type_facts, BlockArg, BlockId, Builder, CheckedFailure, ControlState, Edge, HirExpr,
+    MatchExit, OpId, Operand, OwnKind, PendingBlock, Provenance, ResolvedTy, SemOp, SemOpKind,
+    SemTerminator, ValueDef, ValueId,
 };
 
 impl Builder<'_, '_> {
@@ -15,7 +15,10 @@ impl Builder<'_, '_> {
         then_expr: &HirExpr,
         else_expr: Option<&HirExpr>,
     ) -> Result<(), SirLoweringError> {
+        let live_before = self.owned_live.clone();
         let condition = self.lower_read_operand(condition, "if condition")?;
+        // The condition's temporaries end before the branch it chooses.
+        self.end_evaluation_temporaries(live_before)?;
         let then_block = self.new_block(Vec::new());
         let else_block = self.new_block(Vec::new());
         self.set_terminator(SemTerminator::Branch {
@@ -35,14 +38,14 @@ impl Builder<'_, '_> {
         self.branch_depth += 1;
         self.current = then_block;
         self.lower_discarded_expr(then_expr)?;
-        let then_state = self.is_open().then(|| self.control_state());
+        let then_state = self.end_arm_temporaries(&before)?;
 
         self.restore_control_state(&before);
         self.current = else_block;
         if let Some(else_expr) = else_expr {
             self.lower_discarded_expr(else_expr)?;
         }
-        let else_state = self.is_open().then(|| self.control_state());
+        let else_state = self.end_arm_temporaries(&before)?;
         self.branch_depth -= 1;
 
         match (then_state, else_state) {
@@ -60,6 +63,19 @@ impl Builder<'_, '_> {
         }
     }
 
+    /// A conditional path's temporaries end where it rejoins, so every
+    /// predecessor of the join holds the same owners.
+    fn end_arm_temporaries(
+        &mut self,
+        before: &ControlState,
+    ) -> Result<Option<ControlState>, SirLoweringError> {
+        if !self.is_open() {
+            return Ok(None);
+        }
+        self.destroy_live_since(&before.owned_live)?;
+        Ok(Some(self.control_state()))
+    }
+
     pub(super) fn lower_if(
         &mut self,
         whole: &HirExpr,
@@ -67,7 +83,10 @@ impl Builder<'_, '_> {
         then_expr: &HirExpr,
         else_expr: &HirExpr,
     ) -> Result<ValueId, SirLoweringError> {
+        let live_before = self.owned_live.clone();
         let condition = self.lower_read_operand(condition, "if condition")?;
+        // The condition's temporaries end before the branch it chooses.
+        self.end_evaluation_temporaries(live_before)?;
         let then_block = self.new_block(Vec::new());
         let else_block = self.new_block(Vec::new());
         let join_ty = self.ty(&whole.ty);
@@ -97,6 +116,16 @@ impl Builder<'_, '_> {
                     "non-divergent if branch does not produce its result",
                 ))?
                 .value;
+            // The result stays owned while the arm's temporaries end: a
+            // failing release must also release it.
+            let mut keep = before.owned_live.clone();
+            if let Some(ty) = self.owned_live.get(&value) {
+                keep.insert(value, ty.clone());
+            }
+            self.destroy_live_since(&keep)?;
+            if !self.is_open() {
+                continue;
+            }
             self.owned_live.remove(&value);
             exits.push(MatchExit {
                 state: self.control_state(),
@@ -126,11 +155,7 @@ impl Builder<'_, '_> {
         kind: SemOpKind,
     ) -> Result<ValueId, SirLoweringError> {
         if let SemOpKind::LoadTake { place } = &kind {
-            // Only a local or projected owner can carry a binding's loan; a
-            // capture or state place has no path here and none to end.
-            if let Ok((root, _)) = crate::projection::place_path(&self.places, *place) {
-                self.end_binding_loans_on(root)?;
-            }
+            self.end_binding_loans_on(*place)?;
         }
         let value = self.fresh_value();
         if *result_ty == crate::static_address_type()
@@ -187,7 +212,7 @@ impl Builder<'_, '_> {
         if op.results[0].own == OwnKind::Owned {
             self.owned_live.insert(value, result_ty.clone());
         }
-        self.current_block_mut().append_op(op)?;
+        self.append_op(op)?;
         self.ops += 1;
         Ok(value)
     }
@@ -316,8 +341,23 @@ impl Builder<'_, '_> {
 
     pub(super) fn new_block(&mut self, args: Vec<BlockArg>) -> BlockId {
         let id = BlockId(u32::try_from(self.blocks.len()).expect("SIR block count exceeds u32"));
+        for (index, arg) in args.iter().enumerate() {
+            self.value_sites
+                .insert(arg.value, super::ValueSite::Argument(id, index));
+        }
         self.blocks.push(PendingBlock::new(id, args));
         id
+    }
+
+    pub(super) fn append_op(&mut self, op: crate::SemOp) -> Result<(), SirLoweringError> {
+        self.track_place_operation(&op.kind)?;
+        let block = self.current;
+        let index = self.current_block().ops.len();
+        for (result, value) in op.results.iter().enumerate() {
+            self.value_sites
+                .insert(value.id, super::ValueSite::Result(block, index, result));
+        }
+        self.current_block_mut().append_op(op)
     }
     pub(super) fn current_block(&self) -> &PendingBlock {
         &self.blocks[self.current.0 as usize]
@@ -336,6 +376,11 @@ impl Builder<'_, '_> {
         let provenance = self
             .current_site
             .map_or(Provenance::Synthesized, Provenance::Site);
+        let current = self.current;
+        let sites = &mut self.value_sites;
+        term.visit_results(|result| {
+            sites.insert(result.id, super::ValueSite::Terminator(current));
+        });
         let block = self.current_block_mut();
         block.terminator_provenance = provenance;
         if block.terminator.is_some() {

@@ -16,6 +16,52 @@ fn check_source_with_stdlib(source: &str) -> TypeCheckOutput {
 }
 
 #[test]
+fn nonblocking_sends_in_defer_check_the_instantiated_payload_release() {
+    let source = r#"
+        import std.stream;
+        #[resource]
+        type Waiter { index: i64; }
+        impl Waiter { fn close(consume self) { sleep(1ms); } }
+        fn put<T>(output: Sink<T>, consume value: T) {
+            defer { let _ = output.try_send(value); }
+        }
+        fn main() {
+            let (output, _input): (Sink<Waiter>, Stream<Waiter>) = stream.pipe(2).expect("pipe");
+            put(output, Waiter { index: 1 });
+        }
+    "#;
+    let output = check_source_with_stdlib(source);
+    let [error] = output.errors.as_slice() else {
+        panic!("{:?}", output.errors)
+    };
+    assert_eq!(&source[error.span.clone()], "output.try_send(value)");
+    assert_eq!(error.kind, TypeErrorKind::InvalidOperation);
+}
+
+#[test]
+fn pipe_send_only_consumes_elements_without_an_available_copy() {
+    let source =
+        include_str!("../../../../tests/core-acceptance/cases/stream-send-consumes-on-failure.hew");
+    let output = check_source_with_stdlib(source);
+    assert_eq!(output.errors.len(), 2, "{:#?}", output.errors);
+    for (error, retry) in output
+        .errors
+        .iter()
+        .zip(["output.try_send(item)", "output.send(item);"])
+    {
+        assert_eq!(error.kind, TypeErrorKind::UseAfterMove);
+        assert_eq!(
+            error.span.start,
+            source.find(retry).unwrap() + retry.find("item").unwrap()
+        );
+        assert!(error.suggestions.is_empty(), "{error:?}");
+    }
+    let source = "fn duplicate<T: Clone>(consume value: T, sink: Sink<T>) { let _ = sink.send(value); let _ = sink.try_send(value); } fn main() {}";
+    let output = check_source_with_stdlib(source);
+    assert!(output.errors.is_empty(), "{:#?}", output.errors);
+}
+
+#[test]
 fn vec_index_admits_pipe_endpoints_as_interior_borrows() {
     let output = check_source_with_stdlib(include_str!(
         "../../../../tests/core-acceptance/cases/vector-pipe-borrowed-index.hew"
@@ -28,21 +74,32 @@ fn vec_index_admits_pipe_endpoints_as_interior_borrows() {
 }
 
 #[test]
-fn vec_fold_records_the_seed_first_pipeline_rewrite() {
-    let source = "fn main() { let numbers: Vec<i64> = [1, 2, 3]; let sum = numbers.fold(0, |a, x| a + x); println(sum); }";
+fn chained_vector_pipelines_carry_their_respective_source_snapshots() {
+    let source = r#"fn main() { let items = ["tea"]; let sum = items.map(|s| s.len()).fold(0, |a, x| a + x); println(sum); }"#;
     let output = check_source_with_stdlib(source);
     assert!(output.errors.is_empty(), "{:#?}", output.errors);
-
-    let call = "numbers.fold(0, |a, x| a + x)";
-    let start = source.find(call).expect("fold call in source");
-    let key = SpanKey::in_module(&(start..start + call.len()), 0);
-    assert!(matches!(
-        output.method_call_rewrites.get(&key),
-        Some(MethodCallRewrite::BuiltinVecHigherOrder {
-            op: VecHigherOrderOp::Fold,
-            ..
-        })
-    ));
+    for (call, expected_op, element) in [
+        ("items.map(|s| s.len())", VecHigherOrderOp::Map, "String"),
+        (
+            "items.map(|s| s.len()).fold(0, |a, x| a + x)",
+            VecHigherOrderOp::Fold,
+            "i64",
+        ),
+    ] {
+        let start = source.find(call).unwrap();
+        let key = SpanKey::in_module(&(start..start + call.len()), 0);
+        let Some(MethodCallRewrite::BuiltinVecHigherOrder {
+            op, source_clone, ..
+        }) = output.method_call_rewrites.get(&key)
+        else {
+            panic!("missing pipeline for {call}")
+        };
+        assert_eq!(*op, expected_op);
+        assert_eq!(
+            source_clone.type_args,
+            vec![TyPattern::Primitive(element.to_string())]
+        );
+    }
 }
 
 #[test]

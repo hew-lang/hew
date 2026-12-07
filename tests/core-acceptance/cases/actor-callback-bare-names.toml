@@ -1,0 +1,10 @@
+[[case]]
+id = "actor-callback-bare-names"
+intent = "A callback's bare callee names the actor method over a module function and a local over the method, including inside a method the callback calls."
+source = "cases/actor-callback-bare-names.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "6\n200\n12\n4\n"
+exit = 0

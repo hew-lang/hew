@@ -39,6 +39,8 @@ impl<'a> InstanceService<'a> {
             callable_specializations: Vec::new(),
             callable_demands: BTreeMap::new(),
             callable_coercions: BTreeSet::new(),
+            loop_headers: HashMap::new(),
+            loop_header_widened: false,
             vtables: Vec::new(),
             vtables_by_erasure: HashMap::new(),
             offloads: Vec::new(),
@@ -1179,15 +1181,22 @@ impl<'a> InstanceService<'a> {
         &mut self,
         callable: CallableId,
     ) -> Result<SemFunction, SirLoweringError> {
-        let input = self.input_for_callable(callable)?;
-        Builder::new(
-            input.function,
-            input.callable,
-            input.substitution,
-            &input.source,
-            self,
-        )?
-        .lower(input.source)
+        loop {
+            let input = self.input_for_callable(callable)?;
+            let result = Builder::new(
+                input.function,
+                input.callable,
+                input.substitution,
+                &input.source,
+                self,
+            )?
+            .lower(input.source);
+            // A loop header that a back edge widened is lowered again from
+            // the joined state; the seat lattice is finite, so this settles.
+            if !std::mem::take(&mut self.loop_header_widened) {
+                return result;
+            }
+        }
     }
 
     pub(super) fn record_callable_result(
@@ -1204,17 +1213,10 @@ impl<'a> InstanceService<'a> {
             }
             Err(reason) => {
                 self.states[index] = CallableState::Failed;
-                // Body lowering has no span of its own to report (#3384): the
-                // typed failure is built deep inside `Builder`,
-                // with no source location threaded alongside it. The
-                // declaring function's own span is the coarsest attribution
-                // available without threading a span through every fallible
-                // lowering step, so it stands in as the diagnostic's span.
-                //
-                // A byte range only ever indexes the file it was parsed from,
-                // so the span travels with that file's origin and is rendered
-                // against it. A function of unknown origin stays spanless
-                // rather than render a caret against unrelated text.
+                // An ownership refusal carries the source step it refused.
+                // Any other failure is attributed to the declaring function.
+                // A byte range only indexes the file it was parsed from, so
+                // the status names that file's unit with it.
                 //
                 // `SemCallable::source_origin` is the one authority for that
                 // fact — every callable (direct, generic, closure, actor
@@ -1228,18 +1230,24 @@ impl<'a> InstanceService<'a> {
                 // when declared in the root file. Trust the stored fact
                 // instead of reconstructing it from a table that does not
                 // cover every callable shape.
-                let site = self
+                let source = self
                     .callable(callable)
                     .map(|meta| meta.source_origin.clone())
-                    .filter(|source| *source != FunctionSourceOrigin::Unknown)
-                    .and_then(|source| {
-                        let input = self.input_for_callable(callable).ok()?;
-                        Some(crate::SourceSite {
-                            span: input.function.span.clone(),
-                            source,
-                        })
-                    });
-                self.statuses[index] = Some(SirLoweringStatus::Failed { reason, site });
+                    .unwrap_or_default();
+                let span = match &reason {
+                    SirLoweringError::Ownership {
+                        span: Some(span), ..
+                    } => Some(span.clone()),
+                    _ => self
+                        .input_for_callable(callable)
+                        .ok()
+                        .map(|input| input.function.span.clone()),
+                };
+                self.statuses[index] = Some(SirLoweringStatus::Failed {
+                    reason,
+                    span,
+                    source,
+                });
             }
         }
     }
@@ -1921,13 +1929,8 @@ impl<'a> InstanceService<'a> {
             SirLoweringStatus::NotReached,
             |reason| SirLoweringStatus::Failed {
                 reason: reason.clone(),
-                // Located in its own file, as at the body-lowering site above.
-                site: Some(function_source_origin(self.module, function))
-                    .filter(|source| *source != FunctionSourceOrigin::Unknown)
-                    .map(|source| crate::SourceSite {
-                        span: function.span.clone(),
-                        source,
-                    }),
+                span: Some(function.span.clone()),
+                source: function_source_origin(self.module, function),
             },
         )
     }

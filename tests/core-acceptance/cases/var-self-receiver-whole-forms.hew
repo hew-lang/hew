@@ -1,4 +1,4 @@
-// A418: a failing var self method hands its receiver back whole. Replacing a
+// A failing var self method hands its receiver back whole. Replacing a
 // field before anything that can fail, take() on an Option field and in-place
 // updates keep the receiver whole; each resource closes once. Operations that
 // cannot fail, such as a collection or string length, may run while a field is

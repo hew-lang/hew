@@ -1,0 +1,39 @@
+fn price(x: i64) -> i64 { x * 100 }
+
+fn apply(f: fn(i64) -> i64, n: i64) -> i64 { f(n) }
+
+actor Shop {
+    var rate: i64 = 3;
+
+    fn price(x: i64) -> i64 { x * rate }
+
+    fn bump(x: i64) -> i64 {
+        rate += x;
+        rate
+    }
+
+    fn quote(x: i64) -> i64 {
+        let bump = |y: i64| y + 1;
+        bump(x) * rate
+    }
+
+    receive fn helper_over_module() -> i64 {
+        apply(|x| price(x), 2)
+    }
+
+    receive fn local_over_helper() -> i64 {
+        let bump = |x: i64| x + 1;
+        apply(|x| bump(x) + quote(x), 2)
+    }
+
+    receive fn raise() -> i64 { bump(1) }
+}
+
+fn main() {
+    let shop = spawn Shop;
+    println(shop.helper_over_module().expect("helper"));
+    println(price(2));
+    println(shop.local_over_helper().expect("local"));
+    println(shop.raise().expect("raise"));
+    stop(shop);
+}

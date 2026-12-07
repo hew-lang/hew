@@ -4,6 +4,19 @@
 )]
 use super::*;
 
+pub(super) fn numeric_mismatch(actual: &Ty, expected: &Ty, span: &Span) -> TypeError {
+    let from = actual.user_facing().to_string();
+    let to = expected.user_facing().to_string();
+    TypeError::new(
+        TypeErrorKind::Mismatch {
+            actual: from.clone(),
+            expected: to.clone(),
+        },
+        span.clone(),
+        format!("cannot implicitly convert `{from}` to `{to}`; use an explicit `as {to}` cast"),
+    )
+}
+
 /// Resolve the common integer type for two operands, or `None` when they cannot
 /// implicitly combine.
 ///
@@ -408,7 +421,7 @@ impl Checker {
         if self.callable_erasure_loses_obligation(&expected_resolved, &actual_resolved) {
             return false;
         }
-        crate::unify::coerce(&mut self.subst, &expected_resolved, &actual_resolved).is_ok()
+        self.relate_in_scope(&expected_resolved, &actual_resolved)
     }
 
     /// Run invariant unification against an isolated substitution.
@@ -432,11 +445,55 @@ impl Checker {
         }
     }
 
-    /// Coerce `actual` into `expected`; a closure or named function entering a
-    /// written callable type owes that type its suspension contract.
+    /// Ordinary unification needs the declaration's `Num` evidence when an
+    /// open integer meets a parameter, even inside an invariant aggregate.
+    pub(super) fn relate_in_scope(&mut self, expected: &Ty, actual: &Ty) -> bool {
+        self.relate_under_bounds(expected, actual, &|_, _| false)
+    }
+
+    fn relate_under_bounds(
+        &mut self,
+        expected: &Ty,
+        actual: &Ty,
+        defer_width: &dyn Fn(&Ty, &Ty) -> bool,
+    ) -> bool {
+        if (expected.contains_open_literal() && actual.has_type_parameters())
+            || (actual.contains_open_literal() && expected.has_type_parameters())
+        {
+            let mut trial = self.subst.snapshot();
+            if crate::unify::coerce_in_scope(
+                &mut trial,
+                expected,
+                actual,
+                &|ty| self.is_numeric_parameter(ty),
+                defer_width,
+            )
+            .is_ok()
+            {
+                self.subst = trial;
+                return true;
+            }
+            return false;
+        }
+        crate::unify::coerce_in_scope(&mut self.subst, expected, actual, &|_| false, defer_width)
+            .is_ok()
+    }
+
+    /// A scalar width discovered anywhere in an aggregate belongs to the
+    /// expression that required it. Publish its constraints only when the
+    /// complete structural and callable relation succeeds.
     fn coerce_with_obligations(&mut self, expected: &Ty, actual: &Ty, span: &Span) -> bool {
-        let coerced = crate::unify::coerce(&mut self.subst, expected, actual).is_ok();
+        let requirements = std::cell::RefCell::new(Vec::new());
+        let coerced = self.relate_under_bounds(expected, actual, &|literal, width| {
+            requirements
+                .borrow_mut()
+                .push((literal.clone(), width.clone()));
+            true
+        });
         if coerced {
+            for (literal, width) in requirements.into_inner() {
+                self.require_literal_width(literal, width, span);
+            }
             self.record_suspension_obligations(expected, actual, span);
         }
         coerced
@@ -474,9 +531,6 @@ impl Checker {
         let actual_projected = self.normalize_for_use(actual);
         let expected = &expected_projected;
         let actual = &actual_projected;
-        if self.convert_integer_result(expected, actual, span) {
-            return;
-        }
         if self.specialize_callable_value(expected, actual, span) {
             return;
         }
@@ -501,11 +555,13 @@ impl Checker {
         // with `E_TRAIT_NOT_OBJECT_SAFE` (v0.5 predicate: no generic methods, no
         // `Self`-returning methods).
         if let Ty::TraitObject { traits } = &expected_resolved {
-            let defaulted_concrete = actual_resolved.materialize_literal_defaults();
-            if concrete_type_name_for_dyn(&defaulted_concrete).is_some()
-                && self.try_record_dyn_trait_coercion(traits, &defaulted_concrete, span)
+            if self.defer_literal_conversion(
+                ConversionSite::Dyn,
+                &actual_resolved,
+                &expected_resolved,
+                span,
+            ) || self.try_record_dyn_trait_coercion(traits, &actual_resolved, span)
             {
-                self.commit_literal_defaults(&actual_resolved);
                 return;
             }
         }
@@ -577,22 +633,12 @@ impl Checker {
                 }
             }
         }
-        // A numeric mismatch names both types and the cast that converts
-        // between them. No numeric conversion is implicit, widening included.
-        if expected_resolved.is_numeric() && actual_resolved.is_numeric() {
-            self.report_error(
-                TypeErrorKind::Mismatch {
-                    expected: expected_resolved.user_facing().to_string(),
-                    actual: actual_resolved.user_facing().to_string(),
-                },
-                span,
-                format!(
-                    "cannot implicitly convert `{}` to `{}`; use an explicit `as {}` cast",
-                    actual_resolved.user_facing(),
-                    expected_resolved.user_facing(),
-                    expected_resolved.user_facing(),
-                ),
-            );
+        if (expected_resolved.is_numeric() || self.is_numeric_parameter(&expected_resolved))
+            && (actual_resolved.is_numeric() || self.is_numeric_parameter(&actual_resolved))
+        {
+            let mut error = numeric_mismatch(&actual_resolved, &expected_resolved, span);
+            error.source_module = self.current_diagnostic_source_module();
+            self.errors.push(error);
             return;
         }
         self.report_type_mismatch(&expected_resolved, &actual_resolved, span);
@@ -759,6 +805,11 @@ impl Checker {
         concrete_type: &Ty,
         span: &Span,
     ) -> Option<DynCoercion> {
+        if concrete_type.canonical_lowering_name().is_none()
+            && !matches!(concrete_type, Ty::Named { .. })
+        {
+            return None;
+        }
         // How the concrete type satisfies each bound. Bail if any bound is
         // unsatisfied or not object-safe.
         let mut structural_by_bound = Vec::with_capacity(traits.len());
@@ -788,12 +839,26 @@ impl Checker {
 }
 
 /// The two places an error leaves a function (D547).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum FailureEdge {
     /// A postfix `?` on a `Result`.
     Try,
     /// `return error e`.
     ReturnError,
+}
+
+/// A single expression can propagate an error and erase its success value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum ConversionSite {
+    Dyn,
+    Failure(FailureEdge),
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct DeferredLiteralConversion {
+    source: Ty,
+    target: Ty,
+    scope: super::types::ElaborationScope,
 }
 
 impl FailureEdge {
@@ -806,6 +871,71 @@ impl FailureEdge {
 }
 
 impl Checker {
+    fn defer_literal_conversion(
+        &mut self,
+        kind: ConversionSite,
+        source: &Ty,
+        target: &Ty,
+        span: &Span,
+    ) -> bool {
+        let key = (SpanKey::in_module(span, self.current_module_idx), kind);
+        // A collection or generic return can still hold an inference variable
+        // that will be bound to a literal by a later use.
+        if !source.contains_open_literal() && !source.has_inference_var() {
+            self.deferred_literal_conversions.remove(&key);
+            return false;
+        }
+        self.deferred_literal_conversions.insert(
+            key,
+            DeferredLiteralConversion {
+                source: source.clone(),
+                target: target.clone(),
+                scope: super::types::ElaborationScope::capture(self),
+            },
+        );
+        true
+    }
+
+    pub(super) fn has_dyn_erasure(&self, site: &SpanKey) -> bool {
+        self.dyn_trait_coercions.contains_key(site)
+            || self
+                .deferred_literal_conversions
+                .contains_key(&(site.clone(), ConversionSite::Dyn))
+    }
+
+    /// The target shape was already checked at the expression. Select its
+    /// conversion with the settled source type before solving slot effects.
+    pub(super) fn finish_literal_conversions(&mut self) {
+        for ((site, kind), pending) in std::mem::take(&mut self.deferred_literal_conversions) {
+            pending.scope.with_checker(self, |checker| {
+                let start = checker.errors.len();
+                let span = site.start..site.end;
+                let source = checker
+                    .normalize_for_use(&pending.source)
+                    .materialize_literal_defaults();
+                let target = checker
+                    .normalize_for_use(&pending.target)
+                    .materialize_literal_defaults();
+                match kind {
+                    ConversionSite::Dyn => {
+                        if let Ty::TraitObject { traits } = &target {
+                            if !checker.try_record_dyn_trait_coercion(traits, &source, &span)
+                                && checker.errors.len() == start
+                            {
+                                checker.report_type_mismatch(&target, &source, &span);
+                            }
+                        }
+                    }
+                    ConversionSite::Failure(edge) => {
+                        if !checker.same_error_type(&source, &target, &span) {
+                            checker.convert_distinct_error(edge, &source, &target, &span);
+                        }
+                    }
+                }
+            });
+        }
+    }
+
     /// Publish `impl From<Source> for receiver` when `owner` is the prelude
     /// `From` trait. Registration may visit one impl through several routes;
     /// the method identity keeps a single row.
@@ -884,40 +1014,55 @@ impl Checker {
     ) -> bool {
         let source = self.subst.resolve(source);
         let target = self.subst.resolve(target);
+        self.same_error_type(&source, &target, span)
+            || self.defer_literal_conversion(ConversionSite::Failure(edge), &source, &target, span)
+            || self.convert_distinct_error(edge, &source, &target, span)
+    }
+
+    fn same_error_type(&mut self, source: &Ty, target: &Ty, span: &Span) -> bool {
         if matches!(source, Ty::Error) || matches!(target, Ty::Error) {
             return true;
         }
         let snapshot = self.subst.snapshot();
-        let conversion = if self.try_unify_with_owner_identity(&target, &source) {
-            Some(ErrorConversion::Same)
+        if self.try_unify_with_owner_identity(target, source) {
+            self.error_conversions.insert(
+                SpanKey::in_module(span, self.current_module_idx),
+                ErrorConversion::Same,
+            );
+            return true;
+        }
+        self.subst.restore(snapshot);
+        false
+    }
+
+    fn convert_distinct_error(
+        &mut self,
+        edge: FailureEdge,
+        source: &Ty,
+        target: &Ty,
+        span: &Span,
+    ) -> bool {
+        let conversion = if let Ty::TraitObject { traits } = target {
+            self.build_dyn_trait_coercion(traits, source, span)
+                .map(|coercion| ErrorConversion::Erase(Box::new(coercion)))
         } else {
-            self.subst.restore(snapshot);
-            if let Ty::TraitObject { traits } = &target {
-                let concrete = source.materialize_literal_defaults();
-                concrete_type_name_for_dyn(&concrete)
-                    .and_then(|_| self.build_dyn_trait_coercion(traits, &concrete, span))
-                    .map(|coercion| ErrorConversion::Erase(Box::new(coercion)))
-            } else {
-                self.declared_from_impl(&target, &source)
-                    .map(|(method, type_args)| {
-                        // The edge calls the impl method; a generic impl's
-                        // arguments are this call's type arguments.
-                        self.record_concrete_call_type_args(span, &type_args);
-                        ErrorConversion::From { method }
-                    })
-            }
+            self.declared_from_impl(target, source)
+                .map(|(method, type_args)| {
+                    self.record_concrete_call_type_args(span, &type_args);
+                    ErrorConversion::From { method }
+                })
         };
         // An enum with exactly one variant carrying the error alone wraps it;
         // two such variants have no single meaning and refuse.
         let conversion = match conversion {
             Some(conversion) => Some(conversion),
-            None => match self.single_payload_variant(&target, &source) {
+            None => match self.single_payload_variant(target, source) {
                 Ok(index) => index.map(|index| ErrorConversion::Variant { index }),
                 Err(candidates) => {
                     self.report_ambiguous_variant_conversion(
                         edge,
-                        &source,
-                        &target,
+                        source,
+                        target,
                         &candidates,
                         span,
                     );
@@ -928,21 +1073,18 @@ impl Checker {
         // A binder bounded `F: From<E>` converts through the bound; each
         // instantiation of `F` supplies the impl.
         let conversion = conversion.or_else(|| {
-            Self::bare_param(&target)
-                .and_then(|param| self.binder_from_conversion(param, &source))
+            Self::bare_param(target)
+                .and_then(|param| self.binder_from_conversion(param, source))
                 .map(ErrorConversion::Binder)
         });
         if let Some(conversion) = conversion {
-            if !matches!(conversion, ErrorConversion::Same) {
-                self.commit_literal_defaults(&source);
-            }
             self.error_conversions.insert(
                 SpanKey::in_module(span, self.current_module_idx),
                 conversion,
             );
             return true;
         }
-        self.report_error_no_conversion(edge, &source, &target, span);
+        self.report_error_no_conversion(edge, source, target, span);
         false
     }
 
@@ -1225,25 +1367,6 @@ pub(super) fn open_type_params(
         }
     }
     ty.map_children_pub(&|child| open_type_params(child, opened))
-}
-
-/// Map a resolved concrete `Ty` to the type-name string used by the impl
-/// registries (`trait_impls_set`, `primitive_trait_impls`). Returns `None`
-/// for types that cannot appear as the receiver of a trait impl visible to
-/// the dyn-coercion path (function types, tuples, unresolved variables).
-fn concrete_type_name_for_dyn(ty: &Ty) -> Option<String> {
-    // Default unresolved numeric literals (`<int literal>`/`<float literal>`)
-    // to their concrete kinds so a coercion site sees the same key the impl
-    // registries use (e.g. `42 → dyn Display` looks up `("i64", "Display")`).
-    let defaulted = ty.materialize_literal_defaults();
-    if let Some(canonical) = defaulted.canonical_lowering_name() {
-        return Some(canonical.to_string());
-    }
-    if let Ty::Named { head, .. } = &defaulted {
-        let name = head.registry_key();
-        return Some(name.to_string());
-    }
-    None
 }
 
 /// Conservative AST predicate: does this type expression mention `Self`

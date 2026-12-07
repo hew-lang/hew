@@ -1394,6 +1394,12 @@ const schema19 = {
           type: "string",
         },
         {
+          const: "Fmod",
+          description:
+            "Libm-only, like `Log1p`: codegen calls `fmod` directly. The result\ntakes the dividend's sign.",
+          type: "string",
+        },
+        {
           const: "Powi",
           description:
             "`x.powi(n)`: `llvm.powi.f64.i32`. `n` is `i32` — LLVM's `powi` overload\nis parameterized on a fixed integer width and does not generalize to\n`i64`; widening `n` to `i64` in source would silently truncate at the\ncall site instead of at the declared signature.",
@@ -5707,13 +5713,15 @@ const schema19 = {
           type: "object",
         },
         {
+          description:
+            "`defer` is null for a compiler-made body, such as a receiver handback.",
           properties: {
             body: { $ref: "#/$defs/Edge" },
             defer: {
               format: "uint32",
               maximum: 4294967295,
               minimum: 0,
-              type: "integer",
+              type: ["integer", "null"],
             },
             op: { const: "enter_defer", type: "string" },
             park: {
@@ -5723,7 +5731,7 @@ const schema19 = {
               type: "integer",
             },
           },
-          required: ["op", "defer", "park", "body"],
+          required: ["op", "park", "body"],
           type: "object",
         },
         {
@@ -5732,7 +5740,7 @@ const schema19 = {
               format: "uint32",
               maximum: 4294967295,
               minimum: 0,
-              type: "integer",
+              type: ["integer", "null"],
             },
             next: { $ref: "#/$defs/Edge" },
             op: { const: "finish_defer", type: "string" },
@@ -5743,7 +5751,7 @@ const schema19 = {
               type: "integer",
             },
           },
-          required: ["op", "defer", "park", "next"],
+          required: ["op", "park", "next"],
           type: "object",
         },
         {
@@ -27636,13 +27644,15 @@ const schema48 = {
       type: "object",
     },
     {
+      description:
+        "`defer` is null for a compiler-made body, such as a receiver handback.",
       properties: {
         body: { $ref: "#/$defs/Edge" },
         defer: {
           format: "uint32",
           maximum: 4294967295,
           minimum: 0,
-          type: "integer",
+          type: ["integer", "null"],
         },
         op: { const: "enter_defer", type: "string" },
         park: {
@@ -27652,7 +27662,7 @@ const schema48 = {
           type: "integer",
         },
       },
-      required: ["op", "defer", "park", "body"],
+      required: ["op", "park", "body"],
       type: "object",
     },
     {
@@ -27661,7 +27671,7 @@ const schema48 = {
           format: "uint32",
           maximum: 4294967295,
           minimum: 0,
-          type: "integer",
+          type: ["integer", "null"],
         },
         next: { $ref: "#/$defs/Edge" },
         op: { const: "finish_defer", type: "string" },
@@ -27672,7 +27682,7 @@ const schema48 = {
           type: "integer",
         },
       },
-      required: ["op", "defer", "park", "next"],
+      required: ["op", "park", "next"],
       type: "object",
     },
     {
@@ -43471,7 +43481,6 @@ function validate113(
                 let missing21;
                 if (
                   (data.op === undefined && (missing21 = "op")) ||
-                  (data.defer === undefined && (missing21 = "defer")) ||
                   (data.park === undefined && (missing21 = "park")) ||
                   (data.body === undefined && (missing21 = "body"))
                 ) {
@@ -43518,15 +43527,18 @@ function validate113(
                           !(data145 % 1) &&
                           !isNaN(data145) &&
                           isFinite(data145)
-                        )
+                        ) &&
+                        data145 !== null
                       ) {
                         validate113.errors = [
                           {
                             instancePath: instancePath + "/defer",
                             schemaPath: "#/oneOf/21/properties/defer/type",
                             keyword: "type",
-                            params: { type: "integer" },
-                            message: "must be integer",
+                            params: {
+                              type: schema48.oneOf[21].properties.defer.type,
+                            },
+                            message: "must be integer,null",
                           },
                         ];
                         return false;
@@ -43693,7 +43705,6 @@ function validate113(
                 let missing22;
                 if (
                   (data.op === undefined && (missing22 = "op")) ||
-                  (data.defer === undefined && (missing22 = "defer")) ||
                   (data.park === undefined && (missing22 = "park")) ||
                   (data.next === undefined && (missing22 = "next"))
                 ) {
@@ -43718,15 +43729,18 @@ function validate113(
                         !(data148 % 1) &&
                         !isNaN(data148) &&
                         isFinite(data148)
-                      )
+                      ) &&
+                      data148 !== null
                     ) {
                       validate113.errors = [
                         {
                           instancePath: instancePath + "/defer",
                           schemaPath: "#/oneOf/22/properties/defer/type",
                           keyword: "type",
-                          params: { type: "integer" },
-                          message: "must be integer",
+                          params: {
+                            type: schema48.oneOf[22].properties.defer.type,
+                          },
+                          message: "must be integer,null",
                         },
                       ];
                       return false;
@@ -57572,6 +57586,12 @@ const schema91 = {
       type: "string",
     },
     {
+      const: "Fmod",
+      description:
+        "Libm-only, like `Log1p`: codegen calls `fmod` directly. The result\ntakes the dividend's sign.",
+      type: "string",
+    },
+    {
       const: "Powi",
       description:
         "`x.powi(n)`: `llvm.powi.f64.i32`. `n` is `i32` — LLVM's `powi` overload\nis parameterized on a fixed integer width and does not generalize to\n`i64`; widening `n` to `i64` in source would silently truncate at the\ncall site instead of at the declared signature.",
@@ -57851,12 +57871,12 @@ function validate283(
             }
             errors++;
           }
-          if ("Powi" !== data) {
+          if ("Fmod" !== data) {
             const err11 = {
               instancePath,
               schemaPath: "#/oneOf/5/const",
               keyword: "const",
-              params: { allowedValue: "Powi" },
+              params: { allowedValue: "Fmod" },
               message: "must be equal to constant",
             };
             if (vErrors === null) {
@@ -57891,12 +57911,12 @@ function validate283(
               }
               errors++;
             }
-            if ("FromBits" !== data) {
+            if ("Powi" !== data) {
               const err13 = {
                 instancePath,
                 schemaPath: "#/oneOf/6/const",
                 keyword: "const",
-                params: { allowedValue: "FromBits" },
+                params: { allowedValue: "Powi" },
                 message: "must be equal to constant",
               };
               if (vErrors === null) {
@@ -57915,6 +57935,47 @@ function validate283(
                 valid0 = true;
                 passing0 = 6;
               }
+              const _errs15 = errors;
+              if (typeof data !== "string") {
+                const err14 = {
+                  instancePath,
+                  schemaPath: "#/oneOf/7/type",
+                  keyword: "type",
+                  params: { type: "string" },
+                  message: "must be string",
+                };
+                if (vErrors === null) {
+                  vErrors = [err14];
+                } else {
+                  vErrors.push(err14);
+                }
+                errors++;
+              }
+              if ("FromBits" !== data) {
+                const err15 = {
+                  instancePath,
+                  schemaPath: "#/oneOf/7/const",
+                  keyword: "const",
+                  params: { allowedValue: "FromBits" },
+                  message: "must be equal to constant",
+                };
+                if (vErrors === null) {
+                  vErrors = [err15];
+                } else {
+                  vErrors.push(err15);
+                }
+                errors++;
+              }
+              var _valid0 = _errs15 === errors;
+              if (_valid0 && valid0) {
+                valid0 = false;
+                passing0 = [passing0, 7];
+              } else {
+                if (_valid0) {
+                  valid0 = true;
+                  passing0 = 7;
+                }
+              }
             }
           }
         }
@@ -57922,7 +57983,7 @@ function validate283(
     }
   }
   if (!valid0) {
-    const err14 = {
+    const err16 = {
       instancePath,
       schemaPath: "#/oneOf",
       keyword: "oneOf",
@@ -57930,9 +57991,9 @@ function validate283(
       message: "must match exactly one schema in oneOf",
     };
     if (vErrors === null) {
-      vErrors = [err14];
+      vErrors = [err16];
     } else {
-      vErrors.push(err14);
+      vErrors.push(err16);
     }
     errors++;
     validate283.errors = vErrors;

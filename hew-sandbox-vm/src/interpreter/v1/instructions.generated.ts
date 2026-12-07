@@ -426,6 +426,7 @@ export type MathIntrinsic =
   | "Expm1"
   | "Cbrt"
   | "Hypot"
+  | "Fmod"
   | "Fma"
   | "Trunc"
   | "Copysign"
@@ -1284,8 +1285,8 @@ export type TermV1 = { span?: SpanV1 | null | null } & (
   | { op: "checked_raise"; trap: TrapName; cleanup: Edge }
   | { op: "cleanup.dispatch"; normal: Edge; fault: Edge }
   | { op: "resume_unwind"; handback?: BoundaryOperand | null | null }
-  | { op: "enter_defer"; defer: number; park: number; body: Edge }
-  | { op: "finish_defer"; defer: number; park: number; next: Edge }
+  | { op: "enter_defer"; defer: number | null; park: number; body: Edge }
+  | { op: "finish_defer"; defer: number | null; park: number; next: Edge }
   | {
       op: "recover_fault";
       result_shape?: number | null | null;

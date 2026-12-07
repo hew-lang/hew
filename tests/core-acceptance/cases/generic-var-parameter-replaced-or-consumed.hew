@@ -1,0 +1,43 @@
+// A generic `var` parameter may be mutated when its instantiation copies, after
+// it is replaced whole, or when it is `consume var`, whatever its type.
+
+#[resource]
+type Conn {
+    id: i64;
+}
+
+impl Conn {
+    fn close(consume self) {
+        println(f"close {self.id}");
+    }
+}
+
+type Box<T> {
+    v: T;
+    n: i64;
+}
+
+fn bump<T>(var b: Box<T>) -> i64 {
+    b.n = b.n + 1;
+    b.n
+}
+
+fn swap<T>(var b: Box<T>, consume next: Box<T>) -> i64 {
+    b = next;
+    b.n = b.n + 1;
+    b.n
+}
+
+fn take<T>(consume var b: Box<T>) -> i64 {
+    b.n = b.n + 1;
+    b.n
+}
+
+fn main() {
+    println(bump(Box { v: 1, n: 1 }));
+    let c = Box { v: Conn { id: 3 }, n: 5 };
+    println(swap(c, Box { v: Conn { id: 4 }, n: 7 }));
+    println(c.n);
+    println(take(c));
+    println("end");
+}

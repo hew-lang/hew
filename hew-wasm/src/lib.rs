@@ -670,13 +670,19 @@ fn collect_semantic_diagnostics(
                 .map(frontend_diagnostic_to_wasm)
                 .collect()
         }
+        Err(hew_compile::SessionError::Refusals(refusals)) => {
+            hew_compile::refusals_to_frontend(refusals, sources)
+                .into_iter()
+                .map(frontend_diagnostic_to_wasm)
+                .collect()
+        }
         Err(error) => vec![WasmDiagnostic {
             source_hash: None,
             fixes: Vec::new(),
             severity: "error".to_string(),
             phase: "sir",
             message: error.to_string(),
-            span: WasmSpan { start: 0, end: 0 },
+            span: WasmSpan::from_span(&(0..0)),
             start_offset: 0,
             end_offset: 0,
             kind: "E_SIR_VERIFY".to_string(),
@@ -1014,7 +1020,7 @@ fn build_type_info(type_output: &hew_types::TypeCheckOutput) -> Vec<WasmTypeInfo
                 span,
                 start_offset: span.start,
                 end_offset: span.end,
-                type_name: ty.materialize_literal_defaults().user_facing().to_string(),
+                type_name: ty.user_facing().to_string(),
             }
         })
         .collect();

@@ -4,7 +4,9 @@ use super::branch_join::{BranchArmExit, BranchBody};
     reason = "submodules mirror the legacy check namespace during the split"
 )]
 use super::*;
+use crate::env::{DeferredAction, DeferredConflict, DeferredConflictKind, PlaceUse};
 use crate::BuiltinType;
+use std::sync::Arc;
 
 impl Checker {
     fn reject_deferred_loop_exit(&mut self, label: Option<&str>, span: &Span) -> bool {
@@ -26,52 +28,112 @@ impl Checker {
         escapes
     }
 
-    /// Re-synthesize deferred bodies at one materialization edge while keeping
-    /// only move-state diagnostics. Registration already owns ordinary typing
-    /// and lexical-resolution errors and every warning; replay exists solely
-    /// to apply the edge's current ownership state and to thread effects
-    /// through LIFO bodies.
-    fn recheck_materialized_defers(&mut self, defers: Vec<Spanned<Expr>>) {
-        for (body, span) in defers {
-            let error_mark = self.errors.len();
-            let warning_mark = self.warnings.len();
-            let previous = self
-                .deferred_body
-                .replace((self.loop_depth, self.loop_labels.len()));
-            self.synthesize(&body, &span);
-            self.deferred_body = previous;
-            self.warnings.truncate(warning_mark);
-            let replay_errors = self.errors.split_off(error_mark);
-            for error in replay_errors.into_iter().filter(|error| {
-                matches!(
-                    error.kind,
-                    TypeErrorKind::UseAfterMove | TypeErrorKind::UseAfterConsume
-                )
-            }) {
-                let duplicate = self.errors.iter().any(|existing| {
-                    existing.kind == error.kind
-                        && existing.span == error.span
-                        && existing.message == error.message
-                        && existing.notes == error.notes
-                        && existing.suggestions == error.suggestions
-                        && existing.source_module == error.source_module
-                });
-                if !duplicate {
-                    self.errors.push(error);
-                }
-            }
+    /// Run deferred actions at one exit, in runtime order, against the
+    /// exit's ownership state. Each action applies its effects for the
+    /// actions after it and for whatever the exit does next.
+    fn run_deferred_actions(&mut self, actions: &[Arc<DeferredAction>]) {
+        if actions.is_empty() {
+            return;
+        }
+        for conflict in self.env.run_deferred_actions(actions) {
+            self.report_deferred_conflict(conflict);
         }
     }
 
-    fn recheck_current_scope_defers(&mut self) {
-        self.recheck_materialized_defers(self.env.current_scope_defers());
+    /// Report a deferred body's use that an exit cannot satisfy, once per use.
+    fn report_deferred_conflict(&mut self, conflict: DeferredConflict) {
+        let DeferredConflict {
+            binding,
+            name,
+            ty,
+            span,
+            kind,
+        } = conflict;
+        let error = match kind {
+            DeferredConflictKind::Moved { moved_at } => {
+                // The deferred body's own help applies, as inside the body.
+                let previous = self
+                    .deferred_body
+                    .replace((self.loop_depth, self.loop_labels.len()));
+                let mut error = self.use_after_move_error(name.name.as_str(), &ty, &span);
+                self.deferred_body = previous;
+                if let Some(moved_at) = moved_at {
+                    error = error.with_note(moved_at, "value was consumed here");
+                }
+                error
+            }
+            DeferredConflictKind::Place {
+                path,
+                conflict,
+                moved_path,
+                moved_at,
+            } => self
+                .place_use_after_move_error(name, &path, conflict, &moved_path, &span)
+                .with_note(moved_at, "value was consumed here"),
+            DeferredConflictKind::Released {
+                by: PlaceUse::Release,
+                released_at,
+            } => self.closed_twice_error(name, &span, released_at),
+            DeferredConflictKind::Released { released_at, .. } => {
+                self.consume_released_error(name, &span, released_at)
+            }
+            DeferredConflictKind::ActorInput {
+                method,
+                moved_path,
+                moved_at,
+            } => {
+                self.report_actor_input_hole(method, binding, &moved_path, moved_at, &span);
+                return;
+            }
+        };
+        if !self
+            .errors
+            .iter()
+            .any(|existing| existing.kind == error.kind && existing.span == error.span)
+        {
+            self.errors.push(error);
+        }
     }
 
-    pub(super) fn recheck_return_edge_defers(&mut self) {
-        self.recheck_materialized_defers(self.env.return_edge_defers());
+    /// Mark `root` moved. Whether a failure can find it empty is decided
+    /// by SIR, which knows which steps can fail.
+    pub(in crate::check) fn move_binding(&mut self, root: Ident, span: &Span) {
+        self.env.mark_moved(root, span.clone());
     }
 
-    fn recheck_loop_edge_defers(&mut self, label: Option<&str>, span: &Span) {
+    /// Mark the strict sub-place `root.path` moved; see [`Self::move_binding`].
+    pub(in crate::check) fn move_place(
+        &mut self,
+        root: Ident,
+        path: crate::env::PlacePath,
+        span: &Span,
+    ) {
+        self.env.mark_place_moved(root, path, span.clone());
+    }
+
+    fn run_current_scope_defers(&mut self) {
+        self.run_deferred_actions(&self.env.current_scope_defers());
+    }
+
+    /// Run the defers a return runs; `failure` marks a failure edge
+    /// (`return error`, `?` on a `Result`), which also runs `defer err`.
+    pub(super) fn run_return_edge_defers(&mut self, failure: bool) {
+        self.run_deferred_actions(&self.env.return_edge_defers(failure));
+    }
+
+    /// An unsuccessful `?` leaves this callable after running its defers.
+    /// Preserve the successful edge's state for the statements that follow.
+    pub(super) fn check_propagating_actor_exit(&mut self, span: &Span, failure: bool) {
+        if !self.reports_actor_state_at_exit() {
+            return;
+        }
+        let ownership = self.env.ownership_snapshot();
+        self.run_return_edge_defers(failure);
+        self.report_actor_state_holes(Some(span));
+        self.env.restore_ownership(&ownership);
+    }
+
+    fn run_loop_edge_defers(&mut self, label: Option<&str>, span: &Span) {
         let Some(defers) = self.env.loop_edge_defers(label) else {
             self.errors.push(
                 TypeError::new(
@@ -85,7 +147,7 @@ impl Checker {
             );
             return;
         };
-        self.recheck_materialized_defers(defers);
+        self.run_deferred_actions(&defers);
     }
 
     /// Check a `break` or `continue`: it must sit in a loop, and a label must
@@ -122,7 +184,7 @@ impl Checker {
                 return;
             }
         }
-        self.recheck_loop_edge_defers(label_name, span);
+        self.run_loop_edge_defers(label_name, span);
         self.env.record_loop_exit(label_name, edge);
     }
 
@@ -184,6 +246,19 @@ impl Checker {
             )
         {
             return resolved_expected;
+        }
+        // The local exposes the widths in its annotation, even while the
+        // initializer's literal slots are waiting for other uses. Apply the
+        // annotation to a local copy to retain nested generator producers and
+        // other refinements carried by the value.
+        if actual.has_inference_var() || actual.contains_open_literal() {
+            let resolved = self.subst.resolve(&actual);
+            if resolved.contains_open_literal() {
+                let mut binding = crate::ty::Substitution::new();
+                if crate::unify::coerce(&mut binding, &resolved_expected, &resolved).is_ok() {
+                    return binding.resolve(&resolved);
+                }
+            }
         }
         actual
     }
@@ -360,8 +435,10 @@ impl Checker {
         receiver: &Ty,
         required_trait: crate::DefId,
         method: &str,
+        span: &Span,
     ) -> Option<super::types::CheckedForMethod> {
         let receiver = self.normalize_for_use(receiver);
+        let receiver = self.method_receiver_type(&receiver, method, span);
         let (signature, target, parameter, trait_args) =
             if let Some(parameter) = self.register_projection_bound_subject(&receiver) {
                 let (bounds, hits) = self.bound_receiver_method_candidates(
@@ -411,7 +488,6 @@ impl Checker {
                     Vec::new(),
                 )
             } else {
-                self.commit_receiver_instance(&receiver, method);
                 let (head, instance) = self.dispatch_receiver(&receiver)?;
                 let super::dispatch_table::MethodSelection::Unique(_, declaration) =
                     self.dispatch.select_trait(
@@ -475,19 +551,48 @@ impl Checker {
         }
 
         let into_iterator = self.lang_trait(crate::LangItem::IntoIterator)?;
-        let into_iter = if self.type_satisfies_trait(&resolved, into_iterator) {
-            self.defer_inferred_receiver_bound(&resolved, into_iterator, span);
-            Some(self.checked_for_method(&resolved, into_iterator, "into_iter")?)
+        if self.width_dependent_receiver(&resolved, "into_iter")
+            || self.width_dependent_receiver(&resolved, "next")
+        {
+            return self.defer_numeric_iteration(&resolved, iterator, into_iterator, span);
+        }
+        self.record_iterator_plan(&resolved, iterator, into_iterator, span)
+    }
+
+    pub(super) fn record_iterator_plan(
+        &mut self,
+        receiver: &Ty,
+        iterator: crate::DefId,
+        into_iterator: crate::DefId,
+        span: &Span,
+    ) -> Option<Ty> {
+        let plan = self.iterator_method_plan(receiver, iterator, into_iterator, span)?;
+        let ty = plan.item_type.clone();
+        self.for_loop_plans
+            .insert(SpanKey::in_module(span, self.current_module_idx), plan);
+        Some(ty)
+    }
+
+    pub(super) fn iterator_method_plan(
+        &mut self,
+        receiver: &Ty,
+        iterator: crate::DefId,
+        into_iterator: crate::DefId,
+        span: &Span,
+    ) -> Option<super::types::CheckedForLoop> {
+        let into_iter = if self.type_satisfies_trait(receiver, into_iterator) {
+            self.defer_inferred_receiver_bound(receiver, into_iterator, span);
+            Some(self.checked_for_method(receiver, into_iterator, "into_iter", span)?)
         } else {
             None
         };
         let cursor_type = into_iter
             .as_ref()
-            .map_or_else(|| resolved.clone(), |call| call.return_type.clone());
+            .map_or_else(|| receiver.clone(), |call| call.return_type.clone());
         if !self.type_satisfies_trait(&cursor_type, iterator) {
             return None;
         }
-        let next = self.checked_for_method(&cursor_type, iterator, "next")?;
+        let next = self.checked_for_method(&cursor_type, iterator, "next", span)?;
         if !next.requires_mutable_receiver {
             return None;
         }
@@ -502,16 +607,12 @@ impl Checker {
             return None;
         };
         let item_type = item_type.clone();
-        self.for_loop_plans.insert(
-            SpanKey::in_module(span, self.current_module_idx),
-            super::types::CheckedForLoop {
-                into_iter,
-                next,
-                cursor_type,
-                item_type: item_type.clone(),
-            },
-        );
-        Some(item_type)
+        Some(super::types::CheckedForLoop {
+            into_iter,
+            next,
+            cursor_type,
+            item_type,
+        })
     }
 
     /// Reassigning a `var` whose type was inferred from a closure literal
@@ -595,10 +696,36 @@ impl Checker {
         }
     }
 
-    /// Whether an arithmetic-shaped assignment value reads the binding being
-    /// replaced. Such an update must preserve the binding's independently
-    /// inferred storage width rather than adopting one operand's width as if
-    /// the assignment were a fresh direct write.
+    /// The value of `x op= v` on a concrete numeric `x` meets `x` as the right
+    /// operand of `x op v` does, and the result must be `x`'s type: an open
+    /// literal or a default-width constant takes the type, and a concrete
+    /// operand of a narrower type in the same family converts to it.
+    fn check_compound_value(&mut self, value: &Spanned<Expr>, target: &Ty) {
+        if self.is_coercible_numeric(&value.0, &value.1) {
+            self.check_against(&value.0, &value.1, target);
+            return;
+        }
+        let value_ty = self.synthesize(&value.0, &value.1);
+        let resolved = self.normalize_for_use(&value_ty);
+        if !resolved.is_numeric() || resolved.is_numeric_literal() {
+            self.expect_type(target, &value_ty, &value.1);
+            return;
+        }
+        let common = super::coerce::common_numeric_type(&resolved, target, self.pointer_width());
+        if common.as_ref() == Some(target) {
+            if resolved != *target {
+                self.numeric_operand_coercions.insert(
+                    SpanKey::in_module(&value.1, self.current_module_idx),
+                    target.clone(),
+                );
+            }
+        } else {
+            let mut error = super::coerce::numeric_mismatch(&resolved, target, &value.1);
+            error.source_module = self.current_diagnostic_source_module();
+            self.errors.push(error);
+        }
+    }
+
     /// `x op= v` applies to: every operator on an integer, arithmetic on a
     /// float, `&= |= ^=` on `bool`, and `+=` alone to join a `string` or
     /// `bytes`. A time value (`duration`, `instant`, `timestamp`) is checked
@@ -616,6 +743,9 @@ impl Checker {
             op,
             Op::Add | Op::Subtract | Op::Multiply | Op::Divide | Op::Modulo
         );
+        if !arithmetic && matches!(resolved, Ty::IntLiteral { .. }) {
+            self.require_integer_class(target_ty, span);
+        }
         let admitted = match &resolved {
             Ty::Var(_) | Ty::Error => true,
             Ty::Bool => matches!(op, Op::BitAnd | Op::BitOr | Op::BitXor),
@@ -795,7 +925,7 @@ impl Checker {
             if is_last {
                 let ty = self.check_last_stmt_type(stmt, span, expected);
                 if !matches!(ty, Ty::Never) {
-                    self.recheck_current_scope_defers();
+                    self.run_current_scope_defers();
                 }
                 self.emit_scope_warnings();
                 return ty;
@@ -854,7 +984,7 @@ impl Checker {
             Ty::Unit
         };
         if !terminated && !matches!(ty, Ty::Never) {
-            self.recheck_current_scope_defers();
+            self.run_current_scope_defers();
         }
         self.emit_scope_warnings();
         ty
@@ -940,6 +1070,9 @@ impl Checker {
     /// `return` diverges); callers assign that directly.
     pub(super) fn check_return_operand(&mut self, value: Option<&Spanned<Expr>>, span: &Span) {
         self.check_return_operand_inner(value, span);
+        if self.reports_actor_state_at_exit() {
+            self.report_actor_state_holes(Some(span));
+        }
         if let Some(value) = value {
             self.record_task_return(value);
         }
@@ -965,7 +1098,7 @@ impl Checker {
             if let Some((expr, span)) = value {
                 self.record_value_transfer(expr, span);
             }
-            self.recheck_return_edge_defers();
+            self.run_return_edge_defers(false);
             return;
         }
         if self.checking_actor_init {
@@ -1023,7 +1156,7 @@ impl Checker {
         if let Some((value, span)) = value {
             self.record_value_transfer(value, span);
         }
-        self.recheck_return_edge_defers();
+        self.run_return_edge_defers(false);
         // M-4: a `return CrashAction::…;` inside a `#[on(crash)]` hook is now
         // fully wired (the MIR return boundary extracts the variant tag; the
         // supervisor honours it). The former fail-closed reject is removed; the
@@ -1084,8 +1217,7 @@ impl Checker {
                 body,
                 else_body,
             } => {
-                let entry = self.env.ownership_snapshot();
-                self.check_condition(conditions);
+                let entry = self.check_condition(conditions, span);
                 if let Some(else_expr) = else_body {
                     let [(then_ty, then_exit), (else_ty, else_exit)] = self.check_two_way_join(
                         &entry,
@@ -1375,6 +1507,14 @@ impl Checker {
                     self.check_shadowing(*name, &pattern.1);
                     self.env
                         .define_with_span(*name, val_ty.clone(), false, pattern.1.clone());
+                    if val_ty.is_numeric_literal()
+                        && value.as_ref().is_some_and(|(expr, _)| {
+                            is_integer_literal(expr) || is_float_literal(expr)
+                        })
+                    {
+                        let binding = self.env.lookup_ref(*name).expect("just bound");
+                        self.literal_inference.bindings.insert(binding.id);
+                    }
                     if value.is_none() {
                         self.env.mark_unassigned(*name);
                     }
@@ -1406,6 +1546,17 @@ impl Checker {
                     // skip the gate when the value type is unresolved — the root
                     // error has already fired and cascades would obscure it.
                     let resolved_val_ty = self.subst.resolve(&val_ty);
+                    // A wildcard took the whole initializer above.
+                    if let Some(value) = value
+                        .as_ref()
+                        .filter(|_| !matches!(pattern.0, Pattern::Wildcard))
+                    {
+                        self.record_scrutinee_take(
+                            value,
+                            &resolved_val_ty,
+                            collection_borrow.as_ref(),
+                        );
+                    }
                     let maybe_refutable_kind =
                         self.binding_refutable_kind(&pattern.0, &resolved_val_ty);
                     match (maybe_refutable_kind, else_block) {
@@ -1754,7 +1905,7 @@ impl Checker {
                 // `hew_hashmap_insert_layout` runtime call at the index span.
                 // Synthesising the target must not read it as a value: an
                 // assignment overwrites the place, so a moved-out place is
-                // exactly what a re-initialisation is allowed to name.
+                // exactly what a re-initialization is allowed to name.
                 self.place_write_depth += usize::from(op.is_none());
                 let target_ty = match &target.0 {
                     Expr::Index { object, index } => {
@@ -1856,7 +2007,7 @@ impl Checker {
                         self.env.unmark_used(name);
                     }
                     if !first_store {
-                        self.env.mark_written(name);
+                        self.mark_binding_written(name, span);
                     }
                 }
                 let resolved_target = self.subst.resolve(&target_ty);
@@ -1872,9 +2023,7 @@ impl Checker {
                     && resolved_target.is_numeric()
                     && !resolved_target.is_numeric_literal()
                 {
-                    // `x op= v` is `x = x op v`: the operands meet as they do
-                    // there, and the result must be the target's type.
-                    self.check_widening_operand(&value.0, &value.1, &resolved_target);
+                    self.check_compound_value(value, &resolved_target);
                 } else if self
                     .rebind_inferred_closure_binding(&target.0, value, &target_ty)
                     .is_none()
@@ -1897,7 +2046,6 @@ impl Checker {
                 //
                 // Evaluated after the RHS so `sock = take_from(sock)` still
                 // reports the read.
-                self.check_receiver_whole_at_assignment(&target.0, *op, &target_ty, span);
                 if op.is_none() {
                     let actual_first_store =
                         matches!(&target.0, Expr::Ident(name) if self.env.unassigned(*name));
@@ -1919,7 +2067,7 @@ impl Checker {
                                 }
                                 self.errors.push(error);
                             } else {
-                                self.env.mark_written(*name);
+                                self.mark_binding_written(*name, span);
                             }
                         }
                     }
@@ -1948,7 +2096,7 @@ impl Checker {
                 {
                     if method.0.name.as_str() == "set" {
                         if let Some(name) = self.assignment_root_binding_name(&receiver.0) {
-                            self.env.mark_written(name);
+                            self.mark_binding_written(name, span);
                             // `x.set(v)` replaces the binding's value: the
                             // receiver and argument reads belong to the write.
                             outer_mutation = Some(self.env.begin_mutation(name));
@@ -1972,8 +2120,7 @@ impl Checker {
                 body,
                 else_body,
             } => {
-                let entry = self.env.ownership_snapshot();
-                self.check_condition(conditions);
+                let entry = self.check_condition(conditions, span);
                 let then_ty = self.check_block(body, None);
                 let then_exit = BranchArmExit {
                     ownership: self.env.ownership_snapshot(),
@@ -2289,6 +2436,7 @@ impl Checker {
                     &SpanKey::in_module(span, self.current_module_idx),
                 );
                 self.check_against(&condition.0, &condition.1, &Ty::Bool);
+                self.env.note_loop_condition();
                 if let Some(lbl) = label {
                     self.loop_labels.push(lbl.to_string());
                 }
@@ -2310,7 +2458,13 @@ impl Checker {
                     label.map(|ident| ident.name.as_str()),
                     &SpanKey::in_module(span, self.current_module_idx),
                 );
-                self.check_condition(conditions);
+                // The loop leaves where the condition fails, before its
+                // pattern takes the scrutinee.
+                let failure = self.check_condition(conditions, span);
+                let success = self.env.ownership_snapshot();
+                self.env.restore_ownership(&failure);
+                self.env.note_loop_condition();
+                self.env.restore_ownership(&success);
                 if let Some(lbl) = label {
                     self.loop_labels.push(lbl.to_string());
                 }
@@ -2333,17 +2487,22 @@ impl Checker {
                 let scr_ty = self.synthesize(&scrutinee.0, &scrutinee.1);
                 self.check_match_stmt(&scr_ty, scrutinee, arms, span);
             }
-            Stmt::Defer { body: expr, .. } => {
+            Stmt::Defer {
+                body: expr,
+                failure_only,
+            } => {
                 let ownership = self.env.ownership_snapshot();
                 let previous = self
                     .deferred_body
                     .replace((self.loop_depth, self.loop_labels.len()));
                 self.env.enter_initialization_boundary();
+                self.env.enter_defer_body();
                 self.synthesize(&expr.0, &expr.1);
+                let action = Arc::new(self.env.exit_defer_body(*failure_only));
                 self.env.exit_initialization_boundary();
                 self.deferred_body = previous;
                 self.env.restore_ownership(&ownership);
-                if !self.env.register_defer(*expr.clone()) {
+                if !self.env.register_defer(action) {
                     self.errors.push(
                         TypeError::new(
                             TypeErrorKind::InvalidOperation,
@@ -2368,6 +2527,7 @@ impl Checker {
     ) {
         let scrutinee_place = self.expr_place(&scrutinee.0);
         let scrutinee_loan = self.collection_borrow_origin(&scrutinee.0, &scrutinee.1);
+        self.record_scrutinee_take(scrutinee, scrutinee_ty, scrutinee_loan.as_ref());
         let ownership_entry = self.env.ownership_snapshot();
         let mut fall_through = ownership_entry.clone();
         let mut arm_exits = Vec::with_capacity(arms.len());

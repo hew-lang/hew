@@ -1,0 +1,10 @@
+[[case]]
+id = "defer-runs-loops-and-var-self-calls"
+intent = "A deferred action loops over the values it names and calls `var self` methods on a local, a field, a tuple leaf and a field inside a resource; when the method fails there, the caller's `scope ... handle` recovers, the receiver keeps its last written value and the resource closes once."
+source = "cases/defer-runs-loops-and-var-self-calls.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "loops body\n1\n2\na\nb\n1\n2\n3\nclose seat 1\nclose seat 2\nlocal bumped 1\n0\nfield bumped 1 1\n0\nleaf bumped 1 5\n0\nheld bumped 1\nclose holder 7 1 held\n0\n-1\n-1\n-1\nclose holder 7 0 held\n-1\n"
+exit = 0

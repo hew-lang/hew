@@ -1,0 +1,82 @@
+// A deferred body names the bindings in scope where the defer appears. An
+// inner binding with the same name, a move inside that scope or an early
+// exit from it never changes which binding the body reads, its type, or the
+// width of an untyped literal bound beside it.
+#[resource]
+type Conn { id: i64; }
+impl Conn { fn close(consume self) { println(f"close {self.id}"); } }
+
+fn take(consume c: Conn) -> i64 { c.id }
+fn half(v: f64) -> f64 { v / 2.0 }
+fn narrow(v: i8) -> i8 { v }
+
+fn shadowed_resource() {
+    let c = Conn { id: 1 };
+    defer println(f"defer sees {c.id}");
+    {
+        let c = Conn { id: 2 };
+        println(take(c));
+    }
+}
+
+fn shadowed_float() {
+    let n = 9.0;
+    defer println(half(n));
+    {
+        let n = 7;
+        let c = Conn { id: 3 };
+        println(take(c));
+        println(n / 2);
+    }
+}
+
+fn shadowed_narrow_literal(flag: bool) -> i64 {
+    let k = 5;
+    defer println(narrow(k));
+    {
+        let k = 100;
+        if flag { return 0; }
+        let c = Conn { id: 4 };
+        println(take(c));
+        let wide: i64 = k;
+        println(k + 100);
+        println(wide);
+    }
+    1
+}
+
+fn shadowed_in_loop() {
+    let n = 9.0;
+    for i in 0..3 {
+        defer println(half(n));
+        let n = 7;
+        if i == 1 { continue; }
+        if i == 2 { break; }
+        println(n / 2);
+    }
+}
+
+fn shadowed_by_arm(consume slot: Option<Conn>) {
+    let c = Conn { id: 5 };
+    defer println(f"defer sees {c.id}");
+    match slot {
+        .Some(c) => println(take(c)),
+        .None => println("empty"),
+    }
+}
+
+fn redeclared_in_scope() {
+    let _c = Conn { id: 6 };
+    defer println(f"defer sees {_c.id}");
+    let _c = Conn { id: 7 };
+    println(take(_c));
+}
+
+fn main() {
+    shadowed_resource();
+    shadowed_float();
+    println(shadowed_narrow_literal(false));
+    shadowed_in_loop();
+    shadowed_by_arm(.Some(Conn { id: 8 }));
+    redeclared_in_scope();
+}

@@ -1,0 +1,10 @@
+[[case]]
+id = "defer-restores-consumed-actor-field"
+intent = "A defer that assigns an actor field replaces the held seat on exits before the field moves and fills the empty seat on exits after it; every seat closes exactly once on normal, `?`, loop and fault exits."
+source = "cases/defer-restores-consumed-actor-field.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "close 1\n1\nclose 31\n31\nclose 32\nclose 10\n16\nclose 20\nclose 21\nfailed before the move true\nclose 50\nclose 40\nfailed after the move true\nclose 7\n8\nclose -7\ntrue\nclose 100\nclose 101\n204\nclose 102\nclose 103\nclose 104\nfailed inside the loop true\n"
+exit = 1

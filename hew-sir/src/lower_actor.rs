@@ -218,6 +218,7 @@ impl InstanceService<'_> {
             exit: None,
             down: None,
             methods: Vec::new(),
+            method_fields: std::collections::BTreeMap::new(),
             handlers: Vec::new(),
             mailbox_capacity: protocol.mailbox.capacity(),
             overflow,
@@ -360,7 +361,14 @@ impl InstanceService<'_> {
             )?;
             // Internal calls select a method from this actor's descriptor;
             // generic actor instances never overwrite a declaration-wide row.
-            self.actors[id.0 as usize].methods.push(body);
+            let actor = &mut self.actors[id.0 as usize];
+            actor.methods.push(body);
+            // An interceptor may forward the whole state to the next handler.
+            if source.protocol_descriptor.interceptor != Some(method.declaration) {
+                if let Some(fields) = &method.state_inputs {
+                    actor.method_fields.insert(body, fields.clone());
+                }
+            }
         }
         self.register_actor_handlers(id, source, substitution)?;
         self.weave_actor_interceptor(id, source, substitution)
@@ -932,7 +940,6 @@ impl Builder<'_, '_> {
         &mut self,
         expression: &HirExpr,
     ) -> Result<ValueId, SirLoweringError> {
-        let retained = self.owned_live.clone();
         let mut loans = Vec::new();
         let value = match self.prepare_actor_request(expression, Some(&mut loans))? {
             ActorRequestPreparation::Diverged(value) => Ok(value),
@@ -950,7 +957,6 @@ impl Builder<'_, '_> {
                 &loans,
             ),
         }?;
-        self.destroy_actor_temporaries(retained, Some(value))?;
         Ok(value)
     }
 
@@ -965,8 +971,6 @@ impl Builder<'_, '_> {
                     retained.insert(value, ty.clone());
                 }
             }
-            // Borrowing the target does not transfer a copied handle. Its
-            // temporary owner ends here, before normal and recovery paths join.
             self.destroy_live_since(&retained)?;
         }
         Ok(())
@@ -1296,7 +1300,6 @@ impl Builder<'_, '_> {
                 return self.lower_actor_construction(expression, &args[..args.len() - defaults]);
             }
         }
-        let retained = self.owned_live.clone();
         let (operation, sources, argument_order) = self.actor_arguments(expression)?;
         let signature = self.actor_signature(&operation)?;
         let mut values = Vec::new();
@@ -1349,6 +1352,9 @@ impl Builder<'_, '_> {
             }
             values.push(value);
         }
+        // Argument temporaries end with their evaluation (D634(2)); the
+        // copies and configuration values made below are this operation's.
+        let retained = self.owned_live.clone();
         // The supervisor's policy first, then each child's override, each
         // evaluated once. Every child with an effective policy then receives
         // its `(initial, maximum)` pair in declaration order, and every child
@@ -1589,7 +1595,6 @@ impl Builder<'_, '_> {
         expression: &HirExpr,
         written: &[(String, HirExpr)],
     ) -> Result<Option<ValueId>, SirLoweringError> {
-        let live_before = self.owned_live.keys().copied().collect();
         let mut values = Vec::new();
         let mut parameters = Vec::new();
         for (index, (_, argument)) in written.iter().enumerate() {
@@ -1637,7 +1642,7 @@ impl Builder<'_, '_> {
             signature,
             values,
             &[],
-            &live_before,
+            &[],
             true,
             None,
         )
@@ -2405,7 +2410,7 @@ impl Builder<'_, '_> {
         let stream = self.fresh_value();
         let sink = self.fresh_value();
         let id = OpId(self.ops);
-        self.current_block_mut().append_op(crate::SemOp {
+        self.append_op(crate::SemOp {
             id,
             results: vec![
                 ValueDef {

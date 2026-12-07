@@ -128,9 +128,7 @@ impl FrontendDiagnostic {
     }
 
     /// [`Self::coded_message_at`], with secondary same-diagnostic locations
-    /// (each carrying its own file) and trailing `= help:` lines. Used only by
-    /// the import-cycle diagnostic, whose remaining edges each live in a
-    /// different module's source file.
+    /// (each carrying its own file) and trailing `= help:` lines.
     pub(crate) fn coded_message_with_notes(
         code: &str,
         message: impl Into<String>,
@@ -413,9 +411,10 @@ impl SourceSnapshot {
         &self.modules
     }
 
-    /// The text and diagnostic label of the file a semantic site indexes.
+    /// The admitted text and file name of the unit that declares a function,
+    /// when it is known.
     #[must_use]
-    pub fn origin_source(
+    pub fn unit_source(
         &self,
         origin: &hew_sir::FunctionSourceOrigin,
     ) -> Option<(Arc<str>, String)> {
@@ -650,20 +649,57 @@ pub fn hir_diagnostics_to_frontend(
         .collect()
 }
 
+/// Locate each ownership refusal in the file that declares its function.
+#[must_use]
+pub fn refusals_to_frontend(
+    refusals: Vec<hew_sir::SirSourceRefusal>,
+    sources: &SourceSnapshot,
+) -> Vec<FrontendDiagnostic> {
+    refusals
+        .into_iter()
+        .map(|refusal| {
+            let code = refusal.kind.code();
+            match (refusal.span, sources.unit_source(&refusal.source)) {
+                (Some(span), Some((source, filename))) => {
+                    let notes = refusal
+                        .step
+                        .map(|note| FrontendMessageNote {
+                            message: note.message,
+                            span: note.span,
+                            source: source.clone(),
+                            filename: filename.clone(),
+                        })
+                        .into_iter()
+                        .collect();
+                    FrontendDiagnostic::coded_message_with_notes(
+                        code,
+                        refusal.message,
+                        span,
+                        source,
+                        &filename,
+                        notes,
+                        Vec::new(),
+                    )
+                }
+                _ => FrontendDiagnostic::coded_message(code, refusal.message),
+            }
+        })
+        .collect()
+}
+
 /// Attribute ownership findings using the same admitted source text as type checking.
 #[must_use]
 pub fn ownership_diagnostics_to_frontend(
     diagnostics: Vec<hew_sir::SirDiagnostic>,
     sources: &SourceSnapshot,
 ) -> Vec<FrontendDiagnostic> {
-    let source_for = |origin: &hew_sir::FunctionSourceOrigin| sources.origin_source(origin);
     diagnostics
         .into_iter()
         .map(|diagnostic| {
             if let hew_sir::SirDiagnosticKind::InvalidGeneratorSend { message, site } =
                 &diagnostic.kind
             {
-                return source_for(&site.source).map_or_else(
+                return sources.unit_source(&site.source).map_or_else(
                     || FrontendDiagnostic::coded_message("InvalidSend", message.clone()),
                     |(source, filename)| FrontendDiagnostic {
                         source: Some(source),
@@ -692,7 +728,7 @@ pub fn ownership_diagnostics_to_frontend(
                     format!("linear value `{binding}` must be consumed before this normal exit")
                 },
             );
-            source_for(&source_origin).map_or_else(
+            sources.unit_source(&source_origin).map_or_else(
                 || FrontendDiagnostic::coded_message("E_MUST_CONSUME", message.clone()),
                 |(source, filename)| {
                     FrontendDiagnostic::coded_message_at(

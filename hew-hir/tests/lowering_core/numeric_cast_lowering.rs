@@ -61,6 +61,34 @@ fn lowers_checker_admitted_numeric_cast_to_hir_node() {
 }
 
 #[test]
+fn widens_the_success_payload_before_wrapping_a_failing_return() {
+    let output = checked_lower(
+        "fn narrow(value: i32) {}\n\
+         fn price() -> i64 fails string { let n = -7; narrow(n); n }",
+    );
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let HirItem::Function(price) = &output.module.items[1] else {
+        panic!("expected the price function");
+    };
+    let tail = price.body.tail.as_deref().unwrap();
+    let HirExprKind::MachineVariantCtor {
+        payload: Some(fields),
+        ..
+    } = &tail.kind
+    else {
+        panic!("expected a success payload, got {tail:?}");
+    };
+    assert!(matches!(
+        &fields[0].1.kind,
+        HirExprKind::NumericCast {
+            from_ty: ResolvedTy::I32,
+            to_ty: ResolvedTy::I64,
+            ..
+        }
+    ));
+}
+
+#[test]
 fn lowers_try_to_numeric_method_to_hir_node() {
     let output = checked_lower(
         r"

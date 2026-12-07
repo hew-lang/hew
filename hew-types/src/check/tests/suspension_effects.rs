@@ -4,6 +4,52 @@ use super::check_source;
 use crate::check::effects::SuspensionEffect;
 
 #[test]
+fn method_cleanup_uses_its_own_type_arguments_after_the_receiver() {
+    let source = r"
+        #[resource]
+        type Waiter { index: i64; }
+        impl Waiter { fn close(consume self) { sleep(1ms); } }
+        type Shelf<T> { sample: T; }
+        impl<T> Shelf<T> {
+            fn discard<U>(self, consume value: U) {}
+        }
+        fn main() {
+            let slow = Shelf { sample: Waiter { index: 0 } };
+            let fast = Shelf { sample: 7 };
+            defer slow.discard(3);
+            defer fast.discard(Waiter { index: 1 });
+        }
+    ";
+    let output = check_source(source);
+    let [error] = output.errors.as_slice() else {
+        panic!("{:?}", output.errors)
+    };
+    assert_eq!(
+        &source[error.span.clone()],
+        "fast.discard(Waiter { index: 1 })"
+    );
+    for (call, effect) in [
+        ("slow.discard(3)", SuspensionEffect::Never),
+        (
+            "fast.discard(Waiter { index: 1 })",
+            SuspensionEffect::MaySuspend,
+        ),
+    ] {
+        let start = source.find(call).unwrap();
+        assert_eq!(
+            output
+                .suspension_effects
+                .calls
+                .get(&crate::check::SpanKey::in_module(
+                    &(start..start + call.len()),
+                    0
+                )),
+            Some(&effect)
+        );
+    }
+}
+
+#[test]
 fn omitted_defaults_contribute_suspension_but_supplied_arguments_do_not() {
     let source = r"
         fn delayed() -> i64 { sleep(1ms); 1 }
@@ -1386,6 +1432,34 @@ fn dyn_slot_effect_follows_the_trait_method_declaration() {
             .contains("a deferred body cannot suspend: `tick(...)`")),
         "{:?}",
         output.errors
+    );
+}
+
+#[test]
+fn settled_literal_erasure_checks_the_selected_impl_effect() {
+    let source = r"
+        trait Ticker { fn tick(self) -> i64; }
+        impl Ticker for i64 { fn tick(self) -> i64 { 0 } }
+        impl Ticker for i32 { fn tick(self) -> i64 { sleep(1ms); 0 } }
+        fn main() {
+            let value = 1;
+            let tick: dyn Ticker = value;
+            let _: i32 = value;
+            println(tick.tick());
+        }
+    ";
+    let output = check_source(source);
+    let erased = source.find("= value;").unwrap() + 2;
+    assert_eq!(output.errors.len(), 1, "{:#?}", output.errors);
+    assert_eq!(output.errors[0].span, erased..erased + "value".len());
+    assert_eq!(
+        output
+            .dyn_trait_coercions
+            .values()
+            .next()
+            .unwrap()
+            .concrete_type,
+        crate::Ty::I32
     );
 }
 

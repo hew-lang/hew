@@ -437,8 +437,8 @@ fn dump_term(out: &mut String, module: &SemModule, term: &SemTerminator) {
         SemTerminator::EnterDefer { defer, park, body } => {
             writeln!(
                 out,
-                "    enter_defer #{} park #{} bb{}{}",
-                defer.0,
+                "    enter_defer {} park #{} bb{}{}",
+                defer.map_or_else(|| "handback".to_string(), |defer| format!("#{}", defer.0)),
                 park.0,
                 body.target.0,
                 edge_args(body)
@@ -448,8 +448,8 @@ fn dump_term(out: &mut String, module: &SemModule, term: &SemTerminator) {
         SemTerminator::FinishDefer { defer, park, next } => {
             writeln!(
                 out,
-                "    finish_defer #{} park #{} bb{}{}",
-                defer.0,
+                "    finish_defer {} park #{} bb{}{}",
+                defer.map_or_else(|| "handback".to_string(), |defer| format!("#{}", defer.0)),
                 park.0,
                 next.target.0,
                 edge_args(next)

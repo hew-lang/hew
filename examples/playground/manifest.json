@@ -42,7 +42,7 @@
     "id": "basics/float_division",
     "category": "basics",
     "name": "Float Division",
-    "description": "Divide and take the remainder of floating-point numbers",
+    "description": "Divide floating-point numbers and take their remainder",
     "source_path": "basics/float_division.hew",
     "expected_path": "basics/float_division.expected",
     "capabilities": {

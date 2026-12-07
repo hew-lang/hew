@@ -1,23 +1,6 @@
-// A literal's value must fit the type its uses select, and the first use that
-// fixes a width fixes it for every other use.
+// Incompatible requirements need a cast. Out-of-range values point to the literal.
 type Cell<T> {
     value: T;
-}
-
-trait Named {
-    fn name(self) -> string;
-}
-
-impl Named for i64 {
-    fn name(self) -> string {
-        "i64"
-    }
-}
-
-impl Named for Cell<i64> {
-    fn name(self) -> string {
-        "cell of i64"
-    }
 }
 
 const LIMIT: i64 = 300;
@@ -42,10 +25,6 @@ fn byte(value: u8) -> u8 {
     value
 }
 
-fn inferred() -> _ {
-    5
-}
-
 fn too_wide() -> Option<i8> {
     let wrapped = Option.Some(300);
     wrapped
@@ -68,25 +47,53 @@ fn unfixed() {
 }
 
 fn conflicting() {
-    let shared = 7;
+    var shared = 7;
     println(narrow(shared));
     println(wide(shared));
     let cell = Cell { value: 7 };
     println(narrow_cell(cell));
     println(wide_cell(cell));
+    shared += 1;
+}
+fn unordered() {
+    let k = 7;
+    let a: i32 = k;
+    let b: u32 = k;
+    println(f"{a} {b}");
 }
 
-fn fixed_by_selection() {
-    let scalar = 5;
-    println(scalar.name());
-    println(narrow(scalar));
-    let cell = Cell { value: 5 };
-    println(cell.name());
-    println(narrow_cell(cell));
+fn unordered_reversed() {
+    let k = 7;
+    let a: u32 = k;
+    let b: i32 = k;
+    println(f"{a} {b}");
+}
+
+fn fractional() {
+    let m = 7;
+    println(narrow(m));
+    let half: f64 = m / 2;
+    println(half);
+}
+
+fn fractional_reversed() {
+    let m = 7;
+    let half: f64 = m / 2;
+    println(narrow(m));
+    println(half);
+}
+
+fn typed_operand(m: i32) -> f64 {
+    m / 2
+}
+
+fn narrowest() {
+    let k = 300;
+    println(wide(k));
+    println(byte(k));
 }
 
 fn fixed_by_declaration() {
-    println(narrow(inferred()));
     println(byte(LIMIT));
     for index in 0..LIMIT {
         println(narrow(index));
@@ -99,16 +106,41 @@ fn negated() {
     println(byte(opposite));
 }
 
-fn not_a_float() -> Cell<f64> {
-    let cell = Cell { value: 7 / 2 };
-    cell
+fn derived() {
+    let total = 3 + 4;
+    println(wide(total));
+    println(narrow(total));
+}
+
+trait WideLabel {
+    fn label(self) -> string;
+}
+
+impl WideLabel for i64 {
+    fn label(self) -> string {
+        "wide"
+    }
+}
+
+fn missing_impl() {
+    let k = 5;
+    println(k.label());
+    let _ = narrow(k);
+    let erased: dyn WideLabel = k;
+    println(erased.label());
 }
 
 fn main() {
     unfixed();
     conflicting();
-    fixed_by_selection();
+    unordered();
+    unordered_reversed();
+    fractional();
+    fractional_reversed();
+    narrowest();
     fixed_by_declaration();
     negated();
-    let _ = (too_wide(), too_low(), arithmetic(), not_a_float());
+    derived();
+    missing_impl();
+    let _ = (too_wide(), too_low(), arithmetic(), typed_operand(7));
 }

@@ -246,7 +246,7 @@ impl LowerCtx<'_> {
         // Restore the caller's binding after lowering this body.
         let my_self_id = self.current_actor_self.take();
         let lowered_body = self.with_current_return_type(reply_ty.clone(), |ctx| {
-            ctx.lower_expr_with_tail_coercion(body, IntentKind::Read)
+            ctx.lower_expr(body, IntentKind::Read)
         });
         self.current_actor_self = my_self_id;
         self.pop_scope();

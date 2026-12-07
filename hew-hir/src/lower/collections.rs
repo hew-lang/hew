@@ -1,7 +1,6 @@
 //! Tuple, array and map literal lowering and vec higher-order calls.
 
 use super::*;
-use hew_parser::ast::Ident;
 
 impl LowerCtx<'_> {
     pub(super) fn lower_tuple_literal(
@@ -329,7 +328,7 @@ impl LowerCtx<'_> {
         }
         let tail = self.make_binding_ref(name, id, ty.clone(), IntentKind::Consume, span.clone());
         self.pop_scope();
-        HirExprKind::Block(HirBlock {
+        HirExprKind::CollectionLiteralBlock(HirBlock {
             node: self.ids.node(),
             scope,
             statements,
@@ -593,7 +592,7 @@ impl LowerCtx<'_> {
         self.pop_scope();
 
         (
-            HirExprKind::Block(HirBlock {
+            HirExprKind::CollectionLiteralBlock(HirBlock {
                 node: self.ids.node(),
                 scope: block_scope,
                 statements,
@@ -737,6 +736,7 @@ impl LowerCtx<'_> {
                 binding: index_binding,
                 range: Box::new(range),
                 body,
+                walks: None,
             },
             ResolvedTy::Unit,
             IntentKind::Read,
@@ -812,10 +812,7 @@ impl LowerCtx<'_> {
         // nothing else aliases it, so it is already the SOLE owner. Evaluating it
         // once is required so a side-effecting source runs exactly once (e.g.
         // `[f(); 0]` must still call `f` once and drop it once).
-        let source_is_place = matches!(
-            value.0,
-            Expr::Ident(_) | Expr::FieldAccess { .. } | Expr::Index { .. }
-        );
+        let source_is_place = Self::for_in_iterable_is_place(&value.0);
 
         let value_binding_ref: Option<(String, BindingId)> = if source_is_place {
             None
@@ -889,6 +886,7 @@ impl LowerCtx<'_> {
                 binding: i_binding,
                 range: Box::new(range),
                 body,
+                walks: None,
             },
             ResolvedTy::Unit,
             IntentKind::Read,
@@ -910,7 +908,7 @@ impl LowerCtx<'_> {
         self.pop_scope();
 
         (
-            HirExprKind::Block(HirBlock {
+            HirExprKind::CollectionLiteralBlock(HirBlock {
                 node: self.ids.node(),
                 scope: block_scope,
                 statements,
@@ -985,8 +983,8 @@ impl LowerCtx<'_> {
         receiver: &Spanned<Expr>,
         args: &[hew_parser::ast::CallArg],
         op: hew_types::VecHigherOrderOp,
-        elem_ty: &ResolvedTy,
-        out_ty: &ResolvedTy,
+        (elem_ty, out_ty): (&ResolvedTy, &ResolvedTy),
+        source_clone: hew_types::ResolvedCall,
         span: Span,
     ) -> (HirExprKind, ResolvedTy) {
         use hew_types::VecHigherOrderOp as HofOp;
@@ -1032,16 +1030,14 @@ impl LowerCtx<'_> {
         // through the checker-preauthored element-aware clone. A non-place
         // producer has no surviving source and moves directly into the binding.
         let lowered_receiver = if Self::for_in_iterable_is_place(&receiver.0) {
-            let clone_span = span.start..span.start;
-            let clone_call = (
-                Expr::MethodCall {
-                    receiver: hew_parser::chain::Chain::new(receiver.clone()),
-                    method: (Ident::new("clone"), clone_span.clone()),
-                    args: Vec::new(),
-                },
-                clone_span,
-            );
-            self.lower_expr(&clone_call, IntentKind::Consume)
+            let value = self.lower_expr(receiver, IntentKind::Read);
+            let kind = Self::resolved_impl_call(source_clone, value, Vec::new(), &src_vec_ty);
+            self.make_expr(
+                kind,
+                src_vec_ty.clone(),
+                IntentKind::Consume,
+                receiver.1.clone(),
+            )
         } else {
             self.lower_expr(receiver, IntentKind::Consume)
         };
@@ -1293,6 +1289,7 @@ impl LowerCtx<'_> {
                 binding: i_binding,
                 range: Box::new(range),
                 body,
+                walks: None,
             },
             ResolvedTy::Unit,
             IntentKind::Read,

@@ -530,7 +530,7 @@ impl Checker {
         Some(self.subst.resolve(&expected))
     }
 
-    fn promote_dotted_static_call_rewrite(&mut self, span: &Span, c_symbol: &str) {
+    pub(super) fn promote_dotted_static_call_rewrite(&mut self, span: &Span, c_symbol: &str) {
         let call_key = SpanKey::in_module(span, self.current_module_idx);
         if matches!(
             self.method_call_rewrites.get(&call_key),
@@ -546,6 +546,8 @@ impl Checker {
                     c_symbol: c_symbol.to_string(),
                 },
             );
+        } else {
+            self.defer_dotted_symbol(span, c_symbol);
         }
     }
 

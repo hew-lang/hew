@@ -219,13 +219,14 @@ impl Builder<'_, '_> {
         // there only supplies lexical cleanup; it needs no asynchronous drain.
         if duration.is_none() && self.in_deferred_body() {
             return self
-                .lower_block(body, OwnedBindingUse::Return)
+                .lower_scoped_block(body, OwnedBindingUse::Return)
                 .map(|result| result.map(|result| result.value));
         }
         let duration = duration
             .map(|duration| self.lower_expr(duration).map(|value| Operand { value }))
             .transpose()?;
         let floor = self.scopes.len();
+        let live_before = self.owned_live.clone();
         self.open_scope();
         self.enter_task_scope_with_deadline(duration)?;
         let mut result = self.lower_block(body, OwnedBindingUse::Return)?;
@@ -240,8 +241,11 @@ impl Builder<'_, '_> {
             }
             self.finish_task_scopes(floor)?;
             self.end_scopes(floor)?;
+            self.leave_scope();
+            self.destroy_temporaries_since(live_before, result.as_ref())?;
+        } else {
+            self.leave_scope();
         }
-        self.leave_scope();
         Ok(result.map(|result| result.value))
     }
 

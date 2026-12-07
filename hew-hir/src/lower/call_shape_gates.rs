@@ -383,7 +383,9 @@ fn scan_expr_for_call_shape_inner(
                 scan_expr_for_call_shape(a, callable, diagnostics);
             }
         }
-        HirExprKind::Block(b) => scan_block_for_call_shape(b, callable, diagnostics),
+        HirExprKind::Block(b) | HirExprKind::CollectionLiteralBlock(b) => {
+            scan_block_for_call_shape(b, callable, diagnostics);
+        }
         HirExprKind::If {
             condition,
             then_expr,

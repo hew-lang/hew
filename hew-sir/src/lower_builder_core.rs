@@ -5,10 +5,10 @@ use crate::{SirLoweringError, SirOwnershipError};
 use super::{
     lower_initial_value_transfer, projection, require_initial_scalar_read, tasks, BTreeMap,
     BTreeSet, Binding, BindingId, BindingTarget, BlockArg, BlockId, BodySource, Builder,
-    CallableInstance, ControlState, Cow, Edge, HashMap, HirBinding, HirExpr, HirExprKind, HirFn,
-    InstanceService, OpId, Operand, OwnKind, OwnedBindingUse, PendingBlock, PlaceId, PlaceOrigin,
-    Provenance, ResolvedRef, ResolvedTy, SemCallable, SemFunction, SemOp, SemOpKind, SemTerminator,
-    TypeInstanceKey, TypeSubstitution, ValueId,
+    CallableInstance, ControlState, Cow, Drain, Edge, HashMap, HirBinding, HirExpr, HirExprKind,
+    HirFn, InstanceService, OpId, Operand, OwnKind, OwnedBindingUse, PendingBlock, PlaceId,
+    PlaceOrigin, Provenance, ResolvedRef, ResolvedTy, SemCallable, SemFunction, SemOp, SemOpKind,
+    SemTerminator, TypeInstanceKey, TypeSubstitution, ValueId,
 };
 
 impl<'hir, 'service> Builder<'hir, 'service> {
@@ -114,6 +114,9 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             substitution,
             blocks: vec![PendingBlock::new(entry, Vec::new())],
             current_site: None,
+            current_span: None,
+            failing_step: None,
+            loop_edge_seats: Vec::new(),
             current: entry,
             values,
             ops: 0,
@@ -122,6 +125,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             owned_live,
             live_loans: BTreeSet::new(),
             borrow_parents: HashMap::new(),
+            value_sites: HashMap::new(),
             scope_loans: Vec::new(),
             scope_loan_floors: vec![0],
             binding_loans: Vec::new(),
@@ -135,18 +139,22 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             capture_places: HashMap::new(),
             session_places: HashMap::new(),
             argument_receiver_loans: Vec::new(),
+            guard_owners: std::collections::HashSet::new(),
             defers: Vec::new(),
             defer_bodies: Vec::new(),
             recovery_bodies: Vec::new(),
             task_scopes: Vec::new(),
             cleanup_may_fail: false,
-            cleanup_draining: false,
+            drain: Drain::Idle,
             failure_exit: false,
             deferred_initialized: BTreeSet::new(),
-            state_taken: BTreeSet::new(),
+            seats: super::deferred::SeatState::default(),
             fault_restores: Vec::new(),
+            scope_parks: BTreeMap::new(),
+            handback_park: None,
             stream_sink,
-            dual_return: None,
+            receiver_seat: None,
+            returned_receiver: None,
             cleanup_ladder: super::cleanup::CleanupLadder::default(),
         };
         builder.bind_captures(source)?;
@@ -167,6 +175,14 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                     let declaration = builder.binding_declarations[&parameter.id];
                     builder.source_bindings[declaration].target = target;
                 }
+            }
+            if builder.callable.signature.hands_back_receiver()
+                && builder.function.var_self_receiver == Some(parameter.id)
+            {
+                let BindingTarget::Place(place) = builder.binding_target(parameter.id)? else {
+                    return Err("a `var self` receiver must live in a place".into());
+                };
+                builder.receiver_seat = Some(place);
             }
             builder.declare_in_scope(parameter.id);
         }
@@ -280,10 +296,54 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         Ok(())
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "lower one checked body and publish its ownership and Send obligations"
-    )]
+    /// Queue the concrete frame audit each inferred generator's Send
+    /// obligation in this body needs. Ordinary Send facts are discharged by
+    /// the checker.
+    fn record_generator_send_obligations(&mut self) -> Result<(), SirLoweringError> {
+        let Some(owner) = self.service.checked_body(self.callable.id) else {
+            return Ok(());
+        };
+        for (site, ty) in self.service.callable_facts.send_obligations(&owner) {
+            if !ty.contains_inferred_generator() {
+                continue;
+            }
+            let ty = ResolvedTy::from_ty(&ty)
+                .map_err(|error| SirLoweringError::from(error.to_string()))?;
+            self.service.generator_send_obligations.push((
+                self.callable.id,
+                self.ty(&ty),
+                crate::SourceSite {
+                    span: site.start..site.end,
+                    source: self.callable.source_origin.clone(),
+                },
+            ));
+        }
+        Ok(())
+    }
+
+    fn lower_body(&mut self, source: BodySource) -> Result<(), SirLoweringError> {
+        self.enter_task_scope()?;
+        self.lower_safepoint()?;
+        let result = self.lower_source_body(source)?;
+        let result = result
+            .map(|operand| {
+                self.coerce_value(
+                    operand.value,
+                    &self.callable.signature.return_ty.clone(),
+                    Provenance::Synthesized,
+                )
+                .map(|value| Operand { value })
+            })
+            .transpose()?;
+        if self.is_open() {
+            self.finish_return_value(result.map(|operand| crate::BoundaryOperand {
+                operand,
+                decision: crate::BoundaryDecision::Move,
+            }))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn lower(mut self, source: BodySource) -> Result<SemFunction, SirLoweringError> {
         if self.callable.function != self.function.id
             || self.callable.declaration != self.function.declaration
@@ -340,43 +400,10 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                 self.ty(&self.function.return_ty).user_facing()
             ).into());
         }
-        if let Some(owner) = self.service.checked_body(self.callable.id) {
-            for (site, ty) in self.service.callable_facts.send_obligations(&owner) {
-                // Ordinary Send facts are discharged by the checker. Only
-                // inferred generators require a concrete frame audit here.
-                if !ty.contains_inferred_generator() {
-                    continue;
-                }
-                let ty = ResolvedTy::from_ty(&ty.materialize_literal_defaults())
-                    .map_err(|error| SirLoweringError::from(error.to_string()))?;
-                self.service.generator_send_obligations.push((
-                    self.callable.id,
-                    self.ty(&ty),
-                    crate::SourceSite {
-                        span: site.start..site.end,
-                        source: self.callable.source_origin.clone(),
-                    },
-                ));
-            }
-        }
-        self.enter_task_scope()?;
-        self.lower_safepoint()?;
-        let result = self.lower_source_body(source)?;
-        let result = result
-            .map(|operand| {
-                self.coerce_value(
-                    operand.value,
-                    &self.callable.signature.return_ty.clone(),
-                    Provenance::Synthesized,
-                )
-                .map(|value| Operand { value })
-            })
-            .transpose()?;
-        if self.is_open() {
-            self.finish_return_value(result.map(|operand| crate::BoundaryOperand {
-                operand,
-                decision: crate::BoundaryDecision::Move,
-            }))?;
+        self.record_generator_send_obligations()?;
+        if let Err(error) = self.lower_body(source) {
+            // A refusal names the source step that made it.
+            return Err(error.at(self.current_span.clone()));
         }
         let blocks = std::mem::take(&mut self.blocks)
             .into_iter()
@@ -498,7 +525,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             if self.ended_loans.contains(&source) {
                 return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: format!(
                     "`{name}` borrows a collection that was since mutated or drained; the loan ended there and cannot be read again"
-                ) });
+                ), span: None, step: None });
             }
             return Ok(Some(source));
         }
@@ -506,7 +533,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         if self.value_own_kind(source) != Some(OwnKind::Owned) {
             return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: format!(
                 "`{name}` is borrowed here; a value with no copy operation transfers only from an owning binding"
-            ) });
+            ), span: None, step: None });
         }
         Ok(None)
     }
@@ -600,6 +627,8 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                                             kind: SirOwnershipError::ConsumeBorrowed,
                                             message: "capture transfer requires consuming access"
                                                 .into(),
+                                            span: None,
+                                            step: None,
                                         });
                                     }
                                     take = false;
@@ -607,17 +636,15 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                             }
                         }
                         take = take && !self.state_field_leaves_as_copy(place, expr)?;
-                        if take && self.in_var_self_receiver(place) {
-                            self.state_taken.insert(place);
-                        }
-                        return self.emit(
+                        let value = self.emit(
                             expr,
                             if take {
                                 SemOpKind::LoadTake { place }
                             } else {
                                 SemOpKind::LoadCopy { place }
                             },
-                        );
+                        )?;
+                        return Ok(value);
                     }
                     BindingTarget::Value(source) => {
                         // A probe only reads a guaranteed binding. Reuse its
@@ -726,7 +753,8 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         let mut fields = Vec::with_capacity(captures.len());
         for capture in captures {
             let ty = self.ty(&capture.ty);
-            let take = capture.acquisition == hew_types::ClosureCaptureAcquisition::Move;
+            let owned = OwnKind::of_ty(&ty, self.service.checked_facts.rows())? == OwnKind::Owned;
+            let take = owned && capture.acquisition == hew_types::ClosureCaptureAcquisition::Move;
             let provenance = Provenance::Site(expression.site);
             let target = self.binding_target(capture.binding)?;
             if self.target_ty(target)? != ty {
@@ -740,7 +768,6 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                                 return Err("capture extraction lacks consuming access".into());
                             }
                         }
-                        self.note_taken_seat(place);
                     }
                     self.emit_typed(
                         provenance,
@@ -755,9 +782,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                 BindingTarget::Value(source) => {
                     if take && self.value_own_kind(source) == Some(OwnKind::Owned) {
                         source
-                    } else if OwnKind::of_ty(&ty, self.service.checked_facts.rows())?
-                        == OwnKind::Owned
-                    {
+                    } else if owned {
                         self.emit_typed(
                             provenance,
                             &ty,
@@ -845,7 +870,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             || self.argument_receiver_loans.contains(&value)
         {
             let name = &self.source_bindings[self.binding_declarations[&binding]].name;
-            if borrowed {
+            if borrowed && !self.guard_owners.contains(&binding) {
                 // A loaned payload never becomes an owner, in a guard or in the
                 // arm body: the consume wall, not the guard rule, is what it
                 // meets.
@@ -854,79 +879,63 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                 }
                 return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: format!(
                     "`{name}` is borrowed here; a value with no copy operation transfers only from an owning binding"
-                ) });
+                ), span: None, step: None });
             }
             return Err(SirLoweringError::Ownership {
                 kind: SirOwnershipError::GuardConsume,
                 message: format!(
                 "match guard consumes pattern binding `{name}`; a guard can only read its bindings"
             ),
+                span: None,
+                step: None,
             });
         }
         Ok(())
     }
 
-    /// A value is defined once, so the newest block that names it is the one
-    /// that defines it. Searching from the newest block keeps a lookup close to
-    /// the operation that just produced the value; searching forward costs the
-    /// square of the body size on a function with hundreds of bindings.
+    /// A value is defined once; `value_sites` records where, so a lookup does
+    /// not search the body built so far.
     pub(super) fn value_own_kind(&self, value: ValueId) -> Option<OwnKind> {
-        self.params
-            .iter()
-            .find(|param| param.value == value)
-            .map(|param| param.own)
-            .or_else(|| {
-                self.blocks
-                    .iter()
-                    .rev()
-                    .flat_map(|block| block.args.iter())
-                    .find(|arg| arg.value == value)
-                    .map(|arg| arg.own)
-            })
-            .or_else(|| {
-                self.blocks
-                    .iter()
-                    .rev()
-                    .flat_map(|block| block.ops.iter())
-                    .flat_map(|op| op.results.iter())
-                    .find(|result| result.id == value)
-                    .map(|result| result.own)
-            })
+        if let Some(param) = self.params.iter().find(|param| param.value == value) {
+            return Some(param.own);
+        }
+        match *self.value_sites.get(&value)? {
+            super::ValueSite::Argument(block, index) => {
+                Some(self.blocks[block.0 as usize].args[index].own)
+            }
+            super::ValueSite::Result(block, op, result) => {
+                Some(self.blocks[block.0 as usize].ops[op].results[result].own)
+            }
+            super::ValueSite::Terminator(_) => None,
+        }
     }
 
     pub(super) fn value_ty(&self, value: ValueId) -> Option<ResolvedTy> {
-        self.params
-            .iter()
-            .find(|param| param.value == value)
-            .map(|param| param.ty.clone())
-            .or_else(|| {
-                self.blocks
-                    .iter()
-                    .rev()
-                    .flat_map(|block| block.args.iter())
-                    .find(|arg| arg.value == value)
-                    .map(|arg| arg.ty.clone())
-            })
-            .or_else(|| {
-                self.blocks
-                    .iter()
-                    .rev()
-                    .flat_map(|block| block.ops.iter())
-                    .flat_map(|op| op.results.iter())
-                    .find(|result| result.id == value)
-                    .map(|result| result.ty.clone())
-            })
-            .or_else(|| {
-                self.blocks.iter().rev().find_map(|block| {
-                    let mut found = None;
-                    block.terminator.as_ref()?.visit_results(|result| {
+        if let Some(param) = self.params.iter().find(|param| param.value == value) {
+            return Some(param.ty.clone());
+        }
+        match *self.value_sites.get(&value)? {
+            super::ValueSite::Argument(block, index) => {
+                Some(self.blocks[block.0 as usize].args[index].ty.clone())
+            }
+            super::ValueSite::Result(block, op, result) => Some(
+                self.blocks[block.0 as usize].ops[op].results[result]
+                    .ty
+                    .clone(),
+            ),
+            super::ValueSite::Terminator(block) => {
+                let mut found = None;
+                self.blocks[block.0 as usize]
+                    .terminator
+                    .as_ref()?
+                    .visit_results(|result| {
                         if result.id == value {
                             found = Some(result.ty.clone());
                         }
                     });
-                    found
-                })
-            })
+                found
+            }
+        }
     }
 
     pub(super) fn record_binding_version(
@@ -1046,7 +1055,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             self.note_release_may_fault(&ty);
         }
         let id = OpId(self.ops);
-        self.current_block_mut().append_op(SemOp {
+        self.append_op(SemOp {
             id,
             results: Vec::new(),
             kind: SemOpKind::DestroyValue {
@@ -1056,21 +1065,10 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         })?;
         self.ops += 1;
         self.owned_live.remove(&value);
-        if self.cleanup_may_fail && !self.cleanup_draining {
+        if self.cleanup_may_fail && self.drain == Drain::Idle {
             self.dispatch_value_cleanup()?;
         }
         Ok(())
-    }
-
-    pub(super) fn destroy_all_live(&mut self) -> Result<(), SirLoweringError> {
-        // Keep the lexical stack: another generated continuation can still
-        // finish the enclosing call's argument evaluation normally.
-        self.end_call_loans(&self.argument_receiver_loans.clone())?;
-        let values: Vec<_> = self.owned_live.keys().copied().collect();
-        for value in values.into_iter().rev() {
-            self.emit_destroy(value)?;
-        }
-        self.end_scopes(0)
     }
 
     pub(super) fn control_state(&self) -> ControlState {
@@ -1089,9 +1087,10 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             defers: self.defers.clone(),
             task_scopes: self.task_scopes.clone(),
             cleanup_may_fail: self.cleanup_may_fail,
-            cleanup_draining: self.cleanup_draining,
+            drain: self.drain,
             deferred_initialized: self.deferred_initialized.clone(),
-            state_taken: self.state_taken.clone(),
+            seats: self.seats.clone(),
+            fault_restores: self.fault_restores.clone(),
         }
     }
 
@@ -1111,10 +1110,29 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         self.defers.clone_from(&state.defers);
         self.task_scopes.clone_from(&state.task_scopes);
         self.cleanup_may_fail = state.cleanup_may_fail;
-        self.cleanup_draining = state.cleanup_draining;
+        self.drain = state.drain;
         self.deferred_initialized
             .clone_from(&state.deferred_initialized);
-        self.state_taken.clone_from(&state.state_taken);
+        self.seats.clone_from(&state.seats);
+        self.fault_restores.clone_from(&state.fault_restores);
+    }
+
+    /// The fault park of a deferred action's cleanup scope. Parks are
+    /// numbered per body in the order they are first used.
+    pub(super) fn scope_park(&mut self, scope: crate::DeferScopeId) -> crate::FaultParkId {
+        let next = self.next_park();
+        *self.scope_parks.entry(scope).or_insert(next)
+    }
+
+    /// The fault park this body's receiver handbacks use.
+    pub(super) fn handback_park(&mut self) -> crate::FaultParkId {
+        let next = self.next_park();
+        *self.handback_park.get_or_insert(next)
+    }
+
+    fn next_park(&self) -> crate::FaultParkId {
+        let used = self.scope_parks.len() + usize::from(self.handback_park.is_some());
+        crate::FaultParkId(u32::try_from(used).expect("fault parks fit in u32"))
     }
 
     pub(super) fn retain_bindings(
@@ -1164,7 +1182,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         self.bindings = Self::retain_bindings(&self.bindings, outer_bindings);
         self.binding_declarations
             .retain(|binding, _| outer_bindings.contains(binding));
-        if self.cleanup_may_fail && !self.cleanup_draining {
+        if self.cleanup_may_fail && self.drain == Drain::Idle {
             self.dispatch_value_cleanup()?;
         }
         Ok(())
@@ -1187,18 +1205,10 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         self.join_control_states(states, Vec::new(), edge_args)
     }
 
-    pub(super) fn join_control_states(
-        &mut self,
-        states: Vec<ControlState>,
-        mut block_args: Vec<BlockArg>,
-        mut edge_args: Vec<Vec<Operand>>,
-    ) -> Result<(), SirLoweringError> {
-        let first = states.first().ok_or_else(|| {
-            SirLoweringError::from("control-flow join has no predecessor".to_string())
-        })?;
-        if edge_args.len() != states.len() {
-            return Err("control-flow join has inconsistent edge metadata".into());
-        }
+    /// Every predecessor of a join must expose the same declarations and live
+    /// temporaries.
+    fn check_join_predecessors(states: &[ControlState]) -> Result<(), SirLoweringError> {
+        let first = &states[0];
         let keys = first.bindings.keys().copied().collect::<BTreeSet<_>>();
         if states.iter().any(|state| {
             state.bindings.keys().copied().collect::<BTreeSet<_>>() != keys
@@ -1222,15 +1232,6 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                     .into(),
             );
         }
-        if states
-            .iter()
-            .any(|state| state.state_taken != first.state_taken)
-        {
-            return Err(
-                "control-flow predecessors disagree on consumed actor state or receiver fields"
-                    .into(),
-            );
-        }
         for binding in &keys {
             if states
                 .iter()
@@ -1242,8 +1243,31 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                 return Err("lexical place identity changed across a control-flow edge".into());
             }
         }
+        Ok(())
+    }
+
+    pub(super) fn join_control_states(
+        &mut self,
+        states: Vec<ControlState>,
+        mut block_args: Vec<BlockArg>,
+        mut edge_args: Vec<Vec<Operand>>,
+    ) -> Result<(), SirLoweringError> {
+        let first = states.first().ok_or_else(|| {
+            SirLoweringError::from("control-flow join has no predecessor".to_string())
+        })?;
+        if edge_args.len() != states.len() {
+            return Err("control-flow join has inconsistent edge metadata".into());
+        }
+        Self::check_join_predecessors(&states)?;
+        let seats = super::deferred::SeatState::meet(
+            &states
+                .iter()
+                .map(|state| state.seats.clone())
+                .collect::<Vec<_>>(),
+        )?;
         let mut joined = first.clone();
         joined.cleanup_may_fail = states.iter().any(|state| state.cleanup_may_fail);
+        joined.seats = seats;
         self.binding_declarations
             .clone_from(&first.binding_declarations);
         self.bindings.clone_from(&first.bindings);

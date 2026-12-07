@@ -1,0 +1,13 @@
+#[resource]
+pub type Seat { number: i64; }
+impl Seat { fn close(consume self) { println(f"close {self.number}"); } }
+
+pub fn push_while_walking() -> i64 {
+    var seats: Vec<Seat> = [Seat { number: 2 }];
+    var t = 0;
+    for s in seats {
+        t = t + s.number;
+        seats.push(Seat { number: 9 });
+    }
+    t
+}

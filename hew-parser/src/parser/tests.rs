@@ -526,12 +526,12 @@ fn an_empty_body_after_a_bare_name_is_the_body() {
 }
 
 #[test]
-fn a_float_literal_outside_f64_is_refused() {
+fn a_float_literal_that_rounds_to_infinity_or_zero_is_refused() {
     for (source, written) in [
         ("fn main() { let a = 1.0e309; }", "1.0e309"),
         ("fn main() { let a = 1.5e400; }", "1.5e400"),
         ("fn main() { let a = 1.0e-400; }", "1.0e-400"),
-        ("fn main() { let a = 1.0e-310; }", "1.0e-310"),
+        ("fn main() { let a = 2.0e-324; }", "2.0e-324"),
         (
             "fn f(x: f64) -> i64 { match x { -1.0e309 => 0, _ => 1 } }",
             "-1.0e309",
@@ -549,6 +549,9 @@ fn a_float_literal_outside_f64_is_refused() {
         "fn main() { let a = 1.7976931348623157e308; }",
         "fn main() { let a = 2.2250738585072014e-308; }",
         "fn main() { let a = 0.0e-400; }",
+        "fn main() { let a = 1.0e-310; }",
+        "fn main() { let a = 5.0e-324; }",
+        "fn main() { let a = -5.0e-324; }",
     ] {
         assert!(parse(source).errors.is_empty(), "{source}");
     }

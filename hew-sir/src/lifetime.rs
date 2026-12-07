@@ -27,13 +27,103 @@ pub(crate) struct Violation {
 // obligation rather than inheriting the previous iteration's consumption.
 const DEAD: u8 = 1;
 const LIVE: u8 = 2;
+
+const CELL_CHUNK: usize = 64;
+
+/// Availability cells shared copy-on-write in fixed chunks. A block touches
+/// few cells, so cloning a state along an edge costs its chunk count rather
+/// than its width, and a join skips the chunks both sides still share.
+#[derive(Clone)]
+struct Cells {
+    chunks: Vec<std::rc::Rc<[u8; CELL_CHUNK]>>,
+    len: usize,
+}
+
+impl Cells {
+    fn new(len: usize, fill: u8) -> Self {
+        let chunk = std::rc::Rc::new([fill; CELL_CHUNK]);
+        Self {
+            chunks: vec![chunk; len.div_ceil(CELL_CHUNK)],
+            len,
+        }
+    }
+
+    fn from_cells(cells: impl IntoIterator<Item = u8>) -> Self {
+        let mut chunks = Vec::new();
+        let mut len = 0;
+        let mut chunk = [0; CELL_CHUNK];
+        for cell in cells {
+            chunk[len % CELL_CHUNK] = cell;
+            len += 1;
+            if len % CELL_CHUNK == 0 {
+                chunks.push(std::rc::Rc::new(chunk));
+            }
+        }
+        if len % CELL_CHUNK != 0 {
+            chunks.push(std::rc::Rc::new(chunk));
+        }
+        Self { chunks, len }
+    }
+
+    fn set(&mut self, index: usize, cell: u8) {
+        assert!(index < self.len, "availability cell out of range");
+        let chunk = &mut self.chunks[index / CELL_CHUNK];
+        if chunk[index % CELL_CHUNK] != cell {
+            std::rc::Rc::make_mut(chunk)[index % CELL_CHUNK] = cell;
+        }
+    }
+
+    /// Union `other`'s possibilities into these cells; true if any changed.
+    fn join(&mut self, other: &Self) -> bool {
+        let mut changed = false;
+        for (mine, theirs) in self.chunks.iter_mut().zip(&other.chunks) {
+            if std::rc::Rc::ptr_eq(mine, theirs)
+                || mine.iter().zip(theirs.iter()).all(|(m, t)| m | t == *m)
+            {
+                continue;
+            }
+            for (m, t) in std::rc::Rc::make_mut(mine).iter_mut().zip(theirs.iter()) {
+                *m |= t;
+            }
+            changed = true;
+        }
+        changed
+    }
+
+    /// Positions whose cell has any bit of `mask`, in order.
+    fn positions(&self, mask: u8) -> impl Iterator<Item = usize> + '_ {
+        self.chunks
+            .iter()
+            .enumerate()
+            .filter(move |(_, chunk)| chunk.iter().any(|cell| cell & mask != 0))
+            .flat_map(move |(base, chunk)| {
+                chunk
+                    .iter()
+                    .enumerate()
+                    .filter(move |(_, cell)| *cell & mask != 0)
+                    .map(move |(offset, _)| base * CELL_CHUNK + offset)
+            })
+            .filter(|index| *index < self.len)
+    }
+}
+
+impl std::ops::Index<usize> for Cells {
+    type Output = u8;
+
+    fn index(&self, index: usize) -> &u8 {
+        assert!(index < self.len, "availability cell out of range");
+        &self.chunks[index / CELL_CHUNK][index % CELL_CHUNK]
+    }
+}
+
 #[derive(Clone)]
 struct State {
-    values: Vec<u8>,
-    scalar_values: BTreeSet<ValueId>,
+    values: Cells,
+    /// Scalars defined on some path here, indexed by `Flow::scalar_indices`.
+    scalar_values: Cells,
     fault: u8,
-    places: Vec<u8>,
-    locals: Vec<u8>,
+    places: Cells,
+    locals: Cells,
     exit: u8,
     defers: crate::defer::Schedule,
     receiver_return: bool,
@@ -218,6 +308,7 @@ pub(crate) struct Analysis {
 )]
 pub(crate) fn verify(
     function: &SemFunction,
+    actor: Option<&crate::SemActor>,
     projections: &crate::PlacePlan,
     facts: &crate::ownership::TypeFactTable,
     shapes: &[crate::SemAggregateShape],
@@ -226,6 +317,7 @@ pub(crate) fn verify(
 ) -> Analysis {
     let flow = Flow::new(
         function,
+        actor,
         projections,
         facts,
         shapes,
@@ -240,62 +332,56 @@ pub(crate) fn verify(
         };
     }
     let mut initial = State {
-        values: vec![DEAD; flow.values.len()],
-        scalar_values: BTreeSet::new(),
+        values: Cells::new(flow.values.len(), DEAD),
+        scalar_values: Cells::new(flow.scalars.len(), 0),
         fault: DEAD,
         exit: ORDINARY,
         defers: crate::defer::Schedule::default(),
         receiver_return: false,
         linear_origins: super::linear::Origins::default(),
-        locals: vec![DEAD; flow.local_indices.len()],
-        places: flow
-            .places
-            .iter()
-            .map(|(id, owner)| {
-                if let OwnerRoot::Session(root) = owner {
-                    if function
-                        .places
-                        .iter()
-                        .find(|place| place.id == *root)
-                        .is_some_and(|place| {
-                            let crate::PlaceOrigin::Session { contents, .. } = &place.origin else {
-                                return false;
-                            };
-                            let path: Vec<_> = flow
-                                .projections
-                                .projection(*id)
-                                .into_iter()
-                                .flat_map(|projection| {
-                                    projection.path.iter().map(|step| step.field)
-                                })
-                                .collect();
-                            contents.contains(&path)
-                        })
-                    {
-                        LIVE
-                    } else {
-                        DEAD
-                    }
-                } else if flow.projections.projection(*id).is_some()
-                    || flow.deferred_places.contains(id)
+        locals: Cells::new(flow.local_indices.len(), DEAD),
+        places: Cells::from_cells(flow.places.iter().map(|(id, owner)| {
+            if let OwnerRoot::Session(root) = owner {
+                if function
+                    .places
+                    .iter()
+                    .find(|place| place.id == *root)
+                    .is_some_and(|place| {
+                        let crate::PlaceOrigin::Session { contents, .. } = &place.origin else {
+                            return false;
+                        };
+                        let path: Vec<_> = flow
+                            .projections
+                            .projection(*id)
+                            .into_iter()
+                            .flat_map(|projection| projection.path.iter().map(|step| step.field))
+                            .collect();
+                        contents.contains(&path)
+                    })
                 {
-                    DEAD
-                } else {
                     LIVE
+                } else {
+                    DEAD
                 }
-            })
-            .collect(),
+            } else if flow.projections.projection(*id).is_some()
+                || flow.deferred_places.contains(id)
+            {
+                DEAD
+            } else {
+                LIVE
+            }
+        })),
     };
     for param in &function.params {
-        if flow.scalars.contains(&param.value) {
-            initial.scalar_values.insert(param.value);
+        if let Some(&index) = flow.scalar_indices.get(&param.value) {
+            initial.scalar_values.set(index, LIVE);
         }
         if let Some(&index) = flow.indices.get(&param.value) {
-            initial.values[index] = LIVE;
+            initial.values.set(index, LIVE);
         }
         for (index, (place, owner)) in flow.places.iter().enumerate() {
             if *owner == OwnerRoot::Value(param.value) && !flow.deferred_places.contains(place) {
-                initial.places[index] = LIVE;
+                initial.places.set(index, flow.actor_entry_state(*place));
             }
         }
     }
@@ -335,22 +421,12 @@ pub(crate) fn verify(
                         && old.exit == state.exit
                         && old.defers.same_faults(&state.defers)
                 }) {
-                    let scalar_count = previous.scalar_values.len();
-                    previous.scalar_values.extend(&state.scalar_values);
-                    changed |= scalar_count != previous.scalar_values.len();
+                    changed |= previous.scalar_values.join(&state.scalar_values);
                     changed |= previous.defers.join(&state.defers);
                     changed |= previous.linear_origins.join(&state.linear_origins);
-                    for (before, after) in previous
-                        .locals
-                        .iter_mut()
-                        .zip(state.locals)
-                        .chain(previous.values.iter_mut().zip(state.values))
-                        .chain(previous.places.iter_mut().zip(state.places))
-                    {
-                        let joined = *before | after;
-                        changed |= joined != *before;
-                        *before = joined;
-                    }
+                    changed |= previous.locals.join(&state.locals);
+                    changed |= previous.values.join(&state.values);
+                    changed |= previous.places.join(&state.places);
                 } else {
                     alternatives.push(state);
                     changed = true;
@@ -513,7 +589,8 @@ struct Flow<'a> {
     values: Vec<ValueId>,
     /// Copy values have no consuming ownership obligation. Retain initialized
     /// values conservatively for generator transfer checks in this same flow.
-    scalars: BTreeSet<ValueId>,
+    scalars: Vec<ValueId>,
+    scalar_indices: BTreeMap<ValueId, usize>,
     guaranteed: BTreeSet<ValueId>,
     local_borrows: BTreeSet<ValueId>,
     /// Prepared invocation loans retain their typed exclusive access until drain.
@@ -522,6 +599,8 @@ struct Flow<'a> {
     // Derived lookup index over the same canonical dependency graph.
     dependents: BTreeMap<PlaceBase, Vec<PlaceBase>>,
     local_indices: BTreeMap<crate::PlaceId, usize>,
+    /// The local each `local_indices` position names.
+    local_places: Vec<crate::PlaceId>,
     linear_places: BTreeSet<crate::PlaceId>,
     linear_values: BTreeSet<ValueId>,
     cleanup_suffixes: BTreeMap<BlockId, usize>,
@@ -534,9 +613,13 @@ struct Flow<'a> {
     /// entry, live at every normal return and dead again at every unwind,
     /// because init releases what it initialized before the fault leaves.
     deferred_places: BTreeSet<crate::PlaceId>,
-    /// Every actor state seat. A seat a handler took is re-published with
-    /// `StoreInit`.
-    state_places: BTreeSet<crate::PlaceId>,
+    /// Every actor state seat. A seat a handler took on every path is
+    /// re-published with `StoreInit`; one it may have taken is assigned with
+    /// `StoreAssign`, which releases what the seat holds.
+    state_places: BTreeMap<crate::PlaceId, u32>,
+    actor: Option<&'a crate::SemActor>,
+    actor_inputs: Option<&'a [u32]>,
+    actor_receiver: Option<ValueId>,
     /// Captures of a body that borrows its environment. A mutation may take
     /// one and re-initializes it with `StoreInit`; the environment keeps the
     /// field, so it is whole again at every exit.
@@ -552,6 +635,7 @@ impl<'a> Flow<'a> {
     )]
     fn new(
         function: &'a SemFunction,
+        actor: Option<&'a crate::SemActor>,
         projections: &'a crate::PlacePlan,
         facts: &crate::ownership::TypeFactTable,
         shapes: &[crate::SemAggregateShape],
@@ -707,12 +791,16 @@ impl<'a> Flow<'a> {
                     .push(PlaceBase::Place(place.id));
             }
         }
-        let local_indices = function
+        let local_places: Vec<_> = function
             .places
             .iter()
             .filter(|place| place.origin == crate::PlaceOrigin::Local)
+            .map(|place| place.id)
+            .collect();
+        let local_indices = local_places
+            .iter()
             .enumerate()
-            .map(|(index, place)| (place.id, index))
+            .map(|(index, &place)| (place, index))
             .collect();
         let linear_places = function
             .places
@@ -765,8 +853,10 @@ impl<'a> Flow<'a> {
         let state_places = function
             .places
             .iter()
-            .filter(|place| matches!(place.origin, crate::PlaceOrigin::ActorState { .. }))
-            .map(|place| place.id)
+            .filter_map(|place| match place.origin {
+                crate::PlaceOrigin::ActorState { field, .. } => Some((place.id, field)),
+                _ => None,
+            })
             .collect();
         let borrowed_captures = function
             .places
@@ -799,13 +889,19 @@ impl<'a> Flow<'a> {
                 .map(|(index, &value)| (value, index))
                 .collect(),
             values,
-            scalars,
+            scalar_indices: scalars
+                .iter()
+                .enumerate()
+                .map(|(index, &value)| (value, index))
+                .collect(),
+            scalars: scalars.into_iter().collect(),
             guaranteed,
             local_borrows,
             exclusive_borrows,
             parents,
             dependents,
             local_indices,
+            local_places,
             linear_places,
             linear_values,
             cleanup_suffixes,
@@ -819,6 +915,13 @@ impl<'a> Flow<'a> {
             places,
             deferred_places,
             state_places,
+            actor,
+            actor_inputs: actor
+                .and_then(|actor| actor.method_fields.get(&function.callable))
+                .map(Vec::as_slice),
+            actor_receiver: actor
+                .and_then(|_| function.params.first())
+                .map(|param| param.value),
             borrowed_captures,
             place_indices,
             projections,
@@ -830,6 +933,20 @@ impl<'a> Flow<'a> {
         self.places_by_owner
             .get(&OwnerRoot::Value(value))
             .map_or(&[], Vec::as_slice)
+    }
+
+    /// The caller keeps unrelated actor fields. Neither a read nor an initial
+    /// store may assume their contents inside a private helper.
+    fn actor_entry_state(&self, place: crate::PlaceId) -> u8 {
+        if self.actor_inputs.is_some_and(|inputs| {
+            self.state_places
+                .get(&place)
+                .is_some_and(|field| inputs.binary_search(field).is_err())
+        }) {
+            LIVE | DEAD
+        } else {
+            LIVE
+        }
     }
 
     fn access(
@@ -870,10 +987,10 @@ impl<'a> Flow<'a> {
         if consume {
             self.require_unreserved(block, PlaceBase::Value(value), state, emit);
             self.require_no_live_borrows(block, PlaceBase::Value(value), state, emit);
-            state.values[index] = DEAD;
+            state.values.set(index, DEAD);
             state.linear_origins.remove_value(value);
             for &index in self.owned_places(value) {
-                state.places[index] = DEAD;
+                state.places.set(index, DEAD);
             }
         }
     }
@@ -1031,7 +1148,7 @@ impl<'a> Flow<'a> {
         }
         self.access(block, value, false, state, emit);
         self.require_no_live_borrows(block, PlaceBase::Value(value), state, emit);
-        state.values[self.indices[&value]] = DEAD;
+        state.values.set(self.indices[&value], DEAD);
     }
 
     fn define(
@@ -1041,12 +1158,12 @@ impl<'a> Flow<'a> {
         state: &mut State,
         emit: &mut impl FnMut(Violation),
     ) {
-        if self.scalars.contains(&value) {
-            state.scalar_values.insert(value);
+        if let Some(&index) = self.scalar_indices.get(&value) {
+            state.scalar_values.set(index, LIVE);
         }
         for &index in self.owned_places(value) {
             if self.projections.projection(self.places[index].0).is_some() {
-                state.places[index] = LIVE;
+                state.places.set(index, LIVE);
             }
         }
         let Some(&index) = self.indices.get(&value) else {
@@ -1065,7 +1182,7 @@ impl<'a> Flow<'a> {
                 },
             });
         }
-        state.values[index] = LIVE;
+        state.values.set(index, LIVE);
         state
             .linear_origins
             .define(value, self.linear_values.contains(&value));
@@ -1108,8 +1225,10 @@ impl<'a> Flow<'a> {
                 .transfer(source.value, destination.value)
                 .expect("projection query verified every CFG root transfer");
             for (source, destination) in transfers {
-                state.places[self.place_indices[&destination]] =
-                    before[self.place_indices[&source]];
+                state.places.set(
+                    self.place_indices[&destination],
+                    before[self.place_indices[&source]],
+                );
             }
         }
         Some((edge.target, state))
@@ -1135,10 +1254,8 @@ impl<'a> Flow<'a> {
                 emit,
             );
         }
-        for (entry, region) in &self.defers.regions {
-            if region.blocks.contains(&id) && !state.defers.active.iter().any(|f| {
-                matches!(self.blocks[entry].terminator, SemTerminator::EnterDefer { defer, .. } if defer == f.defer)
-            }) {
+        for entry in self.defers.entries.get(&id).into_iter().flatten() {
+            if !state.defers.active.iter().any(|f| f.entry == *entry) {
                 Self::defer_error(id, "defer body entered without its region boundary", emit);
             }
         }
@@ -1162,18 +1279,20 @@ impl<'a> Flow<'a> {
             }
         ) {
             let retained = lifetimes.generator_residency.entry(id).or_default();
-            retained.extend(state.scalar_values.iter().copied().map(PlaceBase::Value));
-            for (index, value) in self.values.iter().enumerate() {
-                if state.values[index] & LIVE != 0
-                    && self.projections.leaves(OwnerRoot::Value(*value)).is_none()
-                {
-                    retained.insert(PlaceBase::Value(*value));
+            retained.extend(
+                state
+                    .scalar_values
+                    .positions(LIVE)
+                    .map(|index| PlaceBase::Value(self.scalars[index])),
+            );
+            for index in state.values.positions(LIVE) {
+                let value = self.values[index];
+                if self.projections.leaves(OwnerRoot::Value(value)).is_none() {
+                    retained.insert(PlaceBase::Value(value));
                 }
             }
-            for (index, (place, _)) in self.places.iter().enumerate() {
-                if state.places[index] & LIVE != 0 {
-                    retained.insert(PlaceBase::Place(*place));
-                }
+            for index in state.places.positions(LIVE) {
+                retained.insert(PlaceBase::Place(self.places[index].0));
             }
         }
         let mut successors = Vec::new();
@@ -1199,16 +1318,27 @@ impl<'a> Flow<'a> {
                 successors.extend(self.edge(id, failure, state, emit));
             }
             SemTerminator::EnterDefer { defer, park, body } => {
-                if let Some(registration) = self.defers.registrations.get(defer) {
-                    for place in &registration.dependencies {
+                // A compiler-made body pops no pending action and has no
+                // registration; a source action's entry must have one.
+                let registration = match defer {
+                    Some(defer) => self.defers.registrations.get(defer).map(Some),
+                    None => Some(None),
+                };
+                if let Some(registration) = registration {
+                    for place in registration.iter().flat_map(|r| &r.dependencies) {
                         self.require_dependency(id, *place, &state, emit);
                     }
+                    let pending = state.defers.pending.len();
                     let frame = crate::defer::Frame {
                         defer: *defer,
-                        scope: registration.scope,
+                        scope: registration.map(|r| r.scope),
                         park: *park,
                         entry: id,
-                        pending_base: state.defers.pending.len().saturating_sub(1),
+                        pending_base: if defer.is_some() {
+                            pending.saturating_sub(1)
+                        } else {
+                            pending
+                        },
                         fault: state.fault,
                         exit: state.exit,
                     };
@@ -1470,6 +1600,26 @@ impl<'a> Flow<'a> {
         successors
     }
 
+    fn require_place_contents(
+        &self,
+        block: BlockId,
+        place: crate::PlaceId,
+        state: &State,
+        required: u8,
+        reason: &'static str,
+        emit: &mut impl FnMut(Violation),
+    ) {
+        if state.places[self.place_indices[&place]] != required {
+            emit(Violation {
+                linear_obligation: false,
+                block,
+                value: None,
+                place: Some(place),
+                reason,
+            });
+        }
+    }
+
     fn exit(
         &self,
         id: BlockId,
@@ -1477,20 +1627,6 @@ impl<'a> Flow<'a> {
         state: &State,
         emit: &mut impl FnMut(Violation),
     ) {
-        if !state.defers.pending.is_empty() || !state.defers.active.is_empty() {
-            Self::defer_error(id, "exit leaves pending actions or live fault parks", emit);
-        }
-        for (&place, &index) in &self.local_indices {
-            if state.locals[index] & LIVE != 0 {
-                emit(Violation {
-                    linear_obligation: false,
-                    block: id,
-                    value: None,
-                    place: Some(place),
-                    reason: "local storage remains active at exit",
-                });
-            }
-        }
         if state.exit & TRAP != 0
             && !matches!(
                 terminator,
@@ -1511,6 +1647,28 @@ impl<'a> Flow<'a> {
             DEAD
         };
         Self::require_fault(id, expected, state, emit);
+        // Control never reaches `unreachable`, so that path owes no cleanup.
+        if matches!(terminator, SemTerminator::Unreachable) {
+            return;
+        }
+        if !state.defers.pending.is_empty() || !state.defers.active.is_empty() {
+            Self::defer_error(id, "exit leaves pending actions or live fault parks", emit);
+        }
+        let mut active: Vec<_> = state
+            .locals
+            .positions(LIVE)
+            .map(|index| self.local_places[index])
+            .collect();
+        active.sort_unstable();
+        for place in active {
+            emit(Violation {
+                linear_obligation: false,
+                block: id,
+                value: None,
+                place: Some(place),
+                reason: "local storage remains active at exit",
+            });
+        }
         if matches!(
             terminator,
             SemTerminator::Return { .. } | SemTerminator::ResumeUnwind { .. }
@@ -1529,15 +1687,7 @@ impl<'a> Flow<'a> {
                 )
             };
             for place in &self.deferred_places {
-                if state.places[self.place_indices[place]] != required {
-                    emit(Violation {
-                        linear_obligation: false,
-                        block: id,
-                        value: None,
-                        place: Some(*place),
-                        reason,
-                    });
-                }
+                self.require_place_contents(id, *place, state, required, reason, emit);
             }
             // A seat a body took is re-published before the body returns: the
             // next dispatch reads the field. An unwinding body may leave one
@@ -1546,44 +1696,45 @@ impl<'a> Flow<'a> {
             // take leaves the carrier empty and the actor's release reads it
             // that way, so the field is still released exactly once.
             if matches!(terminator, SemTerminator::Return { .. }) {
-                for place in self.state_places.difference(&self.deferred_places) {
-                    if state.places[self.place_indices[place]] != LIVE {
-                        emit(Violation {
-                            linear_obligation: false,
-                            block: id,
-                            value: None,
-                            place: Some(*place),
-                            reason: "actor state field is not re-published at this exit",
-                        });
-                    }
+                for place in self
+                    .state_places
+                    .keys()
+                    .filter(|p| !self.deferred_places.contains(p))
+                {
+                    self.require_place_contents(
+                        id,
+                        *place,
+                        state,
+                        self.actor_entry_state(*place),
+                        "actor state field is not re-published at this exit",
+                        emit,
+                    );
                 }
             }
             for place in &self.borrowed_captures {
-                if state.places[self.place_indices[place]] != LIVE {
-                    emit(Violation {
-                        linear_obligation: false,
-                        block: id,
-                        value: None,
-                        place: Some(*place),
-                        reason: "capture field is not re-initialized at this exit",
-                    });
-                }
+                self.require_place_contents(
+                    id,
+                    *place,
+                    state,
+                    LIVE,
+                    "capture field is not re-initialized at this exit",
+                    emit,
+                );
             }
         }
-        for (index, &value) in self.values.iter().enumerate() {
-            if state.values[index] & LIVE != 0 {
-                emit(Violation {
-                    linear_obligation: false,
-                    place: None,
-                    block: id,
-                    value: Some(value),
-                    reason: if self.local_borrows.contains(&value) {
-                        "local borrow remains live at exit"
-                    } else {
-                        "owned value remains live at exit"
-                    },
-                });
-            }
+        for index in state.values.positions(LIVE) {
+            let value = self.values[index];
+            emit(Violation {
+                linear_obligation: false,
+                place: None,
+                block: id,
+                value: Some(value),
+                reason: if self.local_borrows.contains(&value) {
+                    "local borrow remains live at exit"
+                } else {
+                    "owned value remains live at exit"
+                },
+            });
         }
     }
 
@@ -1619,9 +1770,8 @@ impl<'a> Flow<'a> {
                     Self::defer_error(id, reason, emit);
                 }
             }
-            // A take may leave a pending action's place empty only until it is
-            // stored again: the action requires it initialized when it runs.
-            // Ending the place cannot be undone.
+            // A deferred write can fill a place left empty by a take.
+            // Ending its storage would invalidate that action.
             if let SemOpKind::EndLifetime { place } = &op.kind {
                 self.require_unreserved(id, PlaceBase::Place(*place), state, emit);
             }
@@ -1764,37 +1914,31 @@ impl<'a> Flow<'a> {
         state: &State,
         emit: &mut impl FnMut(Violation),
     ) {
-        if let Some(projection) = self.projections.projection(place) {
-            match projection.root {
-                OwnerRoot::Local(root) => self.require_active(block, root, state, emit),
-                OwnerRoot::Session(_) => {}
-                OwnerRoot::Value(root) => {
-                    if self
-                        .indices
-                        .get(&root)
-                        .is_some_and(|i| state.values[*i] != LIVE)
-                    {
-                        Self::defer_error(block, "defer dependency owner is unavailable", emit);
-                    }
+        // A deferred action reserves the place's storage. Each read and write
+        // checks the contents when it executes, including a first store into
+        // a seat that was taken before entering the action.
+        let root = self
+            .projections
+            .projection(place)
+            .map(|projection| projection.root)
+            .or_else(|| {
+                self.place_indices
+                    .get(&place)
+                    .map(|index| self.places[*index].1)
+            });
+        match root {
+            Some(OwnerRoot::Local(root)) => self.require_active(block, root, state, emit),
+            Some(OwnerRoot::Session(_)) => {}
+            Some(OwnerRoot::Value(root)) => {
+                if self
+                    .indices
+                    .get(&root)
+                    .is_some_and(|index| state.values[*index] != LIVE)
+                {
+                    Self::defer_error(block, "defer dependency owner is unavailable", emit);
                 }
             }
-            if projection
-                .leaves
-                .iter()
-                .any(|leaf| state.places[self.place_indices[leaf]] != LIVE)
-            {
-                Self::defer_error(
-                    block,
-                    "defer dependency is not initialized on every incoming path",
-                    emit,
-                );
-            }
-        } else if self
-            .place_indices
-            .get(&place)
-            .is_none_or(|i| state.places[*i] != LIVE)
-        {
-            Self::defer_error(block, "defer dependency has no available typed place", emit);
+            None => Self::defer_error(block, "defer dependency has no typed place", emit),
         }
     }
 
@@ -1892,8 +2036,9 @@ impl<'a> Flow<'a> {
 
     /// The content partition a cleanup on this operation releases, addressed
     /// the way physical lowering addresses it: a root releases its whole
-    /// partition, a projected place releases the leaves under its path.
-    fn cleanup_leaves(&self, kind: &SemOpKind) -> Option<&'a [crate::PlaceId]> {
+    /// partition, a projected place releases the leaves under its path, and
+    /// an actor state seat is its own single leaf.
+    fn cleanup_leaves(&self, kind: &SemOpKind) -> Option<&[crate::PlaceId]> {
         let place = match kind {
             SemOpKind::EndLifetime { place } | SemOpKind::StoreAssign { place, .. } => *place,
             SemOpKind::DestroyValue { value } => {
@@ -1901,6 +2046,9 @@ impl<'a> Flow<'a> {
             }
             _ => return None,
         };
+        if let Some((seat, _)) = self.state_places.get_key_value(&place) {
+            return Some(std::slice::from_ref(seat));
+        }
         let projection = self.projections.projection(place)?;
         if projection.path.is_empty() {
             self.projections.leaves(projection.root)
@@ -1987,7 +2135,7 @@ impl<'a> Flow<'a> {
                 });
             }
             self.require_no_live_borrows(block, PlaceBase::Place(place), state, emit);
-            state.places[index] = DEAD;
+            state.places.set(index, DEAD);
             return;
         }
         let Some(&index) = self.local_indices.get(&place) else {
@@ -2007,15 +2155,15 @@ impl<'a> Flow<'a> {
                     reason: "local storage is already active on an incoming path",
                 });
             }
-            state.locals[index] = LIVE;
+            state.locals.set(index, LIVE);
         } else {
             self.require_active(block, place, state, emit);
             self.require_no_live_borrows(block, PlaceBase::Place(place), state, emit);
             self.require_droppable_places(block, place, leaves, mode, state, emit);
-            state.locals[index] = DEAD;
+            state.locals.set(index, DEAD);
         }
         for leaf in leaves {
-            state.places[self.place_indices[leaf]] = DEAD;
+            state.places.set(self.place_indices[leaf], DEAD);
         }
     }
 
@@ -2090,9 +2238,9 @@ impl<'a> Flow<'a> {
                     });
                 }
                 if stores {
-                    state.places[index] = LIVE;
+                    state.places.set(index, LIVE);
                 } else if matches!(kind, SemOpKind::LoadTake { .. }) {
-                    state.places[index] = DEAD;
+                    state.places.set(index, DEAD);
                 }
             }
             return;
@@ -2106,9 +2254,12 @@ impl<'a> Flow<'a> {
             unreachable!("only capture places have no local or aggregate selection")
         };
         // A deferred actor seat's first store, and the re-initialization of a
-        // taken seat or capture, need a dead seat; every other access needs a
-        // live one (D447).
+        // taken seat or capture, need a dead seat (D447). Assigning an actor
+        // state seat releases whatever it holds, so a seat taken on some
+        // paths only may be assigned; every other access needs a live one.
         let initializing = matches!(kind, SemOpKind::StoreInit { .. });
+        let assigns_seat =
+            matches!(kind, SemOpKind::StoreAssign { .. }) && self.state_places.contains_key(&place);
         // StoreInit addresses the exclusive state receiver without reading its
         // complete contents. Calling `access` here would require the very seat
         // this operation is restoring to already be live.
@@ -2116,7 +2267,7 @@ impl<'a> Flow<'a> {
             self.access(block, owner, false, state, emit);
         }
         let expected = if initializing { DEAD } else { LIVE };
-        if state.places[index] != expected {
+        if !assigns_seat && state.places[index] != expected {
             emit(Violation {
                 linear_obligation: false,
                 place: None,
@@ -2124,20 +2275,22 @@ impl<'a> Flow<'a> {
                 value: Some(owner),
                 reason: if initializing {
                     "actor state field or capture is already initialized on an incoming path"
-                } else if self.deferred_places.contains(&place) {
+                } else if self.state_places.contains_key(&place) {
                     "actor state field is not initialized on every incoming path"
                 } else {
                     "capture field is not initialized on every incoming path"
                 },
             });
         }
+        // A loan of a sibling seat does not overlap this one; a loan of this
+        // seat or of the whole receiver does.
         if changes {
-            self.require_no_live_borrows(block, PlaceBase::Value(owner), state, emit);
+            self.require_no_live_borrows(block, PlaceBase::Place(place), state, emit);
         }
-        if initializing {
-            state.places[index] = LIVE;
+        if initializing || assigns_seat {
+            state.places.set(index, LIVE);
         } else if matches!(kind, SemOpKind::LoadTake { .. }) {
-            state.places[index] = DEAD;
+            state.places.set(index, DEAD);
         }
     }
 
@@ -2247,6 +2400,56 @@ impl<'a> Flow<'a> {
         successors
     }
 
+    /// A private actor method borrows only the fields it names: each must be
+    /// full and unlent, while a live loan of another field stays valid.
+    fn require_method_fields(
+        &self,
+        id: BlockId,
+        receiver: ValueId,
+        fields: &[u32],
+        state: &State,
+        emit: &mut impl FnMut(Violation),
+    ) {
+        // A loan of the whole state meets every field the method names.
+        if self
+            .dependents
+            .get(&PlaceBase::Value(receiver))
+            .into_iter()
+            .flatten()
+            .any(|child| {
+                matches!(child, PlaceBase::Value(loan)
+                    if self.local_borrows.contains(loan)
+                        && state.values[self.indices[loan]] & LIVE != 0)
+            })
+        {
+            emit(Violation {
+                linear_obligation: false,
+                place: None,
+                block: id,
+                value: Some(receiver),
+                reason: "exclusive receiver has another live loan of its owner",
+            });
+        }
+        if let Some((&place, _)) = self.state_places.iter().find(|(place, field)| {
+            fields.binary_search(field).is_ok() && state.places[self.place_indices[place]] != LIVE
+        }) {
+            emit(Violation {
+                linear_obligation: false,
+                block: id,
+                place: Some(place),
+                value: None,
+                reason: "private actor method requires an unavailable state field",
+            });
+        }
+        for (&place, _) in self
+            .state_places
+            .iter()
+            .filter(|(_, field)| fields.binary_search(field).is_ok())
+        {
+            self.require_no_live_borrows(id, PlaceBase::Place(place), state, emit);
+        }
+    }
+
     fn boundary_inputs(
         &self,
         id: BlockId,
@@ -2255,14 +2458,32 @@ impl<'a> Flow<'a> {
         emit: &mut impl FnMut(Violation),
     ) {
         let mut roots = BTreeMap::<_, bool>::new();
-        terminator.visit_boundary_operands(|_, operand| {
+        terminator.visit_boundary_operands(|slot, operand| {
             let value = operand.operand.value;
-            self.require_complete_environment(id, value, state, emit);
+            let fields = match terminator {
+                SemTerminator::Call { callee, .. }
+                    if slot.0 == 0
+                        && Some(value) == self.actor_receiver
+                        && operand.decision == BoundaryDecision::BorrowMut =>
+                {
+                    self.actor.and_then(|actor| actor.method_fields.get(callee))
+                }
+                _ => None,
+            };
             let exclusive = operand.decision == BoundaryDecision::BorrowMut;
-            if exclusive {
-                self.require_exclusive(id, value, state, emit);
+            if let Some(fields) = fields {
+                // Operands borrowing a named field are live loans of it, so
+                // the field check also refuses them as aliases; operands
+                // borrowing another field share the root.
+                self.require_method_fields(id, value, fields, state, emit);
+            } else {
+                self.require_complete_environment(id, value, state, emit);
+                if exclusive {
+                    self.require_exclusive(id, value, state, emit);
+                }
             }
             let root = self.borrow_root(value);
+            let exclusive = exclusive && fields.is_none();
             if roots
                 .get(&root)
                 .is_some_and(|previous| *previous || exclusive)
@@ -2366,6 +2587,7 @@ mod tests {
     fn verify(function: &crate::SemFunction) -> Vec<super::Violation> {
         super::verify(
             function,
+            None,
             &crate::place_plan(
                 &hew_types::DefTable::new(),
                 function,
@@ -2546,6 +2768,7 @@ mod tests {
         let plan = crate::place_plan(&hew_types::DefTable::new(), &f, &[], &rows).unwrap();
         super::verify(
             &f,
+            None,
             &plan,
             &rows,
             &[],
@@ -3388,11 +3611,27 @@ mod tests {
         )]);
         captured_field(&mut f);
         assert!(verify(&f).is_empty(), "{:?}", verify(&f));
+        let mut sibling = f.clone();
         f.blocks[0].ops.swap(1, 2);
         assert!(verify(&f)
             .iter()
             .any(|v| v.reason
                 == "value cannot be consumed or ended while a dependent borrow is live"));
+        // A loan of another field of the same receiver does not protect this one.
+        sibling.places.push(crate::PlaceDecl {
+            id: crate::PlaceId(1),
+            ty: ResolvedTy::String,
+            origin: crate::PlaceOrigin::Capture {
+                environment: ValueId(0),
+                field: 1,
+            },
+        });
+        let SemOpKind::LoadBorrow { place } = &mut sibling.blocks[0].ops[0].kind else {
+            unreachable!("the fixture begins with its loan");
+        };
+        *place = crate::PlaceId(1);
+        sibling.blocks[0].ops.swap(1, 2);
+        assert!(verify(&sibling).is_empty(), "{:?}", verify(&sibling));
     }
 
     #[test]

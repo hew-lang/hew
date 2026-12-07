@@ -1,0 +1,10 @@
+[[case]]
+id = "actor-field-moves-and-refills"
+intent = "An actor state field of type `Option`, `Vec` or tuple, or a resource, moves into a `consume` parameter, a literal, a `move` closure, a spawned actor, a message or a forked task and is refilled; a sibling field's loan outlives the move and every seat closes exactly once."
+source = "cases/actor-field-moves-and-refills.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "close 1\nclose 2\nclose 3\n6\nclose 10\nclose 40\nclose 50\n61\nclose 60\n60\nclose 70\n70\nclose 80\n80\nclose 90\n90\nclose 100\n100\nclose 110\nclose 120\nclose 5\n241\nclose 130\nclose 20\nclose 30\n138\nclose 11\nclose 41\nclose 51\n65\nclose 61\n61\nclose 71\n71\nclose 81\n81\nclose 91\n91\nclose 101\n101\nclose 111\nclose 121\nclose 140\n378\nclose 141\nclose 31\nclose 21\nclose 131\ndone\n"
+exit = 0

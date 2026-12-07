@@ -62,6 +62,7 @@ fn visit_expr<'a>(expr: &'a HirExpr, out: &mut Vec<&'a HirExpr>) {
             }
         }
         HirExprKind::Block(block)
+        | HirExprKind::CollectionLiteralBlock(block)
         | HirExprKind::Scope { body: block, .. }
         | HirExprKind::ForkBlock { body: block, .. }
         | HirExprKind::GenBlock { body: block, .. } => visit_block(block, out),

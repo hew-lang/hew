@@ -1689,6 +1689,11 @@
           "type": "string"
         },
         {
+          "const": "Fmod",
+          "description": "Libm-only, like `Log1p`: codegen calls `fmod` directly. The result\ntakes the dividend's sign.",
+          "type": "string"
+        },
+        {
           "const": "Powi",
           "description": "`x.powi(n)`: `llvm.powi.f64.i32`. `n` is `i32` — LLVM's `powi` overload\nis parameterized on a fixed integer width and does not generalize to\n`i64`; widening `n` to `i64` in source would silently truncate at the\ncall site instead of at the declared signature.",
           "type": "string"
@@ -8018,6 +8023,7 @@
           "type": "object"
         },
         {
+          "description": "`defer` is null for a compiler-made body, such as a receiver handback.",
           "properties": {
             "body": {
               "$ref": "#/$defs/Edge"
@@ -8026,7 +8032,7 @@
               "format": "uint32",
               "maximum": 4294967295,
               "minimum": 0,
-              "type": "integer"
+              "type": ["integer", "null"]
             },
             "op": {
               "const": "enter_defer",
@@ -8039,7 +8045,7 @@
               "type": "integer"
             }
           },
-          "required": ["op", "defer", "park", "body"],
+          "required": ["op", "park", "body"],
           "type": "object"
         },
         {
@@ -8048,7 +8054,7 @@
               "format": "uint32",
               "maximum": 4294967295,
               "minimum": 0,
-              "type": "integer"
+              "type": ["integer", "null"]
             },
             "next": {
               "$ref": "#/$defs/Edge"
@@ -8064,7 +8070,7 @@
               "type": "integer"
             }
           },
-          "required": ["op", "defer", "park", "next"],
+          "required": ["op", "park", "next"],
           "type": "object"
         },
         {

@@ -32,7 +32,6 @@ impl Builder<'_, '_> {
         let argument_types = args.iter().map(|arg| self.ty(&arg.ty)).collect::<Vec<_>>();
         contract.instantiate(&self.service.module.defs, &argument_types, &result_ty)?;
         self.service.require_type_facts(&result_ty)?;
-        let before: std::collections::HashSet<_> = self.owned_live.keys().copied().collect();
         let mut loans = Vec::new();
         let mut inputs = Vec::with_capacity(args.len());
         let argument_loan_depth = self.argument_receiver_loans.len();
@@ -92,17 +91,8 @@ impl Builder<'_, '_> {
         self.current = normal;
         self.owned_live = live;
         self.end_call_loans(&loans)?;
-        let temporaries = self
-            .owned_live
-            .keys()
-            .filter(|value| !before.contains(value))
-            .copied()
-            .collect::<Vec<_>>();
         if own == OwnKind::Owned {
             self.owned_live.insert(value, result_ty);
-        }
-        for temporary in temporaries.into_iter().rev() {
-            self.emit_destroy(temporary)?;
         }
         Ok(Some(value))
     }

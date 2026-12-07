@@ -1,0 +1,31 @@
+[[case]]
+id = "unreached-bodies-refused"
+intent = "Every non-generic body is refused once whether or not it is reached: uncalled inherent and trait-impl methods and an unspawned actor; an uninstantiated generic body is not."
+source = "cases/unreached-bodies-refused.hew"
+kind = "check"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_RECEIVER_HOLE"
+line = 25
+column = 17
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_RECEIVER_HOLE"
+line = 38
+column = 17
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_UNSETTLED_SEAT"
+line = 66
+column = 21
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_UNSETTLED_SEAT"
+line = 77
+column = 21

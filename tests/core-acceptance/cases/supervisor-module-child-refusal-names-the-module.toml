@@ -10,4 +10,4 @@ kind = "reject"
 code = "E_OWN_CONSUME_BORROWED"
 file = "supervisor_refusal_support/named.hew"
 line = 17
-column = 5
+column = 48

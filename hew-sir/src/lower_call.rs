@@ -151,13 +151,12 @@ impl Builder<'_, '_> {
             let loan_floor = self.scope_loans.len();
             self.current_site = Some(call.site);
             let result = match family {
-                ReceiverCall::Runtime(family) => self.lower_runtime_operation_with_temporaries(
+                ReceiverCall::Runtime(family) => self.lower_runtime_operation_with(
                     call,
                     family,
                     (&args, order),
                     true,
                     &[(0, value)],
-                    &[value],
                 )?,
                 ReceiverCall::Direct => {
                     self.lower_direct_call_in_scope(call, true, None, &mut Vec::new(), Some(value))?
@@ -282,6 +281,8 @@ impl Builder<'_, '_> {
                     return Err(SirLoweringError::Ownership {
                         kind: SirOwnershipError::ConsumeBorrowed,
                         message: "call argument names an ended loan".into(),
+                        span: None,
+                        step: None,
                     });
                 }
                 return Ok(Operand { value });
@@ -353,16 +354,29 @@ impl Builder<'_, '_> {
         Ok(Operand { value })
     }
 
-    /// End the loans a `let` binding holds on `root` before the collection
-    /// they borrow is taken. The take is past the binding's last use, so the
-    /// loan ends here; a read of the binding afterwards is refused by name.
-    pub(super) fn end_binding_loans_on(
+    /// End the loans a `let` binding holds on `taken`, on a part of it or on
+    /// a place holding it, before `taken` is taken or mutated. The take is
+    /// past the binding's last use, so the loan ends here; a read of the
+    /// binding afterwards is refused by name. A loan of a sibling field is
+    /// unaffected.
+    pub(super) fn end_binding_loans_on(&mut self, taken: PlaceId) -> Result<(), SirLoweringError> {
+        self.end_loans_where(
+            |builder, loan| builder.loan_overlaps(loan, taken),
+            borrowed_collection_error,
+        )
+    }
+
+    /// End the binding loans `holds` selects, before what they borrow is
+    /// taken, mutated or lent exclusively; a selected loan that must stay
+    /// live is refused with `held`.
+    fn end_loans_where(
         &mut self,
-        root: crate::OwnerRoot,
+        holds: impl Fn(&Self, ValueId) -> Result<bool, SirLoweringError>,
+        held: fn() -> SirLoweringError,
     ) -> Result<(), SirLoweringError> {
         let mut ending = Vec::new();
         for group in &self.binding_loans {
-            if group.root != root {
+            if !holds(self, group.loans[0])? {
                 continue;
             }
             // A loan its scope already ended is not this take's concern.
@@ -378,22 +392,58 @@ impl Builder<'_, '_> {
             // Ending it inside a branch or a loop would leave it live on the
             // sibling path, so a take there meets the loan instead.
             if group.loop_depth != self.loops.len() || group.branch_depth != self.branch_depth {
-                return Err(SirLoweringError::Ownership {
-                    kind: SirOwnershipError::ConsumeBorrowed,
-                    message: "this collection is borrowed by a live element \
-                     loan; the loop or read holding it must end before the collection is \
-                     mutated or drained"
-                        .to_string(),
-                });
+                return Err(held());
             }
             ending.extend(live);
         }
-        if ending.is_empty() {
-            return Ok(());
+        if !ending.is_empty() {
+            self.end_call_loans(&ending)?;
+            self.ended_loans.extend(ending);
         }
-        self.end_call_loans(&ending)?;
-        self.ended_loans.extend(ending);
+        // Any other selected loan is still held: a loop walking the
+        // collection, or a read in progress.
+        for &loan in &self.scope_loans {
+            if !self.ended_loans.contains(&loan) && holds(self, loan)? {
+                return Err(held());
+            }
+        }
         Ok(())
+    }
+
+    /// Whether `loan` borrows `place`, a part of it, or a place holding it.
+    pub(super) fn loan_overlaps(
+        &self,
+        mut loan: ValueId,
+        place: PlaceId,
+    ) -> Result<bool, SirLoweringError> {
+        loop {
+            match self.borrow_parents.get(&loan).copied() {
+                Some(crate::PlaceBase::Value(parent)) => loan = parent,
+                Some(crate::PlaceBase::Place(borrowed)) => {
+                    return Ok(
+                        self.place_within(borrowed, place) || self.place_within(place, borrowed)
+                    );
+                }
+                None => return Ok(self.place_borrow_root(place)? == crate::OwnerRoot::Value(loan)),
+            }
+        }
+    }
+
+    /// Whether a call borrowing the actor state `fields` exclusively, or the
+    /// whole owner when `None`, may change what `loan` borrows. A loan of
+    /// the whole state meets every such call.
+    fn call_reaches_loan(&self, mut loan: ValueId, fields: Option<&[u32]>) -> bool {
+        let Some(fields) = fields else {
+            return true;
+        };
+        let field = loop {
+            match self.borrow_parents.get(&loan).copied() {
+                Some(crate::PlaceBase::Value(parent)) => loan = parent,
+                Some(crate::PlaceBase::Place(borrowed)) => break self.state_field(borrowed),
+                None => break None,
+            }
+        };
+        field.is_none_or(|field| fields.binary_search(&field).is_ok())
     }
 
     pub(super) fn end_call_loans(&mut self, loans: &[ValueId]) -> Result<(), SirLoweringError> {
@@ -475,8 +525,6 @@ impl Builder<'_, '_> {
             return Err("selected comparison requires matching operands and a bool result".into());
         }
         self.service.require_value_capability(&ty, capability)?;
-        let live_before_arguments: std::collections::HashSet<_> =
-            self.owned_live.keys().copied().collect();
         let mut loans = Vec::new();
         let mut lowered_args = Vec::new();
         let argument_loan_depth = self.argument_receiver_loans.len();
@@ -495,11 +543,6 @@ impl Builder<'_, '_> {
         }
         self.argument_receiver_loans.truncate(argument_loan_depth);
         let live_at_call = self.owned_live.clone();
-        let argument_temporaries: Vec<_> = live_at_call
-            .keys()
-            .filter(|value| !live_before_arguments.contains(value))
-            .copied()
-            .collect();
         let raw = self.fresh_value();
         let continuation = self.fresh_value();
         let normal = self.new_block(vec![BlockArg {
@@ -536,9 +579,6 @@ impl Builder<'_, '_> {
         self.current = normal;
         self.owned_live = live_at_call;
         self.end_call_loans(&loans)?;
-        for value in argument_temporaries.into_iter().rev() {
-            self.emit_destroy(value)?;
-        }
         Ok(continuation)
     }
 
@@ -578,15 +618,16 @@ impl Builder<'_, '_> {
                 .get(binding)
                 .is_some_and(|target| matches!(target, BindingTarget::Value(value) if self.value_own_kind(*value) == Some(OwnKind::Guaranteed)))
             {
-                return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: "a borrowed aggregate field cannot be consumed; acquire an owned aggregate and destructure it first".into() });
+                return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: "a borrowed aggregate field cannot be consumed; acquire an owned aggregate and destructure it first".into(), span: None, step: None });
             }
         }
-        Err(SirLoweringError::Ownership { kind: SirOwnershipError::PartialConsume, message: "a live aggregate field cannot be consumed; destructure the aggregate into owning bindings before calling the once field".into() })
+        Err(SirLoweringError::Ownership { kind: SirOwnershipError::PartialConsume, message: "a live aggregate field cannot be consumed; destructure the aggregate into owning bindings before calling the once field".into(), span: None, step: None })
     }
 
     /// A state field the body cannot publish back leaves as a copy, so the seat
     /// keeps its value for the actor's lifetime. A field without a copy cannot
-    /// leave that way.
+    /// leave that way: every owned transfer of it - a `let`, a consuming
+    /// argument, an aggregate field - takes it out of its mutable seat.
     pub(super) fn state_field_leaves_as_copy(
         &mut self,
         place: PlaceId,
@@ -603,11 +644,7 @@ impl Builder<'_, '_> {
         if self.service.checked_facts.rows()[&TypeInstanceKey(ty)].clone
             == hew_types::CloneKind::None
         {
-            if matches!(
-                expression.intent,
-                IntentKind::Consume | IntentKind::Discharge
-            ) && self.binding_root_is_mutable(expression)?
-            {
+            if self.binding_root_is_mutable(expression)? {
                 return Ok(false);
             }
             return Err(
@@ -617,29 +654,11 @@ impl Builder<'_, '_> {
         Ok(true)
     }
 
-    /// Remember a seat this body owes a value: an actor state field, or a
-    /// place a `var self` method hands back. The next store re-initializes it.
-    pub(super) fn note_taken_seat(&mut self, place: PlaceId) {
-        if matches!(
-            self.places[place.0 as usize].origin,
-            PlaceOrigin::ActorState { .. }
-        ) || self.in_var_self_receiver(place)
-        {
-            self.state_taken.insert(place);
-        }
-    }
-
     /// Whether a place is a `var self` method's receiver seat or lies beneath
     /// it. Its method hands that seat back when it fails, so the seat must be
     /// whole wherever the method can fail.
     pub(super) fn in_var_self_receiver(&self, place: PlaceId) -> bool {
-        let Some(binding) = self.function.var_self_receiver else {
-            return false;
-        };
-        if !self.callable.signature.hands_back_receiver() {
-            return false;
-        }
-        let Ok(BindingTarget::Place(receiver)) = self.binding_target(binding) else {
+        let Some(receiver) = self.receiver_seat else {
             return false;
         };
         let mut current = place;
@@ -678,13 +697,13 @@ impl Builder<'_, '_> {
         expression: &HirExpr,
     ) -> Result<Option<ValueId>, SirLoweringError> {
         if let Some(place) = self.expression_projection(expression)? {
-            let kind = if self.state_field_leaves_as_copy(place, expression)? {
-                SemOpKind::LoadCopy { place }
-            } else {
-                self.note_taken_seat(place);
-                SemOpKind::LoadTake { place }
-            };
-            return self.emit(expression, kind).map(Some);
+            if self.state_field_leaves_as_copy(place, expression)? {
+                return self
+                    .emit(expression, SemOpKind::LoadCopy { place })
+                    .map(Some);
+            }
+            let value = self.emit(expression, SemOpKind::LoadTake { place })?;
+            return Ok(Some(value));
         }
         let mut root = expression;
         let mut projections = Vec::new();
@@ -720,6 +739,8 @@ impl Builder<'_, '_> {
             return Err(SirLoweringError::Ownership {
                 kind: SirOwnershipError::ConsumeBorrowed,
                 message: "projected consumption requires an owned aggregate".into(),
+                span: None,
+                step: None,
             });
         }
         for (ty, shape, field) in projections.into_iter().rev() {
@@ -764,7 +785,7 @@ impl Builder<'_, '_> {
         value: ValueId,
     ) -> Result<ValueId, SirLoweringError> {
         if self.value_own_kind(value) != Some(OwnKind::Owned) {
-            return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: "a consuming argument requires an owned value; declare the forwarding parameter consume".into() });
+            return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: "a consuming argument requires an owned value; declare the forwarding parameter consume".into(), span: None, step: None });
         }
         self.owned_live.remove(&value);
         self.emit(
@@ -795,6 +816,8 @@ impl Builder<'_, '_> {
                         message:
                             "consuming a captured argument requires an owning capture transfer"
                                 .into(),
+                        span: None,
+                        step: None,
                     });
                 }
             }
@@ -915,8 +938,6 @@ impl Builder<'_, '_> {
                 .to_string()
                 .into());
         };
-        let live_before_arguments: std::collections::HashSet<_> =
-            self.owned_live.keys().copied().collect();
         let mut loans = Vec::new();
         let return_ty = self.ty(&expr.ty);
         let dispatch = self.dyn_dispatch_signature(args, &return_ty)?;
@@ -978,7 +999,7 @@ impl Builder<'_, '_> {
             dispatch,
             lowered_args,
             &loans,
-            &live_before_arguments,
+            &[],
             value_required,
             None,
         )
@@ -1076,13 +1097,7 @@ impl Builder<'_, '_> {
         else {
             return Err("user-call lowering received a non-call".to_string().into());
         };
-        let mut live_before_arguments: std::collections::HashSet<_> =
-            self.owned_live.keys().copied().collect();
-        if let Some(value) = prelowered_receiver {
-            // A receiver produced by the spine belongs to this argument
-            // boundary, including both its normal and fault cleanup.
-            live_before_arguments.remove(&value);
-        }
+        let mut intermediates = Vec::new();
         let mut loans = Vec::new();
         let (callee, signature, actor) = match target {
             CallTarget::User(declaration) | CallTarget::ImplMethod(declaration) => {
@@ -1252,14 +1267,36 @@ impl Builder<'_, '_> {
             if self.callable.kind != SemCallableKind::HewActor(actor) {
                 return Err("actor method is entered only from its own actor's bodies".into());
             }
+            let method_fields = match &callee {
+                PreparedCallee::Direct { target, .. } => {
+                    self.refuse_unavailable_method_fields(actor, *target)?;
+                    self.service.actors[actor.0 as usize]
+                        .method_fields
+                        .get(target)
+                        .cloned()
+                }
+                _ => None,
+            };
+            let fields = method_fields.as_deref();
             let state = ValueId(0);
-            // The callee mutates state exclusively; arguments read from it
-            // travel as independent copies.
-            self.snapshot_arguments_rooted_at(
-                crate::OwnerRoot::Value(state),
+            let root = crate::OwnerRoot::Value(state);
+            // The callee mutates the fields it names exclusively, all of
+            // state when it names none: arguments read from them travel as
+            // independent copies, and no other loan of them outlives the
+            // call. A loan of another field stays live across it.
+            intermediates = self.snapshot_arguments_reached_by(
+                root,
+                fields,
                 &mut lowered_args,
                 &mut loans,
                 &Provenance::Site(expr.site),
+            )?;
+            self.end_loans_where(
+                |builder, loan| {
+                    Ok(builder.value_borrow_root(loan)? == root
+                        && builder.call_reaches_loan(loan, fields))
+                },
+                borrowed_state_error,
             )?;
             lowered_args.insert(
                 0,
@@ -1283,7 +1320,7 @@ impl Builder<'_, '_> {
             signature,
             lowered_args,
             &loans,
-            &live_before_arguments,
+            &intermediates,
             value_required,
             None,
         )?;
@@ -1459,8 +1496,6 @@ impl Builder<'_, '_> {
                 signature.return_ty
             ).into());
         }
-        let live_before_arguments: std::collections::HashSet<_> =
-            self.owned_live.keys().copied().collect();
         let mut loans = Vec::new();
         let evaluation_order = if evaluation_order.is_empty() || receiver_offset == 0 {
             evaluation_order.clone()
@@ -1499,7 +1534,7 @@ impl Builder<'_, '_> {
             signature,
             lowered_args,
             &loans,
-            &live_before_arguments,
+            &[],
             value_required,
             None,
         )
@@ -1555,7 +1590,9 @@ impl Builder<'_, '_> {
             } else {
                 let receiver =
                     self.emit_variant_make(shape, branch.variant, &receiver_ty, &branch.fields)?;
-                let baseline = self.owned_live.keys().copied().collect();
+                // This path alone evaluates the reason, so its temporaries
+                // end before the paths rejoin.
+                let mut path_floor = self.owned_live.clone();
                 let mut loans = Vec::new();
                 let mut arguments =
                     self.lower_user_arguments(&args[1..], &[], &signature.params[1..], &mut loans)?;
@@ -1566,7 +1603,7 @@ impl Builder<'_, '_> {
                         decision: receiver_decision,
                     },
                 );
-                self.finish_user_call(
+                let result = self.finish_user_call(
                     PreparedCallee::Direct {
                         target: *target,
                         site: *site,
@@ -1574,10 +1611,19 @@ impl Builder<'_, '_> {
                     signature.clone(),
                     arguments,
                     &loans,
-                    &baseline,
+                    &[],
                     value_required,
                     None,
-                )?
+                )?;
+                if let Some(result) = result {
+                    if let Some(ty) = self.owned_live.get(&result) {
+                        path_floor.insert(result, ty.clone());
+                    }
+                }
+                if self.is_open() {
+                    self.destroy_live_since(&path_floor)?;
+                }
+                result
             };
             self.end_call_loans(&receiver_loans)?;
             if let Some(result) = result {
@@ -1728,7 +1774,9 @@ impl Builder<'_, '_> {
         Ok(lowered_args.into_iter().flatten().collect())
     }
 
-    /// One user-call boundary owns argument temporaries and both continuations.
+    /// One user-call boundary owns both continuations and the call's own
+    /// intermediates, such as snapshot copies. Argument temporaries made from
+    /// source subexpressions end with their evaluation (D634(2)).
     #[allow(
         clippy::too_many_lines,
         reason = "normal and fault continuations share one ownership boundary"
@@ -1743,7 +1791,7 @@ impl Builder<'_, '_> {
         signature: SemSignature,
         lowered_args: Vec<crate::BoundaryOperand>,
         loans: &[ValueId],
-        live_before_arguments: &std::collections::HashSet<ValueId>,
+        intermediates: &[ValueId],
         value_required: bool,
         handback: Option<FaultHandback>,
     ) -> Result<Option<ValueId>, SirLoweringError> {
@@ -1760,9 +1808,9 @@ impl Builder<'_, '_> {
             }
         }
         let live_at_call = self.owned_live.clone();
-        let temporaries: Vec<_> = live_at_call
-            .keys()
-            .filter(|value| !live_before_arguments.contains(value))
+        let intermediates: Vec<_> = intermediates
+            .iter()
+            .filter(|value| live_at_call.contains_key(value))
             .copied()
             .collect();
         let return_ty = signature.return_ty.clone();
@@ -1863,7 +1911,7 @@ impl Builder<'_, '_> {
             }
             match handback.seat {
                 Some(seat) => {
-                    self.publish_receiver(seat, receiver.value, handback.provenance)?;
+                    self.publish_fault_handback(seat, receiver.value, handback.provenance)?;
                 }
                 None if receiver.own == OwnKind::Owned => self.emit_destroy(receiver.value)?,
                 None => {}
@@ -1885,29 +1933,54 @@ impl Builder<'_, '_> {
             self.owned_live.insert(value, return_ty);
         }
         self.end_call_loans(loans)?;
-        for value in temporaries.into_iter().rev() {
+        for value in intermediates.into_iter().rev() {
             self.emit_destroy(value)?;
         }
         Ok(continuation.map(|(value, _)| value))
     }
 
     /// Snapshot borrowed arguments which would otherwise overlap an exclusive
-    /// receiver rooted at `root`.
+    /// receiver rooted at `root`. Returns the copies, which the operation
+    /// releases when it returns.
     pub(super) fn snapshot_arguments_rooted_at(
         &mut self,
         root: crate::OwnerRoot,
         lowered_args: &mut [crate::BoundaryOperand],
         loans: &mut Vec<ValueId>,
         provenance: &Provenance,
-    ) -> Result<(), SirLoweringError> {
+    ) -> Result<Vec<ValueId>, SirLoweringError> {
+        self.snapshot_arguments_reached_by(root, None, lowered_args, loans, provenance)
+    }
+
+    /// Copy each argument borrowing what a call borrows exclusively: all of
+    /// `root`, or only the actor state `fields` a private method names. An
+    /// argument with no copy is refused, and a loan the call does not reach
+    /// stays live across it.
+    pub(super) fn snapshot_arguments_reached_by(
+        &mut self,
+        root: crate::OwnerRoot,
+        fields: Option<&[u32]>,
+        lowered_args: &mut [crate::BoundaryOperand],
+        loans: &mut Vec<ValueId>,
+        provenance: &Provenance,
+    ) -> Result<Vec<ValueId>, SirLoweringError> {
+        let mut copies = Vec::new();
         for argument in lowered_args {
             let value = argument.operand.value;
             if self.value_own_kind(value) == Some(OwnKind::Guaranteed)
                 && self.value_borrow_root(value)? == root
+                && self.call_reaches_loan(value, fields)
             {
                 let ty = self.value_ty(value).ok_or_else(|| {
                     SirLoweringError::from("borrowed argument has no type".to_string())
                 })?;
+                let key = self.ty(&ty);
+                self.service.require_type_facts(&key)?;
+                if self.service.checked_facts.rows()[&TypeInstanceKey(key)].clone
+                    == hew_types::CloneKind::None
+                {
+                    return Err(aliased_argument_error());
+                }
                 argument.operand.value = self.emit_typed(
                     provenance.clone(),
                     &ty,
@@ -1915,20 +1988,25 @@ impl Builder<'_, '_> {
                         source: Operand { value },
                     },
                 )?;
+                if self.owned_live.contains_key(&argument.operand.value) {
+                    copies.push(argument.operand.value);
+                }
             }
         }
         let related = loans
             .iter()
             .copied()
             .filter_map(|loan| match self.value_borrow_root(loan) {
-                Ok(owner) if owner == root => Some(Ok(loan)),
+                Ok(owner) if owner == root && self.call_reaches_loan(loan, fields) => {
+                    Some(Ok(loan))
+                }
                 Ok(_) => None,
                 Err(error) => Some(Err(error)),
             })
             .collect::<Result<Vec<_>, SirLoweringError>>()?;
         self.end_call_loans(&related)?;
         loans.retain(|loan| !related.contains(loan));
-        Ok(())
+        Ok(copies)
     }
 
     pub(super) fn lower_call(
@@ -2120,7 +2198,7 @@ impl Builder<'_, '_> {
         (args, evaluation_order): (&[&HirExpr], &[usize]),
         value_required: bool,
         prelowered: &[(usize, ValueId)],
-        argument_temporaries: &[ValueId],
+        intermediates: &[ValueId],
     ) -> Result<Option<ValueId>, SirLoweringError> {
         use hew_types::{RuntimeArgumentEffect, RuntimeResultEffect};
 
@@ -2341,11 +2419,6 @@ impl Builder<'_, '_> {
                 );
             }
         }
-        let mut live_before_arguments: std::collections::HashSet<_> =
-            self.owned_live.keys().copied().collect();
-        for value in argument_temporaries {
-            live_before_arguments.remove(value);
-        }
         let mut transformed_place = None;
         let mut indexed_path = None;
         let mut indexed_keys = Vec::new();
@@ -2487,6 +2560,7 @@ impl Builder<'_, '_> {
 
         // Preserve arguments borrowing the receiver's owner before its take.
         // Alias identity comes from the same declared place paths as loans.
+        let mut snapshots = Vec::new();
         if let Some(place) = &transformed_place {
             let selected = match self.owned_projection(place)? {
                 Some(projected) => projected,
@@ -2498,7 +2572,7 @@ impl Builder<'_, '_> {
                 },
             };
             let root = self.place_borrow_root(selected)?;
-            self.snapshot_arguments_rooted_at(
+            snapshots = self.snapshot_arguments_rooted_at(
                 root,
                 &mut lowered_args,
                 &mut loans,
@@ -2506,12 +2580,14 @@ impl Builder<'_, '_> {
             )?;
         }
 
-        // Argument temporaries precede the receiver's actual transfer.
-        let argument_temporaries: Vec<_> = self
-            .owned_live
-            .keys()
+        // The operation's own intermediates: prelowered renderings and
+        // accumulators the caller hands over, and snapshot copies. Source
+        // argument temporaries end with their evaluation (D634(2)).
+        let intermediates: Vec<_> = intermediates
+            .iter()
+            .chain(&snapshots)
             .filter(|value| {
-                !live_before_arguments.contains(value)
+                self.owned_live.contains_key(value)
                     && !indexed_keys.contains(value)
                     && !lowered_args.iter().any(|arg| {
                         arg.decision == crate::BoundaryDecision::Move
@@ -2537,22 +2613,7 @@ impl Builder<'_, '_> {
             // A transform takes its receiver, which a live element loan of the
             // same owner forbids. Refusing here names the source construct
             // instead of leaving it to the ownership verifier.
-            let root = self.place_borrow_root(projected)?;
-            self.end_binding_loans_on(root)?;
-            for loan in self.scope_loans.clone() {
-                if self.ended_loans.contains(&loan) {
-                    continue;
-                }
-                if self.value_borrow_root(loan)? == root {
-                    return Err(SirLoweringError::Ownership {
-                        kind: SirOwnershipError::ConsumeBorrowed,
-                        message: "this collection is borrowed by a live element \
-                         loan; the loop or read holding it must end before the collection is \
-                         mutated or drained"
-                            .to_string(),
-                    });
-                }
-            }
+            self.end_binding_loans_on(projected)?;
             let receiver_ty = self.ty(&args[0].ty);
             // A transform's failure edge keeps its receiver, so its place is
             // whole again wherever the call can fail.
@@ -2625,9 +2686,6 @@ impl Builder<'_, '_> {
                     leaf: projected,
                     taken: true,
                 });
-                if self.in_var_self_receiver(projected) {
-                    self.state_taken.insert(projected);
-                }
                 self.emit_typed(
                     provenance.clone(),
                     &receiver_ty,
@@ -2823,11 +2881,10 @@ impl Builder<'_, '_> {
         }
         self.current = normal_target;
         self.owned_live = live_at_call;
-        // The call result already owns its payload on this edge. Retire
-        // borrowed argument temporaries only after recording that owner and
-        // publishing the updated receiver: a temporary's close can fail, and
-        // cleanup must then drain the result and find the receiver's owner
-        // whole.
+        // The call result already owns its payload on this edge. Retire the
+        // operation's intermediates only after recording that owner and
+        // publishing the updated receiver: a release can fail, and cleanup
+        // must then drain the result and find the receiver's owner whole.
         if let Some(continuation) = continuation {
             let result_ty = self
                 .value_ty(continuation)
@@ -2910,7 +2967,7 @@ impl Builder<'_, '_> {
         // A loan keeps its argument owners until the surrounding expression
         // ends it, including snapshots taken before effectful later arguments.
         if !result_is_loan {
-            for value in argument_temporaries.into_iter().rev() {
+            for value in intermediates.into_iter().rev() {
                 self.emit_destroy(value)?;
             }
         }
@@ -2929,7 +2986,7 @@ impl Builder<'_, '_> {
             return Ok(());
         };
         self.note_release_may_fault(ty);
-        if self.cleanup_may_fail && !self.cleanup_draining {
+        if self.cleanup_may_fail && self.drain == super::Drain::Idle {
             self.dispatch_value_cleanup()?;
         }
         Ok(())
@@ -3105,8 +3162,6 @@ impl Builder<'_, '_> {
         let read_only = decisions
             .iter()
             .all(|decision| *decision != crate::BoundaryDecision::Move);
-        let live_before_arguments: std::collections::HashSet<_> =
-            self.owned_live.keys().copied().collect();
         let mut placed: Vec<Option<crate::BoundaryOperand>> = args.iter().map(|_| None).collect();
         let mut loans = Vec::new();
         let argument_loan_depth = self.argument_receiver_loans.len();
@@ -3132,18 +3187,6 @@ impl Builder<'_, '_> {
         }
         self.argument_receiver_loans.truncate(argument_loan_depth);
         let lowered_args: Vec<_> = placed.into_iter().flatten().collect();
-        let argument_temporaries: Vec<_> = self
-            .owned_live
-            .keys()
-            .filter(|value| {
-                !live_before_arguments.contains(value)
-                    && !lowered_args.iter().any(|arg| {
-                        arg.decision == crate::BoundaryDecision::Move
-                            && arg.operand.value == **value
-                    })
-            })
-            .copied()
-            .collect();
         for argument in &lowered_args {
             if argument.decision == crate::BoundaryDecision::Move {
                 self.owned_live.remove(&argument.operand.value);
@@ -3195,9 +3238,6 @@ impl Builder<'_, '_> {
         self.current = normal_target;
         self.owned_live = live_at_call;
         self.end_call_loans(&loans)?;
-        for value in argument_temporaries.into_iter().rev() {
-            self.emit_destroy(value)?;
-        }
         if let Some(continuation) = continuation {
             let ty = self.value_ty(continuation).ok_or_else(|| {
                 SirLoweringError::from("extern continuation lost its type".to_string())
@@ -3227,7 +3267,6 @@ impl Builder<'_, '_> {
         value_required: bool,
     ) -> Result<Option<ValueId>, SirLoweringError> {
         let function = self.service.request_offload(&signature)?;
-        let before: std::collections::HashSet<_> = self.owned_live.keys().copied().collect();
         let inputs = self.lower_offload_inputs(&signature, args, order)?;
         let live = self.owned_live.clone();
         let (result, normal, continuation) = if signature.result == ResolvedTy::Unit {
@@ -3285,15 +3324,6 @@ impl Builder<'_, '_> {
         }
         self.current = normal_target;
         self.owned_live = live;
-        let temporaries = self
-            .owned_live
-            .keys()
-            .filter(|value| !before.contains(value))
-            .copied()
-            .collect::<Vec<_>>();
-        for temporary in temporaries.into_iter().rev() {
-            self.emit_destroy(temporary)?;
-        }
         match continuation {
             Some((value, own)) => {
                 if own == OwnKind::Owned {
@@ -3354,5 +3384,40 @@ impl Builder<'_, '_> {
             }
         }
         Ok(inputs)
+    }
+}
+
+fn borrowed_state_error() -> SirLoweringError {
+    SirLoweringError::Ownership {
+        kind: SirOwnershipError::ConsumeBorrowed,
+        message: "a loop walking an actor field, or a live loan of one, is held across a call \
+                  to one of the actor's own methods that names that field and may change it; call \
+                  the method after the loop or read ends"
+            .to_string(),
+        span: None,
+        step: None,
+    }
+}
+
+fn aliased_argument_error() -> SirLoweringError {
+    SirLoweringError::Ownership {
+        kind: SirOwnershipError::MutateBorrowed,
+        message: "this argument borrows part of what the call changes, and its type has no \
+                  copy to pass instead; move it out before the call, or pass a value the call \
+                  does not change"
+            .to_string(),
+        span: None,
+        step: None,
+    }
+}
+
+fn borrowed_collection_error() -> SirLoweringError {
+    SirLoweringError::Ownership {
+        kind: SirOwnershipError::ConsumeBorrowed,
+        message: "this collection is held by a loop walking it or by a live element loan, \
+                  so it cannot be mutated or drained until that loop or read ends"
+            .to_string(),
+        span: None,
+        step: None,
     }
 }

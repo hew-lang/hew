@@ -18,7 +18,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use crate::SirLoweringError;
+use crate::{SirLoweringError, SirOwnershipError};
 
 use super::{
     is_concrete_aggregate_type, is_concrete_variant_type, is_initial_value_type,
@@ -111,6 +111,12 @@ struct MatchPlan {
     /// The scrutinee is a loan of a value the match did not take: its payloads
     /// name that region rather than owning it.
     borrowed: bool,
+    /// The loans a borrowed scrutinee place holds for the match. Each arm path
+    /// ends them: one that takes the place ends them before it takes it.
+    place_loans: Vec<ValueId>,
+    /// The place a borrowed scrutinee names, which an arm that binds a
+    /// payload by value takes once selected.
+    place: Option<PlaceId>,
     provenance: Provenance,
     result_ty: ResolvedTy,
     outer_bindings: HashSet<BindingId>,
@@ -174,6 +180,34 @@ impl Builder<'_, '_> {
             })
     }
 
+    /// Borrow the place an enum scrutinee names. A place this body does not
+    /// own, such as a field of a borrowed receiver, is read through the loans
+    /// that reach it and has no place an arm could take.
+    fn borrow_scrutinee_place(
+        &mut self,
+        scrutinee_expr: &HirExpr,
+        scrutinee_ty: &ResolvedTy,
+        place_loans: &mut Vec<ValueId>,
+    ) -> Result<(ValueId, Option<PlaceId>), SirLoweringError> {
+        let outer = self.current_span.replace(scrutinee_expr.span.clone());
+        let place = self.expression_projection(scrutinee_expr)?;
+        let value = if let Some(place) = place {
+            let value = self.emit_typed(
+                Provenance::Site(scrutinee_expr.site),
+                scrutinee_ty,
+                SemOpKind::LoadBorrow { place },
+            )?;
+            place_loans.push(value);
+            value
+        } else {
+            let mut read = scrutinee_expr.clone();
+            read.intent = hew_hir::IntentKind::Read;
+            self.lower_borrowed_read(&read, place_loans)?.value
+        };
+        self.current_span = outer;
+        Ok((value, place))
+    }
+
     pub(super) fn lower_match_control(
         &mut self,
         whole: &HirExpr,
@@ -207,19 +241,26 @@ impl Builder<'_, '_> {
         // match that ends it - not the enclosing scope, which would keep the
         // collection borrowed for the rest of the body.
         let scrutinee_loan_floor = self.scope_loans.len();
-        let scrutinee = if shape.field_places().is_some() {
-            None
+        // An enum the checker borrows is read through a loan of its place;
+        // each arm path ends the loan, so an arm may take the place.
+        let mut place_loans = Vec::new();
+        let (scrutinee, place) = if scrutinee_expr.intent == hew_hir::IntentKind::Borrow
+            && matches!(shape, MatchShape::Variant { .. })
+        {
+            let (value, place) =
+                self.borrow_scrutinee_place(scrutinee_expr, &scrutinee_ty, &mut place_loans)?;
+            (Some(value), place)
+        } else if shape.field_places().is_some() {
+            (None, None)
         } else {
-            Some(lower_initial_value_transfer(
-                self,
-                scrutinee_expr,
-                "match scrutinee",
-                if borrowed_predicate_only {
-                    OwnedBindingUse::Probe
-                } else {
-                    shape.read()
-                },
-            )?)
+            let read = if borrowed_predicate_only {
+                OwnedBindingUse::Probe
+            } else {
+                shape.read()
+            };
+            let value =
+                lower_initial_value_transfer(self, scrutinee_expr, "match scrutinee", read)?;
+            (Some(value), None)
         };
         let mut outer_live = self.owned_live.clone();
         if let Some(scrutinee) = scrutinee {
@@ -257,6 +298,8 @@ impl Builder<'_, '_> {
                 .is_some_and(|value| self.value_own_kind(value) == Some(OwnKind::Guaranteed)),
             shape,
             scrutinee,
+            place_loans,
+            place,
             field_snapshots,
             scrutinee_ty,
             provenance: Provenance::Site(scrutinee_expr.site),
@@ -343,6 +386,8 @@ impl Builder<'_, '_> {
     ) -> Result<(), SirLoweringError> {
         self.restore_control_state(&group.entry);
         self.owned_live = group.owned_live;
+        self.argument_receiver_loans
+            .extend(plan.place_loans.iter().copied());
         // A borrowed switch projects its payloads on the branch edge. Every
         // candidate may read them, and a guard or probe may exit the function
         // before an arm is selected.
@@ -360,7 +405,6 @@ impl Builder<'_, '_> {
         // A variant with an uninhabited payload has no values, so its branch is
         // unreachable and the source needs no arm for it.
         if group.arms.is_empty() {
-            self.destroy_all_live()?;
             return self.set_terminator(SemTerminator::Unreachable);
         }
 
@@ -392,12 +436,24 @@ impl Builder<'_, '_> {
                 let guard_live = self.owned_live.clone();
                 let guard_loans = self.argument_receiver_loans.len();
                 let guard_bindings = self.bindings.keys().copied().collect();
-                let condition = if let hew_hir::HirExprKind::Block(block) = &guard.kind {
-                    self.lower_scoped_block(block, OwnedBindingUse::Copy)?
-                        .map(|operand| operand.value)
+                let owners = if arm.takes_scrutinee {
+                    self.arm_binding_values(&plan.outer_bindings)
+                        .into_iter()
+                        .map(|(binding, _)| binding)
+                        .collect()
                 } else {
-                    Some(self.lower_read_operand(guard, "match guard")?.value)
+                    HashSet::new()
                 };
+                let outer_owners = std::mem::replace(&mut self.guard_owners, owners);
+                let condition = if let hew_hir::HirExprKind::Block(block) = &guard.kind {
+                    self.lower_scoped_block(block, OwnedBindingUse::Copy)
+                        .map(|operand| operand.map(|operand| operand.value))
+                } else {
+                    self.lower_read_operand(guard, "match guard")
+                        .map(|operand| Some(operand.value))
+                };
+                self.guard_owners = outer_owners;
+                let condition = condition?;
                 if let Some(condition) = condition {
                     self.cleanup_match_candidate(&guard_live, guard_loans, &guard_bindings)?;
                     failures.push(self.branch_candidate_test(condition)?);
@@ -411,7 +467,9 @@ impl Builder<'_, '_> {
 
             if !guard_diverged {
                 self.end_loans_since(branch_loans)?;
-                self.select_match_candidate(plan, arm, &fields)?;
+                let taken = self.take_scrutinee_place(plan, arm, group.variant)?;
+                let selected = taken.as_ref().unwrap_or(&fields);
+                self.select_match_candidate(plan, arm, selected)?;
                 // Saved rejection states retain the probe declarations. The
                 // selected path introduces their owned replacements once.
                 let projected = arm
@@ -430,6 +488,15 @@ impl Builder<'_, '_> {
                     .retain(|binding, _| !projected.contains(binding));
                 for scope in &mut self.scopes {
                     scope.retain(|binding| !projected.contains(binding));
+                }
+                // An arm that leaves the place where it is copies what it
+                // bound out of the loan, so its body runs with the place free
+                // and may write it.
+                if taken.is_none()
+                    && plan.place.is_some()
+                    && self.copy_loaned_bindings(plan, &plan.outer_bindings)?
+                {
+                    self.end_loans_since(plan.outer_loans)?;
                 }
                 self.acquire_selected_match_bindings(&plan.outer_bindings)?;
                 for statement in &arm.pattern_bindings {
@@ -492,7 +559,6 @@ impl Builder<'_, '_> {
         }
 
         if fallthrough && self.is_open() {
-            self.destroy_all_live()?;
             self.set_terminator(SemTerminator::Unreachable)?;
         }
         Ok(())
@@ -716,12 +782,40 @@ impl Builder<'_, '_> {
             .iter()
             .map(|binding| binding.field_idx as usize)
             .collect();
-        selected.extend(
-            arm.payload_variant_predicates
-                .iter()
-                .map(|predicate| predicate.field_idx as usize),
-        );
+        // A nested enum is taken out of its field only when the arm binds a
+        // payload of it by value; one the arm only tests stays in its field
+        // and is read through a loan.
+        let mut tested = BTreeSet::new();
+        for predicate in &arm.payload_variant_predicates {
+            let index = predicate.field_idx as usize;
+            if self.predicate_binds_owner(predicate) {
+                selected.insert(index);
+            } else {
+                tested.insert(index);
+            }
+        }
         let mut owned: Vec<Option<BlockArg>> = vec![None; recipes.len()];
+        let tested: Vec<usize> = tested.difference(&selected).copied().collect();
+        for index in tested {
+            let (Some(place), Some(recipe)) = (places.get(index), recipes.get(index)) else {
+                return Err(format!("match arm selects missing aggregate field {index}").into());
+            };
+            if plan.field_snapshots[index].is_some() {
+                selected.insert(index);
+                continue;
+            }
+            let value = self.emit_typed(
+                plan.provenance.clone(),
+                &recipe.ty,
+                SemOpKind::LoadBorrow { place: *place },
+            )?;
+            self.argument_receiver_loans.push(value);
+            owned[index] = Some(BlockArg {
+                value,
+                ty: recipe.ty.clone(),
+                own: OwnKind::Guaranteed,
+            });
+        }
         for index in selected {
             let (Some(place), Some(recipe)) = (places.get(index), recipes.get(index)) else {
                 return Err(format!("match arm selects missing aggregate field {index}").into());
@@ -769,6 +863,151 @@ impl Builder<'_, '_> {
             self.redeclare_binding(binding.binding, BindingTarget::Value(field.value))?;
         }
         self.transfer_selected_payloads(&owned, &arm.payload_variant_predicates)
+    }
+
+    /// Take a borrowed scrutinee's place for the selected arm when the arm
+    /// binds a payload by value and, in this instantiation, a bound value has
+    /// no copy. The match's loans of the place end first; the taken value is
+    /// taken apart for the arm's variant, and the arm's names rebind to the
+    /// owned payloads it gives. Returns those payloads, or `None` when the
+    /// arm leaves the place where it is.
+    fn take_scrutinee_place(
+        &mut self,
+        plan: &MatchPlan,
+        arm: &HirMatchArm,
+        variant: Option<u32>,
+    ) -> Result<Option<Vec<Option<BlockArg>>>, SirLoweringError> {
+        if !arm.takes_scrutinee || !self.arm_binds_owner(&plan.outer_bindings) {
+            return Ok(None);
+        }
+        let Some(place) = plan.place else {
+            return Err(SirLoweringError::Ownership {
+                kind: SirOwnershipError::ConsumeBorrowed,
+                message: "this match arm binds a payload by value, but its scrutinee is \
+                          borrowed through a place this body cannot take from"
+                    .into(),
+                span: Some(arm.span.clone()),
+                step: None,
+            });
+        };
+        let MatchShape::Variant {
+            shape, descriptor, ..
+        } = &plan.shape
+        else {
+            return Err("only an enum scrutinee is borrowed for its arms".into());
+        };
+        self.end_loans_since(plan.outer_loans)?;
+        let value = self.emit_typed(
+            plan.provenance.clone(),
+            &plan.scrutinee_ty,
+            SemOpKind::LoadTake { place },
+        )?;
+        if let HirMatchArmPredicate::Binding { binding_id, .. } = &arm.predicate {
+            self.redeclare_binding(*binding_id, BindingTarget::Value(value))?;
+            return Ok(Some(Vec::new()));
+        }
+        let variant = variant.ok_or(SirLoweringError::from(
+            "variant candidate has no switch branch",
+        ))?;
+        let fields: Vec<Option<BlockArg>> = self
+            .emit_variant_destructure(*shape, variant, descriptor, value)?
+            .into_iter()
+            .map(Some)
+            .collect();
+        for binding in &arm.bindings {
+            let field = usize::try_from(binding.field_idx)
+                .ok()
+                .and_then(|index| fields.get(index))
+                .and_then(Option::as_ref)
+                .ok_or_else(|| {
+                    SirLoweringError::from(format!(
+                        "match binding `{}` selects missing field {}",
+                        binding.name, binding.field_idx
+                    ))
+                })?;
+            self.redeclare_binding(binding.binding, BindingTarget::Value(field.value))?;
+        }
+        Ok(Some(fields))
+    }
+
+    /// Whether a nested enum pattern binds, at any depth, a payload with no
+    /// copy in this instantiation.
+    fn predicate_binds_owner(&self, predicate: &HirPayloadVariantPredicate) -> bool {
+        predicate.bindings.iter().any(|binding| {
+            self.service
+                .checked_facts
+                .rows()
+                .get(&hew_types::TypeInstanceKey(self.ty(&binding.ty)))
+                .is_some_and(|row| row.clone == hew_types::CloneKind::None)
+        }) || predicate
+            .nested
+            .iter()
+            .any(|nested| self.predicate_binds_owner(nested))
+    }
+
+    /// The names the candidate bound and their values, in declaration order.
+    fn arm_binding_values(&self, outer_bindings: &HashSet<BindingId>) -> Vec<(BindingId, ValueId)> {
+        let mut values: Vec<_> = self
+            .bindings
+            .iter()
+            .filter(|(binding, _)| !outer_bindings.contains(binding))
+            .filter_map(|(binding, target)| match target {
+                BindingTarget::Value(value) => Some((*binding, *value)),
+                BindingTarget::Place(_) => None,
+            })
+            .collect();
+        values.sort_unstable_by_key(|(binding, _)| self.binding_declarations.get(binding).copied());
+        values
+    }
+
+    /// Whether `ty` has no copy in this instantiation.
+    fn has_no_copy(&self, ty: &ResolvedTy) -> bool {
+        self.service
+            .checked_facts
+            .rows()
+            .get(&hew_types::TypeInstanceKey(ty.clone()))
+            .is_some_and(|row| row.clone == hew_types::CloneKind::None)
+    }
+
+    /// Whether the candidate bound a value with no copy in this
+    /// instantiation, which only an owner of the scrutinee can hand out.
+    fn arm_binds_owner(&self, outer_bindings: &HashSet<BindingId>) -> bool {
+        self.arm_binding_values(outer_bindings)
+            .into_iter()
+            .filter_map(|(_, value)| self.value_ty(value))
+            .any(|ty| self.has_no_copy(&ty))
+    }
+
+    /// Give each name the selected arm bound through the scrutinee's loan a
+    /// copy of its own. Returns whether no name still reads through the loan;
+    /// a value with no copy stays a loan, read where the place keeps it.
+    fn copy_loaned_bindings(
+        &mut self,
+        plan: &MatchPlan,
+        outer_bindings: &HashSet<BindingId>,
+    ) -> Result<bool, SirLoweringError> {
+        let mut free = true;
+        for (binding, value) in self.arm_binding_values(outer_bindings) {
+            if self.value_own_kind(value) != Some(OwnKind::Guaranteed) {
+                continue;
+            }
+            let ty = self
+                .value_ty(value)
+                .ok_or_else(|| SirLoweringError::from("match binding has no type"))?;
+            if self.has_no_copy(&ty) {
+                free = false;
+                continue;
+            }
+            let copy = self.emit_typed(
+                plan.provenance.clone(),
+                &ty,
+                SemOpKind::CopyValue {
+                    source: Operand { value },
+                },
+            )?;
+            self.redeclare_binding(binding, BindingTarget::Value(copy))?;
+        }
+        Ok(free)
     }
 
     /// Resolve the scrutinee's shape and check every arm against it.
@@ -1848,7 +2087,7 @@ impl Builder<'_, '_> {
                     });
                 }
                 let id = crate::OpId(self.ops);
-                self.current_block_mut().append_op(SemOp {
+                self.append_op(SemOp {
                     id,
                     results: fields.clone(),
                     kind: SemOpKind::VariantDestructure {

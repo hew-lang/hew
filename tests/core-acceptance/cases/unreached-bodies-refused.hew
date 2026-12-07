@@ -1,0 +1,92 @@
+// An ownership refusal in a non-generic body is reported whether or not the
+// program reaches it, and once: an uncalled inherent method, an uncalled
+// trait-impl method and an actor nothing spawns. A generic body is refused per
+// instantiation, so `Holder.swap`, never instantiated, is not.
+
+#[resource]
+type Conn {
+    id: i64;
+}
+
+impl Conn {
+    fn close(consume self) {
+        println(f"close {self.id}");
+    }
+}
+
+type Pool {
+    conn: Option<Conn>;
+    uses: i64;
+}
+
+impl Pool {
+    fn broken(var self, k: i64) -> i64 {
+        let c = self.conn;
+        let n = k + 1;
+        self.conn = c;
+        n
+    }
+}
+
+trait Cycler {
+    fn cycle(var self, k: i64) -> i64;
+}
+
+impl Cycler for Pool {
+    fn cycle(var self, k: i64) -> i64 {
+        let c = self.conn;
+        let n = k + 1;
+        self.conn = c;
+        n
+    }
+}
+
+type Holder<T> {
+    item: T;
+    n: i64;
+}
+
+impl<T> Holder<T> {
+    fn swap(var self, k: i64) -> i64 {
+        let it = self.item;
+        let n = k + 1;
+        self.item = it;
+        n
+    }
+}
+
+fn take(consume c: Conn) -> i64 {
+    c.id
+}
+
+actor Idle {
+    var held: Conn;
+    receive fn spin(k: i64) -> i64 {
+        scope {
+            let n = take(held);
+            held = Conn { id: n + k };
+            n
+        } handle _ { -1 }
+    }
+}
+
+actor Used {
+    var held: Conn;
+    receive fn spin(k: i64) -> i64 {
+        scope {
+            let n = take(held);
+            held = Conn { id: n + k };
+            n
+        } handle _ { -1 }
+    }
+}
+
+fn main() {
+    let u = spawn Used { held: Conn { id: 1 } };
+    match u.spin(1) {
+        .Ok(v) => println(v),
+        .Err(_) => println("failed"),
+    }
+    stop(u);
+    stopped(u);
+}

@@ -2,6 +2,151 @@
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+- Untyped integer arithmetic in a float context now computes in floating
+  point: `let half: f64 = 7 / 2;` gives `3.5` where it gave `3`. An untyped
+  literal binding that reaches a float context becomes a float everywhere it
+  is used, so after `let n = 7; let half: f64 = n / 2;` the unannotated
+  `let q = n / 2;` is also `3.5`. To keep integer division, annotate the
+  binding and cast its float uses: `let n: i64 = 7;` and
+  `let half: f64 = (n / 2) as f64;`.
+- Integer-only expressions such as `1 << 3` and `~3` require an explicit
+  cast in a float context.
+- A `var self` method's deferred actions run before its receiver returns to
+  the caller, so the caller sees what they write, on return and when the
+  method fails. With
+  `impl Point { fn bump(var self) -> i64 { defer { self.x = self.x + 100; } self.x } }`,
+  two calls of `p.bump()` on `Point { x: 1, y: 2 }` leave `p.x` at `201`,
+  where it stayed `1`: a deferred write to `self` was dropped before. A
+  defer that only cleans up `self` and should not reach the caller belongs
+  in the caller.
+- A temporary ends with the statement that created it, in every block and
+  function body. After `let n = issue(1).id; println(n);` the value from
+  `issue(1)` is released before the `println`, where it was released when the
+  enclosing block or function ended. A temporary in a block's result, as in
+  `let n = scope { issue(1).id };`, is released when the block ends, before
+  the statement that used it moves on. To keep a value until the block ends,
+  bind it: `let t = issue(1); let n = t.id;`.
+- Temporaries within one statement are released in reverse order of
+  creation, at the end of the statement. A call, a runtime operation, an
+  f-string piece and a collection literal no longer release their argument or
+  element temporaries early: `let s = sum(issue(3).id, 0) + issue(4).id;`
+  and `let v = [issue(3).id, issue(4).id];` close `4` then `3`, where they
+  closed `3` then `4`. A `while` condition
+  releases its temporaries before each branch, so
+  `while issue(i).id < 2 { … }` compiles where it failed inside the
+  compiler. A temporary created on one side of `&&`, `||`, an `if` or a
+  `match` arm is released where the paths meet.
+- An `if` condition releases its temporaries before the branch it chooses,
+  as a `while` condition and a `match` guard do: `if issue(1).id > 0 {
+println("then"); }` closes `1` before printing `then`, where it closed it
+  after the body.
+- A `match`, `if let` or `while let` over an actor state field reads it as
+  it reads a local: an arm that binds a payload by value takes the field on
+  that arm's path, where it read through a loan. `match slot { .Some(c) =>
+take(c), .None => -1 }` compiles where it was refused, and an arm that
+  only reads, as in `.Some(c) => c.id`, now leaves the field empty and is
+  refused where the turn ends. Put the payload back in the arm:
+  `.Some(c) => { let n = c.id; slot = .Some(c); n }`, or test without
+  binding with `.Some(_)`.
+- An enum that a `match` only tests stays with its owner and is released
+  where the owner ends, not at the end of the `match`. After
+  `match o { .Some(_) => println("has"), .None => {} } println("after");`
+  a resource inside `o` closes after `after`, where it closed before it. To
+  release it at the `match`, bind the payload and close it in the arm, as in
+  `.Some(c) => { println("has"); c.close(); }`.
+- A `for` loop over a collection whose elements have no clone holds the
+  collection until the loop ends, so pushing to, draining or replacing it in
+  the loop body is refused. `for s in seats { seats.push(next()); }`
+  compiled before and kept walking the old length; collect the new elements
+  in another vector and append them after the loop.
+
+### Language and tooling
+
+- Numeric literals take their type from all their uses, in any order. An
+  immutable integer literal binding used as both `i32` and `i64` takes type
+  `i32` and widens at the `i64` use. A method call on the binding sees the
+  same inferred type. When only arithmetic or comparisons constrain the
+  width, the binding takes the widest peer width.
+- `math.fmod(x, y)` returns the float remainder of `x / y`.
+- A deferred action that reads a value moved later in its scope is refused
+  when a step that can fail runs while the value is out, before it is
+  assigned again: the failure would run the action on the empty value. A
+  move followed straight away by its refill, with nothing between them that
+  can fail, stays valid. The refusal points at the step that can fail. A
+  deferred action that assigns an actor field restores it whether the exit
+  came before or after the field moved.
+- An actor state field may be empty on some paths inside a handler and full
+  on others, as a local may: `if retire { n = take(seat); } seat = fresh();`
+  compiles where it failed inside the compiler, and the assignment releases
+  the old value only where one is present. The field must still hold a value
+  wherever the handler ends, and a read while it may be empty is a use of a
+  moved value. A `defer err` action does not count as restoring a field on
+  an exit that does not fail.
+- Deferred actions that take and restore an actor field or a local run from
+  the state the previous action left. When a step that can fail runs while
+  the value is moved out, in a deferred action or in a `scope ... handle`
+  that recovers, a later use of the value is refused, including a read
+  through one of the actor's own methods. Preparing the refill value before
+  the move keeps such code valid.
+- A `match`, `if let`, `while let` or `let ... else` over an enum held in a
+  local, a parameter the function consumes or a field borrows it to test it.
+  Only an arm that binds a payload by value takes the value, and only on that
+  arm's path. A cursor loop such as
+  `while let .Some(n) = cur { cur = next(n); }` followed by
+  `cur.is_none()`, and an inspection such as `match o { .Some(_) => … }`
+  followed by a use of `o`, compile and run where they failed inside the
+  compiler, including in generic code. A second arm that binds the payload
+  again after the first took it is a use of a moved value.
+- A local or field that a recovered `scope` or a deferred action can leave
+  empty in one loop iteration is refused where the next iteration uses it,
+  instead of failing inside the compiler.
+- A generic function that reads a value twice is refused in an
+  instantiation whose type has no copy, naming that type, instead of
+  failing inside the compiler.
+- A generic function that mutates a `var` parameter, as in
+  `fn bump<T>(var b: Box<T>) { b.n = b.n + 1; }`, is refused with
+  `E_OWN_MUTATE_BORROWED` in an instantiation whose type has no copy,
+  instead of failing inside the compiler. Mark the parameter `consume var`,
+  or replace it whole before mutating it.
+- Deferred actions can loop with `for` and `while` and call `var self`
+  methods on locals and fields, including a field inside a resource.
+- A `var self` method can be called on a collection element, as in
+  `points[0].bump()`; the updated element is written back through the index
+  when the call returns and when it fails, as last written, as for a local
+  receiver. If that write itself fails, the collection keeps its value from
+  before the call.
+- An actor can read one element of a tuple state field that holds a
+  resource, as in `pair.1`, and can change one state field while a loop or
+  binding borrows an element of another.
+- A collection can be assigned again, and an actor can call its own
+  methods, once a binding that borrows an element is no longer used,
+  instead of failing inside the compiler. A call to one of the actor's own
+  methods inside a loop over one of its fields is refused, since the method
+  may change the field.
+- Every ownership refusal in a program is reported, one for each function
+  it refuses, rather than only the first. A refusal in an imported module
+  names its file and line, where it had no location.
+- An ownership refusal in a non-generic function, method or actor handler
+  of the program's own source is reported whether or not anything calls it
+  or spawns its actor; a generic body is refused for each instantiation
+  that exists. A `var self` method that moves a field out of `self` across
+  a step that can fail is refused with `E_OWN_RECEIVER_HOLE` at that step,
+  where it was `E_OWN_PARTIAL_CONSUME` at the operation.
+- An actor state field of type `Option`, `Vec` or tuple can move into a
+  `consume` parameter, a literal, a `move` closure, a spawned actor, a
+  message or a forked task, including while a sibling field is borrowed.
+- Synchronous callbacks can call an actor's read-only, non-suspending
+  methods and assign the result to an actor field. A lazy iterator can use
+  the same methods when it finishes on the turn before state changes or
+  execution suspends. The compiler identifies the reason when a callback
+  cannot call a method, including a field it cannot snapshot.
+- Duplicate parameter names are refused at the second name, and `_` is never
+  read as a value: a `_` parameter, closure parameter or handler binder takes
+  its argument without naming it. Reusing an affine item after a failed
+  stream send now reports where the send consumed it.
+
 ### Patterns
 
 - Add integer and `char` range patterns, `lo..=hi` and `lo..hi`, in `match`,
@@ -35,7 +180,7 @@
   of an internal compiler error.
 - Numeric conversion errors name the cast to write: "cannot implicitly convert
   `i32` to `f64`; use an explicit `as f64` cast", and "cannot mix `i32` and
-  `u32` in arithmetic; convert one operand with `as`".
+  `u32` in arithmetic; use an explicit cast".
 
 ### Lexical rules
 

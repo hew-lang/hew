@@ -4,4 +4,5 @@ tests/core-acceptance/cases/default-argument-extern-refused.hew
 tests/core-acceptance/cases/named-argument-after-positional-gap.hew
 tests/core-acceptance/cases/spread-parse-refusals.hew
 tests/core-acceptance/cases/spawn-keyed-reject-parens.hew
+tests/core-acceptance/cases/wildcard-read-refused.hew
 tests/core-acceptance/cases/lexical-refusals.hew

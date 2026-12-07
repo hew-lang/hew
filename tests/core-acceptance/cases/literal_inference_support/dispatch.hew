@@ -1,0 +1,32 @@
+pub trait Flip {
+    fn flip(self) -> i32;
+}
+
+impl Flip for i64 {
+    fn flip(self) -> i32 { 1 }
+}
+
+fn pair<T>(left: T, right: T) -> T { left }
+
+pub fn bad() {
+    let k = 5;
+    let result = k.flip();
+    println(pair(k, result));
+}
+
+enum WideFailure { Value(i64); }
+
+pub fn bad_erasure() {
+    let value = 3;
+    let _erased: dyn Flip = value;
+    let _ = small(value);
+}
+
+pub fn bad_failure(early: bool) -> i64 fails WideFailure {
+    let value = 3;
+    if early { return error value; }
+    let _ = small(value);
+    0
+}
+
+fn small(value: i32) -> i32 { value }

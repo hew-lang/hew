@@ -190,6 +190,9 @@ pub struct SemActor {
     /// Private direct callees: plain methods, supervisor interceptor layers and
     /// original handlers behind wrappers. Each borrows this actor's state seat.
     pub methods: Vec<CallableId>,
+    /// Fields borrowed by a direct private method, in declaration order.
+    /// Protocol adapters without a source contract require complete state.
+    pub method_fields: std::collections::BTreeMap<CallableId, Vec<u32>>,
     pub handlers: Vec<SemActorHandler>,
     pub mailbox_capacity: Option<u32>,
     pub overflow: SemActorOverflow,
@@ -435,11 +438,26 @@ impl SemActor {
         Ok(())
     }
 
+    fn validate_method_fields(&self) -> Result<(), String> {
+        for (method, fields) in &self.method_fields {
+            if !self.methods.contains(method)
+                || fields.windows(2).any(|pair| pair[0] >= pair[1])
+                || fields
+                    .last()
+                    .is_some_and(|field| *field as usize >= self.fields.len())
+            {
+                return Err("private method state inputs differ from the actor descriptor".into());
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn validate(&self, module: &SemModule) -> Result<(), String> {
         if module.actor(self.id) != Some(self) {
             return Err("actor descriptor is not at its canonical index".into());
         }
         self.validate_handle()?;
+        self.validate_method_fields()?;
         for (layer, _) in self.interceptor_chain.iter().enumerate() {
             if !self.methods.iter().filter_map(|id| module.callable(*id)).any(|callable| {
                 matches!(callable.instance, crate::CallableInstance::ActorSupervisorIntercept { layer: index }
@@ -532,15 +550,9 @@ impl SemActor {
     }
 }
 
-fn body_actor<'a>(function: &crate::SemFunction, actors: &'a [SemActor]) -> Option<&'a SemActor> {
-    actors
-        .iter()
-        .find(|actor| actor.bodies().any(|body| body == function.callable))
-}
-
 pub(crate) fn verify_places(
     function: &crate::SemFunction,
-    actors: Option<&[SemActor]>,
+    actor: Option<&SemActor>,
     instance: Option<&crate::CallableInstance>,
 ) -> Result<(), String> {
     let places: Vec<_> = function
@@ -548,7 +560,6 @@ pub(crate) fn verify_places(
         .iter()
         .filter(|place| matches!(place.origin, crate::PlaceOrigin::ActorState { .. }))
         .collect();
-    let actor = actors.and_then(|actors| body_actor(function, actors));
     if places.is_empty() && actor.is_none() {
         return Ok(());
     }
@@ -603,7 +614,7 @@ pub(crate) fn verify_operation(
     op: &crate::SemOp,
     types: &std::collections::HashMap<crate::ValueId, ResolvedTy>,
     facts: &crate::ownership::TypeFactTable,
-    actors: Option<&[SemActor]>,
+    actor: Option<&SemActor>,
 ) -> Option<Result<(), String>> {
     use crate::SemOpKind;
     let mut state_place = None;
@@ -616,9 +627,7 @@ pub(crate) fn verify_operation(
     });
     let place = state_place?;
     Some((|| {
-        let actor = actors
-            .and_then(|actors| body_actor(function, actors))
-            .ok_or("state operation is outside its actor body")?;
+        let actor = actor.ok_or("state operation is outside its actor body")?;
         let crate::PlaceOrigin::ActorState {
             actor: id, field, ..
         } = place.origin

@@ -53,7 +53,7 @@ impl Builder<'_, '_> {
             kind,
             provenance,
         };
-        self.current_block_mut().append_op(operation)?;
+        self.append_op(operation)?;
         self.ops += 1;
         Ok(())
     }

@@ -4,6 +4,120 @@
 )]
 pub(super) use super::*;
 
+#[test]
+fn inferred_literal_result_uses_the_same_width_in_body_signature_and_callers() {
+    let producer = "fn amount() -> _ { let value = 500; value }";
+    let caller = "fn use_amount() { let chosen: i32 = forward(); }";
+    let forward = "fn forward() -> _ { amount() }";
+    for declarations in [[producer, caller, forward], [caller, forward, producer]] {
+        let source = declarations.join("\n");
+        let output = check_source(&source);
+        assert!(output.errors.is_empty(), "{:?}", output.errors);
+        for name in ["amount", "forward"] {
+            assert_eq!(output.sigs()[name].return_type, Ty::I32);
+        }
+        let start = source.find("500").unwrap();
+        assert_eq!(
+            output.expr_types[&SpanKey::from(&(start..start + 3))],
+            Ty::I32
+        );
+    }
+}
+
+#[test]
+fn conflicting_calls_cannot_specialize_a_monomorphic_literal_result() {
+    for uses in [
+        "let a: i32 = count(); let b: i64 = count();",
+        "let b: i64 = count(); let a: i32 = count();",
+    ] {
+        let source = format!("fn main() {{ {uses} }} fn count() -> _ {{ 5 }}");
+        let output = check_source(&source);
+        let [error] = output.errors.as_slice() else {
+            panic!("{source}: {:?}", output.errors)
+        };
+        let wide = source.find("i64 = count()").unwrap() + "i64 = ".len();
+        assert_eq!(error.span, wide..wide + "count()".len(), "{source}");
+        assert_eq!(
+            error.kind,
+            TypeErrorKind::Mismatch {
+                expected: "i64".into(),
+                actual: "i32".into()
+            },
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn num_literal_binding_fits_every_instance() {
+    let valid = check_source(
+        "fn cost<T: Num>(price: T) -> T { let fee = 127; let total = price + fee; total / 2 }",
+    );
+    assert!(valid.errors.is_empty(), "{:?}", valid.errors);
+    for value in ["128", "-1"] {
+        let source = format!("fn cost<T: Num>() -> T {{ let fee = {value}; fee / 2 }}");
+        let output = check_source(&source);
+        let start = source.find(value).unwrap();
+        let [error] = output.errors.as_slice() else {
+            panic!("{source}: {:?}", output.errors)
+        };
+        assert_eq!(error.kind, TypeErrorKind::InvalidOperation, "{source}");
+        assert_eq!(error.span, start..start + value.len(), "{source}");
+    }
+    let source = "fn cost<T: Num>() -> T { let fee = 4; let fixed: i32 = fee; fee }";
+    let mixed = check_source(source);
+    let [error] = mixed.errors.as_slice() else {
+        panic!("{:?}", mixed.errors)
+    };
+    let result = source.rfind("fee").unwrap();
+    assert_eq!(error.span, result..result + "fee".len());
+    assert_eq!(
+        error.kind,
+        TypeErrorKind::Mismatch {
+            expected: "T".into(),
+            actual: "i32".into()
+        }
+    );
+}
+
+#[test]
+fn numeric_binders_stay_with_their_declaring_function() {
+    let generic = check_source(
+        "fn amount<T: Num>() -> _ { let n = 1; let x: T = n; n }\n\
+         fn main() { let a: u8 = amount<u8>(); let b: f64 = amount<f64>(); }",
+    );
+    assert!(generic.errors.is_empty(), "{:?}", generic.errors);
+    let source = "fn amount() -> _ { 4 }\n\
+                  fn cost<T: Num>(price: T) -> T { let n = 1; let sum = n + amount(); let fee: T = n; fee + price }";
+    let monomorphic = check_source(source);
+    let start = source.find('4').unwrap();
+    let [error] = monomorphic.errors.as_slice() else {
+        panic!("{:?}", monomorphic.errors)
+    };
+    assert_eq!(error.kind, TypeErrorKind::InvalidOperation);
+    assert_eq!(error.span, start..start + 1);
+}
+
+#[test]
+fn generator_send_obligation_keeps_the_settled_producer_argument() {
+    let source = "gen fn items<T: Send>(consume value: T) -> T { yield value; }\n\
+                  fn require_send<T: Send>(consume value: T) {}\n\
+                  fn main() { require_send(items(7)); }";
+    let output = check_source(source);
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+    let call = "require_send(items(7))";
+    let start = source.find(call).unwrap();
+    let site = SpanKey::from(&(start..start + call.len()));
+    let requirements = &output.suspension_effects.send_obligations[&site];
+    assert!(
+        matches!(requirements.as_slice(),
+            [Ty::Generator { yields, producers, .. }] if **yields == Ty::I64
+                && matches!(producers.as_slice(), [producer] if matches!(producer.arguments.as_slice(), [(_, Ty::I64)]))
+        ),
+        "{requirements:?}"
+    );
+}
+
 #[cfg(test)]
 mod non_root_module_inference_scope {
     use super::*;
@@ -907,5 +1021,305 @@ mod binary_chain_facts {
             Some(&Ty::I32)
         );
         assert_eq!(ty_at(&output, &span_of(source, "a + b + c", 9)), Ty::I32);
+    }
+}
+
+/// Enumerate the six permutations independently of the inference algorithm.
+/// The source spans move, so compare each expression by its role in the
+/// generated program, including the operand width of arithmetic.
+#[test]
+fn literal_use_permutations_preserve_verdict_and_settled_types() {
+    let permutations = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    for (binding, initializer) in [("let", "11"), ("var", "11"), ("let", "11 + 1")] {
+        for narrow in ["i8", "i16"] {
+            for (uses, accepted, expected_binding) in [
+                (
+                    [
+                        format!("let a: {narrow} = k;"),
+                        "let b: i64 = k;".into(),
+                        "let c = k + 2;".into(),
+                    ],
+                    binding == "let" && initializer == "11",
+                    narrow,
+                ),
+                (
+                    [
+                        "let a = k + peer;".into(),
+                        "let b = wide < k;".into(),
+                        "let c = k * 2;".into(),
+                    ],
+                    true,
+                    "i64",
+                ),
+                (
+                    [
+                        "let a: f64 = k / 2;".into(),
+                        "let b = k & 3;".into(),
+                        "let c = k + 2;".into(),
+                    ],
+                    false,
+                    "",
+                ),
+            ] {
+                let mut first = None;
+                for permutation in permutations {
+                    let statements = permutation.map(|i| uses[i].as_str()).join(" ");
+                    let source = format!(
+                        "fn probe(peer: {narrow}, wide: i64) {{ {binding} k = {initializer}; {statements} }}"
+                    );
+                    let output = check_source(&source);
+                    assert_eq!(
+                        output.errors.is_empty(),
+                        accepted,
+                        "{source}: {:?}",
+                        output.errors
+                    );
+                    let initializer_at = source.find(initializer).unwrap();
+                    let at = |offset, len| {
+                        output.expr_types[&SpanKey::from(&(offset..offset + len))].clone()
+                    };
+                    let mut types = vec![at(initializer_at, initializer.len())];
+                    if accepted {
+                        assert_eq!(types[0].to_string(), expected_binding, "{source}");
+                    } else {
+                        let [error] = output.errors.as_slice() else {
+                            panic!("{source}: {:?}", output.errors)
+                        };
+                        assert!(
+                            matches!(error.kind, TypeErrorKind::Mismatch { .. }),
+                            "{source}: {error:?}"
+                        );
+                    }
+                    for statement in &uses {
+                        let (prefix, expression) = statement.split_once(" = ").unwrap();
+                        let offset = source.find(statement).unwrap() + prefix.len() + 3;
+                        types.push(at(offset, expression.trim_end_matches(';').len()));
+                    }
+                    assert_eq!(
+                        first.get_or_insert_with(|| types.clone()),
+                        &types,
+                        "{source}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn float_literal_uses_the_widest_peer() {
+    for uses in [
+        "let a = n + small; let b = large + n;",
+        "let b = large + n; let a = n + small;",
+    ] {
+        let source = format!("fn f(small: f32, large: f64) {{ let n = 7.0; {uses} }}");
+        let output = check_source(&source);
+        assert!(output.errors.is_empty(), "{source}: {:?}", output.errors);
+        let offset = source.find("7.0").unwrap();
+        assert_eq!(
+            output.expr_types[&SpanKey::from(&(offset..offset + 3))],
+            Ty::F64
+        );
+    }
+}
+
+#[test]
+fn inferred_numeric_results_instantiate_each_payload_in_its_own_call() {
+    let producer = "fn fee<T: Num>() -> _ { let n = 7; let typed: T = n; Option.Some(n) }";
+    for calls in [
+        "let a: Option<i16> = fee<i16>(); let b: Option<f64> = fee<f64>();",
+        "let b: Option<f64> = fee<f64>(); let a: Option<i16> = fee<i16>();",
+    ] {
+        let source = format!("fn run() {{ {calls} }} {producer}");
+        let output = check_source(&source);
+        assert!(output.errors.is_empty(), "{source}: {:?}", output.errors);
+        for (call, ty) in [("fee<i16>()", Ty::I16), ("fee<f64>()", Ty::F64)] {
+            let offset = source.find(call).unwrap();
+            assert_eq!(
+                output.expr_types[&SpanKey::from(&(offset..offset + call.len()))],
+                Ty::option(ty)
+            );
+        }
+    }
+}
+
+#[test]
+fn binary_operator_keeps_both_binding_widths_across_permutations() {
+    let operations = ["let total = k + m;", "let a: i64 = k;", "let b: i8 = m;"];
+    for first in 0..operations.len() {
+        for second in (0..operations.len()).filter(|index| *index != first) {
+            let third = 3 - first - second;
+            for binding in ["let", "var"] {
+                let statements = [first, second, third]
+                    .map(|index| operations[index])
+                    .join(" ");
+                let source =
+                    format!("fn f() {{ {binding} k = 13; {binding} m = 15; {statements} }}");
+                let output = check_source(&source);
+                assert!(output.errors.is_empty(), "{source}: {:?}", output.errors);
+                for (expr, ty) in [("13", Ty::I64), ("15", Ty::I8), ("k + m", Ty::I64)] {
+                    let start = source.find(expr).unwrap();
+                    assert_eq!(
+                        output.expr_types[&SpanKey::from(&(start..start + expr.len()))],
+                        ty,
+                        "{source}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn refused_members_of_a_literal_binding_report_once_at_its_settled_width() {
+    let source = r#"fn narrow(v: i8) -> i8 { v }
+fn main() {
+    let k = -7;
+    println(f"{narrow(k)} {k.nope()} {k.missing(2)} {k.wrapping_neg()} {k.wrapping_as_i3()}");
+    for x in k { println(x); }
+    let field = k.absent;
+    let indexed = k[0];
+}"#;
+    let output = check_source(source);
+    let mut refusals: Vec<_> = output
+        .errors
+        .iter()
+        .map(|error| (error.kind.clone(), error.span.start))
+        .collect();
+    refusals.sort_by_key(|(_, start)| *start);
+    let at = |needle: &str| source.find(needle).unwrap();
+    assert_eq!(
+        refusals,
+        [
+            (TypeErrorKind::UndefinedMethod, at("k.nope")),
+            (TypeErrorKind::UndefinedMethod, at("k.missing")),
+            (TypeErrorKind::UndefinedMethod, at("k.wrapping_neg")),
+            (TypeErrorKind::UndefinedMethod, at("k.wrapping_as_i3")),
+            (TypeErrorKind::InvalidOperation, at("k {")),
+            (TypeErrorKind::UndefinedField, at("k.absent")),
+            (TypeErrorKind::InvalidOperation, at("k[0]")),
+        ],
+        "{:#?}",
+        output.errors
+    );
+    for error in output
+        .errors
+        .iter()
+        .filter(|error| error.kind == TypeErrorKind::UndefinedMethod)
+    {
+        let receiver = error.span.start..error.span.start + 1;
+        assert_eq!(output.expr_types[&SpanKey::from(&receiver)], Ty::I8);
+    }
+}
+
+#[test]
+fn remainder_applies_to_floats_and_num_parameters() {
+    for source in [
+        "fn f(x: f64) -> f64 { x % 2.0 }",
+        "fn f() -> f64 { let x = 7.5; x % 2 }",
+        "fn f(x: f64) { var y = x; y %= 2.0; }",
+        "fn f(x: f32) -> f32 { x % 2.0 }",
+        "fn f<T: Num>(x: T, y: T) -> T { x % y }",
+        "fn f<T: Num>(x: T) { var y = x; y %= x; }",
+        "fn f(x: i64) -> i64 { let k = 7; x % k }",
+    ] {
+        let output = check_source(source);
+        assert!(output.errors.is_empty(), "{source}: {:#?}", output.errors);
+    }
+    // Untyped literal remainder in a float context computes in floating point.
+    let source = "fn f() -> f64 { let t: f64 = 10 % 4; t }";
+    let output = check_source(source);
+    assert!(output.errors.is_empty(), "{:#?}", output.errors);
+    let start = source.find("10 % 4").unwrap();
+    let span = start..start + "10 % 4".len();
+    assert_eq!(output.expr_types[&SpanKey::from(&span)], Ty::F64);
+}
+
+#[test]
+fn a_literal_width_conflict_names_both_uses() {
+    // Each source refuses within `conflict` and notes a span within
+    // `settles`, whichever comes first.
+    for (source, conflict, settles) in [
+        (
+            "fn main() { let d = 7 / 2; let e: f64 = d; let i: i64 = d; }",
+            "e: f64 = d",
+            "i: i64 = d",
+        ),
+        (
+            "fn main() { let d = 7 / 2; let i: i64 = d; let e: f64 = d; }",
+            "e: f64 = d",
+            "i: i64 = d",
+        ),
+        (
+            "fn f(x: u32) {} fn g(x: i32) {} fn main() { let d = 7; g(d); f(d); }",
+            "f(d)",
+            "g(d)",
+        ),
+        (
+            "fn main() { let k = 5; let a: i8 = 1; let b: u8 = 2; println(a + k); println(b + k); }",
+            "b + k",
+            "a + k",
+        ),
+        (
+            "fn main() { let k = 5; let a: i8 = 1; let b: u8 = 2; println(b + k); println(a + k); }",
+            "b + k",
+            "a + k",
+        ),
+    ] {
+        let output = check_source(source);
+        let [error] = output.errors.as_slice() else {
+            panic!("{source}: {:#?}", output.errors)
+        };
+        let within = |span: &std::ops::Range<usize>, needle: &str| {
+            let start = source.find(needle).unwrap();
+            start <= span.start && span.end <= start + needle.len()
+        };
+        assert!(within(&error.span, conflict), "{source}: {error:#?}");
+        let [(span, _, _)] = error.notes.as_slice() else {
+            panic!("{source}: {error:#?}")
+        };
+        assert!(within(span, settles), "{source}: {error:#?}");
+    }
+    let annotated = check_source("fn main() { let n: i64 = 7; let e: f64 = n; }");
+    let [error] = annotated.errors.as_slice() else {
+        panic!("{:#?}", annotated.errors)
+    };
+    assert!(error.notes.is_empty(), "{error:#?}");
+}
+
+#[test]
+fn integer_only_operators_offer_a_hint_only_for_numeric_operands() {
+    for (source, needle, hints) in [
+        ("fn f(x: f64, y: f64) -> f64 { x &+ y }", "x &+ y", 1),
+        ("fn f<T: Num>(x: T, y: T) -> T { x &* y }", "x &* y", 1),
+        ("fn f(x: i64, y: string) -> i64 { x &- y }", "x &- y", 0),
+    ] {
+        let output = check_source(source);
+        let start = source.find(needle).unwrap();
+        let [error] = output.errors.as_slice() else {
+            panic!("{source}: {:#?}", output.errors)
+        };
+        assert_eq!(error.kind, TypeErrorKind::BinaryOperandTypes, "{source}");
+        assert_eq!(error.span.start, start, "{source}");
+        assert_eq!(error.suggestions.len(), hints, "{source}: {error:#?}");
+    }
+    // A range bound that is not an integer is a range refusal at that bound.
+    for (source, bound) in [
+        ("fn f(x: f32) { for i in (0.0..x) {} }", "0.0"),
+        ("fn f<T: Num>(n: T) { for i in (0..n) {} }", "n"),
+    ] {
+        let output = check_source(source);
+        let [error] = output.errors.as_slice() else {
+            panic!("{source}: {:#?}", output.errors)
+        };
+        assert_eq!(error.kind, TypeErrorKind::RangeBoundTypes, "{source}");
+        assert_eq!(&source[error.span.clone()], bound, "{source}");
     }
 }

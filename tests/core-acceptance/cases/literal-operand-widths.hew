@@ -1,0 +1,43 @@
+fn i32_value(value: i32) -> i32 { value }
+fn i8_value(value: i8) -> i8 { value }
+fn index(f: fn() -> i64) -> i64 { f() }
+
+fn peers(narrow: i16, wide: i64) {
+    let n = 300;
+    println(n + wide);
+    println(n * 200);
+    println(narrow < n);
+}
+
+fn common_operand(peer: i8) {
+    var z = 6;
+    var w = 100;
+    let total = z + w;
+    let exact: i64 = z;
+    println(f"{total} {exact}");
+    println(w + peer);
+    z += 1;
+    w += 1;
+}
+
+fn main() {
+    defer {
+        let k = 5;
+        let m = 7;
+        let half: f64 = m / 2;
+        println(f"{i32_value(k)} {half}");
+    }
+    let values = [10, 20, 30];
+    println(values[index(|| {
+        let k = 2;
+        i32_value(k);
+        k
+    })]);
+    match values { _ => {} }
+    match values { numbers => println(numbers[0]) }
+    let n = 127;
+    println(n.saturating_add(1));
+    println(i8_value(n));
+    peers(2, 1);
+    common_operand(100);
+}

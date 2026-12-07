@@ -72,7 +72,7 @@ for the documented resolver precedence.
 - Integer literals default to `i64`, float literals to `f64`. Contextual types select the integer range, including the full `u64` range; there is no bigint source type.
 - Interpolate `Display` values with `f"x={x}"`. Use explicit formatting methods for structural debug output.
 - Convert numbers with `as`: `x as i64`, `pi as i32`. It is the only conversion mechanism.
-- Never mix integer widths in one expression; cast the narrower operand up first: `x as i64 + 1`.
+- Arithmetic on two signed integers or two unsigned integers uses the wider width. To choose a different width, cast an operand before the operation.
 - **`var` for mutable bindings, `let` for immutable.** Hew does not have `let mut` — use `var` whenever you need to reassign a name, assign through a place (`p.x`, `v[0]`, `m["k"]`, `t.0`), or call a method that mutates its receiver. Collections are values, so `var v: Vec<i64> = Vec.new(); v.push(1)` is the mutating form and `let v` refuses it. Handles are the exception by category, not by syntax: `let d = deque.new(); d.push_back(1)` is fine because `d` names a resource rather than holding a value.
 - Dispatch with `match`, not if/else chains — `match` on a closed enum enforces exhaustiveness.
 - Iterate counts with `for i in 0..n` (exclusive) or `0..=n` (inclusive); the binding must be a named identifier.
@@ -275,7 +275,7 @@ The available methods are `.try_to_i8()`, `.try_to_i16()`, `.try_to_i32()`, `.tr
 
 `char as u32` and `char as i64` extract the Unicode scalar value without loss. Casts to 8-bit or 16-bit integers are refused: use `(c as u32).try_to_u8()` for an exact optional conversion. Every integer type supports `n.try_to_char()`, which returns `None` for negative values, surrogates and values above U+10FFFF. Integer `as char` casts remain refused. Render a character with `f"{c}"`.
 
-### Mixed-width arithmetic requires a cast
+### Numeric widths in arithmetic
 
 ```hew
 fn main() {
@@ -285,7 +285,39 @@ fn main() {
 }
 ```
 
-Never mix widths in one expression. Cast the narrower operand with `as` before combining; a literal takes the surrounding type, or the type of its first use that has one when it goes through a binding or an aggregate (`let cell = Cell { value: 42 };` returned as `Cell<i32>`).
+When two typed integers have fixed widths and the same signedness, arithmetic
+uses the wider width. To do the arithmetic at a different width, cast an
+operand with `as`. If you leave a literal untyped, Hew considers all its uses.
+For example, `let cell = Cell { value: 42 };` returned as `Cell<i32>` gives
+the field type `i32`. An unconstrained integer defaults to `i64`, and an
+unconstrained float defaults to `f64`.
+
+```hew
+fn main() {
+    let k = 5;
+    let wide: i64 = k;
+    let narrow: i32 = k;      // k is i32 in either declaration order
+    let m = 7;
+    let half: f64 = m / 2;    // float division gives 3.5
+    println(f"{wide} {narrow} {half}");
+}
+```
+
+An immutable integer literal binding widens at a use if its entire type
+fits there. Use an explicit cast for conflicting types such as `i32` and
+`u32`, for mixed integer and float uses, or to widen a mutable binding.
+An annotation, parameter, field or return type sets a required width. An
+arithmetic or comparison operand supplies a preference. With only preferences,
+the binding takes the widest peer width. For example, adding an untyped
+integer to an `i64` and comparing it with an `i16` gives the binding type
+`i64`.
+
+A method call or unary operation on `k` uses its inferred width, even when
+the result goes to a wider destination. Cast the result to widen it, or cast
+the receiver to select a different implementation. Bitwise operations,
+shifts, wrapping integer arithmetic, integer methods, range bounds and indexes
+require integers. To use their result as a float, write a cast
+such as `(1 << 3) as f64`.
 
 ### Explicit-intent arithmetic — `.wrapping_*` / `.checked_*` / `.saturating_*`
 
@@ -1015,10 +1047,10 @@ fn main() {
 }
 ```
 
-A call can name its arguments with the parameter names, after any positional
-ones and in any order. The arguments still run left to right as written. Every
-parameter is still required, and a closure or function value takes positional
-arguments only. An `impl` keeps its trait's parameter names, so renaming a
+Give each parameter a distinct name. A call can use those names after any
+positional arguments, in any order. The arguments run left to right as
+written. Supply each parameter that has no default. Closures and function
+values take positional arguments only. An `impl` keeps its trait's parameter names, so renaming a
 parameter is a change callers can see (HEW-SPEC-2026 §12.7).
 
 A bare name in a call is always positional: `f(b, a)` passes `b` first, even
@@ -2561,9 +2593,28 @@ actor Counter {
 }
 ```
 
-An actor method has no mailbox slot, so it is unreachable from outside the actor — `Counter.next()` from `main` is `E_ACTOR_METHOD_OUTSIDE`. Call the actor through one of its `receive fn` handlers instead; those handlers are reachable through a handle of the actor's own type. A closure, fork, generator or lambda actor written in a handler runs apart from the actor's turn and cannot call one either: call it in the handler and capture its result. State fields, by contrast, are captured by name, each as an independent snapshot.
+From outside the actor, call a `receive fn` through its handle. A private
+actor method has no mailbox slot. Inside a handler, an eager callback such
+as `items.map(|x| price(x))` can call `price` if it and the methods it calls
+only read state and complete without suspension. An ordinary function can
+also forward the callback to a synchronous consumer.
 
-Inside the actor the bare name is the method, even when the module declares or imports a function with that name. A method may not take the name of one of the actor's fields; a `receive fn` may. A method runs in the actor's turn, so call it there and pass its result into a closure, task, generator or lambda actor; calling it inside one is also `E_ACTOR_METHOD_OUTSIDE`.
+You can assign the callback's result to an actor field. For example,
+`prices = items.map(|x| price(x));` finishes the mapping before it replaces
+`prices`. A lazy adapter such as `items.into_iter().map(|x: i64| price(x))`
+holds its callback until consumed. The compiler must be able to see that
+consumption finishes on this turn before any suspension or state change.
+
+The callback captures an independent snapshot of each field the method
+reads. Even in a `move` closure a field used only by the method needs a
+snapshot. To use an affine resource, call the method directly on the
+actor's turn and pass its result to the callback. If you explicitly move a
+resource field into a closure, evaluate any fallible arguments first so
+`?` cannot leave the field empty. For a stored or returned closure, a fork,
+a generator, a lambda actor, a `race` branch or a `select` source, compute
+the method's result on the turn and capture that result.
+
+Inside the actor the bare name is the method, even when the module declares or imports a function with that name. A method may not take the name of one of the actor's fields; a `receive fn` may.
 
 ### Actor-to-actor messaging
 
@@ -4540,7 +4591,7 @@ fn main() {
 
 `abs`/`min`/`max` are generic over Num (work on `i64` and `f64`); `sqrt`/`pow`/`floor`/`ceil`/`round`/`trunc` take `f64`. Use `math.pi()`/`math.e()` (functions, not bare constants).
 
-The trigonometric, hyperbolic, exponential and rounding family also takes `f64`: `tan`, `asin`, `acos`, `atan`, `atan2(y, x)`, `sinh`, `cosh`, `tanh`, `exp2`, `log2`, `log10`, `log1p`, `expm1`, `cbrt`, `hypot(x, y)`, `fma(a, b, c)`, `copysign(x, y)`, `powi(x, n)` (integer exponent `n: i32`), and `from_bits(bits: u64)` (the inverse of `.to_bits()`; spelled as a module function because a bare type name such as `f64` cannot be used as a call receiver). Each lowers to the matching LLVM intrinsic where one exists, or to the C library implementation otherwise (`log1p`, `expm1`, `cbrt`, `hypot`).
+The trigonometric, hyperbolic, exponential and rounding family also takes `f64`: `tan`, `asin`, `acos`, `atan`, `atan2(y, x)`, `sinh`, `cosh`, `tanh`, `exp2`, `log2`, `log10`, `log1p`, `expm1`, `cbrt`, `hypot(x, y)`, `fmod(x, y)` (the float remainder, as `x % y` computes it), `fma(a, b, c)`, `copysign(x, y)`, `powi(x, n)` (integer exponent `n: i32`), and `from_bits(bits: u64)` (the inverse of `.to_bits()`; spelled as a module function because a bare type name such as `f64` cannot be used as a call receiver). Each lowers to the matching LLVM intrinsic where one exists, or to the C library implementation otherwise (`log1p`, `expm1`, `cbrt`, `hypot`, `fmod`).
 
 Integer types (`i8`..`i64`, `isize`, `u8`..`u64`, `usize`) support bit-manipulation and overflow-policy methods directly, without importing `std.math`:
 

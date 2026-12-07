@@ -753,6 +753,62 @@ impl SupervisorErrorKind {
     }
 }
 
+/// The failed ownership, lifetime or effect proof for an actor method call.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ActorMethodRefusal {
+    OutsideActor,
+    Stored,
+    Returned,
+    Sent,
+    Escapes,
+    EnclosingEscape,
+    Generator,
+    LambdaActor,
+    Fork,
+    Race,
+    Select,
+    MethodWrites,
+    MethodSuspends,
+    StateChanged,
+    CallSuspends,
+    CallbackSuspends,
+    CallbackWrites,
+    DeferredIterator,
+    SnapshotUnavailable { field: String },
+}
+
+impl fmt::Display for ActorMethodRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::OutsideActor => "this method belongs to another actor; send a message instead",
+            Self::Stored => "the closure is stored",
+            Self::Returned => "the closure is returned from its enclosing body",
+            Self::Sent => "the closure is sent to another execution context",
+            Self::Escapes => "the callback may escape the call or its lazy iterator",
+            Self::EnclosingEscape => "the enclosing closure is stored or may escape",
+            Self::Generator => "a generator can retain the callback across a yield",
+            Self::LambdaActor => "a lambda actor runs on its own turn",
+            Self::Fork => "a forked task runs separately from the actor",
+            Self::Race => "a race source runs separately from the actor",
+            Self::Select => "a select source runs separately from the actor",
+            Self::MethodWrites => "the method changes actor state",
+            Self::MethodSuspends => "the method may suspend",
+            Self::StateChanged => "actor state may change before the callback finishes",
+            Self::CallSuspends => "the call may suspend before the callback finishes",
+            Self::CallbackSuspends => "the callback may suspend before it finishes",
+            Self::CallbackWrites => "the callback changes a captured actor field",
+            Self::DeferredIterator => "the iterator is consumed when the scope exits",
+            Self::SnapshotUnavailable { field } => {
+                return write!(
+                    f,
+                    "actor field `{field}` has no independent snapshot for this method"
+                )
+            }
+        })
+    }
+}
+
 /// The specific kind of type error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TypeErrorKind {
@@ -870,14 +926,14 @@ pub enum TypeErrorKind {
     },
     /// Execution-context reader used outside an actor handler context
     ContextReaderOutsideHandler,
-    /// An actor-body plain `fn` was named from outside its own actor.
-    ///
-    /// Such a method runs on the actor's own state and is entered from the
-    /// actor's own handlers, hooks, `init`, and sibling methods. From anywhere
-    /// else the only reachable surface is the mailbox.
+    /// An actor method was called outside its turn or from a callback that
+    /// cannot safely read its state. The diagnostic identifies the escape,
+    /// state change or suspension responsible.
     ///
     /// Envelope code: `E_ACTOR_METHOD_OUTSIDE`.
-    ActorMethodOutsideActor,
+    ActorMethodOutsideActor {
+        reason: ActorMethodRefusal,
+    },
     /// Wrong number of arguments
     ArityMismatch,
     /// Generic bounds not satisfied
@@ -1582,7 +1638,7 @@ impl TypeErrorKind {
             Self::WireOptionalFieldRequiresOption => "E_WIRE_OPTIONAL_REQUIRES_OPTION",
             Self::SupervisorError { subkind } => subkind.as_kind_str(),
             Self::ContextReaderOutsideHandler => "ContextReaderOutsideHandler",
-            Self::ActorMethodOutsideActor => "E_ACTOR_METHOD_OUTSIDE",
+            Self::ActorMethodOutsideActor { .. } => "E_ACTOR_METHOD_OUTSIDE",
             Self::ArityMismatch => "ArityMismatch",
             Self::BoundsNotSatisfied => "BoundsNotSatisfied",
             Self::InferenceFailed => "InferenceFailed",

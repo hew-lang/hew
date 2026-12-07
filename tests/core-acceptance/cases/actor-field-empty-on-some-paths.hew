@@ -1,0 +1,169 @@
+// An actor state field may be empty on some paths inside a turn, as a local
+// may: a store releases the old value only where one is present, and the
+// field holds a value again before the turn ends.
+#[resource]
+type Seat { number: i64; }
+impl Seat { fn close(consume self) { println(f"close {self.number}"); } }
+
+fn take(consume s: Seat) -> i64 { s.number }
+fn boom(i: i64) -> i64 { let values: Vec<i64> = [7]; values[i] }
+
+actor Booth {
+    var seat: Seat;
+
+    receive fn branch(c: bool) -> i64 {
+        defer { seat = Seat { number: 9 }; }
+        var n = 0;
+        if c { n = take(seat); }
+        n
+    }
+
+    receive fn arm(k: i64) -> i64 {
+        let n = match k { 0 => take(seat), _ => 5 };
+        seat = Seat { number: 10 + k };
+        n
+    }
+
+    receive fn early(k: i64) -> i64 {
+        var n = 0;
+        for i in 0..3 {
+            if i == k { n = take(seat); break; }
+        }
+        seat = Seat { number: 20 };
+        n
+    }
+
+    receive fn refilled(c: bool) -> i64 {
+        let n = take(seat);
+        if c { seat = Seat { number: 30 }; }
+        seat = Seat { number: 31 };
+        n
+    }
+
+    receive fn deferred_branch(k: i64) -> i64 {
+        defer {
+            if k == 0 { seat = Seat { number: 4 }; }
+            seat = Seat { number: 6 };
+        }
+        take(seat)
+    }
+
+    receive fn deferred_arm(k: i64) -> i64 {
+        var n = 0;
+        {
+            defer { match k { 0 => { seat = Seat { number: 7 }; } _ => {} } }
+            n = take(seat);
+        }
+        seat = Seat { number: 8 };
+        n
+    }
+
+    receive fn deferred_loop(k: i64) -> i64 {
+        var n = 0;
+        {
+            defer { for i in 0..k { seat = Seat { number: 40 + i }; } }
+            n = take(seat);
+        }
+        seat = Seat { number: 50 };
+        n
+    }
+
+    receive fn fails_after(c: bool, i: i64) -> i64 {
+        defer { seat = Seat { number: 60 }; }
+        var n = 0;
+        if c { n = take(seat); }
+        n + boom(i)
+    }
+
+    receive fn recovered(c: bool, i: i64) -> i64 {
+        var n = 0;
+        let r = scope {
+            if c { n = take(seat); }
+            boom(i)
+        } handle _ { -1 };
+        seat = Seat { number: 70 };
+        n + r
+    }
+
+    receive fn rounds(k: i64) -> i64 {
+        var n = 0;
+        for i in 0..3 {
+            if i == k { n = n + take(seat); }
+            seat = Seat { number: 80 + i };
+        }
+        n
+    }
+
+    receive fn refill_after_fault(i: i64) -> i64 {
+        defer { seat = Seat { number: 90 }; }
+        defer {
+            let n = take(seat);
+            let items: Vec<i64> = [n];
+            println(items[i]);
+            seat = Seat { number: 91 };
+        }
+        1
+    }
+
+    fn rotate(c: bool) -> i64 {
+        var n = 0;
+        if c { n = take(seat); }
+        seat = Seat { number: 30 };
+        n
+    }
+
+    receive fn helper(c: bool) -> i64 { rotate(c) + seat.number }
+
+    receive fn number() -> i64 { seat.number }
+}
+
+fn show(r: Result<i64, ActorError>) {
+    match r { .Ok(v) => println(v), .Err(_) => println("failed") }
+}
+
+fn main() {
+    let b = spawn Booth { seat: Seat { number: 1 } };
+    show(b.branch(true));
+    show(b.branch(false));
+    show(b.arm(0));
+    show(b.arm(1));
+    show(b.early(1));
+    show(b.early(5));
+    show(b.refilled(true));
+    show(b.refilled(false));
+    show(b.deferred_branch(0));
+    show(b.deferred_branch(1));
+    show(b.deferred_arm(0));
+    show(b.deferred_arm(1));
+    show(b.deferred_loop(0));
+    show(b.deferred_loop(2));
+    show(b.fails_after(true, 0));
+    show(b.fails_after(false, 0));
+    show(b.recovered(true, 0));
+    show(b.recovered(false, 0));
+    show(b.recovered(true, 1));
+    show(b.recovered(false, 1));
+    show(b.rounds(1));
+    show(b.rounds(7));
+    show(b.refill_after_fault(0));
+    show(b.helper(true));
+    show(b.helper(false));
+    show(b.number());
+    stop(b);
+    stopped(b);
+    // A fault ends the turn: the actor releases the field once, by what it
+    // holds when the fault leaves.
+    let c = spawn Booth { seat: Seat { number: 100 } };
+    let taken = c.fails_after(true, 1);
+    stopped(c);
+    show(taken);
+    let d = spawn Booth { seat: Seat { number: 200 } };
+    let held = d.fails_after(false, 1);
+    stopped(d);
+    show(held);
+    let e = spawn Booth { seat: Seat { number: 300 } };
+    let refilled = e.refill_after_fault(1);
+    stopped(e);
+    show(refilled);
+    println("done");
+}

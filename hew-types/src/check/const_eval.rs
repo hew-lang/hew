@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use hew_parser::ast::{BinaryOp, Expr, Literal, Spanned, UnaryOp};
 
 mod scalar;
-pub use scalar::eval_scalar_const_expr;
+pub use scalar::{eval_scalar_const_expr, integer_literal_as_float};
 
 /// Module-level constexpr environment threaded into the integer evaluators.
 ///

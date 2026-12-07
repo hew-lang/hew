@@ -842,7 +842,9 @@ impl Verifier {
                     self.expr(arg);
                 }
             }
-            HirExprKind::Block(block) => self.block(block),
+            HirExprKind::Block(block) | HirExprKind::CollectionLiteralBlock(block) => {
+                self.block(block);
+            }
             HirExprKind::If {
                 condition,
                 then_expr,
@@ -1186,10 +1188,14 @@ impl Verifier {
                 range,
                 body,
                 binding,
+                walks,
                 ..
             } => {
                 self.binding(binding.id, binding.span.clone());
                 self.expr(range);
+                if let Some(walks) = walks {
+                    self.expr(walks);
+                }
                 self.block(body);
             }
             HirExprKind::Return { value, .. } => {

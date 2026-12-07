@@ -78,3 +78,22 @@ fn scalar_literal_predicates_cannot_change_the_checked_width_or_kind() {
         );
     }
 }
+
+#[test]
+fn wildcard_and_binding_arms_match_a_collection_as_one_value() {
+    let source = "fn first(xs: Vec<i16>) -> i16 {
+        match xs { _ => {} }
+        match xs { values => values[0] }
+    }";
+    let (hir, checked) = checked_hir(source);
+    let lowered = lower_module(&hir, &checked);
+    assert!(
+        lowered
+            .callable_statuses
+            .iter()
+            .all(|(_, status)| !matches!(status, SirLoweringStatus::Failed { .. })),
+        "{:?}",
+        lowered.callable_statuses
+    );
+    assert!(verify_module(&lowered.module).is_empty());
+}

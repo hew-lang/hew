@@ -1,0 +1,55 @@
+// An element that owns heap storage is handed back once on failure, whether
+// the failure is recovered or crashes the actor, which then releases its state.
+
+type Tag {
+    name: string;
+    hits: i64;
+}
+
+fn boom(k: i64) -> i64 {
+    let v: Vec<i64> = [7];
+    v[k]
+}
+
+impl Tag {
+    fn hit(var self, k: i64) -> i64 {
+        self.name = f"{self.name}+";
+        self.hits = self.hits + 1;
+        boom(k)
+    }
+}
+
+actor Board {
+    var tags: Vec<Tag>;
+    receive fn hit(k: i64) -> i64 {
+        scope {
+            tags[0].hit(k)
+        } handle _ { -1 }
+    }
+    receive fn crash(k: i64) -> i64 {
+        tags[0].hit(k)
+    }
+    receive fn show() -> string {
+        f"{tags[0].name} {tags[0].hits}"
+    }
+}
+
+fn main() {
+    let b = spawn Board { tags: [Tag { name: "a", hits: 0 }] };
+    for k in 0..2 {
+        match b.hit(k) {
+            .Ok(v) => println(f"hit {v}"),
+            .Err(_) => println("failed"),
+        }
+    }
+    match b.show() {
+        .Ok(s) => println(s),
+        .Err(_) => println("failed"),
+    }
+    match b.crash(1) {
+        .Ok(v) => println(f"crash {v}"),
+        .Err(_) => println("crashed"),
+    }
+    stopped(b);
+    println("end");
+}

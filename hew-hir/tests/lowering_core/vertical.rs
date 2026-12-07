@@ -134,9 +134,9 @@ fn array_literal_lowers_to_vec_desugar() {
     else {
         panic!("expected first statement to be a let with an array-literal initializer");
     };
-    let HirExprKind::Block(block) = &init.kind else {
+    let HirExprKind::CollectionLiteralBlock(block) = &init.kind else {
         panic!(
-            "array literal should lower to a synthetic block, got {:?}",
+            "array literal should lower to a collection literal block, got {:?}",
             init.kind
         );
     };
@@ -201,9 +201,9 @@ fn map_literal_lowers_to_hashmap_new_insert_desugar() {
     else {
         panic!("expected first statement to be a let with a map-literal initializer");
     };
-    let HirExprKind::Block(block) = &init.kind else {
+    let HirExprKind::CollectionLiteralBlock(block) = &init.kind else {
         panic!(
-            "map literal should lower to a synthetic block, got {:?}",
+            "map literal should lower to a collection literal block, got {:?}",
             init.kind
         );
     };
@@ -270,9 +270,9 @@ fn empty_map_literal_lowers_to_bare_hashmap_new() {
     else {
         panic!("expected first statement to be a let with an empty-map initializer");
     };
-    let HirExprKind::Block(block) = &init.kind else {
+    let HirExprKind::CollectionLiteralBlock(block) = &init.kind else {
         panic!(
-            "empty map literal should lower to a synthetic block, got {:?}",
+            "empty map literal should lower to a collection literal block, got {:?}",
             init.kind
         );
     };
@@ -314,9 +314,9 @@ fn array_repeat_copy_lowers_to_vec_push_loop() {
     else {
         panic!("expected first statement to be a let with an array-repeat initializer");
     };
-    let HirExprKind::Block(block) = &init.kind else {
+    let HirExprKind::CollectionLiteralBlock(block) = &init.kind else {
         panic!(
-            "array repeat should lower to a synthetic block, got {:?}",
+            "array repeat should lower to a collection literal block, got {:?}",
             init.kind
         );
     };
@@ -369,9 +369,9 @@ fn array_repeat_runtime_count_lowers() {
     else {
         panic!("expected first statement to be a let with an array-repeat initializer");
     };
-    let HirExprKind::Block(block) = &init.kind else {
+    let HirExprKind::CollectionLiteralBlock(block) = &init.kind else {
         panic!(
-            "array repeat should lower to a synthetic block, got {:?}",
+            "array repeat should lower to a collection literal block, got {:?}",
             init.kind
         );
     };

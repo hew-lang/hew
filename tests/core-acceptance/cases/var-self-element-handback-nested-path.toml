@@ -1,0 +1,10 @@
+[[case]]
+id = "var-self-element-handback-nested-path"
+intent = "A failing element call on a nested path in actor state writes the element back leaf outwards."
+source = "cases/var-self-element-handback-nested-path.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "r=7 x=2 y=102\nr=-1 x=3 y=202\n"
+exit = 0

@@ -1,0 +1,70 @@
+// A binding that borrows an element of a temporary collection keeps that
+// collection until the binding's block ends, on a fall-through, a `return`, a
+// `break`, a `continue`, a deferred action that reads the binding and a
+// recovered failure. Every element closes exactly once.
+#[resource]
+type Ticket { id: i64; }
+impl Ticket { fn close(consume self) { println(f"close {self.id}"); } }
+
+fn issue(id: i64) -> Ticket { Ticket { id: id } }
+fn tickets(first: i64) -> Vec<Ticket> { [issue(first), issue(first + 1)] }
+fn pick(values: Vec<i64>, at: i64) -> i64 { values[at] }
+
+fn deferred_read() -> i64 {
+    let t = tickets(10)[0];
+    defer { println(f"defer sees {t.id}"); }
+    let other = issue(12).id;
+    t.id + other
+}
+
+fn early(k: i64) -> i64 {
+    let t = tickets(20)[1];
+    if k > 0 {
+        return t.id;
+    }
+    let other = issue(22).id;
+    t.id + other
+}
+
+fn loops() -> i64 {
+    var n = 0;
+    for i in 0..3 {
+        let t = tickets(30 + 10 * i)[1];
+        if t.id == 41 {
+            continue;
+        }
+        if t.id > 45 {
+            break;
+        }
+        n = n + t.id;
+    }
+    n
+}
+
+actor Desk {
+    receive fn serve(k: i64) -> i64 {
+        let values: Vec<i64> = [1];
+        let r = scope {
+            let t = tickets(70)[0];
+            let extra = issue(72).id;
+            t.id + extra + pick(values, k)
+        } handle _ { -1 };
+        println(f"serve {r}");
+        r
+    }
+}
+
+fn main() {
+    println(deferred_read());
+    println(early(1));
+    println(early(0));
+    println(loops());
+    let desk = spawn Desk;
+    for k in 0..2 {
+        let _ = desk.serve(k);
+    }
+    stop(desk);
+    stopped(desk);
+    let first = tickets(80)[0];
+    println(f"first {first.id}");
+}

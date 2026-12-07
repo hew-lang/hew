@@ -937,10 +937,19 @@ pub enum TermKind {
         #[serde(deserialize_with = "present_nullable")]
         handback: Option<Option<BoundaryOperand>>,
     },
+    /// `defer` is null for a compiler-made body, such as a receiver handback.
     #[serde(rename = "enter_defer")]
-    EnterDefer { defer: u32, park: u32, body: Edge },
+    EnterDefer {
+        defer: Option<u32>,
+        park: u32,
+        body: Edge,
+    },
     #[serde(rename = "finish_defer")]
-    FinishDefer { defer: u32, park: u32, next: Edge },
+    FinishDefer {
+        defer: Option<u32>,
+        park: u32,
+        next: Edge,
+    },
     #[serde(rename = "recover_fault")]
     RecoverFault {
         #[serde(default, skip_serializing_if = "Option::is_none")]

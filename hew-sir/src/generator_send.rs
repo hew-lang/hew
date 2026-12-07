@@ -197,7 +197,8 @@ pub(crate) fn verify(
                                 .iter()
                                 .find(|item| item.id == *place)
                                 .map(|item| item.ty.user_facing().to_string()),
-                            PlaceBase::Value(value) => value_types(function)
+                            PlaceBase::Value(value) => function
+                                .value_types()
                                 .get(value)
                                 .map(|ty| ty.user_facing().to_string()),
                         }
@@ -246,27 +247,6 @@ fn forwarded_inputs(module: &SemModule, callable: &crate::SemCallable) -> Option
         }
     }
     (!inputs.is_empty()).then_some(inputs)
-}
-
-fn value_types(function: &SemFunction) -> BTreeMap<ValueId, ResolvedTy> {
-    let mut types = BTreeMap::new();
-    for param in &function.params {
-        types.insert(param.value, param.ty.clone());
-    }
-    for block in &function.blocks {
-        for arg in &block.args {
-            types.insert(arg.value, arg.ty.clone());
-        }
-        for operation in &block.ops {
-            for result in &operation.results {
-                types.insert(result.id, result.ty.clone());
-            }
-        }
-        block.terminator.visit_results(|result| {
-            types.insert(result.id, result.ty.clone());
-        });
-    }
-    types
 }
 
 fn read(function: &SemFunction, state: &State, base: PlaceBase) -> Capability {

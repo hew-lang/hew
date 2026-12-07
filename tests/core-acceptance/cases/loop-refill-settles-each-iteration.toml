@@ -1,0 +1,10 @@
+[[case]]
+id = "loop-refill-settles-each-iteration"
+intent = "A loop iteration that moves a local out leaves it settled for the next iteration when every exit of the step that can fail refills it: a deferred refill, a refill before a recovered scope, or a `handle` block that assigns it again."
+source = "cases/loop-refill-settles-each-iteration.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "close 1\nclose 10\nclose 11\n22\nclose 2\nclose 20\nclose 30\nclose 21\nclose 30\n55\nclose 3\nround 10\nclose 40\nround 47\nclose 40\n40\nclose 2\nclose 20\nclose 30\nclose 21\n26\nclose 3\nround 10\nclose 40\nround -1\nclose 50\n50\n"
+exit = 0

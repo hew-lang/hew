@@ -31,6 +31,22 @@ pub struct CallableTargets {
     pub may_be_unknown: bool,
 }
 
+impl CallableTargets {
+    /// Targets whose bodies must be checked before invoking this value in a defer.
+    /// An open set also needs a non-suspending callable contract.
+    ///
+    /// # Errors
+    /// An open set with an unbounded suspension effect cannot run during cleanup.
+    pub fn deferred_callees(&self, ty: &ResolvedTy) -> Result<&[CallableId], &'static str> {
+        if (self.may_be_unknown || self.known.is_empty())
+            && !callable_parts(ty).is_ok_and(|(_, _, capabilities)| !capabilities.suspends)
+        {
+            return Err("defer indirect call has no proven non-suspending target");
+        }
+        Ok(&self.known)
+    }
+}
+
 impl Default for CallableTargets {
     fn default() -> Self {
         Self {
@@ -195,6 +211,9 @@ pub fn verify_callable_coercion(
     }
     if source_caps.call > target_caps.call || (!source_caps.clone && target_caps.clone) {
         return Err("callable coercion invents an invocation or Clone capability".to_string());
+    }
+    if source_caps.suspends && !target_caps.suspends {
+        return Err("callable coercion removes a possible suspension".into());
     }
     if let ResolvedTy::Closure {
         captures: target_captures,
@@ -576,6 +595,13 @@ mod tests {
         service.require(&target).unwrap();
         assert!(verify_callable_coercion(&source, &target, service.rows()).is_ok());
         assert!(verify_callable_coercion(&target, &source, service.rows()).is_err());
+        let mut suspending = source.clone();
+        if let ResolvedTy::Function { capabilities, .. } = &mut suspending {
+            capabilities.suspends = true;
+        }
+        service.require(&suspending).unwrap();
+        assert!(verify_callable_coercion(&source, &suspending, service.rows()).is_ok());
+        assert!(verify_callable_coercion(&suspending, &source, service.rows()).is_err());
         let mut wrong_result = target;
         if let ResolvedTy::Function { ret, .. } = &mut wrong_result {
             **ret = ResolvedTy::String;

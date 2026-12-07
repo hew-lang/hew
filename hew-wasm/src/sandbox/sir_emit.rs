@@ -2012,12 +2012,12 @@ impl<'m> Walker<'m> {
                 handback: handback.as_ref().map(|value| Some(boundary(value))),
             },
             SemTerminator::EnterDefer { defer, park, body } => wire::TermKind::EnterDefer {
-                defer: defer.0,
+                defer: defer.map(|defer| defer.0),
                 park: park.0,
                 body: encode_edge(body),
             },
             SemTerminator::FinishDefer { defer, park, next } => wire::TermKind::FinishDefer {
-                defer: defer.0,
+                defer: defer.map(|defer| defer.0),
                 park: park.0,
                 next: encode_edge(next),
             },

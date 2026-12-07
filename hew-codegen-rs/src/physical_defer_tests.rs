@@ -14,7 +14,9 @@ fn native_defer_abi_child() {
     let nested = case.starts_with("nested-");
     let existing = case == "body" || nested;
     let optimized = std::env::var("HEW_DEFER_ABI_O2").unwrap() == "1";
-    let mut semantic = if nested {
+    let mut semantic = if case == "handback" {
+        fixture::handback()
+    } else if nested {
         fixture::nested(failing)
     } else {
         fixture::module(failing)
@@ -133,6 +135,7 @@ fn deferred_mutations_and_fault_order_execute_at_o0_o2() {
             "checked",
             "nested-empty",
             "nested-nul",
+            "handback",
         ] {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", child, "--nocapture"])
@@ -146,21 +149,25 @@ fn deferred_mutations_and_fault_order_execute_at_o0_o2() {
                 output.status.success(),
                 "{case} O2={optimized}\n{stdout}\n{stderr}"
             );
-            let observed = if case == "checked" {
-                i64::MAX.to_string()
-            } else {
-                "5".into()
-            };
-            assert!(
-                stdout.lines().any(|line| line == observed),
-                "defer must observe committed mutation: {stdout}"
-            );
+            // A compiler-made park has no deferred action to observe.
+            if case != "handback" {
+                let observed = if case == "checked" {
+                    i64::MAX.to_string()
+                } else {
+                    "5".into()
+                };
+                assert!(
+                    stdout.lines().any(|line| line == observed),
+                    "defer must observe committed mutation: {stdout}"
+                );
+            }
             let code = HEW_TRAP_USER_PANIC;
             let expected = match case {
                 "body" => format!("hew: failure: UserPanic ({code}): body\nhew: secondary failure: UserPanic ({code}): D2\nhew: secondary failure: UserPanic ({code}): D1\n"),
                 "nested-empty" => format!("hew: failure: UserPanic ({code}): body\nhew: secondary failure: UserPanic ({code}): \nhew: secondary failure: UserPanic ({code}): D1\n"),
                 "nested-nul" => format!("hew: failure: UserPanic ({code}): body\nhew: secondary failure: UserPanic ({code}): nested\0é 🦀\nhew: secondary failure: UserPanic ({code}): D1\n"),
                 "checked" => format!("hew: failure: IntegerOverflow ({})\nhew: secondary failure: UserPanic ({code}): D1\n", HEW_TRAP_INTEGER_OVERFLOW),
+                "handback" => format!("hew: failure: UserPanic ({code}): body\nhew: secondary failure: UserPanic ({code}): D2\n"),
                 "normal" => format!("hew: failure: UserPanic ({code}): D2\nhew: secondary failure: UserPanic ({code}): D1\n"),
                 _ => String::new(),
             };

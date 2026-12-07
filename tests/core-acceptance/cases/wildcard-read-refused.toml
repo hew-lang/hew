@@ -1,0 +1,25 @@
+[[case]]
+id = "wildcard-read-refused"
+intent = "`_` names nothing: reading it as a value after a wildcard parameter, closure parameter or handler binder is refused, while `_ = expr;` still discards."
+source = "cases/wildcard-read-refused.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_WILDCARD_VALUE"
+line = 8
+column = 36
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_WILDCARD_VALUE"
+line = 11
+column = 38
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_WILDCARD_VALUE"
+line = 12
+column = 34

@@ -1,0 +1,10 @@
+[[case]]
+id = "wildcard-parameters"
+intent = "A `_` parameter binds nothing, so functions, methods and closures may repeat it."
+source = "cases/wildcard-parameters.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "3\n5\n7\n"
+exit = 0

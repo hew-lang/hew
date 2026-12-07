@@ -115,6 +115,23 @@ fn methods_and_hooks_are_private_bodies_of_their_actor() {
 }
 
 #[test]
+fn private_method_cannot_read_a_field_omitted_from_its_input_contract() {
+    let mut module = lower_source(COUNTER);
+    let describe = body_named(&module, "method_describe");
+    // The caller may leave an omitted field uninitialized. The body must
+    // verify with either incoming state, including at a forwarded call.
+    module.actors[0]
+        .method_fields
+        .get_mut(&describe)
+        .unwrap()
+        .clear();
+    assert!(verify_module(&module).iter().any(|diagnostic| {
+        diagnostic.callable == Some(describe)
+            && matches!(diagnostic.kind, SirDiagnosticKind::OwnershipLifetime { .. })
+    }));
+}
+
+#[test]
 fn service_acquisition_cannot_reuse_a_local_suspend_contract() {
     let mut module = lower_source(COUNTER);
     let main = body_named(&module, "main");

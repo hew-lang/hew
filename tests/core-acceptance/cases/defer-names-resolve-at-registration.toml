@@ -1,0 +1,10 @@
+[[case]]
+id = "defer-names-resolve-at-registration"
+intent = "A deferred body reads the bindings in scope where the defer appears; an inner binding of the same name, a move or an early exit in that scope never changes the binding, its type or a beside literal's width."
+source = "cases/defer-names-resolve-at-registration.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "close 2\n2\ndefer sees 1\nclose 1\nclose 3\n3\n3\n4.5\nclose 4\n4\n200\n100\n5\n1\n3\n4.5\n4.5\n4.5\nclose 8\n8\ndefer sees 5\nclose 5\nclose 7\n7\ndefer sees 6\nclose 6\n"
+exit = 0

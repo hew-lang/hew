@@ -1,0 +1,25 @@
+// A `scope ... handle` recovers a failure that struck while a local was
+// moved out, so after the scope the local is empty on the recovered path and
+// full on the other. A later read is refused.
+#[resource]
+type Seat { number: i64; }
+impl Seat { fn close(consume self) { println(f"close {self.number}"); } }
+
+fn take(consume s: Seat) -> i64 { s.number }
+fn boom(i: i64) -> i64 {
+    let values: Vec<i64> = [7];
+    values[i]
+}
+
+fn run(k: i64) -> i64 {
+    var c = Seat { number: 1 };
+    let r = scope {
+        let n = take(c);
+        let v = boom(k);
+        c = Seat { number: 8 + n };
+        n + v
+    } handle _ { 0 };
+    r + c.number
+}
+
+fn main() { println(run(0)); }

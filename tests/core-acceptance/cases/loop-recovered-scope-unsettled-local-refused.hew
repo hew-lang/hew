@@ -1,0 +1,46 @@
+// A recovered `scope` that fails after moving a local out, before refilling
+// it, leaves the local empty on that path and full on the other. The next
+// `for` or `while` iteration uses it again, so each loop is refused where the
+// iterations meet rather than compiled with a guess.
+#[resource]
+type Seat { number: i64; }
+impl Seat { fn close(consume self) { println(f"close {self.number}"); } }
+
+fn take(consume s: Seat) -> i64 { s.number }
+fn pick(at: i64) -> i64 { let values: Vec<i64> = [7]; values[at] }
+
+fn for_loop(k: i64) -> i64 {
+    var seat = Seat { number: 1 };
+    var total = 0;
+    for i in 0..2 {
+        let r = scope {
+            let n = take(seat);
+            let v = pick(k * i);
+            seat = Seat { number: 9 };
+            n + v
+        } handle _ { -1 };
+        total = total + r;
+    }
+    total
+}
+
+fn while_loop(k: i64) -> i64 {
+    var seat = Seat { number: 2 };
+    var i = 0;
+    while i < 2 {
+        let r = scope {
+            let n = take(seat);
+            let v = pick(k * i);
+            seat = Seat { number: 9 };
+            n + v
+        } handle _ { -1 };
+        println(r);
+        i = i + 1;
+    }
+    i
+}
+
+fn main() {
+    println(for_loop(1));
+    println(while_loop(1));
+}

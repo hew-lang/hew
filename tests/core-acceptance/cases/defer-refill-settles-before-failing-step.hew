@@ -1,0 +1,84 @@
+// A move followed straight away by its refill, with nothing between them that
+// can fail, leaves no exit where the value is empty: a deferred action that
+// reads it stays valid when a later step fails. A conditional deferred store
+// of an actor field runs from what the body left, on the exit that refilled
+// the field and on the one where the refill failed.
+#[resource]
+type Seat { number: i64; }
+impl Seat { fn close(consume self) { println(f"close {self.number}"); } }
+
+type Booth { seat: Seat; label: string; }
+
+fn take(consume s: Seat) -> i64 { s.number }
+fn pick(at: i64) -> i64 { let values: Vec<i64> = [7]; values[at] }
+
+fn local_swap(k: i64) -> i64 {
+    var seat = Seat { number: 1 };
+    defer println(f"local sees {seat.number}");
+    let old = seat;
+    seat = Seat { number: 10 };
+    take(old) + pick(k)
+}
+
+fn field_swap(k: i64) -> i64 {
+    var booth = Booth { seat: Seat { number: 2 }, label: "booth" };
+    defer println(f"field sees {booth.seat.number}");
+    let old = booth.seat;
+    booth.seat = Seat { number: 20 };
+    take(old) + pick(k)
+}
+
+actor Runner {
+    receive fn locals(k: i64) -> i64 { local_swap(k) + field_swap(k) }
+}
+
+actor Desk {
+    var seat: Seat;
+
+    receive fn swap(k: i64) -> i64 {
+        defer println(f"desk sees {seat.number}");
+        let old = seat;
+        seat = Seat { number: 30 };
+        take(old) + pick(k)
+    }
+
+    receive fn store_when(k: i64) -> i64 {
+        defer {
+            if k == 1 {
+                seat = Seat { number: 40 };
+            }
+        }
+        let old = seat;
+        seat = Seat { number: 50 + pick(k) };
+        take(old)
+    }
+}
+
+fn main() {
+    for k in 0..2 {
+        let runner = spawn Runner;
+        let locals = match runner.locals(k) {
+            .Ok(v) => f"locals {v}",
+            .Err(_) => "locals failed",
+        };
+        stop(runner);
+        stopped(runner);
+        println(locals);
+        let desk = spawn Desk { seat: Seat { number: 3 } };
+        let swapped = match desk.swap(k) {
+            .Ok(v) => f"swap {v}",
+            .Err(_) => "swap failed",
+        };
+        stop(desk);
+        stopped(desk);
+        println(swapped);
+        let other = spawn Desk { seat: Seat { number: 4 } };
+        let stored = match other.store_when(k) {
+            .Ok(v) => f"store {v}",
+            .Err(_) => "store failed",
+        };
+        stop(other);
+        stopped(other);
+        println(stored);
+    }
+}

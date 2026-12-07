@@ -56,7 +56,6 @@ impl Builder<'_, '_> {
                 },
             });
         }
-        let live_before: std::collections::HashSet<_> = self.owned_live.keys().copied().collect();
         let result = self.finish_user_call(
             PreparedCallee::Direct {
                 target: entry.id,
@@ -65,7 +64,7 @@ impl Builder<'_, '_> {
             entry.signature.clone(),
             arguments,
             &[],
-            &live_before,
+            &[],
             entry.signature.return_ty != ResolvedTy::Unit,
             None,
         )?;
@@ -250,7 +249,6 @@ impl Builder<'_, '_> {
                 BoundaryDecision::Borrow,
             ),
         };
-        let live_before: std::collections::HashSet<_> = self.owned_live.keys().copied().collect();
         let arguments = if matches!(callee, PreparedCallee::Dyn { .. }) {
             Vec::new()
         } else {
@@ -260,7 +258,7 @@ impl Builder<'_, '_> {
             }]
         };
         let rendered = self
-            .finish_user_call(callee, signature, arguments, &[], &live_before, true, None)?
+            .finish_user_call(callee, signature, arguments, &[], &[], true, None)?
             .ok_or(SirLoweringError::from(
                 "entry Display target produced no string",
             ))?;

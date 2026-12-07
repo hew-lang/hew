@@ -275,6 +275,19 @@ pub enum StorageOrigin {
     Local(hew_sir::PlaceId),
 }
 
+impl StorageOrigin {
+    pub(super) fn is_place(&self) -> bool {
+        match self {
+            Self::Parameter(_) | Self::BlockArgument(_) | Self::Value(_) => false,
+            Self::Session { .. }
+            | Self::ActorState { .. }
+            | Self::Capture { .. }
+            | Self::Aggregate(_)
+            | Self::Local(_) => true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PhysicalStorage {
     pub id: StorageId,
@@ -1338,13 +1351,15 @@ pub enum PhysicalTerminator {
         normal: PhysicalEdge,
         unwind: Option<PhysicalEdge>,
     },
+    /// Park the optional active fault for a bounded cleanup body; `defer` is
+    /// the source action it runs, or none for a receiver handback.
     EnterDefer {
-        defer: DeferId,
+        defer: Option<DeferId>,
         park: FaultParkId,
         body: PhysicalEdge,
     },
     FinishDefer {
-        defer: DeferId,
+        defer: Option<DeferId>,
         park: FaultParkId,
         next: PhysicalEdge,
     },

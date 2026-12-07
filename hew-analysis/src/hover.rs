@@ -7,6 +7,7 @@ use hew_parser::ast::{
     TraitItem, TypeBodyItem, TypeExpr,
 };
 use hew_parser::ParseResult;
+use hew_types::check::scope::Resolution;
 use hew_types::check::{FnSig, SpanKey, TypeDef, TypeDefKind};
 use hew_types::method_resolution;
 use hew_types::{BuiltinType, ResolvedTy, Ty, TypeCheckOutput, VariantDef};
@@ -80,7 +81,7 @@ pub fn hover(
 
     best.map(|(span_key, ty)| {
         let snippet = &source[span_key.start..span_key.end];
-        let value = render_expr_hover(snippet, ty);
+        let value = render_checked_expr_hover(type_output, span_key, snippet, ty);
         HoverResult {
             contents: value,
             span: Some(OffsetSpan {
@@ -147,7 +148,7 @@ struct HoverTypeDisplay {
 }
 
 fn hover_type_display(ty: &Ty) -> HoverTypeDisplay {
-    match ResolvedTy::from_ty(&ty.materialize_literal_defaults()) {
+    match ResolvedTy::from_ty(ty) {
         Ok(resolved) => HoverTypeDisplay {
             body: resolved.user_facing().to_string(),
             fallback_note: None,
@@ -166,6 +167,27 @@ fn append_hover_fallback_notes(contents: &mut String, notes: impl IntoIterator<I
     }
     contents.push_str("\n\n");
     contents.push_str(&notes.join("\n"));
+}
+
+fn render_checked_expr_hover(
+    output: &TypeCheckOutput,
+    key: &SpanKey,
+    snippet: &str,
+    ty: &Ty,
+) -> String {
+    if let (Some(target), Some(Resolution::Local(binding))) = (
+        output.numeric_operand_coercions.get(key),
+        output.resolutions.get(key),
+    ) {
+        if let Some(source) = output.resolved_binding_types.get(binding) {
+            return format!(
+                "{}\n\nWidened to `{}` here.",
+                render_expr_hover(snippet, &source.to_ty()),
+                target.user_facing()
+            );
+        }
+    }
+    render_expr_hover(snippet, ty)
 }
 
 fn render_expr_hover(snippet: &str, ty: &Ty) -> String {
@@ -2455,94 +2477,35 @@ trait Neat { /// Trait tidy.
         );
     }
 
-    /// Regression: the expr-types fallback hover path crosses the
-    /// checker boundary through `ResolvedTy::from_ty`. Int-literal kinds
-    /// must be defaulted on the way through — rendering `<i64 literal>`
-    /// (the internal-form spelling) would prove the boundary was
-    /// bypassed.
     #[test]
-    fn hover_expr_fallback_renders_through_resolved_ty_boundary() {
-        use hew_types::resolved_ty::ResolvedTy;
-
-        let source = "fn main() {\n    let x = 42;\n}";
-        let pr = hew_parser::parse(source);
-        let x_offset = source.find("let x").unwrap() + 4;
-        let mut expr_types = HashMap::new();
-        expr_types.insert(
-            SpanKey {
-                start: x_offset,
-                end: x_offset + 1,
-                module_idx: 0,
-            },
-            Ty::int_literal(),
-        );
-        let tc = TypeCheckOutput {
-            expr_types,
-            resolved_expr_types: HashMap::new(),
-            resolved_binding_types: HashMap::new(),
-            is_type_patterns: HashMap::new(),
-            assign_target_kinds: HashMap::new(),
-            assign_target_shapes: HashMap::new(),
-            errors: vec![],
-            warnings: vec![],
-            type_defs: HashMap::new(),
-            fn_sigs: HashMap::new(),
-            root_value_bindings: HashSet::new(),
-            handle_bearing_structs: std::collections::HashSet::new(),
-            method_call_consumes_receiver: HashSet::new(),
-            method_call_preserves_receiver_identity: HashSet::new(),
-            opaque_resource_candidates: hew_types::check::OpaqueResourceCandidateGraph::default(),
-            cycle_capable_actors: HashSet::new(),
-            user_modules: HashSet::new(),
-            call_type_args: HashMap::new(),
-            record_init_type_args: HashMap::new(),
-            intrinsic_declarations: HashMap::new(),
-            stack_hints: Vec::new(),
-            actor_handler_state_guards: HashMap::new(),
-            supervisor_child_slots: HashMap::new(),
-            pool_accessor_sites: HashMap::new(),
-            dyn_trait_coercions: HashMap::new(),
-            error_conversions: HashMap::new(),
-            dyn_trait_method_calls: HashMap::new(),
-            closure_capture_facts: std::collections::HashMap::new(),
-            closure_escape_facts: std::collections::HashMap::new(),
-            method_call_receiver_kinds: HashMap::new(),
-            lowering_facts: HashMap::new(),
-            method_call_rewrites: HashMap::new(),
-            width_cast_lowerings: HashMap::new(),
-            try_width_cast_lowerings: HashMap::new(),
-            actor_method_dispatch: HashMap::new(),
-            actor_protocol_descriptors: HashMap::new(),
-            machine_method_dispatch: HashMap::new(),
-            tail_ok_coercions: std::collections::HashSet::new(),
-            pattern_resolutions: HashMap::new(),
-            pattern_plans: HashMap::new(),
-            lang_items: hew_types::LangItemRegistry::new(),
-            resolved_calls: HashMap::new(),
-            user_clone_record_seeds: vec![],
-            import_type_name_aliases: HashMap::new(),
-            ..TypeCheckOutput::default()
-        };
-        let result = hover(source, &pr, Some(&tc), x_offset).unwrap();
-        // Goes through ResolvedTy::from_ty(materialize_literal_defaults)
-        // which produces ResolvedTy::I64, whose user-facing form is
-        // "i64" — the same as a concrete i64 at the boundary. If the
-        // boundary were bypassed we would render "<i64 literal>".
-        assert!(
-            result.contents.contains("i64"),
-            "expected boundary-defaulted rendering, got {}",
-            result.contents
-        );
-        assert!(!result.contents.contains("literal"));
-
-        // And byte-equal to ResolvedTy::user_facing directly, which is
-        // the authoritative rendering at the boundary.
-        let expected_body = ResolvedTy::I64.user_facing().to_string();
-        assert!(
-            result.contents.contains(&expected_body),
-            "hover body should equal ResolvedTy rendering {expected_body}, got {}",
-            result.contents
-        );
+    fn hover_shows_settled_literal_types_and_widening_at_the_use() {
+        let source = "fn wide(value: i64) {} fn narrow(value: i32) {}\n\
+                      fn main() { let count = 5; wide(count); narrow(count); let half: f64 = 7 / 2; let untyped = 9; }\n\
+                      fn peers(small: i16, large: i64) { let n = 300; let sum = large + n; let check = small < n; }";
+        let parsed = hew_parser::parse(source);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        let checked = type_check(&parsed);
+        assert!(checked.errors.is_empty(), "{:?}", checked.errors);
+        let widened = "\n\nWidened to `i64` here.";
+        for (needle, shown, note) in [
+            ("count =", "count: i32", ""),
+            ("5;", "5: i32", ""),
+            ("count); narrow", "count: i32", widened),
+            ("count); let", "count: i32", ""),
+            ("7 /", "7: f64", ""),
+            ("9;", "9: i64", ""),
+            ("n = 300", "n: i64", ""),
+            ("300;", "300: i64", ""),
+            ("small <", "small: i16", widened),
+        ] {
+            let offset = source.find(needle).unwrap();
+            let result = hover(source, &parsed, Some(&checked), offset).unwrap();
+            assert_eq!(
+                result.contents,
+                format!("```hew\n{shown}\n```{note}"),
+                "{needle}"
+            );
+        }
     }
 
     #[test]

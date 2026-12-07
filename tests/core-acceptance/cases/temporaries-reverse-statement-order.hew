@@ -1,0 +1,101 @@
+// Temporaries within one statement are released at its end in reverse order
+// of creation. Calls of every kind, operators, codecs, runtime operations,
+// f-string pieces, collection literals and actor asks do not release their
+// argument or element temporaries early.
+import std.encoding.json;
+
+#[resource]
+type Ticket {
+    id: i64;
+}
+
+impl Ticket {
+    fn close(consume self) {
+        println(f"close {self.id}");
+    }
+}
+
+fn issue(id: i64) -> Ticket {
+    Ticket { id: id }
+}
+
+fn sum(a: i64, b: i64) -> i64 {
+    a + b
+}
+
+fn tickets(a: i64, b: i64) -> Vec<Ticket> {
+    var v: Vec<Ticket> = [];
+    v.push(issue(a));
+    v.push(issue(b));
+    v
+}
+
+trait Scale {
+    fn scale(self, n: i64) -> i64;
+}
+
+type Doubler {
+    k: i64;
+}
+
+impl Scale for Doubler {
+    fn scale(self, n: i64) -> i64 {
+        n * self.k
+    }
+}
+
+fn ident<T>(x: T) -> T {
+    x
+}
+
+gen fn nums() -> i64 {
+    yield issue(20).id + issue(21).id;
+}
+
+actor Calc {
+    receive fn twice(n: i64) -> i64 {
+        n * 2
+    }
+}
+
+fn main() {
+    let a = issue(1).id + issue(2).id;
+    println(f"a {a}");
+    let b = sum(issue(3).id, issue(4).id);
+    println(f"b {b}");
+    let c = f"{issue(5).id}{issue(6).id}";
+    println(f"c {c}");
+    let s = sum(issue(7).id, 0) + issue(8).id;
+    println(f"s {s}");
+    let t = sum(sum(issue(9).id, 1), issue(10).id);
+    println(f"t {t}");
+    let scaler: dyn Scale = Doubler { k: 2 };
+    let e = scaler.scale(issue(22).id) + ident(issue(23).id);
+    println(f"e {e}");
+    let add = |x: i64| x + issue(x).id;
+    let f = add(24) + issue(25).id;
+    println(f"f {f}");
+    for n in nums() {
+        println(f"n {n}");
+    }
+    let g = json.encode(issue(26).id).len() as i64 + issue(27).id;
+    println(f"g {g}");
+    let h = tickets(30, 31).len() + tickets(32, 33).len() + issue(34).id;
+    println(f"h {h}");
+    let v = [issue(40).id, issue(41).id, sum(issue(42).id, 1)];
+    println(f"v {v.len()}");
+    let u = issue(43).id + [issue(44).id][0];
+    println(f"u {u}");
+    let m = {"a": issue(45).id, "b": issue(46).id};
+    println(f"m {m.len()}");
+    let rep = [issue(47).id; 2];
+    println(f"rep {rep.len()}");
+    let calc = spawn Calc;
+    let d = match calc.twice(issue(11).id) {
+        .Ok(v) => v + issue(12).id,
+        .Err(_) => -1,
+    };
+    println(f"d {d}");
+    stop(calc);
+    stopped(calc);
+}

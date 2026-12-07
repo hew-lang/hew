@@ -8,6 +8,7 @@ use crate::{Operand, OwnKind, PlaceId, Provenance, SemOpKind, ValueId};
 use hew_hir::{HirExpr, HirExprKind};
 use hew_types::{ResolvedTy, RuntimeCallFamily};
 
+#[derive(Clone)]
 pub(super) struct IndexedStep {
     expression: HirExpr,
     index: ValueId,
@@ -21,12 +22,32 @@ pub(super) struct WritablePath {
     steps: Vec<IndexedStep>,
 }
 
+#[derive(Clone)]
 pub(super) struct Writeback {
     root: WritableRoot,
     frames: Vec<(IndexedStep, ValueId, ValueId)>,
 }
 
+impl Writeback {
+    /// The collections and elements the path holds until it publishes.
+    pub(super) fn held(&self) -> impl Iterator<Item = ValueId> + '_ {
+        self.frames
+            .iter()
+            .flat_map(|(_, container, element)| [*container, *element])
+    }
+
+    /// The place the path took its collection from, which a fault before
+    /// the path publishes puts the collection back into.
+    pub(super) fn taken_root(&self) -> Option<PlaceId> {
+        match self.root {
+            WritableRoot::Place { leaf, taken: true } => Some(leaf),
+            _ => None,
+        }
+    }
+}
+
 /// Where a writable path publishes its updated leaf.
+#[derive(Clone)]
 pub(super) enum WritableRoot {
     /// A place of this body. `taken` marks a place the mutation took, which
     /// is re-initialized rather than assigned.
@@ -53,7 +74,7 @@ impl Builder<'_, '_> {
     ) -> Result<WritablePath, SirLoweringError> {
         let (root, projections) = self.projection_chain(target)?;
         if matches!(root.kind, HirExprKind::BorrowedIndex { .. }) {
-            return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: "an affine collection element is borrowed; a writable path requires a semantic copy".into() });
+            return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: "an affine collection element is borrowed; a writable path requires a semantic copy".into(), span: None, step: None });
         }
         let HirExprKind::Index { container, index } = &root.kind else {
             return Ok(WritablePath {
@@ -130,7 +151,6 @@ impl Builder<'_, '_> {
     ) -> Result<ValueId, SirLoweringError> {
         let container =
             self.emit_typed(provenance.clone(), ty, SemOpKind::LoadTake { place: leaf })?;
-        self.note_taken_seat(leaf);
         self.fault_restores.push((container, leaf));
         Ok(container)
     }

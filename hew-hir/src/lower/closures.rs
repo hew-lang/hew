@@ -237,7 +237,7 @@ impl LowerCtx<'_> {
                 "closure_escape_facts has no record for closure literal span",
             );
         };
-        let outer_bindings = self.visible_outer_bindings();
+        let captures = self.materialize_closure_captures(checker_facts, &span);
         self.push_scope();
         let hir_params = params
             .iter()
@@ -258,8 +258,6 @@ impl LowerCtx<'_> {
             .with_current_return_type(ret_ty.clone(), |ctx| ctx.lower_expr(body, IntentKind::Read));
         self.failing_generator_item = enclosing_failing;
         self.pop_scope();
-        let captures =
-            self.materialize_closure_captures(&lowered_body, &outer_bindings, checker_facts, span);
         (
             HirExprKind::Closure {
                 params: hir_params,
@@ -291,60 +289,25 @@ impl LowerCtx<'_> {
         None
     }
 
+    /// The closure descriptor and its environment use the same checked field order.
     pub(super) fn materialize_closure_captures(
         &mut self,
-        body: &HirExpr,
-        outer_bindings: &HashMap<BindingId, OuterClosureBinding>,
         facts: Vec<ClosureCaptureFact>,
-        span: std::ops::Range<usize>,
+        span: &Span,
     ) -> Vec<HirClosureCapture> {
-        let mut seen: HashSet<BindingId> = HashSet::new();
-        let mut ordered: Vec<ClosureCaptureCandidate> = Vec::new();
-        collect_general_closure_captures_walk(body, outer_bindings, &mut seen, &mut ordered);
-
-        self.materialize_closure_capture_candidates(ordered, facts, span)
-    }
-
-    pub(super) fn materialize_closure_block_captures(
-        &mut self,
-        body: &HirBlock,
-        outer_bindings: &HashMap<BindingId, OuterClosureBinding>,
-        facts: Vec<ClosureCaptureFact>,
-        span: std::ops::Range<usize>,
-    ) -> Vec<HirClosureCapture> {
-        let mut seen: HashSet<BindingId> = HashSet::new();
-        let mut ordered: Vec<ClosureCaptureCandidate> = Vec::new();
-        collect_general_closure_captures_walk_block(body, outer_bindings, &mut seen, &mut ordered);
-        self.materialize_closure_capture_candidates(ordered, facts, span)
-    }
-
-    pub(super) fn materialize_closure_capture_candidates(
-        &mut self,
-        ordered: Vec<ClosureCaptureCandidate>,
-        facts: Vec<ClosureCaptureFact>,
-        span: std::ops::Range<usize>,
-    ) -> Vec<HirClosureCapture> {
-        let mut remaining_facts = facts;
-        let mut captures = Vec::with_capacity(ordered.len());
-        for (binding, name) in ordered {
-            let fact_idx = remaining_facts.iter().position(|fact| {
-                self.lookup_captured(fact.binding_id)
-                    .is_some_and(|(captured, _)| captured == binding)
-            });
-            let Some(fact_idx) = fact_idx else {
+        let mut captures = Vec::with_capacity(facts.len());
+        for fact in facts {
+            let Some((binding, _)) = self.lookup_captured(fact.binding_id) else {
                 self.diagnostics.push(HirDiagnostic::new(
                     HirDiagnosticKind::CheckerBoundaryViolation {
-                        name: name.clone(),
-                        reason:
-                            "closure_capture_facts has no unambiguous entry for captured HIR binding"
-                                .to_string(),
+                        name: fact.name,
+                        reason: "checked capture has no enclosing HIR binding".into(),
                     },
                     span.clone(),
-                    "closure capture reached HIR without checker materialization metadata",
+                    "closure capture lost its checked binding identity",
                 ));
                 continue;
             };
-            let fact = remaining_facts.remove(fact_idx);
             let ty = match ResolvedTy::from_ty(&fact.ty) {
                 Ok(ty) => self.restore_type_declaration_facts(ty),
                 Err(err) => {
@@ -361,7 +324,7 @@ impl LowerCtx<'_> {
             };
             captures.push(HirClosureCapture {
                 binding,
-                name,
+                name: fact.name,
                 ty,
                 acquisition: fact.acquisition,
                 access: fact.access,
@@ -369,19 +332,6 @@ impl LowerCtx<'_> {
                 is_send: fact.is_send,
                 is_sync: fact.is_sync,
             });
-        }
-
-        for fact in remaining_facts {
-            self.diagnostics.push(HirDiagnostic::new(
-                HirDiagnosticKind::CheckerBoundaryViolation {
-                    name: fact.name,
-                    reason:
-                        "checker reported a capture that HIR name resolution did not materialize"
-                            .to_string(),
-                },
-                span.clone(),
-                "closure capture metadata and lowered HIR body disagree",
-            ));
         }
 
         captures

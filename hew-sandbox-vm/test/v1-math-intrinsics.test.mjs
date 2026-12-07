@@ -153,6 +153,8 @@ test("the two- and three-argument f64 intrinsics match native", async () => {
   assert.equal(await math("Pow", [f(2), f(10)]), "1024");
   assert.equal(await math("Atan2", [f(1), f(1)]), "0.785398");
   assert.equal(await math("Hypot", [f(3), f(4)]), "5");
+  assert.equal(await math("Fmod", [f(7.5), f(2)]), "1.5");
+  assert.equal(await math("Fmod", [f(-7.5), f(2)]), "-1.5");
   assert.equal(await math("Powi", [f(2), i(10)]), "1024");
   assert.equal(await math("Powi", [f(1.5), i(-2)]), "0.444444");
   assert.equal(await math("Fma", [f(2), f(3), f(4)]), "10");

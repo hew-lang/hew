@@ -606,3 +606,91 @@ fn verify_nominal_release(
     }
     Ok(())
 }
+
+/// Resource and aggregate release descriptors available at an IR boundary.
+pub trait ReleaseGraph {
+    /// The release selected for a resource of this type.
+    fn resource_release(&self, ty: &ResolvedTy) -> Option<&ResourceRelease>;
+    /// Enqueue every field an aggregate or variant may own.
+    fn extend_release_fields(&self, ty: &ResolvedTy, pending: &mut Vec<ResolvedTy>);
+}
+
+impl ReleaseGraph for crate::SemModule {
+    fn resource_release(&self, ty: &ResolvedTy) -> Option<&ResourceRelease> {
+        self.resources.get(ty)
+    }
+
+    fn extend_release_fields(&self, ty: &ResolvedTy, pending: &mut Vec<ResolvedTy>) {
+        if let Some(shape) = self.aggregate_shape_for_type(ty) {
+            pending.extend(shape.fields.iter().map(|field| field.ty.clone()));
+        }
+        if let Some(shape) = self.variant_shape_for_type(ty) {
+            pending.extend(
+                shape
+                    .variants
+                    .iter()
+                    .flat_map(|variant| variant.fields.iter().map(|field| field.ty.clone())),
+            );
+        }
+    }
+}
+
+/// Release reaches the selected consuming close, or the concrete fields of a
+/// structural value. Erased callables and dynamic objects retain their runtime
+/// release descriptor, so their callers must allow a continuation.
+#[must_use]
+pub fn semantic_release_dependencies(
+    module: &impl ReleaseGraph,
+    ty: &ResolvedTy,
+    body: Option<crate::CallableId>,
+) -> (bool, std::collections::BTreeSet<crate::CallableId>) {
+    use hew_types::BuiltinType;
+    use std::collections::BTreeSet;
+    let mut pending = vec![ty.clone()];
+    let mut seen = BTreeSet::new();
+    let mut callees = BTreeSet::new();
+    let mut intrinsic = false;
+    while let Some(ty) = pending.pop() {
+        if !seen.insert(ty.clone()) {
+            continue;
+        }
+        let release = module.resource_release(&ty);
+        let own_record_close = matches!(release, Some(ResourceRelease::RecordClose { close, .. }) if Some(*close) == body);
+        if let Some(release) = release.filter(|_| !own_record_close) {
+            match release {
+                ResourceRelease::RecordClose { close, .. }
+                | ResourceRelease::OpaqueClose { close, .. } => {
+                    callees.insert(*close);
+                }
+                ResourceRelease::Generator
+                | ResourceRelease::ActorCall
+                | ResourceRelease::ActorRequest
+                | ResourceRelease::Stream
+                | ResourceRelease::Sink => intrinsic = true,
+                _ => {}
+            }
+            continue;
+        }
+        match &ty {
+            ResolvedTy::GenericCallable { .. }
+            | ResolvedTy::Function { .. }
+            | ResolvedTy::Closure { .. }
+            | ResolvedTy::TraitObject { .. } => intrinsic = true,
+            ResolvedTy::Tuple(fields) => pending.extend(fields.iter().cloned()),
+            ResolvedTy::Array(element, size) if *size != 0 => pending.push((**element).clone()),
+            ResolvedTy::Named {
+                head:
+                    hew_types::TypeHead::Builtin(
+                        BuiltinType::Vec
+                        | BuiltinType::HashMap
+                        | BuiltinType::HashSet
+                        | BuiltinType::Rc,
+                    ),
+                args,
+                ..
+            } => pending.extend(args.iter().cloned()),
+            _ => module.extend_release_fields(&ty, &mut pending),
+        }
+    }
+    (intrinsic, callees)
+}

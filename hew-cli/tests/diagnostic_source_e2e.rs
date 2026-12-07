@@ -319,10 +319,10 @@ fn non_root_unreachable_code_warning_rendered_with_dep_filename() {
 // ── E_OWN_CONSUME_BORROWED cross-module safety (#3384) ───────────────────────────
 
 /// A SIR lowering refusal (`E_OWN_CONSUME_BORROWED`) in a function declared
-/// in an imported module renders against that module's file and line, never
-/// against the root file's unrelated text at the same byte offset.
+/// in an imported module renders at its step in that module's file, with
+/// that file's excerpt, and nothing is attributed to the root file.
 #[test]
-fn cross_module_ownership_error_renders_against_its_module() {
+fn cross_module_ownership_error_renders_in_its_own_file() {
     let fixture = write_fixture(&[
         ("main.hew", "import \"dep.hew\";\n\nfn main() {\n    fill();\n}\n"),
         (
@@ -348,25 +348,25 @@ fn cross_module_ownership_error_renders_against_its_module() {
         "expected the foreign-module element-loan ownership error to report E_OWN_CONSUME_BORROWED; got:\n{stderr}"
     );
     assert!(
-        stderr.contains("dep.hew:12:1: error: E_OWN_CONSUME_BORROWED"),
-        "a foreign-module ownership error must name dep.hew and the function's line; got:\n{stderr}"
+        stderr.lines().any(|line| line.contains("dep.hew:17:13:")
+            && line.contains("error: E_OWN_CONSUME_BORROWED:")),
+        "expected the refusal at its step in dep.hew; got:\n{stderr}"
     );
     assert!(
-        stderr.contains(" 12 | pub fn fill() {"),
-        "the caret must quote dep.hew's own text; got:\n{stderr}"
+        stderr.contains("m.insert(\"b\", Tok { id: 2 });")
+            && stderr.lines().any(|line| line
+                .split_once('|')
+                .is_some_and(|(_, marker)| marker.trim_start().starts_with('^'))),
+        "expected dep.hew's mutating step with a caret; got:\n{stderr}"
     );
     assert!(
         !stderr.contains("main.hew:"),
-        "a foreign-module ownership error must not be attributed to main.hew; got:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("semantic lowering of `dep.fill`:"),
-        "the refusal must name the function as written, not its link symbol; got:\n{stderr}"
+        "nothing may be attributed to the root file; got:\n{stderr}"
     );
 }
 
-/// A refusal in a supervisor's child arguments or stop bound names the
-/// supervisor as written, not the bootstrap the compiler builds for it.
+/// A refusal in a supervisor's child arguments or stop bound renders in the
+/// supervisor's own file without naming an internal bootstrap symbol.
 #[test]
 fn ownership_error_in_a_supervisor_names_the_supervisor() {
     let fixture = write_fixture(&[
@@ -390,8 +390,19 @@ fn ownership_error_in_a_supervisor_names_the_supervisor() {
     );
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert!(
-        stderr.contains("lib.hew:15:")
-            && stderr.contains("E_OWN_CONSUME_BORROWED: semantic lowering of `lib.Crew`:"),
-        "the refusal must name the supervisor as written, in its own module; got:\n{stderr}"
+        stderr.lines().any(|line| line.contains("lib.hew:15:65:")
+            && line.contains("error: E_OWN_CONSUME_BORROWED:")),
+        "the refusal must point at the borrowed step in lib.hew; got:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("stop: grace(Job { ..job, name: \"renamed\" });")
+            && stderr.lines().any(|line| line
+                .split_once('|')
+                .is_some_and(|(_, marker)| marker.trim_start().starts_with('^'))),
+        "expected lib.hew's step with a caret; got:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("bootstrap") && !stderr.contains("main.hew:"),
+        "the refusal must not expose bootstrap symbols or blame main.hew; got:\n{stderr}"
     );
 }

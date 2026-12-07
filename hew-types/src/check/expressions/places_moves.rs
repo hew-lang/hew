@@ -217,28 +217,62 @@ impl Checker {
             {
                 return;
             }
-            self.env.mark_place_moved(root, path, span.clone());
+            self.move_place(root, path, span);
             return;
         }
+        self.env
+            .note_use(root, &[], span, crate::env::PlaceUse::Consume);
         let released_at = self
             .env
             .lookup_ref(root)
             .and_then(|binding| binding.released_at.clone());
         if let Some(released_at) = released_at {
-            let mut error = TypeError::new(
-                TypeErrorKind::UseAfterConsume,
-                span.clone(),
-                format!(
-                    "cannot consume released resource `{root}`; its close obligation was already discharged"
-                ),
-            )
-            .with_note(released_at, "resource was closed here");
-            if let Some(source_module) = &self.current_module {
-                error = error.with_source_module(source_module.clone());
-            }
+            let error = self.consume_released_error(root, span, released_at);
             self.errors.push(error);
         }
-        self.env.mark_moved(root, span.clone());
+        self.move_binding(root, span);
+    }
+
+    /// The error for consuming `root` after its close obligation was
+    /// discharged at `released_at`.
+    pub(in crate::check) fn consume_released_error(
+        &self,
+        root: hew_parser::ast::Ident,
+        span: &Span,
+        released_at: Span,
+    ) -> TypeError {
+        let mut error = TypeError::new(
+            TypeErrorKind::UseAfterConsume,
+            span.clone(),
+            format!(
+                "cannot consume released resource `{root}`; its close obligation was already discharged"
+            ),
+        )
+        .with_note(released_at, "resource was closed here");
+        if let Some(source_module) = &self.current_module {
+            error = error.with_source_module(source_module.clone());
+        }
+        error
+    }
+
+    /// The error for closing `root` again after it was first closed at
+    /// `prior`.
+    pub(in crate::check) fn closed_twice_error(
+        &self,
+        root: hew_parser::ast::Ident,
+        span: &Span,
+        prior: Span,
+    ) -> TypeError {
+        let mut error = TypeError::new(
+            TypeErrorKind::UseAfterConsume,
+            span.clone(),
+            format!("resource `{root}` cannot be closed more than once"),
+        )
+        .with_note(prior, "resource was first closed here");
+        if let Some(source_module) = &self.current_module {
+            error = error.with_source_module(source_module.clone());
+        }
+        error
     }
 
     /// A selected field may move only when every enclosing value supports
@@ -305,7 +339,7 @@ impl Checker {
         false
     }
 
-    pub(super) fn project_named_field(&self, parent: &Ty, field: &str) -> Option<Ty> {
+    pub(in crate::check) fn project_named_field(&self, parent: &Ty, field: &str) -> Option<Ty> {
         let Ty::Named { head, args } = parent else {
             return None;
         };
@@ -329,22 +363,7 @@ impl Checker {
         match parent {
             Ty::Tuple(items) => items.get(field.parse::<usize>().ok()?).cloned(),
             Ty::Named { head, args } => {
-                let declaration = crate::value_class::ClassDeclarations::declared_type(
-                    &self.class_declarations(),
-                    head.declaration(&self.defs)?,
-                )
-                .map(std::borrow::Cow::into_owned)?;
-                if declaration.marker != crate::value_class::DeclarationMarker::None
-                    || declaration.is_opaque
-                {
-                    return None;
-                }
-                let definition = self.type_def_view().of(*head)?;
-                if !matches!(definition.kind, TypeDefKind::Struct | TypeDefKind::Record)
-                    || definition.type_params.len() != args.len()
-                {
-                    return None;
-                }
+                let definition = self.independent_record(*head, args)?;
                 let substitutions = definition
                     .type_params
                     .iter()
@@ -360,6 +379,35 @@ impl Checker {
             }
             _ => None,
         }
+    }
+
+    /// Whether each field of a `ty` value is a place of its own: a tuple, or a
+    /// record that no marker or opaque layout keeps whole.
+    pub(in crate::check) fn has_independent_fields(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Tuple(_) => true,
+            Ty::Named { head, args } => self.independent_record(*head, args).is_some(),
+            _ => false,
+        }
+    }
+
+    /// The definition of the record `head` names, when its fields are places
+    /// of their own.
+    fn independent_record(&self, head: crate::TypeHead, args: &[Ty]) -> Option<&TypeDef> {
+        let declaration = crate::value_class::ClassDeclarations::declared_type(
+            &self.class_declarations(),
+            head.declaration(&self.defs)?,
+        )
+        .map(std::borrow::Cow::into_owned)?;
+        if declaration.marker != crate::value_class::DeclarationMarker::None
+            || declaration.is_opaque
+        {
+            return None;
+        }
+        let definition = self.type_def_view().of(head)?;
+        (matches!(definition.kind, TypeDefKind::Struct | TypeDefKind::Record)
+            && definition.type_params.len() == args.len())
+        .then_some(definition)
     }
 
     /// Resolve an expression to a checker PLACE: the root binding name plus the
@@ -566,13 +614,19 @@ impl Checker {
                  use a single consuming call per binding",
                 self.subst.resolve(ty).user_facing()
             ));
+        } else if self.deferred_body.is_some() {
+            err = err.with_suggestion(format!(
+                "keep `{name}` live until this defer runs, or save the value you need before the consuming use"
+            ));
         } else if is_linear {
             err = err.with_suggestion(
                 "a `#[linear]` binding has exactly one ownership path; invoke its \
                  consuming method only once"
                     .to_string(),
             );
-        } else if self.registry.implements_marker(ty, MarkerTrait::Clone) {
+        } else if self.registry.implements_marker(ty, MarkerTrait::Clone)
+            && !self.place_read_transfers_ownership(ty)
+        {
             // The value's type has a clone path, so the canonical fix is
             // to duplicate it before the consuming use and pass the copy.
             err = err.with_suggestion(format!(
@@ -604,7 +658,7 @@ impl Checker {
             );
         }
         self.env
-            .note_loop_use(root, path, span, self.place_base_depth > 0);
+            .note_place_use(root, path, span, self.place_base_depth > 0);
         let Some((conflict, moved_path, moved_at)) = self.env.place_move_conflict(root, path)
         else {
             return;
@@ -617,16 +671,15 @@ impl Checker {
         if conflict == PlaceConflict::WholeOfPartial && self.place_base_depth > 0 {
             return;
         }
-        let error = self
-            .place_use_after_move_error(root, path, conflict, &moved_path, span)
-            .with_note(moved_at, "value was consumed here");
-        self.errors.push(error);
+        let error = self.place_use_after_move_error(root, path, conflict, &moved_path, span);
+        self.errors
+            .push(error.with_note(moved_at, "value was consumed here"));
     }
 
     /// The error for a use of `root`'s place at `path` that collides with the
     /// consumed place at `moved_path`. Callers attach the note naming where it
     /// moved.
-    fn place_use_after_move_error(
+    pub(in crate::check) fn place_use_after_move_error(
         &self,
         root: hew_parser::ast::Ident,
         path: &[String],
@@ -640,7 +693,7 @@ impl Checker {
             PlaceConflict::Exact => (
                 format!("use of moved place `{place}`"),
                 format!(
-                    "`{place}` transferred its value away; re-initialise it \
+                    "`{place}` transferred its value away; re-initialize it \
                      (`{place} = ...`) before using it again"
                 ),
             ),
@@ -648,14 +701,14 @@ impl Checker {
                 format!("use of `{place}`, which lives inside moved place `{moved_place}`"),
                 format!(
                     "`{moved_place}` transferred its value away, taking `{place}` with it; \
-                     read it before the transfer, or re-initialise `{moved_place}`"
+                     read it before the transfer, or re-initialize `{moved_place}`"
                 ),
             ),
             PlaceConflict::WholeOfPartial => (
                 format!("use of `{place}` after its field `{moved_place}` was moved out"),
                 format!(
                     "`{place}` is only partially owned here; use the fields that are still \
-                     owned, or re-initialise `{moved_place}` before using `{place}` whole"
+                     owned, or re-initialize `{moved_place}` before using `{place}` whole"
                 ),
             ),
         };
@@ -709,7 +762,7 @@ impl Checker {
             let consumed = Self::render_place(Ident::new(&name), &carried.moved_path);
             error = error.with_suggestion(format!(
                 "the loop runs again after consuming `{consumed}`; leave the loop after \
-                 the consuming use (`break` or `return`), or re-initialise it \
+                 the consuming use (`break` or `return`), or re-initialize it \
                  (`{consumed} = ...`) before the next iteration"
             ));
             self.errors.push(error);

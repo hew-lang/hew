@@ -2591,7 +2591,7 @@ refused. A loop body runs again from the state its end and every `continue`
 leave, so a value declared outside the loop that the body consumes is refused
 with `use of moved value` at the use the next iteration makes. The iteration
 that consumes the value must leave the loop (`break` or `return`), or the
-value must be re-initialised (`t = ...`) before that use. The rule is the same
+value must be re-initialized (`t = ...`) before that use. The rule is the same
 for every consuming use: `close`, a `consume` parameter, a `fork` argument,
 `await` and a winning `select` task arm (§4.11.1).
 
@@ -2630,17 +2630,20 @@ fn main() {
 
 A `var self` method that fails leaves the receiver, as last written, in the
 caller's binding, field, capture or actor state field, whatever its type; the
-place is never left empty.
+place is never left empty. A receiver that is a collection element, as in
+`points[0].bump()`, is read out of the collection and written back through the
+index when the call returns and when it fails, as last written. If that write
+fails, the collection keeps its value from before the call and the original
+failure continues.
 The method must therefore keep `self` whole wherever it can fail. While a field
-of `self` is moved out, the checker refuses every operation that can fail - a
-call, checked integer arithmetic, an index, an assignment or scope exit that
-releases a value with a `close` - naming the field and the operation
-(`E_OWN_PARTIAL_CONSUME`). A call to a source function or method can always
-fail; a built-in operation can fail only where it can index out of bounds,
-overflow, call back into source code or release a value with a `close`, so
-`len()` is admitted. Call the field's own methods in place, move it out of an
-`Option` field with `take()`, or assign a replacement to the field before
-anything that can fail.
+of `self` is moved out, a step that can fail is refused with
+`E_OWN_RECEIVER_HOLE` at that step: a source call, checked arithmetic, an
+index, or releasing a value with a `close`. The compiler decides which steps
+can fail where it lowers the failure edge, so a generic method is refused for
+each instantiation whose operations can fail, and every non-generic method is
+checked whether or not it is called. Call the field's own methods in place,
+move it out of an `Option` field with `take()`, or assign a replacement to the
+field before anything that can fail.
 
 The consuming receiver is spelled `consume self`, matching a consuming
 parameter such as `consume value: T`. Both inherent and trait methods use the
@@ -2675,22 +2678,26 @@ state field; bare `count` is the same state access.
 `this` is not a keyword and carries no actor meaning; the handle is `self`
 everywhere.
 
-A plain `fn` in an actor body is an **actor method**: a helper over the actor's
-own state with no receiver. Its body is checked against the actor's fields by
-bare name like a handler's, and it is callable by bare name from that actor's
-handlers, lifecycle hooks, `init`, and sibling methods. It takes no mailbox
-slot: from outside the actor it is unreachable, and naming it there is
-`E_ACTOR_METHOD_OUTSIDE` — send a message instead. A closure, forked call or
-body, generator, lambda actor, `race` branch or `select` source written inside
-the actor runs apart from its turn with captured values alone, so it cannot call
-one either.
+A plain `fn` in an actor body is an **actor method**. It can access the
+actor's fields by bare name and can be called by bare name from that actor's
+handlers, lifecycle hooks, `init` and sibling methods. From outside the actor,
+send a message through a handle. Naming a private method there, for example
+`Counter.next()`, gives `E_ACTOR_METHOD_OUTSIDE`.
+
+A callback passed to a call may invoke an actor method when the compiler can
+prove that the callback completes on the owning actor's turn. This includes
+forwarding the callback to a synchronous consumer. The method and the sibling
+methods it calls must preserve actor state and complete without suspension.
+A fork, generator, lambda actor, `race` branch or `select` source has its own
+execution boundary. Each refuses calls to an enclosing actor method.
+
+A method reads its inputs after evaluation of its arguments. A direct call
+that accesses a field already moved out of the actor is refused until the
+field is re-initialized.
 
 Inside those bodies the bare name denotes the method even when the module
-declares or imports a function of the same spelling. A call runs in the actor's
-turn, on the state that turn holds, so a closure, a task, a `race` or `select`
-source, a generator block and a lambda actor cannot make one
-(`E_ACTOR_METHOD_OUTSIDE`), and a method is not a value. A field default runs
-before the state exists and names module items only.
+declares or imports a function of the same spelling. A method is not a value.
+A field default runs before the state exists and names module items only.
 
 Fields and methods are both bare names in an actor's bodies, so a method may
 not take a field's name. Methods, handlers and hooks declare each name once. A
@@ -3367,6 +3374,31 @@ fallible operation locally, but a result that must reach the caller belongs in
 an explicit completion operation before cleanup. A secondary cleanup fault
 must not replace the primary fault.
 
+A deferred action runs at every exit of its scope, a failure included. When
+a step that can fail runs while a value is moved out, after the move and
+before the body assigns it again, its failure would run the action on the
+empty value, so a deferred action that reads the value is refused at that
+step. A move followed straight away by its refill, with nothing between
+them that can fail, keeps the action valid. A deferred action that assigns
+the value restores it whether the exit came before or after the move: it
+fills a moved place and replaces a live one. Deferred
+actions run in LIFO order, each from the state the previous one left. A
+`var self` method's deferred actions run before its receiver returns to the
+caller, on return and when the method fails, so the caller sees what they
+write.
+
+A value must be settled wherever a later step uses it: full on every path
+that reaches the step, or empty on every path. A deferred action that can
+fail after moving a local, an actor state field or a field of a `var self`
+receiver, and before refilling it, leaves the value full on the paths that
+completed and empty on the path that failed, so a later action that uses it
+is refused, a read through one of the actor's own methods included. A
+`scope ... handle` that recovers a failure that struck while the value was
+moved out leaves it unsettled the same way for the code after the scope.
+Preparing the refill value before the move keeps each step between the move
+and the refill from failing. Assigning an unsettled value refills it on
+every path.
+
 `defer err { body }` shares that LIFO stack but runs only when its scope exits
 through a declared `fails` edge, a fault or cancellation. Ordinary returned
 `Result.Err` and `Option.None` values do not trigger it. Neither normal scope
@@ -3452,6 +3484,26 @@ order:
 2. locals, innermost scope first and in reverse binding order within a scope;
 3. a collection's elements in index order, then the collection's own storage;
 4. a record's or an enum payload's fields in reverse declaration order.
+
+A temporary that a statement creates without naming it, such as the value
+of `issue(1)` in `let n = issue(1).id;`, ends with that statement in every
+block and function body: it is released before the next statement runs. Only
+the value the statement binds, assigns or returns survives it. A temporary
+that a block's result expression creates, as in `scope { issue(1).id }`,
+ends with the block: it is released after the block's locals and before the
+statement that used the block moves on. A temporary that a binding still
+borrows, such as the vector in `let first = tickets()[0];`, ends with the
+binding's block instead.
+
+Temporaries end in reverse order of creation. A call, an f-string piece or a
+collection literal does not end its temporaries early: in
+`let s = sum(issue(3).id, 0) + issue(4).id;` the value of `issue(4)` is
+released before the value of `issue(3)`, and in
+`let v = [issue(3).id, issue(4).id];` `issue(4)` is released before
+`issue(3)`. The condition of an `if` or a
+`while` and a `match` guard end their temporaries before the branch they
+choose, on each evaluation. A temporary created on one side of `&&`, `||`, a conditional
+expression or a `match` arm ends where the paths meet.
 
 An actor's terminal sequence is §9 item 9. This order is observable, because a
 `close` body may run user code, and a failing `close` does not stop the
@@ -3742,7 +3794,9 @@ Hew employs **bidirectional type inference** to minimize explicit type annotatio
 
 Write `-> _` to infer a function’s result from its body. A generic result can
 refer to the function’s own type parameters. Each call substitutes its own
-argument types, including calls written before the declaration.
+argument types, including calls written before the declaration. If the body
+returns an open numeric literal, callers can constrain its type. A non-generic
+function has one result type shared by every caller.
 
 ```hew
 fn first<T>(left: T, right: T) -> _ { left }
@@ -3800,9 +3854,32 @@ fn main() {
 }
 ```
 
-Captured values are independent snapshots. Inside an actor a capture of a state
-field, spelled bare or through `self`, is a snapshot of that field. Assignments
-and mutating calls in the body infer mutable private capture state:
+An ordinary closure takes independent snapshots of captured values. In an
+actor this includes fields named directly, whether bare or through `self`,
+and fields read through a method such as `price` in `items.map(|x| price(x))`.
+Each captured field needs an independent snapshot operation. A generic field
+can use its `Clone` bound when the concrete instance supports that operation.
+
+In a `move` closure, a field used only through an actor method still needs a
+snapshot. Naming the field directly in that closure gives it the usual
+explicit move semantics, including when the method reads the same field.
+A `Copy` field keeps its value in the actor. Moving an owned field requires
+the actor to re-initialize it on every exit, including a failure propagated
+by `?`. A later fallible argument can take that exit before the call begins.
+Inside the handler the field may be empty on some paths and full on others,
+as a local may: reading it there is a use of a moved value, and assigning it
+releases the old value only where one is present.
+
+A lazy iterator adapter retains its callback until the iterator is driven.
+An inline chain or an iterator held in a local binding can call an actor
+method when the compiler proves consumption on the turn. Actor state must
+remain stable from creation of the callback until the consuming call
+finishes. A later argument that mutates state or suspends can invalidate
+that proof. Assigning the completed call's result to a state field is
+permitted because the store happens after the callback finishes.
+Storing, returning or sending the closure itself is refused.
+
+Assignments and mutating calls in the body infer mutable private capture state:
 
 ```hew
 fn main() {
@@ -5094,9 +5171,16 @@ bytes value's bytes, in each case yielding the same element `s[i]` would.
 and `v[i]` reads one the same way. The body may read the element and call its
 borrowing methods; consuming it — moving it into another binding, passing it
 to a consuming parameter, calling a `consume self` method, or returning it —
-is refused, as is mutating or draining the vector while the loop holds it. An
-owning removal moves elements out. An element type with a clone keeps the
-per-iteration independent copy, so existing loops are unchanged.
+is refused, as is mutating or draining the vector while the loop holds it.
+The loop holds the vector from its first iteration until it ends, by any
+exit, so an exit from inside the loop may run a deferred action that drains
+it, and code after the loop may take or replace it. Inside an actor, a call
+to one of the actor's own methods while a loop or an element read holds one of
+its fields is refused when the method names that field, directly or through
+another of the actor's methods, since it may change the field; a method that
+names only other fields may run. An owning removal moves
+elements out. An element type with a clone keeps the per-iteration
+independent copy, so existing loops are unchanged.
 
 #### 3.10.6 Prelude (Automatically Imported)
 
@@ -9737,31 +9821,65 @@ refused. `char` values order by scalar value.
 
 > **No active aliases.** There is no `byte` alias — using `byte` as a type name is a compile-time error. Use `u8` directly.
 
-**Literal types (normative).** A literal checked against a numeric type takes
-it. Any other literal has an open type that its first constraining use selects,
-through every binding, aggregate, call, closure, generator and task that carries
-it; the width fixed there is the width of every other use. An open integer
-literal may become any integer or float type, an open float literal any float
-type. A literal no use constrains is an `i64` or an `f64`. A value that does
-not fit the type its literal ends with is refused at the literal. A float
-literal is rounded to the nearest value of its type, and it fits unless it
-rounds to infinity or, being non-zero, rounds below the type's smallest normal
-value. So `1.0e309`, `1.0e-400` and the subnormal `4.9e-324` are errors for
-any float type, `1.0e39` and `1.0e-39` are errors for `f32`, and the usual
-spellings of the limits, such as `3.40282347e38` and `1.17549435e-38` for
-`f32` or `1.7976931348623158e308` for `f64`, round to them and are accepted.
+**Literal types (normative).** A numeric literal takes its type from all the contexts
+that constrain it, including uses through a binding, aggregate, function result
+or closure. Source order does not affect the type. Method lookup, conversion to
+a `dyn` trait and inference of a `-> _` result use the settled type. An open
+integer literal can take an integer or float type. An open float literal can
+take a float type. With no constraint they default to `i64` and `f64`,
+respectively. A value outside the selected type's range is refused at the
+literal. A float literal is rounded to the nearest value of its type, and it fits
+unless it rounds to infinity or, being non-zero, rounds to zero. So `1.0e309`
+and `1.0e-400` are errors for any float type, and `1.0e39` and `1.0e-46` are
+errors for `f32`. A subnormal value fits: `5.0e-324` is an `f64` and
+`1.0e-40` an `f32`. The usual spellings of the limits, such as
+`3.40282347e38` and `1.17549435e-38` for `f32` or `1.7976931348623158e308`
+for `f64`, round to them and are accepted.
 
-Integer arithmetic and bitwise operators on open literals are integer arithmetic
-whatever their context: the result takes an integer width, and where a float is
-expected the integer result is converted, so `let half: f64 = 7 / 2;` is `3.0`.
-Selecting a method or a `dyn` conversion by the receiver's width, and inferring
-a `-> _` result, fix an open literal at its default. A constant declared `i64`
-or `f64` from a literal converts to a contextual type its value fits, as its
-literal would: with `a: i32`, `a + LIMIT` is an `i32` when `LIMIT`'s value
-fits `i32`, and `if c { a } else { LIMIT }` is an `i32` in either order, as it
-is in a `match`. When it does not fit, the constant keeps its declared type and
-meets the operand beside it by the operand rule of **Numeric conversions**
-below, so with `const BIG: i64 = 5000000000;`, `a + BIG` is an `i64`.
+An immutable `let` bound to an integer literal whose type is still open can
+supply several integer widths. Omitting the annotation and writing `: _`
+both leave the type open. Its type is the narrowest required type whose entire range
+fits each required type. For platform-sized integers the conversion must be
+lossless on both 32-bit and 64-bit targets. Each wider use receives that
+conversion. An annotation, parameter, record field or function result can
+require a width. The other operand of arithmetic or a comparison supplies
+a preference. If there are only preferences, the binding takes the widest
+peer width that can represent all the peers losslessly. With required widths,
+preferences affect the common operand width at the operation.
+For example, passing the same binding to parameters of type `i32` and `i64`
+gives it type `i32` in either call order. Requirements such as `i32` and
+`u32`, or an integer and a float, require an explicit cast. A `var` binding
+has one type throughout. A constant declared `i64` or `f64` from a literal
+converts to a contextual type its value fits, as its literal would: with
+`a: i32`, `a + LIMIT` is an `i32` when `LIMIT`'s value fits `i32`, and
+`if c { a } else { LIMIT }` is an `i32` in either order, as it is in a
+`match`. When it does not fit, the constant keeps its declared type and meets
+the operand beside it by the operand rule of **Numeric conversions** below,
+so with `const BIG: i64 = 5000000000;`, `a + BIG` is an `i64`.
+
+In a float context, arithmetic on open literals uses float operands. Both
+`let half: f64 = 7 / 2;` and `let n = 7; let half: f64 = n / 2;` produce
+`3.5` when no integer use constrains `n`. A typed integer operand needs an
+explicit cast for float arithmetic. In integer arithmetic a typed operand
+supplies the operation's width. For example, if `n` has settled at `i32`
+from an immutable literal and `x` is `i64`, `n + x` widens `n` and adds at
+`i64`, while `n + 1` adds at `i32`. Checked arithmetic reports overflow at
+the width of the operation. Unary operations and methods use the binding's
+settled width. A destination of another width requires a cast on their result.
+
+For numeric operands, bitwise operations, shifts, wrapping arithmetic,
+integer methods, range bounds, indexes and integer literal patterns require an
+integer type. This applies to open literals in a
+floating-point context. For example, `let x: f64 = 1 << 3;` requires an
+explicit conversion, as in `let x: f64 = (1 << 3) as f64;`.
+
+Remainder applies to integers, floats and a `T: Num` parameter. A float
+remainder truncates the quotient toward zero and takes the sign of the
+dividend, so `7.5 % 2.0` is `1.5` and `-7.5 % 2.0` is `-1.5`; untyped literal
+remainder in a float context is float remainder, so `let t: f64 = 10 % 4;`
+gives `2.0`. The `duration % duration` overload is defined in §12.3. A literal pattern's
+value must fit its scrutinee's settled type, including a field or variant
+payload.
 
 ```hew
 type Cell<T> {
@@ -10423,8 +10541,12 @@ inside `std/`. A program that names one outside the standard library gets
 
 ### 12.7 Calls and named arguments
 
-A call may name its arguments with the callee's parameter names. Positional
-arguments come first, then named ones in any order:
+Parameter names within a declaration must be distinct. The parser reports
+`E_DUPLICATE_PARAMETER` at a repeated name. A parameter written `_` takes its
+argument without naming it and may repeat; `_` is never read as a value, so
+an expression that reads it is `E_WILDCARD_VALUE`. A call may name its arguments
+with the callee's parameter names. Positional arguments come first, then
+named ones in any order.
 
 ```hew
 fn connect(host: string, port: i64, timeout_ms: i64, retry: bool) -> string {

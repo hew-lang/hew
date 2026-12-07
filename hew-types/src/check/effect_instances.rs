@@ -21,6 +21,13 @@ impl Checker {
             .obligations
             .iter()
             .filter_map(|obligation| obligation.owner.clone())
+            .chain(
+                graph
+                    .calls
+                    .values()
+                    .filter(|call| call.deferred)
+                    .filter_map(|call| call.owner.clone()),
+            )
             .collect();
         while let Some(body) = pending.pop() {
             if !visited.insert(body.clone()) {

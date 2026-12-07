@@ -95,7 +95,7 @@ impl Checker {
         candidates: IndirectCallCandidates,
     ) -> IndirectCallCandidates {
         let site = SpanKey::in_module(span, self.current_module_idx);
-        if self.dyn_trait_coercions.contains_key(&site) {
+        if self.has_dyn_erasure(&site) {
             candidates.erased(site)
         } else {
             candidates

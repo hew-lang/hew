@@ -29,7 +29,7 @@ fn rejects(mut module: hew_sir::SemModule, reason: &str) {
 }
 
 #[test]
-fn defer_dependencies_are_initialized_when_the_action_runs() {
+fn defer_dependencies_keep_their_storage_until_the_last_action_finishes() {
     use hew_sir::*;
     let mut replacement = fixture::module(false);
     fixture::probe(&mut replacement).blocks[0]
@@ -41,6 +41,14 @@ fn defer_dependencies_are_initialized_when_the_action_runs() {
     fixture::normalize(&mut replacement);
     assert!(verify_module(&replacement).is_empty());
 
+    // The newest action initializes the empty local before either action reads it.
+    let mut deferred_initialization = fixture::module(false);
+    let function = fixture::probe(&mut deferred_initialization);
+    let first_store = function.blocks[0].ops.remove(3);
+    function.blocks[4].ops.insert(0, first_store);
+    fixture::normalize(&mut deferred_initialization);
+    assert!(verify_module(&deferred_initialization).is_empty());
+
     let mut own_consume = fixture::module(false);
     fixture::probe(&mut own_consume).blocks[9].ops[0].kind =
         SemOpKind::LoadTake { place: PlaceId(0) };
@@ -49,9 +57,7 @@ fn defer_dependencies_are_initialized_when_the_action_runs() {
         "called action has already popped its reservation"
     );
 
-    // A take may empty a pending action's place until it is stored again
-    // (a `var self` call re-publishes its receiver on both edges); the action
-    // itself requires the place initialized when it runs.
+    // A pending action can read a place after a take and a later store.
     let mut restored = fixture::module(false);
     let block = &mut fixture::probe(&mut restored).blocks[4];
     block.ops[0].kind = SemOpKind::LoadTake { place: PlaceId(0) };
@@ -65,11 +71,21 @@ fn defer_dependencies_are_initialized_when_the_action_runs() {
     fixture::normalize(&mut restored);
     assert!(verify_module(&restored).is_empty());
 
+    // A take the action does not see restored leaves its read of the place
+    // without a value.
     let mut stolen = fixture::module(false);
     fixture::probe(&mut stolen).blocks[4].ops[0].kind = SemOpKind::LoadTake { place: PlaceId(0) };
-    rejects(
-        stolen,
-        "defer dependency is not initialized on every incoming path",
+    fixture::normalize(&mut stolen);
+    let diagnostics = verify_module(&stolen);
+    assert!(
+        diagnostics.iter().any(|diagnostic| matches!(
+            diagnostic.kind,
+            SirDiagnosticKind::PlaceLifetime {
+                place: PlaceId(0),
+                ..
+            }
+        )),
+        "{diagnostics:?}"
     );
 
     let mut ended = fixture::module(false);
@@ -121,12 +137,12 @@ fn defer_rejects_overwritten_nested_park_and_outstanding_body_storage() {
     for block in &mut fixture::probe(&mut overwritten).blocks {
         match &mut block.terminator {
             SemTerminator::EnterDefer {
-                defer: DeferId(3),
+                defer: Some(DeferId(3)),
                 park,
                 ..
             }
             | SemTerminator::FinishDefer {
-                defer: DeferId(3),
+                defer: Some(DeferId(3)),
                 park,
                 ..
             } => *park = FaultParkId(0),
@@ -337,4 +353,37 @@ fn defer_rejects_active_fault_calls_and_failed_result_reads() {
         )),
         "{diagnostics:?}"
     );
+}
+
+#[test]
+fn a_compiler_made_park_lets_a_body_fail_while_a_fault_is_parked() {
+    use hew_sir::*;
+    let parked = fixture::handback();
+    let diagnostics = verify_module(&parked);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+    // Without the park, the body's call would overwrite the active fault.
+    let mut unparked = fixture::handback();
+    fixture::probe(&mut unparked).blocks[0].terminator = SemTerminator::Panic {
+        message: fixture::boundary(
+            fixture::probe(&mut fixture::handback()).params[1].value,
+            BoundaryDecision::Borrow,
+        ),
+        assertion: None,
+        cleanup: fixture::edge(2),
+    };
+    rejects(unparked, "active fault cannot be abandoned or overwritten");
+
+    let mut wrong_park = fixture::handback();
+    let SemTerminator::FinishDefer { park, .. } =
+        &mut fixture::probe(&mut wrong_park).blocks[3].terminator
+    else {
+        unreachable!()
+    };
+    *park = FaultParkId(1);
+    rejects(wrong_park, "defer finish uses the wrong fault park");
+
+    let mut escaping = fixture::handback();
+    fixture::probe(&mut escaping).blocks[2].terminator = SemTerminator::Return { value: None };
+    rejects(escaping, "defer body escapes without its matching finish");
 }

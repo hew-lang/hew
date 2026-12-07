@@ -1,0 +1,52 @@
+// A temporary created on one conditional path ends where the paths meet:
+// an `else if` condition, the right side of `??`, `&&` and `||`, a `match`
+// arm and the failure path of `expect`.
+
+#[resource]
+type Ticket {
+    id: i64;
+}
+
+impl Ticket {
+    fn close(consume self) {
+        println(f"close {self.id}");
+    }
+}
+
+fn issue(id: i64) -> Ticket {
+    Ticket { id: id }
+}
+
+fn pos(n: i64) -> bool {
+    n > 0
+}
+
+fn reason(id: i64) -> string {
+    f"reason {issue(id).id}"
+}
+
+fn main() {
+    let x = 2;
+    if x == 1 {
+        println("one");
+    } else if pos(issue(2).id) {
+        println("two");
+    }
+    let s = if x == 1 { "one" } else if pos(issue(3).id) { "three" } else { "none" };
+    println(s);
+    let r: Option<i64> = .None;
+    let v = r ?? issue(4).id;
+    println(f"v {v}");
+    let t = x == 2 && pos(issue(5).id);
+    println(f"t {t}");
+    let u = x == 2 || pos(issue(6).id);
+    println(f"u {u}");
+    let m = match x {
+        2 => pos(issue(7).id),
+        _ => false,
+    };
+    println(f"m {m}");
+    let ok: Result<i64, string> = .Ok(8);
+    let e = ok.expect(reason(9));
+    println(f"e {e}");
+}

@@ -274,8 +274,8 @@ pub(super) fn integer_fits_type(value: i128, ty: &Ty, ptr_width: u8) -> bool {
 }
 
 /// Whether a float value fits `ty`. The value is rounded to the type; it
-/// fits unless it rounds to infinity, or is non-zero and rounds below the
-/// type's smallest normal value. The `f64` bound is checked on the literal
+/// fits unless it rounds to infinity, or is non-zero and rounds to zero.
+/// A subnormal result fits. The `f64` bound is checked on the literal
 /// itself, so every `f64` value here already fits `f64`.
 pub(super) fn float_fits_type(value: f64, ty: &Ty) -> bool {
     match ty {
@@ -288,7 +288,7 @@ pub(super) fn float_fits_type(value: f64, ty: &Ty) -> bool {
                 reason = "the literal is rounded to `f32` to test what it becomes"
             )]
             let rounded = value as f32;
-            rounded.is_finite() && rounded.abs() >= f32::MIN_POSITIVE
+            rounded.is_finite() && rounded != 0.0
         }
         Ty::F64 => true,
         _ => false,

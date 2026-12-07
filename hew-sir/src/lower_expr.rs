@@ -28,13 +28,16 @@ impl Builder<'_, '_> {
         expr: &HirExpr,
         binding_use: OwnedBindingUse,
     ) -> Result<ValueId, SirLoweringError> {
+        let outer = self.current_span.replace(expr.span.clone());
         if let Some(value) = self.lower_receiver_chain(expr)? {
+            self.current_span = outer;
             return Ok(value);
         }
         let loan_floor = self.scope_loans.len();
         let value = hew_parser::stack::ensure_sufficient_stack(|| {
             self.lower_expr_inner(expr, binding_use)
         })?;
+        self.current_span = outer;
         self.finish_expression_value(expr, value, loan_floor)
     }
 
@@ -653,14 +656,16 @@ impl Builder<'_, '_> {
                 self.owned_live.remove(&handle);
                 Ok(pattern)
             }
-            HirExprKind::Block(block) => self
-                .lower_scoped_block(block, binding_use)?
-                .map(|value| value.value)
-                .ok_or_else(|| {
-                    SirLoweringError::from(
-                        "a divergent block cannot produce a SIR value".to_string(),
-                    )
-                }),
+            HirExprKind::Block(block) | HirExprKind::CollectionLiteralBlock(block) => {
+                let release_temporaries = matches!(expr.kind, HirExprKind::Block(_));
+                self.lower_scoped_block_with_temporaries(block, binding_use, release_temporaries)?
+                    .map(|value| value.value)
+                    .ok_or_else(|| {
+                        SirLoweringError::from(
+                            "a divergent block cannot produce a SIR value".to_string(),
+                        )
+                    })
+            }
             HirExprKind::If {
                 condition,
                 then_expr,
@@ -716,22 +721,17 @@ impl Builder<'_, '_> {
             HirLiteral::Unit if self.ty(&expr.ty) == ResolvedTy::Unit => {
                 self.emit(expr, SemOpKind::ConstUnit)
             }
-            // An integer-spelled literal the checker resolved as a float is
-            // the same constant at a float width (D421 admitted the value
-            // against that type), so it materializes as the float constant
-            // rather than an integer plus a cast.
-            #[allow(
-                clippy::cast_precision_loss,
-                reason = "the checker admitted this literal against its resolved float type"
-            )]
-            HirLiteral::Integer(value) if self.ty(&expr.ty).is_float() => {
-                self.emit(expr, SemOpKind::ConstFloat(*value as f64))
-            }
             HirLiteral::Integer(value) => {
-                if !self.ty(&expr.ty).is_integer() {
+                let ty = self.ty(&expr.ty);
+                if let Some(rounded) =
+                    hew_types::check::const_eval::integer_literal_as_float(*value, &ty)
+                {
+                    return self.emit(expr, SemOpKind::ConstFloat(rounded));
+                }
+                if !ty.is_integer() {
                     return Err(format!(
                         "integer literal resolved as `{}` needs a dedicated SIR literal representation",
-                        self.ty(&expr.ty).user_facing()
+                        ty.user_facing()
                     ).into());
                 }
                 self.emit(expr, SemOpKind::ConstInteger(*value))
@@ -962,7 +962,7 @@ impl Builder<'_, '_> {
             });
         }
         let id = OpId(self.ops);
-        self.current_block_mut().append_op(SemOp {
+        self.append_op(SemOp {
             id,
             results: results.clone(),
             kind: SemOpKind::VariantDestructure {

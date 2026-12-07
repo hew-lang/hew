@@ -1,0 +1,17 @@
+[[case]]
+id = "closure-parameter-call-needs-type-refused"
+intent = "Calling a closure parameter whose type nothing settles is refused with a request to annotate it, and adds no diagnostic at the closure's later use."
+source = "cases/closure-parameter-call-needs-type-refused.hew"
+suites = ["acceptance"]
+kind = "reject"
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+code = "InferenceFailed"
+line = 4
+column = 21
+
+[[case.expected.diagnostics]]
+code = "InferenceFailed"
+line = 5
+column = 21

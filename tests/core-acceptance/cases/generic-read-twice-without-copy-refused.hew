@@ -1,0 +1,26 @@
+// A generic body may read a value twice when its instantiation can copy it.
+// An instantiation whose type has no copy moves the value at the first read,
+// so the second read is refused there, naming the instantiated type. An arm
+// that binds a payload by value takes the scrutinee in such an instantiation.
+#[resource]
+type Conn { id: i64; }
+impl Conn { fn close(consume self) { println(f"close {self.id}"); } }
+
+fn dup<T>(consume v: T) -> T {
+    let _held = v;
+    v
+}
+
+fn both<T>(consume o: Option<T>) -> i64 {
+    let a = match o { .Some(x) => 1, .None => 0 };
+    let b = match o { .Some(y) => 1, .None => 0 };
+    a + b
+}
+
+fn main() {
+    println(dup(1));
+    println(both(.Some("s")));
+    let c = dup(Conn { id: 3 });
+    println(c.id);
+    println(both(.Some(Conn { id: 4 })));
+}

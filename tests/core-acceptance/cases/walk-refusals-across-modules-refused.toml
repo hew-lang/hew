@@ -1,0 +1,20 @@
+[[case]]
+id = "walk-refusals-across-modules-refused"
+intent = "Ownership refusals in the root file and in an imported module are each reported at their step in the file that declares them."
+source = "cases/walk-refusals-across-modules-refused.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_CONSUME_BORROWED"
+line = 10
+column = 9
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_CONSUME_BORROWED"
+line = 10
+column = 9
+file = "walk_refusal_support/seats.hew"

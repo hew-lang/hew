@@ -256,3 +256,88 @@ fn bare_consume_lambda_parameter_remains_an_identifier() {
         &reparsed.program
     ));
 }
+
+#[test]
+fn repeated_parameter_names_are_refused_at_the_second_name() {
+    for source in [
+        "fn f(a: i64, a: i64) {}",
+        "trait F { fn f(self, a: i32, a: i64); }",
+        "extern { fn f(a: i64, a: i64); }",
+    ] {
+        let parsed = parse(source);
+        let second = source.rfind("a:").unwrap();
+        assert!(
+            parsed.errors.iter().any(|error| {
+                error.kind == hew_parser::ParseDiagnosticKind::DuplicateParameter
+                    && error.span == (second..second + 1)
+            }),
+            "{source}: {:?}",
+            parsed.errors
+        );
+    }
+}
+
+#[test]
+fn repeated_wildcard_parameters_bind_nothing_and_are_accepted() {
+    for source in [
+        "fn f(_: i64, _: i64) -> i64 { 1 }",
+        "trait F { fn f(self, _: i32, _: i64); }",
+        "type R {} impl R { fn f(self, _: i64, _: i64) -> i64 { 7 } }",
+        "extern { fn f(_: i64, _: i64); }",
+    ] {
+        let parsed = parse(source);
+        assert!(parsed.errors.is_empty(), "{source}: {:?}", parsed.errors);
+    }
+    let parsed = parse("fn f(_: i64, a: i64, _: i64, a: i64) {}");
+    let duplicates: Vec<_> = parsed
+        .errors
+        .iter()
+        .filter(|error| error.kind == hew_parser::ParseDiagnosticKind::DuplicateParameter)
+        .collect();
+    assert_eq!(duplicates.len(), 1, "{:?}", parsed.errors);
+}
+
+#[test]
+fn a_wildcard_is_never_read_as_a_value() {
+    for (source, read) in [
+        ("fn f(_: i64, _: i64) -> i64 { _ }", "_ }"),
+        ("fn f(_: i64) -> i64 { _ * 2 }", "_ *"),
+        ("fn main() { let g = |_: i64| _ + 1; }", "_ +"),
+        ("fn main() { let _ = 5; println(_); }", "_)"),
+        ("fn f(_: i64) -> string { f\"{_}\" }", "_}"),
+    ] {
+        let parsed = parse(source);
+        let start = source.rfind(read).unwrap();
+        let refusals: Vec<_> = parsed
+            .errors
+            .iter()
+            .map(|error| (error.kind.clone(), error.span.clone()))
+            .collect();
+        assert_eq!(
+            refusals,
+            [(
+                hew_parser::ParseDiagnosticKind::WildcardValue,
+                start..start + 1
+            )],
+            "{source}"
+        );
+    }
+    let source = "fn f(_: i64, _: string) -> i64 { 1 }
+fn main() {
+    _ = f(1, \"a\");
+    let _ = f(2, \"b\");
+    let g = |_: i64| 7;
+    for _ in 0..2 { println(g(0)); }
+    match 3 { 1 => println(1), _ => println(2) }
+}
+";
+    let parsed = parse(source);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let formatted = format_source(source, &parsed.program);
+    let reparsed = parse(&formatted);
+    assert!(reparsed.errors.is_empty(), "{:?}", reparsed.errors);
+    assert!(program_eq_ignoring_spans(
+        &parsed.program,
+        &reparsed.program
+    ));
+}

@@ -683,7 +683,7 @@ pub(crate) unsafe fn without_marker(fault: *mut HewFault, marker: i32) -> *mut H
 pub unsafe extern "C" fn hew_fault_into_host_error(
     fault: *mut HewFault,
 ) -> *mut hew_cabi::host_error::HewError {
-    use hew_cabi::host_error::{HewError, HostStatus};
+    use hew_cabi::host_error::{HewError, HostErrorCode};
     // SAFETY: the caller transfers a non-null unique fault allocation.
     let fault = unsafe { Box::from_raw(fault) };
     let mut diagnostic = Vec::new();
@@ -692,7 +692,7 @@ pub unsafe extern "C" fn hew_fault_into_host_error(
     // SAFETY: write_report concatenates UTF-8 str components and ASCII formatting.
     // Taking the bytes preserves all text without replacement or a second copy.
     let message = unsafe { String::from_utf8_unchecked(diagnostic) };
-    HewError::new(HostStatus::LogicalFault, message).into_raw()
+    HewError::new(HostErrorCode::LogicalFault, message).into_raw()
 }
 
 /// Consume a logical fault into an owned diagnostic for scope recovery.

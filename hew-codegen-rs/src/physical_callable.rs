@@ -1,7 +1,50 @@
 //! Compiler-owned environment masks and capture copy/drop callbacks.
 
 use super::*;
+use hew_cabi::callable::{HewCallableDescriptor, HewCallableValue};
 use hew_mir::physical::PhysicalEnvironmentGlue;
+
+const VALUE_LAYOUT_CODE_OWNER_FIELD: u32 = 6;
+const CALLABLE_VALUE_ENVIRONMENT_FIELD: u32 = 0;
+const CALLABLE_VALUE_DESCRIPTOR_FIELD: u32 = 1;
+const CALLABLE_DESCRIPTOR_INVOKE_BORROW_FIELD: u32 = 1;
+const CALLABLE_DESCRIPTOR_INVOKE_ONCE_FIELD: u32 = 2;
+const CALLABLE_DESCRIPTOR_INVOKE_BORROW_SYNC_FIELD: u32 = 3;
+const CALLABLE_DESCRIPTOR_INVOKE_ONCE_SYNC_FIELD: u32 = 4;
+const CALLABLE_DESCRIPTOR_SPECIALIZATIONS_FIELD: u32 = 5;
+
+const _: () = {
+    let ptr_bytes = std::mem::size_of::<*const std::ffi::c_void>();
+    assert!(
+        std::mem::offset_of!(HewCallableValue, environment)
+            == CALLABLE_VALUE_ENVIRONMENT_FIELD as usize * ptr_bytes
+    );
+    assert!(
+        std::mem::offset_of!(HewCallableValue, descriptor)
+            == CALLABLE_VALUE_DESCRIPTOR_FIELD as usize * ptr_bytes
+    );
+    assert!(std::mem::offset_of!(HewCallableDescriptor, environment) == 0);
+    assert!(
+        std::mem::offset_of!(HewCallableDescriptor, invoke_borrow)
+            == CALLABLE_DESCRIPTOR_INVOKE_BORROW_FIELD as usize * ptr_bytes
+    );
+    assert!(
+        std::mem::offset_of!(HewCallableDescriptor, invoke_once)
+            == CALLABLE_DESCRIPTOR_INVOKE_ONCE_FIELD as usize * ptr_bytes
+    );
+    assert!(
+        std::mem::offset_of!(HewCallableDescriptor, invoke_borrow_sync)
+            == CALLABLE_DESCRIPTOR_INVOKE_BORROW_SYNC_FIELD as usize * ptr_bytes
+    );
+    assert!(
+        std::mem::offset_of!(HewCallableDescriptor, invoke_once_sync)
+            == CALLABLE_DESCRIPTOR_INVOKE_ONCE_SYNC_FIELD as usize * ptr_bytes
+    );
+    assert!(
+        std::mem::offset_of!(HewCallableDescriptor, specializations)
+            == CALLABLE_DESCRIPTOR_SPECIALIZATIONS_FIELD as usize * ptr_bytes
+    );
+};
 
 pub(super) fn environment_descriptor_symbol(index: usize) -> String {
     format!("__hew_callable_environment_{index}")
@@ -20,7 +63,7 @@ pub(super) fn acquire_value_code<'ctx>(
         .build_struct_gep(
             value_descriptor_type(ctx, target_data),
             layout,
-            6,
+            VALUE_LAYOUT_CODE_OWNER_FIELD,
             "code.owner.slot",
         )
         .llvm_ctx("address defining-code owner")?;
@@ -561,20 +604,34 @@ pub(super) fn callable_descriptor_type(ctx: &Context) -> inkwell::types::StructT
     ctx.struct_type(&[pointer.into(); 6], false)
 }
 
+fn callable_carrier_type(ctx: &Context) -> inkwell::types::StructType<'_> {
+    let pointer = ctx.ptr_type(AddressSpace::default());
+    ctx.struct_type(&[pointer.into(), pointer.into()], false)
+}
+
 pub(super) fn callable_carrier<'ctx>(
     ctx: &'ctx Context,
     builder: &Builder<'ctx>,
     environment: PointerValue<'ctx>,
     descriptor: PointerValue<'ctx>,
 ) -> CodegenResult<BasicValueEnum<'ctx>> {
-    let pointer = ctx.ptr_type(AddressSpace::default());
-    let ty = ctx.struct_type(&[pointer.into(), pointer.into()], false);
+    let ty = callable_carrier_type(ctx);
     let value = builder
-        .build_insert_value(ty.get_undef(), environment, 0, "callable.environment")
+        .build_insert_value(
+            ty.get_undef(),
+            environment,
+            CALLABLE_VALUE_ENVIRONMENT_FIELD,
+            "callable.environment",
+        )
         .llvm_ctx("initialize callable environment pointer")?
         .into_struct_value();
     Ok(builder
-        .build_insert_value(value, descriptor, 1, "callable.descriptor")
+        .build_insert_value(
+            value,
+            descriptor,
+            CALLABLE_VALUE_DESCRIPTOR_FIELD,
+            "callable.descriptor",
+        )
         .llvm_ctx("initialize callable descriptor pointer")?
         .into_struct_value()
         .into())
@@ -1573,7 +1630,11 @@ pub(super) fn capture_parameter_slot<'ctx>(
         .llvm_ctx("load capture receiver carrier")?
         .into_struct_value();
     let environment = builder
-        .build_extract_value(carrier, 0, "capture.environment")
+        .build_extract_value(
+            carrier,
+            CALLABLE_VALUE_ENVIRONMENT_FIELD,
+            "capture.environment",
+        )
         .llvm_ctx("load environment allocation")?
         .into_pointer_value();
     let layout = module
@@ -1644,7 +1705,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_struct_gep(
                 callable_descriptor_type(self.ctx),
                 descriptor,
-                5,
+                CALLABLE_DESCRIPTOR_SPECIALIZATIONS_FIELD,
                 "callable.specializations",
             )
             .llvm_ctx("select callable specialization table")?;
@@ -1680,13 +1741,18 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         if specialization.is_some() {
             let descriptor = self
                 .builder
-                .build_extract_value(carrier, 1, "callable.family")
+                .build_extract_value(carrier, CALLABLE_VALUE_DESCRIPTOR_FIELD, "callable.family")
                 .llvm_ctx("load generic callable descriptor")?
                 .into_pointer_value();
             let selected = self.select_callable_descriptor(descriptor, specialization)?;
             carrier = self
                 .builder
-                .build_insert_value(carrier, selected, 1, "callable.specialized")
+                .build_insert_value(
+                    carrier,
+                    selected,
+                    CALLABLE_VALUE_DESCRIPTOR_FIELD,
+                    "callable.specialized",
+                )
                 .llvm_ctx("select invocation while preserving environment")?
                 .into_struct_value();
         }
@@ -1705,7 +1771,11 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 .into_struct_value();
             let allocation = self
                 .builder
-                .build_extract_value(carrier, 0, "capture.environment")
+                .build_extract_value(
+                    carrier,
+                    CALLABLE_VALUE_ENVIRONMENT_FIELD,
+                    "capture.environment",
+                )
                 .llvm_ctx("load capture allocation")?
                 .into_pointer_value();
             set_environment_mask_bit(self.ctx, &self.builder, allocation, field, initialized)?;
@@ -1881,12 +1951,20 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let carrier = self.load(source, "callable.receiver")?.into_struct_value();
         let environment = self
             .builder
-            .build_extract_value(carrier, 0, "callable.environment")
+            .build_extract_value(
+                carrier,
+                CALLABLE_VALUE_ENVIRONMENT_FIELD,
+                "callable.environment",
+            )
             .llvm_ctx("load callable environment")?
             .into_pointer_value();
         let loaded_descriptor = self
             .builder
-            .build_extract_value(carrier, 1, "callable.descriptor")
+            .build_extract_value(
+                carrier,
+                CALLABLE_VALUE_DESCRIPTOR_FIELD,
+                "callable.descriptor",
+            )
             .llvm_ctx("load callable descriptor")?
             .into_pointer_value();
         let consuming = matches!(callee, ArgumentTransfer::Move(_));
@@ -1920,7 +1998,11 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_struct_gep(
                 callable_descriptor_type(self.ctx),
                 descriptor,
-                if consuming { 2 } else { 1 },
+                if consuming {
+                    CALLABLE_DESCRIPTOR_INVOKE_ONCE_FIELD
+                } else {
+                    CALLABLE_DESCRIPTOR_INVOKE_BORROW_FIELD
+                },
                 "callable.entry.slot",
             )
             .llvm_ctx("select verified callable invocation mode")?;
@@ -1960,7 +2042,11 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_struct_gep(
                 callable_descriptor_type(self.ctx),
                 descriptor,
-                if consuming { 4 } else { 3 },
+                if consuming {
+                    CALLABLE_DESCRIPTOR_INVOKE_ONCE_SYNC_FIELD
+                } else {
+                    CALLABLE_DESCRIPTOR_INVOKE_BORROW_SYNC_FIELD
+                },
                 "callable.sync.slot",
             )
             .llvm_ctx("select synchronous invocation entry")?;
@@ -2089,5 +2175,93 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             release_code(self.ctx, self.llvm, &self.builder, code)?;
         }
         self.emit_call_outcome(status, result, normal, unwind)
+    }
+}
+
+#[cfg(test)]
+mod abi_tests {
+    use super::super::{c_mirror_mismatch, field_size, host_target_data};
+    use super::*;
+    use hew_cabi::value::HewValueLayout;
+    use std::mem::{align_of, offset_of, size_of};
+
+    #[test]
+    fn callable_descriptor_matches_the_cabi_layout() {
+        let ctx = Context::create();
+        let mirror = callable_descriptor_type(&ctx);
+        let fields = [
+            (
+                offset_of!(HewCallableDescriptor, environment),
+                field_size(|descriptor: &HewCallableDescriptor| &descriptor.environment),
+            ),
+            (
+                offset_of!(HewCallableDescriptor, invoke_borrow),
+                field_size(|descriptor: &HewCallableDescriptor| &descriptor.invoke_borrow),
+            ),
+            (
+                offset_of!(HewCallableDescriptor, invoke_once),
+                field_size(|descriptor: &HewCallableDescriptor| &descriptor.invoke_once),
+            ),
+            (
+                offset_of!(HewCallableDescriptor, invoke_borrow_sync),
+                field_size(|descriptor: &HewCallableDescriptor| &descriptor.invoke_borrow_sync),
+            ),
+            (
+                offset_of!(HewCallableDescriptor, invoke_once_sync),
+                field_size(|descriptor: &HewCallableDescriptor| &descriptor.invoke_once_sync),
+            ),
+            (
+                offset_of!(HewCallableDescriptor, specializations),
+                field_size(|descriptor: &HewCallableDescriptor| &descriptor.specializations),
+            ),
+        ];
+        assert_eq!(
+            c_mirror_mismatch(
+                mirror,
+                &fields,
+                size_of::<HewCallableDescriptor>(),
+                align_of::<HewCallableDescriptor>(),
+            ),
+            None
+        );
+        let truncated = ctx.struct_type(&mirror.get_field_types()[..5], false);
+        assert!(c_mirror_mismatch(
+            truncated,
+            &fields,
+            size_of::<HewCallableDescriptor>(),
+            align_of::<HewCallableDescriptor>(),
+        )
+        .is_some());
+    }
+
+    #[test]
+    fn callable_carrier_and_code_owner_gep_match_cabi_offsets() {
+        let ctx = Context::create();
+        let target = host_target_data();
+        let carrier = callable_carrier_type(&ctx);
+        let carrier_fields = [
+            (
+                offset_of!(HewCallableValue, environment),
+                field_size(|value: &HewCallableValue| &value.environment),
+            ),
+            (
+                offset_of!(HewCallableValue, descriptor),
+                field_size(|value: &HewCallableValue| &value.descriptor),
+            ),
+        ];
+        assert_eq!(
+            c_mirror_mismatch(
+                carrier,
+                &carrier_fields,
+                size_of::<HewCallableValue>(),
+                align_of::<HewCallableValue>(),
+            ),
+            None
+        );
+        let layout_mirror = value_descriptor_type(&ctx, &target);
+        assert_eq!(
+            target.offset_of_element(&layout_mirror, VALUE_LAYOUT_CODE_OWNER_FIELD),
+            Some(offset_of!(HewValueLayout, code_owner) as u64)
+        );
     }
 }

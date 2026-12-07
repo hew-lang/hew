@@ -615,6 +615,65 @@ pub fn render_parse_diagnostics(source: &str, filename: &str, errors: &[hew_pars
     }
 }
 
+/// Format a diagnostic message with its channel lead-in prefix (`""` for
+/// `User`, `"compiler limitation: "` for `Limitation`,
+/// `"internal compiler error: "` for `Internal`).
+pub(crate) fn format_channel_message(
+    channel: hew_types::error::DiagChannel,
+    message: &str,
+) -> String {
+    format!("{}{message}", channel.prefix())
+}
+
+/// Render a single [`hew_types::TypeError`] using the shared channel-prefix
+/// formatter, either against source context or as a plain diagnostic line when
+/// source context is absent.
+///
+/// This is the single authority shared by `compile::render_frontend_type_diagnostic`
+/// and [`render_type_diagnostics_with_sources`].
+pub(crate) fn render_type_diagnostic(
+    source_context: Option<(&str, &str)>,
+    error: &hew_types::TypeError,
+    notes: &[DiagnosticNote<'_>],
+) {
+    render_type_diagnostic_on_channel(source_context, error.kind.channel(), error, notes);
+}
+
+fn render_type_diagnostic_on_channel(
+    source_context: Option<(&str, &str)>,
+    channel: hew_types::error::DiagChannel,
+    error: &hew_types::TypeError,
+    notes: &[DiagnosticNote<'_>],
+) {
+    let message = format_channel_message(channel, &error.message);
+    let Some((source, filename)) = source_context else {
+        let level = match error.severity {
+            hew_types::error::Severity::Warning => "warning",
+            hew_types::error::Severity::Error => "error",
+        };
+        emit_plain_diagnostic_line(&format!("{level}: {message}"));
+        return;
+    };
+    match error.severity {
+        hew_types::error::Severity::Warning => render_warning(
+            source,
+            filename,
+            &error.span,
+            &message,
+            notes,
+            &error.suggestions,
+        ),
+        hew_types::error::Severity::Error => render_diagnostic(
+            source,
+            filename,
+            &error.span,
+            &message,
+            notes,
+            &error.suggestions,
+        ),
+    }
+}
+
 /// Render type-check diagnostics using the shared CLI diagnostic layout.
 pub fn render_type_diagnostics(source: &str, filename: &str, diagnostics: &[hew_types::TypeError]) {
     let module_source_map = ModuleSourceMap::new();
@@ -653,33 +712,7 @@ pub(crate) fn render_type_diagnostics_with_sources(
                 }
             })
             .collect::<Vec<_>>();
-        // See `crate::compile::render_frontend_type_diagnostic` for the
-        // matching prefix on the primary `hew check`/`compile` path — kept
-        // in lockstep so the two TypeError renderers never disagree about
-        // one diagnostic's channel prefix.
-        let message = format!(
-            "{}{}",
-            diagnostic.kind.channel().prefix(),
-            diagnostic.message
-        );
-        match diagnostic.severity {
-            hew_types::error::Severity::Warning => render_warning(
-                source,
-                filename,
-                &diagnostic.span,
-                &message,
-                &notes,
-                &diagnostic.suggestions,
-            ),
-            hew_types::error::Severity::Error => render_diagnostic(
-                source,
-                filename,
-                &diagnostic.span,
-                &message,
-                &notes,
-                &diagnostic.suggestions,
-            ),
-        }
+        render_type_diagnostic(Some((source, filename)), diagnostic, &notes);
     }
 }
 
@@ -688,23 +721,6 @@ fn hir_source_context_unavailable_note(diagnostic: &hew_hir::HirDiagnostic) -> S
         || ROOT_SOURCE_CONTEXT_UNAVAILABLE.to_string(),
         |module| format!("source context unavailable: module '{module}' not in module_source_map"),
     )
-}
-
-fn hir_diagnostic_message(diagnostic: &hew_hir::HirDiagnostic) -> String {
-    if let hew_hir::HirDiagnosticKind::RecursiveLambdaActorHandle { name } = &diagnostic.kind {
-        return format!(
-            "{}: this lambda actor names `{name}`, its own handle, so its state would own the \
-             way to reach it: {}",
-            hir_diagnostic_prefix(&diagnostic.kind),
-            diagnostic.note
-        );
-    }
-    let prefix = hir_diagnostic_prefix(&diagnostic.kind);
-    if diagnostic.note.is_empty() {
-        prefix.to_string()
-    } else {
-        format!("{prefix}: {}", diagnostic.note)
-    }
 }
 
 /// Render a HIR diagnostic using source context when the frontend was able to
@@ -727,7 +743,7 @@ pub(crate) fn render_hir_diagnostic(
     }
 
     let channel = diagnostic.kind.channel();
-    let message = format!("{}{}", channel.prefix(), hir_diagnostic_message(diagnostic));
+    let message = format_channel_message(channel, &hir_diagnostic_user_message(diagnostic));
     let kind_note = format!("HIR kind: {}", diagnostic.kind.kind_string());
     let mut suggestions = vec![kind_note];
     if channel == hew_types::error::DiagChannel::Internal {
@@ -931,13 +947,69 @@ mod tests {
             "EnumVariantConstructorArityMismatch"
         );
         assert_eq!(
-            hir_diagnostic_message(&tuple),
+            hir_diagnostic_user_message(&tuple),
             "E_TUPLE_PATTERN_MISMATCH: tuple pattern element count does not match tuple value arity"
         );
         assert_eq!(
-            hir_diagnostic_message(&constructor),
+            hir_diagnostic_user_message(&constructor),
             "E_ENUM_VARIANT_CONSTRUCTOR: tuple-variant constructor called with the wrong number of arguments"
         );
+    }
+
+    #[test]
+    fn type_diagnostic_channel_prefix_renders_user_limitation_and_internal() {
+        use hew_types::error::DiagChannel;
+
+        let error = sample_type_error();
+        let cases = [
+            (DiagChannel::User, ""),
+            (DiagChannel::Limitation, "compiler limitation: "),
+            (DiagChannel::Internal, "internal compiler error: "),
+        ];
+
+        for (channel, expected_prefix) in cases {
+            assert_eq!(
+                format_channel_message(channel, &error.message),
+                format!("{expected_prefix}{}", error.message)
+            );
+
+            start_diagnostic_capture();
+            render_type_diagnostic_on_channel(Some(("oops()\n", "main.hew")), channel, &error, &[]);
+            let with_source = finish_diagnostic_capture();
+            assert!(
+                with_source.contains(&format!(
+                    "main.hew:1:1: error: {expected_prefix}{}",
+                    error.message
+                )),
+                "unexpected sourced rendering for {channel:?}: {with_source:?}"
+            );
+
+            start_diagnostic_capture();
+            render_type_diagnostic_on_channel(None, channel, &error, &[]);
+            let plain = finish_diagnostic_capture();
+            assert_eq!(
+                plain,
+                format!("error: {expected_prefix}{}\n", error.message),
+                "unexpected sourceless rendering for {channel:?}"
+            );
+        }
+
+        // Both CLI type-diagnostic entry points share `render_type_diagnostic`
+        // and must emit byte-identical output.
+        let frontend_diag = hew_compile::FrontendDiagnostic {
+            kind: hew_compile::FrontendDiagnosticKind::Type(error.clone()),
+            source: Some("oops()\n".into()),
+            filename: Some("main.hew".to_string()),
+            note_sources: Vec::new(),
+        };
+        start_diagnostic_capture();
+        render_type_diagnostics("oops()\n", "main.hew", &[error]);
+        let direct = finish_diagnostic_capture();
+
+        start_diagnostic_capture();
+        crate::compile::render_frontend_diagnostics(&[frontend_diag]);
+        let frontend = finish_diagnostic_capture();
+        assert_eq!(direct, frontend);
     }
 
     #[test]

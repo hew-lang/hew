@@ -226,6 +226,13 @@ struct CStringHeader {
     _reserved: u32,
 }
 
+const _: () = {
+    assert!(CSTRING_HEADER_SIZE == std::mem::size_of::<CStringHeader>());
+    assert!(std::mem::align_of::<CStringHeader>() <= crate::mem::BUF_ALIGN);
+    assert!(std::mem::offset_of!(CStringHeader, magic) == 0);
+    assert!(std::mem::offset_of!(CStringHeader, rc) == 8);
+};
+
 /// Live Hew-string allocations keyed by the exact C data pointer exposed at
 /// the ABI boundary.  Looking up provenance in this registry happens before
 /// any header dereference or pointer subtraction, so a literal, stack pointer,

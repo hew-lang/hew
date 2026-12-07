@@ -32,7 +32,8 @@ jobs:
         with:
           cache-shared-key: machine-proofs
       - name: Install Z3
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq z3
+        timeout-minutes: 5
+        run: .github/scripts/install-ubuntu-packages.sh z3
       - name: Validate machine charts, control flow and defect witnesses
         run: make prove-machines
       - name: Save machine queries and counterexamples
@@ -97,9 +98,8 @@ jobs:
 
       - uses: ./.github/actions/setup-ubuntu-dns
       - name: Install compiler build dependencies
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq libssl-dev pkg-config zlib1g-dev libzstd-dev z3
+        timeout-minutes: 5
+        run: .github/scripts/install-ubuntu-packages.sh libssl-dev pkg-config zlib1g-dev libzstd-dev z3
       - uses: ./.github/actions/setup-llvm
       - uses: ./.github/actions/setup-rust-build
         with:

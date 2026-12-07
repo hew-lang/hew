@@ -16,6 +16,18 @@ pub struct HewWaker {
     pub release: unsafe extern "C" fn(*mut c_void),
 }
 
+// Layout matches `typedef struct HewWaker` in `hew-cabi/include/hew_host.h`:
+// four pointer-sized fields in exact declaration order.
+const _: () = {
+    let ptr = core::mem::size_of::<*mut c_void>();
+    assert!(core::mem::size_of::<HewWaker>() == 4 * ptr);
+    assert!(core::mem::align_of::<HewWaker>() == core::mem::align_of::<*mut c_void>());
+    assert!(core::mem::offset_of!(HewWaker, context) == 0);
+    assert!(core::mem::offset_of!(HewWaker, wake) == ptr);
+    assert!(core::mem::offset_of!(HewWaker, retain) == 2 * ptr);
+    assert!(core::mem::offset_of!(HewWaker, release) == 3 * ptr);
+};
+
 /// One retained reference to a readiness target.
 #[derive(Debug)]
 pub struct OwnedWaker(HewWaker);

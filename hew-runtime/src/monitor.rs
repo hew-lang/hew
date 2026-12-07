@@ -174,17 +174,15 @@ impl MonitorState {
 mod remote {
     use super::{
         deliver_down_message, get_shard_index, terminal_monitor_reason, ActorIncarnation, Arc,
-        AtomicU64, HashMap, HewActor, HewDownMessage, HewNotificationTarget, Location,
+        AtomicU64, DownReason, HashMap, HewActor, HewDownMessage, HewNotificationTarget, Location,
         MonitorState, Mutex, NodeId, ObservationEntry, ObservationTarget, Ordering, PoisonError,
-        TerminalMonitorReason, WatcherAction, DOWN_REASON_CRASHED, DOWN_REASON_STOPPED,
-        DOWN_REASON_TERMINATED, MONITOR_REASON_LOST,
+        TerminalMonitorReason, WatcherAction, DOWN_REASON_LOCAL_SHUTDOWN, DOWN_REASON_MONITOR_LOST,
+        MONITOR_REASON_LOST,
     };
 
     pub(super) const DOWN_TARGET_REMOTE: u32 = 1;
     /// Native notification tag for a remote stable-role Location.
     pub const DOWN_TARGET_REMOTE_ROLE: u32 = 3;
-    const DOWN_REASON_MONITOR_LOST: u32 = 3;
-    const DOWN_REASON_LOCAL_SHUTDOWN: u32 = 4;
 
     pub(super) struct RemoteMonitorState {
         remote_targets: Mutex<HashMap<u64, Vec<RemoteWatcher>>>,
@@ -1119,18 +1117,12 @@ mod remote {
             crash_kind: u32,
             end_reason: u8,
         ) -> Self {
-            let reason_kind = match end_reason {
-                0 => DOWN_REASON_STOPPED,
-                1 => DOWN_REASON_TERMINATED,
-                2 => DOWN_REASON_CRASHED,
-                4 => DOWN_REASON_LOCAL_SHUTDOWN,
-                _ => DOWN_REASON_MONITOR_LOST,
-            };
+            let reason = DownReason::try_from(end_reason).unwrap_or(DownReason::MonitorLost);
             Self {
                 monitor_id,
                 target: HewNotificationTarget::remote(target),
-                reason_kind,
-                crash_kind: if reason_kind == DOWN_REASON_CRASHED {
+                reason_kind: reason as u32,
+                crash_kind: if reason == DownReason::Crashed {
                     crash_kind
                 } else {
                     0
@@ -1227,9 +1219,67 @@ fn terminal_monitor_reason(actor_state: i32) -> Option<i32> {
 
 const DOWN_TARGET_LOCAL: u32 = 0;
 pub(crate) const DOWN_TARGET_ROLE: u32 = 2;
-const DOWN_REASON_STOPPED: u32 = 0;
-const DOWN_REASON_TERMINATED: u32 = 1;
-const DOWN_REASON_CRASHED: u32 = 2;
+
+/// Canonical monitor `DOWN` reason discriminants shared by local ends
+/// ([`crate::internal::types::ActorEndReason`]) and remote wire `end_reason` bytes.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DownReason {
+    Stopped = crate::internal::types::ActorEndReason::Stopped as u32,
+    Terminated = crate::internal::types::ActorEndReason::Terminated as u32,
+    Crashed = crate::internal::types::ActorEndReason::Crashed as u32,
+    MonitorLost = 3,
+    LocalShutdown = 4,
+}
+
+impl From<crate::internal::types::ActorEndReason> for DownReason {
+    fn from(end: crate::internal::types::ActorEndReason) -> Self {
+        match end {
+            crate::internal::types::ActorEndReason::Stopped => Self::Stopped,
+            crate::internal::types::ActorEndReason::Terminated => Self::Terminated,
+            crate::internal::types::ActorEndReason::Crashed => Self::Crashed,
+        }
+    }
+}
+
+impl TryFrom<u8> for DownReason {
+    type Error = u8;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        const STOPPED: u8 = DownReason::Stopped as u8;
+        const TERMINATED: u8 = DownReason::Terminated as u8;
+        const CRASHED: u8 = DownReason::Crashed as u8;
+        const MONITOR_LOST: u8 = DownReason::MonitorLost as u8;
+        const LOCAL_SHUTDOWN: u8 = DownReason::LocalShutdown as u8;
+        match value {
+            STOPPED => Ok(Self::Stopped),
+            TERMINATED => Ok(Self::Terminated),
+            CRASHED => Ok(Self::Crashed),
+            MONITOR_LOST => Ok(Self::MonitorLost),
+            LOCAL_SHUTDOWN => Ok(Self::LocalShutdown),
+            other => Err(other),
+        }
+    }
+}
+
+const DOWN_REASON_STOPPED: u32 = DownReason::Stopped as u32;
+#[cfg(test)]
+const DOWN_REASON_TERMINATED: u32 = DownReason::Terminated as u32;
+#[cfg(test)]
+const DOWN_REASON_CRASHED: u32 = DownReason::Crashed as u32;
+#[cfg(not(target_arch = "wasm32"))]
+const DOWN_REASON_MONITOR_LOST: u32 = DownReason::MonitorLost as u32;
+#[cfg(not(target_arch = "wasm32"))]
+const DOWN_REASON_LOCAL_SHUTDOWN: u32 = DownReason::LocalShutdown as u32;
+
+const _: () = {
+    use crate::internal::types::ActorEndReason;
+    assert!(DownReason::Stopped as u32 == ActorEndReason::Stopped as u32);
+    assert!(DownReason::Terminated as u32 == ActorEndReason::Terminated as u32);
+    assert!(DownReason::Crashed as u32 == ActorEndReason::Crashed as u32);
+    assert!(DownReason::MonitorLost as u32 == 3);
+    assert!(DownReason::LocalShutdown as u32 == 4);
+};
 
 /// Shared physical target payload for monitor and link notifications.
 #[repr(C)]
@@ -1283,16 +1333,12 @@ impl HewDownMessage {
         end: crate::internal::types::ActorEndReason,
         crash_kind: u32,
     ) -> Self {
-        let reason_kind = match end {
-            crate::internal::types::ActorEndReason::Stopped => DOWN_REASON_STOPPED,
-            crate::internal::types::ActorEndReason::Terminated => DOWN_REASON_TERMINATED,
-            crate::internal::types::ActorEndReason::Crashed => DOWN_REASON_CRASHED,
-        };
+        let reason = DownReason::from(end);
         Self {
             monitor_id,
             target: HewNotificationTarget::local(actor_id),
-            reason_kind,
-            crash_kind: if reason_kind == DOWN_REASON_CRASHED {
+            reason_kind: reason as u32,
+            crash_kind: if reason == DownReason::Crashed {
                 crash_kind
             } else {
                 0
@@ -2988,6 +3034,47 @@ mod tests {
         );
         assert_eq!(down.reason_kind, DOWN_REASON_TERMINATED);
         assert_eq!(down.crash_kind, 0);
+    }
+
+    #[test]
+    fn down_reason_try_from_matches_actor_end_and_remote_wire_discriminants() {
+        use crate::internal::types::ActorEndReason;
+
+        assert_eq!(
+            DownReason::try_from(ActorEndReason::Stopped as u8),
+            Ok(DownReason::Stopped)
+        );
+        assert_eq!(
+            DownReason::try_from(ActorEndReason::Terminated as u8),
+            Ok(DownReason::Terminated)
+        );
+        assert_eq!(
+            DownReason::try_from(ActorEndReason::Crashed as u8),
+            Ok(DownReason::Crashed)
+        );
+        assert_eq!(
+            DownReason::try_from(DownReason::MonitorLost as u8),
+            Ok(DownReason::MonitorLost)
+        );
+        assert_eq!(
+            DownReason::try_from(DownReason::LocalShutdown as u8),
+            Ok(DownReason::LocalShutdown)
+        );
+        assert_eq!(DownReason::try_from(5), Err(5));
+        assert_eq!(DownReason::try_from(u8::MAX), Err(u8::MAX));
+
+        let target = remote_location(9, 4, 1);
+        let crashed = HewDownMessage::remote(1, target, 77, DownReason::Crashed as u8);
+        assert_eq!(crashed.reason_kind, DOWN_REASON_CRASHED);
+        assert_eq!(crashed.crash_kind, 77);
+
+        let shutdown = HewDownMessage::remote(2, target, 77, DownReason::LocalShutdown as u8);
+        assert_eq!(shutdown.reason_kind, DOWN_REASON_LOCAL_SHUTDOWN);
+        assert_eq!(shutdown.crash_kind, 0);
+
+        let unknown = HewDownMessage::remote(3, target, 77, 99);
+        assert_eq!(unknown.reason_kind, DOWN_REASON_MONITOR_LOST);
+        assert_eq!(unknown.crash_kind, 0);
     }
 
     #[test]

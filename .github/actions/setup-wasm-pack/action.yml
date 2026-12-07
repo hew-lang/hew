@@ -12,7 +12,8 @@ runs:
         set -euo pipefail
         WASM_PACK_VERSION=0.13.1
         TARBALL="wasm-pack-v${WASM_PACK_VERSION}-x86_64-unknown-linux-musl.tar.gz"
-        curl -fsSL "https://github.com/rustwasm/wasm-pack/releases/download/v${WASM_PACK_VERSION}/${TARBALL}" \
+        curl -fsSL --retry 3 --retry-delay 5 --retry-all-errors \
+          "https://github.com/rustwasm/wasm-pack/releases/download/v${WASM_PACK_VERSION}/${TARBALL}" \
           -o "${RUNNER_TEMP}/${TARBALL}"
         tar -xzf "${RUNNER_TEMP}/${TARBALL}" -C "${RUNNER_TEMP}"
         echo "${RUNNER_TEMP}/wasm-pack-v${WASM_PACK_VERSION}-x86_64-unknown-linux-musl" >> "${GITHUB_PATH}"

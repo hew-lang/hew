@@ -1,4 +1,5 @@
 import { runBytecode } from "./interpreter.js";
+import { HEW_TRAP_CODES } from "./v1/failure-limits.generated.js";
 import type { PackageV1 } from "./v1/package.js";
 import type {
   RunOptions,
@@ -132,21 +133,13 @@ function compileSource(
   return parsed;
 }
 
-enum SandboxExitCode {
-  CompileError = 1,
-  Panic = 101,
-  InternalError = 199,
-  HeapExceeded = 200,
-  IntegerOverflow = 201,
-  DivideByZero = 202,
-  SignedMinDivNegOne = 203,
-  ShiftOutOfRange = 204,
-  IndexOutOfBounds = 205,
-  StackOverflow = 215,
-  ActorSendFailed = 206,
-  MachineDispatchUnreachable = 207,
-  ExhaustivenessFallthrough = 208,
-}
+const SandboxExitCode = {
+  CompileError: 1,
+  Panic: 101,
+  InternalError: 199,
+  ...HEW_TRAP_CODES,
+} as const;
+type SandboxExitCode = (typeof SandboxExitCode)[keyof typeof SandboxExitCode];
 
 const TRAP_EXIT_CODES: Readonly<Record<TrapKind, SandboxExitCode>> = {
   heap_exceeded: SandboxExitCode.HeapExceeded,

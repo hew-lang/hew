@@ -1,0 +1,795 @@
+#!/usr/bin/env python3
+"""Enforce architectural, ABI provenance, stdlib, shortcut-comment, and doc-fidelity contracts.
+
+Replaces unstructured prose rules from AGENTS.md, CONTRIBUTING.md,
+docs/internal/*.md, docs/stdlib-style-contract.md, and docs/diagrams.md with
+executable checks wired into `make lint`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from lib.runtime_classification import load_document  # noqa: E402
+
+# Non-dev [dependencies] boundary table for the native compiler IR ladder and runtime.
+# Each entry maps a workspace crate to the set of sibling `hew-*` crates it MUST NOT
+# depend on in production ([dependencies]).
+FORBIDDEN_CRATE_DEPS: dict[str, set[str]] = {
+    "hew-lexer": {
+        "hew-parser",
+        "hew-types",
+        "hew-hir",
+        "hew-sir",
+        "hew-mir",
+        "hew-codegen-rs",
+        "hew-compile",
+        "hew-runtime",
+        "hew-cli",
+        "hew-lsp",
+        "hew-analysis",
+    },
+    "hew-parser": {
+        "hew-types",
+        "hew-hir",
+        "hew-sir",
+        "hew-mir",
+        "hew-codegen-rs",
+        "hew-compile",
+        "hew-runtime",
+        "hew-cli",
+        "hew-lsp",
+        "hew-analysis",
+    },
+    "hew-types": {
+        "hew-hir",
+        "hew-sir",
+        "hew-mir",
+        "hew-codegen-rs",
+        "hew-compile",
+        "hew-runtime",
+        "hew-cli",
+        "hew-lsp",
+    },
+    "hew-hir": {
+        "hew-sir",
+        "hew-mir",
+        "hew-codegen-rs",
+        "hew-compile",
+        "hew-runtime",
+        "hew-cli",
+        "hew-lsp",
+    },
+    "hew-sir": {
+        "hew-mir",
+        "hew-codegen-rs",
+        "hew-compile",
+        "hew-runtime",
+        "hew-cli",
+        "hew-lsp",
+    },
+    "hew-mir": {
+        "hew-hir",
+        "hew-codegen-rs",
+        "hew-compile",
+        "hew-runtime",
+        "hew-cli",
+        "hew-lsp",
+    },
+    "hew-codegen-rs": {
+        "hew-hir",
+        "hew-sir",
+        "hew-compile",
+        "hew-cli",
+        "hew-lsp",
+    },
+    "hew-cabi": {
+        "hew-lexer",
+        "hew-parser",
+        "hew-types",
+        "hew-hir",
+        "hew-sir",
+        "hew-mir",
+        "hew-codegen-rs",
+        "hew-compile",
+        "hew-runtime",
+        "hew-cli",
+        "hew-lsp",
+    },
+    "hew-runtime": {
+        "hew-lexer",
+        "hew-parser",
+        "hew-types",
+        "hew-hir",
+        "hew-sir",
+        "hew-mir",
+        "hew-codegen-rs",
+        "hew-compile",
+        "hew-cli",
+        "hew-lsp",
+    },
+    "hew-analysis": {
+        "hew-lsp",
+        "hew-hir",
+        "hew-sir",
+        "hew-mir",
+        "hew-codegen-rs",
+        "hew-compile",
+        "hew-runtime",
+        "hew-cli",
+    },
+}
+
+# System-lane primitives from docs/internal/runtime-export-classification.md.
+# No `stable` or `stable-stdlib` symbol may be one of these OR transitively
+# call one of them unless explicitly listed in SYSTEM_LANE_ALLOWLIST.
+SYSTEM_LANE_PRIMITIVES: set[str] = {
+    "hew_mailbox_send_sys",
+    "hew_mailbox_try_recv_sys",
+    "hew_mailbox_sys_len",
+    "hew_mailbox_has_messages",
+    "hew_mailbox_free",
+    "hew_mailbox_try_recv",
+    "hew_mailbox_new",
+    "hew_mailbox_new_bounded",
+    "hew_mailbox_new_coalesce",
+    "hew_mailbox_new_with_policy",
+    "hew_actor_set_sys_dispatch",
+    "hew_actor_trap",
+    "hew_actor_free",
+    "hew_actor_link",
+    "hew_actor_monitor",
+    "hew_local_pid_link",
+    "hew_local_pid_monitor",
+}
+
+# Audited exceptions documented in docs/internal/runtime-export-classification.md:
+# - Tracked-actor spawn constructors allocate a runtime-owned mailbox (never stranded).
+# - Authenticated supervisor teardown reclaims child actors through runtime ownership.
+SYSTEM_LANE_ALLOWLIST: dict[str, set[str]] = {
+    "hew_actor_spawn": {"hew_mailbox_new"},
+    "hew_actor_spawn_bounded": {"hew_mailbox_new_bounded"},
+    "hew_actor_spawn_opts": {"hew_mailbox_new"},
+    "hew_actor_spawn_opts_adopt": {"hew_mailbox_new"},
+    "hew_supervisor_stop": {"hew_actor_free"},
+    "hew_local_pid_supervisor_stop": {"hew_actor_free"},
+}
+
+AUDITED_REFERENCE_DOCS: tuple[str, ...] = (
+    "CONTRIBUTING.md",
+    "COMMIT_STYLE.md",
+    "rules/README.md",
+    "docs/internal/engineering-invariants.md",
+    "docs/internal/allocation-boundaries.md",
+    "docs/internal/runtime-export-classification.md",
+    "docs/internal/runtime-ownership-table.md",
+    "docs/internal/versioning.md",
+    "docs/stdlib-style-contract.md",
+    "docs/diagrams.md",
+)
+
+# Runtime constants asserted against docs/diagrams.md table rows.
+DIAGRAM_CONSTANTS: tuple[tuple[str, str], ...] = (
+    ("HEW_MSG_BUDGET", "hew-runtime/src/actor/mod.rs"),
+    ("SAFEPOINT_BUDGET", "hew-sir/src/lib.rs"),
+    ("HEW_MAX_WORKERS", "hew-runtime/src/actor/mod.rs"),
+    ("MAX_CONNS", "hew-runtime/src/transport.rs"),
+    ("MAX_FRAME_SIZE", "hew-runtime/src/transport.rs"),
+    ("PARK_TIMEOUT", "hew-runtime/src/scheduler.rs"),
+)
+
+
+def _strip_rust_comments_and_strings(src: str) -> str:
+    src = re.sub(r"/\*.*?\*/", " ", src, flags=re.S)
+    src = re.sub(r"//[^\n]*", " ", src)
+    src = re.sub(r'"(?:\\.|[^"\\])*"', '""', src)
+    return src
+
+
+def _extract_free_fn_calls(runtime_src: Path) -> dict[str, set[str]]:
+    """Build a static call graph of module-level free functions in hew-runtime/src."""
+    fn_bodies: dict[str, set[str]] = {}
+    fn_re = re.compile(
+        r'^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:extern\s+"[^"]*"\s+)?'
+        r"fn\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:<[^>]*>)?\s*\(",
+        re.M,
+    )
+
+    for path in sorted(runtime_src.rglob("*.rs")):
+        rel = path.as_posix()
+        if (
+            "/tests/" in rel
+            or path.name.endswith("_test.rs")
+            or path.name == "tests.rs"
+        ):
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        cfg_test = re.search(r"#\[cfg\(test\)\]\s*mod\s+tests\b", text)
+        if cfg_test:
+            text = text[: cfg_test.start()]
+        clean = _strip_rust_comments_and_strings(text)
+        n = len(clean)
+
+        impl_ranges: list[tuple[int, int]] = []
+        for match in re.finditer(r"\bimpl\b[^{;]*\{", clean):
+            start = match.end() - 1
+            depth = 0
+            for idx in range(start, n):
+                if clean[idx] == "{":
+                    depth += 1
+                elif clean[idx] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        impl_ranges.append((start, idx))
+                        break
+
+        def in_impl(pos: int) -> bool:
+            return any(start <= pos <= end for start, end in impl_ranges)
+
+        for match in fn_re.finditer(clean):
+            if in_impl(match.start()):
+                continue
+            name = match.group(1)
+            brace = clean.find("{", match.end())
+            semi = clean.find(";", match.end())
+            if brace == -1 or (semi != -1 and semi < brace):
+                continue
+            depth = 0
+            end = brace
+            for idx in range(brace, n):
+                if clean[idx] == "{":
+                    depth += 1
+                elif clean[idx] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        end = idx
+                        break
+            body = clean[brace : end + 1]
+            calls = set(
+                re.findall(
+                    r"(?<!\.)\b([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:::<[^>]*>)?\s*\(",
+                    body,
+                )
+            )
+            fn_bodies.setdefault(name, set()).update(calls)
+
+    return fn_bodies
+
+
+def check_crate_dag(root: Path) -> list[str]:
+    """Verify non-dev [dependencies] respect the compiler IR ladder and runtime boundaries."""
+    errors: list[str] = []
+    for crate, forbidden in sorted(FORBIDDEN_CRATE_DEPS.items()):
+        manifest = root / crate / "Cargo.toml"
+        if not manifest.exists():
+            errors.append(
+                f"crate-dag: expected workspace crate manifest missing: {manifest}"
+            )
+            continue
+        data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        deps: set[str] = set()
+        deps.update(data.get("dependencies", {}).keys())
+        for target_cfg in data.get("target", {}).values():
+            if isinstance(target_cfg, dict):
+                deps.update(target_cfg.get("dependencies", {}).keys())
+        violations = sorted(deps & forbidden)
+        for dep in violations:
+            errors.append(
+                f"crate-dag: {crate}/Cargo.toml must not depend on `{dep}` "
+                f"(violates compiler IR ladder / layer boundary)"
+            )
+    return errors
+
+
+def check_workspace_versions(root: Path) -> list[str]:
+    """Verify every workspace member inherits version.workspace = true."""
+    errors: list[str] = []
+    ws_manifest = root / "Cargo.toml"
+    ws = tomllib.loads(ws_manifest.read_text(encoding="utf-8"))
+    for member in ws.get("workspace", {}).get("members", []):
+        manifest = root / member / "Cargo.toml"
+        if not manifest.exists():
+            errors.append(f"workspace-versions: missing member Cargo.toml: {member}")
+            continue
+        data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        ver = data.get("package", {}).get("version")
+        if ver != {"workspace": True}:
+            errors.append(
+                f"workspace-versions: {member}/Cargo.toml must declare "
+                f"`version.workspace = true`, found {ver!r}"
+            )
+    return errors
+
+
+def check_system_lane_provenance(root: Path) -> list[str]:
+    """Verify no `stable` runtime export directly or transitively reaches system-lane primitives."""
+    errors: list[str] = []
+    classification = root / "scripts/runtime-export-classification.toml"
+    generated = root / "scripts/generated-runtime-declarations.toml"
+    doc = load_document(classification, generated if generated.exists() else None)
+    stable = set(doc.get("stable", [])) | set(doc.get("stable-stdlib", []))
+    fn_bodies = _extract_free_fn_calls(root / "hew-runtime/src")
+
+    def shortest_path(start: str) -> list[str] | None:
+        if start in SYSTEM_LANE_PRIMITIVES:
+            return [start]
+        visited = {start}
+        queue: list[tuple[str, list[str]]] = [(start, [start])]
+        while queue:
+            cur, path = queue.pop(0)
+            for nxt in sorted(fn_bodies.get(cur, ())):
+                if nxt in SYSTEM_LANE_PRIMITIVES:
+                    return [*path, nxt]
+                if nxt not in visited and nxt in fn_bodies:
+                    visited.add(nxt)
+                    queue.append((nxt, [*path, nxt]))
+        return None
+
+    for sym in sorted(stable):
+        path = shortest_path(sym)
+        if path is None:
+            continue
+        sink = path[-1]
+        if sink in SYSTEM_LANE_ALLOWLIST.get(sym, set()):
+            continue
+        errors.append(
+            f"system-lane-provenance: stable export `{sym}` reaches privileged "
+            f"system-lane primitive `{sink}` via {' -> '.join(path)}"
+        )
+    return errors
+
+
+def check_stdlib_contract(root: Path) -> list[str]:
+    """Enforce mechanical Hew stdlib surface rules from docs/stdlib-style-contract.md."""
+    errors: list[str] = []
+    std_dir = root / "std"
+    examples_dir = root / "examples"
+
+    # 1. std/**/*.hew surface checks
+    if std_dir.exists():
+        for path in sorted(std_dir.rglob("*.hew")):
+            if not path.is_file() or ".hew" in path.relative_to(root).parts:
+                continue
+            rel = path.relative_to(root).as_posix()
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            for lineno, raw in enumerate(lines, 1):
+                code = raw.split("//", 1)[0]
+                if re.search(r"\blet\s+mut\b", code):
+                    errors.append(
+                        f"stdlib-contract: {rel}:{lineno}: invalid `let mut` in Hew source (use `var`)"
+                    )
+                if re.search(r"\bpub\s+fn\s+free\s*\(", code):
+                    errors.append(
+                        f"stdlib-contract: {rel}:{lineno}: manual `pub fn free` violates automatic value cleanup"
+                    )
+                close_match = re.search(
+                    r"\bpub\s+fn\s+close\s*\(([^)]*)\)\s*(->[^{]+)?", code
+                )
+                if close_match:
+                    params = close_match.group(1).strip()
+                    ret = (close_match.group(2) or "").strip()
+                    if params != "consume self":
+                        errors.append(
+                            f"stdlib-contract: {rel}:{lineno}: `pub fn close` must take `(consume self)`, found `({params})`"
+                        )
+                    if ret:
+                        errors.append(
+                            f"stdlib-contract: {rel}:{lineno}: `pub fn close` must return unit, found `{ret}`"
+                        )
+                if re.search(r"\bpub\s+fn\b", code):
+                    # Check explicit-width integers in single-line pub fn signatures
+                    sig_part = code.split("{", 1)[0]
+                    if re.search(r"(?::|->)\s*(?:int|uint)\b", sig_part):
+                        errors.append(
+                            f"stdlib-contract: {rel}:{lineno}: removed alias `int`/`uint` in `pub fn` signature; use explicit width"
+                        )
+
+    # 2. examples/**/*.hew must not use invalid `let mut`
+    if examples_dir.exists():
+        for path in sorted(examples_dir.rglob("*.hew")):
+            if not path.is_file() or ".hew" in path.relative_to(root).parts:
+                continue
+            rel = path.relative_to(root).as_posix()
+            for lineno, raw in enumerate(
+                path.read_text(encoding="utf-8", errors="replace").splitlines(), 1
+            ):
+                code = raw.split("//", 1)[0]
+                if re.search(r"\blet\s+mut\b", code):
+                    errors.append(
+                        f"stdlib-contract: {rel}:{lineno}: invalid `let mut` in Hew source (use `var`)"
+                    )
+
+    return errors
+
+
+def check_shortcut_comments(root: Path) -> list[str]:
+    """Enforce WHY/WHEN/WHAT clauses on `// SHIM:` and `// TRANSITION:` comments."""
+    errors: list[str] = []
+    marker_re = re.compile(r"^\s*//[/!]?\s*(SHIM|TRANSITION)(?:\([^)]*\))?\s*:")
+    comment_re = re.compile(r"^\s*//[/!]?(.*)$")
+
+    for crate_dir in sorted(root.glob("hew-*")):
+        src_dir = crate_dir / "src"
+        if not src_dir.is_dir():
+            continue
+        for path in sorted(src_dir.rglob("*.rs")):
+            rel = path.relative_to(root).as_posix()
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            i = 0
+            while i < len(lines):
+                match = marker_re.match(lines[i])
+                if not match:
+                    i += 1
+                    continue
+                kind = match.group(1)
+                start_line = i + 1
+                block_parts: list[str] = []
+                while i < len(lines):
+                    cm = comment_re.match(lines[i])
+                    if not cm:
+                        break
+                    block_parts.append(cm.group(1))
+                    i += 1
+                block = " ".join(block_parts)
+                missing = [
+                    kw
+                    for kw in ("WHY", "WHEN", "WHAT")
+                    if not re.search(rf"\b{kw}\b", block)
+                ]
+                if missing:
+                    errors.append(
+                        f"shortcut-comments: {rel}:{start_line}: `// {kind}:` block "
+                        f"missing required clause(s): {', '.join(missing)}"
+                    )
+    return errors
+
+
+def _read_wire_version(root: Path) -> int | None:
+    envelope_rs = root / "hew-runtime/src/envelope.rs"
+    if not envelope_rs.exists():
+        return None
+    match = re.search(
+        r"pub\s+const\s+WIRE_VERSION\s*:\s*u8\s*=\s*(\d+)\s*;",
+        envelope_rs.read_text(encoding="utf-8"),
+    )
+    return int(match.group(1)) if match else None
+
+
+def check_doc_code_fidelity(root: Path) -> list[str]:
+    """Verify tracked architecture/internal docs stay aligned with live source."""
+    errors: list[str] = []
+
+    # 1. WIRE_VERSION consistency across envelope.rs, envelope.cddl, diagrams.md, wire doctrine
+    wire_version = _read_wire_version(root)
+    if wire_version is None:
+        errors.append(
+            "doc-code-fidelity: could not parse WIRE_VERSION from hew-runtime/src/envelope.rs"
+        )
+    else:
+        cddl = root / "hew-runtime/schemas/envelope.cddl"
+        if cddl.exists():
+            m = re.search(
+                r"^\s*wire-version\s*=\s*(\d+)\b",
+                cddl.read_text(encoding="utf-8"),
+                re.M,
+            )
+            if not m or int(m.group(1)) != wire_version:
+                found = m.group(1) if m else "missing"
+                errors.append(
+                    f"doc-code-fidelity: hew-runtime/schemas/envelope.cddl wire-version={found}, "
+                    f"expected WIRE_VERSION={wire_version}"
+                )
+
+        diagrams = root / "docs/diagrams.md"
+        if diagrams.exists():
+            text = diagrams.read_text(encoding="utf-8")
+            for m in re.finditer(r"version \(key 1\)\s*=\s*(\d+)", text):
+                if int(m.group(1)) != wire_version:
+                    errors.append(
+                        f"doc-code-fidelity: docs/diagrams.md states `version (key 1) = {m.group(1)}`, "
+                        f"expected WIRE_VERSION={wire_version}"
+                    )
+            for m in re.finditer(r"Must equal `(\d+)`", text):
+                if int(m.group(1)) != wire_version:
+                    errors.append(
+                        f"doc-code-fidelity: docs/diagrams.md states `Must equal {m.group(1)}`, "
+                        f"expected WIRE_VERSION={wire_version}"
+                    )
+
+        doctrine = root / "docs/specs/HEW-WIRE-FORMAT-DOCTRINE.md"
+        if doctrine.exists():
+            text = doctrine.read_text(encoding="utf-8")
+            for m in re.finditer(r"`version` is fixed at `(\d+)`", text):
+                if int(m.group(1)) != wire_version:
+                    errors.append(
+                        f"doc-code-fidelity: docs/specs/HEW-WIRE-FORMAT-DOCTRINE.md states "
+                        f"version fixed at {m.group(1)}, expected WIRE_VERSION={wire_version}"
+                    )
+            for m in re.finditer(r"Wire version (\d+) carries a service-request", text):
+                if int(m.group(1)) != wire_version:
+                    errors.append(
+                        f"doc-code-fidelity: docs/specs/HEW-WIRE-FORMAT-DOCTRINE.md states "
+                        f"Wire version {m.group(1)}, expected WIRE_VERSION={wire_version}"
+                    )
+            for m in re.finditer(r"handshake requires protocol version\s+(\d+)", text):
+                if int(m.group(1)) != wire_version:
+                    errors.append(
+                        f"doc-code-fidelity: docs/specs/HEW-WIRE-FORMAT-DOCTRINE.md states "
+                        f"handshake protocol version {m.group(1)}, expected WIRE_VERSION={wire_version}"
+                    )
+
+    # 2. Verify documented constants in docs/diagrams.md still exist at their cited source
+    for const_name, rel_path in DIAGRAM_CONSTANTS:
+        src_path = root / rel_path
+        if not src_path.exists():
+            errors.append(
+                f"doc-code-fidelity: cited constant source missing: {rel_path}"
+            )
+            continue
+        if f"const {const_name}" not in src_path.read_text(
+            encoding="utf-8", errors="replace"
+        ):
+            errors.append(
+                f"doc-code-fidelity: constant `{const_name}` not found in `{rel_path}`"
+            )
+
+    # 3. Verify repo-relative links & backticked repo paths in audited tracked docs exist
+    link_re = re.compile(r"\]\(([^)#\s]+)")
+    path_re = re.compile(
+        r"`((?:hew-[a-z-]+|docs|scripts|rules|tools|tests|std|examples|xtask|proofs)/[A-Za-z0-9_./-]+)`"
+    )
+    for rel_doc in AUDITED_REFERENCE_DOCS:
+        doc_path = root / rel_doc
+        if not doc_path.exists():
+            continue
+        text = doc_path.read_text(encoding="utf-8", errors="replace")
+        for m in link_re.finditer(text):
+            target = m.group(1)
+            if target.startswith(("http://", "https://", "mailto:", "#")):
+                continue
+            resolved = (doc_path.parent / target).resolve()
+            if not resolved.exists():
+                errors.append(
+                    f"doc-code-fidelity: {rel_doc}: broken markdown link `{target}`"
+                )
+        for m in path_re.finditer(text):
+            ref = m.group(1).rstrip(".,:;")
+            if any(ch in ref for ch in ("*", "<", ">", "{", "}", "X.Y", "vX.")):
+                continue
+            clean_ref = re.sub(r":\d+(?:-\d+)?$", "", ref).split("::")[0]
+            if not (root / clean_ref).exists():
+                errors.append(
+                    f"doc-code-fidelity: {rel_doc}: cited repo path does not exist: `{ref}`"
+                )
+
+    return errors
+
+
+def _parse_rust_const_ints(text: str, prefix: str) -> dict[str, int]:
+    """Extract integer constants matching `const PREFIX* : <ty> = <int>;`."""
+    pat = re.compile(
+        rf"\bconst\s+({re.escape(prefix)}[A-Z0-9_]*)\s*:\s*[a-zA-Z0-9_]+\s*=\s*(-?\d+)\s*;"
+    )
+    return {m.group(1): int(m.group(2)) for m in pat.finditer(text)}
+
+
+def _parse_hew_const_ints(text: str, prefix: str) -> dict[str, int]:
+    """Extract integer constants matching `const PREFIX*: <ty> = <int>;`."""
+    pat = re.compile(
+        rf"\bconst\s+({re.escape(prefix)}[A-Z0-9_]*)\s*:\s*[a-zA-Z0-9_]+\s*=\s*(-?\d+)\s*;"
+    )
+    return {m.group(1): int(m.group(2)) for m in pat.finditer(text)}
+
+
+def _parse_rust_enum_variants(text: str, enum_name: str) -> list[tuple[str, int]]:
+    """Extract `Variant = N,` entries from a `pub enum <enum_name> { ... }`."""
+    m = re.search(
+        rf"\bpub\s+enum\s+{re.escape(enum_name)}\s*\{{(.*?)\n\}}", text, flags=re.S
+    )
+    if not m:
+        return []
+    body = re.sub(r"//[^\n]*", "", m.group(1))
+    return [
+        (vm.group(1), int(vm.group(2)))
+        for vm in re.finditer(r"\b([A-Z][A-Za-z0-9_]*)\s*=\s*(-?\d+)\s*,", body)
+    ]
+
+
+def _parse_hew_enum_variants(text: str, enum_name: str) -> list[str]:
+    """Extract declaration-order variant names from a Hew `pub enum <enum_name> { ... }`."""
+    m = re.search(
+        rf"\bpub\s+enum\s+{re.escape(enum_name)}\s*\{{(.*?)\n\}}", text, flags=re.S
+    )
+    if not m:
+        return []
+    body = re.sub(r"//[^\n]*", "", m.group(1))
+    return [vm.group(1) for vm in re.finditer(r"\b([A-Z][A-Za-z0-9_]*)\s*;", body)]
+
+
+def check_cross_lang_abi_tables(root: Path) -> list[str]:
+    """Verify manually mirrored Rust <-> Hew <-> C-header discriminant and constant tables."""
+    errors: list[str] = []
+
+    # 1. CrashKind: hew-runtime/src/internal/types.rs <-> std/failure.hew
+    rt_types = root / "hew-runtime/src/internal/types.rs"
+    std_fail = root / "std/failure.hew"
+    if rt_types.exists() and std_fail.exists():
+        rs_ck = _parse_rust_enum_variants(
+            rt_types.read_text(encoding="utf-8"), "CrashKind"
+        )
+        hw_ck = _parse_hew_enum_variants(
+            std_fail.read_text(encoding="utf-8"), "CrashKind"
+        )
+        if len(rs_ck) != len(hw_ck) or not rs_ck:
+            errors.append(
+                f"cross-lang-abi-tables: CrashKind count mismatch: Rust={len(rs_ck)} vs std/failure.hew={len(hw_ck)}"
+            )
+        else:
+            for idx, ((rs_name, disc), hw_name) in enumerate(zip(rs_ck, hw_ck)):
+                if disc != idx:
+                    errors.append(
+                        f"cross-lang-abi-tables: CrashKind::{rs_name} discriminant={disc}, expected {idx}"
+                    )
+                if idx > 0 and rs_name != hw_name:
+                    errors.append(
+                        f"cross-lang-abi-tables: CrashKind[{idx}] mismatch: Rust={rs_name} vs std/failure.hew={hw_name}"
+                    )
+
+    # 2. PartitionPolicy: hew-runtime/src/execution_context.rs <-> std/link_monitor.hew
+    rt_ec = root / "hew-runtime/src/execution_context.rs"
+    std_lm = root / "std/link_monitor.hew"
+    if rt_ec.exists() and std_lm.exists():
+        rs_pp = _parse_rust_enum_variants(
+            rt_ec.read_text(encoding="utf-8"), "PartitionPolicy"
+        )
+        lm_text = std_lm.read_text(encoding="utf-8")
+        hw_pp = _parse_hew_enum_variants(lm_text, "PartitionPolicy")
+        if [n for n, _ in rs_pp] != hw_pp or not rs_pp:
+            errors.append(
+                f"cross-lang-abi-tables: PartitionPolicy variants diverge: Rust={[n for n, _ in rs_pp]} vs std/link_monitor.hew={hw_pp}"
+            )
+        for name, disc in rs_pp:
+            if not re.search(
+                rf"PartitionPolicy\.{re.escape(name)}\s*=>\s*{disc}\b", lm_text
+            ):
+                errors.append(
+                    f"cross-lang-abi-tables: std/link_monitor.hew missing `PartitionPolicy.{name} => {disc}`"
+                )
+
+    # 3. HostStatus: hew-cabi/src/host_error.rs <-> hew-cabi/include/hew_host.h
+    rs_host = root / "hew-cabi/src/host_error.rs"
+    h_host = root / "hew-cabi/include/hew_host.h"
+    if rs_host.exists() and h_host.exists():
+        rs_hs = _parse_rust_enum_variants(
+            rs_host.read_text(encoding="utf-8"), "HostStatus"
+        )
+        h_text = h_host.read_text(encoding="utf-8")
+        c_macros = {
+            m.group(1): int(m.group(2))
+            for m in re.finditer(
+                r"^#define\s+(HEW_[A-Z0-9_]+)\s+INT32_C\((-?\d+)\)", h_text, re.M
+            )
+        }
+        for name, disc in rs_hs:
+            macro = "HEW_" + re.sub(r"(?<!^)([A-Z])", r"_\1", name).upper()
+            if c_macros.get(macro) != disc:
+                errors.append(
+                    f"cross-lang-abi-tables: HostStatus::{name}={disc} disagrees with hew_host.h `{macro}={c_macros.get(macro)}`"
+                )
+
+    # 4. WebSocket RECV_* & WS_* constants: hew-std/src/websocket.rs <-> std/net/websocket/websocket.hew
+    rs_ws = root / "hew-std/src/websocket.rs"
+    hw_ws = root / "std/net/websocket/websocket.hew"
+    if rs_ws.exists() and hw_ws.exists():
+        rs_text = rs_ws.read_text(encoding="utf-8")
+        hw_text = hw_ws.read_text(encoding="utf-8")
+        for prefix in ("RECV_", "WS_"):
+            rs_map = _parse_rust_const_ints(rs_text, prefix)
+            hw_map = _parse_hew_const_ints(hw_text, prefix)
+            for name, val in hw_map.items():
+                if rs_map.get(name) != val:
+                    errors.append(
+                        f"cross-lang-abi-tables: websocket.hew `{name}={val}` disagrees with hew-std/src/websocket.rs `{rs_map.get(name)}`"
+                    )
+
+    # 5. TLS_STATUS_* constants: hew-std/src/tls.rs <-> std/net/tls/tls.hew
+    rs_tls = root / "hew-std/src/tls.rs"
+    hw_tls = root / "std/net/tls/tls.hew"
+    if rs_tls.exists() and hw_tls.exists():
+        rs_map = _parse_rust_const_ints(
+            rs_tls.read_text(encoding="utf-8"), "TLS_STATUS_"
+        )
+        hw_map = _parse_hew_const_ints(
+            hw_tls.read_text(encoding="utf-8"), "TLS_STATUS_"
+        )
+        for name, val in hw_map.items():
+            if rs_map.get(name) != val:
+                errors.append(
+                    f"cross-lang-abi-tables: tls.hew `{name}={val}` disagrees with hew-std/src/tls.rs `{rs_map.get(name)}`"
+                )
+
+    # 6. IO_ERROR_KIND_* tags: hew-runtime/src/stream_error.rs <-> std/fs.hew
+    rs_se = root / "hew-runtime/src/stream_error.rs"
+    hw_fs = root / "std/fs.hew"
+    if rs_se.exists() and hw_fs.exists():
+        rs_io = _parse_rust_const_ints(
+            rs_se.read_text(encoding="utf-8"), "IO_ERROR_KIND_"
+        )
+        fs_text = hw_fs.read_text(encoding="utf-8")
+        fs_mapping = {
+            "IO_ERROR_KIND_NOT_FOUND": "IoError.NotFound",
+            "IO_ERROR_KIND_PERMISSION_DENIED": "IoError.PermissionDenied",
+            "IO_ERROR_KIND_ALREADY_EXISTS": "IoError.AlreadyExists",
+            "IO_ERROR_KIND_TIMED_OUT": "IoError.TimedOut",
+            "IO_ERROR_KIND_UNSUPPORTED": "IoError.Unsupported",
+            "IO_ERROR_KIND_CANCELLED": "IoError.Cancelled",
+        }
+        for const_name, variant in fs_mapping.items():
+            if const_name in rs_io:
+                expected_tag = rs_io[const_name]
+                if not re.search(
+                    rf"tag\s*==\s*{expected_tag}\s*\{{[^}}]*{re.escape(variant)}",
+                    fs_text,
+                    flags=re.S,
+                ):
+                    errors.append(
+                        f"cross-lang-abi-tables: std/fs.hew does not map tag {expected_tag} ({const_name}) to {variant}"
+                    )
+
+    return errors
+
+
+CHECKS = {
+    "crate-dag": check_crate_dag,
+    "workspace-versions": check_workspace_versions,
+    "system-lane-provenance": check_system_lane_provenance,
+    "stdlib-contract": check_stdlib_contract,
+    "shortcut-comments": check_shortcut_comments,
+    "doc-code-fidelity": check_doc_code_fidelity,
+    "cross-lang-abi-tables": check_cross_lang_abi_tables,
+}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--root",
+        type=Path,
+        default=ROOT,
+        help="Repository root to inspect (defaults to workspace root).",
+    )
+    parser.add_argument(
+        "--only",
+        action="append",
+        choices=sorted(CHECKS),
+        help="Run only the named check(s).",
+    )
+    args = parser.parse_args(argv)
+
+    selected = args.only or list(CHECKS)
+    all_errors: list[str] = []
+    for name in selected:
+        all_errors.extend(CHECKS[name](args.root.resolve()))
+
+    if all_errors:
+        for err in all_errors:
+            print(f"ERROR: {err}", file=sys.stderr)
+        print(
+            f"architecture-contracts: FAILED ({len(all_errors)} violation(s) across {len(selected)} check(s))",
+            file=sys.stderr,
+        )
+        return 1
+
+    print(f"architecture-contracts: PASS ({', '.join(selected)})")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

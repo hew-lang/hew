@@ -7,6 +7,10 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use hew_cabi::live::{
+    LiveModuleHookFn, RuntimeNewFn, SYMBOL_CODE_OWNER, SYMBOL_FINALIZE, SYMBOL_INITIALIZE,
+    SYMBOL_RUNTIME_NEW,
+};
 use libloading::{Library, Symbol};
 use object::{Object, ObjectSymbol};
 use serde::{Deserialize, Serialize};
@@ -146,7 +150,7 @@ struct Loaded {
     _runtime: Arc<Runtime>,
     lease: hew_cabi::code::HewCodeLease,
     retiring: Mutex<bool>,
-    finalize: Option<unsafe extern "C" fn()>,
+    finalize: Option<LiveModuleHookFn>,
     finalized: AtomicBool,
 }
 
@@ -291,8 +295,6 @@ impl NativeHost {
     /// Rejects incompatible code before opening it, runtime definitions, changed
     /// code, and platform loader failures.
     pub unsafe fn load(&self, path: &Path, manifest: &Manifest) -> Result<Generation> {
-        type RuntimeNew = unsafe extern "C" fn() -> *mut std::ffi::c_void;
-        type ModuleHook = unsafe extern "C" fn();
         if manifest.compiler != self.runtime.compiler
             || manifest.target != self.runtime.target
             || manifest.runtime_sha256 != self.runtime.sha256
@@ -324,8 +326,8 @@ impl NativeHost {
         // SAFETY: these are the runtime's fixed lifecycle entry points. Only
         // their addresses are compared; neither is called during preparation.
         let same_runtime = unsafe {
-            let host = self.runtime.library.get::<RuntimeNew>(b"hew_runtime_new")?;
-            let imported = library.get::<RuntimeNew>(b"hew_runtime_new")?;
+            let host = self.runtime_symbol::<RuntimeNewFn>(SYMBOL_RUNTIME_NEW.as_bytes())?;
+            let imported = library.get::<RuntimeNewFn>(SYMBOL_RUNTIME_NEW.as_bytes())?;
             std::ptr::fn_addr_eq(*host, *imported)
         };
         if !same_runtime {
@@ -334,10 +336,11 @@ impl NativeHost {
         // A platform loader may reuse an image even through a different path.
         // Its published owner is authoritative and must never be rebound.
         // SAFETY: the optional export is the compiler's fixed writable slot ABI.
-        let code_owner =
-            unsafe { library.get::<*mut hew_cabi::code::HewCodeLeaseSlot>(b"HewLiveCodeOwner") }
-                .ok()
-                .map(|symbol| *symbol);
+        let code_owner = unsafe {
+            library.get::<*mut hew_cabi::code::HewCodeLeaseSlot>(SYMBOL_CODE_OWNER.as_bytes())
+        }
+        .ok()
+        .map(|symbol| *symbol);
         if let Some(slot) = code_owner {
             // SAFETY: trusted compiler metadata remains valid with the library.
             let published = unsafe { (*slot).lease };
@@ -358,11 +361,11 @@ impl NativeHost {
             }
         }
         // SAFETY: these optional exports are the compiler's same-build metadata hooks.
-        let initialize = unsafe { library.get::<ModuleHook>(b"HewLiveInitialize") }
+        let initialize = unsafe { library.get::<LiveModuleHookFn>(SYMBOL_INITIALIZE.as_bytes()) }
             .ok()
             .map(|symbol| *symbol);
         // SAFETY: same explicit metadata hook ABI, invoked while the image is retained.
-        let finalize = unsafe { library.get::<ModuleHook>(b"HewLiveFinalize") }
+        let finalize = unsafe { library.get::<LiveModuleHookFn>(SYMBOL_FINALIZE.as_bytes()) }
             .ok()
             .map(|symbol| *symbol);
         let id = generations.next;

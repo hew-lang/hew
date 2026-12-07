@@ -43,8 +43,10 @@ that ASan reports on Linux.
 ## The boundary list
 
 `hew-runtime/src`, `hew-std/src` and `hew-cabi/src` contain no `libc::malloc`,
-`libc::realloc` or `libc::free` call site. Every allocation in those crates is
-managed: Hew allocates it and Hew releases it.
+`libc::calloc`, `libc::realloc` or `libc::free` call site. Every allocation in
+those crates is managed: Hew allocates it and Hew releases it. The ast-grep rule
+`rules/rust/hygiene/no-libc-allocator-in-runtime.yml` enforces this in
+`make structural-lint`.
 
 Two boundaries remain, and neither is an allocation the runtime makes.
 

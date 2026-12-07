@@ -148,57 +148,33 @@ pub(crate) fn frontend_options_for_check(options: &CompileOptions) -> FrontendOp
 }
 
 fn render_frontend_type_diagnostic(diagnostic: &FrontendDiagnostic, error: &hew_types::TypeError) {
-    // `channel.prefix()` is empty for User diagnostics; Limitation diagnostics
-    // gain the same `compiler limitation:` lead-in as HIR diagnostics.
-    let message = format!("{}{}", error.kind.channel().prefix(), error.message);
-    let (Some(source), Some(filename)) =
-        (diagnostic.source.as_deref(), diagnostic.filename.as_deref())
-    else {
-        let level = match error.severity {
-            hew_types::error::Severity::Warning => "warning",
-            hew_types::error::Severity::Error => "error",
-        };
-        crate::diagnostic::emit_plain_diagnostic_line(&format!("{level}: {message}"));
-        return;
-    };
-    let notes = error
-        .notes
-        .iter()
-        .enumerate()
-        .map(|(index, (span, message, _))| {
-            let (note_source, note_filename) = diagnostic
-                .note_sources
-                .get(index)
-                .and_then(Option::as_ref)
-                .map_or((source, filename), |(source, filename)| {
-                    (source.as_ref(), filename.as_str())
-                });
-            crate::diagnostic::DiagnosticNote {
-                source: note_source,
-                filename: note_filename,
-                span,
-                message,
-            }
-        })
-        .collect::<Vec<_>>();
-    match error.severity {
-        hew_types::error::Severity::Warning => crate::diagnostic::render_warning(
-            source,
-            filename,
-            &error.span,
-            &message,
-            &notes,
-            &error.suggestions,
-        ),
-        hew_types::error::Severity::Error => crate::diagnostic::render_diagnostic(
-            source,
-            filename,
-            &error.span,
-            &message,
-            &notes,
-            &error.suggestions,
-        ),
-    }
+    let source_context = diagnostic
+        .source
+        .as_deref()
+        .zip(diagnostic.filename.as_deref());
+    let notes = source_context.map_or_else(Vec::new, |(source, filename)| {
+        error
+            .notes
+            .iter()
+            .enumerate()
+            .map(|(index, (span, message, _))| {
+                let (note_source, note_filename) = diagnostic
+                    .note_sources
+                    .get(index)
+                    .and_then(Option::as_ref)
+                    .map_or((source, filename), |(source, filename)| {
+                        (source.as_ref(), filename.as_str())
+                    });
+                crate::diagnostic::DiagnosticNote {
+                    source: note_source,
+                    filename: note_filename,
+                    span,
+                    message,
+                }
+            })
+            .collect()
+    });
+    crate::diagnostic::render_type_diagnostic(source_context, error, &notes);
 }
 
 /// Render every frontend diagnostic and return the worst channel among them

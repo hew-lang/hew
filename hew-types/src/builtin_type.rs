@@ -492,21 +492,28 @@ impl BuiltinType {
         }
     }
 
-    /// Whether this is a stdlib declaration whose ABI identity is known to the
-    /// compiler but whose lexical authority and field/variant layout remain
-    /// source-owned.  Such a type is never admitted by its bare catalog name:
-    /// a named/glob/aliased import must publish that spelling, or the program
-    /// must use the imported owner's qualified spelling.  The no-search-path
-    /// inline-test bootstrap is the sole prelude exception.
     /// Whether this builtin's value class is the aggregate rule over its own
-    /// std declaration rather than a flat row. Such a builtin only has facts
-    /// under its canonical source identity, so a bare spelling fails closed.
-    /// Paired with the matching arm in `value_class::classify`.
+    /// std declaration rather than a flat row.
+    ///
+    /// This is the single authority consulted by `value_class::classify`.
+    /// Cursor records (`VecIter`, `HashMapIter`) and owned lifecycle records
+    /// (`CrashInfo`, `CrashNotification`) take their class and clone strategy
+    /// from their declared fields, so a bare spelling without a declaration
+    /// fails closed.
     #[must_use]
     pub const fn classifies_by_declaration(self) -> bool {
-        matches!(self, Self::CrashInfo | Self::CrashNotification)
+        matches!(
+            self,
+            Self::VecIter | Self::HashMapIter | Self::CrashInfo | Self::CrashNotification
+        )
     }
 
+    /// Whether this is a stdlib declaration whose ABI identity is known to the
+    /// compiler but whose lexical authority and field/variant layout remain
+    /// source-owned. Such a type is never admitted by its bare catalogue name:
+    /// a named/glob/aliased import must publish that spelling, or the program
+    /// must use the imported owner's qualified spelling. The no-search-path
+    /// inline-test bootstrap is the sole prelude exception.
     #[must_use]
     pub const fn requires_source_import(self) -> bool {
         matches!(

@@ -3,22 +3,18 @@
 use std::ffi::{c_void, CStr};
 use std::ptr;
 
-use hew_cabi::{host_error::HewError, live::HewLiveSession};
+use hew_cabi::host_error::HewError;
+use hew_cabi::live::{
+    HewLiveSession, HostErrorReleaseFn, LiveEntryFn, LiveSlotInitializedFn, LiveSlotLeafCountFn,
+    LiveSlotLeafFn, LiveSlotReleaseFn, LiveSlotRevisionFn, RuntimeNewFn, RuntimeReleaseFn,
+    SYMBOL_HOST_ERROR_RELEASE, SYMBOL_RUNTIME_NEW, SYMBOL_RUNTIME_RELEASE, SYMBOL_SLOT_INITIALIZED,
+    SYMBOL_SLOT_LEAF, SYMBOL_SLOT_LEAF_COUNT, SYMBOL_SLOT_RELEASE, SYMBOL_SLOT_REVISION,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::native::{Generation, NativeHost};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
-type RuntimeNew = unsafe extern "C" fn() -> *mut c_void;
-type RuntimeRelease = unsafe extern "C" fn(*mut c_void);
-type SlotInitialized = unsafe extern "C" fn(*const HewLiveSession, usize) -> bool;
-type SlotRevision = unsafe extern "C" fn(*const HewLiveSession, usize) -> u64;
-type SlotLeafCount = unsafe extern "C" fn(*const HewLiveSession, usize) -> usize;
-type SlotLeaf =
-    unsafe extern "C" fn(*const HewLiveSession, usize, usize, *mut usize, *mut bool) -> *const u32;
-type SlotRelease = unsafe extern "C" fn(*mut HewLiveSession, usize, *mut *mut HewError) -> i32;
-type ErrorRelease = unsafe extern "C" fn(*mut HewError);
-type Entry = unsafe extern "C" fn(*mut HewLiveSession, *mut *mut HewError) -> i32;
 
 /// A copied diagnostic; its runtime-owned error has already been released.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,13 +41,13 @@ pub struct Execution {
 
 #[derive(Debug)]
 struct RuntimeApi {
-    release: RuntimeRelease,
-    initialized: SlotInitialized,
-    revision: SlotRevision,
-    leaf_count: SlotLeafCount,
-    leaf: SlotLeaf,
-    release_slot: SlotRelease,
-    release_error: ErrorRelease,
+    release: RuntimeReleaseFn,
+    initialized: LiveSlotInitializedFn,
+    revision: LiveSlotRevisionFn,
+    leaf_count: LiveSlotLeafCountFn,
+    leaf: LiveSlotLeafFn,
+    release_slot: LiveSlotReleaseFn,
+    release_error: HostErrorReleaseFn,
 }
 
 /// Persistent places in a process that imports one shared Hew runtime.
@@ -77,15 +73,15 @@ impl NativeSession {
         // Resolve every function before acquiring a runtime lifetime token.
         let (new, api) = unsafe {
             (
-                *host.runtime_symbol::<RuntimeNew>(b"hew_runtime_new")?,
+                *host.runtime_symbol::<RuntimeNewFn>(SYMBOL_RUNTIME_NEW.as_bytes())?,
                 RuntimeApi {
-                    release: *host.runtime_symbol(b"hew_runtime_release")?,
-                    initialized: *host.runtime_symbol(b"hew_live_slot_initialized")?,
-                    revision: *host.runtime_symbol(b"hew_live_slot_revision")?,
-                    leaf_count: *host.runtime_symbol(b"hew_live_slot_leaf_count")?,
-                    leaf: *host.runtime_symbol(b"hew_live_slot_leaf")?,
-                    release_slot: *host.runtime_symbol(b"hew_live_slot_release")?,
-                    release_error: *host.runtime_symbol(b"hew_host_error_release")?,
+                    release: *host.runtime_symbol(SYMBOL_RUNTIME_RELEASE.as_bytes())?,
+                    initialized: *host.runtime_symbol(SYMBOL_SLOT_INITIALIZED.as_bytes())?,
+                    revision: *host.runtime_symbol(SYMBOL_SLOT_REVISION.as_bytes())?,
+                    leaf_count: *host.runtime_symbol(SYMBOL_SLOT_LEAF_COUNT.as_bytes())?,
+                    leaf: *host.runtime_symbol(SYMBOL_SLOT_LEAF.as_bytes())?,
+                    release_slot: *host.runtime_symbol(SYMBOL_SLOT_RELEASE.as_bytes())?,
+                    release_error: *host.runtime_symbol(SYMBOL_HOST_ERROR_RELEASE.as_bytes())?,
                 },
             )
         };
@@ -111,7 +107,7 @@ impl NativeSession {
     ///
     /// # Safety
     /// The entry must be a compiler-generated live submission with exactly the
-    /// `Entry` ABI, prepared with executable-provenance tracking. Its retained
+    /// [`LiveEntryFn`] ABI, prepared with executable-provenance tracking. Its retained
     /// parameter types and slot indices must match this session's prior receipts.
     /// Code must not retain or concurrently access the borrowed session context.
     ///
@@ -132,7 +128,7 @@ impl NativeSession {
         }
         // Resolve the entry before changing the session's storage bound.
         // SAFETY: the caller establishes the compiler-generated entry's ABI.
-        let entry = unsafe { generation.symbol::<Entry>(entry.to_bytes_with_nul())? };
+        let entry = unsafe { generation.symbol::<LiveEntryFn>(entry.to_bytes_with_nul())? };
         self.slots.try_reserve(slot_count - self.slots.len())?;
         self.slots.resize(slot_count, ptr::null_mut());
         let mut context = self.context();

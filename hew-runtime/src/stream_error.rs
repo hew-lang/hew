@@ -26,13 +26,27 @@
 use hew_cabi::string::{string_from_str, HewString};
 use std::cell::RefCell;
 
-thread_local! {
-    static LAST_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
+struct LastStreamError {
+    message: Option<String>,
     /// OS errno associated with the last error, or 0 when not set.
-    static LAST_ERRNO: RefCell<i32> = const { RefCell::new(0) };
+    errno: i32,
     /// Canonical, platform-independent error-kind tag for the last error, or
     /// 0 (`IO_ERROR_KIND_UNCLASSIFIED`) when not set. See [`io_error_kind_tag`].
-    static LAST_ERROR_KIND: RefCell<i32> = const { RefCell::new(0) };
+    kind: i32,
+}
+
+impl LastStreamError {
+    const fn empty() -> Self {
+        Self {
+            message: None,
+            errno: 0,
+            kind: IO_ERROR_KIND_UNCLASSIFIED,
+        }
+    }
+}
+
+thread_local! {
+    static LAST_STREAM_ERROR: RefCell<LastStreamError> = const { RefCell::new(LastStreamError::empty()) };
     /// Bytes of the item a timed-out write committed to the OS before its
     /// deadline, or 0.
     static LAST_WRITE_COMMITTED: RefCell<i64> = const { RefCell::new(0) };
@@ -189,9 +203,13 @@ pub extern "C" fn hew_errno_kind(errno: i32) -> i32 {
 /// Store an error message for the current thread. Retrievable via
 /// [`hew_stream_last_error`]. The associated errno and error-kind are cleared.
 pub fn set_last_error(msg: String) {
-    LAST_ERROR.with(|e| *e.borrow_mut() = Some(msg));
-    LAST_ERRNO.with(|e| *e.borrow_mut() = 0);
-    LAST_ERROR_KIND.with(|k| *k.borrow_mut() = 0);
+    LAST_STREAM_ERROR.with(|slot| {
+        *slot.borrow_mut() = LastStreamError {
+            message: Some(msg),
+            errno: 0,
+            kind: IO_ERROR_KIND_UNCLASSIFIED,
+        };
+    });
 }
 
 /// Store an error message together with its OS errno for the current thread.
@@ -200,9 +218,13 @@ pub fn set_last_error(msg: String) {
 /// The canonical error-kind is reset to unclassified: callers on this path do
 /// not have a Rust `io::Error` in scope, so the consumer maps the raw errno.
 pub fn set_last_error_with_errno(msg: String, errno: i32) {
-    LAST_ERROR.with(|e| *e.borrow_mut() = Some(msg));
-    LAST_ERRNO.with(|e| *e.borrow_mut() = errno);
-    LAST_ERROR_KIND.with(|k| *k.borrow_mut() = 0);
+    LAST_STREAM_ERROR.with(|slot| {
+        *slot.borrow_mut() = LastStreamError {
+            message: Some(msg),
+            errno,
+            kind: IO_ERROR_KIND_UNCLASSIFIED,
+        };
+    });
 }
 
 /// Store an error message together with its OS errno *and* its canonical,
@@ -215,25 +237,47 @@ pub fn set_last_error_with_errno(msg: String, errno: i32) {
 /// so the raw platform code is preserved while classification stays correct
 /// across platforms whose errno spaces diverge.
 pub fn set_last_error_with_errno_and_kind(msg: String, errno: i32, kind: i32) {
-    LAST_ERROR.with(|e| *e.borrow_mut() = Some(msg));
-    LAST_ERRNO.with(|e| *e.borrow_mut() = errno);
-    LAST_ERROR_KIND.with(|k| *k.borrow_mut() = kind);
+    LAST_STREAM_ERROR.with(|slot| {
+        *slot.borrow_mut() = LastStreamError {
+            message: Some(msg),
+            errno,
+            kind,
+        };
+    });
 }
 
 /// Whether the current thread has a stream/sink error, even with an empty
 /// message and no OS errno. This Boolean probe does not consume any metadata.
 #[no_mangle]
 pub extern "C" fn hew_stream_has_error() -> bool {
-    LAST_ERROR.with(|error| error.borrow().is_some())
+    LAST_STREAM_ERROR.with(|slot| slot.borrow().message.is_some())
 }
 
 /// Take and clear the last error, if any. Also clears the associated errno and
 /// error-kind.
 #[must_use]
 pub fn take_last_error() -> Option<String> {
-    LAST_ERRNO.with(|e| *e.borrow_mut() = 0);
-    LAST_ERROR_KIND.with(|k| *k.borrow_mut() = 0);
-    LAST_ERROR.with(|e| e.borrow_mut().take())
+    LAST_STREAM_ERROR.with(|slot| {
+        let mut state = slot.borrow_mut();
+        state.errno = 0;
+        state.kind = IO_ERROR_KIND_UNCLASSIFIED;
+        state.message.take()
+    })
+}
+
+/// Atomically take and clear both the canonical error-kind tag and OS errno.
+///
+/// Prefer this helper in Rust callers that need both values so call order
+/// cannot accidentally clear the error-kind tag before reading it. Leaves any
+/// stored message intact for [`take_last_error`].
+#[must_use]
+pub fn take_last_error_kind_and_errno() -> (i32, i32) {
+    LAST_STREAM_ERROR.with(|slot| {
+        let mut state = slot.borrow_mut();
+        let kind = std::mem::replace(&mut state.kind, IO_ERROR_KIND_UNCLASSIFIED);
+        let errno = std::mem::replace(&mut state.errno, 0);
+        (kind, errno)
+    })
 }
 
 /// Take and clear the last errno, if any. Returns 0 when none was set.
@@ -243,26 +287,20 @@ pub fn take_last_error() -> Option<String> {
 /// parked for an unrelated later read.
 #[must_use]
 pub fn take_last_errno() -> i32 {
-    LAST_ERROR_KIND.with(|k| *k.borrow_mut() = 0);
-    LAST_ERRNO.with(|e| {
-        let v = *e.borrow();
-        *e.borrow_mut() = 0;
-        v
-    })
+    take_last_error_kind_and_errno().1
 }
 
 /// Take and clear the canonical error-kind tag, if any. Returns
 /// [`IO_ERROR_KIND_UNCLASSIFIED`] when none was set.
 ///
-/// Consumers MUST read this before [`take_last_errno`] / [`hew_stream_last_errno`],
-/// which clear the tag as errno metadata.
+/// Rust callers that also read the errno should prefer
+/// [`take_last_error_kind_and_errno`]. C ABI consumers MUST call
+/// [`hew_stream_last_error_kind`] before [`hew_stream_last_errno`], which
+/// clears the tag as errno metadata.
 #[must_use]
 pub fn take_last_error_kind() -> i32 {
-    LAST_ERROR_KIND.with(|k| {
-        let v = *k.borrow();
-        *k.borrow_mut() = 0;
-        v
-    })
+    LAST_STREAM_ERROR
+        .with(|slot| std::mem::replace(&mut slot.borrow_mut().kind, IO_ERROR_KIND_UNCLASSIFIED))
 }
 
 /// Reconstruct an owned `String` from a borrowed byte range. A null pointer or
@@ -725,5 +763,55 @@ mod tests {
         }
         // Error was consumed; a second call must return null.
         assert!(hew_stream_last_error().is_null());
+    }
+
+    #[test]
+    fn take_last_error_kind_and_errno_reads_and_clears_both_preserving_message() {
+        let _ = take_last_error();
+        set_last_error_with_errno_and_kind(
+            "permission denied".to_string(),
+            13,
+            IO_ERROR_KIND_PERMISSION_DENIED,
+        );
+        assert_eq!(
+            take_last_error_kind_and_errno(),
+            (IO_ERROR_KIND_PERMISSION_DENIED, 13)
+        );
+        assert_eq!(
+            take_last_error_kind_and_errno(),
+            (IO_ERROR_KIND_UNCLASSIFIED, 0)
+        );
+        assert!(hew_stream_has_error());
+        assert_eq!(take_last_error().as_deref(), Some("permission denied"));
+    }
+
+    #[test]
+    fn hew_stream_last_errno_before_kind_clears_kind_via_c_abi() {
+        let _ = take_last_error();
+        set_last_error_with_errno_and_kind("timed out".to_string(), 110, IO_ERROR_KIND_TIMED_OUT);
+        // C ABI callers that read errno first clear the paired kind metadata.
+        assert_eq!(hew_stream_last_errno(), 110);
+        assert_eq!(hew_stream_last_error_kind(), IO_ERROR_KIND_UNCLASSIFIED);
+        let _ = take_last_error();
+    }
+
+    #[test]
+    fn io_error_kind_tags_are_contiguous_and_distinct() {
+        let tags = [
+            IO_ERROR_KIND_UNCLASSIFIED,
+            IO_ERROR_KIND_NOT_FOUND,
+            IO_ERROR_KIND_PERMISSION_DENIED,
+            IO_ERROR_KIND_ALREADY_EXISTS,
+            IO_ERROR_KIND_TIMED_OUT,
+            IO_ERROR_KIND_CONNECTION_CLOSED,
+            IO_ERROR_KIND_UNSUPPORTED,
+            IO_ERROR_KIND_CANCELLED,
+            IO_ERROR_KIND_CONNECTION_REFUSED,
+            IO_ERROR_KIND_ADDRESS_IN_USE,
+            IO_ERROR_KIND_ADDRESS_NOT_AVAILABLE,
+        ];
+        for (expected, actual) in tags.into_iter().enumerate() {
+            assert_eq!(actual, i32::try_from(expected).unwrap());
+        }
     }
 }

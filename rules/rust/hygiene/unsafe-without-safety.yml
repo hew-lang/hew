@@ -1,7 +1,7 @@
 id: unsafe-without-safety
 language: rust
 severity: warning
-message: "`unsafe` block lacks a `// SAFETY:` justification — document why the invariants hold on the line directly above the block (CLAUDE.md §1 Drop Safety / repo unsafe convention)."
+message: "`unsafe` block lacks a `// SAFETY:` justification — document why the invariants hold on the line directly above the block (docs/internal/engineering-invariants.md)."
 note: |
   The repo convention is that every `unsafe { … }` block carries a `// SAFETY: <why>`
   line comment on the line immediately above it (or above the enclosing statement, e.g.
@@ -10,14 +10,14 @@ note: |
   To clear a hit, add a `// SAFETY:` comment stating the invariant the caller/site
   upholds. Severity is `warning`: these are debt to backfill, not a build gate.
 files:
-  - 'hew-*/src/**'
+  - "hew-*/src/**"
 ignores:
-  - '**/tests/**'
-  - '**/test/**'
-  - '**/*_test.rs'
-  - '**/*_tests.rs'
-  - '**/tests.rs'
-  - '**/benches/**'
+  - "**/tests/**"
+  - "**/test/**"
+  - "**/*_test.rs"
+  - "**/*_tests.rs"
+  - "**/tests.rs"
+  - "**/benches/**"
 rule:
   kind: unsafe_block
   not:
@@ -30,7 +30,7 @@ rule:
       # an *earlier statement* cannot leak forward and suppress a genuine gap.
       - follows:
           kind: line_comment
-          regex: 'SAFETY'
+          regex: "SAFETY"
           stopBy:
             not:
               any:
@@ -42,7 +42,7 @@ rule:
           stopBy: end
           follows:
             kind: line_comment
-            regex: 'SAFETY'
+            regex: "SAFETY"
             stopBy:
               not:
                 any:
@@ -57,11 +57,11 @@ rule:
       # depth inside the block; a block with no SAFETY anywhere inside is still flagged.
       - has:
           kind: block_comment
-          regex: 'SAFETY'
+          regex: "SAFETY"
           stopBy: end
       - has:
           kind: line_comment
-          regex: 'SAFETY'
+          regex: "SAFETY"
           stopBy: end
       # (C) inline `#[cfg(test)]` / `#[cfg(all(test, …))]` modules that the `ignores`
       # globs miss — test code follows a relaxed unsafe convention and is out of scope.

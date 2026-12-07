@@ -3,6 +3,9 @@
 This repo uses Conventional Commits with a strict house style for voice.
 The goal is a history that scans cleanly, reads consistently, and explains
 behavioural intent before implementation detail.
+`scripts/check-commit-msg.py` enforces the header grammar, 72-character limit,
+imperative lead verb, and public-history hygiene rules (no personal paths,
+`.claude/` references, or AI attribution).
 
 ## Required Header Shape
 

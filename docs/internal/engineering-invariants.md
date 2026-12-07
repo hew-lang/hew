@@ -134,6 +134,8 @@ specifications.
 
 ## Shortcut comments say why, when and the real fix
 
-A deliberate shortcut (a `SHIM`, `TRANSITION`, `WHY:` or `TODO` comment) states
-why it exists, when it becomes obsolete, and what the real fix is. Nothing
-enforces this; keep the comment honest and delete it with the shortcut.
+A deliberate shortcut (a `SHIM:` or `TRANSITION:` comment) states `WHY` it
+exists, `WHEN` it becomes obsolete, and `WHAT` the real fix is.
+`make architecture-contracts` (`scripts/check-architecture-contracts.py --only shortcut-comments`)
+enforces those three clauses on every `// SHIM:` and `// TRANSITION:` block in
+`hew-*/src/`; delete the comment with the shortcut.

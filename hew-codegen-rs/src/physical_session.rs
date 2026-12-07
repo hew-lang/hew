@@ -46,7 +46,7 @@ pub(super) fn allocate_slot<'ctx>(
     let usize_ty = module.ctx.ptr_sized_int_type(module.target_data, None);
     let prepare = get_or_declare_external(
         &module.llvm,
-        "hew_live_slot_storage",
+        hew_cabi::live::SYMBOL_SLOT_STORAGE,
         pointer.fn_type(&[pointer.into(), usize_ty.into(), pointer.into()], false),
     )?;
     Ok(suspend::call_value(
@@ -67,6 +67,23 @@ pub(super) fn allocate_slot<'ctx>(
     .into_pointer_value())
 }
 
+fn live_leaf_type<'ctx>(
+    ctx: &'ctx Context,
+    target_data: &TargetData,
+) -> inkwell::types::StructType<'ctx> {
+    let pointer = ctx.ptr_type(AddressSpace::default());
+    let usize_ty = ctx.ptr_sized_int_type(target_data, None);
+    ctx.struct_type(
+        &[
+            pointer.into(),
+            pointer.into(),
+            pointer.into(),
+            usize_ty.into(),
+        ],
+        false,
+    )
+}
+
 /// Register MIR's exact content partition and borrow its persistent leaf bits.
 pub(super) fn register_leaves<'ctx>(
     module: &ModuleEmitter<'ctx, '_>,
@@ -84,15 +101,7 @@ pub(super) fn register_leaves<'ctx>(
     })?;
     let pointer = module.ctx.ptr_type(AddressSpace::default());
     let usize_ty = module.ctx.ptr_sized_int_type(module.target_data, None);
-    let leaf_ty = module.ctx.struct_type(
-        &[
-            pointer.into(),
-            pointer.into(),
-            pointer.into(),
-            usize_ty.into(),
-        ],
-        false,
-    );
+    let leaf_ty = live_leaf_type(module.ctx, module.target_data);
     let count = u32::try_from(partition.leaves.len())
         .map_err(|_| CodegenError::FailClosed("session leaf count exceeds u32".into()))?;
     let table_ty = leaf_ty.array_type(count);
@@ -159,7 +168,7 @@ pub(super) fn register_leaves<'ctx>(
     }
     let register = get_or_declare_external(
         &module.llvm,
-        "hew_live_slot_register",
+        hew_cabi::live::SYMBOL_SLOT_REGISTER,
         pointer.fn_type(
             &[
                 pointer.into(),
@@ -213,7 +222,7 @@ impl FunctionEmitter<'_, '_> {
         let usize_ty = self.ctx.ptr_sized_int_type(self.target_data, None);
         let publish = get_or_declare_external(
             self.llvm,
-            "hew_live_slot_changed",
+            hew_cabi::live::SYMBOL_SLOT_CHANGED,
             self.ctx
                 .void_type()
                 .fn_type(&[pointer.into(), usize_ty.into()], false),
@@ -229,5 +238,55 @@ impl FunctionEmitter<'_, '_> {
             )
             .llvm_ctx("publish session binding ownership")?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod abi_tests {
+    use super::super::{c_mirror_mismatch, field_size, host_target_data};
+    use super::*;
+    use hew_cabi::live::HewLiveLeaf;
+    use std::mem::{align_of, offset_of, size_of};
+
+    #[test]
+    fn live_leaf_matches_the_cabi_layout() {
+        let ctx = Context::create();
+        let target = host_target_data();
+        let mirror = live_leaf_type(&ctx, &target);
+        let fields = [
+            (
+                offset_of!(HewLiveLeaf, storage),
+                field_size(|leaf: &HewLiveLeaf| &leaf.storage),
+            ),
+            (
+                offset_of!(HewLiveLeaf, layout),
+                field_size(|leaf: &HewLiveLeaf| &leaf.layout),
+            ),
+            (
+                offset_of!(HewLiveLeaf, path),
+                field_size(|leaf: &HewLiveLeaf| &leaf.path),
+            ),
+            (
+                offset_of!(HewLiveLeaf, path_len),
+                field_size(|leaf: &HewLiveLeaf| &leaf.path_len),
+            ),
+        ];
+        assert_eq!(
+            c_mirror_mismatch(
+                mirror,
+                &fields,
+                size_of::<HewLiveLeaf>(),
+                align_of::<HewLiveLeaf>(),
+            ),
+            None
+        );
+        let truncated = ctx.struct_type(&mirror.get_field_types()[..3], false);
+        assert!(c_mirror_mismatch(
+            truncated,
+            &fields,
+            size_of::<HewLiveLeaf>(),
+            align_of::<HewLiveLeaf>(),
+        )
+        .is_some());
     }
 }

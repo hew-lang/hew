@@ -31,7 +31,10 @@ pub use diagnostics::{
     SourceSnapshot,
 };
 pub use frontend_options::{FrontendOptions, HostAdmission};
-pub use manifest::{compiler_supports, COMPILER_VERSION};
+pub use manifest::{
+    compiler_supports, default_edition, validate_manifest_text, DepSpec, DepTable,
+    COMPILER_VERSION, DEFAULT_EDITION, SUPPORTED_EDITIONS,
+};
 pub use module_graph::{attach_prelude_std_modules, build_module_graph, inject_implicit_imports};
 pub use module_loader::{
     module_membership, resolve_module_import, ImportResolutionContext, ResolvedImport,

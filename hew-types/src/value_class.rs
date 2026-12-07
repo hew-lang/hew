@@ -844,6 +844,19 @@ fn classify_uncached(
             head: head @ crate::TypeHead::Builtin(builtin),
             args,
             ..
+        } if builtin.classifies_by_declaration() => {
+            // Cursor records (`VecIter`, `HashMapIter`) and owned lifecycle
+            // records (`CrashInfo`, `CrashNotification`) take their class and
+            // clone strategy from their std declarations' own fields.
+            // `HashMapIter<K, V>`, for example, holds two snapshot `Vec`s and a
+            // `BitCopy` index rather than being a collection of `K` and `V`, so
+            // its heap fields must clone field-wise however cheap the elements are.
+            classify_declaration(head, args, decls, walk)?
+        }
+        ResolvedTy::Named {
+            head: crate::TypeHead::Builtin(builtin),
+            args,
+            ..
         } => match builtin {
             // A pool view carries its owning supervisor's handle, so copying
             // it shares that handle exactly as an actor value does.
@@ -898,15 +911,12 @@ fn classify_uncached(
             BuiltinType::Vec | BuiltinType::HashMap | BuiltinType::HashSet => {
                 collection_facts(&classify_all(args, decls, walk)?)
             }
-            // Both cursor records take their std declaration's own fields.
-            // `HashMapIter<K, V>` is a record of two snapshot `Vec`s and a
-            // `BitCopy` index, not a collection of `K` and `V`: reading it as
-            // one gives `HashMapIter<i64, i64>` a `DeepCopy` clone that physical
-            // MIR cannot realize, because the record's heap fields must be
-            // cloned field-wise however cheap their elements are.
-            BuiltinType::VecIter | BuiltinType::HashMapIter
-            | BuiltinType::CrashInfo | BuiltinType::CrashNotification => {
-                classify_declaration(head, args, decls, walk)?
+            // Routed through the `BuiltinType::classifies_by_declaration` arm above.
+            BuiltinType::VecIter
+            | BuiltinType::HashMapIter
+            | BuiltinType::CrashInfo
+            | BuiltinType::CrashNotification => {
+                unreachable!("builtin with classifies_by_declaration() must route above")
             }
             BuiltinType::JsonValue | BuiltinType::YamlValue | BuiltinType::TomlValue => {
                 (ValueClass::CowValue, CloneKind::DeepCopy)
@@ -1309,5 +1319,72 @@ mod graph_tests {
             Ok((ValueClass::CowValue, CloneKind::FieldWise))
         );
         assert_eq!(*declarations.reads.borrow(), reads);
+    }
+
+    #[test]
+    fn builtin_classifies_by_declaration_matches_value_class() {
+        struct SingleBuiltinDecl {
+            builtin: BuiltinType,
+            id: crate::NominalId,
+            declared: DeclaredType,
+        }
+        impl ClassDeclarations for SingleBuiltinDecl {
+            fn declared_type(&self, id: crate::NominalId) -> Option<Cow<'_, DeclaredType>> {
+                (id == self.id).then_some(Cow::Borrowed(&self.declared))
+            }
+            fn builtin_declaration(&self, builtin: BuiltinType) -> Option<crate::NominalId> {
+                (builtin == self.builtin).then_some(self.id)
+            }
+        }
+
+        let empty = BTreeMap::new();
+        let empty_ctx = ClassContext::new(&empty);
+        let mut defs = crate::DefTable::new();
+
+        for info in crate::builtin_type::builtin_types() {
+            let args = vec![ResolvedTy::I64; info.arity];
+            let ty = ResolvedTy::named_builtin(info.kind, args);
+            let result = classify_ty(&ty, &empty_ctx);
+
+            if info.kind.classifies_by_declaration() {
+                assert!(
+                    matches!(result, Err(ClassError::UnknownDeclaration { .. })),
+                    "{:?} has classifies_by_declaration() == true and must fail closed without a declaration, got {result:?}",
+                    info.kind
+                );
+
+                let id = defs.mint_nominal_for_test(info.canonical_name);
+                let type_params = (0..info.arity)
+                    .map(|index| {
+                        crate::ParamHead::new(
+                            crate::TypeParamId::new(id.declaration(), index),
+                            hew_parser::ast::Symbol::intern(&format!("T{index}")),
+                        )
+                    })
+                    .collect();
+                let decls = SingleBuiltinDecl {
+                    builtin: info.kind,
+                    id,
+                    declared: DeclaredType {
+                        builtin: Some(info.kind),
+                        type_params,
+                        members: vec![ResolvedTy::String],
+                        ..DeclaredType::default()
+                    },
+                };
+                assert_eq!(
+                    classify_ty(&ty, &ClassContext::new(&decls)),
+                    Ok((ValueClass::CowValue, CloneKind::FieldWise)),
+                    "{:?} must derive its value class from its declaration members",
+                    info.kind
+                );
+            } else {
+                assert!(
+                    !matches!(result, Err(ClassError::UnknownDeclaration { .. })),
+                    "{:?} has classifies_by_declaration() == false and must not require a declaration, got {result:?}",
+                    info.kind
+                );
+            }
+        }
     }
 }

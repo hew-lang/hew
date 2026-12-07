@@ -57,7 +57,7 @@ diagnostic array and the textual dump goes to stderr.
 
 ## 2. Actor Lifecycle State Machine
 
-Governs the lifecycle of each actor instance within the runtime scheduler. Defined in `hew-runtime/src/actor.rs` as `HewActorState`. This is distinct from the per-task state machine (§4.1 in the spec).
+Governs the lifecycle of each actor instance within the runtime scheduler. Defined in `hew-runtime/src/actor/mod.rs` as `HewActorState`. This is distinct from the per-task state machine (§4.1 in the spec).
 
 ```mermaid
 stateDiagram-v2
@@ -171,8 +171,8 @@ block-beta
         wire["envelope.rs<br/>CBOR EnvelopeFrame<br/>ControlFrame"]
         transport["transport.rs<br/>HewTransportOps vtable<br/>Protected channels"]
         connection["connection.rs<br/>Connection Manager<br/>MAX_CONNS=64"]
-        hew_node["hew_node.rs<br/>HewNode<br/>HewRegistry"]
-        remote_sup["remote_sup.rs<br/>Remote Supervisor"]
+        hew_node["hew_node/mod.rs<br/>HewNode<br/>HewRegistry"]
+        remote_sup["hew_node/monitor_link.rs<br/>Cross-node Monitor & Link"]
     end
 
     block:L4["<b>L4: Async & Timers</b>"]
@@ -185,9 +185,9 @@ block-beta
 
     block:L3["<b>L3: Actors & Supervision</b>"]
         columns 3
-        actor["actor.rs<br/>HewActor<br/>HewActorState (6 states)"]
+        actor["actor/mod.rs<br/>HewActor<br/>HewActorState (6 states)"]
         actor_group["actor_group.rs<br/>Actor Groups"]
-        supervisor["supervisor.rs<br/>HewChildSpec<br/>OneForOne/OneForAll/RestForOne"]
+        supervisor["supervisor/mod.rs<br/>HewChildSpec<br/>OneForOne/OneForAll/RestForOne"]
     end
 
     block:L2["<b>L2: Scheduling & Messaging</b>"]
@@ -223,9 +223,9 @@ block-beta
 
 | Constant                 | Value  | Source         |
 | ------------------------ | ------ | -------------- |
-| `HEW_MSG_BUDGET`         | 256    | `actor.rs`     |
+| `HEW_MSG_BUDGET`         | 256    | `actor/mod.rs` |
 | `SAFEPOINT_BUDGET` | 4000 | `hew-sir` |
-| `HEW_MAX_WORKERS`        | 256    | `actor.rs`     |
+| `HEW_MAX_WORKERS`        | 256    | `actor/mod.rs` |
 | `MAX_CONNS`              | 64     | `transport.rs` |
 | `MAX_FRAME_SIZE`         | 16 MiB | `transport.rs` |
 | `PARK_TIMEOUT`           | 10 ms  | `scheduler.rs` |
@@ -235,7 +235,7 @@ block-beta
 ## 5. Distributed Node State Machine
 
 Governs the lifecycle of a `HewNode` in distributed mode
-(`hew-runtime/src/hew_node.rs`). Each node has a key-derived 128-bit `NodeId`, a
+(`hew-runtime/src/hew_node/mod.rs`). Each node has a key-derived 128-bit `NodeId`, a
 durable session incarnation, a receiver-local route slot, a bound address, and
 a transport vtable.
 
@@ -306,12 +306,12 @@ flowchart LR
     F["wire-frame<br/>(CBOR map)"] -->|"frame_type=0"| CF["ControlFrame"]
     F -->|"frame_type=1"| EF["EnvelopeFrame"]
 
-    CF --> CV["version (key 1) = 2"]
+    CF --> CV["version (key 1) = 13"]
     CF --> CT["frame_type (key 2) = 0"]
     CF --> CK["ctrl_kind (key 3): uint"]
     CF --> CP["payload (key 4): bstr"]
 
-    EF --> EV["version (key 1) = 2"]
+    EF --> EV["version (key 1) = 13"]
     EF --> ET["frame_type (key 2) = 1"]
     EF --> EA["target (key 3): Location or nil"]
     EF --> ES["source (key 4): Location or nil"]
@@ -324,7 +324,7 @@ flowchart LR
 
 | CDDL key | Field        | Type             | Notes                                     |
 | -------- | ------------ | ---------------- | ----------------------------------------- |
-| 1        | `version`    | `uint`           | Must equal `2`; unknown versions rejected |
+| 1        | `version`    | `uint`           | Must equal `13`; unknown versions rejected |
 | 2        | `frame_type` | `uint`           | `0` = control, `1` = envelope             |
 | 3        | `target`     | `Location / nil` | Exact destination; nil only for replies   |
 | 4        | `source`     | `Location / nil` | Exact authenticated sender when present   |
@@ -355,7 +355,7 @@ at codegen and never reaches the wire.
 
 ## 7. Supervisor State Machine
 
-Supervisors manage child actor lifecycles with configurable restart strategies. Defined in `hew-runtime/src/supervisor.rs`.
+Supervisors manage child actor lifecycles with configurable restart strategies. Defined in `hew-runtime/src/supervisor/mod.rs`.
 
 ```mermaid
 stateDiagram-v2

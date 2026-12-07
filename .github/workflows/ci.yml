@@ -69,10 +69,12 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Set up Node.js for Observe protocol codecs
+      - name: Set up Node.js for protocol and sandbox checks
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
           node-version: 24
+          cache: npm
+          cache-dependency-path: hew-sandbox-vm/package-lock.json
 
       - name: Install mold
         timeout-minutes: 5
@@ -81,7 +83,6 @@ jobs:
       - uses: ./.github/actions/setup-rust-build
         with:
           components: "clippy, rustfmt"
-          targets: wasm32-wasip1
           cache-shared-key: lint
 
       - name: Install LLVM
@@ -104,7 +105,7 @@ jobs:
 
       - name: Source and ABI contracts
         if: ${{ !cancelled() && steps.lint-tools.outcome == 'success' }}
-        run: make -k lint-source
+        run: make -k lint-source syntax-data-check
 
       - name: Hew source formatting
         if: ${{ !cancelled() && steps.lint-tools.outcome == 'success' }}
@@ -131,7 +132,14 @@ jobs:
 
       - name: Verify build tooling and checker behaviour
         # Noble ships the LLVM 18 tools in a versioned directory.
-        run: PATH="$PATH:/usr/lib/llvm-18/bin" make -k test-tooling compile-determinism-selftest
+        run: >-
+          PATH="$PATH:/usr/lib/llvm-18/bin" make -k
+          test-tooling
+          compile-determinism-selftest
+          o2-differential-selftest
+          test-ratchet-accounting-runner
+          fuzz-oracle-selftest
+          version-locks-check
 
   # ─────────────────────────────────────────────────────────────────────────
   # Browser/playground smoke — repo-local browser tooling coverage only.
@@ -482,12 +490,6 @@ jobs:
       HEW_XTASK_BIN: ${{ github.workspace }}/target/debug/xtask
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-
-      - name: Avoid implicit rustup bootstrap on non-Cargo shards
-        if: matrix.shard != 0
-        run: |
-          echo "CARGO_TARGET_DIR=target" >> "$GITHUB_ENV"
-          echo "HOST_TRIPLE=x86_64-unknown-linux-gnu" >> "$GITHUB_ENV"
 
       - uses: ./.github/actions/setup-ubuntu-dns
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v7.1.0

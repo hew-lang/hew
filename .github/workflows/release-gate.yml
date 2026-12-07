@@ -187,7 +187,7 @@ jobs:
       - uses: ./.workflow-actions/.github/actions/setup-ubuntu-dns
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -201,16 +201,14 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
             llvm-${{ env.LLVM_MAJOR }} \
-            llvm-${{ env.LLVM_MAJOR }}-dev \
             clang-${{ env.LLVM_MAJOR }} \
-            lld-${{ env.LLVM_MAJOR }} \
-            libssl-dev pkg-config \
-            zlib1g-dev libzstd-dev
+            libssl-dev pkg-config
 
       - name: Configure sanitizer toolchain
         run: |
           {
             echo "LLVM_PREFIX=/usr/lib/llvm-${{ env.LLVM_MAJOR }}"
+            echo "${LLVM_SYS_PREFIX_VAR}=/usr/lib/llvm-${{ env.LLVM_MAJOR }}"
             echo "CC=clang-${{ env.LLVM_MAJOR }}"
             echo "CXX=clang++-${{ env.LLVM_MAJOR }}"
           } >> "$GITHUB_ENV"
@@ -257,7 +255,7 @@ jobs:
       - uses: ./.workflow-actions/.github/actions/setup-ubuntu-dns
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -428,7 +426,7 @@ jobs:
       - uses: ./.workflow-actions/.github/actions/setup-ubuntu-dns
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -550,10 +548,9 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           ref: ${{ needs.gate-release-checks.outputs.source_sha }}
-      - uses: ./.github/actions/llvm-version
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -564,21 +561,15 @@ jobs:
           cache-shared-key: build-test-macos
 
       - name: Install LLVM
+        uses: ./.github/actions/setup-llvm
+
+      - name: Configure macOS compiler environment
         run: |
-          # hew-codegen-rs (inkwell -> llvm-sys) needs LLVM's static
-          # libraries during cargo build.
-          brew install llvm@${{ env.LLVM_MAJOR }} lld@${{ env.LLVM_MAJOR }}
-          LLVM_PREFIX="$(brew --prefix llvm@${{ env.LLVM_MAJOR }})"
-          LLD_PREFIX="$(brew --prefix lld@${{ env.LLVM_MAJOR }})"
           {
-            echo "LLVM_PREFIX=${LLVM_PREFIX}"
-            echo "LLD_PREFIX=${LLD_PREFIX}"
             echo "CC=${LLVM_PREFIX}/bin/clang"
             echo "CXX=${LLVM_PREFIX}/bin/clang++"
             echo "MACOSX_DEPLOYMENT_TARGET=13.0"
           } >> "$GITHUB_ENV"
-          echo "${LLVM_PREFIX}/bin" >> "$GITHUB_PATH"
-          echo "${LLD_PREFIX}/bin" >> "$GITHUB_PATH"
 
       - name: Build and verify release binaries
         run: |
@@ -613,9 +604,6 @@ jobs:
           tar -xJf "${WASMTIME_DIR}.tar.xz"
           echo "$PWD/${WASMTIME_DIR}" >> "$GITHUB_PATH"
           "./${WASMTIME_DIR}/wasmtime" --version
-          LLVM_PREFIX="${LLVM_PREFIX:-$(brew --prefix llvm@${{ env.LLVM_MAJOR }})}"
-          LLD_PREFIX="${LLD_PREFIX:-$(brew --prefix lld@${{ env.LLVM_MAJOR }})}"
-          export PATH="${LLD_PREFIX}/bin:${LLVM_PREFIX}/bin:$PATH"
           command -v wasm-ld
           wasm-ld --version
 
@@ -678,7 +666,7 @@ jobs:
         run: ./installers/test-install-ps1.ps1
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -739,27 +727,29 @@ jobs:
           target/release/hew.exe observe --version && echo "hew observe runs"
 
       # The eval_wasm_* / wasi_run_e2e modules shell out to wasmtime; without
-      # it they fail at bootstrap ("wasmtime not found"). Every other release
-      # lane provisions it (install.sh on Linux, brew on macOS, pkg on FreeBSD)
-      # — this lane did not, so its WASI coverage never actually ran.
+      # it they fail at bootstrap ("wasmtime not found"). Provision the same
+      # pinned WASMTIME_VERSION release asset used on Linux and macOS.
       - name: Install WASI prerequisites
         if: needs.gate-release-checks.outputs.platforms != 'windows-debugger'
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           # Unpack the published archive rather than using the convenience
           # installer: the installer insists on editing a shell profile and
           # fails the step even after extracting successfully. PATH for the
           # later steps comes from GITHUB_PATH.
-          $version = "${{ env.WASMTIME_VERSION }}"
+          $dir = "wasmtime-${env:WASMTIME_VERSION}-x86_64-windows"
+          $zip = Join-Path $env:RUNNER_TEMP "$dir.zip"
           $dest = Join-Path $env:RUNNER_TEMP "wasmtime"
-          $zip = Join-Path $env:RUNNER_TEMP "wasmtime.zip"
-          $url = "https://github.com/bytecodealliance/wasmtime/releases/download/$version/wasmtime-$version-x86_64-windows.zip"
-          Invoke-WebRequest -Uri $url -OutFile $zip
+          gh release download "${env:WASMTIME_VERSION}" --repo bytecodealliance/wasmtime --pattern "$dir.zip" --dir $env:RUNNER_TEMP --clobber
+          if ($LASTEXITCODE -ne 0) { throw "downloading $dir.zip from bytecodealliance/wasmtime failed" }
           Expand-Archive -Path $zip -DestinationPath $dest -Force
           $bin = (Get-ChildItem -Path $dest -Filter wasmtime.exe -Recurse | Select-Object -First 1).DirectoryName
           if (-not $bin) { throw "wasmtime.exe not found under $dest" }
           Add-Content -Path $env:GITHUB_PATH -Value $bin
           & (Join-Path $bin "wasmtime.exe") --version
+          if ($LASTEXITCODE -ne 0) { throw "wasmtime installed but --version exited $LASTEXITCODE" }
 
       - name: Run Rust workspace tests
         if: needs.gate-release-checks.outputs.platforms != 'windows-debugger'
@@ -956,8 +946,10 @@ jobs:
             export ${{ env.LLVM_SYS_PREFIX_VAR }}=/usr/local/llvm${{ env.LLVM_MAJOR }}
             # Install the repository-pinned toolchain and WASI standard
             # library through rustup, matching the other full-suite hosts.
+            RUST_CHANNEL="$(awk -F'"' '/^[[:space:]]*channel[[:space:]]*=/ { print $2; exit }' rust-toolchain.toml)"
+            test -n "$RUST_CHANNEL"
             /usr/local/bin/rustup-init -y --no-modify-path --profile minimal \
-              --default-toolchain 1.96.0 --target wasm32-wasip1
+              --default-toolchain "$RUST_CHANNEL" --target wasm32-wasip1
             # The debug libhew bootstrap starts the Python freshness helper,
             # which then starts Cargo. Give both child-process levels absolute
             # executables instead of depending on the SSH login environment.
@@ -966,13 +958,16 @@ jobs:
             export PYTHON=/usr/local/bin/python3.12
             test -x "$CARGO"
             test -x "$PYTHON"
-            rustup run 1.96.0 rustc --version | grep -q '^rustc 1\.96\.0 '
-            rustup target list --toolchain 1.96.0 --installed | grep -qx wasm32-wasip1
+            case "$(rustup run "$RUST_CHANNEL" rustc --version)" in
+              "rustc ${RUST_CHANNEL} "*) ;;
+              *) echo "unexpected rustc version for toolchain ${RUST_CHANNEL}" >&2; exit 1 ;;
+            esac
+            rustup target list --toolchain "$RUST_CHANNEL" --installed | grep -qx wasm32-wasip1
             /usr/local/llvm${{ env.LLVM_MAJOR }}/bin/llvm-config --version
 
             # The wasm codegen tests link with `wasm-ld`; llvm${{ env.LLVM_MAJOR }} ships it in its
             # own bin dir, which is not on PATH. Expose it like the macOS gate's
-            # lld@22 so the linker probe and WASI builds use the same explicit
+            # lld@<major> so the linker probe and WASI builds use the same explicit
             # linker as the other full-suite hosts.
             command -v wasmtime && wasmtime --version
             command -v wasm-ld && wasm-ld --version

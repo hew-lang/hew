@@ -153,6 +153,19 @@ impl Drop for JsonDiagnosticFlush {
     }
 }
 
+/// Run a diagnostic-producing command body under [`JsonDiagnosticFlush`] and
+/// exit with any non-zero status code only after the guard has dropped and
+/// flushed.
+fn run_with_json_diagnostic_flush(run: impl FnOnce() -> i32) {
+    let code = {
+        let _flush = JsonDiagnosticFlush;
+        run()
+    };
+    if code != 0 {
+        std::process::exit(code);
+    }
+}
+
 fn lower_program_to_semantics(
     program: &hew_parser::ast::Program,
     tco: &hew_types::TypeCheckOutput,
@@ -1175,16 +1188,7 @@ fn emit_obj_only(
 fn cmd_build(a: &args::BuildArgs) {
     diagnostic_json::set_output_format(a.format.into());
     let _path_scope = a.source_path_policy().enter();
-    // Same single flush-then-exit chokepoint as `cmd_compile`: `cmd_build_run`
-    // returns an exit code for EVERY path and never calls `process::exit`, so
-    // the guard flushes accumulated JSON advisories on every path by construction.
-    let code = {
-        let _flush = JsonDiagnosticFlush;
-        cmd_build_run(a)
-    };
-    if code != 0 {
-        std::process::exit(code);
-    }
+    run_with_json_diagnostic_flush(|| cmd_build_run(a));
 }
 
 /// `--link` and `--rpath` describe the native link, which `--emit-obj` skips;
@@ -1351,20 +1355,7 @@ fn display_relative_to_cwd(path: &Path) -> std::path::PathBuf {
 
 fn cmd_compile(a: &args::CompileArgs) {
     diagnostic_json::set_output_format(a.format.into());
-
-    // Single flush-then-exit chokepoint. `cmd_compile_run` returns an exit code
-    // for EVERY termination path and NEVER calls `process::exit` — so the
-    // `JsonDiagnosticFlush` guard (dropped when the inner scope ends or unwinds)
-    // flushes the accumulated JSON advisories on every path, present or future.
-    // `process::exit` happens only out here, AFTER the guard has flushed, so it
-    // cannot drop diagnostics.
-    let code = {
-        let _flush = JsonDiagnosticFlush;
-        cmd_compile_run(a)
-    };
-    if code != 0 {
-        std::process::exit(code);
-    }
+    run_with_json_diagnostic_flush(|| cmd_compile_run(a));
 }
 
 fn cmd_dump_sir(a: &args::CompileArgs, json: bool) -> i32 {
@@ -2025,20 +2016,10 @@ fn check_manifest(root: &Path) -> Result<(), i32> {
 
 fn cmd_check(a: &args::CheckArgs) {
     diagnostic_json::set_output_format(a.format.into());
-    // Same single flush-then-exit chokepoint as `cmd_compile`: `cmd_check_run`
-    // returns an exit code for EVERY path and never calls `process::exit`, so
-    // the guard flushes accumulated JSON diagnostics on every path by construction.
-    let code = {
-        let _flush = JsonDiagnosticFlush;
-        cmd_check_run(a)
-    };
-    if code != 0 {
-        std::process::exit(code);
-    }
+    run_with_json_diagnostic_flush(|| cmd_check_run(a));
 }
 
-/// Body of `hew check`. Returns the process exit code; MUST NOT call
-/// `std::process::exit` (bypasses the [`JsonDiagnosticFlush`] guard).
+/// Inspect macro expansions for a source file or position.
 fn cmd_expand(args: &args::ExpandArgs) {
     match hew_compile::run_file_frontend_to_expansion(
         &args.input,
@@ -2097,6 +2078,8 @@ fn render_fix_refusal(error: &str, json: bool) {
     }
 }
 
+/// Body of `hew check`. Returns the process exit code; MUST NOT call
+/// `std::process::exit` (bypasses the [`JsonDiagnosticFlush`] guard).
 fn cmd_check_run(a: &args::CheckArgs) -> i32 {
     let json = a.format == args::DiagnosticFormat::Json;
 
@@ -3335,5 +3318,58 @@ mod migration_apply_tests {
         assert!(apply_migrations(&plan).is_ok());
         assert_eq!(std::fs::read_to_string(&first).unwrap(), "after one");
         assert_eq!(std::fs::read_to_string(&second).unwrap(), "after two");
+    }
+}
+
+#[cfg(test)]
+mod json_diagnostic_flush_tests {
+    fn extract_fn_body<'a>(source: &'a str, fn_name: &str) -> &'a str {
+        let marker = format!("fn {fn_name}(");
+        let start = source
+            .find(&marker)
+            .unwrap_or_else(|| panic!("missing function `{fn_name}` in hew-cli/src/lib.rs"));
+        let rest = &source[start..];
+        let open_offset = rest
+            .find('{')
+            .unwrap_or_else(|| panic!("missing opening brace for `{fn_name}`"));
+        let mut depth = 0usize;
+        for (offset, ch) in rest[open_offset..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return &rest[open_offset..=open_offset + offset];
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("unterminated function body for `{fn_name}`");
+    }
+
+    fn body_calls_process_exit(body: &str) -> bool {
+        body.lines().any(|line| {
+            let code = line.split("//").next().unwrap_or("");
+            code.contains("process::exit") || code.contains("exit_as_program")
+        })
+    }
+
+    #[test]
+    fn guarded_command_runners_never_bypass_json_diagnostic_flush() {
+        let source = include_str!("lib.rs");
+        for fn_name in ["cmd_build_run", "cmd_compile_run", "cmd_check_run"] {
+            let body = extract_fn_body(source, fn_name);
+            assert!(
+                !body_calls_process_exit(body),
+                "`{fn_name}` runs under JsonDiagnosticFlush and must return an exit code instead \
+                 of calling process::exit"
+            );
+        }
+
+        // Negative control: verify the detector catches an unguarded exit call.
+        assert!(body_calls_process_exit(
+            "fn bad() -> i32 {\n    std::process::exit(1);\n}"
+        ));
     }
 }

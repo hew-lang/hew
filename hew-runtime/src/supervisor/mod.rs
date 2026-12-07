@@ -331,7 +331,8 @@ pub enum ChildSlotReason {
 
 /// Result of a typed child-slot or pool-slot lookup.
 ///
-/// C ABI: 16-byte struct passed by value (`tag + reason + padding + handle`).
+/// C ABI tagged struct passed by value (`tag + reason + 6-byte pad + handle`;
+/// 16 bytes on 64-bit targets, 12 bytes on 32-bit targets).
 /// Matches the `RecvError`-style tagged-union pattern used elsewhere in
 /// `hew-runtime`.
 ///
@@ -370,6 +371,13 @@ pub struct ChildLookupResult {
     /// When `tag` is non-zero: null.
     pub handle: *mut HewActor,
 }
+
+const _: () = {
+    assert!(std::mem::offset_of!(ChildLookupResult, tag) == 0);
+    assert!(std::mem::offset_of!(ChildLookupResult, reason) == 1);
+    assert!(std::mem::offset_of!(ChildLookupResult, handle) == 8);
+    assert!(std::mem::size_of::<ChildLookupResult>() == 8 + std::mem::size_of::<*mut HewActor>());
+};
 
 impl ChildLookupResult {
     /// Construct a `Live` result carrying a valid actor pointer.

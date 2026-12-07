@@ -1,0 +1,41 @@
+id: no-unsynchronized-env-mutation
+language: rust
+severity: error
+message: >-
+  `std::env::set_var` / `std::env::remove_var` in `hew-runtime` production code
+  must run inside `ENV_LOCK.access(...)` (`hew-runtime/src/env.rs`).
+note: >-
+  Mutating process environment variables concurrently with readers such as
+  `hew_temp_dir` or `std::env::var` is undefined behaviour on POSIX. Wrap every
+  environment mutation in `crate::env::ENV_LOCK.access(|()| unsafe { ... })`.
+files:
+  - "hew-runtime/src/**/*.rs"
+ignores:
+  - "**/tests/**"
+  - "**/test/**"
+  - "**/*_test.rs"
+  - "**/*_tests.rs"
+  - "**/tests.rs"
+rule:
+  any:
+    - pattern: std::env::set_var($$$ARGS)
+    - pattern: std::env::remove_var($$$ARGS)
+    - pattern: env::set_var($$$ARGS)
+    - pattern: env::remove_var($$$ARGS)
+  not:
+    any:
+      - inside:
+          stopBy: end
+          pattern: $LOCK.access($$$BODY)
+      - inside:
+          kind: mod_item
+          stopBy: end
+          follows:
+            kind: attribute_item
+            regex: 'cfg\(.*\btest\b'
+            stopBy:
+              not:
+                any:
+                  - kind: attribute_item
+                  - kind: line_comment
+                  - kind: block_comment

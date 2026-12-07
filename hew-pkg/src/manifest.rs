@@ -10,119 +10,14 @@ mod native;
 
 pub use native::{LinkLib, NativeInputs, NativeLib, NativeOs, RustCrate, SourceLanguage};
 
-// ── Hew language editions ───────────────────────────────────────────────────
+// ── Shared manifest schema (single authority in `hew-compile`) ──────────────
 
-/// Hew language editions this build understands. Updated each time a new
-/// edition stabilizes; sources that name an edition outside this set are
-/// rejected at manifest-load time.
-pub const SUPPORTED_EDITIONS: &[&str] = &["2026"];
+pub use hew_compile::{default_edition, DepSpec, DepTable, DEFAULT_EDITION, SUPPORTED_EDITIONS};
 
 /// Entry-point source file assumed when `[package] main` is absent. `hew init`
 /// scaffolds this name, so the overwhelming majority of manifests never need
 /// the field.
 pub const DEFAULT_MAIN: &str = "main.hew";
-
-/// The edition used when `hew.toml` omits the `edition` field. During the
-/// cutover this defaults to the current edition; a future release will refuse
-/// to load a manifest without an explicit `edition` line.
-#[must_use]
-pub fn default_edition() -> String {
-    "2026".to_string()
-}
-
-// ── Dependency specification ────────────────────────────────────────────────
-
-/// A dependency can be specified as a bare version string or as a table with
-/// additional options.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(untagged)]
-pub enum DepSpec {
-    /// Shorthand: `"^1.0"`.
-    Version(String),
-    /// Table: `{ version = "^1.0", optional = true, features = ["tls"] }`.
-    Table(DepTable),
-}
-
-impl<'de> Deserialize<'de> for DepSpec {
-    /// Hand-written rather than `#[serde(untagged)]`: an untagged enum
-    /// buffers the input and discards each variant's own error on failure,
-    /// so a malformed table (e.g. the unquoted dotted key
-    /// `hew.math.stats = "0.3"` nesting a bogus `math` field under
-    /// `[dev-dependencies]`) surfaces only "data did not match any variant
-    /// of untagged enum `DepSpec`" — it swallows `DepTable`'s
-    /// `deny_unknown_fields` message entirely. Trying the string form
-    /// first, then deserializing the table form directly, preserves that
-    /// message instead of discarding it.
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        match toml::Value::deserialize(deserializer)? {
-            toml::Value::String(s) => Ok(Self::Version(s)),
-            other => DepTable::deserialize(other)
-                .map(Self::Table)
-                .map_err(serde::de::Error::custom),
-        }
-    }
-}
-
-impl PartialEq<&str> for DepSpec {
-    fn eq(&self, other: &&str) -> bool {
-        match self {
-            Self::Version(v) => v == *other,
-            Self::Table(t) => t.version == *other,
-        }
-    }
-}
-
-impl DepSpec {
-    /// Return the version requirement string regardless of form.
-    #[must_use]
-    pub fn version_req(&self) -> &str {
-        match self {
-            Self::Version(v) => v,
-            Self::Table(t) => &t.version,
-        }
-    }
-}
-
-impl fmt::Display for DepSpec {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.version_req())
-    }
-}
-
-/// Table form of a dependency specification.
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct DepTable {
-    /// Semver version requirement (defaults to `"*"` for path dependencies).
-    #[serde(default = "default_dependency_version")]
-    pub version: String,
-    /// If `true`, only included when a feature enables it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub optional: Option<bool>,
-    /// Features to activate on this dependency.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub features: Option<Vec<String>>,
-    /// Whether to include the dependency's default features (default: `true`).
-    #[serde(
-        default,
-        rename = "default-features",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub default_features: Option<bool>,
-    /// Non-default registry name for this dependency.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub registry: Option<String>,
-    /// Local path dependency (not publishable).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
-}
-
-fn default_dependency_version() -> String {
-    "*".to_string()
-}
 
 /// Errors that can occur when reading, parsing, or writing a `hew.toml` manifest.
 #[derive(Debug)]
@@ -309,7 +204,7 @@ impl ManifestTemplate {
     #[must_use]
     pub fn scaffold_source(self, package_name: &str) -> String {
         match self {
-            Self::Bin | Self::Actor => "main.hew".to_string(),
+            Self::Bin | Self::Actor => DEFAULT_MAIN.to_string(),
             Self::Lib => package_root_source(package_name),
         }
     }
@@ -533,7 +428,7 @@ pub fn write_manifest_with_template(
         ManifestTemplate::Bin | ManifestTemplate::Actor => String::new(),
     };
     let content = format!(
-        "[package]\nname = \"{name}\"\nedition = \"2026\"\nversion = \"0.1.0\"\ndescription = \"{}\"\n{entry}\n[dependencies]\n",
+        "[package]\nname = \"{name}\"\nedition = \"{DEFAULT_EDITION}\"\nversion = \"0.1.0\"\ndescription = \"{}\"\n{entry}\n[dependencies]\n",
         template.description(),
     );
     std::fs::write(path, content)?;
@@ -1406,5 +1301,191 @@ mod tests {
         };
         let missing = validate_for_publish(&m);
         assert!(!missing.is_empty());
+    }
+
+    fn pkg_validate_manifest_text(text: &str) -> Result<(), String> {
+        let manifest = parse_manifest_text(text).map_err(|e| e.to_string())?;
+        check_compiler_range(&manifest.package)
+    }
+
+    const SHARED_ACCEPTED_MANIFESTS: &[(&str, &str)] = &[
+        (
+            "minimal_default_edition",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+        ),
+        (
+            "explicit_supported_edition",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+        ),
+        (
+            "shorthand_dep_spec",
+            concat!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+                "\n[dependencies]\n",
+                "\"std::net::http\" = \"^1.0\"\n",
+            ),
+        ),
+        (
+            "table_dep_with_default_features_false",
+            concat!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+                "\n[dependencies]\n",
+                "pkg = { version = \"^1.0\", default-features = false }\n",
+            ),
+        ),
+        (
+            "table_dep_with_all_fields_and_path_dep",
+            concat!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+                "\n[dependencies]\n",
+                "full = { version = \"^2.0\", optional = true, features = [\"tls\"], default-features = false, registry = \"internal\" }\n",
+                "local = { path = \"../local\" }\n",
+            ),
+        ),
+        (
+            "dev_dependencies_shorthand_and_table",
+            concat!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+                "\n[dev-dependencies]\n",
+                "\"testing::assert\" = \"^1.0\"\n",
+                "helper = { version = \"^0.2\", default-features = false, features = [\"mock\"] }\n",
+            ),
+        ),
+        (
+            "compatible_compiler_range",
+            concat!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+                "hew = \">=0.1.0\"\n",
+            ),
+        ),
+    ];
+
+    const SHARED_REJECTED_MANIFESTS: &[(&str, &str, &str)] = &[
+        (
+            "underscore_default_features_in_deps",
+            concat!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+                "\n[dependencies]\n",
+                "pkg = { version = \"^1.0\", default_features = false }\n",
+            ),
+            "default_features",
+        ),
+        (
+            "underscore_default_features_in_dev_deps",
+            concat!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+                "\n[dev-dependencies]\n",
+                "pkg = { version = \"^1.0\", default_features = false }\n",
+            ),
+            "default_features",
+        ),
+        (
+            "unknown_field_in_dep_table",
+            concat!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+                "\n[dependencies]\n",
+                "pkg = { version = \"^1.0\", bogus = true }\n",
+            ),
+            "bogus",
+        ),
+        (
+            "unquoted_dotted_key_in_deps",
+            concat!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+                "\n[dependencies]\n",
+                "hew.math.stats = \"0.3\"\n",
+            ),
+            "math",
+        ),
+        (
+            "unquoted_dotted_key_in_dev_deps",
+            concat!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+                "\n[dev-dependencies]\n",
+                "hew.math.stats = \"0.3\"\n",
+            ),
+            "math",
+        ),
+        (
+            "non_string_non_table_dep_spec",
+            concat!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+                "\n[dependencies]\n",
+                "pkg = 123\n",
+            ),
+            "",
+        ),
+        (
+            "unsupported_edition",
+            concat!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+                "edition = \"2027\"\n",
+            ),
+            "E_UNSUPPORTED_EDITION",
+        ),
+        (
+            "empty_edition",
+            concat!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+                "edition = \"\"\n",
+            ),
+            "E_UNSUPPORTED_EDITION",
+        ),
+        (
+            "incompatible_compiler_range",
+            concat!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+                "hew = \">=99.0.0\"\n",
+            ),
+            ">=99.0.0",
+        ),
+        (
+            "invalid_compiler_range_syntax",
+            concat!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+                "hew = \"not-a-semver\"\n",
+            ),
+            "",
+        ),
+        ("malformed_toml", "this is not valid toml {{{\n", ""),
+    ];
+
+    #[test]
+    fn shared_manifest_corpus_parity_between_hew_compile_and_hew_pkg() {
+        assert_eq!(SUPPORTED_EDITIONS, hew_compile::SUPPORTED_EDITIONS);
+        assert_eq!(DEFAULT_EDITION, hew_compile::DEFAULT_EDITION);
+        assert_eq!(default_edition(), hew_compile::default_edition());
+
+        for (label, text) in SHARED_ACCEPTED_MANIFESTS {
+            let pkg_res = pkg_validate_manifest_text(text);
+            let compile_res = hew_compile::validate_manifest_text(text);
+            assert!(
+                pkg_res.is_ok(),
+                "{label}: hew-pkg unexpectedly rejected valid manifest: {pkg_res:?}"
+            );
+            assert!(
+                compile_res.is_ok(),
+                "{label}: hew-compile unexpectedly rejected valid manifest: {compile_res:?}"
+            );
+        }
+
+        for (label, text, expected_fragment) in SHARED_REJECTED_MANIFESTS {
+            let pkg_err = pkg_validate_manifest_text(text)
+                .expect_err(&format!("{label}: hew-pkg must reject invalid manifest"));
+            let compile_err = hew_compile::validate_manifest_text(text).expect_err(&format!(
+                "{label}: hew-compile must reject invalid manifest"
+            ));
+            if !expected_fragment.is_empty() {
+                assert!(
+                    pkg_err.contains(expected_fragment),
+                    "{label}: hew-pkg error missing `{expected_fragment}`: {pkg_err}"
+                );
+                assert!(
+                    compile_err.message.contains(expected_fragment),
+                    "{label}: hew-compile error missing `{expected_fragment}`: {}",
+                    compile_err.message
+                );
+            }
+        }
     }
 }

@@ -1,6 +1,7 @@
 //! Resumable readiness observation; selected branches own task result transfer.
 
 use super::*;
+use hew_runtime::task_scope::checked::{HEW_SELECT_POLL_CYCLE, HEW_SELECT_POLL_PENDING};
 
 impl<'ctx> FunctionEmitter<'_, 'ctx> {
     #[allow(
@@ -141,8 +142,18 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 index,
                 outcome,
                 &[
-                    (self.ctx.i64_type().const_all_ones(), pending),
-                    (self.ctx.i64_type().const_int((-3_i64) as u64, true), cycle),
+                    (
+                        self.ctx
+                            .i64_type()
+                            .const_int(HEW_SELECT_POLL_PENDING.cast_unsigned(), true),
+                        pending,
+                    ),
+                    (
+                        self.ctx
+                            .i64_type()
+                            .const_int(HEW_SELECT_POLL_CYCLE.cast_unsigned(), true),
+                        cycle,
+                    ),
                 ],
             )
             .llvm_ctx("park pending selection")?;

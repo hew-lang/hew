@@ -1028,6 +1028,272 @@ struct ValueEmitter<'a, 'ctx> {
 }
 
 #[cfg(test)]
+pub(super) fn host_target_data() -> TargetData {
+    let triple = crate::llvm::native_emission_triple();
+    let physical = physical_target_for_triple(&triple).unwrap();
+    TargetData::create(&physical.data_layout)
+}
+
+/// Where a codegen mirror of a runtime `#[repr(C)]` struct disagrees with the
+/// struct itself on the host target: each field's `(offset, size)` in
+/// declaration order, then the whole struct's size and alignment.
+#[cfg(test)]
+pub(super) fn c_mirror_mismatch(
+    mirror: inkwell::types::StructType<'_>,
+    fields: &[(usize, usize)],
+    size: usize,
+    align: usize,
+) -> Option<String> {
+    let target = host_target_data();
+    if mirror.count_fields() as usize != fields.len() {
+        return Some(format!(
+            "{} mirror fields for {} runtime fields",
+            mirror.count_fields(),
+            fields.len()
+        ));
+    }
+    for (index, (offset, field_size)) in fields.iter().enumerate() {
+        let index = u32::try_from(index).unwrap();
+        let actual = (
+            target.offset_of_element(&mirror, index),
+            mirror
+                .get_field_type_at_index(index)
+                .map(|field| target.get_abi_size(&field)),
+        );
+        if actual != (Some(*offset as u64), Some(*field_size as u64)) {
+            return Some(format!(
+                "field {index}: mirror (offset, size) {actual:?}, runtime ({offset}, {field_size})"
+            ));
+        }
+    }
+    let (actual_size, actual_align) = (
+        target.get_abi_size(&mirror),
+        target.get_abi_alignment(&mirror),
+    );
+    if actual_size != size as u64 || actual_align as usize != align {
+        return Some(format!(
+            "mirror size/align {actual_size}/{actual_align}, runtime {size}/{align}"
+        ));
+    }
+    None
+}
+
+/// The size of the field `project` names, for [`c_mirror_mismatch`].
+#[cfg(test)]
+pub(super) const fn field_size<T, F>(_project: fn(&T) -> &F) -> usize {
+    std::mem::size_of::<F>()
+}
+
+#[cfg(test)]
+mod abi_tests {
+    use super::*;
+    use hew_runtime::node_identity::{HewLocation, HewNodeId};
+    use hew_runtime::trait_object::{HewTraitObject, HewVtable};
+    use std::ffi::c_void;
+    use std::mem::{align_of, offset_of, size_of};
+
+    fn builtin_struct_mirror<'ctx>(
+        ctx: &'ctx Context,
+        target: &TargetData,
+        ty: &ResolvedTy,
+    ) -> inkwell::types::StructType<'ctx> {
+        let repr = primitive_repr(ctx, target, ty).unwrap();
+        llvm_type(ctx, &repr).unwrap().into_struct_type()
+    }
+
+    #[test]
+    fn node_id_matches_the_runtime_c_abi() {
+        let ctx = Context::create();
+        let target = host_target_data();
+        let mirror = builtin_struct_mirror(
+            &ctx,
+            &target,
+            &ResolvedTy::Named {
+                head: hew_types::TypeHead::Builtin(hew_types::BuiltinType::NodeId),
+                args: Vec::new(),
+                is_opaque: false,
+            },
+        );
+        let fields = [
+            (
+                offset_of!(HewNodeId, hi),
+                field_size(|id: &HewNodeId| &id.hi),
+            ),
+            (
+                offset_of!(HewNodeId, lo),
+                field_size(|id: &HewNodeId| &id.lo),
+            ),
+        ];
+        assert_eq!(
+            c_mirror_mismatch(
+                mirror,
+                &fields,
+                size_of::<HewNodeId>(),
+                align_of::<HewNodeId>(),
+            ),
+            None
+        );
+        let truncated = ctx.struct_type(&[ctx.i64_type().into()], false);
+        assert!(c_mirror_mismatch(
+            truncated,
+            &fields,
+            size_of::<HewNodeId>(),
+            align_of::<HewNodeId>(),
+        )
+        .is_some());
+    }
+
+    #[test]
+    fn location_matches_the_runtime_c_abi() {
+        let ctx = Context::create();
+        let target = host_target_data();
+        let mirror = builtin_struct_mirror(
+            &ctx,
+            &target,
+            &ResolvedTy::Named {
+                head: hew_types::TypeHead::Builtin(hew_types::BuiltinType::Location),
+                args: Vec::new(),
+                is_opaque: false,
+            },
+        );
+        let fields = [
+            (
+                offset_of!(HewLocation, node.hi),
+                field_size(|location: &HewLocation| &location.node.hi),
+            ),
+            (
+                offset_of!(HewLocation, node.lo),
+                field_size(|location: &HewLocation| &location.node.lo),
+            ),
+            (
+                offset_of!(HewLocation, target_id),
+                field_size(|location: &HewLocation| &location.target_id),
+            ),
+            (
+                offset_of!(HewLocation, incarnation),
+                field_size(|location: &HewLocation| &location.incarnation),
+            ),
+            (
+                offset_of!(HewLocation, target_kind),
+                field_size(|location: &HewLocation| &location.target_kind),
+            ),
+        ];
+        assert_eq!(
+            c_mirror_mismatch(
+                mirror,
+                &fields,
+                size_of::<HewLocation>(),
+                align_of::<HewLocation>(),
+            ),
+            None
+        );
+        let mut reordered = mirror.get_field_types();
+        reordered.swap(2, 3);
+        assert!(c_mirror_mismatch(
+            ctx.struct_type(&reordered, false),
+            &fields,
+            size_of::<HewLocation>(),
+            align_of::<HewLocation>(),
+        )
+        .is_some());
+    }
+
+    #[test]
+    fn trait_object_matches_the_runtime_c_abi() {
+        let ctx = Context::create();
+        let target = host_target_data();
+        let mirror = builtin_struct_mirror(
+            &ctx,
+            &target,
+            &ResolvedTy::TraitObject { traits: Vec::new() },
+        );
+        let fields = [
+            (
+                offset_of!(HewTraitObject, data),
+                field_size(|object: &HewTraitObject| &object.data),
+            ),
+            (
+                offset_of!(HewTraitObject, vtable),
+                field_size(|object: &HewTraitObject| &object.vtable),
+            ),
+        ];
+        assert_eq!(
+            c_mirror_mismatch(
+                mirror,
+                &fields,
+                size_of::<HewTraitObject>(),
+                align_of::<HewTraitObject>(),
+            ),
+            None
+        );
+        let wrong = ctx.struct_type(&[ctx.i32_type().into(), ctx.i32_type().into()], false);
+        assert!(c_mirror_mismatch(
+            wrong,
+            &fields,
+            size_of::<HewTraitObject>(),
+            align_of::<HewTraitObject>(),
+        )
+        .is_some());
+    }
+
+    #[test]
+    fn vtable_prefix_matches_the_runtime_c_abi() {
+        let ctx = Context::create();
+        let target = host_target_data();
+        let pointer = ctx.ptr_type(AddressSpace::default());
+        let word = ctx.ptr_sized_int_type(&target, None);
+        let prefix = ctx.struct_type(
+            &[pointer.into(), word.into(), word.into(), pointer.into()],
+            false,
+        );
+        assert_eq!(
+            prefix.count_fields(),
+            hew_mir::physical::VTABLE_PREFIX_WORDS
+        );
+        let fields = [
+            (
+                offset_of!(HewVtable, drop_in_place),
+                field_size(|table: &HewVtable| &table.drop_in_place),
+            ),
+            (
+                offset_of!(HewVtable, size_of),
+                field_size(|table: &HewVtable| &table.size_of),
+            ),
+            (
+                offset_of!(HewVtable, align_of),
+                field_size(|table: &HewVtable| &table.align_of),
+            ),
+            (
+                offset_of!(HewVtable, value_layout),
+                field_size(|table: &HewVtable| &table.value_layout),
+            ),
+        ];
+        assert_eq!(
+            c_mirror_mismatch(
+                prefix,
+                &fields,
+                size_of::<HewVtable>(),
+                align_of::<HewVtable>(),
+            ),
+            None
+        );
+        let word_bytes = size_of::<*const c_void>();
+        for (slot, (offset, field_bytes)) in fields.iter().enumerate() {
+            assert_eq!(*offset, slot * word_bytes);
+            assert_eq!(*field_bytes, word_bytes);
+        }
+        let truncated = ctx.struct_type(&[pointer.into(), word.into(), word.into()], false);
+        assert!(c_mirror_mismatch(
+            truncated,
+            &fields,
+            size_of::<HewVtable>(),
+            align_of::<HewVtable>(),
+        )
+        .is_some());
+    }
+}
+
+#[cfg(test)]
 #[path = "../physical_debug_tests.rs"]
 mod debug_tests;
 

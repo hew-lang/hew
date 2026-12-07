@@ -722,7 +722,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     pool_count.into(),
                     waker.into(),
                     self.llvm
-                        .get_global("HewLiveCodeOwner")
+                        .get_global(hew_cabi::live::SYMBOL_CODE_OWNER)
                         .map_or_else(|| ptr.const_null(), |owner| owner.as_pointer_value())
                         .into(),
                     type_name.into(),

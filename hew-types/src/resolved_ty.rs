@@ -697,20 +697,17 @@ impl ResolvedTy {
     /// Checker-authoritative explicit `as` cast matrix after conversion to
     /// `ResolvedTy`.
     ///
-    /// This mirrors `hew-types/src/check/coerce.rs::cast_is_valid`: numeric
-    /// <-> numeric, `bool` -> integer, integer -> `bool`, and `char` ->
-    /// integer (the Unicode scalar value / codepoint). Everything else stays
+    /// Delegates to [`ExplicitCastClass::can_cast`], the single shared
+    /// authority also used by `hew-types/src/check/coerce.rs::cast_is_valid`:
+    /// numeric <-> numeric, `bool` <-> integer, and `char` -> wide integer
+    /// (`i32`, `i64`, `u32`, `u64`, `isize`, `usize`). Everything else stays
     /// fail-closed at HIR/MIR/codegen boundaries.
     #[must_use]
     pub fn can_explicitly_numeric_cast_to(&self, target: &Self) -> bool {
-        (self.is_numeric() && target.is_numeric())
-            || (*self == Self::Bool && target.is_integer())
-            || (self.is_integer() && *target == Self::Bool)
-            // `char as <integer>` extracts the codepoint as an integer.
-            // Mirrors the `Ty::Char` arm in `cast_is_valid`; lowered by
-            // `lower_numeric_cast`'s dedicated char->int arm (zero-extend /
-            // truncate from the i32 codepoint storage).
-            || (*self == Self::Char && matches!(target, Self::I32 | Self::I64 | Self::U32 | Self::U64 | Self::Isize | Self::Usize))
+        ExplicitCastClass::can_cast(
+            ExplicitCastClass::of_resolved_ty(self),
+            ExplicitCastClass::of_resolved_ty(target),
+        )
     }
 
     /// Whether a checker-selected common numeric type may normalize this value
@@ -1309,6 +1306,92 @@ impl ResolvedTy {
     #[must_use]
     pub fn user_facing(&self) -> UserFacingResolvedTy<'_> {
         UserFacingResolvedTy(self)
+    }
+}
+
+/// Shared explicit `as`-cast endpoint classification for both checker [`Ty`]
+/// and boundary [`ResolvedTy`].
+///
+/// Projecting both representations into this closed carrier guarantees that
+/// `check::coerce::cast_is_valid` and
+/// [`ResolvedTy::can_explicitly_numeric_cast_to`] enforce one identical matrix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExplicitCastClass {
+    /// Narrow concrete integer (`i8`, `i16`, `u8`, `u16`) or an unmaterialized
+    /// integer literal: valid numeric and `bool` cast partner, not a `char`
+    /// target.
+    NarrowOrOpenInteger,
+    /// Wide concrete integer (`i32`, `i64`, `u32`, `u64`, `isize`, `usize`):
+    /// valid numeric cast endpoint, `bool` cast partner, and `char` cast target.
+    WideInteger,
+    /// Concrete or unmaterialized floating-point type.
+    Float,
+    /// Boolean (`bool`).
+    Bool,
+    /// Unicode scalar value (`char`).
+    Char,
+}
+
+impl ExplicitCastClass {
+    const fn is_integer(self) -> bool {
+        matches!(self, Self::NarrowOrOpenInteger | Self::WideInteger)
+    }
+
+    const fn is_numeric(self) -> bool {
+        self.is_integer() || matches!(self, Self::Float)
+    }
+
+    #[must_use]
+    pub(crate) const fn of_resolved_ty(ty: &ResolvedTy) -> Option<Self> {
+        match ty {
+            ResolvedTy::I8 | ResolvedTy::I16 | ResolvedTy::U8 | ResolvedTy::U16 => {
+                Some(Self::NarrowOrOpenInteger)
+            }
+            ResolvedTy::I32
+            | ResolvedTy::I64
+            | ResolvedTy::U32
+            | ResolvedTy::U64
+            | ResolvedTy::Isize
+            | ResolvedTy::Usize => Some(Self::WideInteger),
+            ResolvedTy::F32 | ResolvedTy::F64 => Some(Self::Float),
+            ResolvedTy::Bool => Some(Self::Bool),
+            ResolvedTy::Char => Some(Self::Char),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn of_ty(ty: &Ty) -> Option<Self> {
+        match ty {
+            Ty::I8 | Ty::I16 | Ty::U8 | Ty::U16 | Ty::IntLiteral { .. } => {
+                Some(Self::NarrowOrOpenInteger)
+            }
+            Ty::I32 | Ty::I64 | Ty::U32 | Ty::U64 | Ty::Isize | Ty::Usize => {
+                Some(Self::WideInteger)
+            }
+            Ty::F32 | Ty::F64 | Ty::FloatLiteral(_) => Some(Self::Float),
+            Ty::Bool => Some(Self::Bool),
+            Ty::Char => Some(Self::Char),
+            _ => None,
+        }
+    }
+
+    /// Single authoritative explicit `as`-cast validity predicate:
+    /// - numeric <-> numeric
+    /// - `bool` <-> integer
+    /// - `char` -> wide integer (`i32`, `i64`, `u32`, `u64`, `isize`, `usize`)
+    ///
+    /// The reverse (`<integer> as char`) is deliberately rejected because not
+    /// every integer is a valid Unicode scalar value.
+    #[must_use]
+    pub(crate) const fn can_cast(actual: Option<Self>, target: Option<Self>) -> bool {
+        let (Some(actual), Some(target)) = (actual, target) else {
+            return false;
+        };
+        (actual.is_numeric() && target.is_numeric())
+            || (matches!(actual, Self::Bool) && target.is_integer())
+            || (actual.is_integer() && matches!(target, Self::Bool))
+            || (matches!(actual, Self::Char) && matches!(target, Self::WideInteger))
     }
 }
 
@@ -2383,5 +2466,184 @@ mod tests {
             name: crate::ParamHead::for_test("T"),
         };
         assert_eq!(resolved.to_string(), "T");
+    }
+
+    fn all_resolved_ty_mangle_samples() -> Vec<ResolvedTy> {
+        let param = crate::ParamHead::for_test("T");
+        vec![
+            ResolvedTy::GenericCallable {
+                parameters: vec![crate::CallableTypeParameter {
+                    parameter: param,
+                    bounds: vec![],
+                }],
+                callable: Box::new(ResolvedTy::Function {
+                    capabilities: CallableCapabilities::default(),
+                    params: vec![crate::CallableParameter::borrowed(ResolvedTy::TypeParam {
+                        name: param,
+                    })],
+                    ret: Box::new(ResolvedTy::I64),
+                }),
+            },
+            ResolvedTy::I8,
+            ResolvedTy::I16,
+            ResolvedTy::I32,
+            ResolvedTy::I64,
+            ResolvedTy::U8,
+            ResolvedTy::U16,
+            ResolvedTy::U32,
+            ResolvedTy::U64,
+            ResolvedTy::Isize,
+            ResolvedTy::Usize,
+            ResolvedTy::F32,
+            ResolvedTy::F64,
+            ResolvedTy::Bool,
+            ResolvedTy::Char,
+            ResolvedTy::String,
+            ResolvedTy::Bytes,
+            ResolvedTy::CancellationToken,
+            ResolvedTy::Duration,
+            ResolvedTy::Unit,
+            ResolvedTy::Never,
+            ResolvedTy::Tuple(vec![ResolvedTy::I64]),
+            ResolvedTy::Array(Box::new(ResolvedTy::I64), 4),
+            ResolvedTy::Slice(Box::new(ResolvedTy::I64)),
+            ResolvedTy::Generator {
+                yields: Box::new(ResolvedTy::I64),
+                returns: Box::new(ResolvedTy::Unit),
+                producers: vec![],
+            },
+            ResolvedTy::named_for_test("Sample", vec![]),
+            ResolvedTy::Function {
+                capabilities: CallableCapabilities::default(),
+                params: vec![],
+                ret: Box::new(ResolvedTy::Unit),
+            },
+            ResolvedTy::Closure {
+                capabilities: CallableCapabilities::default(),
+                params: vec![],
+                ret: Box::new(ResolvedTy::Unit),
+                captures: vec![ResolvedTy::I64],
+            },
+            ResolvedTy::Pointer {
+                is_mutable: false,
+                pointee: Box::new(ResolvedTy::I64),
+            },
+            ResolvedTy::Pointer {
+                is_mutable: true,
+                pointee: Box::new(ResolvedTy::I64),
+            },
+            ResolvedTy::Borrow {
+                pointee: Box::new(ResolvedTy::I64),
+            },
+            ResolvedTy::TraitObject {
+                traits: vec![ResolvedTraitBound {
+                    trait_name: "Display".into(),
+                    trait_id: None,
+                    args: vec![],
+                    assoc_bindings: vec![],
+                }],
+            },
+            ResolvedTy::Task(Box::new(ResolvedTy::I64)),
+            ResolvedTy::TypeParam { name: param },
+        ]
+    }
+
+    #[test]
+    fn every_structural_mangled_head_is_reserved_in_structural_encoder_heads() {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum MangleCategory {
+            Primitive,
+            CancellationToken,
+            Named,
+            Structural,
+        }
+
+        // Exhaustive match over `ResolvedTy` so adding any new variant requires
+        // classifying its mangled head here.
+        let classify = |ty: &ResolvedTy| match ty {
+            ResolvedTy::I8
+            | ResolvedTy::I16
+            | ResolvedTy::I32
+            | ResolvedTy::I64
+            | ResolvedTy::U8
+            | ResolvedTy::U16
+            | ResolvedTy::U32
+            | ResolvedTy::U64
+            | ResolvedTy::Isize
+            | ResolvedTy::Usize
+            | ResolvedTy::F32
+            | ResolvedTy::F64
+            | ResolvedTy::Bool
+            | ResolvedTy::Char
+            | ResolvedTy::String
+            | ResolvedTy::Bytes
+            | ResolvedTy::Duration => MangleCategory::Primitive,
+            ResolvedTy::CancellationToken => MangleCategory::CancellationToken,
+            ResolvedTy::Named { .. } => MangleCategory::Named,
+            ResolvedTy::GenericCallable { .. }
+            | ResolvedTy::Unit
+            | ResolvedTy::Never
+            | ResolvedTy::Tuple(_)
+            | ResolvedTy::Array(_, _)
+            | ResolvedTy::Slice(_)
+            | ResolvedTy::Generator { .. }
+            | ResolvedTy::Function { .. }
+            | ResolvedTy::Closure { .. }
+            | ResolvedTy::Pointer { .. }
+            | ResolvedTy::Borrow { .. }
+            | ResolvedTy::TraitObject { .. }
+            | ResolvedTy::Task(_)
+            | ResolvedTy::TypeParam { .. } => MangleCategory::Structural,
+        };
+
+        let samples = all_resolved_ty_mangle_samples();
+
+        let mut seen_structural_heads = std::collections::BTreeSet::new();
+        for sample in &samples {
+            let segment = mangle_resolved_ty_segment(sample, TypeParamMangle::Concrete)
+                .unwrap_or_else(|| panic!("expected concrete mangle segment for {sample:?}"));
+            let head = segment.split('$').next().expect("non-empty segment head");
+            match classify(sample) {
+                MangleCategory::Primitive => {
+                    assert!(
+                        crate::ty::PRIMITIVE_ALIASES
+                            .iter()
+                            .any(|(canonical, _)| *canonical == head),
+                        "primitive segment `{head}` for {sample:?} missing from PRIMITIVE_ALIASES"
+                    );
+                    assert!(
+                        crate::ty::is_reserved_type_name(head),
+                        "primitive segment `{head}` must be reserved"
+                    );
+                }
+                MangleCategory::CancellationToken => {
+                    assert_eq!(head, BuiltinType::CancellationToken.canonical_name());
+                    assert!(crate::ty::is_reserved_type_name(head));
+                }
+                MangleCategory::Named => {}
+                MangleCategory::Structural => {
+                    assert!(
+                        crate::ty::STRUCTURAL_ENCODER_HEADS.contains(&head),
+                        "structural mangled head `{head}` (from `{segment}` for {sample:?}) \
+                         is missing from STRUCTURAL_ENCODER_HEADS"
+                    );
+                    assert!(
+                        crate::ty::is_reserved_type_name(head),
+                        "structural mangled head `{head}` must be reserved"
+                    );
+                    seen_structural_heads.insert(head.to_string());
+                }
+            }
+        }
+
+        let expected: std::collections::BTreeSet<String> = crate::ty::STRUCTURAL_ENCODER_HEADS
+            .iter()
+            .map(|head| (*head).to_string())
+            .collect();
+        assert_eq!(
+            seen_structural_heads, expected,
+            "STRUCTURAL_ENCODER_HEADS must match the exact set of structural heads emitted by \
+             mangle_resolved_ty_segment"
+        );
     }
 }

@@ -2,6 +2,9 @@
 // need explicit storage after coroutine splitting so the backend keeps address
 // and value indirection apart.
 
+#include <cassert>
+#include <cstdint>
+
 #include "llvm-c/DebugInfo.h"
 #include "llvm-c/TargetMachine.h"
 #include "llvm-c/Types.h"
@@ -23,6 +26,7 @@
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Value.h"
 #include "llvm/Support/Casting.h"
+#include "llvm/Support/CodeGen.h"
 #include "llvm/Support/MD5.h"
 #include "llvm/Target/TargetMachine.h"
 
@@ -233,6 +237,7 @@ hewLLVMDICompileUnitChecksumFile(LLVMDIBuilderRef builder, LLVMMetadataRef unit,
   auto *file = unwrapBuilder(builder)->createFile(
       StringRef(name, name_len), StringRef(directory, directory_len),
       DIFile::ChecksumInfo<StringRef>(DIFile::CSK_MD5, hex));
+  assert(compile_unit->getOperand(0) == compile_unit->getRawFile());
   compile_unit->replaceOperandWith(0, file);
   return reinterpret_cast<LLVMMetadataRef>(file);
 }
@@ -256,6 +261,14 @@ hewLLVMDIChecksumFile(LLVMDIBuilderRef builder, const char *name,
 extern "C" bool hewLLVMTargetMachineOptimizes(LLVMTargetMachineRef machine) {
   return machine && reinterpret_cast<TargetMachine *>(machine)->getOptLevel() !=
                         CodeGenOptLevel::None;
+}
+
+extern "C" uint32_t hewLLVMDebugMetadataVersion() {
+  return llvm::DEBUG_METADATA_VERSION;
+}
+
+extern "C" uint64_t hewLLVMUWTableKindAsync() {
+  return static_cast<uint64_t>(llvm::UWTableKind::Async);
 }
 
 // Switch-lowered coroutine splitting clones a body into a ramp, a `.resume`
@@ -311,10 +324,12 @@ extern "C" void hewLLVMMarkCoroutineDestroyParts(LLVMModuleRef module) {
                   cloned->getRawFile() == ramp->getRawFile() &&
                   cloned->getLine() == ramp->getLine() &&
                   cloned->getRawType() == ramp->getRawType() &&
-                  !cloned->getName().ends_with(".resume"))
+                  !cloned->getName().ends_with(".resume")) {
+                assert(cloned->getOperand(2) == cloned->getRawName());
                 cloned->replaceOperandWith(
                     2, MDString::get(resume->getContext(),
                                      (cloned->getName() + ".resume").str()));
+              }
           continue;
         }
         if (offset != layout.getPointerSize())

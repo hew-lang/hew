@@ -197,7 +197,21 @@ mod tests {
                 Symbol(u32::try_from(index).unwrap())
             );
         }
-        assert_eq!(sym::MAIN.as_str(), "main");
+        let expected = [
+            (sym::SELF_VALUE, "self"),
+            (sym::SELF_TYPE, "Self"),
+            (sym::UNDERSCORE, "_"),
+            (sym::SOME, "Some"),
+            (sym::NONE, "None"),
+            (sym::OK, "Ok"),
+            (sym::ERR, "Err"),
+            (sym::MAIN, "main"),
+            (sym::EVENT, "Event"),
+        ];
+        assert_eq!(expected.len(), sym::PREINTERNED.len());
+        for (sym_const, spelling) in expected {
+            assert_eq!(sym_const.as_str(), spelling);
+        }
     }
 
     #[test]

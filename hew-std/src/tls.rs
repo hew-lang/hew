@@ -141,6 +141,27 @@ pub struct HewTlsReadResult {
     status: c_int,
 }
 
+// Layout matches `TlsWriteFfiResult` (`{ written: i32, status: i32 }`) and
+// `TlsReadFfiResult` (`{ data: bytes, status: i32 }`) in `std/net/tls/tls.hew`.
+const _: () = {
+    assert!(std::mem::size_of::<c_int>() == std::mem::size_of::<i32>());
+    assert!(std::mem::align_of::<c_int>() == std::mem::align_of::<i32>());
+
+    assert!(std::mem::size_of::<HewTlsWriteResult>() == 8);
+    assert!(std::mem::align_of::<HewTlsWriteResult>() == std::mem::align_of::<i32>());
+    assert!(std::mem::offset_of!(HewTlsWriteResult, written) == 0);
+    assert!(std::mem::offset_of!(HewTlsWriteResult, status) == 4);
+
+    let bytes_size = std::mem::size_of::<BytesTriple>();
+    let bytes_align = std::mem::align_of::<BytesTriple>();
+    let expected_read_size =
+        (bytes_size + std::mem::size_of::<i32>()).next_multiple_of(bytes_align);
+    assert!(std::mem::offset_of!(HewTlsReadResult, data) == 0);
+    assert!(std::mem::offset_of!(HewTlsReadResult, status) == bytes_size);
+    assert!(std::mem::align_of::<HewTlsReadResult>() == bytes_align);
+    assert!(std::mem::size_of::<HewTlsReadResult>() == expected_read_size);
+};
+
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 fn ring_provider() -> Arc<rustls::crypto::CryptoProvider> {

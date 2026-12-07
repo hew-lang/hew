@@ -3,6 +3,10 @@
 Use these conventions when writing or reviewing a standard-library module.
 The [language guide](hew-language-guide.md) describes the current surface;
 module declarations remain the reference for individual APIs.
+`make architecture-contracts` (`scripts/check-architecture-contracts.py --only stdlib-contract`)
+enforces explicit-width integers on `pub fn`, `pub fn close(consume self)`
+returning unit, absence of manual `pub fn free`, and absence of `let mut` across
+`std/`.
 
 ## Types and declarations
 

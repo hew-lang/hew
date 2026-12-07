@@ -35,7 +35,8 @@ pub use select::{
     hew_checked_task_select_add_task, hew_checked_task_select_arm_timer,
     hew_checked_task_select_fault, hew_checked_task_select_free, hew_checked_task_select_new,
     hew_checked_task_select_poll, hew_checked_task_select_poll_first,
-    hew_checked_task_select_set_context, HewCheckedTaskSelect,
+    hew_checked_task_select_set_context, HewCheckedTaskSelect, HEW_SELECT_POLL_CYCLE,
+    HEW_SELECT_POLL_ERROR, HEW_SELECT_POLL_PENDING,
 };
 
 const PENDING: i32 = 0;

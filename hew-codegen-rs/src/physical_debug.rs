@@ -172,11 +172,12 @@ impl<'ctx> DebugEmitter<'ctx> {
             /* sdk */ "",
         );
         // The verifier strips all debug info when this flag does not equal the
-        // current `DEBUG_METADATA_VERSION`.
+        // linked LLVM headers' `DEBUG_METADATA_VERSION`.
         llvm.add_basic_value_flag(
             "Debug Info Version",
             FlagBehavior::Warning,
-            ctx.i32_type().const_int(3, false),
+            ctx.i32_type()
+                .const_int(u64::from(debug_metadata_version()), false),
         );
         // MSVC-environment targets need this flag for the backend to write
         // CodeView records (`.debug$S`/`.debug$T`) that the linker turns into a
@@ -695,6 +696,24 @@ pub(super) fn optimizes(machine: &inkwell::targets::TargetMachine) -> bool {
     unsafe { hewLLVMTargetMachineOptimizes(machine.as_mut_ptr()) }
 }
 
+/// The linked LLVM libraries' `llvm::DEBUG_METADATA_VERSION`.
+pub(super) fn debug_metadata_version() -> u32 {
+    unsafe extern "C" {
+        fn hewLLVMDebugMetadataVersion() -> u32;
+    }
+    // SAFETY: returns a compile-time constant from the linked LLVM headers.
+    unsafe { hewLLVMDebugMetadataVersion() }
+}
+
+/// The linked LLVM libraries' `llvm::UWTableKind::Async` attribute value.
+pub(super) fn uwtable_kind_async() -> u64 {
+    unsafe extern "C" {
+        fn hewLLVMUWTableKindAsync() -> u64;
+    }
+    // SAFETY: returns a compile-time constant from the linked LLVM headers.
+    unsafe { hewLLVMUWTableKindAsync() }
+}
+
 /// Insert a local's debug record without treating it as an LLVM instruction.
 pub(super) fn insert_declare<'ctx>(
     builder: &DebugInfoBuilder<'ctx>,
@@ -909,5 +928,38 @@ pub(super) fn declare_locals<'ctx>(
         } else {
             emitter.declare(*slot, variable, location, prologue);
         }
+    }
+}
+
+#[cfg(test)]
+mod shim_tests {
+    use super::*;
+
+    #[test]
+    fn llvm_header_constants_verify_in_a_module() {
+        let ctx = Context::create();
+        let module = ctx.create_module("shim_constants");
+        let version = debug_metadata_version();
+        assert!(version > 0);
+        module.add_basic_value_flag(
+            "Debug Info Version",
+            FlagBehavior::Warning,
+            ctx.i32_type().const_int(u64::from(version), false),
+        );
+        let uwtable_async = uwtable_kind_async();
+        assert!(uwtable_async > 0);
+        let attr = ctx.create_enum_attribute(
+            inkwell::attributes::Attribute::get_named_enum_kind_id("uwtable"),
+            uwtable_async,
+        );
+        let function = module.add_function("probe", ctx.void_type().fn_type(&[], false), None);
+        function.add_attribute(inkwell::attributes::AttributeLoc::Function, attr);
+        let entry = ctx.append_basic_block(function, "entry");
+        let builder = ctx.create_builder();
+        builder.position_at_end(entry);
+        builder.build_return(None).unwrap();
+        module
+            .verify()
+            .expect("LLVM header constants must produce a valid module");
     }
 }

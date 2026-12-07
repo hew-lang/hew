@@ -115,12 +115,11 @@ That is the general case, but not the whole of it. When the peer is ALREADY
 terminal, installation has no later death to wait for, so it synthesizes the
 signal the contract owes immediately — and the destination is the runtime
 ABI's first argument. The raw 2-arg `hew_actor_link` / `hew_actor_monitor` are
-therefore `non-declarable`, not `stable`: the user surface is 1-arg, and
-`hew-mir/src/lower/actor.rs` synthesizes `hew_actor_self()` as arg0 for every
-call it emits, so the destination is structurally the CALLING actor and a
-program can only cause its own actor to receive a signal it just asked for.
-`link_monitor_subject_is_always_the_self_handle` asserts that over every form
-the lowering emits. The stable-pid forwarders `hew_local_pid_link` /
+therefore `non-declarable`, not `stable`: the user surface is 1-arg, and the
+compiler's runtime-call lowering (`hew-types/src/runtime_call/family_row.rs`,
+`ActorLink` / `ActorMonitor`) synthesizes the calling actor handle as arg0 so
+a program can only cause its own actor to receive a signal it requested.
+The stable-pid forwarders `hew_local_pid_link` /
 `hew_local_pid_monitor` moved to `non-declarable` with them; the `_unlink` /
 `_demonitor` siblings stay `stable`, because removing a registration produces
 no signal.
@@ -135,8 +134,9 @@ only has to *call* something that does. `hew_actor_free` names no lane state
 in its body, yet it reaches `hew_mailbox_free` four calls down and destroys the
 lane there. A symbol is therefore disqualified from `stable` if it, or
 **anything it can reach**, produces, installs, mutates, observes, or destroys
-system-lane state. Judge a candidate by following its calls, not by reading
-its own body.
+system-lane state. `make architecture-contracts`
+(`scripts/check-architecture-contracts.py --only system-lane-provenance`)
+enforces this transitive boundary across `hew-runtime/src/` on every lint run.
 
 ## Host requirements
 

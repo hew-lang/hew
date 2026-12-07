@@ -242,3 +242,19 @@ pub unsafe extern "C" fn hew_live_slot_release(
         unsafe { crate::host_value::release_parts(slot.owner, cursor, error) }
     }
 }
+
+// Compile-time ABI signature witnesses binding `hew-runtime` exports to the
+// canonical `hew_cabi::live` function-pointer typedefs consumed by `hew-live`.
+const _: hew_cabi::live::LiveSlotStorageFn = hew_live_slot_storage;
+const _: hew_cabi::live::LiveSlotRegisterFn = hew_live_slot_register;
+const _: hew_cabi::live::LiveSlotChangedFn = hew_live_slot_changed;
+const _: hew_cabi::live::LiveSlotInitializedFn = hew_live_slot_initialized;
+const _: hew_cabi::live::LiveSlotLeafCountFn = hew_live_slot_leaf_count;
+const _: hew_cabi::live::LiveSlotLeafFn = hew_live_slot_leaf;
+const _: hew_cabi::live::LiveSlotRevisionFn = hew_live_slot_revision;
+const _: hew_cabi::live::LiveSlotReleaseFn = hew_live_slot_release;
+const _: hew_cabi::live::HostErrorReleaseFn = crate::host_api::hew_host_error_release;
+const _: hew_cabi::live::RuntimeNewFn<crate::runtime_handle::HewRuntime> =
+    crate::runtime_handle::hew_runtime_new;
+const _: hew_cabi::live::RuntimeReleaseFn<crate::runtime_handle::HewRuntime> =
+    crate::runtime_handle::hew_runtime_release;

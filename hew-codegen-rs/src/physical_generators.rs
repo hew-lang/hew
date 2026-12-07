@@ -6,6 +6,7 @@ use super::{
     IntPredicate, IntValue, LlvmResultExt, ModuleEmitter, PhysicalEdge, PhysicalOp, StorageId,
     TurnWait,
 };
+use hew_runtime::coro_state::CoroStatus;
 
 fn descriptor(callable: CallableId, storage: StorageId, part: &str) -> String {
     format!("__hew_generator_{}_{}_{part}", callable.0, storage.0)
@@ -143,7 +144,10 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 publish,
                 &[
                     frame.state.into(),
-                    self.ctx.i32_type().const_int(4, false).into(),
+                    self.ctx
+                        .i32_type()
+                        .const_int(CoroStatus::Yielded as u64, false)
+                        .into(),
                 ],
                 "",
             )
@@ -365,10 +369,30 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 status,
                 failed,
                 &[
-                    (self.ctx.i32_type().const_int(0, false), wait),
-                    (self.ctx.i32_type().const_int(1, false), done),
-                    (self.ctx.i32_type().const_int(3, false), cancelled),
-                    (self.ctx.i32_type().const_int(4, false), yielded),
+                    (
+                        self.ctx
+                            .i32_type()
+                            .const_int(CoroStatus::Pending as u64, false),
+                        wait,
+                    ),
+                    (
+                        self.ctx
+                            .i32_type()
+                            .const_int(CoroStatus::Complete as u64, false),
+                        done,
+                    ),
+                    (
+                        self.ctx
+                            .i32_type()
+                            .const_int(CoroStatus::Cancelled as u64, false),
+                        cancelled,
+                    ),
+                    (
+                        self.ctx
+                            .i32_type()
+                            .const_int(CoroStatus::Yielded as u64, false),
+                        yielded,
+                    ),
                 ],
             )
             .llvm_ctx("dispatch checked generator outcome")?;

@@ -662,8 +662,9 @@ pub struct DefTable {
     root: Option<ModuleId>,
     defs: Vec<DefRow>,
     by_occurrence: HashMap<DeclarationOccurrence, DefId>,
-    /// TRANSITION(P2): deleted by A1 commit 3, when every consumer holds the
-    /// id `Scope::resolve` returned instead of a rendered path.
+    /// TRANSITION(P2): WHY legacy string-keyed lookups still query by rendered
+    /// path. WHEN A1 commit 3 finishes migrating consumers to `Scope::resolve`
+    /// IDs. WHAT delete `by_path` and key every consumer by `DefId`.
     by_path: HashMap<String, DefId>,
     builtin_callables: HashMap<Symbol, DefId>,
     /// The compiler callable each `std.builtins` declaration documents.
@@ -707,6 +708,19 @@ struct PrivateRecordFields {
     namespace: Option<ModuleId>,
     fields: HashMap<Symbol, hew_parser::ast::Span>,
 }
+
+const _: () = {
+    let mut i = 0;
+    while i < Predicate::ALL.len() {
+        assert!(Predicate::ALL[i] as usize == i);
+        i += 1;
+    }
+    let mut j = 0;
+    while j < KnownDecl::ALL.len() {
+        assert!(KnownDecl::ALL[j] as usize == j);
+        j += 1;
+    }
+};
 
 impl DefTable {
     /// An empty table holding the compiler predicates and known `std.builtins` rows.
@@ -1645,7 +1659,9 @@ impl DefTable {
     /// Resolve a canonical declaration path established by the checker.
     /// This is a name-resolution index into the same authority, not a mint.
     ///
-    /// TRANSITION(P2): deleted by A1 commit 3.
+    /// TRANSITION(P2): WHY legacy callers still resolve declarations by
+    /// canonical path. WHEN A1 commit 3 migrates all callers to `DefId`. WHAT
+    /// delete `lookup_path` with `by_path`.
     #[must_use]
     pub fn lookup_path(&self, canonical_path: &str) -> Option<DefId> {
         self.by_path.get(canonical_path).copied()

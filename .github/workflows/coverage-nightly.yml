@@ -18,7 +18,7 @@ permissions:
   checks: write
 
 env:
-  # Pinned wasmtime release tag for full-windows's WASI provisioning step,
+  # Pinned wasmtime release tag for the coverage job's WASI provisioning step,
   # matching ci.yml's single pin (see ci.yml's WASMTIME_VERSION comment for
   # why it is pinned rather than resolved as "latest").
   WASMTIME_VERSION: "v47.0.2"
@@ -108,6 +108,7 @@ jobs:
       - uses: ./.github/actions/setup-rust-build
         with:
           components: llvm-tools
+          targets: wasm32-wasip1
           tools: nextest@0.9.120,cargo-llvm-cov@0.8.7
           cache-shared-key: coverage
 
@@ -140,9 +141,8 @@ jobs:
         run: df -h /
 
       - name: Install debugger
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq gdb
+        timeout-minutes: 5
+        run: .github/scripts/install-ubuntu-packages.sh gdb
 
       - name: Install WASI runner prerequisites
         # The instrumented run includes hew-cli's wasmtime-backed e2e tests
@@ -152,7 +152,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          rustup target add wasm32-wasip1
           WASMTIME_TAG="${WASMTIME_VERSION}"
           WASMTIME_DIR="wasmtime-${WASMTIME_TAG}-x86_64-linux"
           .github/scripts/retry-download.sh \

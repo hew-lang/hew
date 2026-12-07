@@ -1,46 +1,5 @@
 import type { RunOptions, UnicodeBridge } from "./types.js";
-
-const UNICODE_FAMILIES = new Set([
-  "CharIsDigit",
-  "CharIsLetter",
-  "CharIsAlphanumeric",
-  "CharIsWhitespace",
-  "CharIsUpper",
-  "CharIsLower",
-  "CharIsPunctuation",
-  "CharIsControl",
-  "CharIsAscii",
-  "CharToUpper",
-  "CharToLower",
-  "CharToTitle",
-]);
-
-const BRIDGED_EXTERNS = new Set([
-  "hew_calendar_format",
-  "hew_calendar_format_iso8601",
-  "hew_calendar_parse",
-  "hew_calendar_parse_iso8601",
-  "hew_calendar_from_parts",
-  "hew_calendar_components",
-  "hew_regex_new",
-  "hew_regex_is_valid",
-  "hew_sha256_hew",
-  "hew_sha384_hew",
-  "hew_sha512_hew",
-  "hew_hmac_sha256_hew",
-  "hew_constant_time_eq_hew",
-  "hew_url_parse",
-  "hew_url_is_valid",
-  "hew_url_scheme",
-  "hew_url_host",
-  "hew_url_port",
-  "hew_url_path",
-  "hew_url_query",
-  "hew_url_fragment",
-  "hew_url_to_string",
-  "hew_url_join",
-  "hew_url_free",
-]);
+import { resolveExtern, resolveRuntime } from "./v1/shims.js";
 
 export type WasmBridgeOptions = Pick<
   RunOptions,
@@ -65,13 +24,18 @@ interface WasmExports {
   default?: WasmExports;
 }
 
+/**
+ * Determine whether a v1 package requires any WASM host bridge by querying
+ * `v1/shims.ts` (`resolveRuntime` / `resolveExtern`) directly as the single
+ * authority instead of duplicating family/symbol allowlists.
+ */
 export function packageNeedsWasmBridges(pkg: unknown): boolean {
   if (typeof pkg !== "object" || pkg === null) return false;
   const candidate = pkg as {
     codecs?: unknown[];
     regex_patterns?: unknown[];
-    runtime_families?: Array<{ family?: string }>;
-    externs?: Array<{ symbol?: string }>;
+    runtime_families?: Array<{ family?: string; detail?: string }>;
+    externs?: Array<{ symbol?: string; native_capability?: string | null }>;
   };
   if (Array.isArray(candidate.codecs) && candidate.codecs.length > 0)
     return true;
@@ -82,20 +46,24 @@ export function packageNeedsWasmBridges(pkg: unknown): boolean {
     return true;
   if (
     Array.isArray(candidate.runtime_families) &&
-    candidate.runtime_families.some(
-      (entry) =>
-        entry?.family === "Encoding" ||
-        (typeof entry?.family === "string" &&
-          UNICODE_FAMILIES.has(entry.family)),
-    )
+    candidate.runtime_families.some((entry) => {
+      if (typeof entry?.family !== "string") return false;
+      if (entry.family === "Encoding") return true;
+      const reg = resolveRuntime(entry as Parameters<typeof resolveRuntime>[0]);
+      return reg.kind === "ordinary" && Boolean(reg.bridge);
+    })
   )
     return true;
   if (
     Array.isArray(candidate.externs) &&
-    candidate.externs.some(
-      (entry) =>
-        typeof entry?.symbol === "string" && BRIDGED_EXTERNS.has(entry.symbol),
-    )
+    candidate.externs.some((entry) => {
+      if (typeof entry?.symbol !== "string") return false;
+      const reg = resolveExtern({
+        symbol: entry.symbol,
+        native_capability: entry.native_capability,
+      });
+      return reg.kind === "ordinary" && Boolean(reg.bridge);
+    })
   )
     return true;
   return false;

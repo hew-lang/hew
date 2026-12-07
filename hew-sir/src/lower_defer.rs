@@ -543,7 +543,7 @@ impl Builder<'_, '_> {
 
     /// The storage `place` lies in, when that storage records whether it
     /// holds a value: a local, a `var self` receiver or an actor state field.
-    fn tracked_root(&self, place: PlaceId) -> Option<PlaceId> {
+    pub(super) fn tracked_root(&self, place: PlaceId) -> Option<PlaceId> {
         let mut root = place;
         loop {
             match self.places[root.0 as usize].origin {

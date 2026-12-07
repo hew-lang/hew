@@ -10,7 +10,7 @@
 //! whose remaining cleanup is the same suffix jumps into the same blocks, and
 //! the cleanup a body emits grows with its owners, not with its fault sites.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::SirLoweringError;
 
@@ -30,8 +30,7 @@ pub(super) enum ExitStep {
     EndLoan(ValueId),
     Destroy(ValueId),
     /// Run a pending defer. `view` is the binding environment its body is
-    /// lowered against: a scalar `var` rebinds to a new value on assignment,
-    /// so the body reads whatever its bindings name at this exit.
+    /// lowered against.
     ///
     /// A body that assigns an emptied place initializes it, and one that
     /// assigns a present place replaces it, so the body is lowered per entry
@@ -78,6 +77,10 @@ pub(super) struct CleanupLadder {
 /// dispatched afterwards.
 pub(super) struct DrainPlan {
     steps: Vec<ExitStep>,
+    /// On a fault drain, the ends of immutable bindings that every path has
+    /// moved out, which run before the drain's defers: see
+    /// [`Builder::plan_scope_drain`].
+    hoisted: Vec<ExitStep>,
     ran_defer: bool,
     may_fault: bool,
 }
@@ -135,18 +138,41 @@ impl Builder<'_, '_> {
     /// Drain the scopes at or above `floor`, innermost first: run each scope's
     /// defers, end the loans taken inside it (a loan is a dependent of what it
     /// borrows), then end its bindings in reverse declaration order.
-    pub(super) fn plan_scope_drain(&self, floor: usize) -> DrainPlan {
+    ///
+    /// A fault drain (`hoist`) ends an immutable binding that every path has
+    /// moved out, and that no pending defer can name, before any defer runs:
+    /// it holds nothing, so ending it releases nothing. The fault sites of a
+    /// body then reach its defers with the same seats and the same rungs
+    /// below, and share one copy of each deferred body.
+    pub(super) fn plan_scope_drain(&self, floor: usize, hoist: bool) -> DrainPlan {
         let mut steps = Vec::new();
+        let mut hoisted = Vec::new();
         let mut ran_defer = false;
         let mut may_fault = false;
         let mut ran = Vec::new();
+        if hoist {
+            let named: BTreeSet<BindingId> = self
+                .defers
+                .iter()
+                .flat_map(|action| action.visible.iter().copied())
+                .collect();
+            for index in (floor..self.scopes.len()).rev() {
+                for binding in self.scopes[index].iter().rev() {
+                    if let Some(place) = self.moved_out_binding(*binding, &named) {
+                        hoisted.push(place);
+                    }
+                }
+            }
+        }
+        let hoisted_set: BTreeSet<PlaceId> = hoisted.iter().copied().collect();
         let mut defers = self.defers.len();
         let mut loans = self.scope_loans.len();
         let mut seats = None;
         for index in (floor..self.scopes.len()).rev() {
             while defers > 0 && self.defers[defers - 1].floor == index {
                 defers -= 1;
-                let seats = seats.get_or_insert_with(|| std::rc::Rc::new(self.seats.clone()));
+                let seats = seats
+                    .get_or_insert_with(|| std::rc::Rc::new(self.seats_after_ends(&hoisted_set)));
                 steps.push(self.defer_step(&self.defers[defers], seats, &ran));
                 ran.push(self.defers[defers].id);
                 ran_defer = true;
@@ -174,16 +200,55 @@ impl Builder<'_, '_> {
                         steps.push(ExitStep::HandBackReceiver(place));
                     } else if decl.origin == PlaceOrigin::Local {
                         may_fault |= self.release_may_fault(&decl.ty);
-                        steps.push(ExitStep::EndLifetime(place));
+                        if !hoisted_set.contains(&place) {
+                            steps.push(ExitStep::EndLifetime(place));
+                        }
                     }
                 }
             }
         }
         DrainPlan {
             steps,
+            hoisted: hoisted.into_iter().map(ExitStep::EndLifetime).collect(),
             ran_defer,
             may_fault,
         }
+    }
+
+    /// The local of an immutable `binding` that every path here has moved
+    /// out, unless a pending defer can name it (`named`).
+    fn moved_out_binding(
+        &self,
+        binding: BindingId,
+        named: &BTreeSet<BindingId>,
+    ) -> Option<PlaceId> {
+        let declaration = &self.source_bindings[self.binding_declarations[&binding]];
+        let BindingTarget::Place(place) = declaration.target else {
+            return None;
+        };
+        (!declaration.mutable
+            && self.places[place.0 as usize].origin == PlaceOrigin::Local
+            && !self.is_handed_back_receiver(binding)
+            && self.seats.empty.contains(&place)
+            && !self.seats.unsettled.contains_key(&place)
+            && !named.contains(&binding))
+        .then_some(place)
+    }
+
+    /// The seat state once the `ended` locals have ended, as following their
+    /// `EndLifetime` operations leaves it: nothing within them is tracked.
+    fn seats_after_ends(&self, ended: &BTreeSet<PlaceId>) -> super::deferred::SeatState {
+        let kept = |place: &PlaceId| {
+            self.tracked_root(*place)
+                .is_none_or(|root| !ended.contains(&root))
+        };
+        let mut seats = self.seats.clone();
+        if !ended.is_empty() {
+            seats.maybe_empty.retain(kept);
+            seats.empty.retain(kept);
+            seats.unsettled.retain(|place, _| kept(place));
+        }
+        seats
     }
 
     fn defer_step(
@@ -331,7 +396,7 @@ impl Builder<'_, '_> {
     /// context used to generate another successor. A failed drain escalates
     /// through the enclosing cleanup boundary instead of resuming the exit.
     pub(super) fn end_scopes(&mut self, floor: usize) -> Result<(), SirLoweringError> {
-        let plan = self.plan_scope_drain(floor);
+        let plan = self.plan_scope_drain(floor, false);
         let entry = if self.cleanup_may_fail {
             super::Drain::FaultPending
         } else {
@@ -392,7 +457,9 @@ impl Builder<'_, '_> {
         let mut retained = preserved.clone();
         self.retain_loaned_owners(&mut retained)?;
         let mut steps = self.plan_destroys(&retained);
-        steps.extend(self.plan_scope_drain(floor).steps);
+        let drain = self.plan_scope_drain(floor, true);
+        steps.extend(drain.hoisted);
+        steps.extend(drain.steps);
         steps.extend(
             retained
                 .keys()

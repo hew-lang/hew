@@ -276,3 +276,50 @@ fn a_defer_reading_rewritten_places_keeps_one_shared_suffix() {
     assert_eq!(defers, 8);
     assert_eq!(resume_unwinds(track), 1);
 }
+
+#[test]
+fn moved_out_immutable_bindings_share_one_fault_defer_ladder() {
+    // An immutable binding that every path has moved out, and that no pending
+    // defer names, ends before the drain's defers run so earlier moves do not
+    // multiply the fault defer rungs.
+    let module = lower_source(
+        r#"fn take_lease(consume lease: Lease) -> i64 {
+    lease.name.len()
+}
+
+fn moved_sequence(store: Store) -> i64 fails ActorError {
+    defer println("cleanup");
+    let a = Lease { name: "a" };
+    let t1 = take_lease(a);
+    let one = store.get("k")?;
+    let b = Lease { name: "b" };
+    let t2 = take_lease(b);
+    let two = store.get("jj")?;
+    let c = Lease { name: "c" };
+    let t3 = take_lease(c);
+    let three = store.get("jjj")?;
+    t1 + one + t2 + two + t3 + three
+}"#,
+        "let _ = moved_sequence(store)",
+    );
+    let moved = function(&module, "moved_sequence");
+    let rungs = ask_suffixes(moved);
+    assert_eq!(rungs.len(), 3);
+    let enter_defer = |start| {
+        chain(moved, start)
+            .into_iter()
+            .find(|id| {
+                matches!(
+                    block(moved, *id).terminator,
+                    SemTerminator::EnterDefer { .. }
+                )
+            })
+            .expect("defer rung")
+    };
+    let defer_rungs: Vec<_> = rungs.iter().map(|&start| enter_defer(start)).collect();
+    assert!(
+        defer_rungs.iter().all(|&id| id == defer_rungs[0]),
+        "all three asks share one fault defer rung: {defer_rungs:?}"
+    );
+    assert_eq!(resume_unwinds(moved), 1);
+}

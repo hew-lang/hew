@@ -11,7 +11,7 @@ use super::*;
 
 /// Get binding power for infix operators (left, right).
 /// Higher numbers = tighter binding.
-pub(crate) fn infix_bp(op: &Token) -> Option<(u8, u8)> {
+pub(crate) const fn infix_bp(op: &Token) -> Option<(u8, u8)> {
     // Precedence follows Rust's ordering: bitwise ops bind tighter than
     // comparisons, which bind tighter than logical ops.
     match op {
@@ -61,6 +61,23 @@ pub(crate) const UNARY_BP: u8 = 27;
 /// [`UNARY_BP`], so a postfix `?` applies to the awaited value:
 /// `await t?` is `(await t)?`.
 pub(crate) const TASK_PREFIX_BP: u8 = 28;
+
+const _: () = {
+    let Some((or_l, _)) = infix_bp(&Token::PipePipe) else {
+        panic!("|| must have infix binding power");
+    };
+    let Some((and_l, _)) = infix_bp(&Token::AmpAmp) else {
+        panic!("&& must have infix binding power");
+    };
+    let Some((_, mul_r)) = infix_bp(&Token::Star) else {
+        panic!("* must have infix binding power");
+    };
+    assert!(CONDITION_OPERAND_BP > or_l);
+    assert!(CONDITION_OPERAND_BP > and_l);
+    assert!(CAST_BP > mul_r);
+    assert!(CAST_BP < UNARY_BP);
+    assert!(UNARY_BP < TASK_PREFIX_BP);
+};
 
 pub(crate) fn prefix_bp(op: &Token) -> Option<u8> {
     match op {

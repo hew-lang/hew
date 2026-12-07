@@ -4,7 +4,7 @@
 use std::ffi::c_void;
 use std::sync::Arc;
 
-use hew_cabi::host_error::{HewError, HostStatus};
+use hew_cabi::host_error::{HewError, HostErrorCode};
 
 use crate::coro_root::{poll_root, HewRootStart, RootExecution};
 use crate::fault::HewFault;
@@ -74,8 +74,8 @@ pub struct HewHostCall {
 
 unsafe fn refuse(error: *mut *mut HewError, message: &str) -> i32 {
     // SAFETY: the generated boundary supplies one empty writable error slot.
-    unsafe { *error = HewError::new(HostStatus::InvalidState, message).into_raw() };
-    HostStatus::InvalidState as i32
+    unsafe { *error = HewError::new(HostErrorCode::InvalidState, message).into_raw() };
+    HostErrorCode::InvalidState as i32
 }
 
 /// Prepare an invocation before handing off any consuming input owners.

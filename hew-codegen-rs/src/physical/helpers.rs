@@ -262,10 +262,12 @@ pub(super) fn code_owner_slot<'ctx>(
     ctx: &'ctx Context,
     module: &Module<'ctx>,
 ) -> inkwell::values::PointerValue<'ctx> {
-    module.get_global("HewLiveCodeOwner").map_or_else(
-        || ctx.ptr_type(AddressSpace::default()).const_null(),
-        |owner| owner.as_pointer_value(),
-    )
+    module
+        .get_global(hew_cabi::live::SYMBOL_CODE_OWNER)
+        .map_or_else(
+            || ctx.ptr_type(AddressSpace::default()).const_null(),
+            |owner| owner.as_pointer_value(),
+        )
 }
 
 pub(super) fn external_unary_ptr<'ctx>(

@@ -76,17 +76,10 @@ pub(super) fn common_numeric_type(a: &Ty, b: &Ty, ptr_width: u8) -> Option<Ty> {
 }
 
 pub(super) fn cast_is_valid(actual: &Ty, target: &Ty) -> bool {
-    (actual.is_numeric() && target.is_numeric())
-        || (*actual == Ty::Bool && target.is_integer())
-        || (actual.is_integer() && *target == Ty::Bool)
-        // `char as <integer>` yields the Unicode scalar value (codepoint).
-        // A `char` is a u32 codepoint (U+0000..U+10FFFF); casting to an
-        // integer follows the standard numeric-cast width rules — zero-extend
-        // to wider targets, truncate to narrower ones (matching `c as u8`).
-        // The reverse (`<integer> as char`) is deliberately NOT admitted: not
-        // every integer is a valid scalar value, so it would need a checked
-        // conversion rather than an `as` cast.
-        || (*actual == Ty::Char && matches!(target, Ty::I32 | Ty::I64 | Ty::U32 | Ty::U64 | Ty::Isize | Ty::Usize))
+    crate::resolved_ty::ExplicitCastClass::can_cast(
+        crate::resolved_ty::ExplicitCastClass::of_ty(actual),
+        crate::resolved_ty::ExplicitCastClass::of_ty(target),
+    )
 }
 
 impl Checker {
@@ -1349,5 +1342,63 @@ pub(super) fn fails_clause(success: &Ty, error: &Ty) -> String {
             format!("-> ({}) fails {error}", success.user_facing())
         }
         _ => format!("-> {} fails {error}", success.user_facing()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cast_is_valid;
+    use crate::{ResolvedTy, Ty};
+
+    #[test]
+    fn explicit_cast_matrix_matches_between_ty_and_resolved_ty() {
+        let primitives = [
+            ResolvedTy::I8,
+            ResolvedTy::I16,
+            ResolvedTy::I32,
+            ResolvedTy::I64,
+            ResolvedTy::U8,
+            ResolvedTy::U16,
+            ResolvedTy::U32,
+            ResolvedTy::U64,
+            ResolvedTy::Isize,
+            ResolvedTy::Usize,
+            ResolvedTy::F32,
+            ResolvedTy::F64,
+            ResolvedTy::Bool,
+            ResolvedTy::Char,
+            ResolvedTy::String,
+            ResolvedTy::Bytes,
+            ResolvedTy::CancellationToken,
+            ResolvedTy::Duration,
+            ResolvedTy::Unit,
+            ResolvedTy::Never,
+        ];
+
+        for source in &primitives {
+            let source_ty = source.to_ty();
+            for target in &primitives {
+                let target_ty = target.to_ty();
+                assert_eq!(
+                    cast_is_valid(&source_ty, &target_ty),
+                    source.can_explicitly_numeric_cast_to(target),
+                    "cast matrix drift for `{source} as {target}`"
+                );
+            }
+        }
+
+        // Open numeric literals exist only in checker `Ty`; verify their rules
+        // stay consistent with concrete numeric endpoints.
+        let int_lit = Ty::int_literal();
+        let float_lit = Ty::float_literal();
+        assert!(cast_is_valid(&int_lit, &Ty::I64));
+        assert!(cast_is_valid(&int_lit, &Ty::F64));
+        assert!(cast_is_valid(&int_lit, &Ty::Bool));
+        assert!(cast_is_valid(&Ty::Bool, &int_lit));
+        assert!(!cast_is_valid(&Ty::Char, &int_lit));
+        assert!(cast_is_valid(&float_lit, &Ty::I64));
+        assert!(cast_is_valid(&float_lit, &Ty::F32));
+        assert!(!cast_is_valid(&float_lit, &Ty::Bool));
+        assert!(!cast_is_valid(&Ty::Bool, &float_lit));
     }
 }

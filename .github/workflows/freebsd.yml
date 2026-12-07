@@ -12,14 +12,9 @@ on:
     - cron: "0 7 * * *"
   workflow_dispatch:
 
-# A push to a branch makes any run still going for that same ref obsolete:
-# its verdict can no longer gate anything, because a newer commit exists.
-# Those runs were still holding runners, so 15 open pull requests could
-# starve the queue and nothing scheduled at all. Never cancel on main —
-# a push there must complete.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -87,7 +82,6 @@ jobs:
             for report in \
               target/nextest/ci/ratchet.xml \
               target/nextest/ci-cabi/junit.xml \
-              target/nextest/ci-focused/junit.xml \
               target/hew-test-reports/hew-suite-ratchet.xml; do
               if test -f "$report"; then
                 cp "$report" "$GITHUB_WORKSPACE/ci-reports/$(echo "$report" | tr / -)"
@@ -107,8 +101,10 @@ jobs:
           export ${{ env.LLVM_SYS_PREFIX_VAR }}=/usr/local/llvm${{ env.LLVM_MAJOR }}
           # Install the repository-pinned toolchain and WASI standard
           # library through rustup, matching the other full-suite hosts.
+          RUST_CHANNEL="$(awk -F'"' '/^[[:space:]]*channel[[:space:]]*=/ { print $2; exit }' rust-toolchain.toml)"
+          test -n "$RUST_CHANNEL"
           /usr/local/bin/rustup-init -y --no-modify-path --profile minimal \
-            --default-toolchain 1.96.0 --target wasm32-wasip1
+            --default-toolchain "$RUST_CHANNEL" --target wasm32-wasip1
           # The debug libhew bootstrap starts the Python freshness helper,
           # which then starts Cargo. Give both child-process levels absolute
           # executables instead of depending on the SSH login environment.
@@ -117,8 +113,11 @@ jobs:
           export PYTHON=/usr/local/bin/python3.12
           test -x "$CARGO"
           test -x "$PYTHON"
-          rustup run 1.96.0 rustc --version | grep -q '^rustc 1\.96\.0 '
-          rustup target list --toolchain 1.96.0 --installed | grep -qx wasm32-wasip1
+          case "$(rustup run "$RUST_CHANNEL" rustc --version)" in
+            "rustc ${RUST_CHANNEL} "*) ;;
+            *) echo "unexpected rustc version for toolchain ${RUST_CHANNEL}" >&2; exit 1 ;;
+          esac
+          rustup target list --toolchain "$RUST_CHANNEL" --installed | grep -qx wasm32-wasip1
           export MAKE=gmake
           /usr/local/llvm${{ env.LLVM_MAJOR }}/bin/llvm-config --version
           command -v gdb || command -v lldb || {
@@ -140,7 +139,7 @@ jobs:
           # Default features include "full" (profiler + quic),
           # so all QUIC transport tests run without an explicit flag.
           # The ci profile applies the same slow-timeout = 3x60 s envelope
-          # as all other platforms, replacing the previous bare cargo test.
+          # as all other platforms and includes dwarf_debugger_locals_e2e.
           gmake test
 
           # hew-cabi is excluded from the workspace run above because its
@@ -154,13 +153,6 @@ jobs:
           # nextest alone does not execute these language-level gates.
           gmake core-acceptance
           gmake test-hew-ratchet
-
-          # The source-level DWARF debugger proof must execute on FreeBSD,
-          # not merely compile as part of the workspace test build.
-          # A dedicated profile keeps this narrow run's report from
-          # overwriting the workspace run's junit.xml (same class of bug
-          # profile.ci-cabi exists to prevent — see .config/nextest.toml).
-          cargo nextest run -p hew-cli --test dwarf_debugger_locals_e2e --profile ci-focused
           HEW_FREEBSD_CI
 
       - name: Upload test reports

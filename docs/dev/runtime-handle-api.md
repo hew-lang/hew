@@ -1,5 +1,12 @@
 # Runtime handle API design
 
+> **Status note:** The runtime-handle owner and `hew_runtime_new` /
+> `hew_runtime_retain` / `hew_runtime_release` / `*_with_runtime` C ABI are now
+> implemented in `hew-runtime/src/runtime.rs` and
+> `hew-runtime/src/runtime_handle.rs`. Treat the Stage 0 inventory and line
+> numbers below as historical design rationale; inspect those source files for
+> current field layout and lifecycle contracts.
+
 Stage 0 records the runtime-handle shape needed by #1228 and the JIT/session
 work tracked by #1226. It is intentionally documentation-only: no runtime,
 codegen, C ABI, scheduler-threading, JIT-session, FFI guard, or move-checker

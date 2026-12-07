@@ -76,6 +76,32 @@ fn private_constant<'ctx>(
     global.as_pointer_value()
 }
 
+fn wire_member_type<'ctx>(
+    ctx: &'ctx Context,
+    target: &TargetData,
+) -> inkwell::types::StructType<'ctx> {
+    let word = ctx.ptr_sized_int_type(target, None);
+    let pointer = ctx.ptr_type(AddressSpace::default());
+    ctx.struct_type(
+        &[
+            pointer.into(),
+            word.into(),
+            ctx.i64_type().into(),
+            ctx.i32_type().into(),
+        ],
+        false,
+    )
+}
+
+fn wire_table_type<'ctx>(
+    ctx: &'ctx Context,
+    target: &TargetData,
+) -> inkwell::types::StructType<'ctx> {
+    let word = ctx.ptr_sized_int_type(target, None);
+    let pointer = ctx.ptr_type(AddressSpace::default());
+    ctx.struct_type(&[pointer.into(), word.into(), ctx.i8_type().into()], false)
+}
+
 /// The `hew_codec::Table` global for `table`, emitted once per symbol: a
 /// pointer and count of `Member { key_ptr, key_len, tag: u64, flags: u32 }`
 /// records and a one-byte tagged flag, with pointer-sized lengths.
@@ -90,16 +116,7 @@ fn table_global<'ctx>(
     let ctx = values.ctx;
     let target = values.target_data;
     let word = ctx.ptr_sized_int_type(target, None);
-    let pointer = ctx.ptr_type(AddressSpace::default());
-    let member_ty = ctx.struct_type(
-        &[
-            pointer.into(),
-            word.into(),
-            ctx.i64_type().into(),
-            ctx.i32_type().into(),
-        ],
-        false,
-    );
+    let member_ty = wire_member_type(ctx, target);
     let members = table
         .members
         .iter()
@@ -125,7 +142,7 @@ fn table_global<'ctx>(
         &format!("{symbol}.members"),
         member_ty.const_array(&members).into(),
     );
-    let table_ty = ctx.struct_type(&[pointer.into(), word.into(), ctx.i8_type().into()], false);
+    let table_ty = wire_table_type(ctx, target);
     private_constant(
         values.llvm,
         symbol,
@@ -2065,5 +2082,125 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             cases.glue,
         )?;
         self.emit_result_edge(Some(result), normal)
+    }
+}
+
+#[cfg(test)]
+mod abi_tests {
+    use super::super::{c_mirror_mismatch, field_size, host_target_data};
+    use super::*;
+    use hew_codec::{Member, Table};
+    use std::mem::{align_of, offset_of, size_of};
+
+    #[test]
+    fn wire_member_matches_codec_c_abi() {
+        let ctx = Context::create();
+        let target = host_target_data();
+        let mirror = wire_member_type(&ctx, &target);
+        let fields = [
+            (0, size_of::<*const u8>()),
+            (size_of::<*const u8>(), size_of::<usize>()),
+            (
+                offset_of!(Member<'_>, tag),
+                field_size(|member: &Member<'_>| &member.tag),
+            ),
+            (
+                offset_of!(Member<'_>, flags),
+                field_size(|member: &Member<'_>| &member.flags),
+            ),
+        ];
+        assert_eq!(
+            c_mirror_mismatch(
+                mirror,
+                &fields,
+                size_of::<Member<'_>>(),
+                align_of::<Member<'_>>(),
+            ),
+            None
+        );
+
+        // Verify the private key pointer and length fields sit at the exact
+        // LLVM field offsets of `wire_member_type`.
+        let key = "wire_abi_probe";
+        let probe = Member::new(
+            key,
+            0x1122_3344_5566_7788,
+            Member::OMIT_NULL | Member::PAYLOAD,
+        );
+        let base = (&raw const probe).cast::<u8>();
+        let key_ptr_offset =
+            usize::try_from(target.offset_of_element(&mirror, 0).unwrap()).unwrap();
+        let key_len_offset =
+            usize::try_from(target.offset_of_element(&mirror, 1).unwrap()).unwrap();
+        // SAFETY: `c_mirror_mismatch` proved each offset and size lies inside
+        // `Member`'s `#[repr(C)]` layout, and `probe` is live and aligned.
+        unsafe {
+            assert_eq!(
+                base.add(key_ptr_offset).cast::<*const u8>().read(),
+                key.as_ptr()
+            );
+            assert_eq!(base.add(key_len_offset).cast::<usize>().read(), key.len());
+        }
+
+        let mut reordered = mirror.get_field_types();
+        reordered.swap(2, 3);
+        assert!(c_mirror_mismatch(
+            ctx.struct_type(&reordered, false),
+            &fields,
+            size_of::<Member<'_>>(),
+            align_of::<Member<'_>>(),
+        )
+        .is_some());
+    }
+
+    #[test]
+    fn wire_table_matches_codec_c_abi() {
+        let ctx = Context::create();
+        let target = host_target_data();
+        let mirror = wire_table_type(&ctx, &target);
+        let fields = [
+            (0, size_of::<*const Member<'_>>()),
+            (size_of::<*const Member<'_>>(), size_of::<usize>()),
+            (
+                offset_of!(Table<'_>, tagged),
+                field_size(|table: &Table<'_>| &table.tagged),
+            ),
+        ];
+        assert_eq!(
+            c_mirror_mismatch(
+                mirror,
+                &fields,
+                size_of::<Table<'_>>(),
+                align_of::<Table<'_>>(),
+            ),
+            None
+        );
+
+        // Verify the private member slice pointer and length sit at the exact
+        // LLVM field offsets of `wire_table_type`.
+        let members = [Member::new("a", 1, 0), Member::new("b", 2, Member::PAYLOAD)];
+        let probe = Table::new(&members, true);
+        let base = (&raw const probe).cast::<u8>();
+        let ptr_offset = usize::try_from(target.offset_of_element(&mirror, 0).unwrap()).unwrap();
+        let len_offset = usize::try_from(target.offset_of_element(&mirror, 1).unwrap()).unwrap();
+        // SAFETY: `c_mirror_mismatch` proved each offset and size lies inside
+        // `Table`'s `#[repr(C)]` layout, and `probe` is live and aligned.
+        unsafe {
+            assert_eq!(
+                base.add(ptr_offset).cast::<*const Member<'_>>().read(),
+                members.as_ptr()
+            );
+            assert_eq!(base.add(len_offset).cast::<usize>().read(), members.len());
+        }
+
+        let mut reordered = mirror.get_field_types();
+        reordered.swap(1, 2);
+        assert!(c_mirror_mismatch(
+            ctx.struct_type(&reordered, false),
+            &fields,
+            size_of::<Table<'_>>(),
+            align_of::<Table<'_>>(),
+        )
+        .is_some());
     }
 }

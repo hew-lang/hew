@@ -1,0 +1,44 @@
+id: no-libc-allocator-in-runtime
+language: rust
+severity: error
+message: >-
+  Do not call `libc::malloc`, `libc::calloc`, `libc::realloc`, or `libc::free`
+  in runtime/stdlib/C-ABI crates — allocate through `hew_alloc`/`hew_dealloc`,
+  `buf_alloc`/`buf_free`, or Rust's global allocator (`Box`/`Vec`/`alloc::alloc`).
+note: >-
+  One allocator owns every Hew allocation (`docs/internal/allocation-boundaries.md`).
+  On Windows, Rust's `System` allocator (`HeapAlloc`) and UCRT `libc::malloc`
+  are distinct heaps, so crossing families corrupts memory. Over-aligned blocks
+  also differ on every target, and `ProfilingAllocator` only sees allocations
+  made through the global allocator.
+files:
+  - "hew-runtime/src/**/*.rs"
+  - "hew-std/src/**/*.rs"
+  - "hew-cabi/src/**/*.rs"
+ignores:
+  - "**/tests/**"
+  - "**/test/**"
+  - "**/*_test.rs"
+  - "**/*_tests.rs"
+  - "**/tests.rs"
+rule:
+  any:
+    - pattern: libc::malloc($$$ARGS)
+    - pattern: libc::calloc($$$ARGS)
+    - pattern: libc::realloc($$$ARGS)
+    - pattern: libc::free($$$ARGS)
+    - kind: use_declaration
+      regex: '\blibc::(?:.*\{[^}]*)?\b(?:malloc|calloc|realloc|free)\b'
+  not:
+    inside:
+      kind: mod_item
+      stopBy: end
+      follows:
+        kind: attribute_item
+        regex: 'cfg\(.*\btest\b'
+        stopBy:
+          not:
+            any:
+              - kind: attribute_item
+              - kind: line_comment
+              - kind: block_comment

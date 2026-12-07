@@ -1801,9 +1801,20 @@ structural-lint-bootstrap-install:
 test-ast-grep-contract:
 	bash scripts/tests/test_ast_grep_contract.sh
 
+LINT_GATES += architecture-contracts
+.PHONY: architecture-contracts test-architecture-contracts test-commit-msg-lint
+architecture-contracts: ## Check: verify crate DAG, system-lane provenance, stdlib contracts, and doc-code fidelity
+	$(PYTHON) scripts/check-architecture-contracts.py
+
+test-architecture-contracts: ## Test: verify architecture contract checker counterfactuals
+	$(PYTHON) scripts/tests/test_architecture_contracts.py
+
+test-commit-msg-lint: ## Test: verify commit-message style and public-hygiene lint
+	$(PYTHON) scripts/tests/test_check_commit_msg.py
+
 # These Hew-compiler-free behaviour tests have their own CI result. Source lint
 # still validates the real ABI/symbol inputs; these prove checker failures.
-test-tooling: test-build-harness test-build-version test-cabi-surface test-extern-string-abi ## Test: verify build tooling and ABI checker behaviour
+test-tooling: test-build-harness test-build-version test-cabi-surface test-extern-string-abi test-architecture-contracts test-commit-msg-lint ## Test: verify build tooling and ABI checker behaviour
 
 # Focused behaviour tests for the Hew JUnit transaction, shell discovery,
 # and compiled-Hew report aggregation. None needs a built compiler.

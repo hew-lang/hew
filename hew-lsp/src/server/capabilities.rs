@@ -14,32 +14,19 @@ use tower_lsp_server::ls_types::{
     WorkDoneProgressOptions,
 };
 
-// ── Semantic token types ─────────────────────────────────────────────
-
-const TOKEN_TYPES: &[SemanticTokenType] = &[
-    SemanticTokenType::KEYWORD,
-    SemanticTokenType::TYPE,
-    SemanticTokenType::FUNCTION,
-    SemanticTokenType::VARIABLE,
-    SemanticTokenType::NUMBER,
-    SemanticTokenType::STRING,
-    SemanticTokenType::OPERATOR,
-    SemanticTokenType::COMMENT,
-];
-
-const TOKEN_MODIFIERS: &[SemanticTokenModifier] = &[
-    SemanticTokenModifier::DECLARATION, // bit 0
-    SemanticTokenModifier::READONLY,    // bit 1
-];
+// ── Semantic token legend ────────────────────────────────────────────
+//
+// Derived directly from `hew_analysis::{token_types, token_modifiers}::LEGEND`
+// so the advertised LSP legend and analysis token indices cannot drift.
 
 pub(super) const RUN_TEST_COMMAND: &str = "hew.runTest";
 pub(super) const GENERATE_COMMAND: &str = "hew.generate";
 pub(super) const REMOVE_UNUSED_IMPORTS_KIND: &str = "source.removeUnusedImports";
 
 pub(super) fn modifier_bit(m: &SemanticTokenModifier) -> u32 {
-    TOKEN_MODIFIERS
+    hew_analysis::token_modifiers::LEGEND
         .iter()
-        .position(|x| x == m)
+        .position(|&name| name == m.as_str())
         .map_or(0, |i| 1 << i)
 }
 
@@ -72,8 +59,16 @@ pub(super) fn build_server_capabilities() -> ServerCapabilities {
         semantic_tokens_provider: Some(SemanticTokensServerCapabilities::SemanticTokensOptions(
             SemanticTokensOptions {
                 legend: SemanticTokensLegend {
-                    token_types: TOKEN_TYPES.to_vec(),
-                    token_modifiers: TOKEN_MODIFIERS.to_vec(),
+                    token_types: hew_analysis::token_types::LEGEND
+                        .iter()
+                        .copied()
+                        .map(SemanticTokenType::new)
+                        .collect(),
+                    token_modifiers: hew_analysis::token_modifiers::LEGEND
+                        .iter()
+                        .copied()
+                        .map(SemanticTokenModifier::new)
+                        .collect(),
                 },
                 full: Some(SemanticTokensFullOptions::Bool(true)),
                 range: None,

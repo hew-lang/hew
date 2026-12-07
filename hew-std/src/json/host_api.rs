@@ -1,7 +1,7 @@
 //! Checked public host JSON operations over the existing serde value authority.
 //! Inputs are borrowed; copies and extracted text are independent owners.
 
-use hew_cabi::host_error::{publish, publish_unit, read_utf8, HewError, HewText, HostStatus};
+use hew_cabi::host_error::{publish, publish_unit, read_utf8, HewError, HewText, HostErrorCode};
 use hew_cabi::string::{string_as_str, string_from_str_nonnull};
 
 use super::{boxed_value, hew_json_free, HewJsonValue};
@@ -22,7 +22,7 @@ pub unsafe extern "C" fn hew_host_json_parse(
     let result = unsafe { read_utf8(data, len) }.and_then(|text| {
         serde_json::from_str(text)
             .map(boxed_value)
-            .map_err(|err| HewError::new(HostStatus::InvalidJson, err.to_string()))
+            .map_err(|err| HewError::new(HostErrorCode::InvalidJson, err.to_string()))
     });
     // SAFETY: the caller supplies distinct writable empty pointer slots.
     unsafe { publish(result, out, error) }
@@ -61,13 +61,13 @@ pub unsafe extern "C" fn hew_host_json_get_text(
         let object = unsafe { &*value }
             .inner
             .as_object()
-            .ok_or_else(|| HewError::new(HostStatus::WrongKind, "json: expected an object"))?;
+            .ok_or_else(|| HewError::new(HostErrorCode::WrongKind, "json: expected an object"))?;
         let child = object
             .get(key)
-            .ok_or_else(|| HewError::new(HostStatus::MissingField, "json: field not found"))?;
-        let text = child
-            .as_str()
-            .ok_or_else(|| HewError::new(HostStatus::WrongKind, "json: expected a string field"))?;
+            .ok_or_else(|| HewError::new(HostErrorCode::MissingField, "json: field not found"))?;
+        let text = child.as_str().ok_or_else(|| {
+            HewError::new(HostErrorCode::WrongKind, "json: expected a string field")
+        })?;
         Ok(string_from_str_nonnull(text))
     });
     // SAFETY: the caller supplies distinct writable empty pointer slots.
@@ -93,7 +93,7 @@ pub unsafe extern "C" fn hew_host_json_set_text(
         let object = unsafe { &mut *value }
             .inner
             .as_object_mut()
-            .ok_or_else(|| HewError::new(HostStatus::WrongKind, "json: expected an object"))?;
+            .ok_or_else(|| HewError::new(HostErrorCode::WrongKind, "json: expected an object"))?;
         // SAFETY: the caller supplies a live borrowed managed string.
         let replacement = serde_json::Value::String(unsafe { string_as_str(text) }.to_owned());
         object.insert(key.to_owned(), replacement);
@@ -116,7 +116,7 @@ pub unsafe extern "C" fn hew_host_json_encode(
     // SAFETY: the caller borrows a live JSON value.
     let result = serde_json::to_string(&unsafe { &*value }.inner)
         .map(|text| string_from_str_nonnull(&text))
-        .map_err(|err| HewError::new(HostStatus::EncodeError, err.to_string()));
+        .map_err(|err| HewError::new(HostErrorCode::EncodeError, err.to_string()));
     // SAFETY: the caller supplies distinct writable empty pointer slots.
     unsafe { publish(result, out, error) }
 }
@@ -136,6 +136,7 @@ pub unsafe extern "C" fn hew_host_json_release(value: *mut HewJsonValue) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hew_cabi::host_error::HostStatus;
     use hew_runtime::host_api::{hew_host_error_release, hew_host_text_release};
 
     #[test]

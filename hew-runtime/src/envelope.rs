@@ -170,6 +170,12 @@ pub const REGISTRY_GOSSIP_OP_ADD: u8 = 5;
 /// Matches `cluster::GOSSIP_REGISTRY_REMOVE` on native targets.
 pub const REGISTRY_GOSSIP_OP_REMOVE: u8 = 6;
 
+#[cfg(not(target_arch = "wasm32"))]
+const _: () = {
+    assert!(REGISTRY_GOSSIP_OP_ADD == crate::cluster::GOSSIP_REGISTRY_ADD);
+    assert!(REGISTRY_GOSSIP_OP_REMOVE == crate::cluster::GOSSIP_REGISTRY_REMOVE);
+};
+
 /// Maximum accepted registry-gossip control payload size.
 pub const MAX_REGISTRY_GOSSIP_PAYLOAD_BYTES: usize = 4096;
 
@@ -2076,5 +2082,28 @@ fn ensure_wire_version(version: u8) -> Result<(), DecodeError> {
             found: version,
             expected: WIRE_VERSION,
         })
+    }
+}
+
+#[cfg(test)]
+mod schema_version_tests {
+    use super::WIRE_VERSION;
+
+    #[test]
+    fn envelope_cddl_matches_wire_version_constant() {
+        let cddl = include_str!("../schemas/envelope.cddl");
+        let parsed = cddl
+            .lines()
+            .find_map(|line| {
+                let rest = line.trim().strip_prefix("wire-version")?;
+                let rhs = rest.trim().strip_prefix('=')?.trim();
+                let digits = rhs.split_whitespace().next()?;
+                digits.parse::<u8>().ok()
+            })
+            .expect("schemas/envelope.cddl must declare `wire-version = <u8>`");
+        assert_eq!(
+            parsed, WIRE_VERSION,
+            "schemas/envelope.cddl wire-version ({parsed}) drifted from WIRE_VERSION ({WIRE_VERSION})"
+        );
     }
 }

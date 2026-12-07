@@ -1281,6 +1281,7 @@ impl Checker {
                     required_pattern = (
                         Pattern::ContextVariant(hew_parser::ast::ContextVariantPattern {
                             name: Ident::new("Some"),
+                            name_span: Span::default(),
                             payload: Some(hew_parser::ast::NominalPatternPayload::Tuple(vec![
                                 pattern.clone(),
                             ])),

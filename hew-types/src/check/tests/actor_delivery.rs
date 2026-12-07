@@ -803,3 +803,61 @@ fn node_peer_selects_a_typed_node_identity() {
         invalid.errors
     );
 }
+
+/// Completions offer `.retry()` and `.to(actor)` from `recovery_methods`; the
+/// checker types the same calls, so the published results are the checked ones.
+#[test]
+fn published_recovery_signatures_are_the_types_the_checker_gives() {
+    let source = r#"actor Worker {
+    receive fn process(value: string) {}
+}
+
+fn main() {
+    let worker = mailbox(spawn Worker, on_full: .Reject);
+    let backup = spawn Worker;
+    match worker.process("work") {
+        .Ok(delivery) => {}
+        .Err(ActorError.Rejected(rejected)) => {
+            let _ = rejected.message.to(backup);
+        }
+        .Err(_) => {}
+    }
+    match worker.process("again") {
+        .Ok(delivery) => {}
+        .Err(ActorError.Rejected(rejected)) => {
+            let _ = rejected.message.retry();
+        }
+        .Err(_) => {}
+    }
+}
+"#;
+    let output = check_source(source);
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+    let type_at = |text: &str| {
+        let start = source.find(text).expect("expression");
+        output
+            .expr_types
+            .get(&crate::check::SpanKey::in_module(
+                &(start..start + text.len()),
+                0,
+            ))
+            .unwrap_or_else(|| panic!("`{text}` has a checked type"))
+            .clone()
+    };
+    let message = type_at("rejected.message");
+    let methods = crate::actor_delivery::recovery_methods(&message);
+    let published = |name: &str| {
+        methods
+            .iter()
+            .find(|method| method.name == name)
+            .unwrap_or_else(|| panic!("`{name}` is published"))
+    };
+    assert_eq!(
+        type_at("rejected.message.retry()"),
+        published("retry").result
+    );
+    assert_eq!(
+        type_at("rejected.message.to(backup)"),
+        published("to").result
+    );
+}

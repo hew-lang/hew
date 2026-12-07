@@ -53,7 +53,7 @@ struct SpanCursor {
 }
 
 impl FreshSpans for SpanCursor {
-    fn fresh_span(&mut self) -> Span {
+    fn fresh_span(&mut self, _copied: &Span) -> Span {
         let span = self.next..self.next + 1;
         self.next += 2;
         span

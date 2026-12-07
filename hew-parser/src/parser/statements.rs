@@ -179,6 +179,7 @@ impl Parser<'_> {
 
             if self.pos > stmt_start_pos || self.errors.len() > stmt_start_errors {
                 self.recover_failed_block_statement(stmt_start_pos);
+                self.note_recovered_from(self.token_start(stmt_start_pos));
                 continue;
             }
 
@@ -900,6 +901,7 @@ impl Parser<'_> {
                         if self.pos == before && !self.at_end() {
                             self.advance();
                         }
+                        self.note_recovered_from(self.token_start(before));
                     }
                 }
 
@@ -1008,7 +1010,7 @@ impl Parser<'_> {
                 self.advance();
                 let failure_only = self.peek() == Some(&Token::Identifier("err"));
                 if failure_only {
-                    self.advance();
+                    self.advance_contextual_keyword();
                 }
                 // A block body ends the statement, as for if/while/for, so a
                 // following `.Ok(x)` tail starts a new expression rather than

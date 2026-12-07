@@ -59,12 +59,15 @@ impl Parser<'_> {
                 }
                 Some(tok) if Self::is_ident_token(tok) => {
                     let saved = self.save_pos();
+                    let word_start = self.peek_span().start;
                     let ident = self.expect_word();
                     match ident.as_str() {
                         "repeated" => {
+                            self.contextual_keyword_starts.push(word_start);
                             modifiers.is_repeated = true;
                         }
                         "since" => {
+                            self.contextual_keyword_starts.push(word_start);
                             modifiers.since = self.parse_wire_since_modifier();
                         }
                         legacy @ ("json" | "yaml" | "json_name" | "yaml_name") => {

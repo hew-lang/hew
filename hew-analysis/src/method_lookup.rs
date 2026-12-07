@@ -4,6 +4,11 @@ use hew_types::{method_resolution, Ty, TypeCheckOutput, TypeHead};
 use std::collections::HashSet;
 
 pub(crate) fn find_receiver_type(tc: &TypeCheckOutput, end_offset: usize) -> Option<&Ty> {
+    find_receiver(tc, end_offset).map(|(_, ty)| ty)
+}
+
+/// The checked receiver expression ending at `end_offset`, with its type.
+pub(crate) fn find_receiver(tc: &TypeCheckOutput, end_offset: usize) -> Option<(&SpanKey, &Ty)> {
     let mut best: Option<(&SpanKey, &Ty)> = None;
     for (span_key, ty) in &tc.expr_types {
         // Analysis requests in this crate are for the root editor buffer.
@@ -30,7 +35,7 @@ pub(crate) fn find_receiver_type(tc: &TypeCheckOutput, end_offset: usize) -> Opt
             }
         }
     }
-    best.map(|(_, ty)| ty)
+    best
 }
 
 pub(crate) fn collect_method_sigs_for_receiver(

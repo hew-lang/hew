@@ -243,6 +243,8 @@ struct GenericScope {
     file: ModuleId,
     span: Span,
     parameters: HashMap<Ident, TypeParamId>,
+    /// Each binder at the span its name is written at.
+    written: Vec<(Span, TypeParamId)>,
 }
 
 /// Every scope of one compilation, and the resolutions made through them.
@@ -574,19 +576,24 @@ impl Scopes {
         self.prelude.insert(name, binding);
     }
 
-    /// Publish binders under their declaration and lexical source region.
+    /// Publish binders under their declaration and lexical source region,
+    /// and each written binder's own identity at the span that names it.
     pub fn declare_type_parameters(
         &mut self,
         file: ModuleId,
         declaration: DefId,
         span: Span,
-        names: impl IntoIterator<Item = Ident>,
+        names: impl IntoIterator<Item = (Ident, Span)>,
     ) {
-        let parameters: HashMap<_, _> = names
-            .into_iter()
-            .enumerate()
-            .map(|(index, name)| (name, TypeParamId::new(declaration, index)))
-            .collect();
+        let mut parameters = HashMap::new();
+        let mut written = Vec::new();
+        for (index, (name, span)) in names.into_iter().enumerate() {
+            let id = TypeParamId::new(declaration, index);
+            if !span.is_empty() {
+                written.push((span, id));
+            }
+            parameters.insert(name, id);
+        }
         if parameters.is_empty() {
             return;
         }
@@ -595,6 +602,7 @@ impl Scopes {
             file,
             span,
             parameters,
+            written,
         });
     }
 
@@ -608,6 +616,7 @@ impl Scopes {
                 Ident::new("Self"),
                 TypeParamId::new(owner, usize::from(u16::MAX)),
             )]),
+            written: Vec::new(),
         });
     }
 
@@ -620,6 +629,19 @@ impl Scopes {
                 .push(index);
         }
         self.source_type_params.push(scope);
+    }
+
+    /// Every written generic binder: its file, the span naming it and its
+    /// identity.
+    pub fn type_parameter_declarations(
+        &self,
+    ) -> impl Iterator<Item = (ModuleId, &Span, TypeParamId)> + '_ {
+        self.source_type_params.iter().flat_map(|scope| {
+            scope
+                .written
+                .iter()
+                .map(move |(span, id)| (scope.file, span, *id))
+        })
     }
 
     /// Parameters bound by this exact declaration, in declaration order.
@@ -1312,7 +1334,7 @@ mod tests {
             "g",
         );
         let param = TypeParamId::new(function, 0);
-        scopes.declare_type_parameters(root, function, 20..40, [Ident::new("T")]);
+        scopes.declare_type_parameters(root, function, 20..40, [(Ident::new("T"), 0..0)]);
         let env = TypeEnv::new();
         let site = ScopeSite {
             file: root,
@@ -1370,10 +1392,10 @@ mod tests {
             ctx: scopes.contexts_mut().mint(SyntaxContext::ROOT, outer_file),
             ..name
         };
-        scopes.declare_type_parameters(outer_file, owners[0], 0..100, [name]);
-        scopes.declare_type_parameters(outer_file, owners[1], 20..40, [name]);
-        scopes.declare_type_parameters(other_file, owners[2], 20..40, [name]);
-        scopes.declare_type_parameters(outer_file, owners[3], 20..40, [generated]);
+        scopes.declare_type_parameters(outer_file, owners[0], 0..100, [(name, 0..0)]);
+        scopes.declare_type_parameters(outer_file, owners[1], 20..40, [(name, 0..0)]);
+        scopes.declare_type_parameters(other_file, owners[2], 20..40, [(name, 0..0)]);
+        scopes.declare_type_parameters(outer_file, owners[3], 20..40, [(generated, 0..0)]);
 
         for (file, span, spelling, owner) in [
             (outer_file, 10..11, name, owners[0]),

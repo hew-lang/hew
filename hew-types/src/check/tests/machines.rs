@@ -551,3 +551,101 @@ fn completion_requires_a_compound_source() {
         );
     }
 }
+
+/// Each state and event a transition head writes carries the identity its
+/// expression uses resolve to, a region-qualified path included; the region
+/// segment names no variant and publishes nothing.
+#[test]
+fn transition_head_names_publish_their_variant_identities() {
+    let source = "machine Checkout {
+    events {
+        Advance;
+        Cancel;
+    }
+    parallel state Running {
+        region payment {
+            initial state Waiting;
+            state Paid;
+        }
+        region stock {
+            initial state Empty;
+            state Reserved;
+        }
+    }
+    state Stopped;
+    on Advance: Running.payment.Waiting => Checkout.Running.payment.Paid;
+    on Advance: Running.stock.Empty => Running.stock.Reserved {
+        let _kept = 1;
+        Reserved
+    }
+    on Cancel: Running => Stopped;
+    default { state }
+}
+fn main() {
+    var c: Checkout = .Running { payment: .Paid, stock: .Reserved };
+    let _ = c.step(.Cancel);
+    c = .Stopped;
+    let _ = c.step(.Advance);
+}
+";
+    let parsed = hew_parser::parse(source);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let output = Checker::new(ModuleRegistry::new(vec![])).check_program(&parsed.program);
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+    let at = |needle: &str, nth: usize, name: &str| {
+        let start = source.match_indices(needle).nth(nth).unwrap().0 + needle.find(name).unwrap();
+        output
+            .resolutions
+            .get(&SpanKey::in_module(&(start..start + name.len()), 0))
+            .copied()
+    };
+    let main = source.find("fn main").unwrap();
+    let used = |name: &str| {
+        let start = main + source[main..].find(&format!(".{name}")).unwrap() + 1;
+        output
+            .resolutions
+            .get(&SpanKey::in_module(&(start..start + name.len()), 0))
+            .copied()
+            .unwrap_or_else(|| panic!("no use of {name}"))
+    };
+    for (needle, nth, name) in [
+        ("Running.payment.Waiting", 0, "Running"),
+        ("Running => Stopped", 0, "Running"),
+        ("Paid;\n    on", 0, "Paid"),
+        ("Reserved {", 0, "Reserved"),
+        ("        Reserved\n", 0, "Reserved"),
+        ("Stopped;\n    default", 0, "Stopped"),
+        ("Advance: Running.payment", 0, "Advance"),
+        ("Cancel: Running", 0, "Cancel"),
+    ] {
+        assert_eq!(at(needle, nth, name), Some(used(name)), "{needle}");
+    }
+    assert!(matches!(
+        at("Running.payment.Waiting", 0, "Waiting"),
+        Some(crate::check::scope::Resolution::Variant(..))
+    ));
+    assert_eq!(at("Running.payment.Waiting", 0, "payment"), None);
+    let machine = output.defs.lookup_path("Checkout").expect("machine");
+    assert_eq!(
+        at("Checkout.Running", 0, "Checkout"),
+        Some(crate::check::scope::Resolution::Nominal(
+            crate::NominalId::from_minted_declaration(machine)
+        ))
+    );
+    // Each generated variant stands for its authored declaration.
+    let declared: Vec<_> = output
+        .authored_declarations
+        .iter()
+        .map(|(id, span)| (output.defs.name(*id).to_string(), &source[span.clone()]))
+        .collect();
+    for (name, text) in [
+        ("Paid", "state Paid;"),
+        ("Stopped", "state Stopped;"),
+        ("Cancel", "Cancel;"),
+    ] {
+        assert!(
+            declared.iter().any(|(n, t)| n == name && *t == text),
+            "{name}: {declared:?}"
+        );
+    }
+}

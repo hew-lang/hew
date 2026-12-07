@@ -142,6 +142,7 @@ impl HewLanguageServer {
         let mut batch = hew_compile::SourceAnalysisBatch::new(hew_compile::FrontendOptions {
             pkg_path: self.extra_pkg_paths.first().cloned(),
             documents: sources,
+            check_recovered_parse: true,
             ..hew_compile::FrontendOptions::default()
         });
         for (uri, document) in &open {

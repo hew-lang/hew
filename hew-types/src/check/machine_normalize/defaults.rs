@@ -92,6 +92,7 @@ impl Builder {
                     0,
                     TypeParam {
                         name: Ident::new("Self"),
+                        span: 0..0,
                         bounds: vec![hew_parser::ast::TraitBound {
                             path: Path::single(declaration.name, self.span()),
                             type_args: Some(type_args),

@@ -1993,7 +1993,7 @@ impl Checker {
                     .as_deref()
                     .unwrap_or_default()
                     .iter()
-                    .map(|param| param.name),
+                    .map(|param| (param.name, param.span.clone())),
             );
             self.declare_default_body_parameters(module, declaration, method);
         }
@@ -2047,7 +2047,7 @@ impl Checker {
                     .as_deref()
                     .unwrap_or_default()
                     .iter()
-                    .map(|param| param.name),
+                    .map(|param| (param.name, param.span.clone())),
             );
         }
     }

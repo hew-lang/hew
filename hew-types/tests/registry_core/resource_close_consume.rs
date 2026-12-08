@@ -380,6 +380,61 @@ fn resource_close_bounds_must_follow_from_the_declaration() {
 }
 
 #[test]
+fn resource_close_uses_the_declaring_trait_application() {
+    for (declaration, requirement, accepted) in [
+        (
+            "Child<i64> + Tagged<string, Item = string>",
+            "Child<i64, Item = string>",
+            false,
+        ),
+        (
+            "FixedChild + Tagged<string, Item = string>",
+            "FixedChild<Item = string>",
+            false,
+        ),
+        (
+            "Child<i64> + Tagged<i64, Item = bool> + Tagged<string, Item = string>",
+            "Child<i64, Item = bool>",
+            true,
+        ),
+        (
+            "Child<i64, Item = bool> + Tagged<string, Item = string>",
+            "Tagged<i64, Item = bool>",
+            true,
+        ),
+    ] {
+        let source = format!(
+            "trait Tagged<Tag> {{ type Item; }}
+             trait Child<Tag>: Tagged<Tag> {{}}
+             trait FixedChild: Child<i64> {{}}
+             #[resource] type Bag<T: {declaration}> {{ value: T; }}
+             impl<T: {declaration}> Bag<T> {{
+                 fn close(consume self) where T: {requirement} {{}}
+             }}"
+        );
+        let output = typecheck_inline(&source);
+        let decl = output
+            .defs
+            .lookup_path("Bag")
+            .expect("resource declaration");
+        assert_eq!(
+            output
+                .resource_close
+                .contains_key(&NominalId::of_declaration(decl)),
+            accepted,
+            "{source}: {:?}",
+            output.errors,
+        );
+        if accepted {
+            assert!(output.errors.is_empty(), "{source}: {:?}", output.errors);
+        } else {
+            assert_eq!(output.errors.len(), 1, "{source}: {:?}", output.errors);
+            assert_eq!(output.errors[0].kind, TypeErrorKind::ResourceMissingClose);
+        }
+    }
+}
+
+#[test]
 fn resource_close_accepts_reflexive_associated_equality() {
     let source = r"trait Tagged<Tag> { type Item; }
 #[resource]

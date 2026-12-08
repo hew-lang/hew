@@ -919,37 +919,72 @@ impl Checker {
         bound: &TraitRef,
         name: Symbol,
     ) -> Option<Ty> {
-        if !bound.args.is_empty() {
-            let receiver = self.normalize_preserving_aliases(receiver);
-            if self.bound_parameter(&receiver).is_some() || matches!(receiver, Ty::AssocType { .. })
-            {
-                let mut matching_application = false;
-                let mut other_application = false;
-                for carried in self
-                    .active_bounds_for_type(&receiver)
-                    .into_iter()
-                    .filter(|carried| carried.trait_id == bound.trait_id)
-                {
-                    if self.bound_arguments_agree(&carried, bound) {
-                        matching_application = true;
-                        if let Some((_, ty)) =
-                            carried.assoc.into_iter().find(|(assoc, _)| *assoc == name)
-                        {
-                            return Some(ty);
-                        }
-                    } else {
-                        other_application = true;
+        let receiver = self.normalize_preserving_aliases(receiver);
+        let application = self.associated_type_application(&receiver, bound, name)?;
+        if !application.args.is_empty()
+            && (self.bound_parameter(&receiver).is_some()
+                || matches!(receiver, Ty::AssocType { .. }))
+        {
+            let mut matching_application = false;
+            let mut other_application = false;
+            for carried in self.active_bounds_for_type(&receiver) {
+                let binding = carried.assoc.iter().find(|(assoc, _)| *assoc == name);
+                let matches = if carried.trait_id == application.trait_id {
+                    self.bound_arguments_agree(&carried, &application)
+                } else if binding.is_some() {
+                    let Some(declaring) = self
+                        .associated_type_application(&receiver, &carried, name)
+                        .filter(|declaring| declaring.trait_id == application.trait_id)
+                    else {
+                        continue;
+                    };
+                    self.bound_arguments_agree(&declaring, &application)
+                } else {
+                    continue;
+                };
+                if matches {
+                    matching_application = true;
+                    if let Some((_, ty)) = binding {
+                        return Some(ty.clone());
                     }
-                }
-                // An unbound item still equals its own projection. The
-                // projection has no trait arguments, so use it only when
-                // the matching application is unambiguous.
-                if !matching_application || other_application {
-                    return None;
+                } else {
+                    other_application = true;
                 }
             }
+            // An unbound item still equals its own projection. The
+            // projection has no trait arguments, so use it only when
+            // the matching application is unambiguous.
+            if !matching_application || other_application {
+                return None;
+            }
         }
-        Some(self.project_associated_type(receiver, bound.trait_id, name))
+        Some(self.project_associated_type(&receiver, application.trait_id, name))
+    }
+
+    /// Follow supertrait arguments to the unique application that owns an item.
+    fn associated_type_application(
+        &mut self,
+        receiver: &Ty,
+        bound: &TraitRef,
+        name: Symbol,
+    ) -> Option<TraitRef> {
+        let owners = self.associated_type_owners(bound.trait_id, name.as_str());
+        let [owner] = owners.as_slice() else {
+            return None;
+        };
+        if *owner == bound.trait_id {
+            return Some(bound.clone());
+        }
+        let mut applications = self
+            .applied_trait_closure(bound, Some(receiver))
+            .into_iter()
+            .filter(|application| application.trait_id == *owner);
+        let first = applications.next()?;
+        applications
+            .all(|other| {
+                first.args.len() == other.args.len() && self.bound_arguments_agree(&other, &first)
+            })
+            .then_some(first)
     }
 
     /// Keep authored identities when opening the binders used by impl

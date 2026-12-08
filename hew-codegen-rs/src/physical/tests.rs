@@ -551,7 +551,10 @@ fn fixed_array_repeat_emits_constant_size_glue_and_no_array_stack_temporary() {
         for function in &physical.functions {
             for storage in &function.storage {
                 if matches!(storage.ty, ResolvedTy::Array(_, _)) {
-                    assert_eq!(storage.layout.repr, PhysicalRepr::Pointer);
+                    assert_eq!(
+                        physical.layout(&storage.ty).unwrap().repr,
+                        PhysicalRepr::Pointer
+                    );
                 }
             }
         }

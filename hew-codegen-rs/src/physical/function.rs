@@ -193,15 +193,16 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 param_index += 1;
                 continue;
             }
+            let param_layout = module.layout(&physical_param.ty)?;
             let loaded = match physical_param.carrier {
                 ParamCarrier::Direct => parameter,
                 ParamCarrier::Indirect => values.load_value(
                     parameter.into_pointer_value(),
-                    &physical_param.layout,
+                    param_layout,
                     "param.indirect",
                 )?,
             };
-            values.store_value(slots[storage_id.0 as usize], &physical_param.layout, loaded)?;
+            values.store_value(slots[storage_id.0 as usize], param_layout, loaded)?;
             if frame.is_some() && !parameter.is_struct_value() && !parameter.is_array_value() {
                 if let Some((emitter, function_debug, _)) = &debug {
                     emitter.bind_argument(
@@ -215,7 +216,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             }
             param_index += 1;
         }
-        let result_out = if callable.return_layout.is_some() {
+        let result_out = if callable.has_return_slot() {
             let result = value
                 .get_nth_param(param_index)
                 .ok_or_else(|| CodegenError::FailClosed("missing result-out parameter".into()))?
@@ -531,7 +532,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
 
     pub(super) fn load(&self, id: StorageId, name: &str) -> CodegenResult<BasicValueEnum<'ctx>> {
         self.value_emitter()
-            .load_value(self.slots[id.0 as usize], &self.storage(id)?.layout, name)
+            .load_value(self.slots[id.0 as usize], self.slot_layout(id)?, name)
     }
 
     pub(super) fn storage(&self, id: StorageId) -> CodegenResult<&PhysicalStorage> {
@@ -542,10 +543,18 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             .ok_or_else(|| CodegenError::FailClosed(format!("unknown physical storage {}", id.0)))
     }
 
+    pub(super) fn layout(&self, ty: &ResolvedTy) -> CodegenResult<&PhysicalLayout> {
+        target_layout(&self.module.target, ty)
+    }
+
+    pub(super) fn slot_layout(&self, id: StorageId) -> CodegenResult<&PhysicalLayout> {
+        self.layout(&self.storage(id)?.ty)
+    }
+
     pub(super) fn store(&self, id: StorageId, value: BasicValueEnum<'ctx>) -> CodegenResult<()> {
         self.value_emitter().store_value(
             self.slots[id.0 as usize],
-            &self.storage(id)?.layout,
+            self.slot_layout(id)?,
             value,
         )?;
         self.set_capture_initialized(id, true)?;
@@ -560,11 +569,8 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         id: StorageId,
         value: BasicValueEnum<'ctx>,
     ) -> CodegenResult<()> {
-        self.value_emitter().store_value(
-            self.slots[id.0 as usize],
-            &self.storage(id)?.layout,
-            value,
-        )
+        self.value_emitter()
+            .store_value(self.slots[id.0 as usize], self.slot_layout(id)?, value)
     }
 
     /// Apply what the verifier proved about which locals hold a value after
@@ -620,12 +626,10 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             return Ok(());
         }
         if self.storage(id)?.own == OwnKind::Owned {
-            let zero = llvm_type(self.ctx, &self.storage(id)?.layout.repr)?.const_zero();
-            self.value_emitter().store_value(
-                self.slots[id.0 as usize],
-                &self.storage(id)?.layout,
-                zero,
-            )?;
+            let layout = self.slot_layout(id)?;
+            let zero = llvm_type(self.ctx, &layout.repr)?.const_zero();
+            self.value_emitter()
+                .store_value(self.slots[id.0 as usize], layout, zero)?;
         }
         Ok(())
     }
@@ -715,7 +719,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                             )
                             .llvm_ctx("emit physical logical not")?;
                         let target =
-                            llvm_type(self.ctx, &self.storage(*dest)?.layout.repr)?.into_int_type();
+                            llvm_type(self.ctx, &self.slot_layout(*dest)?.repr)?.into_int_type();
                         self.builder
                             .build_int_z_extend(logical, target, "logical.not.widen")
                             .llvm_ctx("widen physical logical not")?
@@ -743,7 +747,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             PhysicalOp::Cast { dest, source, to } => self.emit_cast(*dest, *source, to),
             PhysicalOp::TupleMake { dest, elements } => {
                 let BasicTypeEnum::StructType(tuple_ty) =
-                    llvm_type(self.ctx, &self.storage(*dest)?.layout.repr)?
+                    llvm_type(self.ctx, &self.slot_layout(*dest)?.repr)?
                 else {
                     return Err(CodegenError::FailClosed(
                         "physical tuple destination is not an LLVM struct".into(),
@@ -786,7 +790,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             }
             PhysicalOp::AggregateMake { dest, fields, .. } => {
                 let BasicTypeEnum::StructType(aggregate_ty) =
-                    llvm_type(self.ctx, &self.storage(*dest)?.layout.repr)?
+                    llvm_type(self.ctx, &self.slot_layout(*dest)?.repr)?
                 else {
                     return Err(CodegenError::FailClosed(
                         "physical aggregate destination is not an LLVM struct".into(),
@@ -835,7 +839,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     .llvm_ctx("extract physical aggregate field for copy")?;
                 let value = self.value_emitter().clone_loaded_value(
                     field_value,
-                    &self.storage(*dest)?.layout,
+                    self.slot_layout(*dest)?,
                     *action,
                 )?;
                 self.store(*dest, value)
@@ -897,8 +901,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                         "variant.is",
                     )
                     .llvm_ctx("compare physical variant tag")?;
-                let bool_ty =
-                    llvm_type(self.ctx, &self.storage(*dest)?.layout.repr)?.into_int_type();
+                let bool_ty = llvm_type(self.ctx, &self.slot_layout(*dest)?.repr)?.into_int_type();
                 let value = if matches.get_type() == bool_ty {
                     matches
                 } else {
@@ -923,7 +926,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     .llvm_ctx("extract physical variant field for copy")?;
                 let value = self.value_emitter().clone_loaded_value(
                     field_value,
-                    &self.storage(*dest)?.layout,
+                    self.slot_layout(*dest)?,
                     *action,
                 )?;
                 self.store(*dest, value)
@@ -1199,7 +1202,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
     }
 
     fn emit_const(&self, dest: StorageId, value: &PhysicalConst) -> CodegenResult<()> {
-        let llvm_ty = llvm_type(self.ctx, &self.storage(dest)?.layout.repr)?;
+        let llvm_ty = llvm_type(self.ctx, &self.slot_layout(dest)?.repr)?;
         match value {
             PhysicalConst::ActorIngressAdapter(adapter) => {
                 let function = self
@@ -1288,7 +1291,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         if bytes.is_empty() {
             // Both native empty carriers have no allocation: a null string
             // pointer or a byte triple with a null backing and zero range.
-            let ty = llvm_type(self.ctx, &self.storage(dest)?.layout.repr)?;
+            let ty = llvm_type(self.ctx, &self.slot_layout(dest)?.repr)?;
             return self.store(dest, ty.const_zero());
         }
         let (global, len) = self.literal_data(bytes)?;
@@ -1339,7 +1342,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         };
         if self.storage(dest)?.ty == ResolvedTy::Bool {
             let int = value.into_int_value();
-            let bool_ty = llvm_type(self.ctx, &self.storage(dest)?.layout.repr)?.into_int_type();
+            let bool_ty = llvm_type(self.ctx, &self.slot_layout(dest)?.repr)?.into_int_type();
             if int.get_type() != bool_ty {
                 value = self
                     .builder
@@ -1353,7 +1356,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
 
     fn emit_cast(&self, dest: StorageId, source: StorageId, to: &ResolvedTy) -> CodegenResult<()> {
         let value = self.load(source, "cast.source")?;
-        let target = llvm_type(self.ctx, &self.storage(dest)?.layout.repr)?;
+        let target = llvm_type(self.ctx, &self.slot_layout(dest)?.repr)?;
         let source_ty = &self.storage(source)?.ty;
         let cast = match (value, target) {
             // An integer is `true` when it is non-zero; a truncating cast
@@ -1438,7 +1441,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         let value = self.load(source, "clone.source")?;
         self.value_emitter()
-            .clone_loaded_value(value, &self.storage(source)?.layout, action)
+            .clone_loaded_value(value, self.slot_layout(source)?, action)
     }
 
     fn destroy_value(
@@ -1469,7 +1472,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         };
         let value = self.load(source, "destroy.source")?;
         self.clear_owned(source)?;
-        self.release_loaded(value, &self.storage(source)?.layout, action)?;
+        self.release_loaded(value, self.slot_layout(source)?, action)?;
         if let Some(next) = next {
             self.builder
                 .build_unconditional_branch(next)
@@ -1492,6 +1495,6 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         }
         let value = self.load(source, "destroy.source")?;
         self.clear_owned(source)?;
-        self.release_loaded(value, &self.storage(source)?.layout, action)
+        self.release_loaded(value, self.slot_layout(source)?, action)
     }
 }

@@ -18,13 +18,14 @@ pub(super) struct OffloadThunks<'ctx> {
 
 fn env_type<'ctx>(
     ctx: &'ctx Context,
+    target: &hew_mir::physical::PhysicalTarget,
     offload: &PhysicalOffload,
 ) -> CodegenResult<inkwell::types::StructType<'ctx>> {
     let fields = offload
         .params
         .iter()
         .chain(&offload.result)
-        .map(|slot| llvm_type(ctx, &slot.layout.repr))
+        .map(|slot| llvm_type(ctx, &target_layout(target, &slot.recipe.ty)?.repr))
         .collect::<CodegenResult<Vec<_>>>()?;
     Ok(ctx.struct_type(&fields, false))
 }
@@ -38,7 +39,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             self.module.offloads.get(id.0 as usize).ok_or_else(|| {
                 CodegenError::FailClosed("offload names no published extern".into())
             })?;
-        let env = env_type(self.ctx, offload)?;
+        let env = env_type(self.ctx, &self.module.target, offload)?;
         let run_name = format!("__hew_offload_run_{}", id.0);
         let release_name = format!("__hew_offload_release_{}", id.0);
         if let (Some(run), Some(release)) = (
@@ -114,7 +115,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             } else {
                 let value = builder
                     .build_load(
-                        llvm_type(self.ctx, &slot.layout.repr)?,
+                        llvm_type(self.ctx, &self.layout(&slot.recipe.ty)?.repr)?,
                         field,
                         "offload.value",
                     )
@@ -129,6 +130,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .result
             .as_ref()
             .map(|slot| {
+                let layout = self.layout(&slot.recipe.ty)?;
                 Ok::<_, CodegenError>(ForeignResult {
                     destination: builder
                         .build_struct_gep(
@@ -138,8 +140,8 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                             "offload.result",
                         )
                         .llvm_ctx("address offload result")?,
-                    storage: llvm_type(self.ctx, &slot.layout.repr)?,
-                    align: slot.layout.align,
+                    storage: llvm_type(self.ctx, &layout.repr)?,
+                    align: layout.align,
                 })
             })
             .transpose()?;
@@ -195,14 +197,11 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             let field = builder
                 .build_struct_gep(env_ty, env, index as u32, "offload.owned")
                 .llvm_ctx("address offload owner")?;
+            let layout = self.layout(&slot.recipe.ty)?;
             let value = builder
-                .build_load(
-                    llvm_type(self.ctx, &slot.layout.repr)?,
-                    field,
-                    "offload.owner",
-                )
+                .build_load(llvm_type(self.ctx, &layout.repr)?, field, "offload.owner")
                 .llvm_ctx("load offload owner")?;
-            values.destroy_loaded_value(value, &slot.layout, action)
+            values.destroy_loaded_value(value, layout, action)
         };
         for (index, slot) in offload.params.iter().enumerate() {
             destroy(index, slot)?;
@@ -370,7 +369,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     CodegenError::FailClosed("offload result has no offset".into())
                 })?;
                 let length =
-                    data.get_abi_size(&llvm_type(self.ctx, &self.storage(result)?.layout.repr)?);
+                    data.get_abi_size(&llvm_type(self.ctx, &self.slot_layout(result)?.repr)?);
                 (self.slots[result.0 as usize], offset, length)
             }
             None => (pointer.const_null(), 0, 0),

@@ -1,16 +1,15 @@
 //! Independent verification of physical structure: resources, structural glue, clone/destroy actions and aggregate/variant/tuple construction.
 
 use super::{
-    callable, capability, collection_type_arguments, encoding_format, partial, required_layout,
+    callable, capability, collection_type_arguments, encoding_format, param_carrier, partial,
     sequence_element_type, suspend, verify_initialization, verify_operation_storage,
     verify_terminator, wire, BTreeMap, BTreeSet, BuiltinType, CloneAction, CloneKind,
-    DestroyAction, OwnKind, ParamCarrier, PhysicalAggregateGlue, PhysicalAggregateId,
-    PhysicalError, PhysicalFunction, PhysicalLayout, PhysicalMapGlue, PhysicalMapId,
-    PhysicalModule, PhysicalRepr, PhysicalSetGlue, PhysicalSetId, PhysicalSharedGlue,
-    PhysicalSharedId, PhysicalStorage, PhysicalStructuralId, PhysicalStructuralShape,
-    PhysicalValueRecipe, PhysicalVariantCase, PhysicalVariantGlue, PhysicalVariantId,
-    PhysicalVectorGlue, PhysicalVectorId, ResolvedTy, SemParamPassing, StorageId, StorageOrigin,
-    TypeInstanceKey,
+    DestroyAction, OwnKind, PhysicalAggregateGlue, PhysicalAggregateId, PhysicalError,
+    PhysicalFunction, PhysicalLayout, PhysicalMapGlue, PhysicalMapId, PhysicalModule, PhysicalRepr,
+    PhysicalSetGlue, PhysicalSetId, PhysicalSharedGlue, PhysicalSharedId, PhysicalStorage,
+    PhysicalStructuralId, PhysicalStructuralShape, PhysicalValueRecipe, PhysicalVariantCase,
+    PhysicalVariantGlue, PhysicalVariantId, PhysicalVectorGlue, PhysicalVectorId, ResolvedTy,
+    SemParamPassing, StorageId, StorageOrigin, TypeInstanceKey,
 };
 
 pub(crate) fn verify_resources(module: &PhysicalModule) -> Result<(), PhysicalError> {
@@ -61,7 +60,7 @@ pub(crate) fn verify_resources(module: &PhysicalModule) -> Result<(), PhysicalEr
             hew_sir::ResourceCarrier::I32 => PhysicalRepr::Integer { bits: 32 },
             hew_sir::ResourceCarrier::Record => {
                 if !matches!(
-                    required_layout(&module.target, &resource.ty)?.repr,
+                    module.target.row(&resource.ty)?.repr,
                     PhysicalRepr::Struct(_)
                 ) {
                     return Err(PhysicalError::new(
@@ -71,7 +70,7 @@ pub(crate) fn verify_resources(module: &PhysicalModule) -> Result<(), PhysicalEr
                 continue;
             }
         };
-        if required_layout(&module.target, &resource.ty)?.repr != expected {
+        if module.target.row(&resource.ty)?.repr != expected {
             return Err(PhysicalError::new(
                 "resource release requires its exact checked carrier",
             ));
@@ -92,7 +91,7 @@ pub(crate) fn verify_structural_glue(module: &PhysicalModule) -> Result<(), Phys
                 glue.id.0
             )));
         }
-        required_layout(&module.target, &glue.ty)?;
+        module.target.row(&glue.ty)?;
         let members: Vec<PhysicalStructuralId> = match &glue.shape {
             PhysicalStructuralShape::Tuple { fields } => fields.clone(),
             PhysicalStructuralShape::Record { fields, .. } => {
@@ -201,7 +200,16 @@ fn verify_and_derive_physical(
     }
     verify_collection_glue_tables(module)?;
     for (index, callable) in module.callables.iter().enumerate() {
-        if callable.return_recipe.is_some() != callable.return_layout.is_some() {
+        let is_generator_body = module.closures.iter().any(|closure| {
+            closure.generator_yield.is_some()
+                && closure
+                    .entries
+                    .iter()
+                    .any(|entry| entry.body == callable.id)
+        });
+        let expected_return_slot = callable.return_ty != ResolvedTy::Never
+            && (callable.return_ty != ResolvedTy::Unit || is_generator_body);
+        if callable.has_return_slot() != expected_return_slot {
             return Err(PhysicalError::new(
                 "callable result lacks its ownership recipe",
             ));
@@ -212,7 +220,16 @@ fn verify_and_derive_physical(
                     "callable result recipe has a different type",
                 ));
             }
+            module.target.row(&callable.return_ty)?;
             verify_value_recipe(module, recipe)?;
+        }
+        for param in &callable.params {
+            let layout = module.target.row(&param.ty)?;
+            if param.carrier != param_carrier(param.passing, layout) {
+                return Err(PhysicalError::new(
+                    "physical callable parameter carrier disagrees with its passing mode and layout",
+                ));
+            }
         }
         if callable.failure_domain != hew_types::CallableFailureDomain::HewFault {
             return Err(PhysicalError::new(
@@ -224,6 +241,25 @@ fn verify_and_derive_physical(
                 "physical callable {} is not at its canonical table index {index}",
                 callable.id.0
             )));
+        }
+    }
+    for vtable in &module.vtables {
+        module.target.row(&vtable.concrete_ty)?;
+        for slot in &vtable.slots {
+            for param in &slot.signature.params {
+                let layout = module.target.row(&param.ty)?;
+                if param.carrier != param_carrier(param.passing, layout) {
+                    return Err(PhysicalError::new(
+                        "physical vtable slot parameter carrier disagrees with its ABI",
+                    ));
+                }
+            }
+            slot.signature.return_layout(&module.target)?;
+        }
+    }
+    for offload in &module.offloads {
+        for slot in offload.params.iter().chain(&offload.result) {
+            module.target.row(&slot.recipe.ty)?;
         }
     }
     if let Some(entry) = module.entry_callable {
@@ -509,8 +545,8 @@ pub(crate) fn verify_vector_glue(
         ));
     }
     if let ResolvedTy::Array(_, length) = &glue.ty {
-        let element_layout = required_layout(&module.target, &glue.element.ty)?;
-        let carrier = required_layout(&module.target, &glue.ty)?;
+        let element_layout = module.target.row(&glue.element.ty)?;
+        let carrier = module.target.row(&glue.ty)?;
         validate_array_allocation(*length, element_layout, carrier.size)?;
     }
     let vector_facts = semantic_type_facts(module, &glue.ty)?;
@@ -519,12 +555,12 @@ pub(crate) fn verify_vector_glue(
             "physical vector has no semantic owning contract",
         ));
     }
-    if required_layout(&module.target, &glue.ty)?.repr != PhysicalRepr::Pointer {
+    if module.target.row(&glue.ty)?.repr != PhysicalRepr::Pointer {
         return Err(PhysicalError::new(
             "physical vector descriptor requires its target pointer carrier",
         ));
     }
-    let element_layout = required_layout(&module.target, &glue.element.ty)?;
+    let element_layout = module.target.row(&glue.element.ty)?;
     if !element_layout.align.is_power_of_two() {
         return Err(PhysicalError::new(
             "physical vector element has an invalid target alignment",
@@ -569,14 +605,14 @@ pub(crate) fn verify_collection_value_glue(
     let clonable = matches!(facts.clone, CloneKind::DeepCopy | CloneKind::FieldWise);
     if OwnKind::of_class(facts.class) != OwnKind::Owned
         || (!clonable && facts.clone != CloneKind::None)
-        || required_layout(&module.target, ty)?.repr != PhysicalRepr::Pointer
+        || module.target.row(ty)?.repr != PhysicalRepr::Pointer
     {
         return Err(PhysicalError::new(
             "physical collection lacks an owning pointer copy contract",
         ));
     }
     for recipe in recipes {
-        let layout = required_layout(&module.target, &recipe.ty)?;
+        let layout = module.target.row(&recipe.ty)?;
         if !layout.align.is_power_of_two() || layout.size % u64::from(layout.align) != 0 {
             return Err(PhysicalError::new(
                 "physical collection element has an invalid target layout",
@@ -736,12 +772,7 @@ pub(crate) fn verify_physical_function(
                 storage.id.0
             )));
         }
-        if module.target.layout(&storage.ty) != Some(&storage.layout) {
-            return Err(PhysicalError::new(format!(
-                "physical storage {} layout disagrees with target authority",
-                storage.id.0
-            )));
-        }
+        module.target.row(&storage.ty)?;
         if let Some(parent) = storage.borrow_parent {
             if storage.own != OwnKind::Guaranteed
                 || parent == storage.id
@@ -771,11 +802,10 @@ pub(crate) fn verify_physical_function(
                     .map_err(PhysicalError::new)?
             }
         };
-        if abi.passing == hew_sir::SemParamPassing::BorrowMut
-            && abi.carrier != ParamCarrier::Indirect
-        {
+        let abi_layout = module.target.row(&abi.ty)?;
+        if abi.carrier != param_carrier(abi.passing, abi_layout) {
             return Err(PhysicalError::new(
-                "physical exclusive parameter requires caller storage by address",
+                "physical parameter carrier disagrees with its passing mode and layout",
             ));
         }
         if slot.ty != abi.ty || slot.own != expected_own {
@@ -1446,7 +1476,7 @@ fn verify_aggregate_glue(module: &PhysicalModule) -> Result<(), PhysicalError> {
                 glue.id.0
             )));
         }
-        let layout = required_layout(&module.target, &glue.ty)?;
+        let layout = module.target.row(&glue.ty)?;
         let PhysicalRepr::Struct(layout_fields) = &layout.repr else {
             return Err(PhysicalError::new(format!(
                 "physical aggregate glue {} has a non-aggregate layout",

@@ -21,7 +21,7 @@ impl<'ctx> CallStorage<'ctx> {
                 if param.carrier == ParamCarrier::Indirect {
                     Ok(pointer.into())
                 } else {
-                    llvm_type(emitter.ctx, &param.layout.repr)
+                    llvm_type(emitter.ctx, &emitter.layout(&param.ty)?.repr)
                 }
             })
             .collect::<CodegenResult<Vec<_>>>()?;
@@ -36,7 +36,7 @@ impl<'ctx> CallStorage<'ctx> {
                 opaque(&param.ty) && param.passing == hew_mir::physical::SemParamPassing::Consume
             })
             .count();
-        let result = body.return_layout.as_ref().map_or_else(
+        let result = emitter.callable_return_layout(body)?.map_or_else(
             || Ok(emitter.ctx.i8_type().into()),
             |layout| llvm_type(emitter.ctx, &layout.repr),
         )?;

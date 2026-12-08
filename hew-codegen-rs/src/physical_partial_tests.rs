@@ -122,7 +122,7 @@ fn execute_storage(case: fixture::Case, flag: bool, code: i64, order: &[usize], 
     assert_eq!(callee.params[0].carrier, ParamCarrier::Indirect);
     assert_eq!(callee.params[1].carrier, ParamCarrier::Indirect);
     assert_eq!(
-        callee.params[2].layout.repr,
+        physical.layout(&callee.params[2].ty).unwrap().repr,
         PhysicalRepr::Integer { bits: 8 }
     );
     let symbol = emitted_symbol(&physical, callee);

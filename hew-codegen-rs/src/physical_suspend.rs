@@ -47,13 +47,13 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             env
         };
         let index = callable.params.len() as u32;
-        let result = if callable.return_layout.is_some() {
+        let result = if callable.has_return_slot() {
             wrapper.get_nth_param(index).unwrap().into_pointer_value()
         } else {
             pointer.const_null()
         };
         let fault = wrapper
-            .get_nth_param(index + u32::from(callable.return_layout.is_some()))
+            .get_nth_param(index + u32::from(callable.has_return_slot()))
             .unwrap()
             .into_pointer_value();
         let status = self.emit_root_invocation(&builder, callable, environment, result, fault)?;
@@ -118,7 +118,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             .params
             .iter()
             .map(|param| match param.carrier {
-                ParamCarrier::Direct => llvm_type(self.ctx, &param.layout.repr),
+                ParamCarrier::Direct => llvm_type(self.ctx, &self.layout(&param.ty)?.repr),
                 ParamCarrier::Indirect => Ok(pointer.into()),
             })
             .collect::<CodegenResult<Vec<_>>>()?;
@@ -135,7 +135,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                     .into(),
             );
         }
-        if callable.return_layout.is_some() {
+        if callable.has_return_slot() {
             args.push(result.into());
         }
         args.push(fault.into());

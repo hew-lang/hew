@@ -635,13 +635,19 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
             .map(|(slot, param)| match param.carrier {
                 ParamCarrier::Indirect => Ok(slot.into()),
                 ParamCarrier::Direct => self
-                    .load(llvm_type(self.parent.ctx, &param.layout.repr)?, slot)
+                    .load(
+                        llvm_type(self.parent.ctx, &self.parent.layout(&param.ty)?.repr)?,
+                        slot,
+                    )
                     .map(Into::into),
             })
             .collect::<CodegenResult<Vec<BasicMetadataValueEnum<'ctx>>>>()?;
-        let result = callable.return_layout.as_ref().ok_or_else(|| {
-            CodegenError::FailClosed("selected user key method has no result layout".into())
-        })?;
+        let result = self
+            .parent
+            .callable_return_layout(callable)?
+            .ok_or_else(|| {
+                CodegenError::FailClosed("selected user key method has no result layout".into())
+            })?;
         let result_ty = llvm_type(self.parent.ctx, &result.repr)?;
         let output = self.scratch(result_ty, "key.user.result")?;
         args.push(output.into());

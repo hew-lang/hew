@@ -315,7 +315,7 @@ fn lower_source_for_send_test(source: &str) -> crate::LoweredModule {
 }
 
 #[test]
-fn generator_send_follows_erased_closure_arguments_and_factory_captures() {
+fn generator_send_follows_bounded_operands_and_factory_captures() {
     let accepted = lower_source_for_send_test(include_str!(
         "../../tests/core-acceptance/cases/generator-send-operand-provenance.hew"
     ));
@@ -335,6 +335,9 @@ fn generator_send_follows_erased_closure_arguments_and_factory_captures() {
         include_str!("../../tests/core-acceptance/cases/generator-send-bounded-operand-reject.hew"),
         include_str!(
             "../../tests/core-acceptance/cases/generator-send-bounded-tuple-field-reject.hew"
+        ),
+        include_str!(
+            "../../tests/core-acceptance/cases/generator-send-aliased-tuple-field-reject.hew"
         ),
         include_str!(
             "../../tests/core-acceptance/cases/generator-send-captured-factory-input-reject.hew"

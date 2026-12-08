@@ -9,6 +9,17 @@ fn take_pair<T: Send, U>(consume p: (T, U)) -> U {
     second
 }
 
+fn identity<T>(consume value: T) -> T {
+    value
+}
+
+type Pair<T, U> = (T, U);
+
+fn take_aliased_pair<T: Send, U>(consume p: Pair<T, U>) -> U {
+    let (_, second) = p;
+    second
+}
+
 fn make(consume _unused: Rc<i64>) -> Generator<i64, ()> {
     gen { yield 1; }
 }
@@ -16,6 +27,12 @@ fn make(consume _unused: Rc<i64>) -> Generator<i64, ()> {
 fn main() {
     let apply = |g: Generator<i64, ()>| { require_send(g); };
     apply(gen { yield 1; });
+
+    let apply_pair = |consume a: Generator<i64, ()>, consume b: Generator<i64, ()>| {
+        let second = take_pair(identity((a, b)));
+        assert(second.next() == .Some(5));
+    };
+    apply_pair(gen { yield 4; }, gen { yield 5; });
 
     let local = Rc.new(7);
     let bad = gen { yield local.get(); };
@@ -26,8 +43,14 @@ fn main() {
     let captured = Rc.new(8);
     let bad_gen: Generator<i64, ()> = gen { yield captured.get(); };
     let pair = (good_gen, bad_gen);
-    let second = take_pair(pair);
+    let second = take_pair(identity(pair));
     assert(second.next() == .Some(8));
+
+    let aliased_good: Generator<i64, ()> = gen { yield 6; };
+    let aliased_capture = Rc.new(9);
+    let aliased_bad: Generator<i64, ()> = gen { yield aliased_capture.get(); };
+    let aliased_second = take_aliased_pair((aliased_good, aliased_bad));
+    assert(aliased_second.next() == .Some(9));
 
     require_send(make(Rc.new(7)));
     let made = make(Rc.new(8));

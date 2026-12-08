@@ -1,6 +1,6 @@
 [[case]]
 id = "generator-send-operand-provenance"
-intent = "Only bounded operands, bounded tuple fields and factory inputs captured by the returned generator affect Send."
+intent = "Generator Send follows bounded operands, bounded tuple fields through forwarding and aliases, and captured factory inputs."
 source = "cases/generator-send-operand-provenance.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30

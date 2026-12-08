@@ -438,7 +438,7 @@ impl Checker {
             {
                 for (index, formal) in params.iter().rev().enumerate() {
                     collect_send_operands(
-                        &formal.ty,
+                        &self.normalize_for_use(&formal.ty),
                         param,
                         index,
                         &mut Vec::new(),

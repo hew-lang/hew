@@ -27,6 +27,8 @@ struct Capability {
     generators: BTreeSet<ClosureId>,
     /// Formal parameters on which this capability depends in a return summary.
     inputs: BTreeSet<(CallableId, usize)>,
+    /// The return is one of `inputs` in its entirety.
+    forwards_inputs: bool,
     members: Vec<Self>,
 }
 
@@ -35,6 +37,14 @@ impl Capability {
         Self {
             safe: true,
             ..Self::default()
+        }
+    }
+
+    fn input(owner: CallableId, index: usize) -> Self {
+        Self {
+            inputs: BTreeSet::from([(owner, index)]),
+            forwards_inputs: true,
+            ..Self::known()
         }
     }
 
@@ -49,11 +59,27 @@ impl Capability {
                 .iter()
                 .flat_map(|member| member.inputs.iter().copied())
                 .collect(),
+            forwards_inputs: false,
             members,
         }
     }
 
     fn instantiate(&self, callee: CallableId, arguments: &[Self]) -> Self {
+        if self.forwards_inputs {
+            let mut forwarded = self.inputs.iter().map(|&(owner, index)| {
+                if owner == callee {
+                    arguments.get(index).cloned().unwrap_or_default()
+                } else {
+                    Self::input(owner, index)
+                }
+            });
+            let mut result = forwarded.next().expect("a forwarding summary has an input");
+            for argument in forwarded {
+                result.join(&argument);
+            }
+            return result;
+        }
+
         let mut result = self.clone();
         result.inputs.retain(|(owner, _)| *owner != callee);
         for &(_, index) in self.inputs.iter().filter(|(owner, _)| *owner == callee) {
@@ -86,6 +112,10 @@ impl Capability {
         let prev_input_len = self.inputs.len();
         self.inputs.extend(&other.inputs);
         changed |= self.inputs.len() != prev_input_len;
+        if self.forwards_inputs && !other.forwards_inputs {
+            self.forwards_inputs = false;
+            changed = true;
+        }
         if self.members.len() == other.members.len() {
             for (left, right) in self.members.iter_mut().zip(&other.members) {
                 changed |= left.join(right);
@@ -113,13 +143,21 @@ impl Capability {
         self.members
             .get(index as usize)
             .cloned()
-            .unwrap_or_else(|| self.clone())
+            .unwrap_or_else(|| self.clone().without_members())
+    }
+
+    fn without_members(mut self) -> Self {
+        self.members.clear();
+        self.forwards_inputs = false;
+        self
     }
 
     fn tuple_projection(&self, fields: &[usize]) -> Option<&Self> {
-        fields
-            .iter()
-            .try_fold(self, |cap, &field| cap.members.get(field))
+        fields.iter().try_fold(self, |cap, &field| {
+            cap.members.get(field).or_else(|| {
+                (cap.members.is_empty() && cap.safe && cap.inputs.is_empty()).then_some(cap)
+            })
+        })
     }
 }
 
@@ -161,14 +199,7 @@ fn param_capability(
 ) -> Capability {
     match mode {
         ParamMode::GeneratorFrame if index == 0 => Capability::known(),
-        ParamMode::Symbolic(owner) => refine(
-            module,
-            ty,
-            Capability {
-                inputs: BTreeSet::from([(owner, index)]),
-                ..Capability::known()
-            },
-        ),
+        ParamMode::Symbolic(owner) => refine(module, ty, Capability::input(owner, index)),
         ParamMode::Incoming(inputs) if index > 0 => {
             inputs.get(index - 1).cloned().unwrap_or_default()
         }
@@ -1189,8 +1220,7 @@ fn task_spawn_capability(
             }
         }
     }
-    cap.members.clear();
-    cap
+    cap.without_members()
 }
 
 #[expect(
@@ -1236,8 +1266,8 @@ fn apply_operation(
         | SemOpKind::Fork { source }
         | SemOpKind::CallableCoerce { source, .. }
         | SemOpKind::GeneratorCoerce { source }
-        | SemOpKind::DynMake { value: source, .. }
         | SemOpKind::BeginBorrow { owner: source } => operand(source),
+        SemOpKind::DynMake { value: source, .. } => operand(source).without_members(),
         SemOpKind::TaskSpawn { callable, .. } => task_spawn_capability(
             closures_by_id,
             callable.value,
@@ -1253,9 +1283,8 @@ fn apply_operation(
             Capability::aggregate(fields.iter().map(operand).collect())
         }
         SemOpKind::GeneratorMake { callable, closure } => {
-            let mut value = operand(callable);
+            let mut value = operand(callable).without_members();
             value.generators.insert(*closure);
-            value.members.clear();
             value
         }
         SemOpKind::TupleGet { tuple, index } => operand(tuple).field(*index),

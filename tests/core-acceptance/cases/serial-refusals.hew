@@ -30,3 +30,7 @@ fn main() {
     let _ = json.encode(Holder { handle: Handle { fd: 1 } });
     let _ = json.encode(Twice { value: .None });
 }
+
+impl Handle {
+    fn close(consume self) {}
+}

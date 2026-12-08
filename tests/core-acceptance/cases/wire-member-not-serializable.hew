@@ -34,3 +34,7 @@ fn main() {
     let tree = Tree { v: 1, kids: [], plain: Plain { a: 2 }, pair: (3, 4) };
     println(json.encode(tree));
 }
+
+impl Handle {
+    fn close(consume self) {}
+}

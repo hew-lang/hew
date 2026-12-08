@@ -379,7 +379,7 @@ fn input_arguments<'ctx>(
     let mut index = 0;
     for param in &body.params {
         if param.ty == ResolvedTy::Unit {
-            let ty = llvm_type(ctx, &param.layout.repr)?;
+            let ty = llvm_type(ctx, &emitter.layout(&param.ty)?.repr)?;
             arguments.push(if param.carrier == ParamCarrier::Indirect {
                 match unit_storage {
                     Some(slot) => slot,
@@ -413,7 +413,11 @@ fn input_arguments<'ctx>(
                 storage.into()
             } else {
                 builder
-                    .build_load(llvm_type(ctx, &param.layout.repr)?, storage, "argument")
+                    .build_load(
+                        llvm_type(ctx, &emitter.layout(&param.ty)?.repr)?,
+                        storage,
+                        "argument",
+                    )
                     .llvm_ctx("load direct host value")?
             }
         } else if param.ty == ResolvedTy::String
@@ -566,7 +570,7 @@ fn public_input_types<'ctx>(
             {
                 Ok(pointer.into())
             } else {
-                llvm_type(emitter.ctx, &param.layout.repr)
+                llvm_type(emitter.ctx, &emitter.layout(&param.ty)?.repr)
             }
         })
         .collect()
@@ -624,7 +628,7 @@ fn result_storage<'ctx>(
             call_pointer(emitter, builder, "hew_host_value_storage", owner)?,
             Some(owner),
         ))
-    } else if let Some(layout) = &body.return_layout {
+    } else if let Some(layout) = emitter.callable_return_layout(body)? {
         Ok((
             match persistent {
                 Some(slot) => slot,
@@ -653,9 +657,12 @@ fn publish_result<'ctx>(
     let value: BasicValueEnum<'ctx> = if let Some(owner) = owner {
         owner.into()
     } else {
+        let return_layout = emitter
+            .callable_return_layout(body)?
+            .ok_or_else(|| CodegenError::FailClosed("host result lacks a return layout".into()))?;
         let value = builder
             .build_load(
-                llvm_type(emitter.ctx, &body.return_layout.as_ref().unwrap().repr)?,
+                llvm_type(emitter.ctx, &return_layout.repr)?,
                 result,
                 "value",
             )

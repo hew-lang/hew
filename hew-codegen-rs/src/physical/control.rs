@@ -688,7 +688,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 ParamCarrier::Indirect => {
                     if let Some(value) = value {
                         let temp = self.value_emitter().entry_scratch(
-                            llvm_type(self.ctx, &parameter.layout.repr)?,
+                            llvm_type(self.ctx, &self.layout(&parameter.ty)?.repr)?,
                             "call.clone.argument",
                         )?;
                         self.builder
@@ -823,7 +823,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             let value = self
                 .builder
                 .build_load(
-                    llvm_type(self.ctx, &self.storage(handback)?.layout.repr)?,
+                    llvm_type(self.ctx, &self.slot_layout(handback)?.repr)?,
                     receiver,
                     "call.handback",
                 )
@@ -843,7 +843,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         result: PointerValue<'ctx>,
         storage: StorageId,
     ) -> CodegenResult<PointerValue<'ctx>> {
-        let dual = llvm_type(self.ctx, &self.storage(storage)?.layout.repr)?.into_struct_type();
+        let dual = llvm_type(self.ctx, &self.slot_layout(storage)?.repr)?.into_struct_type();
         self.builder
             .build_struct_gep(dual, result, 1, "dual.receiver")
             .llvm_ctx("address dual result receiver")
@@ -854,12 +854,11 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         let result_out = self.result_out.ok_or_else(|| {
             CodegenError::FailClosed("receiver handback has no result-out parameter".into())
         })?;
-        let layout = callable(self.module, self.function.callable)?
-            .return_layout
-            .as_ref()
-            .ok_or_else(|| {
-                CodegenError::FailClosed("receiver handback lacks a dual result".into())
-            })?;
+        let layout = callable_return_layout(
+            &self.module.target,
+            callable(self.module, self.function.callable)?,
+        )?
+        .ok_or_else(|| CodegenError::FailClosed("receiver handback lacks a dual result".into()))?;
         let dual = llvm_type(self.ctx, &layout.repr)?.into_struct_type();
         let receiver = self
             .builder

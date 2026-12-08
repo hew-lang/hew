@@ -208,6 +208,24 @@ pub(super) fn regex_handles<'ctx>(
 }
 
 impl<'ctx> ModuleEmitter<'ctx, '_> {
+    pub(crate) fn layout(&self, ty: &ResolvedTy) -> CodegenResult<&PhysicalLayout> {
+        target_layout(&self.module.target, ty)
+    }
+
+    pub(crate) fn callable_return_layout(
+        &self,
+        callable: &PhysicalCallable,
+    ) -> CodegenResult<Option<&PhysicalLayout>> {
+        callable_return_layout(&self.module.target, callable)
+    }
+
+    pub(crate) fn signature_return_layout(
+        &self,
+        signature: &hew_mir::physical::PhysicalCallSignature,
+    ) -> CodegenResult<Option<&PhysicalLayout>> {
+        signature_return_layout(&self.module.target, signature)
+    }
+
     pub(super) fn emit_collection_value_descriptors(&self) -> CodegenResult<()> {
         for glue in &self.module.vector_glue {
             self.emit_value_descriptor(&vector_descriptor_symbol(glue.id), &glue.element)?;
@@ -751,11 +769,13 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 .params
                 .iter()
                 .map(|param| match param.carrier {
-                    ParamCarrier::Direct => llvm_type(self.ctx, &param.layout.repr).map(Into::into),
+                    ParamCarrier::Direct => {
+                        llvm_type(self.ctx, &self.layout(&param.ty)?.repr).map(Into::into)
+                    }
                     ParamCarrier::Indirect => Ok(ptr.into()),
                 })
                 .collect::<CodegenResult<Vec<BasicMetadataTypeEnum<'ctx>>>>()?;
-            if callable.return_layout.is_some() {
+            if callable.has_return_slot() {
                 params.push(ptr.into());
             }
             params.push(ptr.into());
@@ -928,7 +948,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         })?;
         let success = self.ctx.append_basic_block(wrapper, "success");
         let failure = self.ctx.append_basic_block(wrapper, "failure");
-        let result = if let Some(layout) = &callable.return_layout {
+        let result = if let Some(layout) = self.callable_return_layout(callable)? {
             Some(
                 builder
                     .build_alloca(llvm_type(self.ctx, &layout.repr)?, "entry.result")
@@ -999,7 +1019,14 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             .llvm_ctx("return physical failure status")?;
 
         builder.position_at_end(success);
-        let exit = emit_entry_success(self.ctx, builder, result, action, callable)?;
+        let exit = emit_entry_success(
+            self.ctx,
+            builder,
+            &self.module.target,
+            result,
+            action,
+            callable,
+        )?;
         let exit = self.emit_process_runtime_finish(builder, exit)?;
         builder
             .build_return(Some(&exit))

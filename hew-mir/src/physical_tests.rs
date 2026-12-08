@@ -1136,7 +1136,12 @@ fn lowers_scalar_return_to_private_result_out_contract() {
     let physical = lower_physical_module(&module_with_return(), target()).expect("lower");
     let module = physical.module();
     assert_eq!(module.entry_callable, Some(CallableId(0)));
-    assert_eq!(module.callables[0].return_layout, Some(i64_layout()));
+    assert_eq!(
+        module.callables[0]
+            .return_layout(&module.target)
+            .expect("return layout"),
+        Some(&i64_layout())
+    );
     assert!(matches!(
         module.functions[0].blocks[0].terminator,
         PhysicalTerminator::Return {
@@ -2309,7 +2314,6 @@ fn verifier_rejects_overwriting_a_maybe_live_owner() {
         receiver_handback: false,
         params: vec![],
         return_ty: ResolvedTy::Unit,
-        return_layout: None,
         return_recipe: None,
     };
     let function = PhysicalFunction {
@@ -2322,10 +2326,6 @@ fn verifier_rejects_overwriting_a_maybe_live_owner() {
             PhysicalStorage {
                 id: StorageId(0),
                 ty: ResolvedTy::String,
-                layout: physical_target
-                    .layout(&ResolvedTy::String)
-                    .expect("string layout")
-                    .clone(),
                 own: OwnKind::Owned,
                 origin: StorageOrigin::Value(ValueId(0)),
                 borrow_parent: None,
@@ -2333,10 +2333,6 @@ fn verifier_rejects_overwriting_a_maybe_live_owner() {
             PhysicalStorage {
                 id: StorageId(1),
                 ty: ResolvedTy::Bool,
-                layout: physical_target
-                    .layout(&ResolvedTy::Bool)
-                    .expect("bool layout")
-                    .clone(),
                 own: OwnKind::None,
                 origin: StorageOrigin::Value(ValueId(1)),
                 borrow_parent: None,

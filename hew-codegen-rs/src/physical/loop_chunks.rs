@@ -14,7 +14,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         let ids = boundary.into_iter().collect::<Vec<_>>();
         let mut fields = ids
             .iter()
-            .map(|id| llvm_type(self.ctx, &self.function.storage[id.0 as usize].layout.repr))
+            .map(|id| llvm_type(self.ctx, &self.slot_layout(*id)?.repr))
             .collect::<CodegenResult<Vec<_>>>()?;
         fields.push(self.ctx.i32_type().into());
         let record = self.ctx.struct_type(&fields, false);
@@ -177,7 +177,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             let value = self
                 .builder
                 .build_load(
-                    llvm_type(self.ctx, &self.storage(id)?.layout.repr)?,
+                    llvm_type(self.ctx, &self.slot_layout(id)?.repr)?,
                     address,
                     "loop.output.value",
                 )
@@ -246,7 +246,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         for id in &chunk.storage {
             slots[id.0 as usize] = builder
                 .build_alloca(
-                    llvm_type(self.ctx, &self.storage(*id)?.layout.repr)?,
+                    llvm_type(self.ctx, &self.slot_layout(*id)?.repr)?,
                     &format!("s{}", id.0),
                 )
                 .llvm_ctx("allocate chunk scalar")?;

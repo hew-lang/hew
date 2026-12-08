@@ -195,7 +195,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             .builder
             .build_int_truncate(nanos, self.ctx.i32_type(), "timestamp.nanoseconds.result")
             .llvm_ctx("realize timestamp fraction")?;
-        let pair = llvm_type(self.ctx, &self.storage(result)?.layout.repr)?
+        let pair = llvm_type(self.ctx, &self.slot_layout(result)?.repr)?
             .into_struct_type()
             .const_zero();
         let pair = self

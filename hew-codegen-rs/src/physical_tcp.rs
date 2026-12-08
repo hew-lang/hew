@@ -24,7 +24,7 @@ impl FunctionEmitter<'_, '_> {
             Some(self.ctx.bool_type().into())
         } else {
             result
-                .map(|id| llvm_type(self.ctx, &self.storage(id)?.layout.repr))
+                .map(|id| llvm_type(self.ctx, &self.slot_layout(id)?.repr))
                 .transpose()?
         };
         let signature = return_type.map_or_else(

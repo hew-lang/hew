@@ -1922,13 +1922,7 @@ pub(crate) fn notify_monitors_on_end(
     // terminal reason. The distributed table keys on the actor's serial; the
     // fan-out is fail-closed and no-ops when no remote watcher exists or no
     // node/conn-mgr is installed (R7), so the local sweep above is unaffected.
-    crate::platform::host_io::fan_out_remote_monitor_down(
-        remote_watchers,
-        reason.code,
-        reason.crash_kind,
-        reason.end,
-        close_fault,
-    );
+    crate::platform::host_io::fan_out_remote_monitor_down(remote_watchers, reason, close_fault);
 }
 
 #[cfg(test)]
@@ -3066,9 +3060,10 @@ mod tests {
         let payload = crate::envelope::MonitorDownPayload {
             ref_id: 41,
             target,
-            reason: 0,
+            reason: HewActorState::Stopped as i32,
             end_reason: crate::internal::types::ActorEndReason::Terminated as u8,
             crash_kind: 0,
+            fault_code: None,
             close_fault: None,
         };
         let bytes = crate::envelope::encode_monitor_down_payload(&payload).unwrap();
@@ -3264,18 +3259,19 @@ mod tests {
             let payload = crate::envelope::MonitorDownPayload {
                 ref_id: id,
                 target,
-                reason: crate::internal::types::HEW_TRAP_HEAP_EXCEEDED,
+                reason: HewActorState::Crashed as i32,
                 end_reason: crate::internal::types::ActorEndReason::Crashed as u8,
                 crash_kind: crate::internal::types::CrashKind::HeapExceeded.tag(),
+                fault_code: Some(crate::internal::types::HEW_TRAP_HEAP_EXCEEDED),
                 close_fault: None,
             };
-            let bytes = crate::envelope::encode_monitor_down_payload(&payload).unwrap();
-            let decoded = crate::envelope::decode_monitor_down_payload(&bytes).unwrap();
+            let bytes = crate::envelope::encode_terminal_payload(&payload, true).unwrap();
+            let decoded = crate::envelope::decode_terminal_payload(&bytes, true).unwrap();
             let mailbox = (*watcher).mailbox.cast::<mailbox::HewMailbox>();
             crate::hew_node::handle_inbound_link_down(
                 id,
                 remote_location(9, 73, 5),
-                decoded.reason,
+                decoded.fault_code.unwrap(),
                 u32::from(decoded.end_reason),
                 decoded.crash_kind,
             );
@@ -3284,7 +3280,7 @@ mod tests {
                 crate::hew_node::handle_inbound_link_down(
                     decoded.ref_id,
                     decoded.target,
-                    decoded.reason,
+                    decoded.fault_code.unwrap(),
                     u32::from(decoded.end_reason),
                     decoded.crash_kind,
                 );

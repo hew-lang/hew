@@ -7,6 +7,8 @@ use super::{
 };
 use crate::connection;
 use crate::connection::HewConnMgr;
+use crate::envelope::{MonitorDownPayload, MonitorReqPayload};
+use crate::monitor::TerminalMonitorReason;
 use crate::node_identity::Location;
 use crate::routing;
 use crate::set_last_error;
@@ -99,47 +101,6 @@ fn encode_node_control_frame(ctrl_kind: u64, payload: Vec<u8>) -> Option<Vec<u8>
             ));
             None
         }
-    }
-}
-
-unsafe fn send_control_frame_on_connection(
-    conn_mgr: *mut HewConnMgr,
-    conn_id: c_int,
-    recipient: Location,
-    ctrl_kind: u64,
-    payload: Vec<u8>,
-) -> c_int {
-    // SAFETY: the caller pins the node's manager for this call.
-    let Some(claim) =
-        (unsafe { connection::claim_send_to_location(&*conn_mgr, conn_id, recipient) })
-    else {
-        return -1;
-    };
-    let Some(bytes) = encode_node_control_frame(ctrl_kind, payload) else {
-        return -1;
-    };
-    claim.send(&bytes)
-}
-
-unsafe fn send_control_frame_on_claimed_connection(
-    conn_mgr: *mut HewConnMgr,
-    conn_id: c_int,
-    claim_token: u64,
-    ctrl_kind: u64,
-    payload: Vec<u8>,
-) -> c_int {
-    let Some(bytes) = encode_node_control_frame(ctrl_kind, payload) else {
-        return -1;
-    };
-    // SAFETY: caller pins the manager while the exact publication is claimed.
-    let manager = unsafe { &*conn_mgr };
-    let Some(claim) = connection::claim_send(manager, conn_id, Some(claim_token)) else {
-        return -1;
-    };
-    if claim.submit(move || Some(bytes), |_| {}).is_ok() {
-        0
-    } else {
-        -1
     }
 }
 
@@ -269,9 +230,66 @@ pub extern "C" fn hew_dist_setup_race_kind() -> i64 {
 
 /// A notice from the observation protocol for the node that owns `recipient`.
 enum ObservationNotice {
-    Demonitor(crate::envelope::MonitorReqPayload),
-    MonitorDown(crate::envelope::MonitorDownPayload),
-    LinkDown(crate::envelope::MonitorDownPayload),
+    Demonitor(MonitorReqPayload),
+    MonitorDown(MonitorDownPayload),
+    LinkDown(MonitorDownPayload),
+}
+
+impl ObservationNotice {
+    fn terminal(
+        ref_id: u64,
+        target: Location,
+        reason: TerminalMonitorReason,
+        close_fault: Option<(i32, String)>,
+        link: bool,
+    ) -> Self {
+        let payload = MonitorDownPayload {
+            ref_id,
+            target,
+            reason: reason.state,
+            end_reason: reason.end as u8,
+            crash_kind: reason.crash_kind.cast_signed(),
+            fault_code: (reason.code != 0).then_some(reason.code),
+            close_fault,
+        };
+        if link {
+            Self::LinkDown(payload)
+        } else {
+            Self::MonitorDown(payload)
+        }
+    }
+
+    fn encode(&self, terminal_fault: bool) -> Option<Vec<u8>> {
+        use crate::envelope::{
+            encode_monitor_req_payload, encode_terminal_payload, CTRL_DEMONITOR, CTRL_LINK_DOWN,
+            CTRL_MONITOR_DOWN,
+        };
+        let (kind, payload) = match self {
+            Self::Demonitor(payload) => (CTRL_DEMONITOR, encode_monitor_req_payload(payload)),
+            Self::MonitorDown(payload) => (
+                CTRL_MONITOR_DOWN,
+                encode_terminal_payload(payload, terminal_fault),
+            ),
+            Self::LinkDown(payload) => (
+                CTRL_LINK_DOWN,
+                encode_terminal_payload(payload, terminal_fault),
+            ),
+        };
+        match payload {
+            Ok(payload) => encode_node_control_frame(kind, payload),
+            Err(err) => {
+                set_last_error(format!("observation notice payload encode failure: {err}"));
+                None
+            }
+        }
+    }
+
+    fn submit(self, claim: connection::SendClaim) {
+        let terminal_fault = claim.terminal_fault();
+        if let Some(bytes) = self.encode(terminal_fault) {
+            let _ = claim.submit(move || Some(bytes), |_| {});
+        }
+    }
 }
 
 /// Deliver an observation notice to the node that owns `recipient`: this node
@@ -307,36 +325,17 @@ unsafe fn send_observation_notice(
             return HEW_ERR_STALE_REF;
         }
     }
-    let encoded = match &notice {
-        ObservationNotice::Demonitor(payload) => {
-            crate::envelope::encode_monitor_req_payload(payload)
-                .map(|bytes| (crate::envelope::CTRL_DEMONITOR, bytes))
-        }
-        ObservationNotice::MonitorDown(payload) => {
-            crate::envelope::encode_monitor_down_payload(payload)
-                .map(|bytes| (crate::envelope::CTRL_MONITOR_DOWN, bytes))
-        }
-        ObservationNotice::LinkDown(payload) => {
-            crate::envelope::encode_monitor_down_payload(payload)
-                .map(|bytes| (crate::envelope::CTRL_LINK_DOWN, bytes))
-        }
-    };
-    let (ctrl_kind, payload) = match encoded {
-        Ok(encoded) => encoded,
-        Err(err) => {
-            set_last_error(format!("observation notice payload encode failure: {err}"));
-            return -1;
-        }
-    };
     // SAFETY: inherited node/routing validity from the caller.
     let conn_id = match unsafe { resolve_monitor_connection(node, recipient) } {
         Ok(conn_id) => conn_id,
         Err(error) => return error,
     };
-    // SAFETY: node pins the manager for this call.
-    unsafe {
-        send_control_frame_on_connection(node.conn_mgr, conn_id, recipient, ctrl_kind, payload)
-    }
+    // SAFETY: `resolve_monitor_connection` checked the manager, which node pins.
+    let manager = unsafe { &*node.conn_mgr };
+    let Some(claim) = connection::claim_send_to_location(manager, conn_id, recipient) else {
+        return -1;
+    };
+    claim.send_prepared(|| notice.encode(claim.terminal_fault()))
 }
 
 /// Apply a notice this node addressed to itself.
@@ -353,7 +352,7 @@ fn apply_observation_notice(notice: ObservationNotice) {
             handle_inbound_link_down(
                 payload.ref_id,
                 payload.target,
-                payload.reason,
+                payload.fault_code.unwrap_or_default(),
                 u32::from(payload.end_reason),
                 payload.crash_kind,
             );
@@ -431,9 +430,7 @@ pub extern "C" fn hew_node_demonitor(ref_id: i64) {
 /// later sweep finds nothing.
 pub(crate) fn fan_out_remote_monitor_down(
     watchers: Vec<crate::monitor::RemoteWatcherTarget>,
-    reason: i32,
-    crash_kind: u32,
-    end: crate::internal::types::ActorEndReason,
+    reason: TerminalMonitorReason,
     close_fault: Option<&(i32, String)>,
 ) {
     if watchers.is_empty() {
@@ -450,24 +447,13 @@ pub(crate) fn fan_out_remote_monitor_down(
             return;
         }
         for watcher in watchers {
-            let payload = crate::envelope::MonitorDownPayload {
-                ref_id: watcher.ref_id,
-                target: watcher.destination,
+            let notice = ObservationNotice::terminal(
+                watcher.ref_id,
+                watcher.destination,
                 reason,
-                end_reason: end as u8,
-                crash_kind: crash_kind.cast_signed(),
-                close_fault: close_fault.cloned(),
-            };
-            // A LINK watcher receives a link down (its node crashes the local
-            // linked actor via the mailbox EXIT cascade); a MONITOR watcher
-            // receives a monitor down (its node queues mailbox DOWN). The
-            // payload is identical; only the system-message kind and terminal
-            // policy diverge.
-            let notice = if watcher.is_link {
-                ObservationNotice::LinkDown(payload)
-            } else {
-                ObservationNotice::MonitorDown(payload)
-            };
+                close_fault.cloned(),
+                watcher.is_link,
+            );
             if let Some(publication) = watcher.publication {
                 // SAFETY: the current-node guard pins the manager during claim acquisition.
                 let manager = unsafe { &*node_ref.conn_mgr };
@@ -478,23 +464,7 @@ pub(crate) fn fan_out_remote_monitor_down(
                 ) else {
                     continue;
                 };
-                let (kind, encoded) = match notice {
-                    ObservationNotice::LinkDown(payload) => (
-                        crate::envelope::CTRL_LINK_DOWN,
-                        crate::envelope::encode_link_down_payload(&payload),
-                    ),
-                    ObservationNotice::MonitorDown(payload) => (
-                        crate::envelope::CTRL_MONITOR_DOWN,
-                        crate::envelope::encode_monitor_down_payload(&payload),
-                    ),
-                    ObservationNotice::Demonitor(_) => unreachable!(),
-                };
-                if let Some(bytes) = encoded
-                    .ok()
-                    .and_then(|payload| encode_node_control_frame(kind, payload))
-                {
-                    let _ = claim.submit(move || Some(bytes), |_| {});
-                }
+                notice.submit(claim);
             } else {
                 // SAFETY: internal unbound observations retain their hosting boundary.
                 let _ = unsafe { send_observation_notice(node_ref, watcher.watcher, notice) };
@@ -514,35 +484,13 @@ pub(crate) fn send_terminal_setup_notice(
     terminal: crate::monitor::RemoteTerminal,
     link: bool,
 ) {
-    let reason = terminal.reason;
-    let payload = crate::envelope::MonitorDownPayload {
-        ref_id,
-        target,
-        reason: reason.code,
-        end_reason: reason.end as u8,
-        close_fault: terminal.close_fault,
-        crash_kind: if reason.end == crate::internal::types::ActorEndReason::Crashed {
-            reason.crash_kind.cast_signed()
-        } else {
-            0
-        },
+    // SAFETY: the authenticated connection reader pins the manager here.
+    let manager = unsafe { &*manager };
+    let Some(claim) = connection::claim_send(manager, connection, Some(publication)) else {
+        return;
     };
-    if let Ok(payload) = crate::envelope::encode_monitor_down_payload(&payload) {
-        // SAFETY: the authenticated connection reader pins the manager here.
-        unsafe {
-            send_control_frame_on_claimed_connection(
-                manager,
-                connection,
-                publication,
-                if link {
-                    crate::envelope::CTRL_LINK_DOWN
-                } else {
-                    crate::envelope::CTRL_MONITOR_DOWN
-                },
-                payload,
-            )
-        };
-    }
+    ObservationNotice::terminal(ref_id, target, terminal.reason, terminal.close_fault, link)
+        .submit(claim);
 }
 
 /// Handle an inbound `CTRL_LINK_REQ`: a remote node is linking one of
@@ -1570,5 +1518,72 @@ pub(crate) fn retire_imported_observation(operation: &mut HewNativeActorObservat
         true
     } else {
         false
+    }
+}
+
+#[cfg(test)]
+mod terminal_wire_tests {
+    use super::*;
+    use crate::envelope::{
+        decode_control_frame, decode_terminal_payload, CTRL_LINK_DOWN, CTRL_MONITOR_DOWN,
+    };
+    use crate::internal::types::{ActorEndReason, HewActorState, HEW_TRAP_HEAP_EXCEEDED};
+    use crate::node_identity::NodeId;
+    use crate::node_protocol_generated::MonitorDown as LegacyDown;
+    use hew_codec::Format;
+
+    #[test]
+    fn terminal_notices_round_trip_between_old_and_new_peers() {
+        let target = Location::direct(NodeId::from_bytes([7; 16]), 42, 3).unwrap();
+        for (link, kind) in [(false, CTRL_MONITOR_DOWN), (true, CTRL_LINK_DOWN)] {
+            for (end, state, code) in [
+                (ActorEndReason::Stopped, HewActorState::Stopped, 0),
+                (ActorEndReason::Terminated, HewActorState::Stopped, 0),
+                (
+                    ActorEndReason::Crashed,
+                    HewActorState::Crashed,
+                    HEW_TRAP_HEAP_EXCEEDED,
+                ),
+            ] {
+                let reason = TerminalMonitorReason::new(end, code);
+                let notice = ObservationNotice::terminal(
+                    17,
+                    target,
+                    reason,
+                    Some((-7, "cleanup failed".into())),
+                    link,
+                );
+
+                // The original strict codec and state check accept the new sender's frame.
+                let frame = decode_control_frame(&notice.encode(false).unwrap()).unwrap();
+                assert_eq!(frame.ctrl_kind, kind);
+                let legacy = LegacyDown::decode(Format::Cbor, &frame.payload).unwrap();
+                assert_eq!(legacy.reason.tag, 1);
+                assert_eq!(legacy.reason.code, state as i32);
+
+                // A legacy sender emits the original bytes and has no actor fault code.
+                let old_bytes = legacy.encode(Format::Cbor);
+                assert_eq!(old_bytes, frame.payload);
+                let old = decode_terminal_payload(&old_bytes, false).unwrap();
+                assert_eq!(old.ref_id, 17);
+                assert_eq!(old.target, target);
+                assert_eq!(old.reason, state as i32);
+                assert_eq!(old.end_reason, end as u8);
+                assert_eq!(old.crash_kind, reason.crash_kind.cast_signed());
+                assert_eq!(old.close_fault, Some((-7, "cleanup failed".into())));
+                assert_eq!(old.fault_code, None);
+
+                let frame = decode_control_frame(&notice.encode(true).unwrap()).unwrap();
+                assert_eq!(frame.ctrl_kind, kind);
+                let new = decode_terminal_payload(&frame.payload, true).unwrap();
+                assert_eq!(
+                    new,
+                    MonitorDownPayload {
+                        fault_code: (code != 0).then_some(code),
+                        ..old
+                    }
+                );
+            }
+        }
     }
 }

@@ -535,8 +535,8 @@ pub(crate) const POLICY_TAG_CRASH_LINKED: u8 = 3;
 /// identities only, so delivery resolves and pins the live allocation by id.
 ///
 /// `target` preserves the complete authenticated remote identity. The crash
-/// class comes from the decoded notice; `reason` is the terminal state or
-/// partition sentinel used by link policy.
+/// class comes from the decoded notice. `reason` is the actor fault code when
+/// available, and `end_reason` carries the terminal or partition classification.
 ///
 /// Non-`CrashLinked` policies are non-fatal: the link is recorded but the
 /// remote's death does not crash the local actor (it survives). This is the

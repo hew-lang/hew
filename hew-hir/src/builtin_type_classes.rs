@@ -411,7 +411,7 @@ mod tests {
             .expect("CrashAction must be registered in BUILTIN_TYPE_REGISTRATIONS");
         assert_eq!(
             registration.shape,
-            BuiltinTypeShape::Enum(&["Restart", "Escalate", "GiveUp"])
+            BuiltinTypeShape::Enum(CRASH_ACTION_VARIANTS)
         );
     }
 

@@ -14,6 +14,10 @@ import { calendarResultFields } from "./calendar.js";
 import type { SandboxRejection } from "../types.js";
 import type { CheckedPackage } from "../schema-validator.js";
 import {
+  CRASH_ACTION_ROLE_BY_LEGACY_NAME,
+  type VariantShape,
+} from "./package.js";
+import {
   CODEC_REGISTRATION,
   registrationRefusal,
   resolveExtern,
@@ -35,8 +39,40 @@ export class AdmittedPackage {
     pkg: CheckedPackage,
     bridges: HostBridges,
   ): AdmittedPackage | SandboxRejection {
-    return admitPackage(pkg, bridges) ?? new AdmittedPackage(pkg);
+    const admitted = checkAdmission(pkg, bridges);
+    return "category" in admitted ? admitted : new AdmittedPackage(admitted);
   }
+}
+
+function admitCrashAction(shape: VariantShape): VariantShape | null {
+  const actions = Object.entries(CRASH_ACTION_ROLE_BY_LEGACY_NAME);
+  if (
+    shape.cases.length !== actions.length ||
+    shape.cases.some((variant) => variant.fields.length !== 0)
+  )
+    return null;
+
+  const tags = actions.map(([, role]) => shape.runtime_tags?.[role]);
+  if (tags.some((tag) => tag !== undefined)) {
+    // Explicit roles are authoritative, including when case names were changed.
+    return tags.includes(undefined) || new Set(tags).size !== actions.length
+      ? null
+      : shape;
+  }
+
+  // Legacy v1 dispatch used each case's name at its authored tag.
+  const legacyTags = actions.map(
+    ([name, role]) =>
+      [
+        role,
+        shape.cases.findIndex((variant) => variant.name === name),
+      ] as const,
+  );
+  if (legacyTags.some(([, tag]) => tag === -1)) return null;
+  return {
+    ...shape,
+    runtime_tags: { ...shape.runtime_tags, ...Object.fromEntries(legacyTags) },
+  };
 }
 
 function capabilityMessage(capability: string, native: boolean): string {
@@ -76,6 +112,14 @@ export function admitPackage(
   pkg: CheckedPackage,
   bridges: HostBridges = {},
 ): SandboxRejection | null {
+  const admitted = checkAdmission(pkg, bridges);
+  return "category" in admitted ? admitted : null;
+}
+
+function checkAdmission(
+  pkg: CheckedPackage,
+  bridges: HostBridges,
+): CheckedPackage | SandboxRejection {
   if (!pkg.entry) {
     return {
       category: "invalid_package",
@@ -362,6 +406,7 @@ export function admitPackage(
       return unavailable("resource.external_close");
   }
 
+  let variants = pkg.variants;
   for (const actor of pkg.actors ?? []) {
     if (typeof actor.name !== "string" || actor.name.length === 0)
       return {
@@ -371,22 +416,38 @@ export function admitPackage(
         message: "actor lacks its declared diagnostic name",
         span: null,
       };
-    if (
-      actor.crash != null &&
-      (actor.crash_info == null ||
+    if (actor.crash != null) {
+      const action = actor.crash_action;
+      if (
+        actor.crash_info == null ||
         !pkg.aggregates[actor.crash_info] ||
         actor.crash_kind == null ||
         !pkg.variants[actor.crash_kind] ||
-        actor.crash_action == null ||
-        !pkg.variants[actor.crash_action])
-    )
-      return {
-        category: "invalid_package",
-        code: "sandbox.package.crash_hook_shapes",
-        capability: null,
-        message: "crash hook lacks its exact info, kind or action shape",
-        span: null,
-      };
+        action == null ||
+        !variants[action]
+      )
+        return {
+          category: "invalid_package",
+          code: "sandbox.package.crash_hook_shapes",
+          capability: null,
+          message: "crash hook lacks its exact info, kind or action shape",
+          span: null,
+        };
+      const shape = admitCrashAction(variants[action]);
+      if (!shape)
+        return {
+          category: "invalid_package",
+          code: "sandbox.package.crash_action_roles",
+          capability: null,
+          message:
+            "crash hook action lacks distinct Restart, Escalate and GiveUp tags",
+          span: null,
+        };
+      if (shape !== variants[action]) {
+        if (variants === pkg.variants) variants = [...pkg.variants];
+        variants[action] = shape;
+      }
+    }
     if (
       actor.handlers.some(
         (handler) =>
@@ -495,7 +556,7 @@ export function admitPackage(
     if (refusal) return rejectRegistration(refusal);
   }
 
-  return null;
+  return variants === pkg.variants ? pkg : { ...pkg, variants };
 }
 
 function rejectRegistration(refusal: Refused): SandboxRejection {

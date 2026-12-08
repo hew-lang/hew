@@ -1,9 +1,10 @@
 //! `wasm32` host I/O stub backend.
 
 use crate::actor_native::NativeActorCompletion;
-use crate::internal::types::{ActorEndReason, AskError};
+use crate::internal::types::AskError;
 use crate::lifetime::local_handles::HewLocalPidId;
 use crate::monitor::MonitorState;
+use crate::monitor::TerminalMonitorReason;
 use crate::wake::HewWaker;
 use hew_cabi::vec::HewValueLayout;
 use std::ffi::c_void;
@@ -91,9 +92,7 @@ pub(crate) fn take_remote_watchers_for_actor(
 #[inline]
 pub(crate) fn fan_out_remote_monitor_down(
     _watchers: RemoteMonitorWatcherBatch,
-    _reason: i32,
-    _crash_kind: u32,
-    _end: ActorEndReason,
+    _reason: TerminalMonitorReason,
     _close_fault: Option<&(i32, String)>,
 ) {
 }

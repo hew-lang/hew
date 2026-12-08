@@ -71,6 +71,10 @@ impl SendClaim {
         super::supports_service_sessions(self.peer_feature_flags)
     }
 
+    pub(crate) fn terminal_fault(&self) -> bool {
+        super::supports_terminal_fault(self.peer_feature_flags)
+    }
+
     pub(crate) fn publication_removed(&self) -> Arc<std::sync::atomic::AtomicBool> {
         Arc::clone(&self.publication_removed)
     }

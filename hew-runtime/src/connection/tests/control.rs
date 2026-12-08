@@ -648,24 +648,11 @@ fn refuting_a_death_reannounces_local_names() {
     drop(ops);
 }
 
-fn make_down_frame(ctrl_kind: u64, payload: &crate::envelope::MonitorDownPayload) -> ControlFrame {
-    let encoded = if ctrl_kind == CTRL_LINK_DOWN {
-        crate::envelope::encode_link_down_payload(payload).expect("link payload must encode")
-    } else {
-        crate::envelope::encode_monitor_down_payload(payload).expect("monitor payload must encode")
-    };
-    ControlFrame {
-        version: WIRE_VERSION,
-        ctrl_kind,
-        payload: encoded,
-    }
-}
-
 struct DownFrameCase {
     ctrl_kind: u64,
     ref_id: u64,
     slot: u64,
-    reason: i32,
+    fault_code: Option<i32>,
     end_reason: u8,
     crash_kind: i32,
     expected_err: Option<&'static str>,
@@ -675,13 +662,18 @@ fn check_down_frame_diagnostic(mgr: *mut HewConnMgr, token: u64, case: &DownFram
     let payload = crate::envelope::MonitorDownPayload {
         ref_id: case.ref_id,
         target: test_location(3, case.slot),
-        reason: case.reason,
+        reason: crate::internal::types::HewActorState::Crashed as i32,
         end_reason: case.end_reason,
         crash_kind: case.crash_kind,
+        fault_code: case.fault_code,
         close_fault: None,
     };
-    let frame = make_down_frame(case.ctrl_kind, &payload);
-    handle_control_frame(mgr, 0, 10, token, &frame);
+    let frame = ControlFrame {
+        version: WIRE_VERSION,
+        ctrl_kind: case.ctrl_kind,
+        payload: crate::envelope::encode_terminal_payload(&payload, true).unwrap(),
+    };
+    handle_control_frame(mgr, HEW_FEATURE_SUPPORTS_TERMINAL_FAULT, 10, token, &frame);
     let actual = take_hew_last_error();
     match case.expected_err {
         Some(needle) => {
@@ -741,7 +733,7 @@ fn monitor_down_and_link_down_frames_preserve_peer_fault_reason() {
                 ctrl_kind: CTRL_MONITOR_DOWN,
                 ref_id: 101,
                 slot: 44,
-                reason: HEW_TRAP_DIVIDE_BY_ZERO,
+                fault_code: None,
                 end_reason: DownReason::MonitorLost as u8,
                 crash_kind: 0,
                 expected_err: Some("monitor down invalid terminal reason"),
@@ -750,7 +742,7 @@ fn monitor_down_and_link_down_frames_preserve_peer_fault_reason() {
                 ctrl_kind: CTRL_MONITOR_DOWN,
                 ref_id: 102,
                 slot: 45,
-                reason: HEW_TRAP_DIVIDE_BY_ZERO,
+                fault_code: Some(HEW_TRAP_DIVIDE_BY_ZERO),
                 end_reason: ActorEndReason::Crashed as u8,
                 crash_kind: CrashKind::Crashed as i32,
                 expected_err: None,
@@ -759,7 +751,7 @@ fn monitor_down_and_link_down_frames_preserve_peer_fault_reason() {
                 ctrl_kind: CTRL_LINK_DOWN,
                 ref_id: 201,
                 slot: 46,
-                reason: HEW_TRAP_HEAP_EXCEEDED,
+                fault_code: None,
                 end_reason: 99,
                 crash_kind: CrashKind::HeapExceeded as i32,
                 expected_err: Some("is not a known actor end reason"),
@@ -768,7 +760,7 @@ fn monitor_down_and_link_down_frames_preserve_peer_fault_reason() {
                 ctrl_kind: CTRL_LINK_DOWN,
                 ref_id: 202,
                 slot: 47,
-                reason: HEW_TRAP_HEAP_EXCEEDED,
+                fault_code: Some(HEW_TRAP_HEAP_EXCEEDED),
                 end_reason: DownReason::Crashed as u8,
                 crash_kind: CrashKind::HeapExceeded as i32,
                 expected_err: None,

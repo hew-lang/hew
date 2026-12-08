@@ -4,22 +4,23 @@ use std::ffi::c_int;
 use std::sync::atomic::Ordering;
 
 use crate::envelope::{
-    decode_link_down_payload, decode_link_req_payload, decode_monitor_down_payload,
-    decode_monitor_req_payload, decode_registry_gossip_payload, decode_setup_result_payload,
-    encode_control_frame, encode_registry_gossip_payload, encode_setup_result_payload,
-    ControlFrame, RegistryGossipPayload, SetupResultPayload, CTRL_DEMONITOR, CTRL_LINK_DOWN,
-    CTRL_LINK_REQ, CTRL_LINK_SETUP_RESULT, CTRL_MONITOR_DOWN, CTRL_MONITOR_REQ,
-    CTRL_MONITOR_SETUP_RESULT, CTRL_REGISTRY_GOSSIP, CTRL_SWIM, CTRL_UNLINK,
-    REGISTRY_GOSSIP_OP_ADD, REGISTRY_GOSSIP_OP_REMOVE, SETUP_STATUS_ACCEPTED, SETUP_STATUS_REFUSED,
+    decode_link_req_payload, decode_monitor_req_payload, decode_registry_gossip_payload,
+    decode_setup_result_payload, decode_terminal_payload, encode_control_frame,
+    encode_registry_gossip_payload, encode_setup_result_payload, ControlFrame,
+    RegistryGossipPayload, SetupResultPayload, CTRL_DEMONITOR, CTRL_LINK_DOWN, CTRL_LINK_REQ,
+    CTRL_LINK_SETUP_RESULT, CTRL_MONITOR_DOWN, CTRL_MONITOR_REQ, CTRL_MONITOR_SETUP_RESULT,
+    CTRL_REGISTRY_GOSSIP, CTRL_SWIM, CTRL_UNLINK, REGISTRY_GOSSIP_OP_ADD,
+    REGISTRY_GOSSIP_OP_REMOVE, SETUP_STATUS_ACCEPTED, SETUP_STATUS_REFUSED,
     SETUP_STATUS_TARGET_GONE, WIRE_VERSION,
 };
 use crate::envelope::{encode_envelope_frame, EnvelopeFrame, EnvelopeMessage, WireFrame};
+use crate::internal::types::HewActorState;
 use crate::node_identity::Location;
 use crate::peer_binding::ClaimState;
 use crate::set_last_error;
 use crate::util::MutexExt;
 
-use super::handshake::supports_gossip;
+use super::handshake::{supports_gossip, supports_terminal_fault};
 use super::peer::wait_admitted_peer_node_id_for_conn;
 use super::send::{hew_connmgr_send_preencoded_claimed, send_on_held_connection};
 use super::swim::handle_swim_control_frame;
@@ -96,7 +97,7 @@ pub(super) fn handle_control_frame(
             handle_demonitor_frame(mgr, conn_id, claim_token, control);
         }
         CTRL_MONITOR_DOWN => {
-            handle_monitor_down_frame(mgr, conn_id, claim_token, control);
+            handle_monitor_down_frame(mgr, conn_id, claim_token, control, peer_feature_flags);
         }
         CTRL_MONITOR_SETUP_RESULT => {
             handle_setup_result_frame(
@@ -114,7 +115,7 @@ pub(super) fn handle_control_frame(
             handle_unlink_frame(mgr, conn_id, claim_token, control);
         }
         CTRL_LINK_DOWN => {
-            handle_link_down_frame(mgr, conn_id, claim_token, control);
+            handle_link_down_frame(mgr, conn_id, claim_token, control, peer_feature_flags);
         }
         CTRL_LINK_SETUP_RESULT => {
             handle_setup_result_frame(
@@ -597,8 +598,12 @@ fn handle_monitor_down_frame(
     conn_id: c_int,
     claim_token: u64,
     control: &ControlFrame,
+    peer_feature_flags: u32,
 ) {
-    let payload = match decode_monitor_down_payload(&control.payload) {
+    let payload = match decode_terminal_payload(
+        &control.payload,
+        supports_terminal_fault(peer_feature_flags),
+    ) {
         Ok(payload) => payload,
         Err(err) => {
             set_last_error(format!(
@@ -622,6 +627,10 @@ fn handle_monitor_down_frame(
         return;
     };
     let crashed = end_reason == crate::internal::types::ActorEndReason::Crashed;
+    if payload.reason != terminal_actor_state(crashed) as i32 {
+        set_last_error("connection reader monitor down invalid terminal state");
+        return;
+    }
     if !(crate::internal::types::CrashKind::Crashed.tag()
         ..=crate::internal::types::CrashKind::WaitCycle.tag())
         .contains(&payload.crash_kind)
@@ -804,8 +813,12 @@ pub(super) fn handle_link_down_frame(
     conn_id: c_int,
     claim_token: u64,
     control: &ControlFrame,
+    peer_feature_flags: u32,
 ) {
-    let payload = match decode_link_down_payload(&control.payload) {
+    let payload = match decode_terminal_payload(
+        &control.payload,
+        supports_terminal_fault(peer_feature_flags),
+    ) {
         Ok(payload) => payload,
         Err(err) => {
             set_last_error(format!(
@@ -839,6 +852,10 @@ pub(super) fn handle_link_down_frame(
         return;
     };
     let crashed = end_reason == crate::monitor::DownReason::Crashed;
+    if payload.reason != terminal_actor_state(crashed) as i32 {
+        set_last_error("connection reader link down invalid terminal state");
+        return;
+    }
     if !(crate::internal::types::CrashKind::Crashed.tag()
         ..=crate::internal::types::CrashKind::WaitCycle.tag())
         .contains(&payload.crash_kind)
@@ -861,10 +878,18 @@ pub(super) fn handle_link_down_frame(
     crate::hew_node::handle_inbound_link_down(
         payload.ref_id,
         payload.target,
-        payload.reason,
+        payload.fault_code.unwrap_or_default(),
         u32::from(payload.end_reason),
         payload.crash_kind,
     );
+}
+
+fn terminal_actor_state(crashed: bool) -> HewActorState {
+    if crashed {
+        HewActorState::Crashed
+    } else {
+        HewActorState::Stopped
+    }
 }
 
 fn handle_service_frame(

@@ -2,9 +2,9 @@
 
 use super::imp;
 use crate::actor_native::NativeActorCompletion;
-use crate::internal::types::ActorEndReason;
 use crate::lifetime::local_handles::HewLocalPidId;
 use crate::monitor::MonitorState;
+use crate::monitor::TerminalMonitorReason;
 use crate::wake::HewWaker;
 use hew_cabi::vec::HewValueLayout;
 use std::ffi::c_void;
@@ -95,12 +95,10 @@ pub(crate) fn take_remote_watchers_for_actor(
 #[inline]
 pub(crate) fn fan_out_remote_monitor_down(
     watchers: RemoteMonitorWatcherBatch,
-    reason: i32,
-    crash_kind: u32,
-    end: ActorEndReason,
+    reason: TerminalMonitorReason,
     close_fault: Option<&(i32, String)>,
 ) {
-    imp::host_io::fan_out_remote_monitor_down(watchers, reason, crash_kind, end, close_fault);
+    imp::host_io::fan_out_remote_monitor_down(watchers, reason, close_fault);
 }
 
 /// Capture a profiler actor identity `(spawn_serial, dispatch)` for tracing.

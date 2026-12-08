@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runBytecode } from "../dist/interpreter/index.js";
 import { admitPackage } from "../dist/interpreter/v1/validate.js";
@@ -270,14 +271,35 @@ test("periodic descriptors require a positive interval and zero-argument body", 
   assert.equal(admitPackage(bytecode)?.code, "sandbox.package.invalid_periodic");
 });
 
-test("CrashAction resolution follows RuntimeVariantRole across permuted tags and renamed cases", async () => {
-  const fs = await import("node:fs");
-  const template = JSON.parse(
-    fs.readFileSync(
-      new URL("../fixtures/27-actor-crash-action/bytecode.json", import.meta.url),
+function crashActionFixture() {
+  return JSON.parse(
+    readFileSync(
+      new URL(
+        "../fixtures/27-actor-crash-action/bytecode.json",
+        import.meta.url,
+      ),
       "utf8",
     ),
   );
+}
+
+test("legacy v1 crash hooks execute without CrashAction runtime roles", async () => {
+  const pkg = crashActionFixture();
+  const actor = pkg.actors.find((actor) => actor.name === "Worker");
+  assert.ok(actor && actor.crash_action != null);
+  const shape = pkg.variants[actor.crash_action];
+  for (const tags of [{}, undefined]) {
+    if (tags === undefined) delete shape.runtime_tags;
+    else shape.runtime_tags = tags;
+    const trace = await runBytecode(pkg);
+    assert.equal(trace.result, "ok");
+    assert.deepEqual(trace.final_state.stdout, ["killed\n"]);
+    assert.deepEqual(shape.runtime_tags, tags);
+  }
+});
+
+test("CrashAction resolution follows RuntimeVariantRole across permuted tags and renamed cases", async () => {
+  const template = crashActionFixture();
   const workerActor = template.actors.find((actor) => actor.name === "Worker");
   assert.ok(workerActor && workerActor.crash_action != null && workerActor.crash != null);
 

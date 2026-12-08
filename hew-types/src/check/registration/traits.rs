@@ -564,10 +564,6 @@ impl Checker {
         if pushed_impl_bounds {
             self.current_type_param_bounds.push(impl_bounds);
         }
-        let implemented_trait = id
-            .trait_bound
-            .as_ref()
-            .and_then(|tb| self.resolve_trait_path(&tb.path));
         let target = self.current_impl_target();
         self.impl_alias_scopes.push(ImplAliasScope {
             span: span.clone(),
@@ -575,15 +571,22 @@ impl Checker {
             missing_reported: HashSet::new(),
             report_missing: enforce,
         });
+        let implemented_trait = self.impl_trait_ref_in_scope(id);
         // Populate AssociatedTypeSchemas on every enter (not gated on
         // `enforce`) so projection collapse can find bindings during
         // call-site monomorphisation even when this scope was entered by
         // a non-enforcing registration sweep. The first writer wins;
         // subsequent calls with the same impl idempotently re-resolve.
-        if let (Some(trait_id), Some(key)) = (
-            implemented_trait,
+        if let (Some(trait_ref), Some(key)) = (
+            &implemented_trait,
             target.as_ref().and_then(Self::impl_self_key),
         ) {
+            let trait_id = trait_ref.trait_id;
+            let trait_args: Vec<_> = trait_ref
+                .args
+                .iter()
+                .map(|arg| self.normalize_for_use(arg))
+                .collect();
             let assoc_names: Vec<Symbol> = self
                 .trait_info(trait_id)
                 .map(|info| {
@@ -612,10 +615,13 @@ impl Checker {
                                 .implementations
                                 .entry(binding_key)
                                 .or_default();
-                            if !bindings.iter().any(|binding| binding.receiver == receiver) {
+                            if !bindings.iter().any(|binding| {
+                                binding.receiver == receiver && binding.trait_args == trait_args
+                            }) {
                                 bindings.push(super::super::types::ImplAssociatedType {
                                     ty: resolved,
                                     receiver,
+                                    trait_args: trait_args.clone(),
                                     parameters,
                                 });
                             }
@@ -624,8 +630,8 @@ impl Checker {
                 }
             }
         }
-        if let (true, Some(trait_id)) = (enforce, implemented_trait) {
-            self.check_impl_associated_types(id, trait_id, target_name, span);
+        if let (true, Some(trait_ref)) = (enforce, implemented_trait) {
+            self.check_impl_associated_types(id, trait_ref.trait_id, target_name, span);
         }
         if pushed_impl_bounds {
             self.current_type_param_bounds.pop();
@@ -703,21 +709,27 @@ impl Checker {
     /// impl is inherent or its trait path names no trait, which the method-set
     /// check reports.
     pub(in crate::check) fn impl_trait_ref(&mut self, id: &ImplDecl) -> Option<TraitRef> {
-        let bound = id.trait_bound.as_ref()?;
-        let trait_id = self.resolve_trait_path(&bound.path)?;
+        id.trait_bound.as_ref()?;
         let bounds = self.collect_type_param_bounds(
             id.type_params.as_ref(),
             id.where_clause.as_ref(),
             &mut Vec::new(),
         );
         self.current_type_param_bounds.push(bounds);
+        let implemented = self.impl_trait_ref_in_scope(id);
+        self.current_type_param_bounds.pop();
+        implemented
+    }
+
+    fn impl_trait_ref_in_scope(&mut self, id: &ImplDecl) -> Option<TraitRef> {
+        let bound = id.trait_bound.as_ref()?;
+        let trait_id = self.resolve_trait_path(&bound.path)?;
         let args = bound
             .type_args
             .iter()
             .flatten()
             .map(|arg| self.resolve_type_expr(arg))
             .collect();
-        self.current_type_param_bounds.pop();
         Some(TraitRef {
             trait_id,
             args,

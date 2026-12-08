@@ -435,6 +435,98 @@ fn resource_close_uses_the_declaring_trait_application() {
 }
 
 #[test]
+fn resource_close_projects_the_concrete_declaring_trait_application() {
+    let source = r"trait Tagged<Tag> { type Item; }
+trait Child<Tag>: Tagged<Tag> {}
+type Reading {}
+impl Tagged<string> for Reading { type Item = string; }
+impl Tagged<i64> for Reading { type Item = bool; }
+impl Child<i64> for Reading {}
+trait Family { type Member; }
+#[resource] type Bag<T: Family<Member = Reading>> { value: T; }
+impl<T: Family<Member = Reading>> Bag<T> {
+    fn close(consume self) where T.Member: Child<i64, Item = string> {}
+}";
+    for (source, accepted) in [
+        (source.to_owned(), false),
+        (
+            source.replace("Child<i64, Item = string>", "Child<i64, Item = bool>"),
+            true,
+        ),
+    ] {
+        let output = typecheck_inline(&source);
+        let decl = output
+            .defs
+            .lookup_path("Bag")
+            .expect("resource declaration");
+        assert_eq!(
+            output
+                .resource_close
+                .contains_key(&NominalId::of_declaration(decl)),
+            accepted,
+            "{source}: {:?}",
+            output.errors,
+        );
+        if accepted {
+            assert!(output.errors.is_empty(), "{source}: {:?}", output.errors);
+        } else {
+            assert_eq!(output.errors.len(), 1, "{source}: {:?}", output.errors);
+            assert_eq!(output.errors[0].kind, TypeErrorKind::ResourceMissingClose);
+        }
+    }
+}
+
+#[test]
+fn resource_close_specializes_projection_subjects_with_the_declared_application() {
+    let source = r"trait Tagged<Tag> { type Item; }
+trait Child<Tag>: Tagged<Tag> {}
+type Reading {}
+type Unrelated {}
+type Selected {}
+impl Tagged<string> for Reading { type Item = Unrelated; }
+impl Tagged<i64> for Reading { type Item = Selected; }
+impl Child<string> for Reading {}
+impl Child<i64> for Reading {}
+trait Marker {}
+impl Marker for Selected {}
+trait Ready {}
+type Wrapper<Tag, T> { value: T; }
+impl<Tag, T: Child<Tag>> Ready for Wrapper<Tag, T> where T.Item: Marker {}
+trait Family { type Member; }
+#[resource] type Bag<T: Family<Member = Wrapper<i64, Reading>>> { value: T; }
+impl<T: Family<Member = Wrapper<i64, Reading>>> Bag<T> {
+    fn close(consume self) where T.Member: Ready {}
+}";
+    for (source, accepted) in [
+        (source.to_owned(), true),
+        (
+            source.replace("Wrapper<i64, Reading>", "Wrapper<string, Reading>"),
+            false,
+        ),
+    ] {
+        let output = typecheck_inline(&source);
+        let decl = output
+            .defs
+            .lookup_path("Bag")
+            .expect("resource declaration");
+        assert_eq!(
+            output
+                .resource_close
+                .contains_key(&NominalId::of_declaration(decl)),
+            accepted,
+            "{source}: {:?}",
+            output.errors,
+        );
+        if accepted {
+            assert!(output.errors.is_empty(), "{source}: {:?}", output.errors);
+        } else {
+            assert_eq!(output.errors.len(), 1, "{source}: {:?}", output.errors);
+            assert_eq!(output.errors[0].kind, TypeErrorKind::ResourceMissingClose);
+        }
+    }
+}
+
+#[test]
 fn resource_close_accepts_reflexive_associated_equality() {
     let source = r"trait Tagged<Tag> { type Item; }
 #[resource]

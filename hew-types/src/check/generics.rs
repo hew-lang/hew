@@ -1159,6 +1159,9 @@ impl Checker {
             return false;
         };
         let snapshot = self.subst.snapshot();
+        let bounds = original
+            .bounds
+            .map_types(|ty| ty.substitute_type_params_parallel(&substitutions));
         let applies = if origin.is_inherent {
             true
         } else if let Some(implemented) = self
@@ -1182,17 +1185,13 @@ impl Checker {
             self.type_implements_trait_ref(receiver, &implemented)
         } else {
             false
-        } && original
-            .bounds
-            .map_types(|ty| ty.substitute_type_params_parallel(&substitutions))
-            .iter()
-            .all(|(subject, condition)| {
-                let Some(argument) = self.impl_bound_subject(*subject, &substitutions) else {
-                    return true;
-                };
-                self.type_satisfies_bound(&argument, condition)
-                    && self.bound_associated_types_agree(&argument, condition)
-            });
+        } && bounds.iter().all(|(subject, condition)| {
+            let Some(argument) = self.impl_bound_subject(*subject, &substitutions, &bounds) else {
+                return true;
+            };
+            self.type_satisfies_bound(&argument, condition)
+                && self.bound_associated_types_agree(&argument, condition)
+        });
         self.subst.restore(snapshot);
         applies
     }

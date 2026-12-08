@@ -2023,6 +2023,22 @@ fn dyn_index_with_output_binding() {
 }
 
 #[test]
+fn dyn_coercion_projects_the_selected_trait_application() {
+    let source = r"trait Tagged<Tag> { type Item; }
+type Reading {}
+impl Tagged<string> for Reading { type Item = string; }
+impl Tagged<i64> for Reading { type Item = bool; }
+fn erase(reading: Reading) -> dyn Tagged<i64, Item = bool> { reading }";
+    let output = check_source(source);
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+    assert_eq!(output.dyn_trait_coercions.len(), 1);
+
+    let output = check_source(&source.replace("Item = bool>", "Item = string>"));
+    assert!(!output.errors.is_empty());
+    assert!(output.dyn_trait_coercions.is_empty());
+}
+
+#[test]
 fn named_method_lookup_substitutes_type_params_for_fn_sig_fallback() {
     let mut checker = Checker::new(ModuleRegistry::new(vec![]));
     let __id = checker.test_declaration("Wrapper");

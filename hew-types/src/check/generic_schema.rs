@@ -102,7 +102,8 @@ impl AssociatedTypeSchemas {
         else {
             return projected;
         };
-        let Some(binding) = self.implementation(base, *trait_id, Symbol::intern(assoc_name)) else {
+        let Some(binding) = self.implementation(base, *trait_id, None, Symbol::intern(assoc_name))
+        else {
             return projected;
         };
         if !expanding.insert(projected.clone()) {
@@ -117,12 +118,17 @@ impl AssociatedTypeSchemas {
         &self,
         receiver: &Ty,
         trait_id: crate::DefId,
+        trait_args: Option<&[Ty]>,
         associated: Symbol,
     ) -> Option<Ty> {
-        self.implementations
+        let mut matches = self
+            .implementations
             .get(&(Checker::impl_self_key(receiver)?, trait_id, associated))?
             .iter()
-            .find_map(|binding| binding.instantiate(receiver))
+            .filter_map(|binding| binding.instantiate(receiver, trait_args));
+        let binding = matches.next()?;
+        // An argument-free projection carrier can only identify a unique row.
+        matches.next().is_none().then_some(binding)
     }
 
     pub(super) fn projection_of(

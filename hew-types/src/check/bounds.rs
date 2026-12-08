@@ -865,22 +865,22 @@ impl Checker {
         bounds: &ParamBounds,
         substitutions: &HashMap<crate::ParamHead, Ty>,
     ) -> bool {
-        bounds
-            .map_types(|ty| ty.substitute_type_params_parallel(substitutions))
-            .iter()
-            .all(|(subject, condition)| {
-                self.impl_bound_subject(*subject, substitutions)
-                    .is_some_and(|argument| {
-                        self.type_satisfies_bound(&argument, condition)
-                            && self.bound_associated_types_agree(&argument, condition)
-                    })
-            })
+        let bounds = bounds.map_types(|ty| ty.substitute_type_params_parallel(substitutions));
+        let satisfied = bounds.iter().all(|(subject, condition)| {
+            self.impl_bound_subject(*subject, substitutions, &bounds)
+                .is_some_and(|argument| {
+                    self.type_satisfies_bound(&argument, condition)
+                        && self.bound_associated_types_agree(&argument, condition)
+                })
+        });
+        satisfied
     }
 
     pub(in crate::check) fn impl_bound_subject(
-        &self,
+        &mut self,
         subject: crate::TypeParamId,
         substitutions: &HashMap<crate::ParamHead, Ty>,
+        bounds: &ParamBounds,
     ) -> Option<Ty> {
         if let Some(argument) = substitutions
             .iter()
@@ -891,8 +891,25 @@ impl Checker {
         let (base, trait_id, associated) = self
             .associated_schema_parameters
             .projection_for_id(subject)?;
-        let base = self.impl_bound_subject(base.id, substitutions)?;
-        Some(self.project_associated_type(&base, trait_id, associated))
+        let receiver = self.impl_bound_subject(base.id, substitutions, bounds)?;
+        // A projection binder records the declaring trait's identity. The
+        // bounds on its base supply the application after substitution.
+        let mut applications = bounds
+            .of(base.id)
+            .flat_map(|bound| self.applied_trait_closure(bound, Some(&receiver)))
+            .filter(|bound| bound.trait_id == trait_id)
+            .collect::<Vec<_>>()
+            .into_iter();
+        let Some(application) = applications.next() else {
+            return Some(self.project_associated_type(&receiver, trait_id, associated));
+        };
+        if applications.any(|other| {
+            other.args.len() != application.args.len()
+                || !self.bound_arguments_agree(&other, &application)
+        }) {
+            return None;
+        }
+        self.bound_associated_type(&receiver, &application, associated)
     }
 
     /// Probe associated equalities without committing inference from a candidate.
@@ -921,13 +938,35 @@ impl Checker {
     ) -> Option<Ty> {
         let receiver = self.normalize_preserving_aliases(receiver);
         let application = self.associated_type_application(&receiver, bound, name)?;
-        if !application.args.is_empty()
-            && (self.bound_parameter(&receiver).is_some()
-                || matches!(receiver, Ty::AssocType { .. }))
-        {
+        if !application.args.is_empty() {
+            let abstract_receiver = self.bound_parameter(&receiver).is_some()
+                || matches!(receiver, Ty::AssocType { .. });
+            let carried_bounds = match &receiver {
+                Ty::TraitObject { traits } => traits
+                    .iter()
+                    .filter_map(TraitRef::from_object_bound)
+                    .collect(),
+                _ if abstract_receiver => self.active_bounds_for_type(&receiver),
+                _ => {
+                    let args: Vec<_> = application
+                        .args
+                        .iter()
+                        .map(|arg| self.normalize_for_use(arg).materialize_literal_defaults())
+                        .collect();
+                    return self
+                        .associated_schema_parameters
+                        .implementation(
+                            &receiver.materialize_literal_defaults(),
+                            application.trait_id,
+                            Some(&args),
+                            name,
+                        )
+                        .map(|ty| self.normalize_preserving_aliases(&ty));
+                }
+            };
             let mut matching_application = false;
             let mut other_application = false;
-            for carried in self.active_bounds_for_type(&receiver) {
+            for carried in carried_bounds {
                 let binding = carried.assoc.iter().find(|(assoc, _)| *assoc == name);
                 let matches = if carried.trait_id == application.trait_id {
                     self.bound_arguments_agree(&carried, &application)
@@ -954,7 +993,7 @@ impl Checker {
             // An unbound item still equals its own projection. The
             // projection has no trait arguments, so use it only when
             // the matching application is unambiguous.
-            if !matching_application || other_application {
+            if !abstract_receiver || !matching_application || other_application {
                 return None;
             }
         }

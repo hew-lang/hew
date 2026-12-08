@@ -122,25 +122,21 @@ impl Checker {
 
     fn validate_dyn_assoc_binding_projections(
         &mut self,
-        trait_id: crate::DefId,
-        bound: &crate::ty::TraitObjectBound,
+        trait_name: &str,
+        bound: &TraitRef,
         concrete_type: &Ty,
         span: &Span,
     ) -> bool {
-        let trait_name = bound.trait_name.as_str();
-        for (assoc_name, binding_ty) in &bound.assoc_bindings {
-            let projected = self.project_assoc_types(&Ty::AssocType {
-                base: Box::new(concrete_type.clone()),
-                trait_id,
-                trait_name: self.defs.path(trait_id).into(),
-                assoc_name: assoc_name.clone().into_boxed_str(),
-            });
-            if matches!(projected, Ty::AssocType { .. }) {
+        for (assoc_name, binding_ty) in &bound.assoc {
+            let Some(projected) = self
+                .bound_associated_type(concrete_type, bound, *assoc_name)
+                .filter(|ty| !matches!(ty, Ty::AssocType { .. }))
+            else {
                 self.report_error(
                     TypeErrorKind::AssocTypeProjectionFailed {
                         type_name: concrete_type.user_facing().to_string(),
                         trait_name: trait_name.to_string(),
-                        assoc_name: assoc_name.clone(),
+                        assoc_name: assoc_name.to_string(),
                     },
                     span,
                     format!(
@@ -151,7 +147,7 @@ impl Checker {
                     ),
                 );
                 return false;
-            }
+            };
             if projected != *binding_ty {
                 self.report_error(
                     TypeErrorKind::Mismatch {
@@ -751,22 +747,19 @@ impl Checker {
         // Prefer the nominal impl registries; fall back to the structural
         // match path so a bare `impl T { fn ... }` that structurally
         // satisfies a trait also fills the table.
-        let predicate = TraitRef {
-            trait_id,
-            args: bound.args.clone(),
-            assoc: bound
-                .assoc_bindings
-                .iter()
-                .map(|(name, ty)| (Symbol::intern(name), ty.clone()))
-                .collect(),
-        };
+        let predicate = TraitRef::from_object_bound(bound)?;
         let nominal_impl = self.type_implements_trait_ref(concrete_type, &predicate);
         let structural_ok =
             !nominal_impl && self.type_structurally_satisfies_bound(concrete_type, &predicate);
         if !nominal_impl && !structural_ok {
             return None;
         }
-        if !self.validate_dyn_assoc_binding_projections(trait_id, bound, concrete_type, span) {
+        if !self.validate_dyn_assoc_binding_projections(
+            &bound.trait_name,
+            &predicate,
+            concrete_type,
+            span,
+        ) {
             return None;
         }
         Some(structural_ok)

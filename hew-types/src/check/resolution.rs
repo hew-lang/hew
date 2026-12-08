@@ -2133,6 +2133,7 @@ impl Checker {
                 self.associated_schema_parameters.implementation(
                     &resolved_base,
                     trait_id,
+                    None,
                     associated,
                 )
             });

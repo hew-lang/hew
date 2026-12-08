@@ -2736,16 +2736,17 @@ pub(super) struct DeferredBuiltinCloneAdmission {
     pub(super) source_module: Option<String>,
 }
 
-/// An associated type bound by a specific generic impl receiver.
+/// An associated type bound by a specific impl receiver and trait application.
 #[derive(Debug, Clone)]
 pub(super) struct ImplAssociatedType {
     pub(super) ty: Ty,
     pub(super) receiver: Ty,
+    pub(super) trait_args: Vec<Ty>,
     pub(super) parameters: Vec<crate::ParamHead>,
 }
 
 impl ImplAssociatedType {
-    pub(super) fn instantiate(&self, receiver: &Ty) -> Option<Ty> {
+    pub(super) fn instantiate(&self, receiver: &Ty, trait_args: Option<&[Ty]>) -> Option<Ty> {
         let variables: Vec<_> = self
             .parameters
             .iter()
@@ -2766,10 +2767,18 @@ impl ImplAssociatedType {
             other => other.clone(),
         };
         crate::unify::unify_exact(&mut inference, &pattern, &declared_receiver).ok()?;
+        if let Some(args) = trait_args {
+            if self.trait_args.len() != args.len() {
+                return None;
+            }
+            for (pattern, actual) in self.trait_args.iter().zip(args) {
+                let pattern = pattern.substitute_type_params_parallel(&fresh);
+                crate::unify::unify_exact(&mut inference, &pattern, actual).ok()?;
+            }
+        }
         let instantiated = inference.resolve(&self.ty.substitute_type_params_parallel(&fresh));
-        // Receiver-independent binders remain abstract until the impl's
-        // associated-type constraints determine them. Never publish the
-        // temporary inference variables used to match the receiver.
+        // Keep binders left open by the impl head abstract instead of
+        // publishing the temporary variables used to match the impl.
         Some(
             variables
                 .into_iter()
@@ -3495,6 +3504,18 @@ impl TraitRef {
             args: Vec::new(),
             assoc: Vec::new(),
         }
+    }
+
+    pub(super) fn from_object_bound(bound: &crate::TraitObjectBound) -> Option<Self> {
+        Some(Self {
+            trait_id: bound.trait_id?,
+            args: bound.args.clone(),
+            assoc: bound
+                .assoc_bindings
+                .iter()
+                .map(|(name, ty)| (Symbol::intern(name), ty.clone()))
+                .collect(),
+        })
     }
 }
 

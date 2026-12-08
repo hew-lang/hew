@@ -336,12 +336,7 @@ impl Checker {
             return;
         };
         let consumes_receiver = sig.consumes_receiver
-            || self.named_type_method_consumes_receiver(receiver_ty, method)
-            || self.named_type_inherent_close_consumes_receiver(*head, method, sig);
-        if consumes_receiver {
-            self.method_call_consumes_receiver
-                .insert(SpanKey::in_module(span, self.current_module_idx));
-        }
+            || self.method_discharges_resource(*head, Some(declaration), method, sig);
         self.record_method_call_rewrite(
             span,
             MethodCallRewrite::RewriteToFunction {
@@ -368,12 +363,7 @@ impl Checker {
     ) {
         let consumes_receiver = sig.consumes_receiver
             || matches!(receiver_ty, Ty::Named { head, .. }
-                if self.named_type_method_consumes_receiver(receiver_ty, method)
-                    || self.named_type_inherent_close_consumes_receiver(*head, method, sig));
-        if consumes_receiver {
-            self.method_call_consumes_receiver
-                .insert(SpanKey::in_module(span, self.current_module_idx));
-        }
+                if self.method_discharges_resource(*head, Some(declaration), method, sig));
         self.record_method_call_rewrite(
             span,
             MethodCallRewrite::RewriteToFunction {

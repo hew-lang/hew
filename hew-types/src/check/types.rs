@@ -572,16 +572,14 @@ pub struct TypeCheckOutput {
     /// identifier through the value namespace.
     pub is_type_patterns: HashMap<SpanKey, Ty>,
     pub method_call_receiver_kinds: HashMap<SpanKey, MethodCallReceiverKind>,
-    /// Spans of method calls whose resolved method declares `consumes_receiver`.
-    ///
-    /// Per-call-site flag derived from [`MethodSig::consumes_receiver`] at the
-    /// dispatch site. Lowering consults this side table to transfer or
-    /// discharge the receiver's drop obligation. The companion discharge set
-    /// distinguishes a canonical affine close from an ordinary ownership move.
-    pub method_call_consumes_receiver: HashSet<SpanKey>,
     /// Affine `close` calls that discharge the receiver's release obligation
     /// without making its closed handle bits unreadable.
     pub method_call_discharges_receiver: HashSet<SpanKey>,
+    /// Checker-owned `#[resource]` close authority: maps each validated
+    /// `#[resource]` nominal to its exact inherent `fn close(consume self)`
+    /// declaration. Downstream stages read this by identity instead of
+    /// scanning for `"close"`.
+    pub resource_close: HashMap<crate::NominalId, crate::DefId>,
     /// Receiver-identity calls whose result is discarded through a borrowing
     /// method chain. HIR lowers these receivers as reads, returning the sole
     /// ownership obligation to the original binding.
@@ -3322,11 +3320,9 @@ pub struct FnSig {
     /// `#[linear]` type's consuming method).
     ///
     /// Populated by the registration pass from [`hew_parser::ast::FnDecl`]'s
-    /// `consumes_self` flag. Consumed by the inherent-method dispatch site to
-    /// mark the receiver moved (a later use surfaces `UseAfterMove`) and to
-    /// record the per-call-site `method_call_consumes_receiver` flag so HIR
-    /// lowers the receiver with `IntentKind::Consume` and the move-checker
-    /// counts a `#[linear]` binding as exhausted. Distinct from
+    /// `consumes_self` flag. This is the single authority for whether a
+    /// selected method call consumes its receiver (marking the receiver moved
+    /// and setting `consumes_receiver` on the call rewrite). Distinct from
     /// `requires_mutable_receiver` — a consuming receiver is an ownership-move
     /// (`by-value self`), never an in-place mutation (`var self`); the two are
     /// mutually exclusive on a single receiver.
@@ -3805,9 +3801,10 @@ pub struct Checker {
     pub(super) is_type_patterns: HashMap<SpanKey, Ty>,
     pub(super) expr_type_source_modules: HashMap<SpanKey, Option<String>>,
     pub(super) method_call_receiver_kinds: HashMap<SpanKey, MethodCallReceiverKind>,
-    pub(super) method_call_consumes_receiver: HashSet<SpanKey>,
     pub(super) method_call_discharges_receiver: HashSet<SpanKey>,
     pub(super) method_call_preserves_receiver_identity: HashSet<SpanKey>,
+    /// Checker-owned `#[resource]` close authority (`NominalId -> DefId`).
+    pub(super) resource_close: HashMap<crate::NominalId, crate::DefId>,
     /// Source extern declarations retained until the output boundary, where
     /// they are joined to the generated FFI ownership graph.
     pub(super) source_extern_declarations: Vec<SourceExternDeclaration>,
@@ -3823,11 +3820,6 @@ pub struct Checker {
     /// Receive-handler actor-state guard policy produced by checker.
     /// Mirrors [`TypeCheckOutput::actor_handler_state_guards`].
     pub(super) actor_handler_state_guards: HashMap<SpanKey, ActorStateGuard>,
-    /// Qualified method names (e.g. `"Sink::drain"`) whose dispatch should
-    /// mark the receiver moved and propagate `consumes_receiver` into the
-    /// per-call-site side table. Tests may insert names directly to exercise
-    /// the consume-marker path.
-    pub(super) consume_receiver_methods: HashSet<String>,
     pub(super) pending_lowering_facts: BTreeMap<SpanKey, PendingLoweringFact>,
     /// `HashMap` key/value admission checks deferred until after inference
     /// completes.  Keyed by span to suppress duplicates from repeated
@@ -4893,15 +4885,14 @@ impl Checker {
             is_type_patterns: HashMap::new(),
             expr_type_source_modules: HashMap::new(),
             method_call_receiver_kinds: HashMap::new(),
-            method_call_consumes_receiver: HashSet::new(),
             method_call_discharges_receiver: HashSet::new(),
             method_call_preserves_receiver_identity: HashSet::new(),
+            resource_close: HashMap::new(),
             source_extern_declarations: Vec::new(),
             pending_offloads: Vec::new(),
             current_module_direct_imports: BTreeSet::new(),
             current_module_direct_import_bindings: Vec::new(),
             actor_handler_state_guards: HashMap::new(),
-            consume_receiver_methods: HashSet::new(),
             pending_lowering_facts: BTreeMap::new(),
             deferred_hashmap_admission: BTreeMap::new(),
             deferred_collection_value_copy: BTreeMap::new(),
@@ -5215,18 +5206,6 @@ impl Checker {
     /// receives its warnings.
     pub fn set_stdlib_source(&mut self) {
         self.is_stdlib_source = true;
-    }
-
-    /// Register a qualified `Trait::method` name as one whose dispatch
-    /// consumes the receiver. The move-checker marks the receiver moved
-    /// after the call, and the per-call-site flag in
-    /// [`TypeCheckOutput::method_call_consumes_receiver`] is set so codegen
-    /// can null the drop slot.
-    ///
-    /// Tests use this seam to exercise the consume-marker pipeline for a
-    /// trait method that is consuming by contract.
-    pub fn register_consume_receiver_method(&mut self, qualified_name: impl Into<String>) {
-        self.consume_receiver_methods.insert(qualified_name.into());
     }
 
     /// Extract the module registry after type checking is done.

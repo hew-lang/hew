@@ -1,0 +1,12 @@
+[[case]]
+id = "resource-trait-close-only"
+suites = ["acceptance"]
+kind = "check"
+intent = "A `#[resource]` type with only a trait `close` method is refused by `hew check` with `E_RESOURCE_MISSING_CLOSE`."
+source = "cases/resource-trait-close-only.hew"
+timeout_seconds = 15
+
+[[case.expected.diagnostics]]
+code = "E_RESOURCE_MISSING_CLOSE"
+line = 5
+column = 1

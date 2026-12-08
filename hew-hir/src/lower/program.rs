@@ -1113,8 +1113,9 @@ pub fn lower_program(
             };
             let marker = hir_decl.marker;
             let close_method = if marker == ResourceMarker::Resource {
-                ctx.inherent_close_signature(hir_decl.declaration)
-                    .map(|_| "close".to_string())
+                ctx.resource_close
+                    .get(&hew_types::NominalId::of_declaration(hir_decl.declaration))
+                    .map(|close_def| ctx.defs.name(*close_def).to_string())
             } else {
                 None
             };
@@ -1263,8 +1264,11 @@ pub fn lower_program(
                                 continue;
                             };
                             let close_method = if hir_decl.marker == ResourceMarker::Resource {
-                                ctx.inherent_close_signature(hir_decl.declaration)
-                                    .map(|_| "close".to_string())
+                                ctx.resource_close
+                                    .get(&hew_types::NominalId::of_declaration(
+                                        hir_decl.declaration,
+                                    ))
+                                    .map(|close_def| ctx.defs.name(*close_def).to_string())
                             } else {
                                 None
                             };
@@ -2363,6 +2367,7 @@ pub fn lower_program(
         &items,
         &ctx.opaque_resource_candidates,
         &ctx.defs,
+        ctx.resource_close,
         &mut ctx.type_classes,
         &mut ctx.diagnostics,
     );
@@ -2371,7 +2376,7 @@ pub fn lower_program(
         &lowered_type_declarations,
         ctx.display_facts.context(),
         &ctx.defs,
-        &ctx.resource_close_discipline_failures,
+        ctx.resource_close,
         &mut ctx.type_classes,
         &mut ctx.diagnostics,
     );

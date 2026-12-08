@@ -40,18 +40,19 @@ impl Checker {
         if root != "self" {
             return false;
         }
-        let Some(signature) = self.checking_signature() else {
+        let Some(current_method) = self
+            .checking_signature()
+            .and_then(|signature| signature.impl_method.as_ref())
+            .map(|method| method.declaration)
+        else {
             return false;
         };
-        if !signature.consumes_receiver
-            || !signature
-                .impl_method
-                .as_ref()
-                .is_some_and(|method| method.is_inherent && method.name == "close")
-        {
+        let Ty::Named { head, .. } = parent else {
             return false;
-        }
-        matches!(parent, Ty::Named { head, .. } if head.nominal().is_some_and(|id| self.registry.is_resource(id)))
+        };
+        head.nominal()
+            .and_then(|id| self.resource_close.get(&id).copied())
+            .is_some_and(|close| close == current_method)
     }
 
     pub(in crate::check) fn check_field_access(

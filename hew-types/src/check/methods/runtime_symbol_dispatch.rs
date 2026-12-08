@@ -77,68 +77,37 @@ impl Checker {
         self.method_call_receiver_kinds.insert(key, kind);
     }
 
-    /// Returns true if any trait impl on `type_name` registered a method
-    /// named `method` that is in the recognised consume-receiver set.
+    /// Return true when the selected method call discharges a `#[resource]`
+    /// receiver's release obligation.
     ///
-    /// Trait methods flatten into the inherent-method table on `T`, so the
-    /// dispatch at the named-type
-    /// site doesn't carry the originating trait. To honour
-    /// `consumes_receiver` declared on the trait, we walk the
-    /// traits `receiver` implements and check each qualified
-    /// `Trait::method` form against the consume set.
-    pub(super) fn named_type_method_consumes_receiver(&self, receiver: &Ty, method: &str) -> bool {
-        if self.consume_receiver_methods.is_empty() {
-            return false;
-        }
-        let Some(key) = Self::impl_self_key(receiver) else {
-            return false;
-        };
-        self.trait_impls
-            .keys()
-            .filter(|(implemented, _)| *implemented == key)
-            .any(|(_, trait_id)| {
-                self.trait_method_ids_of(*trait_id, method)
-                    .is_some_and(|(_, method)| {
-                        self.is_consume_receiver_method(self.defs.path(method))
-                    })
-            })
-    }
-
-    /// Returns true when the dispatched call is a `#[resource]` type's inherent
-    /// terminal `close(self)` — the implicit-drop dispatch target (W3.030) that
-    /// also moves its receiver when called explicitly (#1295).
-    ///
-    /// The match is precise: the receiver type must carry the `#[resource]`
-    /// marker, the method must be the discipline-mandated unit-returning
-    /// `close`, and the receiver must be by-value `self` (a `var self` /
-    /// mutable-receiver method takes the in-place-mutation path and is NOT an
-    /// ownership-transfer move — R4). A `#[resource]` type's `close` is required
-    /// to be `fn close(consume self)` by `check_resource_close_discipline`; this guard
-    /// keeps the consume marking aligned with that contract.
-    pub(super) fn named_type_inherent_close_consumes_receiver(
+    /// For source-declared nominals this is keyed strictly by checker-validated
+    /// `resource_close: NominalId -> DefId` identity (never a trait method or a
+    /// bare `"close"` spelling check). Compiler-carrier builtins (`Stream`,
+    /// `Sink`, `MonitorRef`, etc.) consult their catalog close method, and when
+    /// backed by a registered `resource_close` entry require that exact `DefId`.
+    pub(super) fn method_discharges_resource(
         &self,
         head: crate::TypeHead,
+        selected: Option<crate::DefId>,
         method: &str,
         sig: &FnSig,
     ) -> bool {
-        if method != "close" || sig.requires_mutable_receiver {
-            return false;
+        if let Some(nominal) = head.nominal() {
+            return selected.is_some() && self.resource_close.get(&nominal).copied() == selected;
         }
-        // Compiler carriers such as `MonitorRef` already carry their exact,
-        // shadow-proof identity on the resolved `Ty`.  Use that discriminator
-        // instead of asking the name-indexed source registry to rediscover a
-        // prelude spelling: imported source declarations are registry-owned,
-        // while compiler carriers are catalog-owned.
-        if head
-            .builtin()
-            .is_some_and(|kind| kind.close_method() == Some(method))
-        {
+        if let Some(builtin) = head.builtin() {
+            if builtin.close_method() != Some(method) || sig.requires_mutable_receiver {
+                return false;
+            }
+            if let Some(decl) = self.lookup_declaration(head.registry_key()) {
+                let nominal = crate::NominalId::of_declaration(decl);
+                if let Some(&close_def) = self.resource_close.get(&nominal) {
+                    return selected == Some(close_def);
+                }
+            }
             return true;
         }
-        // The trait registry is the single authority for source-declared
-        // `#[resource]` facts, keyed by exact declaration identity.
-        head.nominal()
-            .is_some_and(|id| self.registry.is_resource(id))
+        false
     }
 
     pub(in crate::check) fn record_method_call_rewrite(

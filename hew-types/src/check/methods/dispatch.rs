@@ -183,6 +183,7 @@ impl Checker {
         span: &Span,
     ) -> Ty {
         let (receiver, receiver_ty) = receiver;
+        let mut receiver_transfer_recorded = false;
         let result = self.check_method_call_inner(
             (receiver, receiver_ty),
             method,
@@ -190,6 +191,7 @@ impl Checker {
             explicit_type_args,
             args,
             span,
+            &mut receiver_transfer_recorded,
         );
         let result = self.finish_actor_receive_call(receiver, span, result);
         let key = SpanKey::in_module(span, self.current_module_idx);
@@ -251,7 +253,6 @@ impl Checker {
         }
 
         if rewrite_consumes_receiver {
-            let newly_recorded = self.method_call_consumes_receiver.insert(key);
             if runtime_release {
                 if let Expr::Ident(name) = &receiver.0 {
                     // The typed consumption decision overrides a surface Copy
@@ -260,7 +261,7 @@ impl Checker {
                     // handle and any later receiver use is invalid.
                     self.move_binding(*name, &receiver.1);
                 }
-            } else if newly_recorded {
+            } else if !receiver_transfer_recorded {
                 self.record_value_transfer(&receiver.0, &receiver.1);
             }
         }
@@ -303,6 +304,7 @@ impl Checker {
         explicit_type_args: Option<&[Spanned<TypeExpr>]>,
         args: &[CallArg],
         span: &Span,
+        receiver_transfer_recorded: &mut bool,
     ) -> Ty {
         let (receiver, receiver_ty) = receiver;
         if let Some(param) = self.binder_call_head(receiver) {
@@ -700,6 +702,7 @@ impl Checker {
             explicit_type_args,
             args,
             span,
+            receiver_transfer_recorded,
         )
     }
 
@@ -717,6 +720,7 @@ impl Checker {
         explicit_type_args: Option<&[Spanned<TypeExpr>]>,
         args: &[CallArg],
         span: &Span,
+        receiver_transfer_recorded: &mut bool,
     ) -> Ty {
         let dispatch_receiver = self.method_receiver_type(&receiver_ty, method, span);
         // Resolve projections before lookup without erasing an alias's own impl.
@@ -2163,22 +2167,18 @@ impl Checker {
                     //      terminal single-consume surface (a builder's
                     //      `build(consume self)`, a `#[linear]` type's consuming
                     //      method). The resolved sig carries the consume fact.
-                    let consumes_receiver = sig.consumes_receiver
-                        || self.named_type_method_consumes_receiver(&resolved, method)
-                        || self.named_type_inherent_close_consumes_receiver(
-                            resolved.head().expect("named receiver has a head"),
-                            method,
-                            &sig,
-                        );
+                    let selected_def = selected_declaration
+                        .or_else(|| sig.impl_method.as_ref().map(|origin| origin.declaration));
+                    let discharges_resource = self.method_discharges_resource(
+                        resolved.head().expect("named receiver has a head"),
+                        selected_def,
+                        method,
+                        &sig,
+                    );
+                    let consumes_receiver = sig.consumes_receiver || discharges_resource;
                     if consumes_receiver {
-                        self.method_call_consumes_receiver
-                            .insert(SpanKey::in_module(span, self.current_module_idx));
+                        *receiver_transfer_recorded = true;
                         let resolved_recv = self.subst.resolve(&receiver_ty);
-                        let discharges_resource = self.named_type_inherent_close_consumes_receiver(
-                            resolved.head().expect("named receiver has a head"),
-                            method,
-                            &sig,
-                        );
                         let borrowed_refused = discharges_resource
                             && self.reject_borrowed_consumption(&receiver.0, &receiver.1);
                         if discharges_resource && !borrowed_refused {
@@ -2653,8 +2653,7 @@ impl Checker {
                         },
                     );
                     if sig.consumes_receiver {
-                        self.method_call_consumes_receiver
-                            .insert(SpanKey::in_module(span, self.current_module_idx));
+                        *receiver_transfer_recorded = true;
                         self.record_value_transfer(&receiver.0, &receiver.1);
                     }
                     let applied_sig = self.apply_instantiated_call_signature_with_assoc(

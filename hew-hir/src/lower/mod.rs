@@ -698,16 +698,8 @@ struct LowerCtx<'checked> {
     /// Checker-derived closeable-opaque candidates awaiting resolved HIR
     /// close-body admission.
     opaque_resource_candidates: hew_types::OpaqueResourceCandidateGraph,
-    /// Resource declarations for which `check_resource_close_discipline`
-    /// already pushed a user-facing close-discipline diagnostic
-    /// (`ResourceMissingClose` or `ResourceCloseMustReturnUnit`).
-    /// `admit_resource_record_lifecycles`
-    /// consults this set so it never re-derives the same missing-or-invalid
-    /// close fact as a `CheckerBoundaryViolation`: that diagnostic means an
-    /// HIR-internal invariant broke on a program this pass already believes
-    /// is sound, and a declaration already reported here is known unsound,
-    /// not an invariant violation.
-    resource_close_discipline_failures: HashSet<hew_types::DefId>,
+    /// Checker-validated `#[resource]` close authority (`NominalId -> DefId`).
+    resource_close: &'checked HashMap<hew_types::NominalId, hew_types::DefId>,
     diagnostics: Vec<HirDiagnostic>,
     /// Checker-owned function and method signatures used for iterator dispatch
     /// and concrete call instantiation.

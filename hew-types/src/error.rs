@@ -979,6 +979,15 @@ pub enum TypeErrorKind {
     /// receiver instead of consuming it (D442). A borrowing `close` runs the
     /// implicit scope-exit release a second time when called explicitly.
     ResourceCloseMustConsume,
+    /// A `#[resource]` type declares no inherent `close` method.
+    ResourceMissingClose,
+    /// A `#[resource]` type's inherent `close` method returns a non-unit type.
+    ResourceCloseMustReturnUnit,
+    /// A generic `#[opaque]` type carries `#[resource]` or `#[linear]`, which
+    /// has no per-instance release ABI.
+    ResourceGenericUnsupported,
+    /// A `#[linear]` type declares no inherent `consume self` method.
+    LinearNoConsumingMethods,
     /// A `#[resource]`/`#[linear]` value parameter of an `extern` fn or a
     /// bodyless trait method signature does not say `consume`.
     BoundaryResourceMustConsume,
@@ -1667,6 +1676,10 @@ impl TypeErrorKind {
             Self::OwnMutateBorrowed => "E_OWN_MUTATE_BORROWED",
             Self::OwnPartialConsume => "E_OWN_PARTIAL_CONSUME",
             Self::ResourceCloseMustConsume => "E_RESOURCE_CLOSE_MUST_CONSUME",
+            Self::ResourceMissingClose => "E_RESOURCE_MISSING_CLOSE",
+            Self::ResourceCloseMustReturnUnit => "E_RESOURCE_CLOSE_MUST_RETURN_UNIT",
+            Self::ResourceGenericUnsupported => "E_RESOURCE_GENERIC_UNSUPPORTED",
+            Self::LinearNoConsumingMethods => "E_LINEAR_NO_CONSUMING_METHODS",
             Self::BoundaryResourceMustConsume => "E_BOUNDARY_RESOURCE_MUST_CONSUME",
             Self::YieldOutsideGenerator => "YieldOutsideGenerator",
             Self::GenReturnSpelling => "E_GEN_RETURN_SPELLING",
@@ -2114,6 +2127,26 @@ mod tests {
             (TypeErrorKind::PathMemberNotFound, "E_PATH_MEMBER_NOT_FOUND"),
             (TypeErrorKind::AssocItemAmbiguous, "E_ASSOC_ITEM_AMBIGUOUS"),
             (TypeErrorKind::PathKindMismatch, "E_PATH_KIND_MISMATCH"),
+            (
+                TypeErrorKind::ResourceCloseMustConsume,
+                "E_RESOURCE_CLOSE_MUST_CONSUME",
+            ),
+            (
+                TypeErrorKind::ResourceMissingClose,
+                "E_RESOURCE_MISSING_CLOSE",
+            ),
+            (
+                TypeErrorKind::ResourceCloseMustReturnUnit,
+                "E_RESOURCE_CLOSE_MUST_RETURN_UNIT",
+            ),
+            (
+                TypeErrorKind::ResourceGenericUnsupported,
+                "E_RESOURCE_GENERIC_UNSUPPORTED",
+            ),
+            (
+                TypeErrorKind::LinearNoConsumingMethods,
+                "E_LINEAR_NO_CONSUMING_METHODS",
+            ),
         ];
 
         for (kind, expected) in cases {

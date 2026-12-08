@@ -1,0 +1,10 @@
+[[case]]
+id = "receiver-consume-trait-before-inherent"
+suites = ["acceptance"]
+intent = "A consuming trait impl declared before a borrowing inherent impl does not cause the inherent call to consume its receiver."
+source = "cases/receiver-consume-trait-before-inherent.hew"
+timeout_seconds = 15
+
+[case.expected]
+exit = 0
+stdout = "2\nx\n"

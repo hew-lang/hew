@@ -1629,50 +1629,6 @@ impl Checker {
             let origin = (declaring_module, trusted_compiled_stdlib);
             self.extern_method_origins.insert(declaration_id, origin);
         }
-        // D442: a `#[resource]` / `#[opaque]` type's inherent `close` must
-        // consume its receiver. A borrowing `close(self)` runs the implicit
-        // scope-exit release a second time when a caller invokes `close()`
-        // explicitly — the receiver is still live afterward, so the
-        // scope-exit drop dispatches `close` again. Only the inherent form is
-        // checked here (mirrors the HIR W3.030 discipline, which only walks
-        // trait-free `impl T { fn close }` blocks); trait implementation
-        // signatures are validated separately.
-        if method.name == Ident::new("close")
-            && !method.consumes_self
-            && trait_bound.is_none()
-            && sig
-                .impl_method
-                .as_ref()
-                .and_then(|provenance| provenance.receiver)
-                .is_some_and(|owner| {
-                    let owner = crate::NominalId::from_minted_declaration(owner);
-                    self.registry.is_resource(owner) || self.opaque_type_ids.contains(&owner)
-                })
-        {
-            let span = if method.decl_span.start == method.decl_span.end {
-                method.fn_span.clone()
-            } else {
-                method.decl_span.clone()
-            };
-            self.errors.push(TypeError::new(
-                TypeErrorKind::ResourceCloseMustConsume,
-                span,
-                "`close` on a resource type must consume its receiver; write \
-                 `fn close(consume self)`",
-            ));
-        }
-        // A `consume self` inherent method moves its receiver at every call
-        // site. Register the qualified `Type::method` name into the
-        // consume-receiver set so the dispatch site marks the receiver moved
-        // (a later use surfaces `UseAfterMove`) and records the per-call-site
-        // flag HIR lowers as `IntentKind::Consume`. This is the single
-        // authority the move-checker reads (`checker-output-boundary`); keyed
-        // on the resolved-method consume fact, never re-inferred from AST shape
-        // downstream.
-        if method.consumes_self {
-            self.consume_receiver_methods.insert(method_key.clone());
-        }
-
         // Concrete-specialised-impl dual registration (#2270).
         //
         // When two `impl Trait for Wrapper<i64>` and `impl Trait for Wrapper<string>`
@@ -1691,11 +1647,6 @@ impl Checker {
             impl_type_params.map(Vec::as_slice),
         );
         self.publish_impl_method_declaration_id(&keys, declaration_id);
-        if method.consumes_self {
-            for key in keys.canonical.iter().chain(&keys.mangled) {
-                self.consume_receiver_methods.insert(key.clone());
-            }
-        }
 
         sig
     }

@@ -1,55 +1,15 @@
-//! Checker-level tests for `#[resource]` inherent-`close` consume semantics
-//! (issue #1295).
-//!
-//! A `#[resource]` type's inherent `fn close(consume self)` is BOTH the implicit-drop
-//! dispatch target (W3.030) AND a terminal consuming method: calling it moves
-//! the receiver, so a subsequent use is a compile error and the scope-exit
-//! implicit drop is suppressed on the consumed path. These tests verify the
-//! checker wires the consume marker (the move-checker mark + the per-call-site
-//! `method_call_consumes_receiver` flag HIR reads to lower the receiver with
-//! `IntentKind::Consume`).
+//! Checker-level tests for the `#[resource]` close contract, `resource_close`
+//! authority (`NominalId -> DefId`), and `#[linear]` consuming-method rule.
 
 use crate::common;
 
 use common::typecheck as typecheck_inline;
+use hew_types::check::MethodCallRewrite;
+use hew_types::error::TypeErrorKind;
+use hew_types::NominalId;
 
-/// The per-call-site flag in `method_call_consumes_receiver` is recorded for a
-/// `#[resource]` inherent `close()` call. HIR reads this side-table fact to
-/// lower the receiver with `IntentKind::Consume`, which suppresses the
-/// duplicate scope-exit implicit drop.
 #[test]
-fn resource_inherent_close_records_per_call_site_flag() {
-    let output = typecheck_inline(
-        r"#[resource]
-pub type Conn {
-    id: i64;
-}
-
-impl Conn {
-    fn close(consume self) {}
-}
-
-fn main() {
-    let c = Conn { id: 1 };
-    c.close();
-}
-",
-    );
-    assert!(
-        output
-            .method_call_consumes_receiver
-            .iter()
-            .any(|key| key.module_idx == 0),
-        "expected the `#[resource]` close() call site flagged in \
-         method_call_consumes_receiver; got {:?}",
-        output.method_call_consumes_receiver,
-    );
-}
-
-/// A single `close()` call on a `#[resource]` type type-checks cleanly — the
-/// move-checker marks the receiver moved but there is no second use.
-#[test]
-fn resource_inherent_single_close_typechecks_cleanly() {
+fn resource_inherent_close_publishes_authority_and_discharges() {
     let output = typecheck_inline(
         r"#[resource]
 pub type Conn {
@@ -68,15 +28,50 @@ fn main() {
     );
     assert!(
         output.errors.is_empty(),
-        "expected a clean typecheck for a single `#[resource]` close(); got: {:?}",
+        "expected a clean typecheck for a valid `#[resource]` close(); got: {:?}",
         output.errors,
+    );
+    let conn_decl = output.defs.lookup_path("Conn").expect("Conn declaration");
+    let close_decl = output
+        .resource_close
+        .get(&NominalId::of_declaration(conn_decl))
+        .copied()
+        .expect("Conn must be indexed in resource_close");
+    assert_eq!(output.defs.name(close_decl).as_str(), "close");
+    assert_eq!(
+        output
+            .fn_sigs
+            .get(&close_decl)
+            .and_then(|sig| sig.impl_method.as_ref())
+            .and_then(|origin| origin.receiver),
+        Some(conn_decl),
+    );
+    assert!(
+        output
+            .method_call_discharges_receiver
+            .iter()
+            .any(|key| key.module_idx == 0),
+        "expected `c.close()` recorded in method_call_discharges_receiver; got {:?}",
+        output.method_call_discharges_receiver,
+    );
+    assert!(
+        output.method_call_rewrites.iter().any(|(key, rewrite)| {
+            key.module_idx == 0
+                && matches!(
+                    rewrite,
+                    MethodCallRewrite::RewriteToFunction {
+                        consumes_receiver: true,
+                        ..
+                    }
+                )
+        }),
+        "expected `c.close()` rewrite to set consumes_receiver: true; got {:?}",
+        output.method_call_rewrites,
     );
 }
 
-/// An ordinary borrowing method named close does not acquire ownership.
-/// Metadata from embedded standard-library bodies must not count as a root call.
 #[test]
-fn ordinary_borrowing_close_does_not_acquire_receiver() {
+fn ordinary_borrowing_close_does_not_acquire_or_discharge_receiver() {
     let output = typecheck_inline(
         r"pub type Plain {
     id: i64;
@@ -96,11 +91,196 @@ fn main() {
     assert!(output.errors.is_empty(), "{:?}", output.errors);
     assert!(
         !output
-            .method_call_consumes_receiver
+            .method_call_discharges_receiver
             .iter()
             .any(|key| key.module_idx == 0),
-        "a non-`#[resource]` inherent close() must not record a resource \
-         consume-receiver flag; got {:?}",
-        output.method_call_consumes_receiver,
+        "a non-`#[resource]` inherent close() must not discharge its receiver; got {:?}",
+        output.method_call_discharges_receiver,
+    );
+    assert!(
+        !output.method_call_rewrites.iter().any(|(key, rewrite)| {
+            key.module_idx == 0
+                && matches!(
+                    rewrite,
+                    MethodCallRewrite::RewriteToFunction {
+                        consumes_receiver: true,
+                        ..
+                    }
+                )
+        }),
+        "a non-`#[resource]` borrowing close() must not mark consumes_receiver; got {:?}",
+        output.method_call_rewrites,
+    );
+}
+
+#[test]
+fn resource_close_non_unit_return_is_rejected_by_checker() {
+    let output = typecheck_inline(
+        r"#[resource]
+type Conn {
+    fd: i64;
+}
+
+impl Conn {
+    fn close(consume self) -> i64 {
+        self.fd
+    }
+}
+
+fn main() {
+    let c = Conn { fd: 3 };
+    println(c.close());
+}
+",
+    );
+    assert!(
+        output
+            .errors
+            .iter()
+            .any(|e| e.kind == TypeErrorKind::ResourceCloseMustReturnUnit),
+        "expected ResourceCloseMustReturnUnit from checker; got: {:?}",
+        output.errors,
+    );
+    let conn_decl = output.defs.lookup_path("Conn").expect("Conn declaration");
+    assert!(
+        !output
+            .resource_close
+            .contains_key(&NominalId::of_declaration(conn_decl)),
+        "invalid non-unit close must not be admitted into resource_close",
+    );
+}
+
+#[test]
+fn resource_trait_close_only_is_rejected_and_records_no_discharge() {
+    let output = typecheck_inline(
+        r"trait Shut {
+    fn close(self) -> i64;
+}
+
+#[resource]
+type Conn {
+    fd: i64;
+}
+
+impl Shut for Conn {
+    fn close(self) -> i64 {
+        self.fd
+    }
+}
+
+fn main() {
+    let c = Conn { fd: 3 };
+    println(c.close());
+}
+",
+    );
+    assert!(
+        output
+            .errors
+            .iter()
+            .any(|e| e.kind == TypeErrorKind::ResourceMissingClose),
+        "expected ResourceMissingClose from checker; got: {:?}",
+        output.errors,
+    );
+    let conn_decl = output.defs.lookup_path("Conn").expect("Conn declaration");
+    assert!(
+        !output
+            .resource_close
+            .contains_key(&NominalId::of_declaration(conn_decl)),
+        "trait close must not populate resource_close",
+    );
+    assert!(
+        !output
+            .method_call_discharges_receiver
+            .iter()
+            .any(|key| key.module_idx == 0),
+        "trait close call must not record a resource discharge; got: {:?}",
+        output.method_call_discharges_receiver,
+    );
+}
+
+#[test]
+fn resource_close_borrowing_self_is_rejected_by_checker() {
+    let output = typecheck_inline(
+        r"#[resource]
+type Tok {
+    id: i64;
+}
+
+impl Tok {
+    fn close(self) {}
+}
+
+fn main() {
+    let t = Tok { id: 1 };
+    println(t.id);
+}
+",
+    );
+    assert!(
+        output
+            .errors
+            .iter()
+            .any(|e| e.kind == TypeErrorKind::ResourceCloseMustConsume),
+        "expected ResourceCloseMustConsume from checker; got: {:?}",
+        output.errors,
+    );
+    let tok_decl = output.defs.lookup_path("Tok").expect("Tok declaration");
+    assert!(
+        !output
+            .resource_close
+            .contains_key(&NominalId::of_declaration(tok_decl)),
+        "borrowing close must not be admitted into resource_close",
+    );
+}
+
+#[test]
+fn generic_opaque_resource_is_rejected_by_checker() {
+    let output = typecheck_inline(
+        r"#[resource]
+#[opaque]
+type GenericHandle<T> {}
+
+impl<T> GenericHandle<T> {
+    fn close(consume self) {}
+}
+
+fn main() {}
+",
+    );
+    assert!(
+        output
+            .errors
+            .iter()
+            .any(|e| e.kind == TypeErrorKind::ResourceGenericUnsupported),
+        "expected ResourceGenericUnsupported from checker; got: {:?}",
+        output.errors,
+    );
+}
+
+#[test]
+fn linear_without_consuming_inherent_method_is_rejected_by_checker() {
+    let output = typecheck_inline(
+        r"#[linear]
+type Ticket {
+    id: i64;
+}
+
+impl Ticket {
+    fn inspect(self) -> i64 {
+        self.id
+    }
+}
+
+fn main() {}
+",
+    );
+    assert!(
+        output
+            .errors
+            .iter()
+            .any(|e| e.kind == TypeErrorKind::LinearNoConsumingMethods),
+        "expected LinearNoConsumingMethods from checker; got: {:?}",
+        output.errors,
     );
 }

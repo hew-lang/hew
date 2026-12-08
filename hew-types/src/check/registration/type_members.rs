@@ -572,6 +572,242 @@ impl Checker {
         self.current_module_idx = 0;
     }
 
+    /// Resolve the diagnostic `source_module` routing token for a registered
+    /// declaration from `self.defs`. Root-module declarations return `None`.
+    pub(in crate::check) fn declaration_diagnostic_source(
+        &self,
+        declaration: crate::DefId,
+    ) -> Option<String> {
+        let module = self
+            .defs
+            .site(declaration)
+            .and_then(crate::DeclarationOccurrence::module)
+            .or_else(|| self.defs.module(declaration))?;
+        if self.defs.root_module() == Some(module) {
+            return None;
+        }
+        if let Some(source) = self.defs.module_source(module) {
+            return Some(source.display().to_string());
+        }
+        let path = self.defs.module_path(module);
+        (!path.is_empty()).then(|| path.to_string())
+    }
+
+    /// Return the checker-validated inherent `close` declaration for a
+    /// `#[resource]` type, if any.
+    pub(in crate::check) fn resource_close_for_ty(&self, ty: &Ty) -> Option<crate::DefId> {
+        let Ty::Named { head, .. } = ty else {
+            return None;
+        };
+        let nominal = head.nominal()?;
+        self.resource_close.get(&nominal).copied()
+    }
+
+    /// Single authority for the `#[resource]` close contract, generic-opaque
+    /// resource/linear restriction, and `#[linear]` consuming-method rule.
+    ///
+    /// Runs once at the end of registration, before any function body is
+    /// checked, and publishes `self.resource_close: NominalId -> DefId`.
+    /// Every downstream stage (body checking, cleanup effects, machine purity,
+    /// HIR lifecycle admission, SIR) reads `resource_close` by identity rather
+    /// than scanning for `"close"`.
+    pub(in crate::check) fn validate_and_index_resource_contracts(&mut self) {
+        self.resource_close.clear();
+
+        let mut nominals: std::collections::BTreeSet<crate::NominalId> =
+            std::collections::BTreeSet::new();
+        nominals.extend(self.registry.resource_type_ids().iter().copied());
+        nominals.extend(self.registry.linear_type_ids().iter().copied());
+        nominals.extend(self.opaque_type_ids.iter().copied());
+
+        // Collect inherent impl methods grouped by receiver declaration once.
+        let mut inherent_by_receiver: HashMap<crate::DefId, Vec<crate::DefId>> = HashMap::new();
+        for (&def_id, sig) in &self.fn_sigs {
+            let Some(origin) = &sig.impl_method else {
+                continue;
+            };
+            if origin.is_inherent {
+                if let Some(receiver) = origin.receiver {
+                    inherent_by_receiver
+                        .entry(receiver)
+                        .or_default()
+                        .push(def_id);
+                }
+            }
+        }
+        for methods in inherent_by_receiver.values_mut() {
+            methods.sort();
+        }
+
+        let call_decl = crate::DefTable::known(crate::KnownDecl::Call);
+        let outcome_decl = crate::DefTable::known(crate::KnownDecl::Outcome);
+        let service_export_decl = crate::DefTable::known(crate::KnownDecl::ServiceExport);
+
+        for nominal in nominals {
+            let decl_id = nominal.declaration();
+            let is_resource = self.registry.is_resource(nominal);
+            let is_linear = self.registry.is_linear(nominal);
+            let is_opaque = self.opaque_type_ids.contains(&nominal);
+            let decl_name = self.defs.path(decl_id).to_string();
+            let decl_span = self
+                .defs
+                .site(decl_id)
+                .map_or(0..0, crate::DeclarationOccurrence::span);
+            let decl_source = self.declaration_diagnostic_source(decl_id);
+            let is_interceptor = decl_id == call_decl || decl_id == outcome_decl;
+
+            let has_type_params = self
+                .type_defs
+                .get(&nominal)
+                .is_some_and(|td| !td.type_params.is_empty());
+            if !is_interceptor
+                && (is_resource || is_linear)
+                && is_opaque
+                && decl_id != service_export_decl
+                && has_type_params
+            {
+                let mut error = TypeError::new(
+                    TypeErrorKind::ResourceGenericUnsupported,
+                    decl_span.clone(),
+                    format!(
+                        "generic opaque resource type `{decl_name}` is not supported; \
+                         generic opaque resource types have no per-instance release ABI"
+                    ),
+                );
+                error.source_module = decl_source.clone();
+                self.errors.push(error);
+            }
+
+            let inherent_methods = inherent_by_receiver
+                .get(&decl_id)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+
+            let close_methods: Vec<crate::DefId> = inherent_methods
+                .iter()
+                .copied()
+                .filter(|method_id| {
+                    self.fn_sigs
+                        .get(method_id)
+                        .and_then(|sig| sig.impl_method.as_ref())
+                        .is_some_and(|origin| origin.name == "close")
+                })
+                .collect();
+
+            if is_resource {
+                if close_methods.is_empty() {
+                    let mut error = TypeError::new(
+                        TypeErrorKind::ResourceMissingClose,
+                        decl_span.clone(),
+                        format!(
+                            "`#[resource]` type `{decl_name}` must declare \
+                             `fn close(consume self) {{ ... }}` in an inherent `impl` block"
+                        ),
+                    );
+                    error.source_module = decl_source.clone();
+                    self.errors.push(error);
+                } else {
+                    for close_id in close_methods {
+                        let Some(sig) = self.fn_sigs.get(&close_id).cloned() else {
+                            continue;
+                        };
+                        let origin = sig.impl_method.as_ref().expect("inherent provenance");
+                        let close_span = origin.span.clone();
+                        let close_source = self
+                            .declaration_diagnostic_source(close_id)
+                            .or_else(|| decl_source.clone());
+
+                        let mut valid = true;
+                        if !sig.consumes_receiver {
+                            valid = false;
+                            let mut error = TypeError::new(
+                                TypeErrorKind::ResourceCloseMustConsume,
+                                close_span.clone(),
+                                "`close` on a resource type must consume its receiver; write \
+                                 `fn close(consume self)`",
+                            );
+                            error.source_module = close_source.clone();
+                            self.errors.push(error);
+                        }
+                        let return_ty = self.normalize_for_use(&sig.return_type);
+                        if return_ty != Ty::Unit {
+                            valid = false;
+                            let display = return_ty.to_string();
+                            let mut error = TypeError::new(
+                                TypeErrorKind::ResourceCloseMustReturnUnit,
+                                close_span.clone(),
+                                format!(
+                                    "`#[resource]` type `{decl_name}` declares `close` returning \
+                                     `{display}`; `close` must return unit `()`"
+                                ),
+                            );
+                            error.source_module = close_source.clone();
+                            self.errors.push(error);
+                        }
+                        if !sig.params.is_empty() {
+                            valid = false;
+                            let mut error = TypeError::new(
+                                TypeErrorKind::ArityMismatch,
+                                close_span,
+                                format!(
+                                    "`#[resource]` type `{decl_name}` declares `close` with {} \
+                                     extra parameter(s); `close` must take only `consume self`",
+                                    sig.params.len()
+                                ),
+                            );
+                            error.source_module = close_source;
+                            self.errors.push(error);
+                        }
+                        if valid {
+                            self.resource_close.entry(nominal).or_insert(close_id);
+                        }
+                    }
+                }
+            } else if is_opaque {
+                // D442: an `#[opaque]` type's inherent `close` must also
+                // consume its receiver.
+                for close_id in close_methods {
+                    let Some(sig) = self.fn_sigs.get(&close_id) else {
+                        continue;
+                    };
+                    if !sig.consumes_receiver {
+                        let origin = sig.impl_method.as_ref().expect("inherent provenance");
+                        let mut error = TypeError::new(
+                            TypeErrorKind::ResourceCloseMustConsume,
+                            origin.span.clone(),
+                            "`close` on a resource type must consume its receiver; write \
+                             `fn close(consume self)`",
+                        );
+                        error.source_module = self
+                            .declaration_diagnostic_source(close_id)
+                            .or_else(|| decl_source.clone());
+                        self.errors.push(error);
+                    }
+                }
+            }
+
+            if is_linear && !is_interceptor {
+                let has_consuming_inherent = inherent_methods.iter().any(|method_id| {
+                    self.fn_sigs
+                        .get(method_id)
+                        .is_some_and(|sig| sig.consumes_receiver)
+                });
+                if !has_consuming_inherent {
+                    let mut error = TypeError::new(
+                        TypeErrorKind::LinearNoConsumingMethods,
+                        decl_span,
+                        format!(
+                            "`#[linear]` type `{decl_name}` must declare at least one \
+                             `consume self` method in an inherent `impl` block"
+                        ),
+                    );
+                    error.source_module = decl_source;
+                    self.errors.push(error);
+                }
+            }
+        }
+    }
+
     /// Every member of a `#[wire]` declaration must itself have a wire
     /// encoding; the resolved member types come from its checked definition
     /// and the spans from the source declaration.

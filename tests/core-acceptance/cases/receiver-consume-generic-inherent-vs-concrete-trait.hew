@@ -1,0 +1,25 @@
+trait Take {
+    fn peek(consume self) -> i64;
+}
+
+type Box<T> {
+    v: T;
+}
+
+impl<T> Box<T> {
+    fn peek(self) -> i64 {
+        7
+    }
+}
+
+impl Take for Box<string> {
+    fn peek(consume self) -> i64 {
+        1
+    }
+}
+
+fn main() {
+    let b = Box { v: "s" };
+    println(b.peek());
+    println(b.peek());
+}

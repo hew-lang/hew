@@ -119,36 +119,6 @@ pub enum HirDiagnosticKind {
         expected: usize,
         actual: usize,
     },
-    /// `#[resource]` type has no inherent method named `close` declared with
-    /// `consume self`. The implicit-drop contract for `#[resource]` types
-    /// requires this method; missing it is a fail-closed compile error.
-    ResourceMissingClose {
-        name: String,
-    },
-    /// `#[linear]` type has no inherent `consume self` methods. A
-    /// linear type with no consuming methods cannot be exhausted on an
-    /// exit path, which would make `MirCheck::MustConsume` unable to fire
-    /// — caught here as a structural error.
-    LinearNoConsumingMethods {
-        name: String,
-    },
-    /// An opaque resource carries type parameters without a per-instance release ABI.
-    ResourceGenericUnsupported {
-        name: String,
-    },
-    /// `#[resource]` type's `close` method declares a return type other
-    /// than unit. In v0.5 the implicit-drop contract dispatches `close`
-    /// on every scope-exit path (return, early-return, branch, trap,
-    /// cancel, actor exit) — propagating an error or value from that
-    /// dispatch has no defined semantics on a non-return exit. Users
-    /// who need fallible cleanup compose it through `defer` instead.
-    /// (W3.030 Q-β-C ratification.)
-    ResourceCloseMustReturnUnit {
-        /// Type name whose `close` returns non-unit.
-        name: String,
-        /// User-facing rendering of the offending return type.
-        return_ty: String,
-    },
     /// The checker proved that an opaque nominal is independently owned and
     /// closeable, but its source declaration still requests the inert
     /// `#[opaque] -> BitCopy` class. Such a value would leak on exceptional
@@ -561,10 +531,6 @@ impl HirDiagnosticKind {
             | Self::EnumVariantConstructorMissingField { .. }
             | Self::EnumVariantConstructorUnknownField { .. }
             | Self::EnumVariantConstructorArityMismatch { .. }
-            | Self::ResourceMissingClose { .. }
-            | Self::LinearNoConsumingMethods { .. }
-            | Self::ResourceGenericUnsupported { .. }
-            | Self::ResourceCloseMustReturnUnit { .. }
             | Self::CloseableOpaqueMustBeResource { .. }
             | Self::OpaqueResourceCloseMismatch { .. }
             | Self::OpaqueResourceLifecycleConflict { .. }
@@ -734,13 +700,6 @@ mod tests {
                 variant: "V".into(),
                 expected: 1,
                 actual: 2,
-            },
-            HirDiagnosticKind::ResourceMissingClose { name: "R".into() },
-            HirDiagnosticKind::LinearNoConsumingMethods { name: "L".into() },
-            HirDiagnosticKind::ResourceGenericUnsupported { name: "R".into() },
-            HirDiagnosticKind::ResourceCloseMustReturnUnit {
-                name: "R".into(),
-                return_ty: "i64".into(),
             },
             HirDiagnosticKind::CloseableOpaqueMustBeResource {
                 resource_type: "R".into(),

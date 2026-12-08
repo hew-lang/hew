@@ -3125,11 +3125,11 @@ impl Checker {
             is_type_patterns: self.is_type_patterns.clone(),
             expr_type_source_modules: self.expr_type_source_modules.clone(),
             method_call_receiver_kinds: self.method_call_receiver_kinds.clone(),
-            method_call_consumes_receiver: self.method_call_consumes_receiver.clone(),
             method_call_discharges_receiver: self.method_call_discharges_receiver.clone(),
             method_call_preserves_receiver_identity: self
                 .method_call_preserves_receiver_identity
                 .clone(),
+            resource_close: self.resource_close.clone(),
             source_extern_declarations: self.source_extern_declarations.clone(),
             pending_offloads: self.pending_offloads.clone(),
             current_module_direct_imports: self.current_module_direct_imports.clone(),
@@ -3137,7 +3137,6 @@ impl Checker {
                 .current_module_direct_import_bindings
                 .clone(),
             actor_handler_state_guards: self.actor_handler_state_guards.clone(),
-            consume_receiver_methods: self.consume_receiver_methods.clone(),
             pending_lowering_facts: self.pending_lowering_facts.clone(),
             deferred_hashmap_admission: self.deferred_hashmap_admission.clone(),
             deferred_collection_value_copy: self.deferred_collection_value_copy.clone(),
@@ -3494,6 +3493,10 @@ impl Checker {
         self.cross_module_colliding_record_names =
             Self::compute_cross_module_colliding_record_names(program);
         self.collect_declarations(program);
+        // Validate the full `#[resource]` close contract and `#[linear]`
+        // consuming-method rule once at registration, publishing
+        // `self.resource_close: NominalId -> DefId` before any body check runs.
+        self.validate_and_index_resource_contracts();
         // `optional` is a wire-schema admission marker, not an implicit
         // default. Check it after declarations and aliases have reached their
         // semantic `Ty` identity.
@@ -4178,23 +4181,6 @@ impl Checker {
         } else {
             (TypeFactContext::default(), BTreeMap::new())
         };
-        // Machine purity follows each resource's release into its `close`.
-        let resource_closes: HashMap<crate::NominalId, crate::DefId> =
-            if normalized_program.is_some() && self.finalization_memo.reuse().is_none() {
-                self.registry
-                    .resource_type_ids()
-                    .iter()
-                    .filter_map(|id| {
-                        self.inherent_impl_method_declaration(
-                            &Ty::named_head(self.head_of_declaration(*id), Vec::new()),
-                            "close",
-                        )
-                        .map(|close| (*id, close))
-                    })
-                    .collect()
-            } else {
-                HashMap::new()
-            };
         // Flush any pending dirty registration before the handle-bearing set is
         // moved out: the output layer uses it for codegen decisions, and it
         // reads the declaration table the output takes next.
@@ -4312,10 +4298,10 @@ impl Checker {
             resolved_expr_types: resolved_expr_types_typed,
             is_type_patterns: std::mem::take(&mut self.is_type_patterns),
             method_call_receiver_kinds: std::mem::take(&mut self.method_call_receiver_kinds),
-            method_call_consumes_receiver: std::mem::take(&mut self.method_call_consumes_receiver),
             method_call_discharges_receiver: std::mem::take(
                 &mut self.method_call_discharges_receiver,
             ),
+            resource_close: std::mem::take(&mut self.resource_close),
             method_call_preserves_receiver_identity: std::mem::take(
                 &mut self.method_call_preserves_receiver_identity,
             ),
@@ -4473,9 +4459,8 @@ impl Checker {
         // A checkpoint root declares no machine, and its dependencies' machines
         // were proved pure when the checkpoint was finalized.
         if output.errors.is_empty() && self.finalization_memo.reuse().is_none() {
-            output
-                .errors
-                .extend(machine_effects::validate(&output, &resource_closes));
+            let machine_errors = machine_effects::validate(&output, &output.resource_close);
+            output.errors.extend(machine_errors);
         }
         if let Some(normalized) = &normalized_program {
             normalized.merge_head_binding_diagnostics(&mut output.errors, &mut output.warnings);
@@ -4560,7 +4545,6 @@ impl Checker {
         let wasm_target = self.wasm_target;
         let repl_fragment = self.repl_fragment;
         let is_stdlib_source = self.is_stdlib_source;
-        let consume_receiver_methods = std::mem::take(&mut self.consume_receiver_methods);
         let lint_levels = self.lint_levels.clone();
         let lint_sources = self.lint_sources.clone();
         let entry_selection = self.entry_selection;
@@ -4571,7 +4555,6 @@ impl Checker {
         self.repl_fragment = repl_fragment;
         self.is_stdlib_source = is_stdlib_source;
         self.has_checked_program = true;
-        self.consume_receiver_methods = consume_receiver_methods;
         self.lint_levels = lint_levels;
         self.lint_sources = lint_sources;
         self.entry_selection = entry_selection;

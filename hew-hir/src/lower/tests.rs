@@ -922,7 +922,7 @@ fn main() {}
         &HashSet::from([resource_declaration]),
         &tco.type_fact_context,
         &lowered.module.defs,
-        &HashSet::new(),
+        &tco.resource_close,
         &mut table,
         &mut diagnostics,
     );
@@ -3407,6 +3407,7 @@ fn opaque_resource_with_variants_emits_checker_boundary_violation() {
         &items,
         &graph,
         &hew_types::DefTable::fixture(),
+        &HashMap::new(),
         &mut type_classes,
         &mut diagnostics,
     );
@@ -3430,7 +3431,7 @@ fn opaque_resource_with_variants_emits_checker_boundary_violation() {
 }
 
 #[test]
-fn lower_type_decl_with_identity_uses_canonical_name_in_lifecycle_diagnostics() {
+fn resource_and_linear_discipline_diagnostics_are_reported_by_checker() {
     let source = r"
 #[resource]
 type MissingClose { raw: i64; }
@@ -3447,43 +3448,29 @@ type MissingConsume { raw: i64; }
     let parsed = hew_parser::parse(source);
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
     let output = Checker::new(ModuleRegistry::new(vec![])).check_program(&parsed.program);
-    assert!(output.errors.is_empty(), "{:#?}", output.errors);
-
-    let mut ctx = LowerCtx::new(&output, TargetArch::host());
-    for (item, span) in &parsed.program.items {
-        if let Item::TypeDecl(decl) = item {
-            let declaration = ctx
-                .defs
-                .lookup_path(decl.name.name.as_str())
-                .expect("checked type decl");
-            let canonical = format!("std.builtins.{}", decl.name);
-            let _ = ctx.lower_type_decl_with_identity(decl, &canonical, span.clone(), declaration);
-        }
-    }
-
     assert!(
-        ctx.diagnostics.iter().any(|d| matches!(
-            &d.kind,
-            HirDiagnosticKind::ResourceMissingClose { name } if name == "std.builtins.MissingClose"
-        )),
-        "expected canonical name in ResourceMissingClose; got: {:#?}",
-        ctx.diagnostics
+        output.errors.iter().any(|e| {
+            e.kind == hew_types::error::TypeErrorKind::ResourceMissingClose
+                && e.message.contains("MissingClose")
+        }),
+        "expected ResourceMissingClose from checker; got: {:#?}",
+        output.errors
     );
     assert!(
-        ctx.diagnostics.iter().any(|d| matches!(
-            &d.kind,
-            HirDiagnosticKind::ResourceCloseMustReturnUnit { name, .. } if name == "std.builtins.BadClose"
-        ) && d.note.contains("std.builtins.BadClose")),
-        "expected canonical name in ResourceCloseMustReturnUnit; got: {:#?}",
-        ctx.diagnostics
+        output.errors.iter().any(|e| {
+            e.kind == hew_types::error::TypeErrorKind::ResourceCloseMustReturnUnit
+                && e.message.contains("BadClose")
+        }),
+        "expected ResourceCloseMustReturnUnit from checker; got: {:#?}",
+        output.errors
     );
     assert!(
-        ctx.diagnostics.iter().any(|d| matches!(
-            &d.kind,
-            HirDiagnosticKind::LinearNoConsumingMethods { name } if name == "std.builtins.MissingConsume"
-        )),
-        "expected canonical name in LinearNoConsumingMethods; got: {:#?}",
-        ctx.diagnostics
+        output.errors.iter().any(|e| {
+            e.kind == hew_types::error::TypeErrorKind::LinearNoConsumingMethods
+                && e.message.contains("MissingConsume")
+        }),
+        "expected LinearNoConsumingMethods from checker; got: {:#?}",
+        output.errors
     );
 }
 

@@ -103,9 +103,8 @@ fn main() {
             .iter()
             .any(|error| error.kind == TypeErrorKind::UseAfterMove),
         "capturing the exact receiver result must transfer the original owner: errors={:#?}, \
-         consumes={:#?}, rewrites={:#?}, preserves={:#?}",
+         rewrites={:#?}, preserves={:#?}",
         output.errors,
-        output.method_call_consumes_receiver,
         output.method_call_rewrites,
         output.method_call_preserves_receiver_identity
     );

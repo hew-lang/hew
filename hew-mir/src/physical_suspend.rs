@@ -1,6 +1,7 @@
 //! Resumable callable ABI selection from explicit typed control flow.
 
 use super::{CallableId, PhysicalError, PhysicalModule, PhysicalTerminator};
+use hew_sir::ReleaseDisposition;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn verify_task_scopes(function: &super::PhysicalFunction) -> Result<(), PhysicalError> {
@@ -163,23 +164,7 @@ pub(super) fn semantic_callables(checked: &hew_sir::CheckedModule<'_>) -> BTreeS
         ) {
             resumable.insert(function.callable);
         }
-        let mut types = BTreeMap::new();
-        for parameter in &function.params {
-            types.insert(parameter.value, &parameter.ty);
-        }
-        for block in &function.blocks {
-            for parameter in &block.args {
-                types.insert(parameter.value, &parameter.ty);
-            }
-            for operation in &block.ops {
-                for result in &operation.results {
-                    types.insert(result.id, &result.ty);
-                }
-            }
-            block.terminator.visit_results(|result| {
-                types.insert(result.id, &result.ty);
-            });
-        }
+        let types = function.value_types();
         let certificate = checked
             .function(function.callable)
             .expect("verified callable body");
@@ -211,22 +196,9 @@ pub(super) fn semantic_callables(checked: &hew_sir::CheckedModule<'_>) -> BTreeS
                 if matches!(operation.kind, hew_sir::SemOpKind::TaskScopeEnter { .. }) {
                     resumable.insert(function.callable);
                 }
-                let ty = match &operation.kind {
-                    hew_sir::SemOpKind::DestroyValue { value } => Some(types[&value.value]),
-                    hew_sir::SemOpKind::StoreAssign { place, .. }
-                    | hew_sir::SemOpKind::EndLifetime { place } => Some(
-                        &function
-                            .places
-                            .iter()
-                            .find(|candidate| candidate.id == *place)
-                            .expect("verified place identity")
-                            .ty,
-                    ),
-                    _ => None,
-                };
-                if let Some(ty) = ty {
+                lifetimes.visit_released_types(function, &types, operation, |ty, release| {
                     let (intrinsic, dependencies) =
-                        hew_sir::semantic_release_dependencies(module, ty, Some(function.callable));
+                        hew_sir::semantic_release_dependencies(module, ty, release);
                     if intrinsic {
                         resumable.insert(function.callable);
                     }
@@ -234,7 +206,8 @@ pub(super) fn semantic_callables(checked: &hew_sir::CheckedModule<'_>) -> BTreeS
                         .entry(function.callable)
                         .or_default()
                         .extend(dependencies);
-                }
+                    intrinsic
+                });
             }
             if let hew_sir::SemTerminator::ActorCall { operation, .. } = &block.terminator {
                 if matches!(
@@ -258,8 +231,11 @@ pub(super) fn semantic_callables(checked: &hew_sir::CheckedModule<'_>) -> BTreeS
                             .iter()
                             .skip(1)
                         {
-                            let (intrinsic, dependencies) =
-                                hew_sir::semantic_release_dependencies(module, &param.ty, None);
+                            let (intrinsic, dependencies) = hew_sir::semantic_release_dependencies(
+                                module,
+                                &param.ty,
+                                ReleaseDisposition::Whole,
+                            );
                             if intrinsic || !dependencies.is_empty() {
                                 resumable.insert(function.callable);
                             }
@@ -271,8 +247,11 @@ pub(super) fn semantic_callables(checked: &hew_sir::CheckedModule<'_>) -> BTreeS
                     }
                 }
                 for ty in actor_release_types(&module.actors, operation) {
-                    let (intrinsic, dependencies) =
-                        hew_sir::semantic_release_dependencies(module, ty, None);
+                    let (intrinsic, dependencies) = hew_sir::semantic_release_dependencies(
+                        module,
+                        ty,
+                        ReleaseDisposition::Whole,
+                    );
                     // Actor payload/state cleanup uses the checked continuation
                     // ABI even for a pure close, so a retained fault cannot
                     // unwind through the scheduler's synchronous drop callback.
@@ -297,7 +276,7 @@ pub(super) fn semantic_callables(checked: &hew_sir::CheckedModule<'_>) -> BTreeS
                     let (_, dependencies) = hew_sir::semantic_release_dependencies(
                         module,
                         types[&inputs[1].operand.value],
-                        None,
+                        ReleaseDisposition::Whole,
                     );
                     calls
                         .entry(function.callable)
@@ -351,20 +330,11 @@ pub(super) fn semantic_callables(checked: &hew_sir::CheckedModule<'_>) -> BTreeS
                     args,
                     ..
                 } => {
-                    let mut pending = vec![hew_sir::StructuralType::canonical(
-                        types[&args[0].operand.value],
-                    )];
-                    let mut seen = BTreeSet::new();
-                    while let Some(key) = pending.pop() {
-                        if !seen.insert(key.clone()) {
-                            continue;
-                        }
-                        let selected = &module.structural_display[&key];
-                        if let Some(callee) = selected.display {
-                            calls.entry(function.callable).or_default().push(callee);
-                        }
-                        pending.extend(selected.members.iter().cloned());
-                    }
+                    calls.entry(function.callable).or_default().extend(
+                        module
+                            .structural_format_callees(types[&args[0].operand.value])
+                            .expect("verified structural display plan"),
+                    );
                 }
                 hew_sir::SemTerminator::ValueCall { ty, capability, .. } => {
                     calls
@@ -374,8 +344,11 @@ pub(super) fn semantic_callables(checked: &hew_sir::CheckedModule<'_>) -> BTreeS
                 }
                 hew_sir::SemTerminator::WireCodec { codec, plan, .. } if !codec.is_serialize() => {
                     plan.visit_types(&mut |ty| {
-                        let (intrinsic, dependencies) =
-                            hew_sir::semantic_release_dependencies(module, ty, None);
+                        let (intrinsic, dependencies) = hew_sir::semantic_release_dependencies(
+                            module,
+                            ty,
+                            ReleaseDisposition::Whole,
+                        );
                         if intrinsic {
                             resumable.insert(function.callable);
                         }
@@ -399,7 +372,7 @@ pub(super) fn semantic_callables(checked: &hew_sir::CheckedModule<'_>) -> BTreeS
                         let (intrinsic, dependencies) = hew_sir::semantic_release_dependencies(
                             module,
                             types[&args[0].operand.value],
-                            None,
+                            ReleaseDisposition::Whole,
                         );
                         if intrinsic {
                             resumable.insert(function.callable);
@@ -468,15 +441,10 @@ pub(super) fn semantic_callables(checked: &hew_sir::CheckedModule<'_>) -> BTreeS
 
 pub(super) fn operation_suspends(
     releases: &super::ReleaseEffects,
+    function: &super::PhysicalFunction,
     operation: &super::PhysicalOp,
 ) -> bool {
-    let action = match operation {
-        super::PhysicalOp::Destroy { action, .. } => Some(*action),
-        super::PhysicalOp::Assign { destroy_old, .. } => *destroy_old,
-        super::PhysicalOp::StorageDead { destroy, .. } => *destroy,
-        _ => None,
-    };
-    action.is_some_and(|action| releases.suspends(action))
+    super::partial::release_actions(function, operation).any(|action| releases.suspends(action))
         || matches!(operation, super::PhysicalOp::TaskScopeEnter { .. })
 }
 
@@ -680,7 +648,7 @@ pub(super) fn verify_callables(module: &PhysicalModule) -> Result<(), PhysicalEr
         for block in &function.blocks {
             if block
                 .operations()
-                .any(|op| operation_suspends(releases, op))
+                .any(|op| operation_suspends(releases, function, op))
             {
                 resumable.insert(function.callable);
             }

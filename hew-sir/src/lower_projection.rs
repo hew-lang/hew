@@ -9,7 +9,7 @@ use crate::{
     aggregate_field_recipes, AggregateShapeRef, Operand, OwnKind, OwnerRoot, PlaceBase, PlaceDecl,
     PlaceId, PlaceOrigin, Provenance, SemAggregateShape, SemFunction, SemOpKind, ValueId,
 };
-use hew_hir::HirExpr;
+use hew_hir::{HirExpr, HirExprKind, ResolvedRef};
 use hew_types::ResolvedTy;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -35,6 +35,114 @@ impl OpenOwner {
 }
 
 impl Builder<'_, '_> {
+    /// A marker-free opaque field is copyable at an ordinary FFI boundary.
+    /// Through a wrapper that releases it, only the wrapper's consuming
+    /// close may read it by value. Destructuring the wrapper is a whole move.
+    pub(super) fn require_projection_transfer(
+        &self,
+        expression: &HirExpr,
+    ) -> Result<(), SirLoweringError> {
+        if let Some(owner) = self.opaque_projection_owner(expression) {
+            return Err(SirLoweringError::Ownership {
+                kind: crate::SirOwnershipError::PartialConsume,
+                message: format!(
+                    "`{}` releases the opaque handle carried by this field; destructure the resource to transfer it",
+                    owner.user_facing(),
+                ),
+                span: Some(expression.span.clone()),
+                step: None,
+            });
+        }
+        Ok(())
+    }
+
+    /// If a projection still borrows a resource's release obligation, give
+    /// the borrowing call boundary that owner so it can keep its loan.
+    pub(super) fn opaque_projection_owner(&self, expression: &HirExpr) -> Option<ResolvedTy> {
+        let mut selected = expression;
+        loop {
+            let parent = match &selected.kind {
+                HirExprKind::FieldAccess { object, .. } => object,
+                HirExprKind::TupleIndex { tuple, .. } => tuple,
+                HirExprKind::SubsumedValue { source } => {
+                    selected = source;
+                    continue;
+                }
+                _ => return None,
+            };
+            let parent_ty = self.ty(&parent.ty);
+            if let Some(lifecycle) =
+                crate::resource::record_resource_lifecycle(self.service.module, &parent_ty)
+            {
+                let receiver = matches!(
+                    parent.kind,
+                    HirExprKind::BindingRef {
+                        resolved: ResolvedRef::Binding(binding),
+                        ..
+                    } if self.binding_declarations.get(&binding) == Some(&0)
+                );
+                if receiver && lifecycle.close_declaration == self.callable.declaration {
+                    return None;
+                }
+                let ty = self.ty(&expression.ty);
+                return self.contains_opaque_handle(ty).then_some(parent_ty);
+            }
+            selected = parent;
+        }
+    }
+
+    fn contains_opaque_handle(&self, ty: ResolvedTy) -> bool {
+        let mut pending = vec![ty];
+        let mut declarations = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        while let Some(ty) = pending.pop() {
+            if !seen.insert(ty.clone())
+                || self.service.checked_facts.declaration_marker(&ty)
+                    == Ok(hew_types::DeclarationMarker::Resource)
+            {
+                continue;
+            }
+            match &ty {
+                ResolvedTy::Named {
+                    is_opaque: true, ..
+                } => {
+                    if super::is_opaque_handle(&self.service.checked_facts, &ty) {
+                        return true;
+                    }
+                }
+                ResolvedTy::Named { args, head, .. } => {
+                    pending.extend(args.iter().cloned());
+                    // Type arguments already account for new contents at a
+                    // recursive instantiation. Visit its declaration once.
+                    if let Some(declaration) = head.declaration(&self.service.module.defs) {
+                        if !declarations.insert(declaration) {
+                            continue;
+                        }
+                    }
+                    if let Ok((_, fields)) = self.service.checked_facts.record_fields(&ty) {
+                        pending.extend(fields.into_iter().map(|(_, ty)| ty));
+                    }
+                    if let Ok((_, variants)) =
+                        super::concrete_variant_shape(self.service.module, &ty)
+                    {
+                        pending.extend(
+                            variants
+                                .into_iter()
+                                .flat_map(|variant| variant.fields)
+                                .map(|field| field.ty),
+                        );
+                    }
+                }
+                ResolvedTy::Tuple(fields) => pending.extend(fields.iter().cloned()),
+                ResolvedTy::Array(element, _) | ResolvedTy::Slice(element) => {
+                    pending.push((**element).clone());
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
     pub(super) fn expression_projection(
         &mut self,
         expression: &HirExpr,

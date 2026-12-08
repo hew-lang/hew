@@ -1067,14 +1067,10 @@ pub enum TypeErrorKind {
     UseAfterMove,
     /// A linear value was used after its unique consume operation.
     UseAfterConsume,
-    /// A consuming operation requires ownership of a borrowed parameter.
-    OwnConsumeBorrowed,
     /// A delivery token escaped its owning interceptor protocol.
     InterceptEscape,
     /// Mutation of borrowed storage requires an independent clone or owner.
     OwnMutateBorrowed,
-    /// A projection's enclosing value cannot be split into independent owners.
-    OwnPartialConsume,
     /// A `#[resource]` / `#[opaque]` type's `close` method borrows its
     /// receiver instead of consuming it (D442). A borrowing `close` runs the
     /// implicit scope-exit release a second time when called explicitly.
@@ -1160,13 +1156,7 @@ pub enum TypeErrorKind {
     MachineExhaustivenessError,
     /// Import cannot be resolved: module not found or failed to parse
     UnresolvedImport,
-    /// Returning a borrowed Rc<T> parameter (or a local tainted by storing
-    /// such a parameter) without cloning aliases the caller's pointer,
-    /// causing a double-free.  Fail-closed: always an error.
-    BorrowedParamReturn,
-    /// A fork body attempted to capture a caller-owned parameter. Function
-    /// parameters use Hew's borrowed call boundary, so the child cannot take
-    /// over their drop obligation.
+    /// A foreign view cannot be owned by a child task.
     ForkBorrowCapture {
         binding: String,
     },
@@ -1774,10 +1764,8 @@ impl TypeErrorKind {
             Self::ReturnTypeMismatch => "ReturnTypeMismatch",
             Self::UseAfterMove => "UseAfterMove",
             Self::UseAfterConsume => "UseAfterConsume",
-            Self::OwnConsumeBorrowed => "E_OWN_CONSUME_BORROWED",
             Self::InterceptEscape => "E_INTERCEPT_ESCAPE",
             Self::OwnMutateBorrowed => "E_OWN_MUTATE_BORROWED",
-            Self::OwnPartialConsume => "E_OWN_PARTIAL_CONSUME",
             Self::ResourceCloseMustConsume => "E_RESOURCE_CLOSE_MUST_CONSUME",
             Self::ResourceMissingClose => "E_RESOURCE_MISSING_CLOSE",
             Self::ResourceCloseMustReturnUnit => "E_RESOURCE_CLOSE_MUST_RETURN_UNIT",
@@ -1807,7 +1795,6 @@ impl TypeErrorKind {
             Self::SpecializationLimit => "E_LIMIT_SPECIALIZATION",
             Self::MachineExhaustivenessError => "MachineExhaustivenessError",
             Self::UnresolvedImport => "UnresolvedImport",
-            Self::BorrowedParamReturn => "BorrowedParamReturn",
             Self::ForkBorrowCapture { .. } => "ForkBorrowCapture",
             Self::BorrowTypeOutsideExternSignature => "BorrowTypeOutsideExternSignature",
             Self::OrPatternBindingMismatch => "OrPatternBindingMismatch",
@@ -1983,15 +1970,9 @@ impl TypeErrorKind {
             }
             Self::UseAfterMove => "Owned value was used after being moved.",
             Self::UseAfterConsume => "Linear value was used after being consumed.",
-            Self::OwnConsumeBorrowed => {
-                "Consuming operation requires ownership of a borrowed parameter or element."
-            }
             Self::InterceptEscape => "Actor interceptor `Call` or `Outcome` token escaped its protocol.",
             Self::OwnMutateBorrowed => {
                 "Mutating a borrowed place requires an owned or mutable binding."
-            }
-            Self::OwnPartialConsume => {
-                "Partial move out of an owned aggregate is refused when the parent cannot split ownership."
             }
             Self::ResourceCloseMustConsume => {
                 "`#[resource]` or `#[opaque]` `close` method must take `consume self`."
@@ -2056,9 +2037,6 @@ impl TypeErrorKind {
                 "State machine transition table does not handle every `(state, event)` pair."
             }
             Self::UnresolvedImport => "Import path could not be resolved to a module or symbol.",
-            Self::BorrowedParamReturn => {
-                "Returning a borrowed `Rc<T>` parameter without cloning would alias ownership."
-            }
             Self::ForkBorrowCapture { .. } => {
                 "`fork` body attempted to capture a borrowed function parameter."
             }
@@ -2264,10 +2242,8 @@ impl TypeErrorKind {
             Self::ReturnTypeMismatch,
             Self::UseAfterMove,
             Self::UseAfterConsume,
-            Self::OwnConsumeBorrowed,
             Self::InterceptEscape,
             Self::OwnMutateBorrowed,
-            Self::OwnPartialConsume,
             Self::ResourceCloseMustConsume,
             Self::ResourceMissingClose,
             Self::ResourceCloseMustReturnUnit,
@@ -2300,7 +2276,6 @@ impl TypeErrorKind {
             Self::SpecializationLimit,
             Self::MachineExhaustivenessError,
             Self::UnresolvedImport,
-            Self::BorrowedParamReturn,
             Self::ForkBorrowCapture {
                 binding: "x".into(),
             },

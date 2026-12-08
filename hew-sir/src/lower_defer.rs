@@ -471,6 +471,24 @@ impl Builder<'_, '_> {
         !self.defer_bodies.is_empty()
     }
 
+    pub(super) fn require_task_boundary_outside_defer(
+        &self,
+        span: &hew_parser::ast::Span,
+        operation: &str,
+    ) -> Result<(), SirLoweringError> {
+        if self.in_deferred_body() {
+            return Err(SirLoweringError::Ownership {
+                kind: crate::SirOwnershipError::DeferredSuspend,
+                message: format!(
+                    "a deferred body cannot suspend: {operation} requires a task scope"
+                ),
+                span: Some(span.clone()),
+                step: None,
+            });
+        }
+        Ok(())
+    }
+
     pub(super) fn seat_state(&self) -> SeatState {
         self.seats.clone()
     }

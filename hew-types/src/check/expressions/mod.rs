@@ -22,7 +22,6 @@ use std::collections::VecDeque;
 pub(super) use binary_chain::BinaryLeft;
 
 mod binary_chain;
-mod borrow_diagnostics;
 mod compile_time;
 mod generics_eq;
 mod places_moves;
@@ -48,9 +47,6 @@ fn vec_task_output(ty: &Ty) -> Option<Ty> {
         _ => None,
     }
 }
-
-type DangerousRcBinding = String;
-type DangerousRcScope = HashMap<String, Option<DangerousRcBinding>>;
 
 /// Build the `E_IS_VALUE_TYPE` diagnostic for a value-type operand of `is`.
 ///

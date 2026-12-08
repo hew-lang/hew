@@ -29,23 +29,12 @@ impl Checker {
             return ty;
         }
         if self.deferred_body.is_some()
-            && matches!(
-                expr,
-                Expr::ReturnError(_)
-                    | Expr::PostfixTry(_)
-                    | Expr::Await(_)
-                    | Expr::Yield(_)
-                    | Expr::ScopeDeadline { .. }
-                    | Expr::ForkChild { .. }
-                    | Expr::ForkBlock { .. }
-                    | Expr::Select { .. }
-                    | Expr::Race(_)
-            )
+            && matches!(expr, Expr::ReturnError(_) | Expr::PostfixTry(_))
         {
             self.report_error(
                 TypeErrorKind::InvalidOperation,
                 span,
-                "a deferred body cannot suspend or propagate an error out of its scope".to_string(),
+                "a deferred body cannot propagate an error out of its scope".to_string(),
             );
             return Ty::Error;
         }
@@ -582,16 +571,12 @@ impl Checker {
                 // the vector and each handle in it are consumed by the join.
                 match inner_ty {
                     Ty::Task(output) => {
-                        if !self.reject_borrowed_consumption(&inner.0, &inner.1) {
-                            self.mark_expr_moved(&inner.0, &inner.1);
-                        }
+                        self.mark_expr_moved(&inner.0, &inner.1);
                         *output
                     }
                     ref vector if vec_task_output(vector).is_some() => {
                         let output = vec_task_output(vector).expect("matched a vector of tasks");
-                        if !self.reject_borrowed_consumption(&inner.0, &inner.1) {
-                            self.mark_expr_moved(&inner.0, &inner.1);
-                        }
+                        self.mark_expr_moved(&inner.0, &inner.1);
                         self.make_vec_type(output, span)
                     }
                     other => {
@@ -1485,13 +1470,6 @@ impl Checker {
                 );
             }
         }
-        // A read inside a generator body captures into the generator frame.
-        // `in_generator` covers `gen fn`, `receive gen fn` and `gen { }`,
-        // and is cleared inside a nested lambda body, whose own capture
-        // rule (`finish_closure_captures`) owns that boundary instead.
-        if self.in_generator && !is_write_target {
-            self.reject_borrowed_generator_capture(ident, span);
-        }
         if self
             .lambda_capture_depth
             .is_some_and(|boundary| depth < boundary)
@@ -2242,6 +2220,7 @@ impl Checker {
         let key = SpanKey::in_module(span, self.current_module_idx);
         self.expr_type_source_modules
             .insert(key.clone(), self.current_module.clone());
+        self.record_expression_owner(&key);
         self.expr_types.insert(key, ty.clone());
         if matches!(
             ty,

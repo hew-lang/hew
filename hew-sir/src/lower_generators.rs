@@ -44,6 +44,7 @@ impl Builder<'_, '_> {
                 Ok(hew_hir::HirClosureCapture {
                     binding: capture.binding,
                     name: capture.name.clone(),
+                    use_span: capture.use_span.clone(),
                     ty: self.ty(&capture.ty),
                     acquisition: capture.acquisition,
                     access: capture.access,
@@ -189,6 +190,7 @@ impl Builder<'_, '_> {
         if !self.is_open() {
             return Ok(self.fresh_value());
         }
+        self.current_site = Some(expression.site);
         self.lower_stream_send(sink.value, value, &loans, park, Some(&result_ty))?
             .ok_or_else(|| SirLoweringError::from("a pipe send answers with its Result"))
     }

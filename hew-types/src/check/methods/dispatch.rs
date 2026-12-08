@@ -2200,43 +2200,44 @@ impl Checker {
                     if consumes_receiver {
                         *receiver_transfer_recorded = true;
                         let resolved_recv = self.subst.resolve(&receiver_ty);
-                        let borrowed_refused = discharges_resource
-                            && self.reject_borrowed_consumption(&receiver.0, &receiver.1);
-                        if discharges_resource && !borrowed_refused {
+                        if discharges_resource {
                             self.method_call_discharges_receiver
                                 .insert(SpanKey::in_module(span, self.current_module_idx));
                             if let Expr::Ident(receiver_name) = &receiver.0 {
-                                self.env.note_use(
-                                    *receiver_name,
-                                    &[],
-                                    &receiver.1,
-                                    crate::env::PlaceUse::Release,
-                                );
-                                match self.env.mark_released(*receiver_name, receiver.1.clone()) {
-                                    Some(Some(prior)) => {
-                                        let error = self.closed_twice_error(
-                                            *receiver_name,
-                                            &receiver.1,
-                                            prior,
-                                        );
-                                        self.errors.push(error);
-                                    }
-                                    // First discharge: the close consumes its
-                                    // receiver, so the move lands with it and any
-                                    // later use is use-after-move. Marked directly
-                                    // (not via `mark_expr_moved_if_non_copy`)
-                                    // because the released flag was just set by
-                                    // this very call and must not read as a prior
-                                    // consumption of the receiver.
-                                    Some(None)
-                                        if !self.registry.implements_marker(
-                                            &resolved_recv,
-                                            MarkerTrait::Copy,
-                                        ) =>
+                                if self.tracks_place_transfer(*receiver_name, &[]) {
+                                    self.env.note_use(
+                                        *receiver_name,
+                                        &[],
+                                        &receiver.1,
+                                        crate::env::PlaceUse::Release,
+                                    );
+                                    match self.env.mark_released(*receiver_name, receiver.1.clone())
                                     {
-                                        self.move_binding(*receiver_name, &receiver.1);
+                                        Some(Some(prior)) => {
+                                            let error = self.closed_twice_error(
+                                                *receiver_name,
+                                                &receiver.1,
+                                                prior,
+                                            );
+                                            self.errors.push(error);
+                                        }
+                                        // First discharge: the close consumes its
+                                        // receiver, so the move lands with it and any
+                                        // later use is use-after-move. Marked directly
+                                        // (not via `mark_expr_moved_if_non_copy`)
+                                        // because the released flag was just set by
+                                        // this very call and must not read as a prior
+                                        // consumption of the receiver.
+                                        Some(None)
+                                            if !self.registry.implements_marker(
+                                                &resolved_recv,
+                                                MarkerTrait::Copy,
+                                            ) =>
+                                        {
+                                            self.move_binding(*receiver_name, &receiver.1);
+                                        }
+                                        Some(None) | None => {}
                                     }
-                                    Some(None) | None => {}
                                 }
                             } else {
                                 self.mark_expr_moved_if_non_copy(
@@ -2245,7 +2246,7 @@ impl Checker {
                                     &resolved_recv,
                                 );
                             }
-                        } else if !discharges_resource {
+                        } else {
                             self.record_value_transfer(&receiver.0, &receiver.1);
                         }
                     }

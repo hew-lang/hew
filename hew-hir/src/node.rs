@@ -2595,6 +2595,8 @@ pub struct HirClosureCapture {
     pub binding: BindingId,
     /// Surface name used at the capture site.
     pub name: String,
+    /// Source use that requires the environment to acquire this binding.
+    pub use_span: Span,
     /// Fully-resolved field type stored in the generated environment record.
     pub ty: ResolvedTy,
     /// Checker-selected acquisition at environment construction.
@@ -2620,6 +2622,8 @@ pub struct HirGenCapture {
     pub binding: BindingId,
     /// Surface name used at the capture site (diagnostics + dump).
     pub name: String,
+    /// Source use that requires the frame to acquire this binding.
+    pub use_span: Span,
     /// Checked capture type used by SIR's ownership and environment contract.
     pub ty: ResolvedTy,
     /// Checker-selected acquisition at environment construction.

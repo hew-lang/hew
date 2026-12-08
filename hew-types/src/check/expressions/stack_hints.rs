@@ -41,7 +41,7 @@ impl Checker {
 
     /// Walk a function body and emit `StackHint` entries for every binding
     /// whose RHS resolves to a heap allocation class. Called from
-    /// `check_function_as` after `warn_affine_param_escape`.
+    /// `check_function_as` after checking the body.
     pub(in crate::check) fn classify_stack_hints(&mut self, fd: &FnDecl) {
         // Ignore the function's parameter types and return type for hint
         // emission — the walker is binding-scoped, not signature-scoped.

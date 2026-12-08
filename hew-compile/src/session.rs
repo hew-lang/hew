@@ -547,6 +547,7 @@ fn require_complete_semantics(
     // Bodies the program does not reach are refused as well; one reached
     // and swept alike is reported once.
     let mut refusals = sir.unreached_refusals.clone();
+    refusals.extend(sir.lifetime_refusals.iter().cloned());
     refusals.extend(sir.generator_send_refusals.iter().cloned());
     for (callable, status) in &sir.callable_statuses {
         // Each refused callable reports its source step; a compiler failure
@@ -654,6 +655,83 @@ fn require_semantic_body(
 mod session_completion_tests {
     use super::*;
     use crate::pipeline::{parse_source, run_file_frontend_to_typecheck};
+
+    #[test]
+    fn deferred_suspension_counts_releases_in_each_demanded_instance() {
+        let declarations = r"
+            #[resource]
+            type Ticket { id: i64; }
+            impl Ticket { fn close(consume self) { sleep(1ms); } }
+            fn release<T>(consume _value: T) {}
+            fn cleanup<T>(consume value: T) { defer { release(value); } }
+        ";
+        for (main, refused) in [
+            ("fn main() {}", false),
+            ("fn main() { cleanup(1); }", false),
+            ("fn main() { cleanup(1); cleanup(Ticket { id: 2 }); }", true),
+        ] {
+            let source = format!("{declarations}{main}");
+            let program = parse_source(&source, "defer-instance.hew").unwrap();
+            let mut checker =
+                hew_types::Checker::new(hew_types::module_registry::ModuleRegistry::new(vec![]));
+            let tco = checker.check_program(&program);
+            assert!(tco.errors.is_empty(), "{:?}", tco.errors);
+            let result = Session::new(SessionTarget::native(), DiagnosticPolicy::default())
+                .lower_program(&program, &tco);
+            if refused {
+                let Err(SessionError::Refusals(refusals)) = result else {
+                    panic!("SIR must refuse the suspending cleanup: {:?}", result.err());
+                };
+                let [refusal] = refusals.as_slice() else {
+                    panic!("expected one refusal, got {refusals:?}");
+                };
+                assert_eq!(refusal.kind, hew_sir::SirOwnershipError::DeferredSuspend);
+                assert_eq!(&source[refusal.span.clone().unwrap()], "release(value)");
+                assert!(refusal.step.is_none());
+            } else {
+                assert!(result.is_ok(), "{:?}", result.err());
+            }
+        }
+    }
+
+    #[test]
+    fn an_unused_defer_is_checked_for_suspension() {
+        for (body, step) in [
+            ("sleep(1ms);", "sleep(1ms)"),
+            ("for item in delayed() { println(item); }", "delayed()"),
+            ("make().close();", "make().close()"),
+            ("make();", "make()"),
+            ("scope { let _child = fork { 1 }; };", "fork { 1 }"),
+            (
+                "scope within 1ms { println(1); };",
+                "scope within 1ms { println(1); }",
+            ),
+        ] {
+            let source = format!(
+                "gen fn delayed() -> i64 {{ yield 1; }}
+                 #[resource] type Ticket {{ id: i64; }}
+                 impl Ticket {{ fn close(consume self) {{ sleep(1ms); }} }}
+                 fn make() -> Ticket {{ Ticket {{ id: 1 }} }}
+                 fn unused() {{ defer {{ {body} }} }}
+                 fn main() {{}}"
+            );
+            let program = parse_source(&source, "unused-defer.hew").unwrap();
+            let mut checker =
+                hew_types::Checker::new(hew_types::module_registry::ModuleRegistry::new(vec![]));
+            let tco = checker.check_program(&program);
+            assert!(tco.errors.is_empty(), "{:?}", tco.errors);
+            let result = Session::new(SessionTarget::native(), DiagnosticPolicy::default())
+                .lower_program(&program, &tco);
+            let Err(SessionError::Refusals(refusals)) = result else {
+                panic!("unused defer must be refused: {:?}", result.err());
+            };
+            let [refusal] = refusals.as_slice() else {
+                panic!("expected one refusal, got {refusals:?}");
+            };
+            assert_eq!(refusal.kind, hew_sir::SirOwnershipError::DeferredSuspend);
+            assert_eq!(&source[refusal.span.clone().unwrap()], step);
+        }
+    }
 
     fn complete_module() -> (hew_sir::LoweredModule, std::sync::Arc<hew_types::DefTable>) {
         let program = parse_source(

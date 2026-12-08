@@ -94,9 +94,6 @@ impl Checker {
             self.check_against(expr, span, &Ty::String);
         }
         if operation.consumes() {
-            if self.reject_borrowed_consumption(&receiver.0, &receiver.1) {
-                return Some(Ty::Error);
-            }
             self.mark_expr_moved(&receiver.0, &receiver.1);
         }
         self.actor_delivery_calls.insert(

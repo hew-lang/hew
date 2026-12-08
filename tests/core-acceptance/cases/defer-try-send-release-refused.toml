@@ -1,0 +1,12 @@
+[[case]]
+id = "defer-try-send-release-refused"
+intent = "A nonblocking send in a demanded generic defer can still suspend while releasing a refused payload."
+source = "cases/defer-try-send-release-refused.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 16
+column = 17

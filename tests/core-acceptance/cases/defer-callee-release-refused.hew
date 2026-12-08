@@ -1,0 +1,21 @@
+#[resource]
+type Token {
+    id: i64;
+}
+
+impl Token {
+    fn close(consume self) {
+        sleep(1ms);
+        println(self.id);
+    }
+}
+
+fn release<T>(consume _value: T) {}
+
+fn cleanup<T>(consume value: T) {
+    defer { release(value); }
+}
+
+fn main() {
+    cleanup(Token { id: 1 });
+}

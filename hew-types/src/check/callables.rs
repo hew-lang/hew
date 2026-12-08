@@ -309,62 +309,41 @@ impl Checker {
     /// Projected callable receivers already have a resolved type even when
     /// their field access was resolved directly rather than synthesized alone.
     fn record_typed_value_transfer(&mut self, expr: &Expr, span: &Span, ty: &Ty) {
-        if self.place_read_transfers_ownership(ty) || self.reads_resource_handle_field(expr) {
-            if !self.reject_borrowed_consumption(expr, span) {
-                self.mark_expr_moved(expr, span);
-            }
-            return;
-        }
-        let Some((root, path)) = self.expr_place(expr) else {
-            return;
-        };
-        if self.is_current_closure_capture(root) || !self.env.place_borrows_parameter(root, &path) {
-            return;
-        }
-        let parameters = self
-            .checking_signature()
-            .map_or_else(Vec::new, |signature| signature.type_params.clone());
-        if Self::ty_mentions_type_params(ty, &parameters) || ty.has_inference_var() {
-            self.record_generic_requirement(
-                super::types::GenericRequirementKind::BorrowedTransfer {
-                    root: root.to_string(),
-                },
-                ty,
-                span,
-            );
+        if self.place_read_transfers_ownership(ty) || self.close_receiver_handle_transfer(expr) {
+            self.mark_expr_moved(expr, span);
         }
     }
 
-    /// Index reads and `get` lend affine elements; aliases preserve the same
-    /// loan.
-    pub(super) fn collection_borrow_origin(&self, expr: &Expr, span: &Span) -> Option<Span> {
+    /// Aliases of affine loans keep the original owner in the binding flow.
+    pub(super) fn reads_affine_loan(&self, expr: &Expr, span: &Span) -> bool {
         let key = super::SpanKey::in_module(span, self.current_module_idx);
-        let ty = self.expr_types.get(&key).map(|ty| self.subst.resolve(ty))?;
-        if !self.place_read_transfers_ownership(&ty) {
-            return None;
+        if !self
+            .expr_types
+            .get(&key)
+            .is_some_and(|ty| self.place_read_transfers_ownership(&self.subst.resolve(ty)))
+        {
+            return false;
         }
         if self.borrowed_element_index_reads.contains(&key)
             || self.borrowed_element_option_reads.contains(&key)
         {
-            return Some(span.clone());
+            return true;
         }
-        let (root, path) = self.expr_place(expr)?;
-        let binding = self.env.lookup_ref(root)?;
-        if let Some(field) = path.first() {
-            if crate::ResolvedTy::from_ty(&self.subst.resolve(&binding.ty))
-                .is_ok_and(|ty| crate::actor_protocol::is_interceptor_view(&ty, field))
-            {
-                return Some(span.clone());
-            }
-        }
-        binding.collection_borrow.clone()
+        let Some((root, path)) = self.expr_place(expr) else {
+            return false;
+        };
+        let Some(binding) = self.env.lookup_ref(root) else {
+            return false;
+        };
+        !self.tracks_place_transfer(root, &path)
+            || path.first().is_some_and(|field| {
+                crate::ResolvedTy::from_ty(&self.subst.resolve(&binding.ty))
+                    .is_ok_and(|ty| crate::actor_protocol::is_interceptor_view(&ty, field))
+            })
     }
 
-    /// Bind a pattern against its scrutinee. A scrutinee that is a collection
-    /// loan lends the same loan to every binder that would otherwise own its
-    /// value: binding reads through the loan and takes nothing out of the
-    /// place, while a later consuming use of a binder is refused as a
-    /// consumption of the loan.
+    /// Bind a pattern against its scrutinee. A loan stays in its owner and
+    /// lends its contents to the binders, whose reads leave the owner intact.
     ///
     /// An enum held in a place is borrowed to test it: the pattern's own
     /// variant node takes the place only when it binds a payload by value.
@@ -374,35 +353,41 @@ impl Checker {
         ty: &Ty,
         is_mutable: bool,
         place: Option<(hew_parser::ast::Ident, crate::env::PlacePath)>,
-        loan: Option<Span>,
+        loan: bool,
     ) {
-        let place = if loan.is_some() { None } else { place };
         if place.is_some() && self.borrows_variant_place(ty) {
             self.mark_arm_reads(&pattern.0, &pattern.1, ScrutineeRead::Borrow);
         }
-        self.pattern_place = place;
+        let borrowed_place = place
+            .as_ref()
+            .is_some_and(|(root, path)| !self.owns_scrutinee_place(*root, path));
+        let before: std::collections::HashSet<_> = if loan || borrowed_place {
+            self.env
+                .current_scope_bindings()
+                .map(|(_, id)| id)
+                .collect()
+        } else {
+            std::collections::HashSet::new()
+        };
+        self.pattern_place = if loan || borrowed_place { None } else { place };
         self.bind_pattern(&pattern.0, ty, is_mutable, &pattern.1);
         self.pattern_place = None;
-        let Some(loan) = loan else {
+        if !loan && !borrowed_place {
             return;
-        };
-        let key = super::SpanKey::in_module(&pattern.1, self.current_module_idx);
-        for name in self
-            .pattern_bound_names
-            .get(&key)
-            .cloned()
-            .unwrap_or_default()
-        {
-            let owned = self
-                .env
-                .lookup_ref(Ident::new(&name))
-                .is_some_and(|binding| {
+        }
+        let loans: Vec<_> = self
+            .env
+            .current_scope_bindings()
+            .filter(|(_, id)| !before.contains(id))
+            .filter(|(_, id)| {
+                self.env.binding_by_id(*id).is_some_and(|binding| {
                     self.place_read_transfers_ownership(&self.subst.resolve(&binding.ty))
-                });
-            if owned {
-                self.env
-                    .set_collection_borrow(Ident::new(&name), Some(loan.clone()));
-            }
+                })
+            })
+            .map(|(name, _)| name)
+            .collect();
+        for name in loans {
+            self.env.set_borrowed_value(name, true);
         }
     }
 
@@ -414,13 +399,8 @@ impl Checker {
     /// test it (`bind_scrutinee_pattern`). A scrutinee read through a loan
     /// gives up nothing: a collection element, a borrowed parameter or
     /// receiver, an actor state field or a closure capture.
-    pub(super) fn record_scrutinee_take(
-        &mut self,
-        scrutinee: &Spanned<Expr>,
-        ty: &Ty,
-        loan: Option<&Span>,
-    ) {
-        if loan.is_some() {
+    pub(super) fn record_scrutinee_take(&mut self, scrutinee: &Spanned<Expr>, ty: &Ty, loan: bool) {
+        if loan {
             return;
         }
         let Some((root, path)) = self.expr_place(&scrutinee.0) else {
@@ -540,8 +520,8 @@ impl Checker {
         span: &Span,
     ) {
         if !self.place_read_transfers_ownership(ty)
-            || self.reject_borrowed_place_consumption(root, &path, span)
-            || self.reject_partial_place_consumption(root, &path, span)
+            || !self.tracks_place_transfer(root, &path)
+            || !self.tracks_partial_transfer(root, &path)
         {
             return;
         }
@@ -746,9 +726,7 @@ impl Checker {
                 },
             );
             if moving {
-                if !self.reject_borrowed_consumption(&Expr::Ident(Ident::new(&fact.name)), span) {
-                    self.move_binding(Ident::new(&fact.name), span);
-                }
+                self.mark_expr_moved(&Expr::Ident(Ident::new(&fact.name)), span);
             } else if fact.ty.has_inference_var() || snapshot == SnapshotSupport::CheckInstance {
                 self.record_owned_generic_requirement(
                     capture_owner,
@@ -940,110 +918,6 @@ impl Checker {
         );
     }
 
-    /// A generator frame OWNS what its body reads from the enclosing frame:
-    /// the capture record is heap-copied into the coro env and the generator
-    /// outlives the call that built it, so a captured value with no copy
-    /// operation has to be moved in. A borrowed parameter has nothing to move.
-    ///
-    /// Decide it here, where parameter ownership is decided, so the programmer
-    /// reads a span and a remedy instead of a SIR verification failure. The
-    /// remedy is `consume`, or - for a callable - the cloneable `fn[clone]`
-    /// spelling, both of which already lower.
-    ///
-    /// Generic captures need a declaration-level `Clone` promise so every
-    /// instantiation can acquire the frame's owner (spec §3.8.1).
-    pub(super) fn reject_borrowed_generator_capture(
-        &mut self,
-        root: hew_parser::ast::Ident,
-        span: &Span,
-    ) {
-        let Some(binding) = self.env.lookup_ref(root) else {
-            return;
-        };
-        let element_loan = binding.collection_borrow.clone();
-        let ty = self
-            .subst
-            .resolve(&binding.ty)
-            .materialize_literal_defaults();
-        if element_loan.is_none() && !self.env.place_borrows_parameter(root, &[]) {
-            return;
-        }
-        // A type parameter has no clone kind until it is substituted. One
-        // carrying `Clone` promises every instantiation a copy the frame can
-        // take; one without it promises nothing. Spec §3.8.1 puts that on the
-        // declaration, so refuse here and name the bound alongside `consume`.
-        if let Some(param) = Self::bare_param(&ty) {
-            if !self.param_carries_marker(param.id, MarkerTrait::Copy)
-                && !self.param_carries_marker(param.id, MarkerTrait::Clone)
-            {
-                let param = param.spelling;
-                self.report_error_with_suggestions(
-                    TypeErrorKind::OwnConsumeBorrowed,
-                    span,
-                    format!(
-                        "E_OWN_CONSUME_BORROWED: a generator owns its captures, so it needs a \
-                         copy of borrowed parameter `{root}`, but `{param}` has no `Clone` bound \
-                         and not every instantiation can supply one"
-                    ),
-                    vec![
-                        format!("declare the parameter `consume {root}: {param}` to move it into the generator"),
-                        format!("or bound the declaration `{param}: Clone` so the generator can copy it"),
-                    ],
-                );
-                return;
-            }
-        }
-        if self.parameter_clone_kind(&ty) != Some(crate::type_facts::CloneKind::None) {
-            return;
-        }
-        let rendered = ty.user_facing();
-        if let Some(origin) = element_loan {
-            self.report_error_with_note(
-                TypeErrorKind::OwnConsumeBorrowed,
-                span,
-                format!(
-                    "E_OWN_CONSUME_BORROWED: a generator owns its captures, so it cannot capture \
-                     borrowed collection element `{root}` of type `{rendered}`, which has no copy \
-                     operation"
-                ),
-                &origin,
-                "the collection retains this value's owner".to_string(),
-            );
-            return;
-        }
-        let mut suggestions = vec![format!(
-            "declare the parameter `consume {root}: {rendered}` to move it into the generator"
-        )];
-        if let Ty::Function {
-            capabilities,
-            params,
-            ret,
-        } = &ty
-        {
-            let cloneable = Ty::Function {
-                capabilities: CallableCapabilities {
-                    clone: true,
-                    ..*capabilities
-                },
-                params: params.clone(),
-                ret: ret.clone(),
-            };
-            suggestions.push(format!(
-                "or declare it `{root}: {}` so the generator can copy it",
-                cloneable.user_facing()
-            ));
-        }
-        self.report_error_with_suggestions(
-            TypeErrorKind::OwnConsumeBorrowed,
-            span,
-            format!(
-                "E_OWN_CONSUME_BORROWED: a generator owns its captures, so it cannot capture \
-                 borrowed parameter `{root}` of type `{rendered}`, which has no copy operation"
-            ),
-            suggestions,
-        );
-    }
-
     pub(super) fn capture_is_cloneable(&self, ty: &Ty) -> bool {
         self.capture_snapshot_support(ty) == SnapshotSupport::Proven
     }
@@ -1192,82 +1066,22 @@ impl Checker {
         })
     }
 
-    pub(super) fn reject_borrowed_consumption(&mut self, expr: &Expr, span: &Span) -> bool {
-        if matches!(expr, Expr::Index { .. } | Expr::FieldAccess { .. })
-            && self.collection_borrow_origin(expr, span).is_some()
-        {
-            self.report_error(
-                TypeErrorKind::OwnConsumeBorrowed,
-                span,
-                "E_OWN_CONSUME_BORROWED: cannot consume a borrowed projection".to_string(),
-            );
-            return true;
-        }
-        if let Expr::MethodCall { method, .. } = expr {
-            if self.collection_borrow_origin(expr, span).is_some() {
-                self.report_error_with_suggestions(
-                    TypeErrorKind::OwnConsumeBorrowed,
-                    span,
-                    format!(
-                        "E_OWN_CONSUME_BORROWED: `{}` lends a value its collection keeps, \
-                         and this use takes ownership of it",
-                        method.0
-                    ),
-                    vec![
-                        "move the value out with `remove`, or read it where the collection lends it"
-                            .to_string(),
-                    ],
-                );
-                return true;
-            }
-        }
-        let Some((root, path)) = self.expr_place(expr) else {
-            return false;
-        };
-        self.reject_borrowed_place_consumption(root, &path, span)
-    }
-
-    /// The same refusal keyed by the place itself, for consuming uses that
-    /// have no expression to name them - a pattern binder taking one field
-    /// out of the place it destructures.
-    pub(super) fn reject_borrowed_place_consumption(
-        &mut self,
+    /// Flow bookkeeping records a move only for an owning place. SIR decides
+    /// whether a use through a loan is legal after concrete substitution.
+    pub(super) fn tracks_place_transfer(
+        &self,
         root: hew_parser::ast::Ident,
         path: &[String],
-        span: &Span,
     ) -> bool {
-        if self.reject_prepared_task_access(root, path, span, TypeErrorKind::OwnConsumeBorrowed) {
-            return true;
-        }
-        if let Some(origin) = self
-            .env
-            .lookup_ref(root)
-            .and_then(|binding| binding.collection_borrow.clone())
-        {
-            self.report_error_with_note(
-                TypeErrorKind::OwnConsumeBorrowed,
-                span,
-                format!(
-                    "E_OWN_CONSUME_BORROWED: cannot consume borrowed collection element `{root}`"
-                ),
-                &origin,
-                "the collection retains this value's owner".to_string(),
-            );
-            return true;
-        }
-        // A closure environment capture follows its existing acquisition contract.
-        if self.is_current_closure_capture(root) || !self.env.place_borrows_parameter(root, path) {
-            return false;
-        }
-        let suggestion = if self.lambda_capture_depth.is_some() {
-            format!("cannot consume borrowed lambda parameter `{root}`; declare `consume {root}` or provide a consuming callable signature")
-        } else {
-            format!("declare the parameter `consume {root}: ...` before consuming it")
-        };
-        self.report_error_with_suggestions(TypeErrorKind::OwnConsumeBorrowed, span,
-            format!("E_OWN_CONSUME_BORROWED: cannot consume a value through borrowed parameter `{root}`"),
-            vec![suggestion]);
-        true
+        self.is_current_closure_capture(root)
+            || (!self.env.place_borrows_parameter(root, path)
+                && self.env.lookup_ref(root).is_some_and(|binding| {
+                    !(binding.borrowed_value
+                        || (binding.is_receiver()
+                            && !binding.is_mutable
+                            && binding.parameter_ownership
+                                == crate::env::ParameterOwnership::Borrow))
+                }))
     }
 
     pub(super) fn reject_prepared_task_access(

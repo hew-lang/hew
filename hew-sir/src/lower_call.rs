@@ -477,7 +477,8 @@ impl Builder<'_, '_> {
         let ty = self.ty(&expr.ty);
         self.service.require_type_facts(&ty)?;
         let affine = self.service.checked_facts.rows()[&TypeInstanceKey(ty)].clone
-            == hew_types::CloneKind::None;
+            == hew_types::CloneKind::None
+            || self.opaque_projection_owner(expr).is_some();
         let operand = if !later_arguments_are_stable && !affine {
             Ok(Operand {
                 value: lower_initial_value_transfer(
@@ -760,6 +761,14 @@ impl Builder<'_, '_> {
         &mut self,
         argument: &HirExpr,
     ) -> Result<ValueId, SirLoweringError> {
+        self.lower_consuming_value_inner(argument)
+            .map_err(|error| error.at_transfer(&argument.span))
+    }
+
+    fn lower_consuming_value_inner(
+        &mut self,
+        argument: &HirExpr,
+    ) -> Result<ValueId, SirLoweringError> {
         let value = if argument.intent == IntentKind::Discharge {
             // Closing a resource releases its existing obligation rather than
             // acquiring an ordinary value copy for a source call.
@@ -960,6 +969,7 @@ impl Builder<'_, '_> {
             hew_types::DynReceiver::BorrowMut => crate::BoundaryDecision::BorrowMut,
             hew_types::DynReceiver::Borrow => crate::BoundaryDecision::Borrow,
         };
+        let effect = layout_slot.effect;
         let value = if decision == crate::BoundaryDecision::Move {
             self.lower_consuming_value(receiver)?
         } else {
@@ -996,6 +1006,8 @@ impl Builder<'_, '_> {
                 },
                 slot: *slot,
                 method: *method,
+                effect,
+                site: Some(expr.site),
             },
             dispatch,
             lowered_args,
@@ -1887,6 +1899,11 @@ impl Builder<'_, '_> {
                     .insert((self.callable.id, id), key.clone());
             }
         }
+        self.current_site = match &callee {
+            PreparedCallee::Direct { site, .. } | PreparedCallee::Dyn { site, .. } => *site,
+            PreparedCallee::Indirect { site, .. } => Some(*site),
+        }
+        .or(self.current_site);
         self.set_terminator(
             callee.invoke(
                 id,
@@ -2226,6 +2243,7 @@ impl Builder<'_, '_> {
             } else {
                 self.lower_consuming_value(owner)?
             };
+            self.current_site = Some(expr.site);
             self.emit_destroy(value)?;
             return Ok(None);
         }
@@ -2474,6 +2492,9 @@ impl Builder<'_, '_> {
                 continue;
             }
             let arg = args[index];
+            if contract.arguments[index].effect == RuntimeArgumentEffect::Value {
+                self.require_projection_transfer(arg)?;
+            }
             let loan_floor = loans.len();
             let (value, decision) = if source_types[index] == parameter_types[index] {
                 match effect {
@@ -2756,6 +2777,7 @@ impl Builder<'_, '_> {
         }
 
         self.record_send_arguments_at(&expr.span, &lowered_args);
+        self.current_site = Some(expr.site);
         if semantic_result_ty == Some(ResolvedTy::Never) {
             if !contract.failures.is_empty() {
                 return Err(format!(
@@ -3173,6 +3195,12 @@ impl Builder<'_, '_> {
         let order = evaluation_sequence(evaluation_order, args.len());
         for (position, &index) in order.iter().enumerate() {
             let (arg, decision) = (&args[index], &decisions[index]);
+            if signature.params[index].ownership == hew_types::ParameterOwnership::Consume {
+                // A marker-free opaque handle is ABI-copyable even across a
+                // consuming extern boundary. Its enclosing resource may still
+                // be the sole owner of the handle.
+                self.require_projection_transfer(arg)?;
+            }
             let loan_floor = loans.len();
             let value = if *decision == crate::BoundaryDecision::Move {
                 self.lower_consuming_value(arg)?

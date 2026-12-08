@@ -41,6 +41,7 @@ impl Builder<'_, '_> {
         expression: &HirExpr,
         select: &HirSelect,
     ) -> Result<Option<ValueId>, SirLoweringError> {
+        self.require_task_boundary_outside_defer(&expression.span, "select")?;
         let outer_live = self.owned_live.clone();
         let has_calls = select.arms.iter().any(|arm| matches!(&arm.kind, HirSelectArmKind::Call { call } if matches!(call.kind, hew_hir::HirExprKind::Call { .. } | hew_hir::HirExprKind::CallTraitMethodStatic { .. } | hew_hir::HirExprKind::VarSelfMethodCall { .. } | hew_hir::HirExprKind::CallDynMethod { .. })));
         let call_scope = if has_calls {

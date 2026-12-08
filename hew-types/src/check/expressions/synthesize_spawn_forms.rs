@@ -535,8 +535,8 @@ impl Checker {
         }
 
         let scrutinee_place = self.expr_place(&scrutinee.0);
-        let scrutinee_loan = self.collection_borrow_origin(&scrutinee.0, &scrutinee.1);
-        self.record_scrutinee_take(scrutinee, scrutinee_ty, scrutinee_loan.as_ref());
+        let scrutinee_loan = self.reads_affine_loan(&scrutinee.0, &scrutinee.1);
+        self.record_scrutinee_take(scrutinee, scrutinee_ty, scrutinee_loan);
         // If the enclosing context supplies a concrete expected type (e.g. the
         // function's declared return type), pre-seed result_ty so every arm body
         // is checked with check_against rather than having the first arm's
@@ -580,7 +580,7 @@ impl Checker {
                 scrutinee_ty,
                 false,
                 scrutinee_place.clone(),
-                scrutinee_loan.clone(),
+                scrutinee_loan,
             );
             self.record_arm_resolution(&arm.pattern.0, &arm.pattern.1, scrutinee_ty);
             self.record_pattern_value_sources(&arm.pattern, scrutinee_ty, scrutinee);
@@ -767,9 +767,7 @@ impl Checker {
         for ((arm, source_ty), source) in arms.iter().zip(&source_tys).zip(&sources) {
             self.env.push_scope();
             self.env.restore_ownership(&entry);
-            if matches!(source, Some(super::CheckedSelectSource::TaskAwait { .. }))
-                && !self.reject_borrowed_consumption(&arm.source.0, &arm.source.1)
-            {
+            if matches!(source, Some(super::CheckedSelectSource::TaskAwait { .. })) {
                 self.mark_expr_moved(&arm.source.0, &arm.source.1);
             }
             self.bind_pattern(&arm.binding.0, source_ty, false, &arm.binding.1);

@@ -146,6 +146,17 @@ pub enum CleanupMode {
     Trap,
 }
 
+/// How cleanup releases contents in this body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReleaseDisposition {
+    /// Use the value's ordinary release contract.
+    Whole,
+    /// This is the exact authored record close. Release its remaining members.
+    Members,
+    /// This is the exact authored opaque close. Its contents must already be consumed.
+    MustConsume,
+}
+
 /// Whether one leaf of a cleanup's content partition holds a value there,
 /// decided by the same availability flow that admits the cleanup. A backend
 /// releases exactly what this says instead of testing every leaf at run time.
@@ -176,6 +187,8 @@ pub struct PlaceLifetimes {
     operations: BTreeMap<crate::OpId, CleanupMode>,
     /// Merged availability bits per content leaf at each cleanup site.
     contents: BTreeMap<crate::OpId, BTreeMap<crate::PlaceId, u8>>,
+    own_close: Option<(hew_types::ResolvedTy, ReleaseDisposition)>,
+    unconsumed_close: Option<crate::OpId>,
     reachable: BTreeSet<BlockId>,
     /// Existing owners, loans and initialized scalars after a yielded value transfers.
     generator_residency: BTreeMap<BlockId, BTreeSet<PlaceBase>>,
@@ -186,6 +199,8 @@ impl PlaceLifetimes {
         Self {
             operations: BTreeMap::new(),
             contents: BTreeMap::new(),
+            own_close: None,
+            unconsumed_close: None,
             reachable: BTreeSet::new(),
             generator_residency: BTreeMap::new(),
         }
@@ -225,6 +240,94 @@ impl PlaceLifetimes {
                 .collect()
         })
     }
+
+    /// Select the release for a cleanup source or one of its canonical leaves.
+    #[must_use]
+    pub fn release_disposition(&self, ty: &hew_types::ResolvedTy) -> ReleaseDisposition {
+        self.own_close
+            .as_ref()
+            .filter(|(receiver, _)| receiver == ty)
+            .map_or(ReleaseDisposition::Whole, |(_, release)| *release)
+    }
+
+    fn own_close_for(
+        function: &SemFunction,
+        resources: &BTreeMap<hew_types::ResolvedTy, crate::ResourceRelease>,
+    ) -> Option<(hew_types::ResolvedTy, ReleaseDisposition)> {
+        let receiver = function.params.first()?;
+        let disposition = match resources.get(&receiver.ty) {
+            Some(crate::ResourceRelease::RecordClose { close, .. })
+                if *close == function.callable =>
+            {
+                ReleaseDisposition::Members
+            }
+            Some(crate::ResourceRelease::OpaqueClose { close, .. })
+                if *close == function.callable =>
+            {
+                ReleaseDisposition::MustConsume
+            }
+            _ => return None,
+        };
+        Some((receiver.ty.clone(), disposition))
+    }
+
+    /// Certify exact-type cleanup sites after availability has converged.
+    fn certify_close(&mut self, function: &SemFunction) {
+        if self.unconsumed_close.is_some()
+            || !matches!(self.own_close, Some((_, ReleaseDisposition::MustConsume)))
+        {
+            return;
+        }
+        let value_types = function.value_types();
+        self.unconsumed_close = function
+            .blocks
+            .iter()
+            .flat_map(crate::SemBlock::operations)
+            .find(|op| {
+                self.visit_released_types(function, &value_types, op, |_, release| {
+                    release == ReleaseDisposition::MustConsume
+                })
+            })
+            .map(|op| op.id);
+    }
+
+    pub(crate) fn unconsumed_close(&self) -> Option<crate::OpId> {
+        self.unconsumed_close
+    }
+
+    /// Visit each type potentially held at a checked cleanup site and its
+    /// release disposition. A partition releases its live leaves separately.
+    /// Returns whether any visit returned true.
+    pub fn visit_released_types(
+        &self,
+        function: &SemFunction,
+        types: &BTreeMap<ValueId, &hew_types::ResolvedTy>,
+        op: &crate::SemOp,
+        mut visit: impl FnMut(&hew_types::ResolvedTy, ReleaseDisposition) -> bool,
+    ) -> bool {
+        if self.cleanup(op.id).is_none() {
+            return false;
+        }
+        let place_ty = |id: crate::PlaceId| {
+            crate::projection::declaration(&function.places, id).map(|place| &place.ty)
+        };
+        let mut release = |ty| visit(ty, self.release_disposition(ty));
+        if let Some(leaves) = self.contents.get(&op.id) {
+            let mut any = false;
+            for (&place, &state) in leaves {
+                any |= state & LIVE != 0 && place_ty(place).is_some_and(&mut release);
+            }
+            return any;
+        }
+        let ty = match &op.kind {
+            SemOpKind::DestroyValue { value } => types.get(&value.value).copied(),
+            SemOpKind::EndLifetime { place } | SemOpKind::StoreAssign { place, .. } => {
+                place_ty(*place)
+            }
+            _ => None,
+        };
+        ty.is_some_and(release)
+    }
 }
 
 /// Which release operations can run an authored `close`.
@@ -234,24 +337,8 @@ impl PlaceLifetimes {
 fn fault_releases(
     function: &SemFunction,
     release_may_fault: &dyn Fn(&hew_types::ResolvedTy) -> bool,
-) -> BTreeSet<crate::OpId> {
-    let mut types: BTreeMap<ValueId, hew_types::ResolvedTy> = BTreeMap::new();
-    for param in &function.params {
-        types.insert(param.value, param.ty.clone());
-    }
-    for block in &function.blocks {
-        for arg in &block.args {
-            types.insert(arg.value, arg.ty.clone());
-        }
-        for op in &block.ops {
-            for result in &op.results {
-                types.insert(result.id, result.ty.clone());
-            }
-        }
-        block.terminator.visit_results(|value| {
-            types.insert(value.id, value.ty.clone());
-        });
-    }
+) -> (BTreeSet<crate::OpId>, BTreeSet<crate::PlaceId>) {
+    let types = function.value_types();
     // One function releases the same few types many times over, and each
     // answer walks the type's whole published shape.
     let mut answers: std::collections::HashMap<hew_types::ResolvedTy, bool> =
@@ -266,12 +353,12 @@ fn fault_releases(
     };
     let mut releases = BTreeSet::new();
     for block in &function.blocks {
-        for op in &block.ops {
+        for op in block.operations() {
             let ty = match &op.kind {
                 SemOpKind::EndLifetime { place } | SemOpKind::StoreAssign { place, .. } => {
-                    function.places.get(place.0 as usize).map(|place| &place.ty)
+                    crate::projection::declaration(&function.places, *place).map(|place| &place.ty)
                 }
-                SemOpKind::DestroyValue { value } => types.get(&value.value),
+                SemOpKind::DestroyValue { value } => types.get(&value.value).copied(),
                 _ => None,
             };
             if ty.is_some_and(&mut may_fault) {
@@ -288,13 +375,18 @@ fn fault_releases(
                 .releases_receiver_contents()
                 .then_some(args)
                 .and_then(|args| args.first())
-                .and_then(|arg| types.get(&arg.operand.value));
+                .and_then(|arg| types.get(&arg.operand.value).copied());
             if receiver.is_some_and(&mut may_fault) {
                 releases.insert(*id);
             }
         }
     }
-    releases
+    let places = function
+        .places
+        .iter()
+        .filter_map(|place| may_fault(&place.ty).then_some(place.id))
+        .collect();
+    (releases, places)
 }
 
 pub(crate) struct Analysis {
@@ -304,6 +396,7 @@ pub(crate) struct Analysis {
 
 #[allow(
     clippy::too_many_lines,
+    clippy::too_many_arguments,
     reason = "keep availability convergence and final diagnostics together"
 )]
 pub(crate) fn verify(
@@ -313,6 +406,7 @@ pub(crate) fn verify(
     facts: &crate::ownership::TypeFactTable,
     shapes: &[crate::SemAggregateShape],
     cleanup_suffixes: BTreeMap<BlockId, usize>,
+    resources: &BTreeMap<hew_types::ResolvedTy, crate::ResourceRelease>,
     release_may_fault: &dyn Fn(&hew_types::ResolvedTy) -> bool,
 ) -> Analysis {
     let flow = Flow::new(
@@ -325,6 +419,11 @@ pub(crate) fn verify(
         release_may_fault,
     );
     let mut lifetimes = PlaceLifetimes::new();
+    lifetimes.own_close = PlaceLifetimes::own_close_for(function, resources);
+    let opaque_receiver = function.params.first().and_then(|receiver| {
+        (lifetimes.release_disposition(&receiver.ty) == ReleaseDisposition::MustConsume)
+            .then_some(receiver.value)
+    });
     if !flow.blocks.contains_key(&function.entry) {
         return Analysis {
             violations: Vec::new(),
@@ -385,7 +484,8 @@ pub(crate) fn verify(
             }
         }
     }
-    initial.linear_origins = super::linear::Origins::parameters(function, &flow.linear_values);
+    initial.linear_origins =
+        super::linear::Origins::parameters(function, &flow.linear_values, opaque_receiver);
     // Availability is joined only within one active/parked fault alternative.
     // Otherwise an absent saved return on the body-fault path would poison the
     // no-fault continuation, or a refinement could incorrectly invent a value.
@@ -440,6 +540,8 @@ pub(crate) fn verify(
     // Diagnose the fixed point, not a transient partial predecessor set.
     let mut violations = Vec::new();
     lifetimes.operations.clear();
+    lifetimes.contents.clear();
+    lifetimes.unconsumed_close = None;
     lifetimes.generator_residency.clear();
     lifetimes.reachable.extend(incoming.keys().copied());
     for (block, alternatives) in incoming {
@@ -458,6 +560,7 @@ pub(crate) fn verify(
             );
         }
     }
+    lifetimes.certify_close(function);
     Analysis {
         violations,
         lifetimes,
@@ -582,6 +685,7 @@ struct Flow<'a> {
     /// Releases that can run an authored `close`, so a fault may be owned
     /// after them and the enclosing cleanup must dispatch its outcome (D516).
     fault_releases: BTreeSet<crate::OpId>,
+    fault_release_places: BTreeSet<crate::PlaceId>,
     terminal_receiver: Option<ValueId>,
     linear_records: BTreeSet<crate::AggregateShapeId>,
     blocks: BTreeMap<BlockId, &'a crate::SemBlock>,
@@ -642,7 +746,7 @@ impl<'a> Flow<'a> {
         cleanup_suffixes: BTreeMap<BlockId, usize>,
         release_may_fault: &dyn Fn(&hew_types::ResolvedTy) -> bool,
     ) -> Self {
-        let fault_releases = fault_releases(function, release_may_fault);
+        let (fault_releases, fault_release_places) = fault_releases(function, release_may_fault);
         let mut values = BTreeSet::new();
         let mut scalars = BTreeSet::new();
         let has_yield = function.blocks.iter().any(|block| {
@@ -872,6 +976,7 @@ impl<'a> Flow<'a> {
         Self {
             defers: crate::defer::plan(function).unwrap_or_default(),
             fault_releases,
+            fault_release_places,
             terminal_receiver: function.terminal_receiver,
             linear_records: shapes
                 .iter()
@@ -1793,13 +1898,28 @@ impl<'a> Flow<'a> {
                     .or_insert(cleanup);
                 // The state here is still the one the cleanup sees: this runs
                 // before the operation's own effect on the partition.
-                if let Some(leaves) = self.cleanup_leaves(&op.kind) {
+                let leaves = self.cleanup_leaves(&op.kind);
+                if lifetimes.unconsumed_close.is_none()
+                    && origins.drops_opaque_receiver(&op.kind, self.projections)
+                {
+                    lifetimes.unconsumed_close = Some(op.id);
+                }
+                if let Some(leaves) = leaves {
                     let entry = lifetimes.contents.entry(op.id).or_default();
                     for leaf in leaves {
                         *entry.entry(*leaf).or_insert(0) |= state.places[self.place_indices[leaf]];
                     }
                 }
-                if self.fault_releases.contains(&op.id) {
+                let may_fault = leaves.map_or_else(
+                    || self.fault_releases.contains(&op.id),
+                    |leaves| {
+                        leaves.iter().any(|leaf| {
+                            state.places[self.place_indices[leaf]] & LIVE != 0
+                                && self.fault_release_places.contains(leaf)
+                        })
+                    },
+                );
+                if may_fault {
                     // The release runs an authored `close`, so from here the
                     // frame may own a fault. The enclosing cleanup dispatch
                     // decides whether source execution resumes (D516).
@@ -2557,7 +2677,7 @@ impl<'a> Flow<'a> {
     }
 }
 
-fn operation_consumes_operands(kind: &SemOpKind) -> bool {
+pub(crate) fn operation_consumes_operands(kind: &SemOpKind) -> bool {
     matches!(
         kind,
         SemOpKind::GeneratorMake { .. }
@@ -2598,6 +2718,7 @@ mod tests {
             &crate::ownership::TypeFactTable::new(),
             &[],
             super::cleanup_suffixes(function),
+            &std::collections::BTreeMap::new(),
             &|_| false,
         )
         .violations
@@ -2773,6 +2894,7 @@ mod tests {
             &rows,
             &[],
             super::cleanup_suffixes(&f),
+            &std::collections::BTreeMap::new(),
             release_may_fault,
         )
     }

@@ -206,7 +206,7 @@ fn reinit_binding(binding: &mut Binding, path: &[String], regions: usize) {
         .moved_places
         .retain(|moved| !path_extends(&moved.path, path));
     if path.is_empty() {
-        binding.collection_borrow = None;
+        binding.borrowed_value = false;
         binding.is_moved = false;
         binding.init_state = InitState::Assigned;
         binding.moved_at = None;
@@ -244,8 +244,8 @@ fn apply_binding_effect(binding: &mut Binding, effect: &BindingEffect, regions: 
             binding.value_candidates.join(candidates.clone());
         }
     }
-    if let BorrowEffect::Leaves(origin) = &effect.collection_borrow {
-        binding.collection_borrow.clone_from(origin);
+    if let Some(loan) = effect.borrowed_value {
+        binding.borrowed_value = loan;
     }
 }
 
@@ -350,8 +350,8 @@ pub struct Binding {
     /// Parameter places definitely replaced by private values on this path.
     /// An empty path denotes replacement of the whole parameter binding.
     pub parameter_replacements: Vec<PlacePath>,
-    /// A non-copy value loaned by a collection, rather than owned by this binding.
-    pub collection_borrow: Option<Span>,
+    /// The binding flow names a loan of a value with no independent copy.
+    pub borrowed_value: bool,
     /// Whether the value has been moved (e.g., sent to an actor)
     pub is_moved: bool,
     pub init_state: InitState,
@@ -501,8 +501,8 @@ pub struct OwnershipState {
     pub(crate) value_candidates: crate::check::IndirectCallCandidates,
     /// Parameter places definitely replaced by private values on this path.
     pub parameter_replacements: Vec<PlacePath>,
-    /// A non-copy value loaned by a collection, rather than owned by this binding.
-    pub collection_borrow: Option<Span>,
+    /// The binding flow names a loan of a value with no independent copy.
+    pub borrowed_value: bool,
     /// Whether the value has been moved on this path.
     pub is_moved: bool,
     pub init_state: InitState,
@@ -662,16 +662,7 @@ struct BindingEffect {
     moved_places: Vec<MovedPlace>,
     released_at: Option<Span>,
     value_candidates: Option<crate::check::IndirectCallCandidates>,
-    collection_borrow: BorrowEffect,
-}
-
-/// The collection borrow one deferred body leaves on one binding.
-#[derive(Debug, Default)]
-enum BorrowEffect {
-    #[default]
-    Unchanged,
-    /// The body leaves this borrow origin, or no borrow.
-    Leaves(Option<Span>),
+    borrowed_value: Option<bool>,
 }
 
 /// A deferred body's use that the state at an exit cannot satisfy.
@@ -1209,18 +1200,15 @@ impl TypeEnv {
                 released_at: binding.released_at.clone(),
                 value_candidates: (binding.value_candidates != entry.value_candidates)
                     .then(|| binding.value_candidates.clone()),
-                collection_borrow: if binding.collection_borrow == entry.collection_borrow {
-                    BorrowEffect::Unchanged
-                } else {
-                    BorrowEffect::Leaves(binding.collection_borrow.clone())
-                },
+                borrowed_value: (binding.borrowed_value != entry.borrowed_value)
+                    .then_some(binding.borrowed_value),
             };
             if !effect.reinit.is_empty()
                 || effect.moved
                 || !effect.moved_places.is_empty()
                 || effect.released_at.is_some()
                 || effect.value_candidates.is_some()
-                || matches!(effect.collection_borrow, BorrowEffect::Leaves(_))
+                || effect.borrowed_value.is_some()
             {
                 effects.push((binding.id, effect));
             }
@@ -1331,7 +1319,7 @@ impl TypeEnv {
                 is_mutable,
                 parameter_ownership: ParameterOwnership::Borrow,
                 parameter_replacements: Vec::new(),
-                collection_borrow: None,
+                borrowed_value: false,
                 is_moved: false,
                 init_state: InitState::Assigned,
                 moved_at: None,
@@ -1460,7 +1448,7 @@ impl TypeEnv {
                 is_mutable,
                 parameter_ownership: ParameterOwnership::Borrow,
                 parameter_replacements: Vec::new(),
-                collection_borrow: None,
+                borrowed_value: false,
                 is_moved: false,
                 init_state: InitState::Assigned,
                 moved_at: None,
@@ -1555,7 +1543,7 @@ impl TypeEnv {
                 is_mutable,
                 parameter_ownership: ParameterOwnership::Borrow,
                 parameter_replacements: Vec::new(),
-                collection_borrow: None,
+                borrowed_value: false,
                 is_moved: false,
                 init_state: InitState::Assigned,
                 moved_at: None,
@@ -1775,11 +1763,11 @@ impl TypeEnv {
         })
     }
 
-    /// Attach the initializer's collection loan to its lexical binding.
-    pub fn set_collection_borrow(&mut self, name: hew_parser::ast::Ident, origin: Option<Span>) {
+    /// Record whether the initializer names a loan for binding flow.
+    pub fn set_borrowed_value(&mut self, name: hew_parser::ast::Ident, loan: bool) {
         for scope in self.scopes.iter_mut().rev() {
             if let Some(binding) = scope.get_mut(&name) {
-                binding.collection_borrow = origin;
+                binding.borrowed_value = loan;
                 return;
             }
         }
@@ -1862,7 +1850,7 @@ impl TypeEnv {
                     OwnershipState {
                         value_candidates: binding.value_candidates.clone(),
                         parameter_replacements: binding.parameter_replacements.clone(),
-                        collection_borrow: binding.collection_borrow.clone(),
+                        borrowed_value: binding.borrowed_value,
                         is_moved: binding.is_moved,
                         init_state: binding.init_state,
                         moved_at: binding.moved_at.clone(),
@@ -1953,11 +1941,7 @@ impl TypeEnv {
                     &state.parameter_replacements,
                     &exit_state.parameter_replacements,
                 );
-                if state.collection_borrow.is_none() {
-                    state
-                        .collection_borrow
-                        .clone_from(&exit_state.collection_borrow);
-                }
+                state.borrowed_value |= exit_state.borrowed_value;
                 if exit_state.is_moved && !state.is_moved {
                     state.is_moved = true;
                     state.moved_at.clone_from(&exit_state.moved_at);
@@ -2025,9 +2009,7 @@ impl TypeEnv {
         binding
             .parameter_replacements
             .clone_from(&state.parameter_replacements);
-        binding
-            .collection_borrow
-            .clone_from(&state.collection_borrow);
+        binding.borrowed_value = state.borrowed_value;
         binding.is_moved = state.is_moved;
         binding.init_state = state.init_state;
         binding.moved_at.clone_from(&state.moved_at);

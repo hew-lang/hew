@@ -3578,11 +3578,11 @@ Untaken elements are released in their original index order. A `Clone` bound
 also permits copying element reads (§2.1.1).
 
 A copy-requiring operation on a value of a type parameter - `clone()`, `m[k]`,
-`get`, a range slice, an array repeat, a spread, or a generator frame taking
-its capture - is refused where it is written when that parameter carries no
-`Clone` bound (`E_ELEMENT_NO_COPY`, `E_OWN_CONSUME_BORROWED` for the frame).
-The declaration promises what every instantiation must supply, so the bound
-belongs to it.
+`get`, a range slice, an array repeat or a spread - is refused where it is
+written when that parameter carries no `Clone` bound (`E_ELEMENT_NO_COPY`).
+A generator needs an independent copy to capture a borrowed value. Each
+demanded instance whose borrowed capture cannot be copied is refused at the
+capture (`E_OWN_CONSUME_BORROWED`).
 
 Borrowed `get` returns an optional loan. Let-bound reads keep the source
 borrowed until their last permitted use. Loan ending is conservative across

@@ -29,7 +29,9 @@ a limitation from a program's own `exit(3)` runs `hew check` first.
 
 | Code                     | Channel    | Stage         | Meaning                                                                                                           |
 | ------------------------ | ---------- | ------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `E_OWN_CLOSE_RECEIVER`   | User       | `hew-sir`     | Opaque `close` body can finish without consuming its `consume self` receiver.                                     |
 | `E_OWN_CONSUME_BORROWED` | User       | `hew-sir`     | Consuming or moving a borrowed parameter, collection element, or non-owned place.                                 |
+| `InvalidOperation`       | User       | `hew-sir`     | Deferred cleanup body may suspend, ask, or run an `await` point.                                                  |
 | `E_OWN_GUARD_CONSUME`    | User       | `hew-sir`     | Consuming an owned value inside a match guard, where a failed guard would leave the binding empty.                |
 | `InvalidSend`            | User       | `hew-sir`     | Generator transfer retains a non-`Send` value across a suspension boundary.                                       |
 | `E_OWN_MUTATE_BORROWED`  | User       | `hew-sir`     | Mutating a borrowed parameter or place whose owner did not grant mutable access.                                  |
@@ -200,10 +202,8 @@ a limitation from a program's own `exit(3)` runs `hew check` first.
 | `ReturnTypeMismatch`                  | User       | Returned value type does not match the enclosing function's return type.                                               |
 | `UseAfterMove`                        | User       | Owned value was used after being moved.                                                                                |
 | `UseAfterConsume`                     | User       | Linear value was used after being consumed.                                                                            |
-| `E_OWN_CONSUME_BORROWED`              | User       | Consuming operation requires ownership of a borrowed parameter or element.                                             |
 | `E_INTERCEPT_ESCAPE`                  | User       | Actor interceptor `Call` or `Outcome` token escaped its protocol.                                                      |
 | `E_OWN_MUTATE_BORROWED`               | User       | Mutating a borrowed place requires an owned or mutable binding.                                                        |
-| `E_OWN_PARTIAL_CONSUME`               | User       | Partial move out of an owned aggregate is refused when the parent cannot split ownership.                              |
 | `E_RESOURCE_CLOSE_MUST_CONSUME`       | User       | `#[resource]` or `#[opaque]` `close` method must take `consume self`.                                                  |
 | `E_RESOURCE_MISSING_CLOSE`            | User       | `#[resource]` type has no inherent `close` method.                                                                     |
 | `E_RESOURCE_CLOSE_MUST_RETURN_UNIT`   | User       | `#[resource]` type's inherent `close` method declares a non-unit return type.                                          |
@@ -233,7 +233,6 @@ a limitation from a program's own `exit(3)` runs `hew check` first.
 | `E_LIMIT_SPECIALIZATION`              | Limitation | Polymorphic recursion or generic instantiation exceeded the finite hop, instance, or type-complexity budget.           |
 | `MachineExhaustivenessError`          | User       | State machine transition table does not handle every `(state, event)` pair.                                            |
 | `UnresolvedImport`                    | User       | Import path could not be resolved to a module or symbol.                                                               |
-| `BorrowedParamReturn`                 | User       | Returning a borrowed `Rc<T>` parameter without cloning would alias ownership.                                          |
 | `ForkBorrowCapture`                   | User       | `fork` body attempted to capture a borrowed function parameter.                                                        |
 | `BorrowTypeOutsideExternSignature`    | User       | Immutable foreign borrow view `&T` appeared outside an `extern` signature.                                             |
 | `OrPatternBindingMismatch`            | User       | Alternatives in an or-pattern do not bind the same set of variable names.                                              |

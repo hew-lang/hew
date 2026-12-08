@@ -1,11 +1,11 @@
 //! Callable fields preserve owning-call contracts and live sibling fields.
 
-use hew_hir::{lower_program_host_target, HirExprKind, HirItem, ResolutionCtx};
+use hew_hir::{lower_program_host_target, ResolutionCtx};
 use hew_sir::{
     lower_module_with_demand, verify_module, BoundaryDecision, LoweredModule, SemOpKind,
     SemTerminator, SirLoweringDemand, SirLoweringStatus,
 };
-use hew_types::{module_registry::ModuleRegistry, CallTarget, Checker};
+use hew_types::{module_registry::ModuleRegistry, Checker};
 
 fn lower(source: &str) -> LoweredModule {
     let parsed = hew_parser::parse(source);
@@ -138,76 +138,7 @@ fn temporary_record_and_tuple_fields_transfer_without_copying_siblings() {
 }
 
 fn assert_refused(source: &str, function: &str, code: &str) {
-    let parsed = hew_parser::parse(source);
-    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
-    let checked = Checker::new(ModuleRegistry::new(vec![])).check_program(&parsed.program);
-    assert!(
-        checked
-            .errors
-            .iter()
-            .any(|error| error.message.contains(code)),
-        "{source}: {:?}",
-        checked.errors
-    );
-
-    // Publish the exact once-field facts through an accepted borrowed argument.
-    // Then turn that argument into an indirect receiver without changing its
-    // type or aggregate descriptor. The refusal must be about ownership.
-    let read_source = format!(
-        "{} fn observe<T>(callback: T) -> i64 {{ 0 }}",
-        source
-            .replace("value.a()", "observe(value.a)")
-            .replace("value.0()", "observe(value.0)")
-    );
-    let parsed = hew_parser::parse(&read_source);
-    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
-    let checked = Checker::new(ModuleRegistry::new(vec![])).check_program(&parsed.program);
-    assert!(checked.errors.is_empty(), "{:?}", checked.errors);
-    let mut hir = lower_program_host_target(&parsed.program, &checked, &ResolutionCtx);
-    assert!(hir.diagnostics.is_empty(), "{:?}", hir.diagnostics);
-    let baseline =
-        lower_module_with_demand(&hir.module, &checked, SirLoweringDemand::EveryCallable);
-    assert!(
-        baseline
-            .statuses
-            .iter()
-            .any(|status| status.name == function
-                && matches!(status.status, SirLoweringStatus::Lowered)),
-        "{:?}",
-        baseline.statuses
-    );
-    assert!(
-        verify_module(&baseline.module).is_empty(),
-        "{:?}",
-        verify_module(&baseline.module)
-    );
-    let body = hir
-        .module
-        .items
-        .iter_mut()
-        .find_map(|item| match item {
-            HirItem::Function(body) if body.name == function => Some(body),
-            _ => None,
-        })
-        .expect("guard fixture function");
-    let tail = body.body.tail.as_mut().expect("projected call tail");
-    let HirExprKind::Call {
-        target,
-        callee,
-        args,
-        ..
-    } = &mut tail.kind
-    else {
-        panic!("guard fixture tail must be a call");
-    };
-    assert_eq!(args.len(), 1);
-    **callee = args.remove(0);
-    *target = CallTarget::IndirectFunctionValue;
-    assert!(matches!(
-        callee.kind,
-        HirExprKind::FieldAccess { .. } | HirExprKind::TupleIndex { .. }
-    ));
-    let lowered = lower_module_with_demand(&hir.module, &checked, SirLoweringDemand::EveryCallable);
+    let lowered = lower(source);
     assert!(lowered.statuses.iter().any(|status| {
         status.name == function && matches!(&status.status, SirLoweringStatus::Failed { reason, .. } if reason.to_string().contains(code))
     }), "{:?}", lowered.statuses);

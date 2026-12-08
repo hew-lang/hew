@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{ClosureId, SemClosure};
 
@@ -342,7 +342,8 @@ pub struct SemFunction {
 
 impl SemFunction {
     /// Types of the SSA definitions in this function, including edge results.
-    pub(crate) fn value_types(&self) -> BTreeMap<ValueId, &ResolvedTy> {
+    #[must_use]
+    pub fn value_types(&self) -> BTreeMap<ValueId, &ResolvedTy> {
         let mut types: BTreeMap<_, _> = self.params.iter().map(|p| (p.value, &p.ty)).collect();
         for block in &self.blocks {
             types.extend(block.args.iter().map(|arg| (arg.value, &arg.ty)));
@@ -662,6 +663,8 @@ pub struct SemVtableSlot {
     pub slot: u32,
     /// The trait method declaration this slot dispatches.
     pub method: hew_types::DefId,
+    /// Suspension capability declared by the trait, independent of the filler.
+    pub effect: hew_types::check::SlotEffect,
     /// The exact implementation this concrete type contributes.
     pub callee: CallableId,
     /// How the erased receiver crosses the dispatch boundary.
@@ -1065,6 +1068,30 @@ pub struct SemModule {
 }
 
 impl SemModule {
+    /// Exact Display bodies selected for a structural formatting operand.
+    ///
+    /// # Errors
+    /// The structural plan is missing for the operand or one of its members.
+    pub fn structural_format_callees(
+        &self,
+        ty: &ResolvedTy,
+    ) -> Result<BTreeSet<CallableId>, &'static str> {
+        let mut pending = vec![StructuralType::canonical(ty)];
+        let mut seen = BTreeSet::new();
+        let mut callees = BTreeSet::new();
+        while let Some(key) = pending.pop() {
+            if seen.insert(key.clone()) {
+                let selected = self
+                    .structural_display
+                    .get(&key)
+                    .ok_or("structural formatting has no checked display")?;
+                callees.extend(selected.display);
+                pending.extend(selected.members.iter().cloned());
+            }
+        }
+        Ok(callees)
+    }
+
     /// Look up a callable only when its identity agrees with the canonical
     /// table index.  This intentionally fails closed for malformed tables.
     #[must_use]
@@ -2272,6 +2299,7 @@ pub enum SemTerminator {
         receiver: BoundaryOperand,
         slot: u32,
         method: hew_types::DefId,
+        effect: hew_types::check::SlotEffect,
         signature: SemSignature,
         args: Vec<BoundaryOperand>,
         result: CallResult,

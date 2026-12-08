@@ -1,9 +1,11 @@
 //! Failures produced by semantic lowering, before a body can be published.
 
-/// A source ownership rule enforced by SIR's place and loan facts.
+/// A source rule enforced by SIR's ownership or effect analysis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SirOwnershipError {
+    CloseReceiver,
     ConsumeBorrowed,
+    DeferredSuspend,
     GuardConsume,
     InvalidGeneratorSend,
     MutateBorrowed,
@@ -17,7 +19,9 @@ pub enum SirOwnershipError {
 impl SirOwnershipError {
     /// Every SIR ownership refusal variant, in declaration order.
     pub const ALL: &'static [Self] = &[
+        Self::CloseReceiver,
         Self::ConsumeBorrowed,
+        Self::DeferredSuspend,
         Self::GuardConsume,
         Self::InvalidGeneratorSend,
         Self::MutateBorrowed,
@@ -31,7 +35,9 @@ impl SirOwnershipError {
     #[must_use]
     pub const fn code(self) -> &'static str {
         match self {
+            Self::CloseReceiver => "E_OWN_CLOSE_RECEIVER",
             Self::ConsumeBorrowed => "E_OWN_CONSUME_BORROWED",
+            Self::DeferredSuspend => "InvalidOperation",
             Self::GuardConsume => "E_OWN_GUARD_CONSUME",
             Self::InvalidGeneratorSend => "InvalidSend",
             Self::MutateBorrowed => "E_OWN_MUTATE_BORROWED",
@@ -47,8 +53,14 @@ impl SirOwnershipError {
     #[must_use]
     pub const fn doc_summary(self) -> &'static str {
         match self {
+            Self::CloseReceiver => {
+                "Opaque `close` body can finish without consuming its `consume self` receiver."
+            }
             Self::ConsumeBorrowed => {
                 "Consuming or moving a borrowed parameter, collection element, or non-owned place."
+            }
+            Self::DeferredSuspend => {
+                "Deferred cleanup body may suspend, ask, or run an `await` point."
             }
             Self::GuardConsume => {
                 "Consuming an owned value inside a match guard, where a failed guard would leave the binding empty."
@@ -131,6 +143,22 @@ impl SirLoweringError {
             }
         }
         self
+    }
+
+    /// A transfer refusal labels the operand. Other ownership diagnostics
+    /// keep the enclosing step's source point.
+    pub(crate) fn at_transfer(self, span: &hew_parser::ast::Span) -> Self {
+        if matches!(
+            self,
+            Self::Ownership {
+                kind: SirOwnershipError::ConsumeBorrowed | SirOwnershipError::PartialConsume,
+                ..
+            }
+        ) {
+            self.at(Some(span.clone()))
+        } else {
+            self
+        }
     }
 
     #[must_use]

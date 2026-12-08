@@ -1,6 +1,6 @@
 // Reject (CAP-11): a fn-valued call result can hide a capturing closure
 // environment before the value reaches a generator constructor.
-gen fn mapped(n: i64, f: fn(i64) -> i64) -> i64 {
+gen fn mapped(n: i64, consume f: fn(i64) -> i64) -> i64 {
     var i = 0;
     while i < n {
         yield f(i);

@@ -759,13 +759,18 @@ impl Checker {
             GenericRequirementKind::Eq if !Self::selected_eq_available(service, concrete) => {
                 if let Some(pending) = pending {
                     return Some(self.generic_structural_eq_instantiation_error(
-                        &requirement.ty, concrete, pending,
+                        &requirement.ty,
+                        concrete,
+                        pending,
                     ));
                 }
                 let error = TypeError::new(
                     TypeErrorKind::InvalidOperation,
                     span.clone(),
-                    format!("`{}` has no selected Eq implementation for equality comparison", concrete.user_facing()),
+                    format!(
+                        "`{}` has no selected Eq implementation for equality comparison",
+                        concrete.user_facing()
+                    ),
                 );
                 match Self::component_without_eq(service, concrete) {
                     Some(component) => {
@@ -782,25 +787,22 @@ impl Checker {
                     None => error,
                 }
             }
-            GenericRequirementKind::BorrowedTransfer { root }
-                if self.place_read_transfers_ownership(concrete) =>
+            GenericRequirementKind::CaptureSnapshot { root, method }
+                if !self.capture_is_cloneable(concrete) =>
             {
-                TypeError::new(
-                    TypeErrorKind::OwnConsumeBorrowed,
-                    span.clone(),
-                    format!(
-                        "E_OWN_CONSUME_BORROWED: cannot consume `{}` through borrowed parameter `{root}` in this instantiation",
-                        concrete.user_facing(),
-                    ),
-                ).with_suggestion(format!(
-                    "declare the parameter `consume {root}: ...` before consuming it"
-                ))
-            }
-            GenericRequirementKind::CaptureSnapshot { root, method } if !self.capture_is_cloneable(concrete) => {
-                if let Some((method, owner)) = method.and_then(|method| Some((method, self.actor_method_owner(method)?))) {
-                    self.actor_method_refusal_error(method, owner, span, crate::error::ActorMethodRefusal::SnapshotUnavailable { field: root.clone() })
+                if let Some((method, owner)) =
+                    method.and_then(|method| Some((method, self.actor_method_owner(method)?)))
+                {
+                    self.actor_method_refusal_error(
+                        method,
+                        owner,
+                        span,
+                        crate::error::ActorMethodRefusal::SnapshotUnavailable {
+                            field: root.clone(),
+                        },
+                    )
                 } else {
-                TypeError::new(TypeErrorKind::ClosureExplicitMoveRequired { name: root.clone(), ty: concrete.user_facing().to_string() }, span.clone(),
+                    TypeError::new(TypeErrorKind::ClosureExplicitMoveRequired { name: root.clone(), ty: concrete.user_facing().to_string() }, span.clone(),
                     format!("capture `{root}` has no independent snapshot operation; use `move` to transfer it into the closure"))
                 }
             }
@@ -809,13 +811,19 @@ impl Checker {
                 match pending {
                     Some(_) => error.with_note_source(
                         requirement.span.clone(),
-                        format!("this call passes `{}` to `{}` here", concrete.user_facing(), operand.callee),
+                        format!(
+                            "this call passes `{}` to `{}` here",
+                            concrete.user_facing(),
+                            operand.callee
+                        ),
                         requirement.source_module.clone(),
                     ),
                     None => error,
                 }
             }
-            GenericRequirementKind::Eq | GenericRequirementKind::BorrowedTransfer { .. } | GenericRequirementKind::CaptureSnapshot { .. } | GenericRequirementKind::ResourceClose => return None,
+            GenericRequirementKind::Eq
+            | GenericRequirementKind::CaptureSnapshot { .. }
+            | GenericRequirementKind::ResourceClose => return None,
         };
         error.source_module.clone_from(module);
         Some(error)
@@ -976,9 +984,6 @@ impl Checker {
                             };
                             match requirement.kind {
                                 GenericRequirementKind::Eq => true,
-                                GenericRequirementKind::BorrowedTransfer { .. } => {
-                                    self.place_read_transfers_ownership(&concrete)
-                                }
                                 GenericRequirementKind::CaptureSnapshot { .. } => {
                                     !self.capture_is_cloneable(&concrete)
                                 }

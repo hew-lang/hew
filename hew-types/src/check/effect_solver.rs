@@ -727,34 +727,16 @@ impl<'a> EffectSolver<'a> {
 
     pub(super) fn invocation(&mut self, site: &EffectCallSite, invocation: &Invocation) -> bool {
         let mut dependencies = Dependencies::default();
-        let mut check = |types: &Actuals| {
-            self.invocation_dependencies(
-                site,
-                invocation,
-                Application {
-                    types,
-                    values: 0,
-                    unknown: false,
-                },
-                &mut dependencies,
-            );
-        };
-        check(&Actuals::new());
-        // Each instance must satisfy a defer even when the generic template
-        // alone cannot identify the callee or the value being released.
-        if invocation.deferred {
-            if let Some(owner) = &invocation.owner {
-                for (types, _) in self.checker.effect_construction_contexts(
-                    owner,
-                    self.graph,
-                    &mut HashSet::new(),
-                ) {
-                    if !types.is_empty() {
-                        check(&types);
-                    }
-                }
-            }
-        }
+        self.invocation_dependencies(
+            site,
+            invocation,
+            Application {
+                types: &Actuals::new(),
+                values: 0,
+                unknown: false,
+            },
+            &mut dependencies,
+        );
         let ids: Vec<_> = dependencies
             .bodies
             .into_iter()

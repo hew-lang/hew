@@ -92,6 +92,7 @@ impl Checker {
             // marking them moved here would suppress parameter cleanup effects.
             if matches!(body, effects::EffectBody::GeneratorBlock(_))
                 && capture.acquisition == crate::ClosureCaptureAcquisition::Move
+                && self.tracks_place_transfer(hew_parser::ast::Ident::new(&capture.name), &[])
             {
                 self.env.note_use_by_id(
                     capture.binding_id,

@@ -21,13 +21,7 @@ fn method_cleanup_uses_its_own_type_arguments_after_the_receiver() {
         }
     ";
     let output = check_source(source);
-    let [error] = output.errors.as_slice() else {
-        panic!("{:?}", output.errors)
-    };
-    assert_eq!(
-        &source[error.span.clone()],
-        "fast.discard(Waiter { index: 1 })"
-    );
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
     for (call, effect) in [
         ("slow.discard(3)", SuspensionEffect::Never),
         (
@@ -180,24 +174,6 @@ fn deferred_pure_scopes_inherit_contents_without_admitting_suspension() {
             )),
         Some(&SuspensionEffect::Never)
     );
-    for body in [
-        "scope { sleep(1ms); }",
-        "scope { sleep(1ms); }",
-        "scope { let child = fork { 1 }; }",
-        "scope { let child = fork pure(); }",
-        "scope { work(); }",
-        "scope within 1ms { pure(); }",
-    ] {
-        let output = check_source(&format!("fn pure() -> i64 {{ 1 }} fn work() {{ sleep(1ms); }} fn main() {{ defer {{ {body}; }} }}"));
-        assert!(
-            output
-                .errors
-                .iter()
-                .any(|error| error.message.contains("a deferred body cannot")),
-            "{body}: {:?}",
-            output.errors
-        );
-    }
 }
 
 #[test]
@@ -254,15 +230,9 @@ fn main() {
 }
 
 #[test]
-fn deferred_generator_iteration_cannot_suspend() {
+fn deferred_generator_iteration_reaches_semantic_effect_checking() {
     let output = check_source("gen fn delayed() -> i64 { sleep(1ms); yield 1; } fn main() { defer { for value in delayed() { println(value); } } }");
-    assert!(
-        output.errors.iter().any(|error| error
-            .message
-            .contains("a deferred body cannot suspend while advancing a generator")),
-        "{:?}",
-        output.errors
-    );
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
 }
 
 #[test]
@@ -408,7 +378,6 @@ fn fork_task_boundary_moves_nominal_resources_and_rejects_borrowed_views() {
             && fact.acquisition == crate::ClosureCaptureAcquisition::Move
             && fact.is_send));
     for (source, expected) in [
-        ("#[resource]\ntype Socket {\n    fd: i64;\n}\n\nfn read(socket: Socket) -> i64 {\n    socket.fd\n}\n\nfn launch(socket: Socket) {\n    let child = fork read(socket);\n}\n\nfn main() {}\n", crate::error::TypeErrorKind::OwnConsumeBorrowed),
         ("#[resource]\ntype Socket {\n    fd: i64;\n}\n\nfn read(socket: Socket) -> i64 {\n    socket.fd\n}\n\nfn main() {\n    let socket = Socket { fd: 1 };\n    let child = fork read(socket);\n    println(socket.fd);\n}\n", crate::error::TypeErrorKind::UseAfterMove),
         ("extern \"C\" { fn get() -> &i64; fn read(value: &i64) -> i64; } fn main() { unsafe { let view = get(); let child = fork read(view); } }", crate::error::TypeErrorKind::InvalidSend),
     ] {
@@ -547,7 +516,7 @@ fn select_preparation_rejects_changing_an_already_borrowed_task() {
         ),
         (
             "let value = await task;",
-            crate::error::TypeErrorKind::OwnConsumeBorrowed,
+            crate::error::TypeErrorKind::OwnMutateBorrowed,
         ),
     ] {
         let output = check_source(&format!(
@@ -645,20 +614,6 @@ fn fork_promotes_borrowed_value_parameters_into_owning_captures() {
             && capture.acquisition == crate::ClosureCaptureAcquisition::Snapshot));
     let output = check_source("type Label {\n    value: string;\n}\n\nfn launch(data: bytes, label: Label) {\n    let task = fork {\n        println(label.value);\n        data\n    };\n    println(label.value);\n    let retained = data;\n}\n\nfn main() {}\n");
     assert!(output.errors.is_empty(), "{:?}", output.errors);
-}
-
-#[test]
-fn fork_cannot_promote_an_affine_borrow() {
-    let output = check_source("#[resource] type Socket {} impl Socket { fn close(consume self) {} } fn launch(socket: Socket) { let task = fork { socket.close(); }; } fn main() {}");
-    assert!(
-        output.errors.iter().any(|error| matches!(
-            error.kind,
-            crate::error::TypeErrorKind::OwnConsumeBorrowed
-                | crate::error::TypeErrorKind::ForkBorrowCapture { .. }
-        )),
-        "{:?}",
-        output.errors
-    );
 }
 
 #[test]
@@ -1259,15 +1214,9 @@ fn suspending_callable_types_do_not_coerce_into_plain_ones() {
 }
 
 #[test]
-fn deferred_bodies_reject_the_suspending_call() {
+fn deferred_calls_keep_their_checked_signature() {
     let source = "fn work() { sleep(1ms); } fn main() { defer { work(); } }";
-    let output = check_source(source);
-    assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
-    assert_eq!(
-        output.errors[0].kind,
-        crate::error::TypeErrorKind::InvalidOperation
-    );
-    assert_eq!(&source[output.errors[0].span.clone()], "work()");
+    assert_call_effect(source, "work()", SuspensionEffect::MaySuspend);
 }
 
 #[test]
@@ -1425,16 +1374,9 @@ fn dyn_slot_effect_follows_the_trait_method_declaration() {
     let source = "enum E { Bad; }\nimpl Display for E { fn fmt(self) -> string { \"Bad\" } }\nimpl Error for E {}\nfn run(e: dyn Error) { defer { println(e.fmt()); } println(\"body\"); }\nfn main() { let e: dyn Error = E.Bad; run(e); }\n";
     assert_call_effect(source, "e.fmt()", SuspensionEffect::Never);
 
-    // A `fn[suspends]` slot may suspend, so a deferred dispatch is refused.
+    // SIR receives the slot's declared effect even when the filler is pure.
     let suspends = DYN_TICKER.replace("fn tick(self) -> i64;", "fn[suspends] tick(self) -> i64;");
-    let output = check_source(&suspends);
-    assert!(
-        output.errors.iter().any(|error| error
-            .message
-            .contains("a deferred body cannot suspend: `tick(...)`")),
-        "{:?}",
-        output.errors
-    );
+    assert_call_effect(&suspends, "t.tick()", SuspensionEffect::MaySuspend);
 }
 
 #[test]

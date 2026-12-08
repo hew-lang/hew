@@ -1350,12 +1350,6 @@ impl Checker {
         let prev_function = self.current_function.take();
         self.current_function = Some(fn_name.to_string());
         self.env.push_scope();
-        // Scratch map of per-pattern bound names is function-local: the
-        // borrowed-affine escape scanner (`warn_affine_param_escape`, run at
-        // the end of this same call) consumes only this function's pattern spans. Clear so
-        // it never accumulates across the whole program.
-        self.pattern_bound_names.clear();
-
         // If inside an actor, push a separate scope for parameters so
         // shadowing checks detect collisions with actor field names.
         let in_actor = !self.current_actor_fields.is_empty();
@@ -1458,12 +1452,6 @@ impl Checker {
                     .map_or(fd.decl_span.clone(), |(_, s)| s.clone())),
             );
         }
-
-        // Borrowed affine parameters must be cloned before they escape.
-        if !fd.is_generator {
-            self.warn_affine_param_escape(fd);
-        }
-        self.reject_owned_handle_field_accessors(fd);
 
         // Diagnostic-only stack-allocation hint pass — runs unconditionally on
         // every function/actor body. Output is consumed by the CLI's

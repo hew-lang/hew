@@ -1463,28 +1463,8 @@ impl FunctionLowerer<'_> {
         })
     }
 
-    /// The release this body *is*, when the body being lowered is the exact
-    /// `close` that releases `ty`. Selecting that release again would re-enter
-    /// `close`.
-    pub(super) fn own_close_body_of(&self, ty: &ResolvedTy) -> Option<&hew_sir::ResourceRelease> {
-        let release = self.module.resources.get(ty)?;
-        let close = match release {
-            hew_sir::ResourceRelease::RecordClose { close, .. }
-            | hew_sir::ResourceRelease::OpaqueClose { close, .. } => *close,
-            _ => return None,
-        };
-        (close == self.function.callable).then_some(release)
-    }
-
     pub(crate) fn destroy_action(&self, ty: &ResolvedTy) -> Result<DestroyAction, PhysicalError> {
-        // A record resource's members drop directly inside its own close. An
-        // authored opaque handle has no members and no release but the close
-        // already running; `cleanup_recipe` proves no cleanup site in that
-        // body still holds one, so the ordinary recipe below never runs there.
-        if matches!(
-            self.own_close_body_of(ty),
-            Some(hew_sir::ResourceRelease::RecordClose { .. })
-        ) {
+        if self.lifetimes.release_disposition(ty) == hew_sir::ReleaseDisposition::Members {
             return self
                 .glue_ids
                 .aggregates
@@ -1493,7 +1473,7 @@ impl FunctionLowerer<'_> {
                 .map(DestroyAction::Aggregate)
                 .ok_or_else(|| {
                     PhysicalError::new(format!(
-                        "record resource `{}` has no member glue for its own close body",
+                        "SIR member-wise release of `{}` has no physical aggregate glue",
                         ty.user_facing()
                     ))
                 });

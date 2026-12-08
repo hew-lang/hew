@@ -1081,14 +1081,9 @@ fn machine_state_phantom_generic_resource_arg_is_admitted() {
     );
 }
 
-/// D528: an `#[opaque]` handle a `#[resource]` holds is released by that
-/// resource's `close`, so reading it out by value anywhere else would leave
-/// two owners of one handle - whether it is a direct field, sits in a plain
-/// record below the resource or inside an `Option`. `close` may read it, FFI
-/// calls borrow it, and the suggestion names the destructure that hands it out
-/// without `close`.
+// Borrowing reads and whole destructures stay available for a D528 wrapper.
 #[test]
-fn resource_handle_field_is_affine_outside_close() {
+fn resource_handle_fields_allow_borrows_and_whole_destructures() {
     let prelude = r#"#[opaque]
 type Dq {
 }
@@ -1114,68 +1109,6 @@ type Value {
         unsafe { hew_deque_free(self.inner.a) };
         if let .Some(h) = self.spare { unsafe { hew_deque_free(h) }; }
     }";
-    for (method, place, destructure) in [
-        (
-            "fn release(consume self) -> Dq { self.handle }",
-            "self.handle",
-            "let Value { handle } = self; handle",
-        ),
-        (
-            "fn peek(self) -> Dq { self.handle }",
-            "self.handle",
-            "let Value { handle } = self; handle",
-        ),
-        (
-            "fn bind(self) -> i64 { let h = self.handle; 1 }",
-            "self.handle",
-            "let Value { handle } = self; handle",
-        ),
-        (
-            "fn wrap(self) -> Pair { Pair { a: self.handle } }",
-            "self.handle",
-            "let Value { handle } = self; handle",
-        ),
-        (
-            "fn free(self) { unsafe { hew_deque_free(self.handle) }; }",
-            "self.handle",
-            "let Value { handle } = self; handle",
-        ),
-        (
-            "fn nested(self) -> Dq { self.inner.a }",
-            "self.inner.a",
-            "let Value { inner } = self; inner.a",
-        ),
-        (
-            "fn record(self) -> Pair { self.inner }",
-            "self.inner",
-            "let Value { inner } = self; inner",
-        ),
-        (
-            "fn optional(self) -> Option<Dq> { self.spare }",
-            "self.spare",
-            "let Value { spare } = self; spare",
-        ),
-    ] {
-        let output = check_source(&format!("{prelude} impl Value {{ {close} {method} }}"));
-        let refusals: Vec<_> = output
-            .errors
-            .iter()
-            .filter(|error| error.kind == TypeErrorKind::OwnPartialConsume)
-            .collect();
-        assert_eq!(refusals.len(), 1, "{method}: {:#?}", output.errors);
-        assert!(
-            refusals[0]
-                .message
-                .contains(&format!("cannot read `{place}` by value: `Value` releases"))
-                && refusals[0]
-                    .suggestions
-                    .iter()
-                    .any(|hint| hint.contains(&format!("`{destructure}`"))),
-            "{method}: {:#?}",
-            refusals[0]
-        );
-    }
-
     let accepted = check_source(&format!(
         "{prelude} impl Value {{
             {close}
@@ -1193,6 +1126,33 @@ type Value {
         fn plain(p: Pair) -> Dq {{ p.a }}"
     ));
     assert!(accepted.errors.is_empty(), "{:#?}", accepted.errors);
+}
+
+#[test]
+fn close_cannot_dispose_of_the_same_raw_field_twice() {
+    let output = check_source(
+        r#"
+        #[opaque]
+        type Handle {}
+        extern "C" { fn hew_deque_free(consume handle: Handle); }
+        #[resource]
+        type Owner { handle: Handle; }
+        impl Owner {
+            fn close(consume self) {
+                unsafe { hew_deque_free(self.handle); }
+                unsafe { hew_deque_free(self.handle); }
+            }
+        }
+        "#,
+    );
+    assert!(
+        output
+            .errors
+            .iter()
+            .any(|error| matches!(error.kind, TypeErrorKind::UseAfterMove)),
+        "{:#?}",
+        output.errors
+    );
 }
 
 fn import_spellings(path: &hew_parser::ast::Path) -> Vec<String> {

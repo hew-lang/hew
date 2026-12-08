@@ -1,10 +1,9 @@
 use crate::common;
 
 use common::typecheck;
-use hew_types::error::TypeErrorKind;
 
 #[test]
-fn handle_wrapper_accessor_returning_raw_field_is_rejected() {
+fn handle_wrapper_field_types_are_available_to_sir() {
     let output = typecheck(
         "import std.text.regex;\n\ntype PatternWrapper {\n    pattern: regex.Pattern;\n}\n\nimpl PatternWrapper {\n    fn pattern(self) -> regex.Pattern {\n        self.pattern\n    }\n}\n",
     );
@@ -20,17 +19,7 @@ fn handle_wrapper_accessor_returning_raw_field_is_rejected() {
         "expected PatternWrapper to be marked handle-bearing, got: {:#?}",
         output.handle_bearing_structs
     );
-    assert!(
-        output.errors.iter().any(|error| {
-            error.kind == TypeErrorKind::InvalidOperation
-                && error
-                    .message
-                    .contains("exposes owned handle field `pattern`")
-                && error.message.contains("double-free")
-        }),
-        "expected owned-handle accessor rejection, got: {:#?}",
-        output.errors
-    );
+    assert!(output.errors.is_empty(), "{:#?}", output.errors);
 }
 
 #[test]

@@ -98,6 +98,7 @@ impl LowerCtx<'_> {
         captures.push(HirClosureCapture {
             binding: binding.id,
             name: binding.name.clone(),
+            use_span: binding.span.clone(),
             ty: binding.ty.clone(),
             // These are fresh owning compiler temporaries. Their sole owner
             // moves into the child; source copies happened at initialization.

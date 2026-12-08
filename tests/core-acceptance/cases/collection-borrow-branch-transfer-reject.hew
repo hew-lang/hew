@@ -7,7 +7,7 @@ impl Token {
     fn close(consume self) {}
 }
 
-fn selected(left: bool) -> Token {
+fn _selected(left: bool) -> Token {
     var tokens: Vec<Token> = Vec.new();
     tokens.push(Token { id: 1 });
     var value = tokens[0];

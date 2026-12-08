@@ -840,6 +840,8 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             if self.target_ty(target)? != ty {
                 return Err("closure acquisition changes its captured binding type".into());
             }
+            let cloneable = self.service.checked_facts.rows()[&TypeInstanceKey(ty.clone())].clone
+                != hew_types::CloneKind::None;
             let value = match target {
                 BindingTarget::Place(place) => {
                     if take {
@@ -863,6 +865,17 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                     if take && self.value_own_kind(source) == Some(OwnKind::Owned) {
                         source
                     } else if owned {
+                        if !cloneable && self.value_own_kind(source) == Some(OwnKind::Guaranteed) {
+                            return Err(SirLoweringError::Ownership {
+                                kind: SirOwnershipError::ConsumeBorrowed,
+                                message: format!(
+                                    "capture `{}` is borrowed and has no independent copy; transfer an owned value into the environment",
+                                    capture.name,
+                                ),
+                                span: Some(capture.use_span.clone()),
+                                step: None,
+                            });
+                        }
                         self.emit_typed(
                             provenance,
                             &ty,
@@ -1149,7 +1162,9 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             kind: SemOpKind::DestroyValue {
                 value: Operand { value },
             },
-            provenance: Provenance::Synthesized,
+            provenance: self
+                .current_site
+                .map_or(Provenance::Synthesized, Provenance::Site),
         })?;
         self.ops += 1;
         self.owned_live.remove(&value);
@@ -1295,7 +1310,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
 
     /// Every predecessor of a join must expose the same declarations and live
     /// temporaries.
-    fn check_join_predecessors(states: &[ControlState]) -> Result<(), SirLoweringError> {
+    fn check_join_predecessors(&self, states: &[ControlState]) -> Result<(), SirLoweringError> {
         let first = &states[0];
         let keys = first.bindings.keys().copied().collect::<BTreeSet<_>>();
         if states.iter().any(|state| {
@@ -1328,6 +1343,21 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                     .iter()
                     .any(|state| state.bindings[binding] != first.bindings[binding])
             {
+                if states.iter().any(|state| {
+                    matches!(state.bindings[binding], BindingTarget::Value(value)
+                        if self.value_own_kind(value) == Some(OwnKind::Guaranteed))
+                }) {
+                    let declaration = &self.source_bindings[first.binding_declarations[binding]];
+                    return Err(SirLoweringError::Ownership {
+                        kind: SirOwnershipError::ConsumeBorrowed,
+                        message: format!(
+                            "`{}` remains borrowed on an incoming path; assign its owning replacement on every path that reaches the join",
+                            declaration.name,
+                        ),
+                        span: Some(declaration.span.clone()),
+                        step: None,
+                    });
+                }
                 return Err("lexical place identity changed across a control-flow edge".into());
             }
         }
@@ -1346,7 +1376,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         if edge_args.len() != states.len() {
             return Err("control-flow join has inconsistent edge metadata".into());
         }
-        Self::check_join_predecessors(&states)?;
+        self.check_join_predecessors(&states)?;
         let seats = super::deferred::SeatState::meet(
             &states
                 .iter()

@@ -14,5 +14,5 @@ column = 5
 [[case.expected.diagnostics]]
 code = "E_OWN_CONSUME_BORROWED"
 severity = "error"
-line = 21
+line = 25
 column = 5

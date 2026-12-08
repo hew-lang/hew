@@ -1,6 +1,6 @@
 [[case]]
 id = "gen_fn_unbounded_param_capture"
-intent = "Reject: a generator frame needs a copy of a borrowed parameter whose type parameter carries no `Clone` bound."
+intent = "This concrete generator instance needs an independent copy of its borrowed affine parameter."
 source = "../vertical-slice/reject/gen_fn_unbounded_param_capture.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
@@ -8,5 +8,5 @@ kind = "reject"
 
 [[case.expected.diagnostics]]
 code = "E_OWN_CONSUME_BORROWED"
-line = 9
-column = 15
+line = 12
+column = 11

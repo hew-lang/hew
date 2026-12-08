@@ -548,13 +548,12 @@ impl Checker {
     ) -> Option<Ty> {
         let iterator = self.lang_trait(crate::LangItem::Iterator)?;
         let into_iterator = self.lang_trait(crate::LangItem::IntoIterator)?;
-        let deferred = self.deferred_body.is_some();
         let item_type = if self.width_dependent_receiver(receiver, "into_iter")
             || self.width_dependent_receiver(receiver, "next")
         {
             self.defer_numeric_iteration(receiver, iterator, into_iterator, span)?
         } else {
-            self.record_iterator_plan(receiver, iterator, into_iterator, span, deferred)?
+            self.record_iterator_plan(receiver, iterator, into_iterator, span)?
         };
         let candidates = self.callable_candidates_for_expr(&iterable.0, &iterable.1);
         self.record_iteration_effect(span, receiver, candidates);
@@ -567,10 +566,9 @@ impl Checker {
         iterator: crate::DefId,
         into_iterator: crate::DefId,
         span: &Span,
-        deferred: bool,
     ) -> Option<Ty> {
         let plan = self.iterator_method_plan(receiver, iterator, into_iterator, span)?;
-        self.record_iterator_protocol_effects(span, receiver, &plan, deferred);
+        self.record_iterator_protocol_effects(span, receiver, &plan);
         let ty = plan.item_type.clone();
         self.for_loop_plans
             .insert(SpanKey::in_module(span, self.current_module_idx), plan);
@@ -632,13 +630,6 @@ impl Checker {
         let receiver = self.normalize_for_use(&ty);
         let (item_type, kind) = if let Some((yields, _)) = receiver.as_generator() {
             self.mark_body_suspends("generator iteration");
-            if self.deferred_body.is_some() {
-                self.report_error(
-                    TypeErrorKind::InvalidOperation,
-                    span,
-                    "a deferred body cannot suspend while advancing a generator".to_string(),
-                );
-            }
             let candidates = self.callable_candidates_for_expr(&iterable.0, &iterable.1);
             self.record_iteration_effect(span, &receiver, candidates);
             (yields.clone(), Kind::Generator)
@@ -657,10 +648,7 @@ impl Checker {
                 Ty::Named {
                     head: crate::TypeHead::Builtin(BuiltinType::Stream),
                     args,
-                } => (
-                    self.check_for_stream_item(iterable, args, span),
-                    Kind::Stream,
-                ),
+                } => (self.check_for_stream_item(iterable, args), Kind::Stream),
                 Ty::String => sequence(Ty::Char, RuntimeCallFamily::StringByteLen, false),
                 Ty::Bytes => sequence(Ty::U8, RuntimeCallFamily::BytesLen, false),
                 Ty::Named {
@@ -718,16 +706,8 @@ impl Checker {
         Some(item_type)
     }
 
-    fn check_for_stream_item(&mut self, iterable: &Spanned<Expr>, args: &[Ty], span: &Span) -> Ty {
+    fn check_for_stream_item(&mut self, iterable: &Spanned<Expr>, args: &[Ty]) -> Ty {
         self.mark_body_suspends("stream iteration");
-        if self.deferred_body.is_some() {
-            self.report_error(
-                TypeErrorKind::InvalidOperation,
-                span,
-                "a deferred body cannot suspend while draining a stream".to_string(),
-            );
-            return Ty::Error;
-        }
         let Some(inner) = args.first() else {
             self.report_error(
                 TypeErrorKind::InvalidOperation,
@@ -1542,9 +1522,9 @@ impl Checker {
                     let v = TypeVar::fresh();
                     Ty::Var(v)
                 };
-                let collection_borrow = value
+                let borrowed_value = value
                     .as_ref()
-                    .and_then(|(expr, span)| self.collection_borrow_origin(expr, span));
+                    .is_some_and(|(expr, span)| self.reads_affine_loan(expr, span));
                 self.pending_let_closure_name = prev_pending;
                 // A required optional binding is the existing Some-pattern
                 // bind-or-diverge operation. Preserve the user's binder span
@@ -1639,12 +1619,12 @@ impl Checker {
                 };
                 // Destructuring records selected field transfers in bind_pattern.
                 // Only a plain binding acquires the entire initializer.
-                if plain_identifier.is_some() && collection_borrow.is_none() {
+                if plain_identifier.is_some() && !borrowed_value {
                     if let Some((value, span)) = value {
                         self.record_value_transfer(value, span);
                     }
                 }
-                if matches!(pattern.0, Pattern::Wildcard) && collection_borrow.is_none() {
+                if matches!(pattern.0, Pattern::Wildcard) && !borrowed_value {
                     if let Some((value, span)) = value {
                         self.record_value_transfer(value, span);
                         self.record_owned_cleanup_effect(&val_ty);
@@ -1697,8 +1677,7 @@ impl Checker {
                             },
                         );
                     }
-                    self.env
-                        .set_collection_borrow(*name, collection_borrow.clone());
+                    self.env.set_borrowed_value(*name, borrowed_value);
                 } else {
                     // Refutability gate for `let` (not in `bind_pattern`, which
                     // `match` arms share).  A `let` binding has no failure arm,
@@ -1711,11 +1690,7 @@ impl Checker {
                         .as_ref()
                         .filter(|_| !matches!(pattern.0, Pattern::Wildcard))
                     {
-                        self.record_scrutinee_take(
-                            value,
-                            &resolved_val_ty,
-                            collection_borrow.as_ref(),
-                        );
+                        self.record_scrutinee_take(value, &resolved_val_ty, borrowed_value);
                     }
                     let maybe_refutable_kind =
                         self.binding_refutable_kind(&pattern.0, &resolved_val_ty);
@@ -1810,13 +1785,7 @@ impl Checker {
                     // "unused variable `None`" and shadow the variant constructor).
                     if !identifier_is_unit_variant {
                         let place = value.as_ref().and_then(|(expr, _)| self.expr_place(expr));
-                        self.bind_scrutinee_pattern(
-                            pattern,
-                            &val_ty,
-                            false,
-                            place,
-                            collection_borrow.clone(),
-                        );
+                        self.bind_scrutinee_pattern(pattern, &val_ty, false, place, borrowed_value);
                     }
                     if else_block.is_some() {
                         // Record the success arm after binding so payload
@@ -1854,10 +1823,10 @@ impl Checker {
                     let v = TypeVar::fresh();
                     Ty::Var(v)
                 };
-                let collection_borrow = value
+                let borrowed_value = value
                     .as_ref()
-                    .and_then(|(expr, span)| self.collection_borrow_origin(expr, span));
-                if collection_borrow.is_none() {
+                    .is_some_and(|(expr, span)| self.reads_affine_loan(expr, span));
+                if !borrowed_value {
                     if let Some((value, span)) = value {
                         self.record_value_transfer(value, span);
                     }
@@ -1907,7 +1876,7 @@ impl Checker {
                 self.record_local_resolution(*name, span);
                 self.record_binding_value_candidates(*name, value.as_ref());
                 self.record_local_resolution(*name, name_span);
-                self.env.set_collection_borrow(*name, collection_borrow);
+                self.env.set_borrowed_value(*name, borrowed_value);
             }
             Stmt::Assign { target, op, value } => {
                 // `self.count = ...` in an actor body writes the state binding
@@ -2194,8 +2163,8 @@ impl Checker {
                     self.record_assignment_cleanup_effect(target, &target_ty);
                 }
                 self.record_assigned_value_candidates(target, value);
-                let collection_borrow = self.collection_borrow_origin(&value.0, &value.1);
-                if collection_borrow.is_none() || !matches!(target.0, Expr::Ident(_)) {
+                let borrowed_value = self.reads_affine_loan(&value.0, &value.1);
+                if !borrowed_value || !matches!(target.0, Expr::Ident(_)) {
                     self.record_value_transfer(&value.0, &value.1);
                 }
                 // A plain `=` gives the target place a fresh owner, discharging
@@ -2238,7 +2207,7 @@ impl Checker {
                     if let Some((root, path)) = self.expr_place(&target.0) {
                         self.env.reinit_place(root, &path);
                         if path.is_empty() {
-                            self.env.set_collection_borrow(root, collection_borrow);
+                            self.env.set_borrowed_value(root, borrowed_value);
                         }
                     }
                 }
@@ -2347,16 +2316,12 @@ impl Checker {
                 self.in_for_binding = true;
                 // Each element of a borrowed-element loop is a loan of the slot
                 // the sequence still owns (D432).
-                let loan = self
-                    .for_loop_plans
-                    .get(&key)
-                    .is_some_and(|plan| {
-                        matches!(
-                            plan.kind,
-                            crate::CheckedForLoopKind::Sequence { borrowed: true, .. }
-                        )
-                    })
-                    .then(|| iterable.1.clone());
+                let loan = self.for_loop_plans.get(&key).is_some_and(|plan| {
+                    matches!(
+                        plan.kind,
+                        crate::CheckedForLoopKind::Sequence { borrowed: true, .. }
+                    )
+                });
                 self.bind_scrutinee_pattern(pattern, &elem_ty, true, None, loan);
                 self.require_irrefutable_binding(pattern, &elem_ty, "for");
                 self.in_for_binding = false;
@@ -2500,8 +2465,8 @@ impl Checker {
         span: &Span,
     ) {
         let scrutinee_place = self.expr_place(&scrutinee.0);
-        let scrutinee_loan = self.collection_borrow_origin(&scrutinee.0, &scrutinee.1);
-        self.record_scrutinee_take(scrutinee, scrutinee_ty, scrutinee_loan.as_ref());
+        let scrutinee_loan = self.reads_affine_loan(&scrutinee.0, &scrutinee.1);
+        self.record_scrutinee_take(scrutinee, scrutinee_ty, scrutinee_loan);
         let ownership_entry = self.env.ownership_snapshot();
         let mut fall_through = ownership_entry.clone();
         let mut arm_exits = Vec::with_capacity(arms.len());
@@ -2513,7 +2478,7 @@ impl Checker {
                 scrutinee_ty,
                 false,
                 scrutinee_place.clone(),
-                scrutinee_loan.clone(),
+                scrutinee_loan,
             );
             self.record_arm_resolution(&arm.pattern.0, &arm.pattern.1, scrutinee_ty);
             self.record_pattern_value_sources(&arm.pattern, scrutinee_ty, scrutinee);

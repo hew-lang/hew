@@ -633,11 +633,11 @@ fn retain_materialization_roots(
     };
     if operations
         .iter()
-        .any(|op| super::suspend::operation_suspends(&module.releases, op))
+        .any(|op| super::suspend::operation_suspends(&module.releases, function, op))
     {
         let mut acquired = state.clone();
         for operation in operations {
-            if super::suspend::operation_suspends(&module.releases, operation) {
+            if super::suspend::operation_suspends(&module.releases, function, operation) {
                 retain_frame_roots(function, &acquired, roots);
             }
             apply_operation(
@@ -720,7 +720,7 @@ pub(crate) fn verify_initialization(
         for mut state in incoming[&block_id].clone() {
             defer::verify_entry_phase(&defer_plan, block_id, &state)?;
             for operation in &block.ops {
-                if super::suspend::operation_suspends(&module.releases, operation) {
+                if super::suspend::operation_suspends(&module.releases, function, operation) {
                     retain_frame_roots(function, &state, &mut frame_roots);
                 }
                 if cleanup_needs_fault.is_some_and(|blocks| blocks.contains(&block_id))
@@ -1397,28 +1397,21 @@ pub(crate) fn apply_operation(
             define(function, borrows, state, *dest, block, "copy or borrow")?;
         }
         PhysicalOp::Destroy {
-            source,
-            action,
-            cleanup,
+            source, cleanup, ..
         } => {
             defer::require_unreserved(function, state, *source)?;
             partial::require_root(function, state, *source, block, "destroy")?;
             partial::require_droppable(module, function, state, *source, cleanup.mode())?;
             require_no_live_borrows(function, borrows, state, *source)?;
             invalidate_storage(function, borrows, state, *source);
-            arm_release_fault(module, function, state, Some(*source), Some(*action));
+            arm_release_fault(module, function, state, operation);
         }
         PhysicalOp::EndBorrow { source } => {
             initialized(function, state, *source, block, "end-borrow")?;
             require_no_live_borrows(function, borrows, state, *source)?;
             invalidate_storage(function, borrows, state, *source);
         }
-        PhysicalOp::Assign {
-            dest,
-            source,
-            destroy_old,
-            ..
-        } => {
+        PhysicalOp::Assign { dest, source, .. } => {
             // An actor state seat a take emptied on some paths is assigned
             // as it is: SIR certified which contents the release finds.
             let seat = matches!(
@@ -1437,9 +1430,7 @@ pub(crate) fn apply_operation(
                 hew_sir::CleanupMode::Ordinary,
             )?;
             require_no_live_borrows(function, borrows, state, *dest)?;
-            // `destroy_old` is the whole release here: an assignment replaces
-            // the root, and codegen releases exactly what it names.
-            arm_release_fault(module, function, state, None, *destroy_old);
+            arm_release_fault(module, function, state, operation);
             consume_if_owned(function, borrows, state, *source)?;
             partial::set_leaves(function, state, *dest, InitState::Initialized);
             if seat {
@@ -1448,14 +1439,14 @@ pub(crate) fn apply_operation(
         }
         PhysicalOp::StorageDead {
             storage: id,
-            destroy,
             cleanup,
+            ..
         } => {
             defer::require_unreserved(function, state, *id)?;
             partial::require_root(function, state, *id, block, "end-lifetime")?;
             partial::require_droppable(module, function, state, *id, cleanup.mode())?;
             require_no_live_borrows(function, borrows, state, *id)?;
-            arm_release_fault(module, function, state, Some(*id), *destroy);
+            arm_release_fault(module, function, state, operation);
             partial::set_leaves(function, state, *id, InitState::Uninitialized);
             if matches!(
                 storage(function, *id)?.origin,
@@ -1515,27 +1506,18 @@ pub(crate) fn runtime_receiver_release(
 /// is what makes every other rule in this verifier - no call, no suspension
 /// and no normal return while a fault is owned - hold SIR to emitting that
 /// dispatch.
-pub(crate) fn arm_release_fault(
+fn arm_release_fault(
     module: &PhysicalModule,
     function: &PhysicalFunction,
     state: &mut FlowState,
-    partitioned: Option<StorageId>,
-    destroy: Option<DestroyAction>,
+    operation: &PhysicalOp,
 ) {
     if state.fault != FaultState::None {
         // A release under a fault already owned only adds a secondary line.
         return;
     }
-    let raises = |action: &DestroyAction| module.releases.raises_fault(*action);
-    if destroy.as_ref().is_some_and(raises)
-        || partitioned
-            .and_then(|id| function.place_storage.get(&id))
-            .is_some_and(|place| {
-                place
-                    .leaves
-                    .iter()
-                    .any(|leaf| leaf.recipe.destroy.as_ref().is_some_and(raises))
-            })
+    if partial::release_actions(function, operation)
+        .any(|action| module.releases.raises_fault(action))
     {
         state.fault = FaultState::MaybeActive;
     }

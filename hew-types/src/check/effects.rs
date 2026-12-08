@@ -211,7 +211,6 @@ pub(super) struct Invocation {
     callee: Option<Ty>,
     /// Source spelling of the callee for diagnostics.
     name: String,
-    deferred: bool,
     source_module: Option<String>,
 }
 
@@ -395,7 +394,6 @@ impl Checker {
         span: &Span,
         receiver: &Ty,
         plan: &crate::CheckedForLoop,
-        deferred: bool,
     ) {
         let crate::CheckedForLoopKind::Iterator(plan) = &plan.kind else {
             return;
@@ -411,7 +409,6 @@ impl Checker {
                     receiver: Some(receiver.clone()),
                     callee: None,
                     name: "IntoIterator.into_iter(...)".to_string(),
-                    deferred,
                     source_module: source_module.clone(),
                 },
             );
@@ -423,7 +420,6 @@ impl Checker {
                 receiver: Some(plan.cursor_type.clone()),
                 callee: None,
                 name: "Iterator.next(...)".to_string(),
-                deferred,
                 source_module,
             },
         );
@@ -681,9 +677,7 @@ impl Checker {
                 span,
                 "fork cannot retain a borrowed view in its owning task environment".to_string(),
             );
-        } else if acquisition == crate::ClosureCaptureAcquisition::Move
-            && !self.reject_borrowed_consumption(expr, span)
-        {
+        } else if acquisition == crate::ClosureCaptureAcquisition::Move {
             self.mark_expr_moved(expr, span);
         }
     }
@@ -942,22 +936,24 @@ impl Checker {
         left_ty: Option<Ty>,
     ) {
         let key = SpanKey::in_module(span, self.current_module_idx);
-        if let Some(owner) = &self.effect_graph.current_body {
-            self.effect_graph
-                .expression_owners
-                .insert(key.clone(), owner.clone());
-        }
+        self.record_expression_owner(&key);
         self.record_binary_value_operation(&key, op, left_ty);
         self.record_receiver_release_effect(&key);
     }
 
-    pub(super) fn record_expression_effect(&mut self, expr: &Expr, span: &Span) {
-        let key = SpanKey::in_module(span, self.current_module_idx);
+    /// Publish the executing body while its lexical identity is in scope.
+    pub(super) fn record_expression_owner(&mut self, key: &SpanKey) {
         if let Some(owner) = &self.effect_graph.current_body {
             self.effect_graph
                 .expression_owners
-                .insert(key.clone(), owner.clone());
+                .entry(key.clone())
+                .or_insert_with(|| owner.clone());
         }
+    }
+
+    pub(super) fn record_expression_effect(&mut self, expr: &Expr, span: &Span) {
+        let key = SpanKey::in_module(span, self.current_module_idx);
+        self.record_expression_owner(&key);
         self.record_value_operation_effects(expr, span);
         self.record_receiver_release_effect(&key);
         let checked_invocation = self.selected_callable_target(span).is_some()
@@ -1042,11 +1038,7 @@ impl Checker {
     ) {
         let key = SpanKey::in_module(span, self.current_module_idx);
         let owner = self.effect_graph.current_body.clone();
-        if let Some(owner) = &owner {
-            self.effect_graph
-                .expression_owners
-                .insert(key.clone(), owner.clone());
-        }
+        self.record_expression_owner(&key);
         self.effect_graph
             .seen_calls
             .insert(key.clone(), owner.clone());
@@ -1057,7 +1049,6 @@ impl Checker {
                 receiver,
                 callee,
                 name,
-                deferred: self.deferred_body.is_some(),
                 source_module: self.current_module.clone(),
             },
         );
@@ -1094,11 +1085,7 @@ impl Checker {
     /// does not mistake it for an unresolved function call.
     pub(super) fn record_construct_call(&mut self, span: &Span) {
         let key = SpanKey::in_module(span, self.current_module_idx);
-        if let Some(owner) = &self.effect_graph.current_body {
-            self.effect_graph
-                .expression_owners
-                .insert(key.clone(), owner.clone());
-        }
+        self.record_expression_owner(&key);
         self.effect_graph
             .seen_calls
             .insert(key.clone(), self.effect_graph.current_body.clone());
@@ -1531,7 +1518,7 @@ impl Checker {
                 SuspensionEffect::from_bool(conservative.contains(body)),
             );
         }
-        for (site, invocation) in &graph.calls {
+        for site in graph.calls.keys() {
             let key = site.diagnostic_span();
             let suspends = calls[site];
             if let Some(key) = site.authored_span() {
@@ -1541,18 +1528,6 @@ impl Checker {
             }
             if suspends && site.authored_span().is_none() {
                 self.actor_callbacks.suspensions.insert(key.clone());
-            }
-            if suspends && invocation.deferred {
-                let mut error = crate::error::TypeError::new(
-                    crate::error::TypeErrorKind::InvalidOperation,
-                    key.start..key.end,
-                    format!(
-                        "a deferred body cannot suspend: `{}` may suspend",
-                        invocation.name
-                    ),
-                );
-                error.source_module.clone_from(&invocation.source_module);
-                self.errors.push(error);
             }
         }
         let mut reported_obligations = HashSet::new();

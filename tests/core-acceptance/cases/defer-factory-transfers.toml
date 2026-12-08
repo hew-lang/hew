@@ -1,0 +1,10 @@
+[[case]]
+id = "defer-factory-transfers"
+intent = "A deferred action calls factories that move a resource into a return value, generator or closure. The action completes before its scope releases the result exactly once."
+source = "cases/defer-factory-transfers.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "body\nmade token\nclose 1\nmade generator\nclose 2\nmade closure\nclose 3\n"
+exit = 0

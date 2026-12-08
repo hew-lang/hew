@@ -1,0 +1,12 @@
+[[case]]
+id = "generator-send-closure-tuple-reject"
+intent = "Erasing a generator inside a tuple and returning it through a closure preserves its non-Send capture."
+source = "cases/generator-send-closure-tuple-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "InvalidSend"
+line = 19
+column = 5

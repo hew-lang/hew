@@ -560,6 +560,8 @@ pub struct SemGenericTemplate {
     pub type_params: Vec<hew_types::ParamHead>,
     /// The checked declaration has no trait or receiver bounds on its parameters.
     pub unconstrained_parameters: bool,
+    /// Generic binders whose Send bound is enforced when the callable is used.
+    pub send_parameters: Vec<hew_types::TypeParamId>,
     /// Pre-substitution semantic callable signature.
     pub signature: SemSignature,
 }

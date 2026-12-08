@@ -21,6 +21,12 @@ pub(crate) struct GeneratorSendDemand {
     pub(crate) missing_frame: bool,
 }
 
+#[derive(Default)]
+pub(crate) struct GeneratorSendCheck {
+    pub(crate) refusals: Vec<SirSourceRefusal>,
+    pub(crate) producer_sites: Vec<(ClosureId, SourceSite)>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Capability {
     safe: bool,
@@ -256,6 +262,7 @@ fn param_capability(
     ty: &ResolvedTy,
     mode: ParamMode<'_>,
     index: usize,
+    template: Option<&crate::SemGenericTemplate>,
 ) -> Capability {
     match mode {
         ParamMode::GeneratorFrame if index == 0 => Capability::known(),
@@ -265,21 +272,55 @@ fn param_capability(
         ParamMode::Incoming(inputs) if index > 0 => {
             inputs.get(index - 1).cloned().unwrap_or_default()
         }
-        ParamMode::Incoming(_) | ParamMode::FromType | ParamMode::GeneratorFrame => {
-            if let ResolvedTy::Generator { producers, .. } = ty {
-                let generators: BTreeSet<_> = closures_for_producers(module, producers)
-                    .into_iter()
-                    .collect();
-                if !generators.is_empty() {
-                    return Capability {
-                        generators,
-                        ..Capability::known()
-                    };
-                }
-            }
-            static_capability(module, ty)
+        ParamMode::FromType => {
+            let formal = template.and_then(|template| {
+                let parameter = template.signature.params.get(index)?;
+                Some((&parameter.ty, template.send_parameters.as_slice()))
+            });
+            typed_param_capability(module, ty, formal)
+        }
+        ParamMode::Incoming(_) | ParamMode::GeneratorFrame => {
+            typed_param_capability(module, ty, None)
         }
     }
+}
+
+fn typed_param_capability(
+    module: &SemModule,
+    ty: &ResolvedTy,
+    formal: Option<(&ResolvedTy, &[hew_types::TypeParamId])>,
+) -> Capability {
+    match (ty, formal) {
+        // Only an exact bounded binder supplies a proof for the whole value.
+        // Mentioning it inside a different constructor (such as Rc<T>) does not.
+        (_, Some((ResolvedTy::TypeParam { name }, bounded))) if bounded.contains(&name.id) => {
+            return Capability::known();
+        }
+        (ResolvedTy::Tuple(fields), Some((ResolvedTy::Tuple(formals), bounded))) => {
+            return Capability::aggregate(
+                fields
+                    .iter()
+                    .zip(formals)
+                    .map(|(field, formal)| {
+                        typed_param_capability(module, field, Some((formal, bounded)))
+                    })
+                    .collect(),
+            );
+        }
+        _ => {}
+    }
+    if let ResolvedTy::Generator { producers, .. } = ty {
+        let generators: BTreeSet<_> = closures_for_producers(module, producers)
+            .into_iter()
+            .collect();
+        if !generators.is_empty() {
+            return Capability {
+                generators,
+                ..Capability::known()
+            };
+        }
+    }
+    static_capability(module, ty)
 }
 
 fn refine(module: &SemModule, ty: &ResolvedTy, mut value: Capability) -> Capability {
@@ -335,9 +376,9 @@ pub(crate) fn check_module(
     module: &SemModule,
     checked: &BTreeMap<CallableId, CheckedFunction>,
     demands: &[GeneratorSendDemand],
-) -> Vec<SirSourceRefusal> {
+) -> GeneratorSendCheck {
     if demands.is_empty() {
-        return Vec::new();
+        return GeneratorSendCheck::default();
     }
     let closures_by_id: HashMap<ClosureId, &SemClosure> = module
         .closures
@@ -516,45 +557,49 @@ pub(crate) fn check_module(
         let site = &demand.site;
         let owner_caps = fn_caps.get(&demand.owner);
         let mut saw_value = false;
-        if let Some(caps) = owner_caps {
-            for &value_id in &demand.values {
-                if let Some(cap) = caps
-                    .value_caps
-                    .get(&value_id)
-                    .and_then(|cap| cap.tuple_projection(&demand.tuple_fields))
-                {
-                    saw_value = true;
-                    if !cap.safe || !cap.inputs.is_empty() {
-                        if cap.generators.is_empty() {
-                            emit_refusal(
-                                None,
-                                site,
-                                "cannot prove generator Send: the producer has no checked concrete frame".into(),
-                            );
-                        } else {
-                            fallback_refusals
-                                .push((cap.generators.iter().copied().collect(), site.clone()));
-                        }
-                    }
-                    for &closure_id in &cap.generators {
-                        pending.push_back((closure_id, site.clone()));
-                    }
+        let mut needs_producers = demand.values.is_empty();
+        let mut missing_frame = false;
+        for value in &demand.values {
+            let Some(cap) = owner_caps
+                .and_then(|caps| caps.value_caps.get(value))
+                .and_then(|cap| cap.tuple_projection(&demand.tuple_fields))
+            else {
+                needs_producers = true;
+                continue;
+            };
+            saw_value = true;
+            let unproven = !cap.safe || !cap.inputs.is_empty();
+            needs_producers |= unproven || !cap.generators.is_empty();
+            if unproven {
+                if cap.generators.is_empty() {
+                    missing_frame = true;
+                } else {
+                    fallback_refusals
+                        .push((cap.generators.iter().copied().collect(), site.clone()));
                 }
             }
+            pending.extend(cap.generators.iter().map(|&id| (id, site.clone())));
         }
-        if demand.missing_frame && !saw_value {
+        // A complete value proof can come from a formal Send bound. Its
+        // concrete producer is already checked where the caller supplies it.
+        if needs_producers {
+            for producer in &demand.producers {
+                let closures = closures_for_producers(module, std::slice::from_ref(producer));
+                missing_frame |= closures.is_empty();
+                pending.extend(closures.into_iter().map(|id| (id, site.clone())));
+            }
+        }
+        if missing_frame || (demand.missing_frame && !saw_value) {
             emit_refusal(
                 None,
                 site,
                 "cannot prove generator Send: the producer has no checked concrete frame".into(),
             );
         }
-        for closure_id in closures_for_producers(module, &demand.producers) {
-            pending.push_back((closure_id, site.clone()));
-        }
     }
 
     let mut verified: BTreeSet<(ClosureId, FunctionSourceOrigin, usize, usize)> = BTreeSet::new();
+    let mut producer_sites = Vec::new();
     while let Some((id, site)) = pending.pop_front() {
         if !verified.insert((id, site.source.clone(), site.span.start, site.span.end)) {
             continue;
@@ -567,6 +612,7 @@ pub(crate) fn check_module(
             );
             continue;
         };
+        producer_sites.push((id, site.clone()));
         if producer.entries.is_empty() {
             emit_refusal(
                 Some(id),
@@ -719,7 +765,10 @@ pub(crate) fn check_module(
             }
         }
     }
-    refusals
+    GeneratorSendCheck {
+        refusals,
+        producer_sites,
+    }
 }
 
 pub(crate) fn verify(
@@ -747,6 +796,7 @@ pub(crate) fn verify(
         }
     }
     check_module(module, checked, &demands)
+        .refusals
         .into_iter()
         .map(|refusal| SirDiagnostic {
             function: String::new(),
@@ -1034,8 +1084,15 @@ fn capability_states(
 
     let mut initial = State::new();
     let mut value_caps = HashMap::new();
+    let template = module.callable(function.callable).and_then(|callable| {
+        if let crate::CallableInstance::Generic(key) = &callable.instance {
+            module.generic_template(&key.template)
+        } else {
+            None
+        }
+    });
     for (index, param) in function.params.iter().enumerate() {
-        let cap = param_capability(module, &param.ty, param_mode, index);
+        let cap = param_capability(module, &param.ty, param_mode, index, template);
         write_value(
             analysis,
             &mut initial,
@@ -1102,7 +1159,8 @@ fn capability_states(
         if collect_outgoing && residency_blocks.contains(&id) {
             outgoing.insert(id, state.clone());
         }
-        let call_result = call_result_capability(&value_caps, factory_returns, &block.terminator);
+        let call_result =
+            call_result_capability(module, &value_caps, factory_returns, &block.terminator);
         let handled_result = call_result.as_ref().map(|(id, _)| *id);
         if !matches!(block.terminator, SemTerminator::Materialize { .. }) {
             block.terminator.visit_results(|result| {
@@ -1252,30 +1310,56 @@ fn capability_states(
 }
 
 fn call_result_capability(
+    module: &SemModule,
     value_caps: &HashMap<ValueId, Capability>,
     factory_returns: &HashMap<CallableId, Capability>,
     terminator: &SemTerminator,
 ) -> Option<(ValueId, Capability)> {
-    let SemTerminator::Call {
-        callee,
-        args,
-        result: CallResult::Value(result),
-        ..
-    } = terminator
-    else {
-        return None;
+    let (targets, environment, args, result) = match terminator {
+        SemTerminator::Call {
+            callee,
+            args,
+            result: CallResult::Value(result),
+            ..
+        } => (std::slice::from_ref(callee), None, args, result),
+        SemTerminator::IndirectCall {
+            targets,
+            callee,
+            args,
+            result: CallResult::Value(result),
+            ..
+        } if !targets.may_be_unknown && !targets.known.is_empty() => (
+            targets.known.as_slice(),
+            Some(callee.operand.value),
+            args,
+            result,
+        ),
+        _ => return None,
     };
-    let summary = factory_returns.get(callee)?;
-    let arguments: Vec<_> = args
-        .iter()
-        .map(|arg| {
-            value_caps
-                .get(&arg.operand.value)
-                .cloned()
-                .unwrap_or_default()
-        })
-        .collect();
-    Some((result.id, summary.instantiate(*callee, &arguments)))
+    if !result.ty.contains_generator() {
+        return None;
+    }
+    let capability = targets.iter().map(|&target| {
+        let Some(summary) = factory_returns.get(&target) else {
+            return Capability::default();
+        };
+        let receiver = environment.filter(|_| {
+            module.callable(target).is_some_and(|callable| {
+                matches!(callable.instance, crate::CallableInstance::Closure(_))
+            })
+        });
+        let arguments: Vec<_> = receiver
+            .into_iter()
+            .chain(args.iter().map(|arg| arg.operand.value))
+            .map(|value| value_caps.get(&value).cloned().unwrap_or_default())
+            .collect();
+        summary.instantiate(target, &arguments)
+    });
+    let combined = capability.reduce(|mut combined, next| {
+        combined.join(&next);
+        combined
+    })?;
+    Some((result.id, combined))
 }
 
 fn task_spawn_capability(

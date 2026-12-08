@@ -39,6 +39,27 @@ fn right_inner<T, U, V>(consume pair: ((T, U), V)) -> U {
 
 type Pair<T, U> = (T, U);
 
+fn check_pair<T: Send, U>(consume p: (T, U)) {
+    let (g, _) = choose(true, p);
+    require_send(g);
+}
+
+fn check_nested_pair<T: Send, U, V>(consume p: Pair<Pair<T, U>, V>) {
+    let ((g, _), _) = choose(false, p);
+    require_send(g);
+}
+
+fn check_closure_return() {
+    let good: Generator<i64, ()> = gen { yield 22; };
+    let wrap = |consume p: (Generator<i64, ()>, Rc<i64>)| {
+        choose(true, p)
+    };
+    let (g, rc) = wrap((good, Rc.new(23)));
+    assert(g.next() == .Some(22));
+    assert(rc.get() == 23);
+    require_send(g);
+}
+
 fn take_aliased_pair<T: Send, U>(consume p: Pair<T, U>) -> U {
     let (_, second) = p;
     second
@@ -49,6 +70,12 @@ fn make(consume _unused: Rc<i64>) -> Generator<i64, ()> {
 }
 
 fn main() {
+    let bounded_good: Generator<i64, ()> = gen { yield 24; };
+    check_pair((bounded_good, Rc.new(25)));
+    let nested_bounded_good: Generator<i64, ()> = gen { yield 26; };
+    check_nested_pair(((nested_bounded_good, Rc.new(27)), Rc.new(28)));
+    check_closure_return();
+
     let apply = |g: Generator<i64, ()>| { require_send(g); };
     apply(gen { yield 1; });
 

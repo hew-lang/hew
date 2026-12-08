@@ -31,7 +31,6 @@ impl<'a> InstanceService<'a> {
             closures: Vec::new(),
             generator_send_obligations: Vec::new(),
             generator_send_demands: Vec::new(),
-            generator_send_refusals: Vec::new(),
             actors: Vec::new(),
             actor_sources: HashMap::new(),
             supervisors: Vec::new(),
@@ -1157,7 +1156,6 @@ impl<'a> InstanceService<'a> {
             let mut seen = std::collections::BTreeSet::new();
             let mut producers_list = Vec::new();
             let mut missing_frame = false;
-            let mut erased_frame = false;
             while let Some(ty) = pending.pop() {
                 if !seen.insert(ty.clone()) {
                     continue;
@@ -1167,49 +1165,19 @@ impl<'a> InstanceService<'a> {
                         if producers.is_empty() {
                             missing_frame = true;
                         }
-                        for producer in producers {
-                            if !producers_list.contains(&producer) {
-                                producers_list.push(producer.clone());
-                            }
-                            let mut found = false;
-                            for closure in &mut self.closures {
-                                if matches!(&closure.generator_type, Some(ResolvedTy::Generator { producers, .. }) if producers.contains(&producer))
-                                {
-                                    found = true;
-                                    if !closure.generator_send_sites.contains(&site) {
-                                        closure.generator_send_sites.push(site.clone());
-                                    }
-                                }
-                            }
-                            if !found {
-                                missing_frame = true;
-                            }
-                        }
+                        producers_list.extend(producers);
                     }
                     ResolvedTy::Named {
                         head: hew_types::TypeHead::Builtin(hew_types::BuiltinType::Generator),
                         ..
                     } => {
-                        erased_frame = true;
+                        missing_frame = true;
                     }
                     ResolvedTy::Closure { captures, .. } => pending.extend(captures),
                     ResolvedTy::GenericCallable { callable, .. } => pending.push(*callable),
                     ResolvedTy::Function { .. } => {}
                     _ => hew_types::type_facts::push_type_components(&ty, &mut pending),
                 }
-            }
-            if missing_frame || (erased_frame && values.is_empty()) {
-                self.generator_send_refusals.push((
-                    owner,
-                    super::SirSourceRefusal {
-                        kind: crate::SirOwnershipError::InvalidGeneratorSend,
-                        message: "cannot prove generator Send: the producer has no checked concrete frame".into(),
-                        span: Some(site.span.clone()),
-                        step: None,
-                        generator: None,
-                        source: site.source.clone(),
-                    },
-                ));
             }
             self.generator_send_demands
                 .push(crate::generator_send::GeneratorSendDemand {
@@ -1218,7 +1186,7 @@ impl<'a> InstanceService<'a> {
                     values,
                     tuple_fields,
                     producers: producers_list,
-                    missing_frame: missing_frame || erased_frame,
+                    missing_frame,
                 });
         }
     }
@@ -2067,6 +2035,7 @@ impl<'a> InstanceService<'a> {
             .map(|mut template| {
                 template.unconstrained_parameters =
                     callable_facts.unconstrained_parameters(template.id.declaration);
+                template.send_parameters = callable_facts.send_parameters(template.id.declaration);
                 template
             })
             .collect();

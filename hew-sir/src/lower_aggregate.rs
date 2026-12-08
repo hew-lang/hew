@@ -544,6 +544,41 @@ impl Builder<'_, '_> {
         Ok(results)
     }
 
+    pub(super) fn coerce_tuple(
+        &mut self,
+        value: ValueId,
+        source: &ResolvedTy,
+        target: &ResolvedTy,
+        target_fields: &[ResolvedTy],
+        provenance: Provenance,
+    ) -> Result<ValueId, SirLoweringError> {
+        let fields = self.emit_destructure_value(
+            value,
+            source,
+            AggregateShapeRef::Tuple,
+            provenance.clone(),
+        )?;
+        let mut coerced = Vec::with_capacity(fields.len());
+        for (field, ty) in fields.into_iter().zip(target_fields) {
+            coerced.push(Operand {
+                value: self.coerce_value(field.id, ty, provenance.clone())?,
+            });
+        }
+        let kind = if is_initial_value_type(target) {
+            SemOpKind::TupleMake { elements: coerced }
+        } else {
+            let shape = self.service.require_aggregate_shape(target)?;
+            for field in &coerced {
+                self.owned_live.remove(&field.value);
+            }
+            SemOpKind::AggregateMake {
+                shape,
+                fields: coerced,
+            }
+        };
+        self.emit_typed(provenance, target, kind)
+    }
+
     /// Lower one named aggregate construction in source evaluation order,
     /// then present its operands in the declaration's exact field order.
     ///

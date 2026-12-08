@@ -1,0 +1,20 @@
+fn require_send<T: Send>(consume _value: T) {}
+
+fn choose<T, U>(flag: bool, consume p: (T, U)) -> (T, U) {
+    if flag {
+        p
+    } else {
+        let (first, second) = p;
+        (first, second)
+    }
+}
+
+fn main() {
+    let local = Rc.new(3);
+    let bad: Generator<i64, ()> = gen { yield local.get(); };
+    let wrap = |consume p: (Generator<i64, ()>, Rc<i64>)| {
+        choose(true, p)
+    };
+    let (g, _) = wrap((bad, Rc.new(2)));
+    require_send(g);
+}

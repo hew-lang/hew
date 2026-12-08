@@ -908,6 +908,14 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                 },
             );
         }
+        if let (ResolvedTy::Tuple(source_fields), ResolvedTy::Tuple(target_fields)) =
+            (&source, target)
+        {
+            if source_fields.len() != target_fields.len() {
+                return Err("tuple coercion changes the number of fields".into());
+            }
+            return self.coerce_tuple(value, &source, target, target_fields, provenance);
+        }
         self.service.require_type_facts(target)?;
         let generator = crate::generator_parts(&source).is_some();
         let verify = if generator {

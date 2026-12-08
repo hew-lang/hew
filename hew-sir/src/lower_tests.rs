@@ -332,6 +332,7 @@ fn generator_send_follows_bounded_operands_and_factory_captures() {
 
     for source in [
         include_str!("../../tests/core-acceptance/cases/generator-send-erased-closure-reject.hew"),
+        include_str!("../../tests/core-acceptance/cases/generator-send-closure-tuple-reject.hew"),
         include_str!("../../tests/core-acceptance/cases/generator-send-bounded-operand-reject.hew"),
         include_str!(
             "../../tests/core-acceptance/cases/generator-send-bounded-tuple-field-reject.hew"

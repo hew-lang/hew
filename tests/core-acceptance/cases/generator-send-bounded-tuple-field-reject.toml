@@ -1,6 +1,6 @@
 [[case]]
 id = "generator-send-bounded-tuple-field-reject"
-intent = "The generator in the tuple field with a Send bound must be Send."
+intent = "A Send bound on a tuple field is available to the callee and enforced at the call site."
 source = "cases/generator-send-bounded-tuple-field-reject.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
@@ -8,5 +8,5 @@ kind = "check"
 
 [[case.expected.diagnostics]]
 code = "InvalidSend"
-line = 7
+line = 20
 column = 5

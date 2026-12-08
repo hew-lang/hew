@@ -342,21 +342,18 @@ pub fn lower_analyzed_module_with_roots(
     service.lower_pending();
     let unreached_refusals = sweep_unreached_bodies(module, facts, &service);
     let send_demands = std::mem::take(&mut service.generator_send_demands);
-    let mut generator_send_refusals: Vec<_> = std::mem::take(&mut service.generator_send_refusals)
-        .into_iter()
-        .map(|(_, refusal)| refusal)
-        .collect();
     let mut lowered = service.finish(crate::SemDebugFacts::project(analysis));
     if !send_demands.is_empty() {
         let checked = crate::verify::analyze_module_lifetimes(&lowered.module);
-        generator_send_refusals.extend(crate::generator_send::check_module(
-            &lowered.module,
-            &checked,
-            &send_demands,
-        ));
+        let send = crate::generator_send::check_module(&lowered.module, &checked, &send_demands);
+        for (closure, site) in send.producer_sites {
+            lowered.module.closures[closure.0 as usize]
+                .generator_send_sites
+                .push(site);
+        }
+        lowered.generator_send_refusals = send.refusals;
     }
     lowered.unreached_refusals = unreached_refusals;
-    lowered.generator_send_refusals = generator_send_refusals;
     Ok(lowered)
 }
 
@@ -444,21 +441,12 @@ fn sweep_unreached_bodies(
         .into_iter()
         .filter(|demand| unreached_callables.contains(&demand.owner))
         .collect();
-    let mut send_refusals: Vec<_> = std::mem::take(&mut sweep.generator_send_refusals)
-        .into_iter()
-        .filter_map(|(owner, refusal)| unreached_callables.contains(&owner).then_some(refusal))
-        .collect();
-    if !send_demands.is_empty() || !send_refusals.is_empty() {
+    if !send_demands.is_empty() {
         let sweep_module = sweep.into_module(crate::SemDebugFacts::default());
-        if !send_demands.is_empty() {
-            let checked = crate::verify::analyze_module_lifetimes(&sweep_module);
-            send_refusals.extend(crate::generator_send::check_module(
-                &sweep_module,
-                &checked,
-                &send_demands,
-            ));
-        }
-        refusals.extend(send_refusals);
+        let checked = crate::verify::analyze_module_lifetimes(&sweep_module);
+        refusals.extend(
+            crate::generator_send::check_module(&sweep_module, &checked, &send_demands).refusals,
+        );
     }
     refusals
 }
@@ -655,6 +643,7 @@ impl<'a> CallableTable<'a> {
                     source_origin,
                     type_params: function.type_params.clone(),
                     unconstrained_parameters: false,
+                    send_parameters: Vec::new(),
                     signature,
                 });
                 continue;
@@ -748,7 +737,6 @@ struct InstanceService<'a> {
     closures: Vec<crate::SemClosure>,
     generator_send_obligations: Vec<(CallableId, GeneratorSendObligation)>,
     generator_send_demands: Vec<crate::generator_send::GeneratorSendDemand>,
-    generator_send_refusals: Vec<(CallableId, SirSourceRefusal)>,
     actors: Vec<crate::SemActor>,
     actor_sources: HashMap<CallableId, ActorBodySource>,
     supervisors: Vec<crate::SemSupervisor>,

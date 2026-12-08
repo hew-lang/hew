@@ -2,7 +2,9 @@
 
 use super::{CallableId, DefId, HashMap, InstanceService, OpId, TypeCheckOutput};
 use hew_types::ty::EffectBody;
-use hew_types::{CallableCandidate, IndirectCallCandidates, SpanKey};
+use hew_types::{
+    CallableCandidate, DefTable, IndirectCallCandidates, Predicate, SpanKey, TypeParamId,
+};
 use std::collections::HashSet;
 
 pub(super) struct CallableFacts<'a> {
@@ -21,6 +23,17 @@ impl<'a> CallableFacts<'a> {
             .is_some_and(|signature| {
                 signature.bounds.is_empty() && signature.receiver_obligations.is_empty()
             })
+    }
+
+    pub(super) fn send_parameters(&self, declaration: DefId) -> Vec<TypeParamId> {
+        self.checked
+            .fn_sigs
+            .get(&declaration)
+            .into_iter()
+            .flat_map(|signature| signature.bounds.iter())
+            .filter(|(_, bound)| bound.trait_id == DefTable::predicate(Predicate::Send))
+            .map(|(param, _)| *param)
+            .collect()
     }
 
     pub(super) fn send_obligations(

@@ -44,6 +44,7 @@ fn main() {
     assert(once.fail().is_err());
     expect_spent({
         let __hew_migrated_role_908 = app.once;
+        stopped(__hew_migrated_role_908);
         restarted(__hew_migrated_role_908);
         __hew_migrated_role_908
     });

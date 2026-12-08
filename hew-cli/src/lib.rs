@@ -408,6 +408,17 @@ fn lower_session_to_physical(
         diagnostic::render_codegen_emit_error(&error, None);
         diagnostic::codegen_channel(&error)
     })?;
+    if scalars.pointer_width != output.target().pointer_width() {
+        return Err(emit_semantic_error(
+            "E_TARGET_POINTER_WIDTH_MISMATCH",
+            &format!(
+                "LLVM target `{triple}` has {}-bit pointers, but session target expects {}-bit",
+                scalars.pointer_width.bits(),
+                output.target().pointer_width().bits(),
+            ),
+            DiagChannel::Internal,
+        ));
+    }
     plan.lower_for_target(&scalars).map_err(|error| {
         emit_semantic_error(
             "E_PHYSICAL_LOWERING",

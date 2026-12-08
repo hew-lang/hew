@@ -112,14 +112,12 @@ use hew_mir::physical::{
     PhysicalVectorGlue, PhysicalVectorId, PhysicalVectorOp, TargetScalarLayout, TargetScalars,
     TrapKind,
 };
-#[cfg(test)]
-use hew_mir::PhysicalTarget;
 use hew_mir::{
     ArgumentTransfer, CloneAction, DestroyAction, ParamCarrier, PhysicalArguments, PhysicalBlock,
     PhysicalCallable, PhysicalCheckedFailure, PhysicalConst, PhysicalEdge, PhysicalFunction,
     PhysicalLayout, PhysicalModule, PhysicalOp, PhysicalRepr, PhysicalRuntimeAction,
-    PhysicalRuntimeCarrier, PhysicalStorage, PhysicalTerminator, ReturnTransfer, StorageId,
-    VerifiedPhysicalModule,
+    PhysicalRuntimeCarrier, PhysicalStorage, PhysicalTarget, PhysicalTerminator, ReturnTransfer,
+    StorageId, VerifiedPhysicalModule,
 };
 use hew_parser::ast::{BinaryOp, UnaryOp};
 use hew_runtime::internal::types::{
@@ -212,11 +210,21 @@ pub fn target_scalars_for_triple(triple: &str) -> Result<TargetScalars, CodegenE
             align: data.get_abi_alignment(&ty),
         })
     };
+    let pointer_width = match pointer.size {
+        4 => hew_types::PointerWidth::Bits32,
+        8 => hew_types::PointerWidth::Bits64,
+        other => {
+            return Err(CodegenError::FailClosed(format!(
+                "unsupported target pointer byte size {other}"
+            )));
+        }
+    };
     let f32_ty = ctx.f32_type();
     let f64_ty = ctx.f64_type();
     let scalars = TargetScalars {
         triple: triple.to_owned(),
         data_layout,
+        pointer_width,
         pointer,
         i8: int_scalar(8)?,
         i16: int_scalar(16)?,

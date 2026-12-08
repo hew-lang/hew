@@ -8,10 +8,10 @@
 //! functions of those scalars and the semantic or C shapes in `hew-mir`.
 
 use super::{
-    collection_type_arguments, encoding_format, required_layout, validate_array_allocation,
-    BTreeMap, BTreeSet, BuiltinType, PhysicalAggregateDescriptor, PhysicalError, PhysicalLayout,
-    PhysicalRepr, PhysicalResourceDescriptor, PhysicalTarget, PhysicalTypeInventory,
-    PhysicalVariantDescriptor, PhysicalVariantLayout, ResolvedTy,
+    collection_type_arguments, encoding_format, validate_array_allocation, BTreeMap, BTreeSet,
+    BuiltinType, PhysicalAggregateDescriptor, PhysicalError, PhysicalLayout, PhysicalRepr,
+    PhysicalResourceDescriptor, PhysicalTarget, PhysicalTypeInventory, PhysicalVariantDescriptor,
+    PhysicalVariantLayout, ResolvedTy,
 };
 
 /// Maximum number of cases a tagged variant can encode (16-bit tag).
@@ -66,6 +66,7 @@ pub struct CRecordLayout {
 pub struct TargetScalars {
     pub triple: String,
     pub data_layout: String,
+    pub pointer_width: hew_types::PointerWidth,
     pub pointer: TargetScalarLayout,
     pub i8: TargetScalarLayout,
     pub i16: TargetScalarLayout,
@@ -81,17 +82,17 @@ impl TargetScalars {
     ///
     /// # Errors
     /// Returns a [`PhysicalError`] if the triple or data-layout string is empty,
-    /// the pointer width is not 32 or 64 bits, or any scalar has invalid size or
-    /// non-power-of-two alignment.
+    /// the pointer width disagrees with `pointer.size`, or any scalar has
+    /// invalid size or non-power-of-two alignment.
     pub fn validate(&self) -> Result<(), PhysicalError> {
         if self.triple.is_empty() || self.data_layout.is_empty() {
             return Err(PhysicalError::new(
                 "target scalar descriptor requires a triple and data layout",
             ));
         }
-        if !self.pointer.valid() || !matches!(self.pointer.size, 4 | 8) {
+        if !self.pointer.valid() || self.pointer.size != self.pointer_width.bytes() {
             return Err(PhysicalError::new(
-                "target pointer scalar must be 32-bit or 64-bit with valid alignment",
+                "target pointer scalar disagrees with declared pointer width or alignment",
             ));
         }
         for (name, scalar) in [
@@ -121,17 +122,9 @@ impl TargetScalars {
     }
 
     /// Target pointer width in bits (`32` or `64`).
-    ///
-    /// # Errors
-    /// Returns a [`PhysicalError`] when the pointer size is neither 4 nor 8 bytes.
-    pub fn pointer_bits(&self) -> Result<u16, PhysicalError> {
-        match self.pointer.size {
-            4 => Ok(32),
-            8 => Ok(64),
-            other => Err(PhysicalError::new(format!(
-                "unsupported target pointer byte size {other}"
-            ))),
-        }
+    #[must_use]
+    pub const fn pointer_bits(&self) -> u16 {
+        self.pointer_width.bits() as u16
     }
 
     /// Realize the target layout for a machine pointer.
@@ -299,7 +292,7 @@ impl TargetScalars {
             CFieldRepr::I32 => self.integer_layout(32),
             CFieldRepr::I64 => self.integer_layout(64),
             CFieldRepr::I128 => self.integer_layout(128),
-            CFieldRepr::Isize => self.integer_layout(self.pointer_bits()?),
+            CFieldRepr::Isize => self.integer_layout(self.pointer_bits()),
             CFieldRepr::F32 => self.float_layout(32),
             CFieldRepr::F64 => self.float_layout(64),
             CFieldRepr::Array { element, len } => {
@@ -342,6 +335,7 @@ impl TargetScalars {
             data_layout:
                 "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
                     .to_owned(),
+            pointer_width: hew_types::PointerWidth::Bits64,
             pointer: TargetScalarLayout { size: 8, align: 8 },
             i8: TargetScalarLayout { size: 1, align: 1 },
             i16: TargetScalarLayout { size: 2, align: 2 },
@@ -364,6 +358,7 @@ impl TargetScalars {
             triple: "wasm32-wasip1".to_owned(),
             data_layout: "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20"
                 .to_owned(),
+            pointer_width: hew_types::PointerWidth::Bits32,
             pointer: TargetScalarLayout { size: 4, align: 4 },
             i8: TargetScalarLayout { size: 1, align: 1 },
             i16: TargetScalarLayout { size: 2, align: 2 },
@@ -429,7 +424,7 @@ pub fn primitive_layout(
     scalars: &TargetScalars,
     ty: &ResolvedTy,
 ) -> Result<PhysicalLayout, PhysicalError> {
-    let pointer_bits = scalars.pointer_bits()?;
+    let pointer_bits = scalars.pointer_bits();
     match ty {
         ResolvedTy::I8 | ResolvedTy::U8 | ResolvedTy::Bool => scalars.integer_layout(8),
         ResolvedTy::I16 | ResolvedTy::U16 => scalars.integer_layout(16),
@@ -661,7 +656,7 @@ fn realize_layout(
             variant_shapes,
             visiting,
         )?;
-        let element = required_layout(target, element)?;
+        let element = target.row(element)?;
         validate_array_allocation(*length, element, scalars.pointer.size).map_err(|error| {
             PhysicalError::new(format!("{}: {}", ty.user_facing(), error.message))
         })?;
@@ -684,7 +679,7 @@ fn realize_layout(
         }
         let fields = captures
             .iter()
-            .map(|capture| required_layout(target, capture).cloned())
+            .map(|capture| target.row(capture).cloned())
             .collect::<Result<Vec<_>, _>>()?;
         let environment = callable_environment_layout(scalars, fields)?;
         target.insert_environment_layout(ty.clone(), environment);
@@ -721,7 +716,7 @@ fn realize_layout(
                 variant_shapes,
                 visiting,
             )?;
-            layouts.push(required_layout(target, field).cloned()?);
+            layouts.push(target.row(field).cloned()?);
         }
         scalars.struct_layout(layouts)?
     } else {
@@ -764,7 +759,7 @@ fn realize_variant_layout(
                 variant_shapes,
                 field_visiting,
             )?;
-            layouts.push(required_layout(target, field).cloned()?);
+            layouts.push(target.row(field).cloned()?);
         }
         variant_layouts.push(scalars.struct_layout(layouts)?);
     }
@@ -813,6 +808,73 @@ fn realize_variant_layout(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+
+    fn arb_prim_ty() -> impl Strategy<Value = ResolvedTy> {
+        prop_oneof![
+            Just(ResolvedTy::Unit),
+            Just(ResolvedTy::Bool),
+            Just(ResolvedTy::I8),
+            Just(ResolvedTy::I16),
+            Just(ResolvedTy::I32),
+            Just(ResolvedTy::I64),
+            Just(ResolvedTy::U8),
+            Just(ResolvedTy::U16),
+            Just(ResolvedTy::U32),
+            Just(ResolvedTy::U64),
+            Just(ResolvedTy::Isize),
+            Just(ResolvedTy::Usize),
+            Just(ResolvedTy::F32),
+            Just(ResolvedTy::F64),
+            Just(ResolvedTy::Char),
+            Just(ResolvedTy::String),
+            Just(ResolvedTy::Bytes),
+        ]
+    }
+
+    fn arb_c_field() -> impl Strategy<Value = CFieldRepr> {
+        let leaf = prop_oneof![
+            Just(CFieldRepr::Pointer),
+            Just(CFieldRepr::I8),
+            Just(CFieldRepr::I16),
+            Just(CFieldRepr::I32),
+            Just(CFieldRepr::I64),
+            Just(CFieldRepr::Isize),
+            Just(CFieldRepr::F32),
+            Just(CFieldRepr::F64),
+        ];
+        leaf.prop_recursive(2, 16, 4, |inner| {
+            prop_oneof![
+                (inner.clone(), 0_u32..=4).prop_map(|(element, len)| CFieldRepr::Array {
+                    element: Box::new(element),
+                    len,
+                }),
+                prop::collection::vec(inner, 0..=4).prop_map(CFieldRepr::Struct),
+            ]
+        })
+    }
+
+    fn verify_struct_invariants(
+        layout: &PhysicalLayout,
+        offsets: &[u64],
+    ) -> Result<(), TestCaseError> {
+        prop_assert!(layout.align.is_power_of_two());
+        prop_assert_eq!(layout.size % u64::from(layout.align), 0);
+        let PhysicalRepr::Struct(fields) = &layout.repr else {
+            return Err(TestCaseError::fail("expected struct repr"));
+        };
+        prop_assert_eq!(fields.len(), offsets.len());
+        let expected_align = fields.iter().map(|f| f.align).max().unwrap_or(1);
+        prop_assert_eq!(layout.align, expected_align);
+        let mut prev_end = 0_u64;
+        for (field, &offset) in fields.iter().zip(offsets) {
+            prop_assert!(offset >= prev_end);
+            prop_assert_eq!(offset % u64::from(field.align), 0);
+            prev_end = offset + field.size;
+        }
+        prop_assert!(prev_end <= layout.size);
+        Ok(())
+    }
 
     #[test]
     fn variant_case_count_boundaries_decide_tag_width_and_refuse_above_65536() {
@@ -866,6 +928,33 @@ mod tests {
     }
 
     #[test]
+    fn physical_plan_lower_for_target_refuses_over_65536_cases_before_codegen() {
+        let mut sem = super::super::tests::lower_source(
+            "enum Small { A; B; } fn main() { let _ = Small.A; }",
+        );
+        let template = sem.variant_shapes[0].variants[0].clone();
+        while sem.variant_shapes[0].variants.len() <= MAX_VARIANT_CASES {
+            let index = sem.variant_shapes[0].variants.len();
+            let mut next = template.clone();
+            next.name = format!("Case{index}");
+            sem.variant_shapes[0].variants.push(next);
+        }
+        for scalars in [TargetScalars::test_32(), TargetScalars::test_64()] {
+            let checked =
+                hew_sir::check_module(&sem).expect("SIR checks with >65536 variant shapes");
+            let err = super::super::PhysicalPlan::new(checked)
+                .lower_for_target(&scalars)
+                .expect_err(
+                    "65,537 cases must fail in PhysicalPlan::lower_for_target before codegen",
+                );
+            assert!(
+                err.to_string().contains("unsupported case count 65537"),
+                "unexpected error: {err}"
+            );
+        }
+    }
+
+    #[test]
     fn recursive_indirect_variant_terminates_while_by_value_cycle_is_refused() {
         let indirect_ty = ResolvedTy::user_for_test("Node", vec![]);
         let direct_ty = ResolvedTy::user_for_test("Cycle", vec![]);
@@ -908,6 +997,195 @@ mod tests {
                 error.to_string().contains("contains itself by value"),
                 "unexpected error: {error}"
             );
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn record_layout_satisfies_alignment_and_monotonicity_on_32_and_64_bit_targets(
+            fields in prop::collection::vec(arb_prim_ty(), 0..8),
+            extra in arb_prim_ty(),
+        ) {
+            let rec_ty = ResolvedTy::user_for_test("Rec", vec![]);
+            let extended_ty = ResolvedTy::user_for_test("RecExt", vec![]);
+            let mut extended_fields = fields.clone();
+            extended_fields.push(extra);
+
+            for scalars in [TargetScalars::test_32(), TargetScalars::test_64()] {
+                let mut inv = PhysicalTypeInventory::default();
+                inv.types.insert(rec_ty.clone());
+                inv.types.insert(extended_ty.clone());
+                for ty in &extended_fields {
+                    inv.types.insert(ty.clone());
+                }
+                inv.aggregates.insert(
+                    rec_ty.clone(),
+                    PhysicalAggregateDescriptor {
+                        ty: rec_ty.clone(),
+                        fields: fields.clone(),
+                    },
+                );
+                inv.aggregates.insert(
+                    extended_ty.clone(),
+                    PhysicalAggregateDescriptor {
+                        ty: extended_ty.clone(),
+                        fields: extended_fields.clone(),
+                    },
+                );
+
+                let target = realize_target_for_inventory(&scalars, &inv).unwrap();
+                let rec = target.layout(&rec_ty).unwrap();
+                let ext = target.layout(&extended_ty).unwrap();
+                let PhysicalRepr::Struct(rec_fields) = &rec.repr else {
+                    return Err(TestCaseError::fail("record must have struct repr"));
+                };
+                let (_, offsets) = TargetScalars::struct_layout_with_offsets(rec_fields.clone()).unwrap();
+                verify_struct_invariants(rec, &offsets)?;
+
+                let PhysicalRepr::Struct(ext_fields) = &ext.repr else {
+                    return Err(TestCaseError::fail("extended record must have struct repr"));
+                };
+                let (_, ext_offsets) = TargetScalars::struct_layout_with_offsets(ext_fields.clone()).unwrap();
+                verify_struct_invariants(ext, &ext_offsets)?;
+
+                prop_assert!(ext.size >= rec.size);
+                prop_assert!(ext.align >= rec.align);
+            }
+        }
+
+        #[test]
+        fn variant_layout_satisfies_carrier_tag_and_monotonicity_on_32_and_64_bit_targets(
+            variants in prop::collection::vec(prop::collection::vec(arb_prim_ty(), 0..5), 1..8),
+            extra_case in prop::collection::vec(arb_prim_ty(), 0..5),
+            is_indirect in any::<bool>(),
+        ) {
+            let enum_ty = ResolvedTy::user_for_test("Enum", vec![]);
+            let extended_ty = ResolvedTy::user_for_test("EnumExt", vec![]);
+            let mut extended = variants.clone();
+            extended.push(extra_case);
+
+            for scalars in [TargetScalars::test_32(), TargetScalars::test_64()] {
+                let mut inv = PhysicalTypeInventory::default();
+                inv.types.insert(enum_ty.clone());
+                inv.types.insert(extended_ty.clone());
+                for fields in &extended {
+                    for ty in fields {
+                        inv.types.insert(ty.clone());
+                    }
+                }
+                inv.variants.insert(
+                    enum_ty.clone(),
+                    PhysicalVariantDescriptor {
+                        ty: enum_ty.clone(),
+                        is_indirect,
+                        variants: variants.clone(),
+                    },
+                );
+                inv.variants.insert(
+                    extended_ty.clone(),
+                    PhysicalVariantDescriptor {
+                        ty: extended_ty.clone(),
+                        is_indirect,
+                        variants: extended.clone(),
+                    },
+                );
+
+                let target = realize_target_for_inventory(&scalars, &inv).unwrap();
+                let v1 = target.variant_layout(&enum_ty).unwrap();
+                let v2 = target.variant_layout(&extended_ty).unwrap();
+
+                let PhysicalRepr::Struct(obj_fields) = &v1.object.repr else {
+                    return Err(TestCaseError::fail("variant object must be struct"));
+                };
+                prop_assert_eq!(obj_fields.len(), 2);
+                prop_assert_eq!(&obj_fields[0].repr, &PhysicalRepr::Integer { bits: 8 });
+                let payload = &obj_fields[1];
+                prop_assert!(payload.align.is_power_of_two());
+                prop_assert_eq!(payload.size % u64::from(payload.align), 0);
+                for case in &v1.variants {
+                    prop_assert!(payload.size >= case.size);
+                    prop_assert!(payload.align >= case.align);
+                }
+
+                if is_indirect {
+                    prop_assert_eq!(
+                        &target.layout(&enum_ty).unwrap().repr,
+                        &PhysicalRepr::Pointer
+                    );
+                    prop_assert_eq!(target.layout(&enum_ty).unwrap().size, scalars.pointer.size);
+                } else {
+                    prop_assert_eq!(target.layout(&enum_ty).unwrap(), &v1.object);
+                }
+
+                // Adding a variant monotonically preserves object size and alignment.
+                prop_assert!(v2.object.size >= v1.object.size);
+                prop_assert!(v2.object.align >= v1.object.align);
+            }
+        }
+
+        #[test]
+        fn closure_environment_layout_preserves_mask_and_monotonicity_on_32_and_64_bit_targets(
+            captures in prop::collection::vec(arb_prim_ty(), 0..18),
+            extra in arb_prim_ty(),
+        ) {
+            let fn_ty = ResolvedTy::Closure {
+                capabilities: hew_types::CallableCapabilities::default(),
+                params: vec![],
+                ret: Box::new(ResolvedTy::Unit),
+                captures: captures.clone(),
+            };
+            let mut ext_captures = captures.clone();
+            ext_captures.push(extra);
+            let ext_ty = ResolvedTy::Closure {
+                capabilities: hew_types::CallableCapabilities::default(),
+                params: vec![],
+                ret: Box::new(ResolvedTy::Unit),
+                captures: ext_captures,
+            };
+
+            for scalars in [TargetScalars::test_32(), TargetScalars::test_64()] {
+                let target = realize_target_for_types(&scalars, [&fn_ty, &ext_ty]).unwrap();
+                let env1 = target.environment_layout(&fn_ty).unwrap();
+                let env2 = target.environment_layout(&ext_ty).unwrap();
+                if captures.is_empty() {
+                    prop_assert_eq!(env1.size, 0);
+                    prop_assert_eq!(env1.align, 1);
+                    prop_assert_eq!(&env1.repr, &PhysicalRepr::Unit);
+                } else {
+                    let PhysicalRepr::Struct(fields) = &env1.repr else {
+                        return Err(TestCaseError::fail("non-empty closure env must be struct"));
+                    };
+                    prop_assert_eq!(fields.len(), captures.len() + 1);
+                    let PhysicalRepr::Array { len, .. } = fields[0].repr else {
+                        return Err(TestCaseError::fail("closure env mask must be array"));
+                    };
+                    prop_assert_eq!(usize::try_from(len).unwrap(), captures.len().div_ceil(8));
+                }
+                prop_assert!(env2.size >= env1.size);
+                prop_assert!(env2.align >= env1.align);
+                // Callable handle itself is always two target pointers.
+                let handle = target.layout(&fn_ty).unwrap();
+                prop_assert_eq!(handle.size, scalars.pointer.size * 2);
+                prop_assert_eq!(handle.align, scalars.pointer.align);
+            }
+        }
+
+        #[test]
+        fn c_record_layout_invariants_hold_on_32_and_64_bit_targets(
+            fields in prop::collection::vec(arb_c_field(), 0..8),
+            extra in arb_c_field(),
+        ) {
+            let mut ext_fields = fields.clone();
+            ext_fields.push(extra);
+
+            for scalars in [TargetScalars::test_32(), TargetScalars::test_64()] {
+                let rec = scalars.c_record_layout(&fields).unwrap();
+                let ext = scalars.c_record_layout(&ext_fields).unwrap();
+                verify_struct_invariants(&rec.layout, &rec.field_offsets)?;
+                verify_struct_invariants(&ext.layout, &ext.field_offsets)?;
+                prop_assert!(ext.layout.size >= rec.layout.size);
+                prop_assert!(ext.layout.align >= rec.layout.align);
+            }
         }
     }
 }

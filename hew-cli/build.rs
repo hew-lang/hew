@@ -99,6 +99,11 @@ fn build_renderer(module_name: &str, source_path: &str, exports: &[(&str, &str)]
         .expect("presentation renderer codegen triple");
     let scalars = hew_codegen_rs::physical::target_scalars_for_triple(codegen_triple)
         .expect("presentation renderer target scalars");
+    assert_eq!(
+        scalars.pointer_width,
+        semantic.target().pointer_width(),
+        "presentation renderer target pointer width disagrees with LLVM target"
+    );
     let physical = plan.lower_for_target(&scalars).expect("physical renderer");
     let selections: Vec<_> = declarations
         .iter()

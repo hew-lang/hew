@@ -563,27 +563,30 @@ impl Checker {
         param: crate::TypeParamId,
         wanted: &TraitRef,
     ) -> bool {
+        self.bounds_provide(&self.active_bounds_of(param), wanted)
+    }
+
+    fn bounds_provide(&mut self, bounds: &[TraitRef], wanted: &TraitRef) -> bool {
+        bounds
+            .iter()
+            .any(|carried| self.bound_arguments_agree(carried, wanted))
+    }
+
+    fn bound_arguments_agree(&mut self, carried: &TraitRef, wanted: &TraitRef) -> bool {
         if wanted.args.is_empty() {
-            return self.param_carries_trait(param, wanted.trait_id);
+            return self.bound_provides(carried.trait_id, wanted.trait_id);
         }
-        let wanted_args: Vec<Ty> = wanted
+        if carried.trait_id != wanted.trait_id || carried.args.len() != wanted.args.len() {
+            return false;
+        }
+        let snapshot = self.subst.snapshot();
+        let agree = carried
             .args
             .iter()
-            .map(|arg| self.subst.resolve(arg))
-            .collect();
-        self.active_bounds_of(param).iter().any(|carried| {
-            if carried.trait_id != wanted.trait_id || carried.args.len() != wanted_args.len() {
-                return false;
-            }
-            let snapshot = self.subst.snapshot();
-            let agree = carried
-                .args
-                .iter()
-                .zip(&wanted_args)
-                .all(|(carried, wanted)| self.try_unify_with_owner_identity(carried, wanted));
-            self.subst.restore(snapshot);
-            agree
-        })
+            .zip(&wanted.args)
+            .all(|(carried, wanted)| self.try_unify_with_owner_identity(carried, wanted));
+        self.subst.restore(snapshot);
+        agree
     }
 
     /// Whether a binder in scope carries a bound that is `marker`.
@@ -841,19 +844,7 @@ impl Checker {
                                 && candidate.args.iter().zip(&bound.args).all(
                                     |(actual, expected)| self.bound_types_agree(actual, expected),
                                 )))
-                        && row
-                            .bounds
-                            .map_types(|ty| ty.substitute_type_params_parallel(&substitutions))
-                            .iter()
-                            .all(|(subject, condition)| {
-                                let Some(argument) =
-                                    self.impl_bound_subject(*subject, &substitutions)
-                                else {
-                                    return false;
-                                };
-                                self.type_satisfies_bound(&argument, condition)
-                                    && self.bound_associated_types_agree(&argument, condition)
-                            });
+                        && self.impl_bounds_satisfied(&row.bounds, &substitutions);
                     self.subst.restore(snapshot);
                     matches
                 })
@@ -867,6 +858,23 @@ impl Checker {
             }
         }
         false
+    }
+
+    pub(in crate::check) fn impl_bounds_satisfied(
+        &mut self,
+        bounds: &ParamBounds,
+        substitutions: &HashMap<crate::ParamHead, Ty>,
+    ) -> bool {
+        bounds
+            .map_types(|ty| ty.substitute_type_params_parallel(substitutions))
+            .iter()
+            .all(|(subject, condition)| {
+                self.impl_bound_subject(*subject, substitutions)
+                    .is_some_and(|argument| {
+                        self.type_satisfies_bound(&argument, condition)
+                            && self.bound_associated_types_agree(&argument, condition)
+                    })
+            })
     }
 
     pub(in crate::check) fn impl_bound_subject(
@@ -895,11 +903,39 @@ impl Checker {
     ) -> bool {
         let snapshot = self.subst.snapshot();
         let agree = bound.assoc.iter().all(|(name, expected)| {
-            let actual = self.project_associated_type(receiver, bound.trait_id, *name);
-            self.bound_types_agree(&actual, expected)
+            self.bound_associated_type(receiver, bound, *name)
+                .is_some_and(|actual| self.bound_types_agree(&actual, expected))
         });
         self.subst.restore(snapshot);
         agree
+    }
+
+    /// Resolve an associated equality through the same applied trait bound.
+    /// A binder can carry several applications of one trait with different
+    /// associated types.
+    pub(super) fn bound_associated_type(
+        &mut self,
+        receiver: &Ty,
+        bound: &TraitRef,
+        name: Symbol,
+    ) -> Option<Ty> {
+        if !bound.args.is_empty() {
+            let receiver = self.normalize_preserving_aliases(receiver);
+            if self.bound_parameter(&receiver).is_some() || matches!(receiver, Ty::AssocType { .. })
+            {
+                return self
+                    .active_bounds_for_type(&receiver)
+                    .into_iter()
+                    .filter(|carried| self.bound_arguments_agree(carried, bound))
+                    .find_map(|carried| {
+                        carried
+                            .assoc
+                            .into_iter()
+                            .find_map(|(associated, ty)| (associated == name).then_some(ty))
+                    });
+            }
+        }
+        Some(self.project_associated_type(receiver, bound.trait_id, name))
     }
 
     /// Keep authored identities when opening the binders used by impl
@@ -1004,10 +1040,7 @@ impl Checker {
     /// rule, a declared trait by an impl (or a structural match for an
     /// argument-free trait), and a binder by its own bounds.
     pub(in crate::check) fn type_satisfies_bound(&mut self, ty: &Ty, bound: &TraitRef) -> bool {
-        if self
-            .bound_parameter(ty)
-            .is_some_and(|parameter| self.param_carries_bound(parameter.id, bound))
-        {
+        if self.bounds_provide(&self.active_bounds_for_type(ty), bound) {
             return true;
         }
         let marker = self.trait_marker(bound.trait_id);

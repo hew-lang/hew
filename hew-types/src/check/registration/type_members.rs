@@ -774,42 +774,19 @@ impl Checker {
             .declaration_diagnostic_source(close_id)
             .or_else(|| decl_source.map(str::to_owned));
 
-        // Match against the nominal's distinct, rigid parameters. A valid
-        // receiver pattern must instantiate the close for this arbitrary receiver.
-        if let Some(type_def) = self
-            .type_defs
-            .get(&nominal)
-            .filter(|td| !td.type_params.is_empty())
-        {
-            let receiver = Ty::named_head(
-                crate::TypeHead::of_declaration(&self.defs, nominal),
-                type_def
-                    .type_params
-                    .iter()
-                    .copied()
-                    .map(Ty::param)
-                    .collect(),
+        if !self.resource_close_covers_nominal(nominal, close_id, &sig.bounds) {
+            let mut error = TypeError::new(
+                TypeErrorKind::ResourceMissingClose,
+                close_span,
+                format!(
+                    "`#[resource]` type `{decl_name}` requires an inherent `close` \
+                     whose receiver covers all of its type parameters and whose bounds \
+                     follow from the resource declaration"
+                ),
             );
-            let covers_nominal = ResolvedTy::from_ty(&receiver).ok().is_some_and(|receiver| {
-                self.impl_method_binders
-                    .get(&close_id)
-                    .is_some_and(|binders| {
-                        binders.arguments(&self.defs, close_id, &receiver).is_ok()
-                    })
-            });
-            if !covers_nominal {
-                let mut error = TypeError::new(
-                    TypeErrorKind::ResourceMissingClose,
-                    close_span,
-                    format!(
-                        "`#[resource]` type `{decl_name}` requires an inherent `close` \
-                         whose receiver covers all of its type parameters"
-                    ),
-                );
-                error.source_module = close_source;
-                self.errors.push(error);
-                return;
-            }
+            error.source_module = close_source;
+            self.errors.push(error);
+            return;
         }
 
         let mut valid = true;
@@ -856,6 +833,56 @@ impl Checker {
         if valid {
             self.resource_close.entry(nominal).or_insert(close_id);
         }
+    }
+
+    fn resource_close_covers_nominal(
+        &mut self,
+        nominal: crate::NominalId,
+        close_id: crate::DefId,
+        close_bounds: &ParamBounds,
+    ) -> bool {
+        let Some(type_def) = self.type_defs.get(&nominal) else {
+            return close_bounds.is_empty();
+        };
+        if type_def.type_params.is_empty() && close_bounds.is_empty() {
+            return true;
+        }
+
+        // Prove applicability to an arbitrary instance of the resource, with
+        // its own rigid parameters and the assumptions its declaration grants.
+        let receiver = Ty::named_head(
+            crate::TypeHead::of_declaration(&self.defs, nominal),
+            type_def
+                .type_params
+                .iter()
+                .copied()
+                .map(Ty::param)
+                .collect(),
+        );
+        let (Ok(receiver), Some(binders)) = (
+            ResolvedTy::from_ty(&receiver),
+            self.impl_method_binders.get(&close_id),
+        ) else {
+            return false;
+        };
+        let Ok(arguments) = binders.arguments(&self.defs, close_id, &receiver) else {
+            return false;
+        };
+        if close_bounds.is_empty() {
+            return true;
+        }
+        let substitutions = binders
+            .impl_params
+            .iter()
+            .copied()
+            .zip(arguments.iter().map(ResolvedTy::to_ty))
+            .collect();
+        let snapshot = self.subst.snapshot();
+        self.current_type_param_bounds.push(type_def.bounds.clone());
+        let satisfied = self.impl_bounds_satisfied(close_bounds, &substitutions);
+        self.current_type_param_bounds.pop();
+        self.subst.restore(snapshot);
+        satisfied
     }
 
     fn validate_opaque_close_methods(

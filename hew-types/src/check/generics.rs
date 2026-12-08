@@ -713,12 +713,10 @@ impl Checker {
                 if !self.type_satisfies_trait(resolved_arg, bound.trait_id) {
                     continue;
                 }
-                let actual = self.project_assoc_types(&Ty::AssocType {
-                    base: Box::new(resolved_arg.clone()),
-                    trait_id: bound.trait_id,
-                    trait_name: self.defs.path(bound.trait_id).into(),
-                    assoc_name: assoc_name.as_str().into(),
-                });
+                let Some(actual) = self.bound_associated_type(resolved_arg, bound, *assoc_name)
+                else {
+                    continue;
+                };
                 let actual = self.subst.resolve(&actual);
                 if actual.has_inference_var() {
                     continue;
@@ -743,32 +741,34 @@ impl Checker {
                 if !self.type_satisfies_trait(resolved_arg, bound.trait_id) {
                     continue;
                 }
-                let actual = self.project_assoc_types(&Ty::AssocType {
-                    base: Box::new(resolved_arg.clone()),
-                    trait_id: bound.trait_id,
-                    trait_name: self.defs.path(bound.trait_id).into(),
-                    assoc_name: assoc_name.as_str().into(),
-                });
-                let actual = self.subst.resolve(&actual).materialize_literal_defaults();
+                let actual = self
+                    .bound_associated_type(resolved_arg, bound, *assoc_name)
+                    .map(|ty| self.normalize_for_use(&ty).materialize_literal_defaults());
                 let expected = self
                     .subst
                     .resolve(expected_ty)
                     .materialize_literal_defaults();
-                if actual.has_inference_var() || expected.has_inference_var() || actual == expected
+                if expected.has_inference_var()
+                    || actual
+                        .as_ref()
+                        .is_some_and(|ty| ty.has_inference_var() || ty == &expected)
                 {
                     continue;
                 }
+                let actual = actual.map_or_else(
+                    || "no binding".to_string(),
+                    |ty| ty.user_facing().to_string(),
+                );
                 self.report_error(
                     TypeErrorKind::BoundsNotSatisfied,
                     span,
                     format!(
                         "type `{}` does not satisfy associated type binding \
-                         `{}: {}<{assoc_name} = {}>`; found `{}`",
+                         `{}: {}<{assoc_name} = {}>`; found {actual}",
                         resolved_arg.user_facing(),
                         param.spelling,
                         self.defs.display(bound.trait_id),
                         expected.user_facing(),
-                        actual.user_facing()
                     ),
                 );
             }

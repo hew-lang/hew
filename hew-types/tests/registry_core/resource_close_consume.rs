@@ -279,6 +279,106 @@ fn resource_close_must_cover_the_generic_receiver() {
 }
 
 #[test]
+fn resource_close_bounds_must_follow_from_the_declaration() {
+    for (declaration, implementation, method_where, accepted) in [
+        ("<T>", "<U: Marker> Bag<U>", "", false),
+        ("<T: Marker>", "<U: Marker> Bag<U>", "", true),
+        ("<T>", "<U> Bag<U>", "", true),
+        ("<T>", "<U> Bag<U> where U: Marker", "", false),
+        (
+            "<T> where T: Marker",
+            "<U> Bag<U> where U: Marker",
+            "",
+            true,
+        ),
+        ("<T>", "<U> Bag<U>", "where U: Marker", false),
+        (
+            "<T: Stronger>",
+            "<U: Stronger> Bag<U>",
+            "where U: Marker",
+            true,
+        ),
+        (
+            "<T: Family>",
+            "<U: Family> Bag<U>",
+            "where U.Item: Marker",
+            false,
+        ),
+        (
+            "<T: Family> where T.Item: Marker",
+            "<U: Family> Bag<U> where U.Item: Marker",
+            "where U.Item: Marker",
+            true,
+        ),
+        (
+            "<T: MarkedFamily>",
+            "<U: MarkedFamily> Bag<U>",
+            "where U.Item: Marker",
+            true,
+        ),
+        (
+            "<T: Tagged<i64, Item = bool>>",
+            "<U: Tagged<string, Item = bool>> Bag<U>",
+            "",
+            false,
+        ),
+        (
+            "<T: Tagged<i64, Item = bool>>",
+            "<U: Tagged<i64, Item = string>> Bag<U>",
+            "",
+            false,
+        ),
+        (
+            "<T: Tagged<string, Item = string> + Tagged<i64>>",
+            "<U: Tagged<string, Item = string> + Tagged<i64>> Bag<U>",
+            "where U: Tagged<i64, Item = string>",
+            false,
+        ),
+        (
+            "<T: Tagged<U, Item = bool>, U>",
+            "<A, B: Tagged<A, Item = bool>> Bag<B, A>",
+            "",
+            true,
+        ),
+    ] {
+        let source = format!(
+            "trait Marker {{}}
+             trait Stronger: Marker {{}}
+             trait Family {{ type Item; }}
+             trait MarkedFamily {{ type Item: Marker; }}
+             trait Tagged<Tag> {{ type Item; }}
+             #[resource] type Bag{declaration} {{ value: T; }}
+             impl {implementation} {{ fn close(consume self) {method_where} {{}} }}"
+        );
+        let output = typecheck_inline(&source);
+        let decl = output
+            .defs
+            .lookup_path("Bag")
+            .expect("resource declaration");
+        assert_eq!(
+            output
+                .resource_close
+                .contains_key(&NominalId::of_declaration(decl)),
+            accepted,
+            "{source}: {:?}",
+            output.errors
+        );
+        if accepted {
+            assert!(output.errors.is_empty(), "{source}: {:?}", output.errors);
+        } else {
+            assert!(
+                output
+                    .errors
+                    .iter()
+                    .any(|error| error.kind == TypeErrorKind::ResourceMissingClose),
+                "{source}: {:?}",
+                output.errors
+            );
+        }
+    }
+}
+
+#[test]
 fn generic_opaque_resource_is_rejected_by_checker() {
     let output = typecheck_inline(
         r"#[resource]

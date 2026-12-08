@@ -1320,22 +1320,6 @@ impl Checker {
     }
 
     /// Bounds outside the immutable capability services need a live proof.
-    pub(super) fn value_method_obligations(
-        &mut self,
-        impl_params: Option<&Vec<TypeParam>>,
-        impl_where: Option<&WhereClause>,
-        method: &FnDecl,
-    ) -> Vec<(crate::TypeParamId, crate::type_facts::ImplMethodObligation)> {
-        let mut bounds = self.collect_type_param_bounds(impl_params, impl_where, &mut Vec::new());
-        let method_bounds = self.collect_type_param_bounds(
-            method.type_params.as_ref(),
-            method.where_clause.as_ref(),
-            &mut Vec::new(),
-        );
-        bounds.extend(&method_bounds);
-        self.value_bound_obligations(&bounds)
-    }
-
     fn value_bound_obligations(
         &self,
         bounds: &ParamBounds,
@@ -1424,21 +1408,8 @@ impl Checker {
             method.type_params.as_deref().unwrap_or_default(),
             &method.fn_span,
         );
-        let obligations =
-            self.value_method_obligations(impl_type_params, impl_where_clause, method);
         let implemented_trait_ref =
             trait_bound.and_then(|bound| self.resolve_written_bound(method.name.name, bound));
-        self.impl_method_binders.insert(
-            declaration_id,
-            crate::type_facts::ImplMethodBinders {
-                receiver: self.normalize_for_use(&receiver),
-                obligations,
-                impl_params: impl_parameters.clone(),
-                method_params: method_parameters,
-                checked_receivers: HashSet::new(),
-                implemented_trait: implemented_trait_ref,
-            },
-        );
         if let Some(bound) = trait_bound {
             if let Some(owner) = self.impl_method_owner(trait_bound) {
                 self.record_from_impl(owner, bound, &receiver, &impl_parameters, declaration_id);
@@ -1561,6 +1532,17 @@ impl Checker {
         let params = registered.params.clone();
         let return_type = registered.return_type.clone();
         let extern_symbol = registered.extern_symbol.clone();
+        self.impl_method_binders.insert(
+            declaration_id,
+            crate::type_facts::ImplMethodBinders {
+                receiver: self.normalize_for_use(&receiver),
+                obligations: self.value_bound_obligations(&registered.bounds),
+                impl_params: impl_parameters,
+                method_params: method_parameters,
+                checked_receivers: HashSet::new(),
+                implemented_trait: implemented_trait_ref,
+            },
+        );
 
         let mut sig = FnSig {
             impl_method: Some(super::types::ImplMethodProvenance {

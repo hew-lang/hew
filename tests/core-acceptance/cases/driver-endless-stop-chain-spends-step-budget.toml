@@ -1,13 +1,13 @@
 [[case]]
 id = "driver-endless-stop-chain-spends-step-budget"
-intent = "Under the deterministic driver, stop hooks that keep spawning successors never let the program finish; with no time limit on stopping, the run ends by spending its step budget without moving the virtual clock."
+intent = "Under the deterministic driver, stop hooks that keep spawning successors never let the program finish; with no time limit on stopping, the run spends its step budget without moving the virtual clock, reports what holds the program open and exits 1."
 source = "cases/driver-endless-stop-chain-spends-step-budget.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-
-[case.env]
-HEW_DETERMINISTIC = "budget=2000"
+engines = ["driver", "wasi"]
+deterministic = "budget=2000"
 
 [case.expected]
-stdout = "main done\nstop 100 at 0\nstop 200 at 0\nstop 300 at 0\nstop 400 at 0\nstop 500 at 0\nstop 600 at 0\nstop 700 at 0\nstop 800 at 0\nstop 900 at 0\n"
-exit = 3
+stdout = "main done\nstop 100 at 0\nstop 200 at 0\nstop 300 at 0\nstop 400 at 0\nstop 500 at 0\nstop 600 at 0\n"
+exit = 1
+reports = "hew: main returned 0s ago; held open by 1 actor\nhew:   Link#667: runnable\n"

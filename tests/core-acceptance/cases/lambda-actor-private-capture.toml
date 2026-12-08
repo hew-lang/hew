@@ -4,6 +4,7 @@ intent = "A write to `x` gives a lambda actor a private mutable state field that
 source = "cases/lambda-actor-private-capture.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "501\n1202\n2303\nouter 0 0\n2\n"

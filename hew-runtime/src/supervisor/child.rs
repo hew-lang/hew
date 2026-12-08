@@ -33,10 +33,8 @@ pub unsafe extern "C" fn hew_supervisor_add_child_supervisor(
     let p = &mut *guard;
     debug_assert_eq!(p.child_supervisors.len(), p.child_supervisor_tokens.len());
     debug_assert_eq!(p.child_supervisors.len(), p.child_supervisor_specs.len());
-    let idx = p.child_supervisors.len();
-    p.child_supervisors.push(child);
-    p.child_supervisor_tokens.push(child_token);
-    p.child_supervisor_specs.push(None);
+    // SAFETY: caller guarantees `child` is live through this construction edge.
+    let idx = unsafe { p.push_nested(&(*parent).book, child, child_token, None) };
     // Set parent back-pointer on the child supervisor.
     // SAFETY: caller guarantees child is valid.
     unsafe {
@@ -81,17 +79,16 @@ pub unsafe extern "C" fn hew_supervisor_add_child_supervisor_with_init(
         return -1;
     };
     p.next_child_spec_identity = next_identity;
-    let idx = p.child_supervisors.len();
-    p.child_supervisors.push(child);
-    p.child_supervisor_tokens.push(child_token);
-    p.child_supervisor_specs.push(Some(SupervisorChildSpec {
+    let spec = SupervisorChildSpec {
         spawn: SupervisorChildSpawn::Legacy(init_fn),
         identity,
         restart_policy: RESTART_PERMANENT,
         stop_ns: -1,
         spent: false,
         backoff: RestartBackoff::default(),
-    }));
+    };
+    // SAFETY: caller guarantees `child` is live through this construction edge.
+    let idx = unsafe { p.push_nested(&(*parent).book, child, child_token, Some(spec)) };
     // SAFETY: child and parent are valid pointers per caller contract.
     unsafe {
         (*child).parent = parent;
@@ -310,99 +307,29 @@ fn child_get_from_supervisor(
     key: u32,
     handle_kind: ChildHandleKind,
 ) -> ChildLookupResult {
-    // Fast-path: supervisor-level shutdown check (no lock required — atomics).
-    // SAFETY: caller keeps `sup` live for these atomic reads.
-    if unsafe {
-        (*sup).cancelled.load(Ordering::Acquire) || (*sup).running.load(Ordering::Acquire) == 0
-    } {
-        return ChildLookupResult::dead(ChildSlotReason::SupervisorShutdown);
-    }
-
-    // Critical section: read the slot pointer AND the per-slot discriminator
-    // fields under `roster` so the (pointer, CB-state, backoff-timer) triple is
-    // consistent with one lifecycle state from the FSM in §2.2. The default
-    // scheduler runs one worker per core, so readers here race the restart
-    // machinery (store_child_slot / restart_child_from_spec) on other workers.
+    // The role's ruling classifies the slot (spec 5.10.1), read under one
+    // `roster` critical section with the occupant it names.
     // SAFETY: caller keeps `sup` live through the classified roster lookup.
-    let guard = unsafe { &(*sup).roster }.lock_or_recover();
-    // SAFETY: the guard protects this scoped child/spec access.
-    let s = &*guard;
-
-    // Re-check shutdown under the lock (the supervisor could have been
-    // cancelled or run out of budget between the atomic check above and
-    // acquiring the lock).
-    // SAFETY: the stable-identity pin keeps the allocation live through this
-    // atomic re-check.
-    if unsafe {
-        (*sup).cancelled.load(Ordering::Acquire) || (*sup).running.load(Ordering::Acquire) == 0
-    } {
-        return ChildLookupResult::dead(ChildSlotReason::SupervisorShutdown);
+    let (ruling, slot) = unsafe { role::actor_slot_lookup(sup, key) };
+    if ruling != role::Ruling::Live {
+        return ruling.lookup();
     }
-
-    let i = key as usize;
-    if i >= s.child_count {
-        return ChildLookupResult::dead(ChildSlotReason::UnknownSlot);
-    }
-
-    let slot = s.children.get(i).copied().unwrap_or(ptr::null_mut());
-    if !slot.is_null() {
-        let handle = match handle_kind {
-            ChildHandleKind::RawPointer => slot,
-            ChildHandleKind::StableLocalPid => {
-                // SAFETY: a non-null slot is owned by this supervisor and the
-                // children lock prevents replacement/reclamation through this
-                // read. Actor publication installs the token before publishing
-                // the slot; an invalid token is an invariant failure and must
-                // fail closed rather than exposing the allocation address.
-                let token = unsafe { (*slot).local_pid_id };
-                if token == crate::lifetime::local_handles::HewLocalPidId::INVALID {
-                    return ChildLookupResult::dead(ChildSlotReason::UnknownSlot);
-                }
-                usize::from(token) as *mut HewActor
+    let handle = match handle_kind {
+        ChildHandleKind::RawPointer => slot,
+        ChildHandleKind::StableLocalPid => {
+            // SAFETY: a live occupant was read under the roster; its token is
+            // immutable. Actor publication installs the token before
+            // publishing the slot; an invalid token is an invariant failure
+            // and must fail closed rather than exposing the allocation
+            // address.
+            let token = unsafe { (*slot).local_pid_id };
+            if token == crate::lifetime::local_handles::HewLocalPidId::INVALID {
+                return ChildLookupResult::dead(ChildSlotReason::UnknownSlot);
             }
-        };
-        return ChildLookupResult::live(handle);
-    }
-
-    // Slot is null — classify why using the per-child spec.
-    classify_null_child_slot(s, i)
-}
-
-/// Classify a null child slot from its per-child spec (the FSM in §2.2):
-/// circuit-breaker cooldown, backoff timer pending, or an active restart.
-/// Shared by the classified lookups and the owner-scoped role ask so both
-/// surfaces name the same slot state. Caller holds `roster`;
-/// `child_specs` is parallel to `children` after `hew_supervisor_start`, so
-/// the index is always valid here.
-pub(crate) fn classify_null_child_slot(s: &SupervisorRoster, i: usize) -> ChildLookupResult {
-    // every caller holds this supervisor's
-    // `roster` for the complete borrowed-spec classification.
-    let spec = &s.child_specs[i];
-
-    // The supervisor already ruled against restarting this role, so the slot
-    // never refills. Dead, not Transient: a restart barrier must return rather
-    // than wait for a restart that will not come.
-    if spec.spent {
-        return ChildLookupResult::dead(ChildSlotReason::BudgetExhausted);
-    }
-
-    // CB OPEN = circuit breaker is suppressing restarts during cooldown.
-    // Value 1 = HEW_CIRCUIT_BREAKER_OPEN (from hew_supervisor_set_circuit_breaker).
-    if spec.circuit_breaker.state == 1 {
-        return ChildLookupResult::transient(ChildSlotReason::CircuitOpen);
-    }
-
-    // Backoff delay: next_restart_time_ns is a monotonic nanosecond deadline
-    // set by restart_child_from_spec when exponential backoff is configured.
-    // A non-zero value > now means the timer hasn't fired yet.
-    let now_ns = monotonic_time_ns();
-    if spec.backoff.next_restart_time_ns > 0 && spec.backoff.next_restart_time_ns > now_ns {
-        return ChildLookupResult::transient(ChildSlotReason::BackoffDelay);
-    }
-
-    // Default transient: slot is null, no CB suppression, no pending backoff —
-    // the restart machinery is actively spawning the replacement actor.
-    ChildLookupResult::transient(ChildSlotReason::Restarting)
+            usize::from(token) as *mut HewActor
+        }
+    };
+    ChildLookupResult::live(handle)
 }
 
 /// Look up a static child through a stable supervisor identity.
@@ -534,7 +461,7 @@ pub unsafe extern "C" fn hew_supervisor_add_child_dynamic(
         }),
         dispatch: sp.dispatch,
         restart_policy: sp.restart_policy,
-        stop_ns: actor::DEFAULT_STOP_BUDGET_NS,
+        stop_ns: -1,
         mailbox_capacity: sp.mailbox_capacity,
         overflow: sp.overflow,
         coalesce_match_fn: sp.coalesce_match_fn,
@@ -589,6 +516,12 @@ pub unsafe extern "C" fn hew_supervisor_add_child_dynamic(
             return -1;
         };
         s.next_child_spec_identity = next_identity;
+        // SAFETY: the caller keeps `sup` live.
+        SupervisorRoster::declare_actor(
+            unsafe { &(*sup).book },
+            internal_spec.restart_policy,
+            internal_spec.stop_ns,
+        );
         s.child_specs.push(internal_spec);
         s.children.push(ptr::null_mut());
         s.child_count += 1;
@@ -660,6 +593,8 @@ pub unsafe extern "C" fn hew_supervisor_remove_child(
         let previous_last = s.child_count - 1;
         let child = s.children.swap_remove(idx);
         let removed_spec = s.child_specs.swap_remove(idx);
+        // SAFETY: the caller keeps `sup` live; the book follows the roster.
+        unsafe { &(*sup).book }.swap_remove_actor(u32::try_from(idx).unwrap_or(u32::MAX));
         s.child_count -= 1;
 
         // Static-backed pool membership names child roster indices. Apply the
@@ -695,12 +630,14 @@ pub unsafe extern "C" fn hew_supervisor_remove_child(
         (child, removed_spec)
     };
 
-    // Stop and free the extracted actor after releasing the roster lock.
+    // Stop the extracted actor after releasing the roster lock, within its
+    // declaration's `stop:` bound; the runtime frees it once its end has run.
     if !child.is_null() {
-        // SAFETY: child pointer is valid.
-        unsafe { actor::hew_actor_stop(child) };
-        // SAFETY: child was stopped.
-        unsafe { actor::hew_actor_free(child) };
+        // SAFETY: child pointer is valid and now owned here.
+        unsafe {
+            child_stop::stop_detached(child, removed_spec.stop_ns);
+            actor::release_after_end(child);
+        }
     }
     drop(removed_spec);
     0
@@ -1069,7 +1006,7 @@ pub unsafe extern "C" fn hew_supervisor_set_child_state_clone(
 ///
 /// Config-buffer ownership: the supervisor adopts `config` ONCE (the first
 /// non-null registration) and frees it EXACTLY ONCE at teardown
-/// (`stop_supervisor_owned`). Subsequent registrations with the same pointer are
+/// (its published teardown). Subsequent registrations with the same pointer are
 /// idempotent; a conflicting non-null pointer is a codegen ABI error (one config
 /// buffer per supervisor). The thunk only ever READS `config`.
 ///

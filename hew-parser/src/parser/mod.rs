@@ -15,10 +15,10 @@ pub(crate) use crate::ast::{
     MachineTransition, MachineTransitionBodyForm, MachineTrigger, MatchArm, NamingCase,
     NominalPatternPayload, OverflowFallback, OverflowPolicy, Param, Path, Pattern, PatternField,
     Program, QualifiedAssocExpr, QualifiedAssocPath, ReceiveFnDecl, RecordDecl, RecordKind,
-    ResourceMarker, RestartPolicy, SelectArm, Span, Spanned, Stmt, StringPart, SupervisorDecl,
-    SupervisorStrategy, TimeoutClause, TraitBound, TraitDecl, TraitItem, TraitMethod,
-    TypeAliasDecl, TypeBodyItem, TypeDecl, TypeDeclKind, TypeExpr, TypeParam, UnaryOp, VariantDecl,
-    VariantKind, Visibility, WhereClause, WherePredicate, WireFieldMeta, WireMetadata,
+    ResourceMarker, RestartPolicy, SelectArm, Span, Spanned, Stmt, StopBound, StringPart,
+    SupervisorDecl, SupervisorStrategy, TimeoutClause, TraitBound, TraitDecl, TraitItem,
+    TraitMethod, TypeAliasDecl, TypeBodyItem, TypeDecl, TypeDeclKind, TypeExpr, TypeParam, UnaryOp,
+    VariantDecl, VariantKind, Visibility, WhereClause, WherePredicate, WireFieldMeta, WireMetadata,
     WireReserved,
 };
 pub(crate) use hew_lexer::{sym, LexError, Token};

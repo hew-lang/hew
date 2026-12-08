@@ -392,9 +392,6 @@ pub(crate) struct LiveActors {
     occupancy: PoisonSafe<Occupancy>,
     /// Dense indices of the tracked slots.
     live: PoisonSafe<Vec<u64>>,
-    /// Background teardown threads that hold raw actor/supervisor pointers.
-    #[cfg(not(target_arch = "wasm32"))]
-    deferred_teardown_threads: PoisonSafe<Vec<std::thread::JoinHandle<()>>>,
 }
 
 impl LiveActors {
@@ -407,8 +404,6 @@ impl LiveActors {
                 addresses: FxHashMap::with_hasher(rustc_hash::FxBuildHasher),
             }),
             live: PoisonSafe::new(Vec::new()),
-            #[cfg(not(target_arch = "wasm32"))]
-            deferred_teardown_threads: PoisonSafe::new(Vec::new()),
         }
     }
 
@@ -1176,6 +1171,19 @@ pub(crate) unsafe fn finish_retirement(actor: *mut HewActor) {
     }
 }
 
+/// Publish retirement once the actor is untracked, for an owner that frees it
+/// itself when no reference remains. True when none does; otherwise the last
+/// reference's release frees it.
+///
+/// # Safety
+///
+/// `actor` is live, retiring and no longer tracked.
+pub(crate) unsafe fn finish_retirement_in_place(actor: *mut HewActor) -> bool {
+    // SAFETY: the caller keeps the retiring allocation live.
+    let word = unsafe { &(*actor).send_pin_count };
+    word.fetch_and(!LIFETIME_RUNTIME, Ordering::AcqRel) & LIFETIME_REFS == 0
+}
+
 /// RAII guard holding one lifetime reference to a pinned actor.
 pub(crate) struct ActorPin(*mut HewActor);
 
@@ -1348,6 +1356,66 @@ pub(crate) fn snapshot_live_incarnations() -> Vec<ActorIncarnation> {
     incarnations
 }
 
+/// Which actors a stop selects.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StopSelection {
+    /// Those with no supervisor, which the stop sequence stops first
+    /// (HEW-SPEC-2026 §5.9.4). A supervisor's own actor and its children stop
+    /// with the supervisor.
+    Unsupervised,
+    /// Every one, for a runtime torn down without the program's end.
+    #[cfg(not(target_arch = "wasm32"))]
+    All,
+    /// The `#[background]` ones, supervised or not, which are terminated
+    /// before anything stops (HEW-SPEC-2026 §5.9.1). The other selections
+    /// leave them out.
+    Background,
+}
+
+/// The actors `selection` names whose end has not finished, latest spawn
+/// first.
+pub(crate) fn unfinished_in_reverse_spawn_order(selection: StopSelection) -> Vec<ActorIncarnation> {
+    let mut selected = Vec::new();
+    let _ = visit_live::<()>(|_, actor| {
+        // SAFETY: the visit's lease retains this tracked allocation.
+        let live = unsafe { &*actor };
+        let unfinished = live
+            .native_completion()
+            .is_some_and(|completion| !completion.is_finished());
+        let chosen = match selection {
+            StopSelection::Unsupervised => !live.is_background() && live.supervisor.is_null(),
+            #[cfg(not(target_arch = "wasm32"))]
+            StopSelection::All => !live.is_background(),
+            StopSelection::Background => live.is_background(),
+        };
+        if unfinished && chosen {
+            // SAFETY: as above.
+            selected.push(unsafe { ActorIncarnation::of(actor) });
+        }
+        None
+    });
+    selected.sort_by_key(|live| std::cmp::Reverse(crate::pid::hew_pid_serial(live.actor_id)));
+    selected
+}
+
+/// Wake every call parked on a full mailbox, so each polls its admission again.
+pub(crate) fn wake_capacity_waits() {
+    for live in snapshot_live_incarnations() {
+        let Some(pin) = pin_incarnation(live) else {
+            continue;
+        };
+        // SAFETY: the pin retains the actor and its mailbox.
+        if let Some(mailbox) = unsafe {
+            pin.actor()
+                .mailbox
+                .cast::<crate::mailbox::HewMailbox>()
+                .as_ref()
+        } {
+            mailbox.native_capacity.notify();
+        }
+    }
+}
+
 /// Assert that actor cleanup ended every live actor route in the current
 /// runtime. Spawn registers and tracks an identity under one publication
 /// lease, so an untracked registry holds no unretired route.
@@ -1359,7 +1427,6 @@ pub(crate) fn assert_current_actor_routes_retired() {
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use super::{current, visit_live, ActorPtr, HewActor, Ordering};
-    use crate::runtime::{rt_current, rt_current_opt};
     use std::collections::HashMap;
 
     #[inline]
@@ -1412,59 +1479,11 @@ mod native {
             .map(|(id, _, actor)| (id, ActorPtr(actor)))
             .collect()
     }
-
-    pub(crate) fn push_deferred_teardown_thread(handle: std::thread::JoinHandle<()>) {
-        let finished = rt_current()
-            .live_actors
-            .deferred_teardown_threads
-            .access(|threads| {
-                threads.push(handle);
-                let mut finished = Vec::new();
-                for i in (0..threads.len()).rev() {
-                    if threads[i].is_finished() {
-                        finished.push(threads.swap_remove(i));
-                    }
-                }
-                finished
-            });
-        for handle in finished {
-            crate::util::report_join_panic("deferred teardown thread", handle.join());
-        }
-    }
-
-    pub(crate) fn drain_deferred_teardown_threads() {
-        let Some(rt) = rt_current_opt() else { return };
-        let threads = &rt.live_actors.deferred_teardown_threads;
-        loop {
-            let handles = threads.access(|threads| {
-                if threads.is_empty() {
-                    None
-                } else {
-                    Some(std::mem::take(threads))
-                }
-            });
-            let Some(handles) = handles else { return };
-            for handle in handles {
-                crate::util::report_join_panic("deferred teardown thread", handle.join());
-            }
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn deferred_teardown_thread_count() -> usize {
-        rt_current()
-            .live_actors
-            .deferred_teardown_threads
-            .access(|threads| threads.len())
-    }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
-pub(crate) use native::deferred_teardown_thread_count;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use native::{
-    drain_all_for_cleanup, drain_deferred_teardown_threads, has_drain_blocking_suspended_actor,
-    push_deferred_teardown_thread, snapshot_live_actor_ptrs,
+    drain_all_for_cleanup, has_drain_blocking_suspended_actor, snapshot_live_actor_ptrs,
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -1858,48 +1877,6 @@ mod tests {
         assert_eq!(get_actor_ptr_by_id(42), None);
         assert!(!is_actor_live_with_id(42, actor));
         assert!(drain_all_for_cleanup().is_empty());
-        drain_deferred_teardown_threads();
-    }
-
-    #[test]
-    fn push_deferred_teardown_thread_reaps_already_finished_handles() {
-        use std::sync::atomic::AtomicBool;
-
-        let _rt = crate::scheduler::NoWorkerSchedulerForTest::install();
-
-        for _ in 0..3 {
-            let handle = std::thread::spawn(|| {});
-            while !handle.is_finished() {
-                std::thread::yield_now();
-            }
-            push_deferred_teardown_thread(handle);
-        }
-
-        let handle = std::thread::spawn(|| {});
-        while !handle.is_finished() {
-            std::thread::yield_now();
-        }
-        push_deferred_teardown_thread(handle);
-        assert_eq!(deferred_teardown_thread_count(), 0);
-
-        let release = Arc::new(AtomicBool::new(false));
-        let release2 = Arc::clone(&release);
-        push_deferred_teardown_thread(std::thread::spawn(move || {
-            while !release2.load(Ordering::Acquire) {
-                std::thread::yield_now();
-            }
-        }));
-
-        let handle = std::thread::spawn(|| {});
-        while !handle.is_finished() {
-            std::thread::yield_now();
-        }
-        push_deferred_teardown_thread(handle);
-        assert_eq!(deferred_teardown_thread_count(), 1);
-
-        release.store(true, Ordering::Release);
-        drain_deferred_teardown_threads();
-        assert_eq!(deferred_teardown_thread_count(), 0);
     }
 
     #[test]

@@ -31,5 +31,5 @@ fn main() {
     }
     stop(keeper);
     stopped(keeper);
-    println("unreachable");
+    println("stopped returned");
 }

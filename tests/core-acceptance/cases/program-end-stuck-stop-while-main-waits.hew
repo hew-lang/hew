@@ -1,0 +1,44 @@
+// Stopping a supervisor while main waits for it, when the child's turn waits
+// on a stream nothing will feed, stalls the program: nothing, main included,
+// can wake the turn. The stall is reported and main is cancelled; the stuck
+// turn is cancelled too, so the child's stop hook still runs. The run exits 1.
+//
+// Negative control: a stop that waits for the turn without a stall rule never
+// returns, and the run never ends; so does a single worker that finds the stall
+// as it parks and then sleeps on the turn it cancelled.
+import std.stream;
+
+actor Consumer {
+    var input: Stream<i64>;
+    var out: Sink<i64>;
+
+    init() {
+        let (tx, rx): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+        self.input = rx;
+        self.out = tx;
+    }
+
+    receive fn drain() {
+        if let .Some(value) = input.recv() {
+            println(f"got {value}");
+        }
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println("consumer stop");
+    }
+}
+
+supervisor Pipeline {
+    child consumer: Consumer;
+}
+
+fn main() {
+    let pipeline = spawn Pipeline;
+    let _ = mailbox(pipeline.consumer).drain();
+    sleep(10ms);
+    stop(pipeline);
+    stopped(pipeline);
+    println("main after stop");
+}

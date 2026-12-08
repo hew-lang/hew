@@ -1,0 +1,54 @@
+import std.stream;
+
+actor Feeder {
+    var sink: Option<Sink<i64>> = .None;
+
+    receive fn hold(tx: Sink<i64>) {
+        sink = .Some(tx);
+    }
+
+    receive fn feed() {
+        match sink {
+            .Some(tx) => {
+                sink = .None;
+                tx.send(7).expect("send");
+            }
+            .None => {}
+        }
+    }
+}
+
+actor Consumer {
+    receive fn drain(feeder: Feeder) {
+        let (tx, rx): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+        feeder.hold(tx).expect("hold");
+        if let .Some(value) = rx.recv() {
+            println(f"got {value}");
+        }
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println("consumer stop");
+    }
+}
+
+supervisor Pipeline {
+    child consumer: Consumer;
+}
+
+fn main() {
+    let feeder = spawn Feeder;
+    let pipeline = spawn Pipeline;
+    let _ = mailbox(pipeline.consumer).drain(feeder);
+    sleep(10ms);
+    stop(pipeline);
+    var n = 0;
+    for i in 0..30000000 {
+        n += i % 7;
+    }
+    feeder.feed().expect("feed");
+    stopped(pipeline);
+    assert(n > 0);
+    println("main after stop");
+}

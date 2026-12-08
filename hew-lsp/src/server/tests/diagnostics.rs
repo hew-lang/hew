@@ -105,6 +105,29 @@ fn diagnostics_tag_unused_warnings_as_unnecessary() {
 }
 
 #[test]
+fn stop_none_beside_a_function_is_a_warning() {
+    let source = "actor Worker {}\n\
+                  fn none() -> duration { 20ms }\n\
+                  supervisor Crew { child worker: Worker stop: none; }\n\
+                  fn main() { let _crew = spawn Crew; }\n";
+    let uri = Url::parse("file:///test.hew").unwrap();
+    let diag = analyzed_diagnostics(&uri, source)
+        .into_iter()
+        .find(|diag| {
+            diag.data
+                .as_ref()
+                .and_then(|data| data.get("kind"))
+                .and_then(Value::as_str)
+                == Some("SupervisorStopNoneNamesNoValue")
+        })
+        .expect("expected the stop-none warning");
+    assert_eq!(
+        diag.severity,
+        Some(tower_lsp_server::ls_types::DiagnosticSeverity::WARNING)
+    );
+}
+
+#[test]
 fn diagnostics_include_suggestions_in_message() {
     let source = "fn main() -> i32 { let counter = 42; counte }";
     let uri = Url::parse("file:///test.hew").unwrap();

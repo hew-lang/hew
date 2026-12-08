@@ -240,6 +240,10 @@ pub struct Actor {
     pub coalesce: Option<Coalesce>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_heap_bytes: Option<String>,
+    /// `#[background]`: its turns, waits and timers are not the program's
+    /// work, and it is terminated when the program is done.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
@@ -322,6 +326,8 @@ pub struct CoalesceKey {
 #[ts(rename = "SupervisorShape")]
 pub struct Supervisor {
     pub id: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub strategy: RestartStrategy,
     pub max_restarts: u32,
     pub window_secs: u32,
@@ -343,14 +349,17 @@ pub struct SupervisorChild {
     #[ts(type = "number | null")]
     #[schemars(range(max = i64::MAX))]
     pub stop_ns: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stop_config: Option<usize>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_pool: bool,
     /// Construction transfers this child's effective restart delay as an
     /// `(initial, maximum)` argument pair after the config, in declaration order.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub backoff: bool,
+    /// Construction transfers this child's evaluated stop bound as one
+    /// duration argument after the delay pairs, in declaration order. A
+    /// negative bound has already passed and acts as `0s`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stop_bound: bool,
     pub spawn: u32,
 }
 
@@ -519,6 +528,7 @@ pub enum RuntimeVariantRole {
     CrashKindHandlerFailed,
     CrashKindTimerOverdue,
     CrashKindStackOverflow,
+    CrashKindWaitCycle,
     OptionSome,
     OptionNone,
     ResultOk,
@@ -558,6 +568,14 @@ pub enum RuntimeVariantRole {
     DeliveryAccepted,
     DeliveryDiscarded,
     LinkErrorNoContext,
+    DownTargetLocal,
+    DownTargetRemote,
+    DownTargetRole,
+    DownReasonStopped,
+    DownReasonTerminated,
+    DownReasonCrashed,
+    DownReasonMonitorLost,
+    DownReasonLocalShutdown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]

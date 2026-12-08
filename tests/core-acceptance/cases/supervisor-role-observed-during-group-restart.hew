@@ -1,0 +1,106 @@
+// A group restart takes a sibling out of its role and stops it; no end event
+// reports that sibling. A monitor made on the role while the sibling winds
+// down follows the sibling, so it hears the stop once the sibling finishes,
+// as a monitor made before the restart does (spec 5.7.1).
+import std.link_monitor.{DownNotification, DownReason, MonitorRef};
+
+actor Gate {
+    var winding: bool = false;
+    var released: bool = false;
+
+    receive fn wind() {
+        winding = true;
+    }
+
+    receive fn winding() -> bool {
+        winding
+    }
+
+    receive fn release() {
+        released = true;
+    }
+
+    receive fn released() -> bool {
+        released
+    }
+}
+
+actor Holder {
+    let gate: Gate;
+
+    receive fn ping() -> i64 {
+        1
+    }
+
+    #[on(stop)]
+    fn hold() {
+        gate.wind().expect("the gate runs");
+        while !gate.released().expect("the gate runs") {
+            sleep(1ms);
+        }
+    }
+}
+
+actor Fragile {
+    receive fn fail() {
+        panic("fragile failed");
+    }
+}
+
+supervisor Group(gate: Gate) {
+    strategy: one_for_all;
+    intensity: 5 within 60s;
+
+    child held: Holder { gate: gate };
+    child fragile: Fragile;
+}
+
+actor Observer {
+    var watch: Option<MonitorRef> = .None;
+    var seen: string = "nothing";
+
+    receive fn observe(holder: Holder) {
+        watch = .Some(monitor(holder).expect("an actor can monitor"));
+    }
+
+    receive fn seen() -> string {
+        seen
+    }
+
+    #[on(down)]
+    fn down(note: DownNotification) {
+        seen = match note.reason {
+            DownReason.Stopped => "Stopped",
+            DownReason.Terminated => "Terminated",
+            DownReason.Crashed(_) => "Crashed",
+            _ => "another end",
+        };
+    }
+}
+
+fn main() {
+    let gate = spawn Gate;
+    let group = spawn Group { gate: gate };
+    let before = spawn Observer;
+    before.observe(group.held).expect("the observer runs");
+    let _ = group.fragile.fail();
+    while !gate.winding().expect("the gate runs") {
+        sleep(1ms);
+    }
+    let during = spawn Observer;
+    during.observe(group.held).expect("the observer runs");
+    println(f"while the sibling winds down: {during.seen().expect("the observer runs")}");
+    gate.release().expect("the gate runs");
+    restarted(group.held);
+    for observer in [before, during] {
+        var seen = observer.seen().expect("the observer runs");
+        while seen == "nothing" {
+            sleep(1ms);
+            seen = observer.seen().expect("the observer runs");
+        }
+        println(f"once it stops: {seen}");
+    }
+    println(f"replacement: {group.held.ping():?}");
+    stop(group);
+    stopped(group);
+}

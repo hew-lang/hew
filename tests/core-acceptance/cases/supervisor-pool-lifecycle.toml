@@ -4,6 +4,7 @@ intent = "A construction-time count expression reads owned config once to constr
 source = "cases/supervisor-pool-lifecycle.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "pool-member\n4\nno member 4\n4\n4\n4\n4\n1\n3\n11\n4\n4\n4\nstopped\n4\n"

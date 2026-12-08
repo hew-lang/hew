@@ -4,6 +4,7 @@ intent = "A literal under unary minus is range-checked as the negated value, so 
 source = "cases/negated-literal-least-i64.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "-9223372036854775808 -9223372036854775808\ntrue\n"

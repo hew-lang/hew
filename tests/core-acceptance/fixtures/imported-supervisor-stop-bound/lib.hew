@@ -1,0 +1,27 @@
+// The module's own constant and private function bound its children's stops,
+// and a generic supervisor bounds its child by arithmetic over a parameter.
+actor Flusher {
+    let name: string;
+    let pause: duration;
+
+    #[on(stop)]
+    fn finish() {
+        sleep(pause);
+        println(f"{name} flushed");
+    }
+}
+
+const grace: duration = 10s;
+
+fn slack(by: duration) -> duration {
+    by + 100ms
+}
+
+pub supervisor Store(limit: duration) {
+    child cut: Flusher { name: "cut", pause: 1h } stop: slack(limit) - grace;
+    child kept: Flusher { name: "kept", pause: 10ms } stop: grace + limit;
+}
+
+pub supervisor Cache<T>(seed: T, limit: duration) {
+    child entry: Flusher { name: "entry", pause: 10ms } stop: limit * 2;
+}

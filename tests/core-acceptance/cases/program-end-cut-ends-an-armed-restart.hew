@@ -1,0 +1,35 @@
+// A child crashed and its supervisor armed a restart an hour away. The
+// pending restart holds the program open, so a shutdown deadline cuts it:
+// the report names the restart, the stop order then stops the supervisor
+// without waiting out the backoff, its other child's stop hook runs and the
+// run exits 1.
+//
+// Negative control: a cut that leaves the armed restart as work to wait for
+// holds the program open for the whole backoff.
+import std.restart;
+
+actor Fragile {
+    receive fn crash() {
+        panic("fragile");
+    }
+}
+
+actor Steady {
+    #[on(stop)]
+    fn finish() {
+        println("steady stop");
+    }
+}
+
+supervisor Tree {
+    backoff: restart.exponential(initial: 1h, maximum: 2h);
+    child steady: Steady;
+    child fragile: Fragile;
+}
+
+fn main() {
+    let tree = spawn Tree;
+    let _ = tree.fragile.crash();
+    shutdown(within: 1s);
+    println("shutdown requested");
+}

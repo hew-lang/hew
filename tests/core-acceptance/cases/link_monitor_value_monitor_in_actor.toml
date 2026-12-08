@@ -4,6 +4,7 @@ intent = "Value-needed monitor() INSIDE an actor receive handler — the real ho
 source = "../vertical-slice/accept/link_monitor_value_monitor_in_actor.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = ""

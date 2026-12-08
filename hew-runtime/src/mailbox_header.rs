@@ -56,8 +56,6 @@ pub enum HewSysMsg {
     ChildStopped = 1,
     /// A supervised child crashed. Payload: `ChildEvent`.
     ChildCrashed = 2,
-    /// Supervisor shutdown command.
-    SupervisorStop = 3,
     /// Link propagation: a linked actor died. Payload: `ExitMessage`.
     Exit = 4,
     /// Monitor notification: a monitored actor died. Payload: `HewDownMessage`.
@@ -94,7 +92,6 @@ impl HewSysMsg {
         match raw {
             1 => Some(Self::ChildStopped),
             2 => Some(Self::ChildCrashed),
-            3 => Some(Self::SupervisorStop),
             4 => Some(Self::Exit),
             5 => Some(Self::Down),
             6 => Some(Self::DelayedRestart),
@@ -121,7 +118,6 @@ impl HewSysMsg {
         match self {
             Self::ChildStopped => "ChildStopped",
             Self::ChildCrashed => "ChildCrashed",
-            Self::SupervisorStop => "SupervisorStop",
             Self::Exit => "Exit",
             Self::Down => "Down",
             Self::DelayedRestart => "DelayedRestart",
@@ -198,7 +194,6 @@ mod tests {
         for kind in [
             HewSysMsg::ChildStopped,
             HewSysMsg::ChildCrashed,
-            HewSysMsg::SupervisorStop,
             HewSysMsg::Exit,
             HewSysMsg::Down,
             HewSysMsg::DelayedRestart,
@@ -218,6 +213,7 @@ mod tests {
             i32::MIN,
             -1,
             0,
+            3,
             10,
             99,
             100,
@@ -245,7 +241,6 @@ mod tests {
             vec![
                 HewSysMsg::ChildStopped,
                 HewSysMsg::ChildCrashed,
-                HewSysMsg::SupervisorStop,
                 HewSysMsg::Exit,
                 HewSysMsg::Down,
                 HewSysMsg::DelayedRestart,

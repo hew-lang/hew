@@ -1,0 +1,32 @@
+actor Peer {
+    receive fn answer() -> i64 { 3 }
+}
+
+actor Worker {
+    let peer: Peer;
+    receive fn go() {
+        shutdown();
+        let mine = peer;
+        scope {
+            fork {
+                println(f"called {show(mine.answer())}");
+                let late = spawn Peer;
+                println(f"spawned {show(late.answer())}");
+            };
+        }
+        println(f"turn {show(peer.answer())}");
+    }
+}
+
+fn show(answer: Result<i64, ActorError<Never, Never>>) -> string {
+    match answer {
+        .Ok(value) => f"{value}",
+        .Err(error) => f"{error}",
+    }
+}
+
+fn main() {
+    let peer = spawn Peer;
+    let worker = spawn Worker { peer: peer };
+    let _ = mailbox(worker).go();
+}

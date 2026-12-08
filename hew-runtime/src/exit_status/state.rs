@@ -158,13 +158,18 @@ impl ExitStatusAuthority {
     /// Apply a ruling. Returns whether this call was the one that settled the
     /// record — false for a provisional ruling, and false for a double-settle.
     pub(super) fn settle(&self, record: FaultRecord, ruling: FaultRuling) -> bool {
+        if !record.is_some() {
+            // No fault rides with the event: a graceful stop, or a crash whose
+            // terminal failure was recorded when it lost its record.
+            return false;
+        }
         if ruling == FaultRuling::Unrecovered {
-            // Raise the flag even on a NONE record or a double-settle: the
-            // ruling names a fault with no authority, which is the terminal
-            // case regardless of whether a slot is still held.
+            // Raise the flag even on a double-settle: the ruling names a fault
+            // with no authority, which is the terminal case regardless of
+            // whether a slot is still held.
             self.record_unrecovered();
         }
-        if !record.is_some() || !ruling.settles() {
+        if !ruling.settles() {
             // A provisional ruling leaves the record open for its new owner.
             return false;
         }

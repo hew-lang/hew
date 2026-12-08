@@ -1,0 +1,11 @@
+[[case]]
+id = "program-end-slow-close-has-no-limit"
+intent = "A terminated child's resource close takes as long as it needs: the teardown waits for it, then stops the remaining sibling with its hook."
+source = "cases/program-end-slow-close-has-no-limit.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "main done\nc stop\nholder lease closed\na stop\n"
+exit = 0

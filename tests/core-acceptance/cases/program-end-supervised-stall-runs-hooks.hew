@@ -1,0 +1,39 @@
+// A supervised child whose turn waits on a stream nothing will feed stalls
+// the program. The stall is reported at once and the stuck turn is cancelled,
+// so the child still stops in order and its stop hook runs. The run exits 1.
+//
+// Negative control: a stop sequence that terminates the stuck child skips its
+// hook, so nothing prints after "main done".
+import std.stream;
+
+actor Consumer {
+    var input: Stream<i64>;
+    var out: Sink<i64>;
+
+    init() {
+        let (tx, rx): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+        self.input = rx;
+        self.out = tx;
+    }
+
+    receive fn drain() {
+        if let .Some(value) = input.recv() {
+            println(f"got {value}");
+        }
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println("consumer stop");
+    }
+}
+
+supervisor Pipeline {
+    child consumer: Consumer;
+}
+
+fn main() {
+    let pipeline = spawn Pipeline;
+    let _ = mailbox(pipeline.consumer).drain();
+    println("main done");
+}

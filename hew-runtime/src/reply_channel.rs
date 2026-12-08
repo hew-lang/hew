@@ -254,6 +254,21 @@ pub(crate) unsafe fn claim_inline_dispatch(channel: *const HewReplyChannel) -> b
         != Err(3)
 }
 
+/// Whether a worker claimed the request answering on this channel for its
+/// handler.
+/// # Safety
+/// The channel is retained throughout this call.
+pub(crate) unsafe fn native_request_dispatched(channel: *const HewReplyChannel) -> bool {
+    // SAFETY: the caller retains the optional channel.
+    let Some(channel) = (unsafe { channel.as_ref() }) else {
+        return false;
+    };
+    channel.native_request.as_ref().map_or_else(
+        || channel.inline_dispatch.load(Ordering::Acquire) == 2,
+        |state| state.dispatched(),
+    )
+}
+
 /// Withdraw before dispatch, leaving an already running handler alone.
 /// # Safety
 /// The optional channel is retained throughout this call.

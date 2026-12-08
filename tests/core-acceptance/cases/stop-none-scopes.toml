@@ -1,0 +1,11 @@
+[[case]]
+id = "stop-none-scopes"
+intent = "Each module reads `stop: none` in its own scope: no limit where nothing or a function is named `none`, the constant's bound where one is, even at the same byte offset in two files."
+source = "fixtures/stop-none-scopes/main.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "own flushed\nclock flushed\nmain done\n"
+exit = 0

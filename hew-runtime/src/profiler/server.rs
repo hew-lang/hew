@@ -589,8 +589,7 @@ fn actor_identity(
     dispatch_ptr: usize,
 ) -> Option<ActorIdentity> {
     let actor_id = actor_id.filter(|id| *id != 0)?;
-    let actor_type =
-        crate::profiler::actor_registry::lookup_registered_dispatch_type_by_ptr_owned(dispatch_ptr);
+    let actor_type = crate::actor_names::registered_type(dispatch_ptr);
     Some(ActorIdentity {
         actor_id,
         spawn_serial,
@@ -650,10 +649,7 @@ fn trace_event_model(record: &crate::tracing::TraceEventRecord) -> TraceEvent {
         record.subject_dispatch_ptr
     };
     let handler_name = if crate::tracing::event_carries_handler(event.event_type) {
-        crate::profiler::actor_registry::handler_name_by_ptr(
-            attribution_dispatch_ptr,
-            event.msg_type,
-        )
+        crate::actor_names::handler_name(attribution_dispatch_ptr, event.msg_type)
     } else {
         None
     };
@@ -921,6 +917,8 @@ mod tests {
 
     #[test]
     fn current_metrics_json_round_trips_tcp_fields() {
+        // The series list follows the hot tier, which other tests switch.
+        let _guard = crate::runtime_test_guard();
         let json = current_metrics_json(&crate::profiler::metrics::MetricsSnapshot {
             timestamp_secs: 1,
             tasks_spawned: 2,

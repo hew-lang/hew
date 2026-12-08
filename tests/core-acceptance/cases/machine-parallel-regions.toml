@@ -4,6 +4,7 @@ intent = "One input advances disjoint regions together while configuration copie
 source = "cases/machine-parallel-regions.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "both regions advanced\n"

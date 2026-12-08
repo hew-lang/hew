@@ -1,0 +1,11 @@
+[[case]]
+id = "supervisor-group-restart-wait"
+intent = "restarted on a role whose sibling crashed waits for the group restart that sibling's ruling takes it into: every round of thirty under one_for_all, through a backoff, through a nested owner, and for a later role under rest_for_one; an earlier role under rest_for_one and a temporary sibling's crash leave the running incarnation."
+source = "cases/supervisor-group-restart-wait.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "one_for_all: 30 of 30 waits found the replacement\none_for_all after a backoff: 0\nrest_for_one: the earlier store keeps 7, the later one reads 0\nthrough a nested owner: 0\nafter a temporary sibling's crash: 7\n"
+exit = 1

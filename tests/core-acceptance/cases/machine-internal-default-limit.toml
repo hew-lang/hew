@@ -4,6 +4,7 @@ intent = "The default stabilization bound reports a typed error for an internal 
 source = "cases/machine-internal-default-limit.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "true\n"

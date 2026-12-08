@@ -4,6 +4,7 @@ intent = "The wait-cycle message a program reads names the members by their plac
 source = "cases/actor-identity-wait-cycle.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "local actor wait cycle at ask: 5 -> 4 -> 5\n"

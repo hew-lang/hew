@@ -4,9 +4,8 @@ intent = "Invalid ordinary backoff values, at supervisor or child level, are ref
 source = "cases/supervisor-restart-backoff-invalid.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 10
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "wasi", "vm"]
+deterministic = ""
 
 [case.expected]
 stdout = "invalid policies refused before construction\n"

@@ -62,9 +62,6 @@ impl PinState {
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
     }
-    pub(crate) fn release_teardown(&self) {
-        self.teardown.store(false, Ordering::Release);
-    }
     #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(crate) fn accepts_pins(&self) -> bool {
         self.access.load(Ordering::Acquire) & CLOSING == 0

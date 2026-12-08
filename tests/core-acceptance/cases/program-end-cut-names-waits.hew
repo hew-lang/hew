@@ -1,0 +1,87 @@
+// A deadline cut names, for each cancelled turn, its handler and what it waits
+// on: a sleep and its time left, a reply, a task, a stream, or nothing named
+// for a select. A turn waits on what it awaits, not on what its task or callee
+// does meanwhile: the caller waits for a reply while its callee sleeps, and the
+// joiner waits for a task while the task sleeps. The run exits 1.
+//
+// Negative control: a report that recorded the operations a turn started
+// rather than the one it parked on would name the call's deadline timer
+// ("sleeping") for the caller.
+import std.stream;
+
+fn nap() -> i64 {
+    sleep(1h);
+    1
+}
+
+fn quick() -> i64 {
+    2
+}
+
+actor Callee {
+    receive fn slow() -> i64 {
+        sleep(1h);
+        1
+    }
+}
+
+actor Caller {
+    let callee: Callee;
+
+    receive fn call() {
+        scope within 2h {
+            let _ = callee.slow();
+        } handle failure {
+            println("call expired");
+        };
+    }
+}
+
+actor Joiner {
+    receive fn join() {
+        scope {
+            let first = fork quick();
+            let second = fork nap();
+            let _ = await first;
+            let _ = await second;
+        }
+    }
+}
+
+actor Reader {
+    let input: Stream<i64>;
+
+    receive fn read() {
+        let _ = input.recv();
+    }
+}
+
+actor Keeper {
+    let out: Sink<i64>;
+}
+
+actor Picker {
+    let callee: Callee;
+
+    receive fn pick() {
+        let _ = select {
+            got from callee.slow() => got,
+            after 2h => .Ok(0),
+        };
+    }
+}
+
+fn main() {
+    let callee = spawn Callee;
+    let caller = spawn Caller { callee: callee };
+    let joiner = spawn Joiner;
+    let (out, input): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let reader = spawn Reader { input: input };
+    let _keeper = spawn Keeper { out: out };
+    let picker = spawn Picker { callee: spawn Callee };
+    let _ = mailbox(caller).call();
+    let _ = mailbox(joiner).join();
+    let _ = mailbox(reader).read();
+    let _ = mailbox(picker).pick();
+    shutdown(within: 1s);
+}

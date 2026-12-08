@@ -1,0 +1,11 @@
+[[case]]
+id = "supervisor-expressions-capture-parameters"
+intent = "A closure that captures the supervisor's parameters may appear in a child argument, a backoff policy, a stop bound and a pool count; each is evaluated as the supervisor needs it, an owned capture included."
+source = "cases/supervisor-expressions-capture-parameters.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 20
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "x-x-w\nx-x-w stop\nx-x-w\nmember stop\nx-x-w stop\nstore stopped\n"
+exit = 0

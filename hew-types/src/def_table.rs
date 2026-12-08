@@ -1050,15 +1050,20 @@ impl DefTable {
     }
 
     /// Render a callable as written by its caller, without an impl's internal
-    /// linkage discriminator. The selected declaration still owns its identity.
+    /// linkage discriminator. A supervisor's bootstrap, which runs its child
+    /// arguments and bounds, is written as the supervisor. The selected
+    /// declaration still owns its identity.
     #[must_use]
     pub fn callable_diagnostic_path(&self, id: DefId) -> std::borrow::Cow<'_, str> {
-        if let (DeclarationKind::ImplMethod | DeclarationKind::DefaultImplMethod, Some(receiver)) =
-            (self.kind(id), self.owner(id))
-        {
-            return format!("{}::{}", self.path(receiver), self.name(id)).into();
+        match (self.kind(id), self.owner(id)) {
+            (DeclarationKind::ImplMethod | DeclarationKind::DefaultImplMethod, Some(receiver)) => {
+                format!("{}::{}", self.path(receiver), self.name(id)).into()
+            }
+            (DeclarationKind::SupervisorBootstrap, Some(supervisor)) => {
+                self.path(supervisor).into()
+            }
+            _ => self.path(id).into(),
         }
-        self.path(id).into()
     }
 
     /// Render portable declaration ownership using module and member facts.

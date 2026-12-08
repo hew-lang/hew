@@ -1,0 +1,12 @@
+actor Worker {
+    receive fn work() { println("worked"); }
+    #[on(stop)]
+    fn stopped() { println("hook"); }
+}
+
+fn main() {
+    let worker = spawn Worker;
+    let _ = mailbox(worker).work();
+    let _ = mailbox(worker).work();
+    shutdown(within: 0ms);
+}

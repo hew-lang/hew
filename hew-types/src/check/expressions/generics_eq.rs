@@ -732,6 +732,17 @@ impl Checker {
                     format!("capture `{root}` has no independent snapshot operation; use `move` to transfer it into the closure"))
                 }
             }
+            GenericRequirementKind::ActorOperand(operand) => {
+                let error = self.actor_operand_error(concrete, *operand, span.clone())?;
+                match pending {
+                    Some(_) => error.with_note_source(
+                        requirement.span.clone(),
+                        format!("this call passes `{}` to `{}` here", concrete.user_facing(), operand.callee),
+                        requirement.source_module.clone(),
+                    ),
+                    None => error,
+                }
+            }
             GenericRequirementKind::Eq | GenericRequirementKind::BorrowedTransfer { .. } | GenericRequirementKind::CaptureSnapshot { .. } | GenericRequirementKind::ResourceClose => return None,
         };
         error.source_module.clone_from(module);
@@ -884,6 +895,13 @@ impl Checker {
                                 GenericRequirementKind::ResourceClose => {
                                     !self.resource_close_instances(&concrete).is_empty()
                                 }
+                                GenericRequirementKind::ActorOperand(operand) => self
+                                    .actor_operand_error(
+                                        &concrete,
+                                        operand,
+                                        requirement.span.clone(),
+                                    )
+                                    .is_some(),
                             }
                         });
                     if demanded {

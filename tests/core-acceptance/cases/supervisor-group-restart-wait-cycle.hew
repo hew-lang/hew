@@ -1,0 +1,308 @@
+// A sibling that a group restart stops cannot wait for a role the same
+// restart takes: that role returns only once the sibling's stop finishes. The
+// sibling terminates at once instead, as it would when its `stop:` bound
+// passed, and the group restart goes on. That holds for an actor sibling,
+// whether its turn waits or a task the turn started does, for an actor a
+// stopped nested supervisor stops in turn, whether the crash is ruled on at
+// once or after a restart delay, and for a role a later crash or termination
+// adds to the restart, before the wait begins or as it does. A turn that waits
+// for a role outside the restart finishes within its bound, as any stopping
+// turn does.
+import std.restart;
+
+actor Store {
+    receive fn get() -> i64 {
+        1
+    }
+
+    receive fn fail() {
+        panic("the store failed");
+    }
+}
+
+actor Front {
+    let store: Store;
+
+    init(upstream: Store) {
+        self.store = upstream;
+    }
+
+    receive fn fetch() -> i64 {
+        let _ = store.fail();
+        restarted(store);
+        match store.get() {
+            .Ok(n) => n + 100,
+            .Err(_) => -1,
+        }
+    }
+
+    receive fn fetch_in_task() -> i64 {
+        let _ = store.fail();
+        let upstream = store;
+        let waited = fork {
+            restarted(upstream);
+            1
+        };
+        let _ = await waited;
+        match store.get() {
+            .Ok(n) => n + 100,
+            .Err(_) => -1,
+        }
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+supervisor Flat {
+    strategy: one_for_all;
+    intensity: 10 within 60s;
+
+    child store: Store;
+    child front: Front stop: 1h wired_to: { upstream: store };
+}
+
+supervisor Delayed {
+    strategy: one_for_all;
+    intensity: 10 within 60s;
+
+    child store: Store backoff: restart.exponential(initial: 50ms, maximum: 50ms);
+    child front: Front stop: 1h wired_to: { upstream: store };
+}
+
+actor Tail {
+    let head: Store;
+    let middle: Store;
+
+    init(first: Store, second: Store) {
+        self.head = first;
+        self.middle = second;
+    }
+
+    receive fn fetch_joined() -> i64 {
+        let _ = middle.fail();
+        sleep(100ms);
+        let _ = head.fail();
+        sleep(100ms);
+        restarted(head);
+        match head.get() {
+            .Ok(n) => n + 100,
+            .Err(_) => -1,
+        }
+    }
+
+    receive fn fetch_joining_late() -> i64 {
+        let _ = middle.fail();
+        sleep(100ms);
+        let _ = head.fail();
+        restarted(head);
+        match head.get() {
+            .Ok(n) => n + 100,
+            .Err(_) => -1,
+        }
+    }
+
+    receive fn fetch_joining() -> i64 {
+        let _ = middle.fail();
+        sleep(100ms);
+        terminate(head);
+        stopped(head);
+        restarted(head);
+        match head.get() {
+            .Ok(n) => n + 100,
+            .Err(_) => -1,
+        }
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+supervisor Chain {
+    strategy: rest_for_one;
+    intensity: 10 within 60s;
+
+    child head: Store;
+    child middle: Store;
+    child tail: Tail stop: 1h wired_to: { first: head, second: middle };
+}
+
+supervisor LateChain {
+    strategy: rest_for_one;
+    intensity: 10 within 60s;
+
+    child head: Store backoff: restart.exponential(initial: 50ms, maximum: 50ms);
+    child middle: Store;
+    child tail: Tail stop: 1h wired_to: { first: head, second: middle };
+}
+
+actor Relay {
+    receive fn fetch(store: Store) -> i64 {
+        let _ = store.fail();
+        restarted(store);
+        match store.get() {
+            .Ok(n) => n + 100,
+            .Err(_) => -1,
+        }
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+supervisor Inner {
+    strategy: one_for_one;
+    intensity: 10 within 60s;
+
+    child relay: Relay stop: 1h;
+}
+
+supervisor Outer {
+    strategy: one_for_all;
+    intensity: 10 within 60s;
+
+    child store: Store;
+    child inner: Inner stop: 1h;
+}
+
+actor Bystander {
+    receive fn fetch(trigger: Store, outside: Store) -> i64 {
+        let _ = outside.fail();
+        let _ = trigger.fail();
+        restarted(outside);
+        match outside.get() {
+            .Ok(n) => n + 100,
+            .Err(_) => -1,
+        }
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+supervisor Pair {
+    strategy: one_for_all;
+    intensity: 10 within 60s;
+
+    child trigger: Store;
+    child bystander: Bystander stop: 1h;
+}
+
+supervisor Elsewhere {
+    strategy: one_for_one;
+    intensity: 10 within 60s;
+
+    child store: Store backoff: restart.exponential(initial: 50ms, maximum: 50ms);
+}
+
+fn answer<E, Req>(result: Result<i64, ActorError<E, Req>>) -> string {
+    match result {
+        .Ok(n) => f"Ok({n})",
+        .Err(ActorError.Dead) => "Dead",
+        .Err(ActorError.Restarting) => "Restarting",
+        .Err(ActorError.Trapped(_)) => "Trapped",
+        .Err(_) => "another error",
+    }
+}
+
+fn report(label: string, began: instant, fetched: string, then: string) {
+    let prompt = instant.now().duration_since(began).millis() < 60000;
+    println(f"{label}: {fetched}, before its bound: {prompt}; then {then}");
+}
+
+fn flat() {
+    let flat = spawn Flat;
+    let began = instant.now();
+    let fetched = answer(flat.front.fetch());
+    restarted(flat.front);
+    report("a sibling", began, fetched, answer(flat.front.ping()));
+    stop(flat);
+    stopped(flat);
+}
+
+fn in_task() {
+    let flat = spawn Flat;
+    let began = instant.now();
+    let fetched = answer(flat.front.fetch_in_task());
+    restarted(flat.front);
+    report("a task of a sibling's turn", began, fetched, answer(flat.front.ping()));
+    stop(flat);
+    stopped(flat);
+}
+
+fn delayed() {
+    let delayed = spawn Delayed;
+    let began = instant.now();
+    let fetched = answer(delayed.front.fetch());
+    restarted(delayed.front);
+    report("after a restart delay", began, fetched, answer(delayed.front.ping()));
+    stop(delayed);
+    stopped(delayed);
+}
+
+fn joined() {
+    let chain = spawn Chain;
+    let began = instant.now();
+    let fetched = answer(chain.tail.fetch_joined());
+    restarted(chain.tail);
+    report("a role a later crash adds", began, fetched, answer(chain.tail.ping()));
+    stop(chain);
+    stopped(chain);
+}
+
+fn joining_late() {
+    let chain = spawn LateChain;
+    let began = instant.now();
+    let fetched = answer(chain.tail.fetch_joining_late());
+    restarted(chain.tail);
+    report("a role a delayed crash adds after the wait begins", began, fetched, answer(chain.tail.ping()));
+    stop(chain);
+    stopped(chain);
+}
+
+fn joining() {
+    let chain = spawn Chain;
+    let began = instant.now();
+    let fetched = answer(chain.tail.fetch_joining());
+    restarted(chain.tail);
+    report("a role a termination adds as the wait begins", began, fetched, answer(chain.tail.ping()));
+    stop(chain);
+    stopped(chain);
+}
+
+fn nested() {
+    let outer = spawn Outer;
+    let began = instant.now();
+    let fetched = answer(outer.inner.relay.fetch(outer.store));
+    restarted(outer.inner.relay);
+    report("under a nested supervisor", began, fetched, answer(outer.inner.relay.ping()));
+    stop(outer);
+    stopped(outer);
+}
+
+fn outside() {
+    let pair = spawn Pair;
+    let elsewhere = spawn Elsewhere;
+    let fetched = answer(pair.bystander.fetch(pair.trigger, elsewhere.store));
+    restarted(pair.bystander);
+    println(f"a role outside the restart: {fetched}; then {answer(pair.bystander.ping())}");
+    stop(pair);
+    stop(elsewhere);
+    stopped(pair);
+    stopped(elsewhere);
+}
+
+fn main() {
+    flat();
+    in_task();
+    delayed();
+    joined();
+    joining();
+    joining_late();
+    nested();
+    outside();
+}

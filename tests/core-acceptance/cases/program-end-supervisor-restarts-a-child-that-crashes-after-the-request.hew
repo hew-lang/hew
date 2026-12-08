@@ -1,0 +1,36 @@
+actor Fragile {
+    receive fn crash() { panic("fragile"); }
+    receive fn answer() -> i64 { 4 }
+    #[on(stop)]
+    fn stopped() { println("child stopped"); }
+}
+
+supervisor Tree {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+    child fragile: Fragile;
+}
+
+actor Client {
+    let fragile: Fragile;
+    receive fn go() {
+        shutdown();
+        let _ = fragile.crash();
+        for _ in 0..1000 {
+            match fragile.answer() {
+                .Ok(value) => {
+                    println(f"answered {value}");
+                    return;
+                }
+                .Err(_) => sleep(1ms),
+            }
+        }
+        println("never came back");
+    }
+}
+
+fn main() {
+    let tree = spawn Tree;
+    let client = spawn Client { fragile: tree.fragile };
+    let _ = mailbox(client).go();
+}

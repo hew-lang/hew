@@ -4,9 +4,8 @@ intent = "A child's backoff clause replaces its supervisor's restart delay: an o
 source = "cases/supervisor-child-backoff.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 10
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "wasi", "vm"]
+deterministic = ""
 
 [case.expected]
 stdout = "supervisor\nupstream\nchild backoff\n"

@@ -1935,10 +1935,9 @@ pub fn drain_events_json() -> String {
             // Owned variant: the name is copied under DISPATCH_TYPE_REGISTRY's
             // lock, so a concurrent `clear_dispatch_registry` cannot free the
             // backing allocation between lookup and copy.
-            let type_name =
-                crate::profiler::actor_registry::lookup_dispatch_type_by_ptr_owned(dispatch_ptr);
+            let type_name = crate::actor_names::type_name(dispatch_ptr);
             let hname = if event_carries_handler(ev.event_type) {
-                crate::profiler::actor_registry::handler_name_by_ptr(dispatch_ptr, ev.msg_type)
+                crate::actor_names::handler_name(dispatch_ptr, ev.msg_type)
             } else {
                 None
             };
@@ -2065,26 +2064,19 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn dormant_session_reset_does_not_initialize_trace_storage() {
-        const CHILD: &str = "HEW_TEST_DORMANT_TRACE_RESET";
-        if std::env::var_os(CHILD).is_some() {
-            register_trace_reset_hook();
-            crate::session::session_reset();
-            assert_eq!(hew_trace_is_enabled(), 0);
-            assert!(TRACE_EVENTS.access(|store| store.is_none()));
-            return;
-        }
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "tracing::tests::dormant_session_reset_does_not_initialize_trace_storage",
-                "--nocapture",
-            ])
-            .env(CHILD, "1")
-            .status()
-            .expect("fresh runtime test process");
-        assert!(
-            status.success(),
-            "dormant reset must not construct trace storage"
+        // Trace storage is process-wide, so the reset runs in a fresh process.
+        crate::run_in_isolated_test_process(
+            "tracing::tests::dormant_session_reset_does_not_initialize_trace_storage",
+            "HEW_TEST_DORMANT_TRACE_RESET",
+            || {
+                register_trace_reset_hook();
+                crate::session::session_reset();
+                assert_eq!(hew_trace_is_enabled(), 0);
+                assert!(
+                    TRACE_EVENTS.access(|store| store.is_none()),
+                    "dormant reset must not construct trace storage"
+                );
+            },
         );
     }
 
@@ -3338,7 +3330,7 @@ mod tests {
             );
             assert_ne!(monitor_id, 0);
 
-            crate::link::propagate_exit_to_links(b_id, 42);
+            crate::link::propagate_exit_to_links(b_id, Some(42));
             crate::monitor::notify_monitors_on_death(
                 b_id,
                 crate::internal::types::HewActorState::Crashed as i32,
@@ -3401,7 +3393,7 @@ mod tests {
 
             {
                 let _failure = crate::mailbox::fail_mailbox_alloc_on_nth(0);
-                crate::link::propagate_exit_to_links(target_id, 42);
+                crate::link::propagate_exit_to_links(target_id, Some(42));
                 assert!(!crate::mailbox::mailbox_alloc_failure_still_armed());
             }
             {

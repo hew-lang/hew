@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-close-never-returns-role-stop"
+intent = "A nested tree stopped by its role leaves a stuck child behind and cancels the main that waits for it; the outer supervisor goes past that tree at the program's end, and the run exits 1."
+source = "cases/program-end-close-never-returns-role-stop.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "inner last stop\nholder stop\nlease close begins\ninner first stop\nouter last stop\nlease close begins\nlease close begins\nouter first stop\n"
+exit = 1
+reports = "hew: program cannot finish: 1 actor waits on work that cannot arrive\nhew:   main: suspended\nhew:   Holder#6: waiting on a stream\n"

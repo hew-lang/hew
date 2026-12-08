@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-stop-serves-running-children"
+intent = "An ending supervisor's still-running child serves calls from inside its tree until its own stop begins, so a stop hook reaches the dependency it is wired to when the supervisor stops, when its parent stops, when it gives up and at the program's end."
+source = "cases/supervisor-stop-serves-running-children.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2, 8]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "front stop: its store still answers 7\nstore stop\n-- a nested supervisor\nfront stop: its store still answers 7\nstore stop\n-- a supervisor that gives up\nfront stop: its store still answers 7\nstore stop\n-- the program ends\nfront stop: its store still answers 7\nstore stop\n"
+exit = 1

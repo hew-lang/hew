@@ -1,0 +1,92 @@
+// A nested supervisor asked to stop is ruled by its restart kind as soon as
+// its stop begins: while its child's stop hook runs, a role below a
+// temporary branch answers `Dead`, and one below a permanent branch answers
+// `Restarting` and is back once the branch is replaced.
+import std.stream;
+
+actor Gate {
+    let input: Stream<i64>;
+    receive fn pass() {
+        let _ = input.recv();
+    }
+}
+
+actor Signal {
+    let out: Sink<i64>;
+    receive fn raise() {
+        let _ = out.send(1);
+    }
+}
+
+// Once armed, its stop hook says it has begun, then waits for the gate.
+actor Worker {
+    let begun: Signal;
+    let gate: Gate;
+    var armed: bool = false;
+    receive fn arm() {
+        armed = true;
+    }
+    receive fn get() -> i64 {
+        7
+    }
+    #[on(stop)]
+    fn finish() {
+        if armed {
+            let _ = begun.raise();
+            let _ = gate.pass();
+        }
+    }
+}
+
+supervisor Branch(begun: Signal, gate: Gate) {
+    child w: Worker { begun: begun, gate: gate };
+}
+
+supervisor Root(begun: Signal, gate: Gate) {
+    child temporary: Branch { begun: begun, gate: gate } restart: temporary;
+    child permanent: Branch { begun: begun, gate: gate };
+}
+
+fn answer(result: Result<i64, ActorError>) -> string {
+    match result {
+        .Ok(n) => f"Ok({n})",
+        .Err(ActorError.Dead) => "Dead",
+        .Err(ActorError.Restarting) => "Restarting",
+        .Err(_) => "another error",
+    }
+}
+
+fn main() {
+    let (open, input): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let (out, started): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let gate = spawn Gate { input: input };
+    let begun = spawn Signal { out: out };
+    let root = spawn Root { begun: begun, gate: gate };
+
+    let t = root.temporary.w;
+    t.arm().expect("arm");
+    stop(root.temporary);
+    let _ = started.recv();
+    println(f"temporary branch, while its child stops: {answer(t.get())}");
+    let _ = open.send(1);
+    restarted(t);
+    println(f"after restarted: {answer(t.get())}");
+    stopped(root.temporary);
+
+    let p = root.permanent.w;
+    p.arm().expect("arm");
+    stop(root.permanent);
+    let _ = started.recv();
+    println(f"permanent branch, while its child stops: {answer(p.get())}");
+    let _ = open.send(1);
+    restarted(p);
+    println(f"after restarted: {answer(p.get())}");
+
+    stop(root);
+    stopped(root);
+    stop(begun);
+    stopped(begun);
+    stop(gate);
+    stopped(gate);
+    println("done");
+}

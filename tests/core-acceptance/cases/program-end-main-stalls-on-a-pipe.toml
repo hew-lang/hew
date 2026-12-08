@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-main-stalls-on-a-pipe"
+intent = "Worker threads find main stalled on a pipe nothing can feed: the stall is reported, main is cancelled, the actor's stop hook runs and the run exits 1."
+source = "cases/program-end-main-stalls-on-a-pipe.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "producer stopped\n"
+exit = 1
+reports = "hew: program cannot finish: main waits on work that cannot arrive\nhew:   main: suspended\n"

@@ -23,7 +23,7 @@ pub use close::{
     hew_actor_stop_native, hew_actor_terminate_native, hew_actor_wait_free, hew_actor_wait_new,
     hew_actor_wait_poll, hew_actor_wait_take_fault, HewNativeActorWait, NativeActorCompletion,
 };
-pub(crate) use close::{wait_from_target, NativeActor, NativeWaitTarget};
+pub(crate) use close::{role_wait, EndCause, NativeActor, NativeWaitTarget};
 #[path = "actor_native_wait_graph.rs"]
 pub(crate) mod wait_graph;
 
@@ -878,7 +878,9 @@ pub(crate) unsafe fn normalize_stopped_turn(
     if fault.code() != crate::fault::HEW_FAULT_CANCELLED
         || !(crate::fault::cancelled_by_shutdown(fault.code())
             // SAFETY: this activation owns the live actor and its mailbox.
-            || unsafe { crate::mailbox::mailbox_stop_requested((*actor).mailbox.cast()) })
+            || unsafe { crate::mailbox::mailbox_stop_requested((*actor).mailbox.cast()) }
+            // SAFETY: as above.
+            || unsafe { crate::mailbox::mailbox_turn_cancelled((*actor).mailbox.cast()) })
     {
         return Some(fault);
     }

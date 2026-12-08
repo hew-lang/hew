@@ -1,0 +1,14 @@
+[[case]]
+id = "observe-mailbox-loss-tier"
+intent = "With the hot observe tier off, a coalesced and a discarded message leave the mailbox loss counter families out of the scrape instead of reporting zero."
+source = "cases/observe-mailbox-loss-tier.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.env]
+HEW_WORKERS = "1"
+HEW_OBSERVE = "0"
+
+[case.expected]
+stdout = "dropped\nloss families: 0\nhot_enabled=0\n"
+exit = 0

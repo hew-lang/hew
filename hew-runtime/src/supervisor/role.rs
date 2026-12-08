@@ -36,6 +36,7 @@ fn fire_role_ask_pinned_submit_hook() {
 /// Name a [`ChildSlotReason`] discriminant for the role-ask refusal
 /// diagnostic. Fail-closed: an out-of-range discriminant (ABI drift) names
 /// itself as such rather than borrowing a real reason's name.
+#[cfg(not(target_arch = "wasm32"))]
 const fn child_slot_reason_name(reason: u8) -> &'static str {
     match reason {
         r if r == ChildSlotReason::Ok as u8 => "Ok",
@@ -51,6 +52,7 @@ const fn child_slot_reason_name(reason: u8) -> &'static str {
 
 /// Whether a [`ChildSlotReason`] represents a transient restart state rather
 /// than a permanently dead slot.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const fn child_slot_reason_is_restarting(reason: u8) -> bool {
     reason == ChildSlotReason::Restarting as u8
         || reason == ChildSlotReason::BackoffDelay as u8
@@ -62,6 +64,7 @@ pub(crate) const fn child_slot_reason_is_restarting(reason: u8) -> bool {
 /// diagnostic surface (the tag semantics of the classified lookup ABIs —
 /// contrast the tag-unchecked handle extraction the retired token path
 /// performed, which collapsed every non-Live state into a token-0 send).
+#[cfg(not(target_arch = "wasm32"))]
 fn role_refuse(reason: u8, key: u32, record_ask_error: bool) -> i32 {
     set_last_error(format!(
         "stable-role ask refused: child slot {key} is {}",
@@ -82,247 +85,327 @@ fn role_refuse(reason: u8, key: u32, record_ask_error: bool) -> i32 {
     crate::internal::types::HewError::ErrActorStopped as i32
 }
 
-/// Whether `slot` on `sup` is currently restarting (or its occupant has just
-/// ended and is eligible for restart before the supervisor dispatches its
-/// exit event).
+/// The ruling of a supervised role (spec 5.10.1): whether it holds a running
+/// incarnation, comes back, or is gone. Every answer about a role reads it.
+/// The reason names how, for the classified lookups and refusals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Ruling {
+    /// The role holds a running incarnation, and no fault that restarts it is
+    /// unsettled.
+    Live,
+    /// The role comes back: its occupant is ending or its slot is vacant, and
+    /// the restart kind, the budget and the crash hook bring it back.
+    Returning(ChildSlotReason),
+    /// The role does not come back, or its supervisor or one above it is
+    /// ending.
+    Gone(ChildSlotReason),
+}
+
+impl Ruling {
+    /// The classified lookup a slot without a live occupant answers.
+    pub(crate) fn lookup(self) -> ChildLookupResult {
+        match self {
+            Self::Returning(reason) => ChildLookupResult::transient(reason),
+            Self::Gone(reason) => ChildLookupResult::dead(reason),
+            Self::Live => ChildLookupResult::transient(ChildSlotReason::Restarting),
+        }
+    }
+
+    fn reason(self) -> ChildSlotReason {
+        match self {
+            Self::Live => ChildSlotReason::Ok,
+            Self::Returning(reason) | Self::Gone(reason) => reason,
+        }
+    }
+}
+
+/// Whether `sup` is ending: it, or any supervisor above it, has begun to stop
+/// (spec 5.10.3, rule 2), as its role book records.
 ///
 /// # Safety
 ///
-/// The caller must hold a supervisor pin keeping `sup` live.
-unsafe fn supervisor_child_slot_is_restarting(sup: *mut HewSupervisor, slot: u32) -> bool {
-    // SAFETY: caller holds a pin retaining `sup`.
-    if unsafe {
-        (*sup).cancelled.load(Ordering::Acquire)
-            || ((*sup).running.load(Ordering::Acquire) == 0
-                && !(*sup).constructing.load(Ordering::Acquire))
-    } {
-        return false;
+/// The caller must hold a supervisor pin keeping `sup` live. A nested
+/// supervisor's parent outlives it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) unsafe fn supervisor_ending(sup: *mut HewSupervisor) -> bool {
+    let mut current = sup;
+    while !current.is_null() {
+        // SAFETY: `sup` is pinned and each parent outlives its children.
+        if unsafe { &(*current).book }.ending().is_some() {
+            return true;
+        }
+        // SAFETY: as above; `parent` is immutable after registration.
+        current = unsafe { (*current).parent };
     }
-    // SAFETY: caller holds a pin retaining `sup` and its roster.
-    let guard = unsafe { &(*sup).roster }.lock_or_recover();
-    let s = &*guard;
-    // Re-check shutdown under `roster`.
-    // SAFETY: caller holds a pin retaining `sup`.
-    if unsafe {
-        (*sup).cancelled.load(Ordering::Acquire)
-            || ((*sup).running.load(Ordering::Acquire) == 0
-                && !(*sup).constructing.load(Ordering::Acquire))
-    } {
-        return false;
-    }
-    let i = slot as usize;
-    if i >= s.child_count {
-        return false;
-    }
-    let child = s.children.get(i).copied().unwrap_or(ptr::null_mut());
-    if child.is_null() {
-        return child_slot_reason_is_restarting(classify_null_child_slot(s, i).reason);
-    }
-    // The slot still points at the ending incarnation while its exit event
-    // is in flight to `supervisor_sys_dispatch`. Report restarting only when
-    // the child is eligible for a restart (or escalation to a live parent).
-    let spec = &s.child_specs[i];
-    if spec.spent || spec.restart_policy == RESTART_TEMPORARY {
-        return false;
-    }
-    // SAFETY: `roster` keeps the non-null child allocation live.
-    let actor = unsafe { &*child };
-    let state = actor.actor_state.load(Ordering::Acquire);
-    let crashed = state == HewActorState::Crashed as i32
-        || state == HewActorState::Crashing as i32
-        || actor.pending_external_trap_code.load(Ordering::Acquire) != 0;
-    if spec.restart_policy == RESTART_TRANSIENT && !crashed {
-        return false;
-    }
-    let native_action = actor
-        .native
-        .as_ref()
-        .and_then(crate::actor_native::NativeActor::crash_action);
-    // SAFETY: `parent` is immutable after child registration and `sup` is pinned.
-    let has_parent = unsafe { !(*sup).parent.is_null() };
-    match native_action {
-        Some(CRASH_ACTION_KILL) => return false,
-        Some(CRASH_ACTION_ESCALATE) => return has_parent,
-        _ => {}
-    }
-    // Without a backoff timer, a root supervisor whose restart budget is
-    // already exhausted will stop permanently rather than restart.
-    // SAFETY: `max_restarts` and `window_secs` are immutable while `sup` is live.
-    let (max_restarts, window_secs) = unsafe { ((*sup).max_restarts, (*sup).window_secs) };
-    if !spec.backoff.selected()
-        && !has_parent
-        && (max_restarts <= 0
-            || restart_within_window(window_secs, &s.restart_times) >= max_restarts)
-    {
-        return false;
-    }
-    true
+    false
 }
 
-/// Whether `token` names a supervised actor role that is currently restarting
-/// (including backoff delay, circuit-breaker cooldown, or an ancestor nested
-/// supervisor restart) rather than permanently dead.
+/// The effective and own ruling of `slot` under `sup`, read from the books on
+/// its path: a hop overrides the role's own ruling when its owner is ending or
+/// its nested role is being replaced or will not come back.
 ///
-/// Direct actor handles (not supervisor roles) always return `false`.
-pub(crate) fn actor_role_is_restarting(
-    token: crate::lifetime::local_handles::HewLocalPidId,
-) -> bool {
-    use crate::lifetime::local_handles::{
-        current_actor_role_owner_slot, pin_current_supervisor, SupervisorRoleKind,
-    };
-    let Some((owner, slot, kind)) = current_actor_role_owner_slot(token) else {
-        return false;
-    };
-    if kind != SupervisorRoleKind::Actor {
-        return false;
-    }
-    let mut root = owner;
-    let mut owner_path = Vec::new();
-    while let Some((parent, parent_slot, parent_kind)) = current_actor_role_owner_slot(root) {
-        if parent_kind != SupervisorRoleKind::Supervisor {
-            return false;
-        }
-        owner_path.push((root, parent_slot));
-        root = parent;
-    }
-    owner_path.reverse();
-    let Some(root_pin) = pin_current_supervisor(root) else {
-        return false;
-    };
-    let mut sup = root_pin.supervisor();
-    let mut owner_pins = Vec::with_capacity(owner_path.len());
-    let mut current_role = None;
-    for (role, parent_slot) in &owner_path {
-        // SAFETY: `root_pin` or the previous `owner_pin` retains `sup`.
-        let current = unsafe { hew_supervisor_nested_get(sup, *parent_slot) };
-        if !restart_wait_owner_is_current(current_role, sup) {
-            return true;
-        }
-        if current.tag == 1 {
-            return true;
-        }
-        if current.tag == 2 {
-            return current_role.is_some() && restart_wait_owner_ending(sup);
-        }
-        let Some(pin) = pin_current_supervisor(*role) else {
-            return true;
+/// # Safety
+///
+/// The caller keeps `sup` live; each parent outlives its children.
+pub(super) unsafe fn ruling_at(sup: *mut HewSupervisor, slot: Slot) -> (Ruling, Ruling) {
+    // SAFETY: forwarded from the caller.
+    let own = unsafe { &(*sup).book }
+        .read(|roles| roles.get(slot).map(role_book::RoleState::own))
+        .unwrap_or(Ruling::Gone(ChildSlotReason::UnknownSlot));
+    let mut over = None;
+    let mut current = sup;
+    while !current.is_null() {
+        // SAFETY: as above; the links are immutable after registration.
+        let (book, parent, index) = unsafe {
+            (
+                &(*current).book,
+                (*current).parent,
+                (*current).index_in_parent,
+            )
         };
-        sup = pin.supervisor();
-        owner_pins.push(pin);
-        current_role = Some(*role);
+        over = book.ending().or(over);
+        if !parent.is_null() {
+            let hop = u32::try_from(index).ok().and_then(|index| {
+                // SAFETY: the parent outlives `current`.
+                unsafe { &(*parent).book }.read(|roles| {
+                    roles
+                        .get(Slot::nested(index))
+                        .and_then(role_book::RoleState::passes_down)
+                })
+            });
+            over = hop.or(over);
+        }
+        current = parent;
     }
-    if !restart_wait_owner_is_current(current_role, sup) {
-        return true;
-    }
-    // SAFETY: `root_pin` or the last `owner_pin` retains `sup`.
-    if unsafe { supervisor_child_slot_is_restarting(sup, slot) } {
-        return true;
-    }
-    // If a nested owner is shutting down (e.g. escalating), its live parent
-    // still owns the restart ruling.
-    !owner_path.is_empty() && restart_wait_owner_ending(sup)
+    (over.unwrap_or(own), own)
 }
 
-/// Resolve the CURRENT incarnation of a stable-role slot under ONE `roster`
-/// critical section, with every refusal classified by slot state (see
-/// [`role_ask_refuse`]).
+/// Read the role `slot` under `owner` (a nested role when `nested`) from the
+/// books on its path. `waker`, when given, is registered on each of them.
+fn read_role(
+    owner: crate::lifetime::local_handles::HewLocalPidId,
+    slot: u32,
+    nested: bool,
+    waker: Option<&Arc<crate::wake::OwnedWaker>>,
+) -> Result<RoleView, Ruling> {
+    let (root, path) = crate::lifetime::local_handles::current_role_path(owner)
+        .ok_or(Ruling::Gone(ChildSlotReason::SupervisorShutdown))?;
+    role_book::view(
+        &root.book,
+        root.token,
+        &path,
+        Slot {
+            index: slot,
+            nested,
+        },
+        waker,
+    )
+    .ok_or(Ruling::Gone(ChildSlotReason::UnknownSlot))
+}
+
+/// Read role `slot` under `owner` for an observer, registering `waker` on
+/// every book on its path.
+pub(crate) fn role_view(
+    owner: crate::lifetime::local_handles::HewLocalPidId,
+    slot: u32,
+    nested: bool,
+    waker: Option<&Arc<crate::wake::OwnedWaker>>,
+) -> Option<RoleView> {
+    read_role(owner, slot, nested, waker).ok()
+}
+
+/// Classify actor role `key` of `sup` for the raw lookup ABIs, by its
+/// ruling, with the allocation of a running occupant.
 ///
-/// This is phase one of the owner-scoped role ask. The lock covers resolution
-/// and classification ONLY — never the mailbox submission. LOCK-ORDER
-/// INVARIANT: `roster` must not be held across a mailbox enqueue,
-/// because a Block-policy mailbox at capacity WAITS for space
-/// (`mailbox.rs` `HewOverflowPolicy::Block`), and the child draining that
-/// mailbox may itself issue a stable-role ask that acquires `roster` —
-/// holding the lock across the wait closes a cycle (submitter waits for the
-/// drainer, drainer waits for the lock). Phase two therefore submits under a pin on
-/// the returned incarnation (`with_live_incarnation`), the same liveness
-/// protocol every send uses: the pin guarantees the allocation outlives the
-/// submission, and a retirement that lands between the phases fails CLOSED
-/// instead of touching reclaimed storage.
+/// # Safety
 ///
-/// The result is the exact incarnation the roster held; a restart between the
+/// The caller keeps `sup` live.
+pub(super) unsafe fn actor_slot_lookup(
+    sup: *mut HewSupervisor,
+    key: u32,
+) -> (Ruling, *mut HewActor) {
+    // SAFETY: the caller keeps `sup` and its roster live.
+    let roster = unsafe { &(*sup).roster }.lock_or_recover();
+    if key as usize >= roster.child_count {
+        return (Ruling::Gone(ChildSlotReason::UnknownSlot), ptr::null_mut());
+    }
+    #[cfg(test)]
+    fire_role_ask_submit_gap_hook();
+    let child = roster
+        .children
+        .get(key as usize)
+        .copied()
+        .unwrap_or(ptr::null_mut());
+    // SAFETY: forwarded from the caller.
+    let (ruling, own) = unsafe { ruling_at(sup, Slot::actor(key)) };
+    if own == Ruling::Live && !child.is_null() {
+        (Ruling::Live, child)
+    } else {
+        (
+            if ruling == Ruling::Live {
+                Ruling::Returning(ChildSlotReason::Restarting)
+            } else {
+                ruling
+            },
+            ptr::null_mut(),
+        )
+    }
+}
+
+/// The ruling of the role `owner` and `slot` name.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn role_ruling(
+    owner: crate::lifetime::local_handles::HewLocalPidId,
+    slot: u32,
+    nested: bool,
+) -> Ruling {
+    read_role(owner, slot, nested, None).map_or_else(|ruling| ruling, |view| view.ruling)
+}
+
+/// The ruling of the actor role `token` names, with the incarnation in its
+/// slot. A direct actor handle names no
+/// role: its actor reads as `Gone` once it ends.
+pub(crate) fn actor_role_ruling(
+    token: crate::lifetime::local_handles::HewLocalPidId,
+) -> (Ruling, Option<ActorIncarnation>) {
+    use crate::lifetime::local_handles::{current_actor_role_owner_slot, SupervisorRoleKind};
+    match current_actor_role_owner_slot(token) {
+        Some((owner, slot, SupervisorRoleKind::Actor)) => match read_role(owner, slot, false, None)
+        {
+            Ok(view) => (view.ruling, live_occupant(&view)),
+            Err(ruling) => (ruling, None),
+        },
+        _ => (Ruling::Gone(ChildSlotReason::SupervisorShutdown), None),
+    }
+}
+
+/// The incarnation in a role's slot. It serves until its own end begins,
+/// whatever the ruling: its admission decides, and a refusal is answered by
+/// the ruling.
+fn live_occupant(view: &RoleView) -> Option<ActorIncarnation> {
+    view.occupant.as_ref().and_then(Occupant::actor)
+}
+
+/// Resolve the CURRENT incarnation of a stable-role slot, with every refusal
+/// classified by the role's ruling (see [`role_ask_refuse`]).
+///
+/// This is phase one of the owner-scoped role ask. Phase two submits under a
+/// pin on the returned incarnation (`with_live_incarnation`), the same
+/// liveness protocol every send uses: the pin guarantees the allocation
+/// outlives the submission, and a retirement that lands between the phases
+/// fails CLOSED instead of touching reclaimed storage. A restart between the
 /// phases gives the replacement a different id, so phase two refuses closed
-/// rather than delivering to it. It is copied out under `roster`; no pointer
-/// crosses the lock boundary.
+/// rather than delivering to it.
+#[cfg(not(target_arch = "wasm32"))]
 fn role_resolve_current_child(
     token: crate::lifetime::local_handles::HewLocalPidId,
     key: u32,
     record_ask_error: bool,
 ) -> Result<ActorIncarnation, i32> {
-    let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(token) else {
-        return Err(role_refuse(
-            ChildSlotReason::SupervisorShutdown as u8,
-            key,
-            record_ask_error,
-        ));
-    };
-    let sup = pin.supervisor();
+    role_slot(token, key).map_err(|reason| role_refuse(reason, key, record_ask_error))
+}
 
-    // Fast-path shutdown check (atomics, no lock).
-    // SAFETY: the stable-identity pin keeps `sup` live for these atomic reads.
-    if unsafe {
-        (*sup).cancelled.load(Ordering::Acquire)
-            || ((*sup).running.load(Ordering::Acquire) == 0
-                && !(*sup).constructing.load(Ordering::Acquire))
-    } {
-        return Err(role_refuse(
-            ChildSlotReason::SupervisorShutdown as u8,
-            key,
-            record_ask_error,
-        ));
-    }
-
-    // SAFETY: the stable-identity pin keeps `sup` live through this lookup.
-    let guard = unsafe { &(*sup).roster }.lock_or_recover();
-    // SAFETY: the guard protects this scoped child/spec roster access.
-    let s = &*guard;
-
-    // Re-check shutdown under the lock (the supervisor can be cancelled
-    // between the atomic check above and acquiring the lock).
-    // SAFETY: the stable-identity pin keeps the allocation live through this
-    // atomic re-check.
-    if unsafe {
-        (*sup).cancelled.load(Ordering::Acquire)
-            || ((*sup).running.load(Ordering::Acquire) == 0
-                && !(*sup).constructing.load(Ordering::Acquire))
-    } {
-        return Err(role_refuse(
-            ChildSlotReason::SupervisorShutdown as u8,
-            key,
-            record_ask_error,
-        ));
-    }
-
-    let i = key as usize;
-    if i >= s.child_count {
-        return Err(role_refuse(
-            ChildSlotReason::UnknownSlot as u8,
-            key,
-            record_ask_error,
-        ));
-    }
-
-    let child = s.children.get(i).copied().unwrap_or(ptr::null_mut());
-    if child.is_null() {
-        // Mid-restart (Transient) or permanently dead: refuse rather than
-        // guess a future incarnation. Nothing was enqueued; the refusal
-        // carries the classified slot state (the tag semantics the lookup
-        // ABIs expose) so a Dead slot is never conflated with a Transient
-        // one at the diagnostic surface.
-        return Err(role_refuse(
-            classify_null_child_slot(s, i).reason,
-            key,
-            record_ask_error,
-        ));
-    }
-
+/// Read one stable-role slot: its occupant, or the classified ruling it
+/// answers when the slot is vacant.
+fn role_slot(
+    token: crate::lifetime::local_handles::HewLocalPidId,
+    key: u32,
+) -> Result<ActorIncarnation, u8> {
+    let view = read_role(token, key, false, None).map_err(|ruling| ruling.reason() as u8)?;
     #[cfg(test)]
     fire_role_ask_submit_gap_hook();
+    live_occupant(&view).ok_or_else(|| {
+        if view.ruling == Ruling::Live {
+            ChildSlotReason::Restarting as u8
+        } else {
+            view.ruling.reason() as u8
+        }
+    })
+}
 
-    // SAFETY: `child` is the slot's live incarnation and cannot be replaced or
-    // reclaimed while `roster` is held; only its incarnation is copied out — no
-    // pointer crosses the lock boundary.
-    Ok(unsafe { ActorIncarnation::of(child) })
+/// The extent of the pool the supervisor `owner` names: from its live roster,
+/// or from its book once its tree has ended. None when it names no pool.
+pub(crate) fn last_pool_extent(
+    owner: crate::lifetime::local_handles::HewLocalPidId,
+) -> Option<usize> {
+    let (root, path) = crate::lifetime::local_handles::current_role_path(owner)?;
+    let mut hop = root;
+    for slot in path {
+        let next = hop.book.read(|roles| {
+            roles
+                .get(Slot::nested(slot))?
+                .occupant_or_last()
+                .and_then(|occupant| match occupant {
+                    Occupant::Nested { token, book, .. } => {
+                        Some(crate::lifetime::local_handles::RoleOwner {
+                            token: *token,
+                            book: Arc::clone(book),
+                        })
+                    }
+                    Occupant::Actor { .. } => None,
+                })
+        })?;
+        hop = next;
+    }
+    if let Some(extent) = hop.book.pool_extent() {
+        return Some(extent);
+    }
+    let pin = crate::lifetime::local_handles::pin_current_supervisor(hop.token)?;
+    // SAFETY: the pin keeps the allocation and its roster live.
+    let supervisor = unsafe { &*pin.supervisor() };
+    let roster = supervisor.roster.lock_or_recover();
+    super::pool::pool_extent(supervisor, &roster)
+}
+
+/// What an observation of a stable actor role answers for (spec 5.7.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RoleOccupant {
+    /// The incarnation to observe: the role's occupant, or the child that
+    /// last held it while that child is still ending. The caller must still
+    /// pin it before acting on it.
+    Occupied(ActorIncarnation),
+    /// No child to observe: how the one that last held the role ended, or a
+    /// clean stop for a role that never held one.
+    Vacant(crate::monitor::TerminalMonitorReason),
+}
+
+/// Resolve a stable actor role for an observation: the child it holds, or the
+/// one that last held it while it is still ending, or how that one ended.
+pub(crate) fn current_actor_role(
+    token: crate::lifetime::local_handles::HewLocalPidId,
+) -> RoleOccupant {
+    let stopped = RoleOccupant::Vacant(crate::monitor::TerminalMonitorReason::stopped());
+    let Some((owner, slot, crate::lifetime::local_handles::SupervisorRoleKind::Actor)) =
+        crate::lifetime::local_handles::current_actor_role_owner_slot(token)
+    else {
+        return stopped;
+    };
+    let Ok(view) = read_role(owner, slot, false, None) else {
+        return stopped;
+    };
+    if let Some(occupant) = view.occupant.as_ref() {
+        if let Some(actor) = occupant.actor() {
+            // An occupant whose end has finished leaves the role vacant before
+            // its supervisor takes the slot back.
+            return occupant
+                .target()
+                .and_then(|target| target.completion.end())
+                .map_or(RoleOccupant::Occupied(actor), RoleOccupant::Vacant);
+        }
+    }
+    let Some(last) = view
+        .latest
+        .or_else(|| view.last.and_then(|last| last.target()))
+    else {
+        return view.ended.map_or(stopped, RoleOccupant::Vacant);
+    };
+    if let Some(end) = last.completion.end().or(view.ended) {
+        return RoleOccupant::Vacant(end);
+    }
+    if crate::lifetime::live_actors::pin_incarnation(last.actor).is_some() {
+        return RoleOccupant::Occupied(last.actor);
+    }
+    last.completion.end().map_or(stopped, RoleOccupant::Vacant)
 }
 
 /// Resolve a stable actor role to its current exact incarnation. The caller
@@ -334,10 +417,375 @@ pub(crate) fn current_actor_role_identity(
     if kind != crate::lifetime::local_handles::SupervisorRoleKind::Actor {
         return None;
     }
-    role_resolve_current_child(owner, slot, false).ok()
+    role_slot(owner, slot).ok()
+}
+
+/// Run what a book write left to run once its lock is dropped: end the
+/// occupant a held request applies to, and cancel an armed restart a request
+/// settled.
+pub(crate) fn apply_effects(sup: *mut HewSupervisor, slot: Slot, effects: role_book::Effects) {
+    end_held(effects.end);
+    if effects.cancel_restart && !slot.nested {
+        // SAFETY: callers keep `sup` live.
+        unsafe { cancel_armed_restart(sup, slot.index) };
+    }
+}
+
+/// Request the end of role `slot` under `owner` (spec 5.10.3, rule 5): the
+/// request is addressed to the role, not to whichever incarnation holds it
+/// now. A running role ends now; a role on its way back holds the request for
+/// the incarnation that returns; a role waiting out a delay settles it at
+/// once; a gone role, or one whose owner above is ending or being replaced,
+/// takes nothing.
+pub(crate) fn role_request(
+    owner: crate::lifetime::local_handles::HewLocalPidId,
+    slot: Slot,
+    cause: crate::actor_native::EndCause,
+) {
+    let Ok(view) = read_role(owner, slot.index, slot.nested, None) else {
+        return;
+    };
+    if view.ruling != view.own {
+        return;
+    }
+    let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(view.owner) else {
+        return;
+    };
+    let sup = pin.supervisor();
+    let budget = slot.nested || {
+        // SAFETY: the pin keeps `sup` and its roster live.
+        let roster = unsafe { &(*sup).roster }.lock_or_recover();
+        roster
+            .child_specs
+            .get(slot.index as usize)
+            // SAFETY: as above.
+            .is_some_and(|spec| unsafe { budget_allows(sup, &roster, spec) })
+    };
+    let effects = view
+        .book
+        .write(slot, role_book::Event::Requested { cause, budget });
+    if slot.nested {
+        if let Some((Occupant::Nested { token, .. }, _)) = &effects.end {
+            if let Some(child) = crate::lifetime::local_handles::pin_current_supervisor(*token) {
+                // A role stop refills a permanent role: the parent hears of it.
+                child
+                    .control()
+                    .notify_parent_on_stop(pin.control().direct_id(), slot.index);
+            }
+        }
+    }
+    apply_effects(sup, slot, effects);
+}
+
+/// Request the end of `actor` for `cause` (spec 5.10.2): the funnel every
+/// stop request passes through. The graceful stop of a supervised child is
+/// bounded by its `stop:` clause, whichever verb asked for it: `stop: 0s` ends
+/// it at once, and a longer bound, held by the role, cuts it when it passes.
+///
+/// # Safety
+///
+/// `actor` is live; a supervised actor's supervisor outlives it.
+pub(crate) unsafe fn request_end(actor: *mut HewActor, cause: crate::actor_native::EndCause) {
+    use crate::actor_native::EndCause;
+    // SAFETY: forwarded from this function's contract.
+    let a = unsafe { &*actor };
+    let sup = a.supervisor.cast::<HewSupervisor>();
+    let target = ActorIncarnation::from_parts(a.id, a.local_pid_id);
+    let role = match u32::try_from(a.supervisor_child_index) {
+        Ok(index) if !sup.is_null() && cause == EndCause::Stop => Some(Slot::actor(index)),
+        _ => None,
+    };
+    // SAFETY: as above.
+    let book = role.map(|_| unsafe { &(*sup).book });
+    let stop_ns = role.zip(book).and_then(|(slot, book)| {
+        book.read(|roles| {
+            roles
+                .get(slot)
+                .filter(|state| state.occupant().and_then(Occupant::actor) == Some(target))
+                .map(role_book::RoleState::stop_ns)
+        })
+    });
+    let cause = if stop_ns == Some(0) {
+        EndCause::Bound
+    } else {
+        cause
+    };
+    // SAFETY: as above.
+    unsafe { actor::begin_end(actor, cause) };
+    if let (Some(slot), Some(book), Some(stop_ns)) = (role, book, stop_ns) {
+        if let Ok(stop_ns) = u64::try_from(stop_ns) {
+            if stop_ns > 0 {
+                let bound = super::child_stop::StopBound::arm(
+                    target,
+                    crate::clock::runtime_now_ns().saturating_add(stop_ns),
+                    None,
+                );
+                book.write(slot, role_book::Event::Bounded { target, bound });
+            }
+        }
+    }
+}
+
+/// End the occupant a held role request applies to.
+pub(crate) fn end_held(end: Option<(Occupant, crate::actor_native::EndCause)>) {
+    if let Some((occupant, cause)) = end {
+        match occupant {
+            Occupant::Actor { actor, .. } => {
+                if let Some(pin) = crate::lifetime::live_actors::pin_incarnation(actor) {
+                    // SAFETY: the pin keeps the incarnation live.
+                    unsafe { request_end(pin.as_ptr(), cause) };
+                }
+            }
+            Occupant::Nested { token, .. } => {
+                if cause == crate::actor_native::EndCause::Terminate {
+                    hew_supervisor_terminate_native(token);
+                } else {
+                    hew_supervisor_stop_native(token);
+                }
+            }
+        }
+    }
+}
+
+/// Write a requested end of the supervised `actor` to its role's book: the
+/// role's ruling follows the request (spec 5.10.3, rule 1). An actor whose
+/// fault came first is ruled by that fault.
+///
+/// # Safety
+///
+/// `actor` is live; a supervised actor's supervisor outlives it.
+pub(crate) unsafe fn record_end_request(
+    actor: *mut HewActor,
+    cause: crate::actor_native::EndCause,
+) {
+    // SAFETY: forwarded from this function's contract.
+    let a = unsafe { &*actor };
+    let sup = a.supervisor.cast::<HewSupervisor>();
+    let Ok(index) = u32::try_from(a.supervisor_child_index) else {
+        return;
+    };
+    if sup.is_null() || cause == crate::actor_native::EndCause::Crash {
+        return;
+    }
+    let state = a.actor_state.load(Ordering::Acquire);
+    if state == HewActorState::Crashing as i32
+        || state == HewActorState::Crashed as i32
+        || a.pending_external_trap_code.load(Ordering::Acquire) != 0
+    {
+        return;
+    }
+    // SAFETY: the supervisor outlives the child that names it.
+    let book = unsafe { &(*sup).book };
+    // SAFETY: as above.
+    let target = unsafe { actor_occupant(actor) };
+    let slot = Slot::actor(index);
+    // A stop of a detached child, or of one already replaced, rules nothing;
+    // its holder may be inside the roster, so it is not taken.
+    if !book.read(|roles| {
+        roles
+            .get(slot)
+            .and_then(role_book::RoleState::occupant)
+            .is_some_and(|held| held.is(&target))
+    }) {
+        return;
+    }
+    let budget = {
+        // SAFETY: as above.
+        let roster = unsafe { &(*sup).roster }.lock_or_recover();
+        roster
+            .child_specs
+            .get(index as usize)
+            // SAFETY: as above.
+            .is_some_and(|spec| unsafe { budget_allows(sup, &roster, spec) })
+    };
+    book.write(
+        slot,
+        role_book::Event::EndRequested {
+            target,
+            cause,
+            budget,
+        },
+    );
+}
+
+/// Whether `sup`'s restart budget lets `spec` return now: a backoff or a
+/// parent takes an exhausted budget over, so only a root without one gives up.
+///
+/// # Safety
+///
+/// `sup` is live and `roster` is its locked roster.
+unsafe fn budget_allows(
+    sup: *mut HewSupervisor,
+    roster: &SupervisorRoster,
+    spec: &InternalChildSpec,
+) -> bool {
+    // SAFETY: `parent` and the budget are immutable while `sup` is live.
+    let (has_parent, max_restarts, window_secs) = unsafe {
+        (
+            !(*sup).parent.is_null(),
+            (*sup).max_restarts,
+            (*sup).window_secs,
+        )
+    };
+    spec.backoff.selected()
+        || has_parent
+        || (max_restarts > 0
+            && restart_within_window(window_secs, &roster.restart_times) < max_restarts)
+}
+
+/// Whether `caller` is inside the tree of the supervisor `owner`: the actor
+/// it names is the current one (a task counts as its actor), and `owner` is
+/// on that actor's supervisor chain. Any other sender is outside.
+pub(crate) fn sender_inside(
+    caller: crate::actor_caller::HewCallerStamp,
+    owner: crate::lifetime::local_handles::HewLocalPidId,
+) -> bool {
+    let Some(serial) = caller.actor_serial() else {
+        return false;
+    };
+    let context = crate::execution_context::current_context();
+    // SAFETY: a non-null TLS context lives throughout the current execution.
+    let Some(context) = (unsafe { context.as_ref() }) else {
+        return false;
+    };
+    if context.actor.is_null() || crate::pid::hew_pid_serial(context.actor_id) != serial {
+        return false;
+    }
+    // SAFETY: the running actor's supervisor, and each parent above it,
+    // outlives the actor; the links are immutable.
+    let mut sup = unsafe { (*context.actor).supervisor }.cast::<HewSupervisor>();
+    while !sup.is_null() {
+        // SAFETY: as above.
+        let (token, parent) = unsafe { ((*sup).local_pid_id, (*sup).parent) };
+        if token == owner {
+            return true;
+        }
+        sup = parent;
+    }
+    false
+}
+
+/// Publish the ruling of a supervised crash, and open its record: the
+/// crashed role's own ruling, from its restart kind and budget, and a pending
+/// mark on each sibling its supervisor's strategy takes and on each nested
+/// role above it. A second call for the same incarnation returns the record
+/// the first opened.
+///
+/// # Safety
+///
+/// `sup` is the live supervisor of `actor`, which holds role `index`.
+pub(crate) unsafe fn publish_crash_ruling(
+    sup: *mut HewSupervisor,
+    index: u32,
+    actor: ActorIncarnation,
+) -> FaultRecord {
+    let slot = Slot::actor(index);
+    // SAFETY: forwarded from this function's contract.
+    let book = unsafe { &(*sup).book };
+    let opened = book.read(|roles| {
+        let state = roles.get(slot)?;
+        (state.occupant()?.actor()? == actor)
+            .then(|| state.fault())
+            .flatten()
+    });
+    if let Some(record) = opened {
+        return FaultRecord::from_raw(record);
+    }
+    let record = crate::exit_status::open_supervised_fault();
+    let mut marks = Vec::new();
+    {
+        // SAFETY: forwarded from this function's contract.
+        let roster = unsafe { &(*sup).roster }.lock_or_recover();
+        let Some(spec) = roster.child_specs.get(index as usize) else {
+            return record;
+        };
+        // SAFETY: the strategy is immutable while `sup` is live.
+        let strategy = unsafe { (*sup).strategy };
+        let returns = !spec.spent
+            && restart_policy_restarts(
+                spec.restart_policy,
+                crate::internal::types::ActorEndReason::Crashed,
+            )
+            // SAFETY: forwarded from this function's contract.
+            && unsafe { budget_allows(sup, &roster, spec) };
+        book.write(
+            slot,
+            role_book::Event::Faulted {
+                target: actor,
+                record: record.as_raw(),
+                returns,
+            },
+        );
+        marks.push((Arc::clone(book), slot));
+        if strategy != STRATEGY_ONE_FOR_ONE && strategy != STRATEGY_SIMPLE_ONE_FOR_ONE {
+            if let Some(failed) = restart::strategy_role_at(&roster, index, false) {
+                let roles = restart::strategy_roles(&roster);
+                for taken in
+                    super::restart_policy::choose_roles(roles.iter().copied(), strategy, failed)
+                {
+                    let taken = match taken {
+                        super::restart_policy::RestartChildRole::Actor(identity) => roster
+                            .child_specs
+                            .iter()
+                            .position(|spec| spec.identity == identity)
+                            .map(|position| {
+                                Slot::actor(u32::try_from(position).unwrap_or(u32::MAX))
+                            }),
+                        super::restart_policy::RestartChildRole::Supervisor { index, .. } => {
+                            Some(Slot::nested(u32::try_from(index).unwrap_or(u32::MAX)))
+                        }
+                    };
+                    if let Some(taken) = taken.filter(|taken| *taken != slot) {
+                        book.write(
+                            taken,
+                            role_book::Event::Marked {
+                                record: record.as_raw(),
+                                taken: true,
+                            },
+                        );
+                        marks.push((Arc::clone(book), taken));
+                    }
+                }
+            }
+        }
+    }
+    // Each nested role on the chain above, one book at a time.
+    let mut current = sup;
+    loop {
+        // SAFETY: each parent outlives its children; the links are immutable.
+        let (parent, hop) = unsafe { ((*current).parent, (*current).index_in_parent) };
+        let Ok(hop) = u32::try_from(hop) else { break };
+        if parent.is_null() {
+            break;
+        }
+        // SAFETY: as above.
+        let parent_book = unsafe { &(*parent).book };
+        parent_book.write(
+            Slot::nested(hop),
+            role_book::Event::Marked {
+                record: record.as_raw(),
+                taken: false,
+            },
+        );
+        marks.push((Arc::clone(parent_book), Slot::nested(hop)));
+        current = parent;
+    }
+    // SAFETY: forwarded from this function's contract.
+    let owner = unsafe { (*sup).local_pid_id };
+    crate::exit_status::mark_supervised_fault(
+        record,
+        RoleKey {
+            owner,
+            slot: index,
+            nested: false,
+        },
+        marks,
+    );
+    record
 }
 
 /// Check the owning supervisor lifetime without selecting an actor incarnation.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn actor_role_authority_live(
     root: crate::lifetime::local_handles::HewLocalPidId,
 ) -> bool {
@@ -345,16 +793,13 @@ pub(crate) fn actor_role_authority_live(
         return false;
     };
     let sup = pin.supervisor();
-    // SAFETY: the stable control pin retains these lifecycle atomics.
-    unsafe {
-        !(*sup).cancelled.load(Ordering::Acquire)
-            && ((*sup).running.load(Ordering::Acquire) != 0
-                || (*sup).constructing.load(Ordering::Acquire))
-    }
+    // SAFETY: the stable control pin keeps `sup` live.
+    !unsafe { supervisor_ending(sup) }
 }
 
 /// Obtain the declared interface even while the actor role has no occupant.
 /// Only copied metadata crosses the roster guard; no worker is selected here.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn actor_role_export_metadata(
     token: crate::lifetime::local_handles::HewLocalPidId,
 ) -> Option<(crate::lifetime::local_handles::HewLocalPidId, usize)> {
@@ -370,12 +815,8 @@ pub(crate) fn actor_role_export_metadata(
     let sup = pin.supervisor();
     // SAFETY: the control pin retains the supervisor and its roster.
     let roster = unsafe { &(*sup).roster }.lock_or_recover();
-    // SAFETY: the same pin retains these atomics throughout the roster lookup.
-    if unsafe {
-        (*sup).cancelled.load(Ordering::Acquire)
-            || ((*sup).running.load(Ordering::Acquire) == 0
-                && !(*sup).constructing.load(Ordering::Acquire))
-    } {
+    // SAFETY: the caller's pin keeps `sup` live.
+    if unsafe { supervisor_ending(sup) } {
         return None;
     }
     let dispatch = roster.child_specs.get(slot as usize)?.dispatch?;
@@ -390,13 +831,9 @@ fn role_ask_refuse_retired(token: crate::lifetime::local_handles::HewLocalPidId,
     set_last_error(format!(
         "stable-role ask refused: child slot {key} incarnation retired during submission"
     ));
-    // Nothing was admitted because the pin refused before enqueueing, so classify restarting vs dead from the live slot.
-    let restarting =
-        crate::lifetime::local_handles::pin_current_supervisor(token).is_some_and(|pin| {
-            // SAFETY: `pin` retains the supervisor for this slot check.
-            unsafe { supervisor_child_slot_is_restarting(pin.supervisor(), key) }
-        });
-    let error = if restarting {
+    // Nothing was admitted because the pin refused before enqueueing, so the
+    // role's ruling classifies the refusal.
+    let error = if matches!(role_ruling(token, key, false), Ruling::Returning(_)) {
         crate::internal::types::AskError::ActorRestarting
     } else {
         crate::internal::types::AskError::ActorStopped
@@ -572,57 +1009,31 @@ pub unsafe extern "C" fn hew_supervisor_nested_get(
     if sup.is_null() {
         return ChildLookupResult::dead(ChildSlotReason::SupervisorShutdown);
     }
-    // SAFETY: caller keeps `sup` live for these atomic reads.
-    if unsafe {
-        (*sup).cancelled.load(Ordering::Acquire)
-            || ((*sup).running.load(Ordering::Acquire) == 0
-                && !(*sup).constructing.load(Ordering::Acquire))
-    } {
-        return ChildLookupResult::dead(ChildSlotReason::SupervisorShutdown);
-    }
-
-    let i = key as usize;
-    // The pointer, its stable token and the spec are one parallel-roster entry
-    // protected by `roster`; restart, nested stop, and public lookup cannot
-    // observe different generations of the triple. The roster is released
-    // before the token is pinned, so no roster/handle-registry nesting.
-    let entry = {
-        // SAFETY: caller keeps `sup` live through this nested-roster lookup.
-        let guard = unsafe { &(*sup).roster }.lock_or_recover();
-        // SAFETY: the guard protects this scoped parallel-roster access.
-        let s = &*guard;
-        debug_assert_eq!(s.child_supervisors.len(), s.child_supervisor_tokens.len());
-        if i >= s.child_supervisors.len() {
-            return ChildLookupResult::dead(ChildSlotReason::UnknownSlot);
-        }
-        let spent = s
-            .child_supervisor_specs
-            .get(i)
-            .and_then(Option::as_ref)
-            .is_some_and(|spec| spec.spent);
-        (s.child_supervisors[i], s.child_supervisor_tokens[i], spent)
-    };
-    let (child_sup, token, spent) = entry;
-
-    if crate::lifetime::local_handles::pin_current_supervisor(token)
-        .is_some_and(|pin| pin.supervisor() == child_sup)
-    {
+    // SAFETY: the caller keeps `sup` and its roster live.
+    let child = unsafe { nested_child(sup, key) };
+    // SAFETY: as above.
+    match unsafe { ruling_at(sup, Slot::nested(key)) } {
         // Reinterpret the supervisor pointer as HewActor* for the shared
         // result struct. Codegen reconstructs the *mut HewSupervisor at the
-        // typed call site. The cast is a bit-pattern reinterpretation only;
-        // neither type is read through at this point.
-        // SAFETY: cast is a pointer-size-preserving reinterpretation; the
-        // MIR call site at the dotted-access lowering casts back to
-        // *mut HewSupervisor before dereferencing.
-        return ChildLookupResult::live(child_sup.cast::<HewActor>());
+        // typed call site; neither type is read through here.
+        (Ruling::Live, _) if !child.is_null() => ChildLookupResult::live(child.cast::<HewActor>()),
+        (ruling, _) => ruling.lookup(),
     }
+}
 
-    if spent {
-        return ChildLookupResult::dead(ChildSlotReason::SupervisorShutdown);
-    }
-    // Empty or retired slot — the child supervisor is being restarted, was
-    // never started, or its occupant is already retired.
-    ChildLookupResult::transient(ChildSlotReason::Restarting)
+/// The supervisor nested role `key` of `sup` holds, or null.
+///
+/// # Safety
+///
+/// The caller keeps `sup` live.
+unsafe fn nested_child(sup: *mut HewSupervisor, key: u32) -> *mut HewSupervisor {
+    // SAFETY: forwarded from this function's contract.
+    unsafe { &(*sup).roster }
+        .lock_or_recover()
+        .child_supervisors
+        .get(key as usize)
+        .copied()
+        .unwrap_or(ptr::null_mut())
 }
 
 /// Return whether the supervisor is still running (1) or stopped (0).
@@ -722,72 +1133,11 @@ pub unsafe extern "C" fn hew_supervisor_get_child_circuit_state(
 // Dynamic Supervision — Add/Remove Children at Runtime
 // ---------------------------------------------------------------------------
 
-/// Whether a selected role still holds a running incarnation. The roster and
-/// local-handle pin keep the actor or nested supervisor live during the read.
-fn role_holds_running_incarnation(sup: *mut HewSupervisor, key: u32, nested: bool) -> bool {
-    let index = key as usize;
-    if nested {
-        let entry = {
-            // SAFETY: the caller keeps `sup` live for this lookup.
-            let roster = unsafe { &(*sup).roster }.lock_or_recover();
-            roster
-                .child_supervisors
-                .get(index)
-                .copied()
-                .zip(roster.child_supervisor_tokens.get(index).copied())
-        };
-        let Some((child, token)) = entry else {
-            return false;
-        };
-        let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(token) else {
-            return false;
-        };
-        if pin.supervisor() != child {
-            return false;
-        }
-        // SAFETY: the pin holds this nested supervisor's allocation live.
-        unsafe {
-            !(*child).cancelled.load(Ordering::Acquire)
-                && (*child).running.load(Ordering::Acquire) != 0
-        }
-    } else {
-        // SAFETY: the caller keeps `sup` live for this lookup.
-        let roster = unsafe { &(*sup).roster }.lock_or_recover();
-        let Some(child) = roster.children.get(index).copied() else {
-            return false;
-        };
-        if child.is_null() {
-            return false;
-        }
-        // SAFETY: the roster guard owns this child and its mailbox.
-        let actor = unsafe { &*child };
-        let state = actor.actor_state.load(Ordering::Acquire);
-        let running = [
-            HewActorState::Idle,
-            HewActorState::Runnable,
-            HewActorState::Running,
-            HewActorState::Suspended,
-            HewActorState::Constructing,
-        ]
-        .iter()
-        .any(|candidate| state == *candidate as i32);
-        // Cancellation and crash fallback can wake the caller before terminal
-        // publication opens the role's fault record. That ending incarnation
-        // cannot satisfy a restart observer, even while its pointer is live.
-        running
-            && actor.pending_external_trap_code.load(Ordering::Acquire) == 0
-            // SAFETY: the roster guard retains the child and its mailbox.
-            && !unsafe { mailbox::mailbox_is_closed(actor.mailbox.cast()) }
-    }
-}
-
 /// A native coroutine observes one stable role without blocking the driver.
 /// Stable identities survive suspension; allocation pins cover only a readiness
 /// check so an idle observer cannot prevent supervisor teardown.
 pub struct HewNativeRestartWait {
-    root: crate::lifetime::local_handles::HewLocalPidId,
-    /// Stable supervisor-role tokens and their slots, from root to owner.
-    owner_path: Vec<(crate::lifetime::local_handles::HewLocalPidId, u32)>,
+    owner: crate::lifetime::local_handles::HewLocalPidId,
     slot: u32,
     nested: bool,
     waker: Arc<crate::wake::OwnedWaker>,
@@ -796,8 +1146,7 @@ pub struct HewNativeRestartWait {
 impl std::fmt::Debug for HewNativeRestartWait {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HewNativeRestartWait")
-            .field("root", &self.root)
-            .field("owner_depth", &self.owner_path.len())
+            .field("owner", &self.owner)
             .field("slot", &self.slot)
             .field("nested", &self.nested)
             .finish_non_exhaustive()
@@ -819,29 +1168,11 @@ pub unsafe extern "C" fn hew_supervisor_native_restart_wait_new(
     cabi_guard!(waker.is_null(), ptr::null_mut());
     // SAFETY: the caller keeps its wake descriptor live during retention.
     let waker = Arc::new(unsafe { crate::wake::OwnedWaker::retain(&*waker) });
-    let mut root = owner;
-    let mut owner_path = Vec::new();
-    while let Some((parent, parent_slot, kind)) =
-        crate::lifetime::local_handles::current_actor_role_owner_slot(root)
-    {
-        if kind != crate::lifetime::local_handles::SupervisorRoleKind::Supervisor {
-            root = crate::lifetime::local_handles::HewLocalPidId::INVALID;
-            break;
-        }
-        owner_path.push((root, parent_slot));
-        root = parent;
-    }
-    owner_path.reverse();
-    let root_pin = crate::lifetime::local_handles::pin_current_supervisor(root);
-    if let Some(pin) = &root_pin {
-        // Register before the first readiness check. A parent publishes its
-        // replacement on this root even if the nested owner has retired.
-        // SAFETY: the root pin retains the supervisor through registration.
-        unsafe { &(*pin.supervisor()).native_restart_wakers }.register(&waker);
-    }
+    // Register before the first readiness check: every book on the role's
+    // path wakes it.
+    let _ = read_role(owner, slot, role_kind == ROLE_KIND_SUPERVISOR, Some(&waker));
     Box::into_raw(Box::new(HewNativeRestartWait {
-        root,
-        owner_path,
+        owner,
         slot,
         nested: role_kind == ROLE_KIND_SUPERVISOR,
         waker,
@@ -881,8 +1212,13 @@ pub unsafe extern "C" fn hew_actor_restart_wait_new(
     }
 }
 
-/// Return 0 while the selected role is transient, or 1 when it has a live
-/// incarnation without a pending fault or is permanently dead.
+/// Return 0 while the selected role is returning, or 1 once its ruling is
+/// `Live` or `Gone`.
+///
+/// A turn of an actor that a group restart is stopping cannot wait for a
+/// role the same group restart takes: that role returns only after the stop
+/// finishes. The actor is cut at once instead, as it would be when its
+/// `stop:` bound passed.
 ///
 /// # Safety
 /// `wait` remains live and uniquely owned by the caller.
@@ -893,86 +1229,63 @@ pub unsafe extern "C" fn hew_supervisor_native_restart_wait_poll(
     cabi_guard!(wait.is_null(), 1);
     // SAFETY: the caller owns the wait until it is freed.
     let wait = unsafe { &*wait };
-    let Some(root_pin) = crate::lifetime::local_handles::pin_current_supervisor(wait.root) else {
+    let ruling = read_role(wait.owner, wait.slot, wait.nested, Some(&wait.waker))
+        .map_or_else(|ruling| ruling, |view| view.ruling);
+    if !matches!(ruling, Ruling::Returning(_)) {
         return 1;
-    };
+    }
+    if let Some(owner) = restart_wait_on_own_stop(wait) {
+        // SAFETY: the pin keeps the owning actor live.
+        unsafe { actor::begin_end(owner.as_ptr(), crate::actor_native::EndCause::OwnStop) };
+    }
+    0
+}
+
+/// The root of the role path `owner` names and the nested roles from the root
+/// down to `owner`, each with its slot in its parent. `None` when `owner`
+/// names no supervisor role path.
+fn role_path(
+    owner: crate::lifetime::local_handles::HewLocalPidId,
+) -> Option<(
+    crate::lifetime::local_handles::HewLocalPidId,
+    Vec<(crate::lifetime::local_handles::HewLocalPidId, u32)>,
+)> {
+    use crate::lifetime::local_handles::{current_actor_role_owner_slot, SupervisorRoleKind};
+    let mut root = owner;
+    let mut path = Vec::new();
+    while let Some((parent, parent_slot, kind)) = current_actor_role_owner_slot(root) {
+        if kind != SupervisorRoleKind::Supervisor {
+            return None;
+        }
+        path.push((root, parent_slot));
+        root = parent;
+    }
+    path.reverse();
+    Some((root, path))
+}
+
+/// The actor owning the running work, when a group restart stopping it takes
+/// the role `wait` observes, at any supervisor on the role's path.
+fn restart_wait_on_own_stop(
+    wait: &HewNativeRestartWait,
+) -> Option<crate::lifetime::live_actors::ActorPin> {
+    let (owner, groups) = super::current_stop_groups()?;
+    let (root, path) = role_path(wait.owner)?;
+    let root_pin = crate::lifetime::local_handles::pin_current_supervisor(root)?;
     let mut sup = root_pin.supervisor();
-    let mut owner_pins = Vec::with_capacity(wait.owner_path.len());
-    let mut current_role = None;
-    for (role, slot) in &wait.owner_path {
-        // Register at every current ancestor before inspecting its child.
-        // When this ancestor is replaced, its parent registration wakes us;
-        // when its own child changes, this registration wakes us.
-        // SAFETY: root_pin or owner_pin retains this supervisor.
-        unsafe { &(*sup).native_restart_wakers }.register(&wait.waker);
-        // SAFETY: root_pin or owner_pin retains this supervisor.
-        let current = unsafe { hew_supervisor_nested_get(sup, *slot) };
-        if !restart_wait_owner_is_current(current_role, sup) {
-            return 0;
+    let mut owner_pins = Vec::with_capacity(path.len());
+    for (role, slot) in path {
+        if groups.iter().any(|group| group.takes(sup, slot, true)) {
+            return Some(owner);
         }
-        if current.tag != 0 {
-            // A closing nested owner is an old incarnation. Its parent still
-            // owns the role ruling; only a live owner's spent slot is final.
-            return c_int::from(
-                current.tag == 2 && (current_role.is_none() || !restart_wait_owner_ending(sup)),
-            );
-        }
-        let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(*role) else {
-            return 0;
-        };
+        let pin = crate::lifetime::local_handles::pin_current_supervisor(role)?;
         sup = pin.supervisor();
         owner_pins.push(pin);
-        current_role = Some(*role);
     }
-    // Register the current leaf owner before checking its role. This also
-    // covers a replacement that happened between registration and traversal.
-    // SAFETY: root_pin or owner_pin retains this supervisor.
-    unsafe { &(*sup).native_restart_wakers }.register(&wait.waker);
-    // SAFETY: root_pin or owner_pin retains the supervisor for this lookup.
-    let current = unsafe {
-        if wait.nested {
-            hew_supervisor_nested_get(sup, wait.slot)
-        } else {
-            hew_supervisor_child_get(sup, wait.slot)
-        }
-    };
-    if !restart_wait_owner_is_current(current_role, sup) {
-        return 0;
-    }
-    if current.tag == 2 {
-        return c_int::from(wait.owner_path.is_empty() || !restart_wait_owner_ending(sup));
-    }
-    if current.tag != 0 {
-        return 0;
-    }
-    // SAFETY: root_pin or owner_pin retains this supervisor and its identity.
-    let owner = unsafe { (*sup).local_pid_id };
-    let role = RoleKey {
-        owner,
-        slot: wait.slot,
-        nested: wait.nested,
-    };
-    c_int::from(
-        role_holds_running_incarnation(sup, wait.slot, wait.nested)
-            && !crate::exit_status::role_has_unsettled_fault(role),
-    )
-}
-
-fn restart_wait_owner_ending(sup: *mut HewSupervisor) -> bool {
-    // SAFETY: the caller holds a supervisor pin through both atomic reads.
-    unsafe {
-        (*sup).cancelled.load(Ordering::Acquire) || (*sup).running.load(Ordering::Acquire) == 0
-    }
-}
-
-fn restart_wait_owner_is_current(
-    role: Option<crate::lifetime::local_handles::HewLocalPidId>,
-    sup: *mut HewSupervisor,
-) -> bool {
-    role.is_none_or(|role| {
-        crate::lifetime::local_handles::pin_current_supervisor(role)
-            .is_some_and(|pin| pin.supervisor() == sup)
-    })
+    groups
+        .iter()
+        .any(|group| group.takes(sup, wait.slot, wait.nested))
+        .then_some(owner)
 }
 
 /// Detach a native restart observer, releasing its retained wake.

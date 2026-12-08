@@ -4,6 +4,7 @@ intent = "Actor lifecycle callbacks retain concrete actor operands, independent 
 source = "cases/lifecycle-function-values.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "stopped\nterminated\nother\n"

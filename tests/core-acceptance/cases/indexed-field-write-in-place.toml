@@ -4,6 +4,7 @@ intent = "A var self or local write through an element of a collection field upd
 source = "cases/indexed-field-write-in-place.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "[2 false][1 true][1 true][1 true]\n[1 false][1 true][1 false][0 true]\n[1 false][0 true]\nseat [1 false][0 true]\n[1 false][0 true]\nseat [1 false][0 true]\ncallback seat 1 1\ndone\n"

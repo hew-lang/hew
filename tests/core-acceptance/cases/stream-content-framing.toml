@@ -4,6 +4,7 @@ intent = "Implicit source Stream methods preserve split CRLF, empty and final li
 source = "cases/stream-content-framing.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "source stream framing\n"

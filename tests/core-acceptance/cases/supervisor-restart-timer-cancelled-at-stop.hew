@@ -1,0 +1,29 @@
+import std.restart;
+// A child crashes and its restart waits on an hour-long backoff; stopping the
+// supervisor cancels the armed restart rather than waiting it out. The
+// cancelled restart leaves the crash unrecovered, so the program exits 1.
+
+actor Flaky {
+    receive fn fail() { panic("flaky"); }
+    #[on(stop)]
+    fn wind() { println("flaky stop"); }
+}
+actor Steady {
+    receive fn ping() -> i64 { 1 }
+    #[on(stop)]
+    fn wind() { println("steady stop"); }
+}
+supervisor Tree {
+    child steady: Steady;
+    child flaky: Flaky backoff: restart.exponential(initial: 1h, maximum: 2h);
+}
+fn main() {
+    let tree = spawn Tree;
+    let _ = tree.steady.ping();
+    let _ = tree.flaky.fail();
+    sleep(20ms);
+    let t0 = instant.now();
+    stop(tree);
+    stopped(tree);
+    println(f"stopped promptly: {instant.now().duration_since(t0).millis() < 1000}");
+}

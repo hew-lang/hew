@@ -306,6 +306,22 @@ pub(super) fn location_matches_local_session(mgr: &HewConnMgr, location: Locatio
             .is_none_or(crate::pid::actor_slot_fits_internal_alias)
 }
 
+/// How the child that last held an empty role ended, or a clean stop for a
+/// role that never held one.
+fn vacant_role_end(target: crate::node_identity::Target) -> crate::monitor::TerminalMonitorReason {
+    let crate::node_identity::Target::Role(token) = target else {
+        return crate::monitor::TerminalMonitorReason::stopped();
+    };
+    match crate::lifetime::local_handles::carried_role(token.get())
+        .map(crate::supervisor::current_actor_role)
+    {
+        Some(crate::supervisor::RoleOccupant::Vacant(last)) => last,
+        Some(crate::supervisor::RoleOccupant::Occupied(_)) | None => {
+            crate::monitor::TerminalMonitorReason::stopped()
+        }
+    }
+}
+
 fn send_empty_role_terminal(
     mgr: *mut HewConnMgr,
     connection: c_int,
@@ -321,11 +337,7 @@ fn send_empty_role_terminal(
         reference,
         destination,
         crate::monitor::RemoteTerminal {
-            reason: crate::monitor::TerminalMonitorReason {
-                state: crate::internal::types::HewActorState::Stopped as i32,
-                crash_kind: 0,
-                end: crate::internal::types::ActorEndReason::Stopped,
-            },
+            reason: vacant_role_end(destination.target()),
             close_fault: None,
         },
         link,
@@ -610,7 +622,7 @@ fn handle_monitor_down_frame(
         return;
     }
     if !(crate::internal::types::CrashKind::Crashed.tag()
-        ..=crate::internal::types::CrashKind::StackOverflow.tag())
+        ..=crate::internal::types::CrashKind::WaitCycle.tag())
         .contains(&payload.crash_kind)
         || (!crashed && payload.crash_kind != 0)
     {

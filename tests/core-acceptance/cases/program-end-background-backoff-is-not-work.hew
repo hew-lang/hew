@@ -1,0 +1,35 @@
+// A supervised #[background] child crashes before main returns and its
+// supervisor arms an hour-long restart backoff. The backoff is not work, so
+// the program does not wait for it: the run ends at once, the foreground
+// child stops with its hook, and the crash, never recovered, fails the run.
+//
+// Negative control: without #[background] the armed backoff holds the
+// program open for the hour (program-end-restart-backoff-completes).
+import std.restart;
+
+#[background]
+actor Watcher {
+    receive fn fail() {
+        panic("watcher lost its source");
+    }
+}
+
+actor Store {
+    #[on(stop)]
+    fn finish() {
+        println("store stop");
+    }
+}
+
+supervisor App {
+    strategy: one_for_one;
+    child watcher: Watcher backoff: restart.exponential(initial: 1h);
+    child store: Store;
+}
+
+fn main() {
+    let app = spawn App;
+    let _ = mailbox(app.watcher).fail();
+    sleep(10ms);
+    println("main done");
+}

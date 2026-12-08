@@ -569,7 +569,7 @@ unsafe extern "C-unwind" fn gated_dispatch(
 /// just the timing: the waiter must be released with the orphaned
 /// classification that mailbox teardown would have given it.
 #[test]
-fn stop_during_dispatch_unblocks_queued_ask() {
+fn terminate_during_dispatch_unblocks_queued_ask() {
     ensure_scheduler();
 
     let actor = TestActor::spawn(gated_dispatch);
@@ -593,13 +593,12 @@ fn stop_during_dispatch_unblocks_queued_ask() {
     assert_eq!(
         actor.state_raw(),
         HewActorState::Running as i32,
-        "precondition: the stop must be issued against a Running actor so it \
-         takes the shutdown-sentinel path"
+        "precondition: the termination must be issued against a Running actor"
     );
-    actor.stop();
+    actor.terminate();
 
-    // Let the in-flight dispatch finish. The worker's next poll takes the
-    // sentinel, never the queued ask.
+    // Let the in-flight dispatch finish. Termination discards the queued ask
+    // rather than serving it.
     STOP_DURING_DISPATCH_GATE.release();
 
     // No deadline: the actor is freed only when this test ends, so a wait

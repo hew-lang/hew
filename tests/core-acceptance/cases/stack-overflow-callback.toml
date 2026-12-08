@@ -4,6 +4,7 @@ intent = "Recursion through a runtime-invoked collection callback fails with Sta
 source = "cases/stack-overflow-callback.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "nesting\n"

@@ -4,6 +4,7 @@ intent = "link and monitor return Ok inside a handler and Err(LinkError.NoContex
 source = "../vertical-slice/accept/link_monitor_value_result.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "in actor: 11\nfrom main: 11\n"

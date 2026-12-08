@@ -1360,6 +1360,7 @@ impl<'a> InstanceService<'a> {
             | CallableInstance::SupervisorChild { .. }
             | CallableInstance::SupervisorPoolCount { .. }
             | CallableInstance::SupervisorBackoff { .. }
+            | CallableInstance::SupervisorStopBound { .. }
             | CallableInstance::ActorConstruction { .. } => {
                 unreachable!("closure, entry adapter and child spawn inputs are resolved above")
             }

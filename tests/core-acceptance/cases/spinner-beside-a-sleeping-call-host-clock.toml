@@ -1,0 +1,13 @@
+[[case]]
+id = "spinner-beside-a-sleeping-call-host-clock"
+intent = "On the host clock a due timer fires before the next ready turn: a worker sleeping in a call wakes beside a foreground actor that never idles, and main gets its answer."
+source = "cases/spinner-beside-a-sleeping-call.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads"]
+workers = [1, 2, 8]
+
+[case.expected]
+stdout = "worker answered 42\n"
+exit = 0
+reports = ""

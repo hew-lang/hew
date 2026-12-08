@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-close-refuses-a-root-call-parked-on-a-full-mailbox"
+intent = "Close refuses main's parked call at once while the relay's parked calls deliver."
+source = "cases/program-end-close-refuses-a-root-call-parked-on-a-full-mailbox.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "main sent 2, refused 3, before a slot freed: true\nrelay delivered 3\n"
+exit = 0
+reports = ""

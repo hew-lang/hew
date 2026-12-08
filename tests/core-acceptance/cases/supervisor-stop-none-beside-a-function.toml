@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-stop-none-beside-a-function"
+intent = "Beside a function named `none`, `stop: none` sets no limit, while `stop: none()` is bounded by the call's result."
+source = "cases/supervisor-stop-none-beside-a-function.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "open flushed\nmain done\n"
+exit = 0
+reports = ""

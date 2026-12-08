@@ -1,10 +1,13 @@
 [[case]]
 id = "actor-stopped-after-crash"
-intent = "`stopped` on a crashed actor reports a secondary state-close fault to its caller while preserving the original crash's failing exit status and later Dead result."
+intent = "`stopped` on a crashed actor returns, whether or not its state close then faults, while the crash keeps the failing exit status and later calls answer Dead."
 source = "cases/actor-stopped-after-crash.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2, 8]
+deterministic = "schedule=fifo"
 
 [case.expected]
-stdout = "trapped\nafter crash-only stopped\ntrapped\ncaught close fault\nafter cleanup stopped\ndead\n"
+stdout = "trapped\nafter crash-only stopped\ntrapped\nafter cleanup stopped\ndead\n"
 exit = 1

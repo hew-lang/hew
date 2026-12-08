@@ -331,7 +331,13 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             )
             .llvm_ctx("route checked reply readiness")?;
         builder.position_at_end(wait);
-        frame.suspend(self.ctx, builder, poll, invalid)?;
+        frame.suspend(
+            self.ctx,
+            builder,
+            TurnWait::Named(HewTurnWait::Unnamed),
+            poll,
+            invalid,
+        )?;
         builder.position_at_end(invalid);
         builder
             .build_unreachable()
@@ -628,7 +634,9 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
     /// runs: `hew_actor_register_type` keys the dispatch function to the
     /// actor's name and `hew_register_handler_name` keys each message id to
     /// `Actor.handler`, so the dashboard, pprof export and observe scrape
-    /// report source names instead of addresses.
+    /// report source names instead of addresses. A `#[background]` type is
+    /// marked with `hew_actor_register_background`, before any actor of it is
+    /// constructed.
     pub(super) fn emit_actor_observe_registration(
         &self,
         builder: &Builder<'ctx>,
@@ -673,6 +681,16 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             builder
                 .build_call(register_type, &[dispatch.into(), type_name.into()], "")
                 .llvm_ctx("register the actor type name")?;
+            if actor.is_background {
+                let register_background = get_or_declare_external(
+                    &self.llvm,
+                    "hew_actor_register_background",
+                    self.ctx.void_type().fn_type(&[ptr.into()], false),
+                )?;
+                builder
+                    .build_call(register_background, &[dispatch.into()], "")
+                    .llvm_ctx("register the background actor type")?;
+            }
             for handler in &actor.handlers {
                 let handler_name = c_string_literal(
                     self.ctx,
@@ -2558,10 +2576,13 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             )
             .llvm_ctx("route initial managed adoption")?;
         self.builder.position_at_end(pending);
-        self.frame
-            .as_ref()
-            .unwrap()
-            .suspend(self.ctx, &self.builder, poll, invalid)?;
+        self.frame.as_ref().unwrap().suspend(
+            self.ctx,
+            &self.builder,
+            TurnWait::Named(HewTurnWait::Unnamed),
+            poll,
+            invalid,
+        )?;
         self.builder.position_at_end(invalid);
         self.reject_invalid_task_state()?;
         self.builder.position_at_end(ready);

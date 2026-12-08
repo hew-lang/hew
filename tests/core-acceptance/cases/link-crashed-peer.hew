@@ -1,0 +1,33 @@
+// A crash reaches every linked actor, whenever the link is made: an actor that
+// links to a peer which has already crashed and been reclaimed receives that
+// crash at once, as if the peer had crashed after the call (spec 5.7.1), and
+// fails with it.
+actor Peer {
+    receive fn fail() {
+        panic("peer failed");
+    }
+}
+
+actor Linked {
+    receive fn arm(peer: Peer) {
+        link(peer).expect("link peer");
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+fn main() {
+    let peer = spawn Peer;
+    let _ = peer.fail();
+    stopped(peer);
+    let linked = spawn Linked;
+    linked.arm(peer).expect("arm after the crash");
+    // The link delivers the crash inside `arm`, so this call queues behind it.
+    let survives = match linked.ping() {
+        .Ok(_) => true,
+        .Err(_) => false,
+    };
+    println(f"linked after the peer crashed: survives={survives}");
+}

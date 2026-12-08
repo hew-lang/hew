@@ -1,0 +1,25 @@
+// A function named `none` is not a value a stop can be bounded by, so the
+// clause sets no limit, the hook finishes and the compiler warns.
+fn none() -> duration {
+    20ms
+}
+
+actor Flusher {
+    let name: string;
+
+    #[on(stop)]
+    fn finish() {
+        sleep(300ms);
+        println(f"{name} flushed");
+    }
+}
+
+supervisor Clock {
+    child tick: Flusher { name: "clock" } stop: none;
+}
+
+pub fn run() {
+    let clock = spawn Clock;
+    stop(clock);
+    stopped(clock);
+}

@@ -1,7 +1,10 @@
 name: Formal verification
 
-# Advisory while the verification setup matures; never part of the PR or
-# merge-queue workflow. Manual runs can select a development branch.
+# The nightly depth behind the PR checks: `make lint-rust` type-checks every
+# proof host and harness on each PR, and this workflow runs the proofs
+# themselves. A failing scheduled run opens or updates one issue; the next
+# passing run closes it. Manual runs can select a development branch and
+# never touch the issue.
 on:
   schedule:
     - cron: "23 8 * * *"
@@ -69,8 +72,6 @@ jobs:
         run: |
           set -o pipefail
           make prove-runtime 2>&1 | tee "$RUNNER_TEMP/formal-verification.log"
-      - name: Execute vector bounds on both word widths
-        run: python3 proofs/runtime_protocols/check_vector_widths.py --runtime-only
       - name: Save verification diagnostics
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -109,12 +110,16 @@ jobs:
       - name: Check actual emitted LLVM and rejection witnesses
         run: make prove-llvm-frames
       - name: Execute compiled Hew vector bounds on both word widths
+        if: ${{ !cancelled() }}
         run: make check-vector-widths
       - name: Compare compiled machine behavior across native and WASI at O0 and O2
+        if: ${{ !cancelled() }}
         run: make prove-machine-codegen
       - name: Execute compiled failure scenarios on native and WASI
+        if: ${{ !cancelled() }}
         run: cargo run --manifest-path proofs/runtime_protocols/Cargo.toml --locked --features failure_corpus --bin failure-corpus -- "$PWD/target/debug/hew"
       - name: Validate whole timer and actor lifetime histories
+        if: ${{ !cancelled() }}
         env:
           HEW_PIPELINE_ASAN: "1"
         run: |
@@ -170,14 +175,18 @@ jobs:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:exitcode=99
         run: |
           set -o pipefail
-          cargo +nightly-2026-08-21 test --target x86_64-unknown-linux-gnu -p hew-runtime --lib failure_properties -- --test-threads=1 2>&1 | tee "$RUNNER_TEMP/failure-safety.log"
-          grep -Eq 'test result: ok\. 9 passed; 0 failed;' "$RUNNER_TEMP/failure-safety.log"
-          cargo +nightly-2026-08-21 test --target x86_64-unknown-linux-gnu -p hew-runtime --lib channel_core::typed -- --test-threads=1 2>&1 | tee -a "$RUNNER_TEMP/failure-safety.log"
-          grep -Eq 'test result: ok\. 11 passed; 0 failed;' "$RUNNER_TEMP/failure-safety.log"
-          cargo +nightly-2026-08-21 test --target x86_64-unknown-linux-gnu -p hew-runtime --lib coro_sleep::tests -- --test-threads=1 2>&1 | tee -a "$RUNNER_TEMP/failure-safety.log"
-          grep -Eq 'test result: ok\. 6 passed; 0 failed;' "$RUNNER_TEMP/failure-safety.log"
-          cargo +nightly-2026-08-21 test --target x86_64-unknown-linux-gnu -p hew-runtime --lib async_io::deadline::tests -- --test-threads=1 2>&1 | tee -a "$RUNNER_TEMP/failure-safety.log"
-          grep -Eq 'test result: ok\. 4 passed; 0 failed;' "$RUNNER_TEMP/failure-safety.log"
+          status=0
+          : > "$RUNNER_TEMP/failure-safety.log"
+          for filter in failure_properties channel_core::typed coro_sleep::tests async_io::deadline::tests; do
+            if ! cargo +nightly-2026-08-21 test --target x86_64-unknown-linux-gnu -p hew-runtime --lib "$filter" -- --test-threads=1 2>&1 | tee "$RUNNER_TEMP/failure-safety-run.log"; then
+              status=1
+            elif ! grep -Eq '^running [1-9][0-9]* tests?$' "$RUNNER_TEMP/failure-safety-run.log"; then
+              echo "::error::the $filter filter selected no tests"
+              status=1
+            fi
+            cat "$RUNNER_TEMP/failure-safety-run.log" >> "$RUNNER_TEMP/failure-safety.log"
+          done
+          exit "$status"
       - name: Save sanitizer diagnostics and shrunk histories
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -188,3 +197,33 @@ jobs:
             **/proptest-regressions/**/*.txt
           if-no-files-found: ignore
           retention-days: 14
+
+  alert:
+    name: Nightly failure issue
+    needs: [machines, runtime, llvm, failure-safety]
+    if: ${{ !cancelled() && github.event_name == 'schedule' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open, update or close the nightly failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Nightly assurance failing"
+          number=$(gh issue list --state open --search "in:title \"$title\"" --json number,title \
+            --jq "map(select(.title == \"$title\")) | first | .number // empty")
+          if [ "$FAILED" = "true" ]; then
+            body="Formal verification failed at $GITHUB_SHA: $RUN_URL"
+            if [ -n "$number" ]; then
+              gh issue comment "$number" --body "$body"
+            else
+              gh issue create --title "$title" --body "$body"
+            fi
+          elif [ -n "$number" ]; then
+            gh issue close "$number" --comment "Formal verification passed at $GITHUB_SHA: $RUN_URL"
+          fi

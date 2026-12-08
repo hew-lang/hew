@@ -180,6 +180,9 @@ fn name_of(
             source(format!("{}.pool_count#{}", declared(), child + 1))
         }
         CallableInstance::SupervisorBackoff { .. } => source(format!("{}.backoff", declared())),
+        CallableInstance::SupervisorStopBound { child, .. } => {
+            source(format!("{}.stop#{}", declared(), child + 1))
+        }
         CallableInstance::EntryAdapter => artificial(format!("{SHIM_PREFIX}entry_adapter")),
         CallableInstance::ActorInterceptEntry { handler } => {
             artificial(format!("{SHIM_PREFIX}intercept_entry_{handler}"))

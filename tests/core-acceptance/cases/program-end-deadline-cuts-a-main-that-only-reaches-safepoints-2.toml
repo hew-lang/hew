@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-deadline-cuts-a-main-that-only-reaches-safepoints-2"
+intent = "An idle actor still runs its hook."
+source = "cases/program-end-deadline-cuts-a-main-that-only-reaches-safepoints-2.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "hook\n"
+exit = 1
+reports = "hew: shutdown deadline (20ms) reached; cancelled 0 actors\nhew:   main: running\n"

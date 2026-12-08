@@ -148,8 +148,7 @@ Required order:
    present.
 6. Free registered top-level supervisors, matching
    `hew-runtime/src/scheduler.rs:469-474`.
-7. Drain deferred actor-free threads, drain live actors, and finalize actor
-   cleanup, matching `hew-runtime/src/actor.rs:553-565`.
+7. Drain live actors and finalize actor cleanup, matching `hew-runtime/src/actor.rs:553-565`.
 8. Clear the per-runtime name registry, matching
    `hew-runtime/src/scheduler.rs:479-480`.
 9. Drop scheduler queues, deques, stealers, parkers, and worker metadata last,
@@ -160,6 +159,10 @@ The current public API splits this lifecycle between `hew_sched_shutdown()` and
 `hew_runtime_cleanup()`. The handle API may keep those functions as shims, but
 `Runtime::drop` is the safety authority: it must be able to run the whole order
 once for explicit runtimes.
+
+Cleanup waits, with no deadline, for C ABI calls in flight on other threads to
+return: a supervisor pin or lease is a scoped guard inside one C ABI call, so
+the cleaning thread holds none and each release wakes the wait.
 
 ## Default singleton wrapper
 

@@ -9,9 +9,9 @@
 //!   periodic and one-shot timers are cancelled, listeners stop admitting,
 //!   close observers wake and
 //!   `os.shutdown_signal()` streams end.
-//! - **Stop**, once the program's work has ended: top-level supervisors stop
-//!   in reverse registration order, every remaining actor stops, including
-//!   those a stop hook starts, and the scheduler shuts down.
+//! - **Stop**, once the program's work has ended: unsupervised actors stop in
+//!   reverse spawn order, then top-level supervisors in reverse spawn order,
+//!   including what a stop hook starts, and the scheduler shuts down.
 //!
 //! A termination signal with no `shutdown_signal()` subscriber makes the same
 //! request (see [`crate::shutdown_signal`]).
@@ -19,8 +19,8 @@
 use std::ffi::c_int;
 use std::sync::atomic::{fence, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
 
+use crate::lifetime::live_actors::StopSelection;
 use crate::program_end::Phase;
 use crate::reactor;
 #[cfg(test)]
@@ -102,6 +102,7 @@ impl Drop for IngressPermit<'_> {
     fn drop(&mut self) {
         if let Some(ingress) = self.0 {
             ingress.0.fetch_sub(1, Ordering::Release);
+            crate::program_end::idle_edge_if_parked();
         }
     }
 }
@@ -180,9 +181,6 @@ fn shutdown_phase_load(ordering: Ordering) -> i32 {
     rt_default().map_or(PHASE_RUNNING, |rt| rt.shutdown_phase.load(ordering))
 }
 
-/// Poll interval of the stop sequence's cleanup wait.
-const DRAIN_POLL_INTERVAL: Duration = Duration::from_millis(10);
-
 use crate::supervisor::roots::with_supervisor_roots;
 pub use crate::supervisor::roots::{
     hew_shutdown_register_supervisor, hew_shutdown_unregister_supervisor,
@@ -218,11 +216,6 @@ pub(crate) fn is_supervisor_registered_for_test(
     sup: *mut crate::supervisor::HewSupervisor,
 ) -> bool {
     with_supervisor_roots(|sups| sups.iter().any(|candidate| candidate.0 == sup))
-}
-
-#[cfg(test)]
-pub(crate) fn registered_supervisor_count_for_test() -> usize {
-    with_supervisor_roots(|sups| sups.len())
 }
 
 /// Free all registered top-level supervisors without waiting for actors.
@@ -282,14 +275,22 @@ pub(crate) fn close_admission() {
 
 /// Whether the program still has work: a queued, running or suspended turn, a
 /// live task, a producer between admission and its handoff, a pending one-shot
-/// timer, or an armed restart. Periodic timers and idle actors are not work.
+/// timer, an armed restart, or a supervisor stop under way, whose hooks are
+/// turns still to run. Periodic timers, idle actors and everything a
+/// `#[background]` actor does are not work.
 pub(crate) fn work_remains() -> bool {
+    let stopping = crate::lifetime::local_handles::current_supervisor_teardowns_in_flight;
     // Sample scheduler idleness on both sides of the reactor probe. A
     // readiness delivery can remove its registration and enqueue a resume
     // between observations; the second scheduler sample closes that window.
-    !(scheduler::drain_is_idle() && reactor::drain_is_idle() && scheduler::drain_is_idle())
-        || crate::timer_periodic::has_pending_one_shots()
-        || crate::exit_status::has_armed_restarts()
+    let any =
+        !(scheduler::drain_is_idle() && reactor::drain_is_idle() && scheduler::drain_is_idle())
+            || crate::timer_periodic::has_pending_one_shots()
+            || crate::exit_status::has_armed_restarts()
+            || stopping();
+    any && (!crate::actor_names::has_background()
+        || stopping()
+        || crate::program_end::foreground_work_remains())
 }
 
 /// Library threads that deliver to the program's actors.
@@ -314,13 +315,15 @@ impl HostSource {
 impl Drop for HostSource {
     fn drop(&mut self) {
         HOST_SOURCES.fetch_sub(1, Ordering::AcqRel);
+        crate::program_end::idle_edge();
     }
 }
 
 /// Whether something outside the program's own turns and timers could still
 /// wake its work: an I/O wait, a library thread that delivers to actors, a
-/// blocking-pool job, a signal subscription, a child process's exit or a
-/// distributed node, an admitted producer or an armed supervisor restart.
+/// blocking-pool job, a signal subscription, a child
+/// process's exit or a distributed node, an admitted producer or an armed
+/// supervisor restart.
 pub(crate) fn host_can_wake() -> bool {
     reactor::has_waiters()
         || HOST_SOURCES.load(Ordering::Acquire) != 0
@@ -346,9 +349,9 @@ fn child_exit_awaited() -> bool {
 }
 
 /// Whether anything could still wake the program's remaining work on the
-/// threaded runtime: runnable or running turns, live tasks, any armed timer
-/// (periodic ones included), an armed restart, which waits on a thread of its
-/// own, a producer mid-publication, or the host.
+/// threaded runtime: runnable or running turns, a worker that has not parked,
+/// live tasks, any armed timer (periodic ones included), an armed restart,
+/// which waits on a thread of its own, a producer mid-publication, or the host.
 ///
 /// The sources are read one at a time, while a turn moves between them: its
 /// wake leaves one, and its run parks it on another. Every wake schedules an
@@ -365,7 +368,7 @@ pub(crate) fn can_progress() -> bool {
 }
 
 /// Grows whenever an actor is scheduled and whenever a turn parks or ends.
-fn turns_moved() -> u64 {
+pub(crate) fn turns_moved() -> u64 {
     scheduler::TASKS_SPAWNED
         .load(Ordering::Relaxed)
         .wrapping_add(crate::activation::ACTIVATIONS_COMPLETED.load(Ordering::Relaxed))
@@ -373,13 +376,21 @@ fn turns_moved() -> u64 {
 }
 
 fn has_wake_source() -> bool {
-    use crate::internal::types::HewActorState;
-
-    scheduler::has_runnable_work()
-        || crate::activation::ACTIVE_ACTIVATIONS.load(Ordering::Acquire) != 0
+    crate::activation::ACTIVE_ACTIVATIONS.load(Ordering::Acquire) != 0
         || crate::task_scope::checked::TaskExecution::has_live_tasks()
         || host_can_wake()
         || timer_armed()
+        || crate::program_end::waking_parked()
+        || (scheduler::actor_progress_available()
+            && (scheduler::worker_awake() || has_runnable_actor()))
+}
+
+/// Whether an actor is queued or running. It is a wake source only while a
+/// worker can run it.
+fn has_runnable_actor() -> bool {
+    use crate::internal::types::HewActorState;
+
+    scheduler::has_runnable_work()
         || crate::lifetime::live_actors::snapshot_live_incarnations()
             .into_iter()
             .any(|live| {
@@ -408,8 +419,8 @@ pub(crate) fn finish_program() -> bool {
         crate::program_end::leave();
         return true;
     }
-    let end = crate::program_end::finish_root();
-    crate::program_end::settle(end);
+    crate::program_end::finish_root();
+    crate::program_end::settle();
     stop_program()
 }
 
@@ -422,25 +433,6 @@ pub(crate) fn stop_program() -> bool {
     scheduler::hew_sched_shutdown();
     publish_phase(Phase::Done);
     true
-}
-
-/// Top-level supervisors in reverse registration order, outside the roots
-/// lock their stops re-enter, then every remaining actor. A stop hook may
-/// start either, so the order repeats until neither is left.
-fn stop_actors() -> bool {
-    let mut roots = crate::supervisor::roots::take_supervisor_roots();
-    loop {
-        for root in roots.drain(..).rev() {
-            root.stop();
-        }
-        if !drain_native_actor_cleanup(Duration::MAX) {
-            return false;
-        }
-        roots = crate::supervisor::roots::take_supervisor_roots();
-        if roots.is_empty() {
-            return true;
-        }
-    }
 }
 
 /// Block until the program has ended: its root finished, its work is done (or
@@ -461,113 +453,48 @@ pub extern "C" fn hew_shutdown_wait() -> c_int {
     }
 }
 
-/// Finish native payload and state ownership while cleanup can still suspend
-/// on scheduler, timer and reactor work. Completion observers outlive actor
-/// allocations, so no raw allocation pin is held across the wait.
-///
-/// `timeout` bounds the wait on the runtime clock; `Duration::MAX` waits for
-/// as long as the stop hooks need. A stop that nothing can wake is a stall: it
-/// is reported and its hook is cancelled, so the rest of the program still
-/// stops. False when a stop outlasts `timeout` or that cancellation; the
-/// runtime then stays installed.
-pub(crate) fn drain_native_actor_cleanup(timeout: Duration) -> bool {
-    let Some(runtime) = rt_default() else {
+/// Stop every actor in the order of HEW-SPEC-2026 §5.9.4 and report whether
+/// each ended. A stop has no limit of its own: hooks run as long as they need,
+/// and a stall is recovered at the idle point. False when one was left
+/// behind; the runtime then stays installed.
+pub(crate) fn stop_actors() -> bool {
+    if rt_default().is_none() {
         return true;
-    };
-    runtime.shutdown_ingress.close();
+    }
+    crate::program_end::ProgramStop::begin(StopSelection::Unsupervised).run()
+}
+
+/// Stop every actor still live, latest spawn first and awaited together: a
+/// runtime torn down without the program's end, by an embedder's handle or a
+/// test. Supervisor roots stay registered for runtime cleanup to sweep.
+pub(crate) fn stop_remaining_actors() -> bool {
+    if rt_default().is_none() {
+        return true;
+    }
+    crate::program_end::ProgramStop::begin(StopSelection::All).run()
+}
+
+/// Close outside admission before the stop order begins: ingress, periodic
+/// timers and listeners.
+pub(crate) fn close_stop_admission() {
+    if let Some(runtime) = rt_default() {
+        runtime.shutdown_ingress.close();
+    }
     crate::timer_periodic::quiesce_periodic_timers();
     reactor::close_listener_admission();
-    let mut deadline = crate::clock::RuntimeDeadline::after(timeout);
-    let mut requested = std::collections::HashSet::new();
-    let mut terminated = std::collections::HashSet::new();
-    let mut stopping = Vec::new();
-    let mut idle_polls = 0;
-    let mut request_wave = true;
-    let mut drained_wave = false;
-    loop {
-        if request_wave {
-            stopping.clear();
-            // A completed cleanup may leave newly created peers alive. Stop
-            // that next wave only after the previous cleanup and its accepted
-            // descendant calls settle; never cancel a peer they still await.
-            for live in crate::lifetime::live_actors::snapshot_live_incarnations() {
-                if requested.contains(&live) {
-                    continue;
-                }
-                let Some(pin) = crate::lifetime::live_actors::pin_incarnation(live) else {
-                    continue;
-                };
-                let Some(completion) = pin.actor().native_completion().cloned() else {
-                    continue;
-                };
-                requested.insert(live);
-                if !completion.is_finished() {
-                    // SAFETY: the identity pin retains this exact allocation
-                    // for the request. Workers own its cleanup continuation.
-                    unsafe { crate::actor::hew_actor_stop(pin.as_ptr()) };
-                }
-                stopping.push((live, completion));
-            }
-            request_wave = false;
-        }
-        let wave_settled = || {
-            stopping
-                .iter()
-                .all(|(_, completion)| completion.is_finished())
-                && scheduler::drain_is_idle()
-                && reactor::drain_is_idle()
-                && scheduler::drain_is_idle()
-        };
-        let settled = wave_settled();
-        if settled {
-            if drained_wave && stopping.is_empty() {
-                return true;
-            }
-            idle_polls += 1;
-            if idle_polls >= 2 {
-                // Confirm the registry after quiescence, including when the
-                // first snapshot was empty but a spawn was still publishing.
-                drained_wave = true;
-                request_wave = true;
-                idle_polls = 0;
-                continue;
-            }
-        } else {
-            idle_polls = 0;
-        }
-        let remaining = deadline.remaining();
-        if remaining.is_zero() {
-            eprintln!("hew: actor cleanup timed out after {timeout:?}; retaining live runtime");
-            crate::set_last_error("actor cleanup did not complete before scheduler shutdown");
-            crate::exit_status::record_unfinished_work();
-            return false;
-        }
-        let interval = DRAIN_POLL_INTERVAL.min(remaining);
-        let progressed = crate::driver::drain_poll(interval, || !wave_settled());
-        if settled {
-            continue;
-        }
-        deadline.polled(interval);
-        if progressed && (crate::driver::active() || !crate::program_end::has_stalled()) {
-            continue;
-        }
-        if terminated.is_empty() {
-            crate::program_end::report_stall();
-        }
-        let before = terminated.len();
-        for (live, completion) in &stopping {
-            if !completion.is_finished() && terminated.insert(*live) {
-                if let Some(pin) = crate::lifetime::live_actors::pin_incarnation(*live) {
-                    // SAFETY: the identity pin retains this exact allocation
-                    // for the request.
-                    unsafe { crate::actor::hew_actor_terminate(pin.as_ptr()) };
-                }
-            }
-        }
-        if terminated.len() == before {
-            return false;
-        }
+}
+
+/// Whether the scheduler and reactor are quiet. A `#[background]` actor that a
+/// stop hook started is left for the stop sequence to terminate, so in a
+/// program that declares one only foreground work counts.
+pub(crate) fn runtime_is_quiet() -> bool {
+    if crate::driver::active() {
+        return crate::driver::is_quiet();
     }
+    if crate::actor_names::has_background() {
+        return !crate::program_end::foreground_work_remains();
+    }
+    scheduler::drain_is_idle() && reactor::drain_is_idle() && scheduler::drain_is_idle()
 }
 
 #[cfg(test)]
@@ -896,11 +823,10 @@ mod tests {
     fn a_finished_root_requests_nothing() {
         let _guard = shutdown_test_guard();
         reset_shutdown_state();
-        let end = crate::program_end::finish_root();
-        assert_eq!(end, crate::program_end::End::Done);
+        crate::program_end::finish_root();
         assert_eq!(hew_shutdown_phase(), PHASE_RUNNING);
         assert!(admit_external_work().is_ok(), "admission stays open");
-        crate::program_end::settle(end);
+        crate::program_end::settle();
         assert_eq!(hew_shutdown_phase(), PHASE_STOPPING);
         reset_shutdown_state();
     }

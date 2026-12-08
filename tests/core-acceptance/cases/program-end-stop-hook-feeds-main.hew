@@ -1,0 +1,40 @@
+// A supervised child flushes buffered values into a bounded stream from its
+// stop hook while main drains them, then main waits for the stop.
+import std.stream;
+
+actor Buffer {
+    var out: Sink<i64>;
+    init() {
+        let (tx, _rx): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+        self.out = tx;
+    }
+    receive fn adopt(sink: Sink<i64>) {
+        out = sink;
+    }
+    #[on(stop)]
+    fn flush() {
+        for i in 0..4 {
+            let _ = out.send(i);
+        }
+        println("buffer flushed");
+    }
+}
+
+supervisor Pipeline {
+    child buffer: Buffer;
+}
+
+fn main() {
+    let (out, input): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let pipeline = spawn Pipeline;
+    pipeline.buffer.adopt(out).expect("adopt");
+    stop(pipeline);
+    var total = 0;
+    for _ in 0..4 {
+        if let .Some(v) = input.recv() {
+            total += v;
+        }
+    }
+    stopped(pipeline);
+    println(f"drained {total}");
+}

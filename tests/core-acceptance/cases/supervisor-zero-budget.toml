@@ -4,6 +4,7 @@ intent = "Zero restart intensity is valid for both a child subtree and its paren
 source = "cases/supervisor-zero-budget.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "ONE INITIAL INCARNATION\nzero budget performs no restart\n"

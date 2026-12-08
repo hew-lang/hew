@@ -1,0 +1,18 @@
+// A supervisor declared in an imported module whose child argument would take
+// apart a parameter it borrows.
+pub type Job {
+    name: string;
+    run: fn() -> string;
+}
+
+actor Worker {
+    let name: string;
+}
+
+fn label(job: Job) -> string {
+    job.name
+}
+
+pub supervisor Named(job: Job) {
+    child worker: Worker { name: label(Job { ..job, name: "renamed" }) };
+}

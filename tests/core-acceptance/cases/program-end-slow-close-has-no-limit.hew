@@ -1,0 +1,41 @@
+// A terminated child (`stop: 0s`) whose #[resource] close takes six
+// seconds, between two siblings. Nothing has a default time limit: the close
+// finishes, then the remaining sibling stops with its hook.
+#[resource]
+type Lease {
+    name: string;
+}
+
+impl Lease {
+    fn close(consume self) {
+        sleep(6s);
+        println(f"{self.name} lease closed");
+    }
+}
+
+actor Holder {
+    var lease: Lease;
+    #[on(stop)]
+    fn finish() {
+        println("holder stop hook (must not run)");
+    }
+}
+
+actor Svc {
+    let name: string;
+    #[on(stop)]
+    fn finish() {
+        println(f"{name} stop");
+    }
+}
+
+supervisor App {
+    child a: Svc { name: "a" };
+    child holder: Holder { lease: Lease { name: "holder" } } stop: 0s;
+    child c: Svc { name: "c" };
+}
+
+fn main() {
+    let _app = spawn App;
+    println("main done");
+}

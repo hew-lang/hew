@@ -4,10 +4,10 @@ intent = "A requested Close wakes all observers and stays ready for later calls 
 source = "cases/program-end-observe-shutdown.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = ""
 
 [case.expected]
 stdout = "all observed\n"
 exit = 0
+reports = ""

@@ -2,9 +2,9 @@
 #[path = "support/parity_runner.rs"]
 mod parity_runner;
 
-#[cfg(unix)]
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::process::Output;
@@ -114,25 +114,6 @@ const PARITY_CASES: &[ParityCase] = &[
         // functions, methods, a trait object and an actor handler.
         test_name: "named_arguments",
         source_rel: "examples/sandbox-graduation/named_arguments.hew",
-    },
-    ParityCase {
-        // A spawn, supervisor child and transition head bind keys by name in
-        // braces, with defaults, init and supervisor parameters, while a call
-        // with the same bare names stays positional.
-        test_name: "spawn_keyed",
-        source_rel: "tests/core-acceptance/cases/spawn-keyed.hew",
-    },
-    ParityCase {
-        // A transition head binding read by the `when` guard and the body,
-        // across plain, wildcard-source, generic and composite-group rules.
-        test_name: "machine_guard_head_binding",
-        source_rel: "tests/core-acceptance/cases/machine-guard-head-binding.hew",
-    },
-    ParityCase {
-        // `stopped` on an actor that already crashed returns in both
-        // executors; the crash alone keeps the exit status failing.
-        test_name: "actor_stopped_after_crash",
-        source_rel: "tests/core-acceptance/cases/actor-stopped-after-crash.hew",
     },
     ParityCase {
         // Deferred work runs as the scope ends, in reverse registration order.
@@ -354,10 +335,6 @@ const PARITY_CASES: &[ParityCase] = &[
         test_name: "array_indexing",
         source_rel: "examples/playground/language/array_indexing.hew",
         // Array literal, index read, `.len()`, and range-for over the length.
-    },
-    ParityCase {
-        test_name: "string_codepoint_iteration",
-        source_rel: "tests/core-acceptance/cases/string-codepoint-iteration.hew",
     },
     ParityCase {
         test_name: "string_slicing",
@@ -660,179 +637,6 @@ const PARITY_CASES: &[ParityCase] = &[
         test_name: "deferred_locals",
         source_rel: "examples/sandbox-graduation/deferred_locals.hew",
     },
-    ParityCase {
-        // `f"{v:?}"` over scalars, strings, tuples, records, enums, Vec,
-        // HashMap and an `impl Display` override, reusing the pinned
-        // core-acceptance fixture rather than a second copy (#3516).
-        test_name: "structural_rendering",
-        source_rel: "tests/core-acceptance/cases/structural-rendering.hew",
-    },
-    ParityCase {
-        // Every method of a multi-bound trait object reaches its own body
-        // through the one slot layout, reusing the core-acceptance fixture.
-        test_name: "dyn_multibound_dispatch",
-        source_rel: "tests/core-acceptance/cases/dyn-multibound-dispatch.hew",
-    },
-    ParityCase {
-        // A user trait extending `Display` reaches `Display.fmt` through its
-        // trait object, reusing the core-acceptance fixture.
-        test_name: "dyn_subtrait_display",
-        source_rel: "tests/core-acceptance/cases/dyn-subtrait-display.hew",
-    },
-    ParityCase {
-        // A fallible `main` that returns `Err` writes its rendered `error:`
-        // line to stderr and exits 1 in both executors.
-        test_name: "entry_result_err",
-        source_rel: "tests/core-acceptance/cases/entry-result-err.hew",
-    },
-    ParityCase {
-        // `?` on a `fails` call ends `main` through the same adapter.
-        test_name: "error_trait_fallible_main",
-        source_rel: "tests/core-acceptance/cases/error-trait-fallible-main.hew",
-    },
-    ParityCase {
-        // Fault exits of one body share cleanup rungs: every exit of a body
-        // with a closable binding and two asks closes it once.
-        test_name: "cleanup_ladder_shared_exits",
-        source_rel: "tests/core-acceptance/cases/cleanup-ladder-shared-exits.hew",
-    },
-    ParityCase {
-        // A shared defer rung reads mutable bindings as each exit left them.
-        test_name: "cleanup_ladder_defer_reads",
-        source_rel: "tests/core-acceptance/cases/cleanup-ladder-defer-reads.hew",
-    },
-    ParityCase {
-        // A failing close on a shared fault rung is reported after the ask's
-        // fault, once every remaining owner has been released.
-        test_name: "cleanup_ladder_fault_combine",
-        source_rel: "tests/core-acceptance/cases/cleanup-ladder-fault-combine.hew",
-    },
-    ParityCase {
-        // Range bounds once, snapshot iteration, fresh bindings and labelled
-        // exits run the same loop semantics in both engines.
-        test_name: "loop_evaluation_order",
-        source_rel: "tests/core-acceptance/cases/loop-evaluation-order.hew",
-    },
-    ParityCase {
-        test_name: "evaluation_order",
-        source_rel: "tests/core-acceptance/cases/evaluation-order.hew",
-    },
-    ParityCase {
-        test_name: "evaluation_order_fault_store",
-        source_rel: "tests/core-acceptance/cases/evaluation-order-fault-store.hew",
-    },
-    ParityCase {
-        test_name: "evaluation_order_fault_compound",
-        source_rel: "tests/core-acceptance/cases/evaluation-order-fault-compound.hew",
-    },
-    ParityCase {
-        test_name: "evaluation_order_fault_argument",
-        source_rel: "tests/core-acceptance/cases/evaluation-order-fault-argument.hew",
-    },
-    ParityCase {
-        test_name: "match_selection",
-        source_rel: "tests/core-acceptance/cases/match-selection.hew",
-    },
-    ParityCase {
-        test_name: "literal_lexical_forms",
-        source_rel: "tests/core-acceptance/cases/literal-lexical-forms.hew",
-    },
-    ParityCase {
-        test_name: "consume_copyable_parameters",
-        source_rel: "tests/core-acceptance/cases/consume-copyable-parameters.hew",
-    },
-    ParityCase {
-        test_name: "destructure_nesting",
-        source_rel: "tests/core-acceptance/cases/destructure-nesting.hew",
-    },
-    ParityCase {
-        // A copied record or tuple owns its value in the VM as natively: a
-        // projected store into one copy never reaches another.
-        test_name: "value_copy_independence",
-        source_rel: "tests/core-acceptance/cases/value-copy-independence.hew",
-    },
-    ParityCase {
-        test_name: "interpolation_quoted_literals",
-        source_rel: "tests/core-acceptance/cases/interpolation-quoted-literals.hew",
-    },
-    ParityCase {
-        test_name: "interpolation_comments",
-        source_rel: "tests/core-acceptance/cases/interpolation-comments.hew",
-    },
-    ParityCase {
-        // Both engines round a float's exact value to six digits with an
-        // exact tie going to the even digit.
-        test_name: "float_display_ties",
-        source_rel: "tests/core-acceptance/cases/float-display-ties.hew",
-    },
-    ParityCase {
-        test_name: "struct_variant_field_constructors",
-        source_rel: "tests/core-acceptance/cases/struct-variant-field-constructors.hew",
-    },
-    ParityCase {
-        test_name: "if_value_loop_exit",
-        source_rel: "tests/core-acceptance/cases/if-value-loop-exit.hew",
-    },
-    ParityCase {
-        test_name: "let_else_irrefutable_destructure",
-        source_rel: "tests/core-acceptance/cases/let-else-irrefutable-destructure.hew",
-    },
-    ParityCase {
-        test_name: "variant_pattern_payload_forms",
-        source_rel: "tests/core-acceptance/cases/variant-pattern-payload-forms.hew",
-    },
-    ParityCase {
-        test_name: "let_annotated_diverging_initializer",
-        source_rel: "tests/core-acceptance/cases/let-annotated-diverging-initializer.hew",
-    },
-    ParityCase {
-        test_name: "record_shorthand_binding_positions",
-        source_rel: "tests/core-acceptance/cases/record-shorthand-binding-positions.hew",
-    },
-    ParityCase {
-        test_name: "duration_literal_patterns",
-        source_rel: "tests/core-acceptance/cases/duration-literal-patterns.hew",
-    },
-    ParityCase {
-        test_name: "negated_literal_least_i64",
-        source_rel: "tests/core-acceptance/cases/negated-literal-least-i64.hew",
-    },
-    ParityCase {
-        test_name: "match_whole_collection",
-        source_rel: "tests/core-acceptance/cases/match-whole-collection.hew",
-    },
-    ParityCase {
-        test_name: "range_patterns",
-        source_rel: "tests/core-acceptance/cases/range-patterns.hew",
-    },
-    ParityCase {
-        test_name: "primitive_conversions",
-        source_rel: "tests/core-acceptance/cases/primitive-conversions.hew",
-    },
-    ParityCase {
-        test_name: "tuples_and_fixed_arrays",
-        source_rel: "tests/core-acceptance/cases/tuples-and-fixed-arrays.hew",
-    },
-    ParityCase {
-        test_name: "pattern_flow",
-        source_rel: "tests/core-acceptance/cases/pattern-flow.hew",
-    },
-    ParityCase {
-        test_name: "collection_value_semantics",
-        source_rel: "tests/core-acceptance/cases/collection-value-semantics.hew",
-    },
-    ParityCase {
-        test_name: "time_compound_assignment",
-        source_rel: "tests/core-acceptance/cases/time-compound-assignment.hew",
-    },
-    ParityCase {
-        test_name: "map_set_equality",
-        source_rel: "tests/core-acceptance/cases/map-set-equality.hew",
-    },
-    ParityCase {
-        test_name: "map_equality_callback_fault",
-        source_rel: "tests/core-acceptance/cases/map-equality-callback-fault.hew",
-    },
 ];
 
 const ERROR_PARITY_CASES: &[ParityCase] = &[
@@ -862,6 +666,30 @@ struct CaseEnvironment {
     source: PathBuf,
     #[serde(default)]
     env: BTreeMap<String, String>,
+    #[serde(default)]
+    engines: Vec<String>,
+    #[serde(default)]
+    workers: Vec<u32>,
+    #[serde(default)]
+    deterministic: Option<String>,
+}
+
+/// The environment a case's native run uses beside the sandbox: its
+/// `[case.env]` and, for a case that names engines, the scheduler of its
+/// driver row or else of its first threads row. The sandbox is deterministic,
+/// so the driver is the closest native run.
+#[cfg(unix)]
+fn native_environment(case: &CaseEnvironment) -> BTreeMap<String, String> {
+    let mut env = case.env.clone();
+    if case.engines.iter().any(|engine| engine == "driver") {
+        env.insert(
+            "HEW_DETERMINISTIC".to_string(),
+            case.deterministic.clone().unwrap_or_default(),
+        );
+    } else if let Some(workers) = case.workers.first() {
+        env.insert("HEW_WORKERS".to_string(), workers.to_string());
+    }
+    env
 }
 
 #[cfg(unix)]
@@ -908,15 +736,16 @@ fn environment_for_source(
     let Some(first) = matching.next() else {
         return BTreeMap::new();
     };
+    let first_env = native_environment(first);
     for other in matching {
         assert_eq!(
-            first.env,
-            other.env,
+            first_env,
+            native_environment(other),
             "{} has conflicting core acceptance environments",
             source.display()
         );
     }
-    first.env.clone()
+    first_env
 }
 
 #[cfg(unix)]
@@ -1009,48 +838,6 @@ fn sandbox_graduation_corpus_is_fully_covered() {
 
 #[cfg(unix)]
 #[test]
-fn timestamp_values_match_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    assert_case(
-        &ParityCase {
-            test_name: "timestamp_values",
-            source_rel: "tests/core-acceptance/cases/timestamp-values.hew",
-        },
-        "",
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn language_cohort_generic_closure_defaults_match_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    assert_case(
-        &ParityCase {
-            test_name: "generic_closure_defaults",
-            source_rel: "tests/core-acceptance/cases/generic-closure-composition.hew",
-        },
-        "",
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn language_cohort_decimal_time_matches_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    assert_case(
-        &ParityCase {
-            test_name: "duration_decimals",
-            source_rel: "tests/core-acceptance/cases/duration-decimals.hew",
-        },
-        "",
-    );
-}
-
-#[cfg(unix)]
-#[test]
 fn language_cohort_semaphore_leases_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
@@ -1077,54 +864,14 @@ fn language_cohort_semaphore_waits_match_native() {
     );
 }
 
-// This integration test executes the Node sandbox VM. Windows CI covers the
-// native toolchain and WASI target separately; Linux owns this VM contract.
+/// A core-acceptance case that names the `vm` engine.
 #[cfg(unix)]
-#[test]
-fn supervisor_wiring_matches_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    for case in [
-        ParityCase {
-            test_name: "supervisor-wired-sibling-restart",
-            source_rel: "tests/core-acceptance/cases/supervisor-wired-sibling-restart.hew",
-        },
-        ParityCase {
-            test_name: "supervisor-wired-declaration-restarts",
-            source_rel: "tests/core-acceptance/cases/supervisor-wired-declaration-restarts.hew",
-        },
-        ParityCase {
-            test_name: "supervisor-wired-nested-prerequisite",
-            source_rel: "tests/core-acceptance/cases/supervisor-wired-nested-prerequisite.hew",
-        },
-        ParityCase {
-            test_name: "supervisor-wired-declaration-shutdown",
-            source_rel: "tests/core-acceptance/cases/supervisor-wired-declaration-shutdown.hew",
-        },
-        ParityCase {
-            test_name: "supervisor-wired-construction-cancel",
-            source_rel: "tests/core-acceptance/cases/supervisor-wired-construction-cancel.hew",
-        },
-        ParityCase {
-            test_name: "supervisor-wired-stop-during-reconstruction",
-            source_rel:
-                "tests/core-acceptance/cases/supervisor-wired-stop-during-reconstruction.hew",
-        },
-        ParityCase {
-            test_name: "supervisor-wired-caught-init-crash",
-            source_rel: "tests/core-acceptance/cases/supervisor-wired-caught-init-crash.hew",
-        },
-        ParityCase {
-            test_name: "supervisor-wired-caught-start-crash",
-            source_rel: "tests/core-acceptance/cases/supervisor-wired-caught-start-crash.hew",
-        },
-        ParityCase {
-            test_name: "supervisor-wired-caught-crash-rollback",
-            source_rel: "tests/core-acceptance/cases/supervisor-wired-caught-crash-rollback.hew",
-        },
-    ] {
-        assert_case(&case, "");
-    }
+struct VmCase {
+    parity: ParityCase,
+    environment: BTreeMap<String, String>,
+    stdout: String,
+    exit: i32,
+    reports: Option<String>,
 }
 
 // Deferred actions, recovered scopes and `var self` receivers settle moved
@@ -1287,300 +1034,154 @@ fn match_reads_match_native() {
 }
 
 #[cfg(unix)]
-#[test]
-fn machine_parallel_regions_match_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    for case in [
-        ParityCase {
-            test_name: "machine-parallel-regions",
-            source_rel: "tests/core-acceptance/cases/machine-parallel-regions.hew",
-        },
-        ParityCase {
-            test_name: "machine-parallel-hooks",
-            source_rel: "tests/core-acceptance/cases/machine-parallel-hooks.hew",
-        },
-        ParityCase {
-            test_name: "machine-parallel-nested",
-            source_rel: "tests/core-acceptance/cases/machine-parallel-nested.hew",
-        },
-        ParityCase {
-            test_name: "machine-parallel-computed",
-            source_rel: "tests/core-acceptance/cases/machine-parallel-computed.hew",
-        },
-        ParityCase {
-            test_name: "machine-parallel-rollback",
-            source_rel: "tests/core-acceptance/cases/machine-parallel-rollback.hew",
-        },
-    ] {
-        assert_case(&case, "");
-    }
-}
-
-/// What a program-end case writes to stderr natively, beyond matching the
-/// sandbox line for line.
-#[cfg(unix)]
-enum ProgramEndReport {
-    /// A healthy end writes nothing.
-    Quiet,
-    /// The case's own failure output, compared with the sandbox only.
-    Unchecked,
-    /// A cut or stall report: its exact first line, a line per listed actor
-    /// (by type prefix and an optional fragment) and the actors it must not
-    /// list. Wait reasons are not pinned here.
-    Report {
-        first: &'static str,
-        listed: &'static [(&'static str, &'static str)],
-        unlisted: &'static [&'static str],
-    },
-}
-
-/// The deterministic program-end cases that run in the sandbox VM, with what
-/// each writes to stderr natively.
-#[cfg(unix)]
-const PROGRAM_END_CASES: &[(&str, &str, ProgramEndReport)] = &[
-    (
-        "program-end-cut-shutdown-observer",
-        "tests/core-acceptance/cases/program-end-cut-shutdown-observer.hew",
-        ProgramEndReport::Report {
-            first: "hew: shutdown deadline (0s) reached; cancelled 0 actors",
-            listed: &[("hew:   main:", "running")],
-            unlisted: &[],
-        },
-    ),
-    (
-        "program-end-cancel-shutdown-observer",
-        "tests/core-acceptance/cases/program-end-cancel-shutdown-observer.hew",
-        ProgramEndReport::Quiet,
-    ),
-    (
-        "program-end-observe-shutdown",
-        "tests/core-acceptance/cases/program-end-observe-shutdown.hew",
-        ProgramEndReport::Quiet,
-    ),
-    (
-        "program-end-wide-exit-code",
-        "tests/core-acceptance/cases/program-end-wide-exit-code.hew",
-        ProgramEndReport::Quiet,
-    ),
-    (
-        "program-end-wide-shutdown-code",
-        "tests/core-acceptance/cases/program-end-wide-shutdown-code.hew",
-        ProgramEndReport::Quiet,
-    ),
-    (
-        "program-end-observer-with-live-fork",
-        "tests/core-acceptance/cases/program-end-observer-with-live-fork.hew",
-        ProgramEndReport::Quiet,
-    ),
-    (
-        "program-end-select-only-observer",
-        "tests/core-acceptance/cases/program-end-select-only-observer.hew",
-        ProgramEndReport::Quiet,
-    ),
-    (
-        "program-end-idle-observer",
-        "tests/core-acceptance/cases/program-end-idle-observer.hew",
-        ProgramEndReport::Quiet,
-    ),
-    (
-        "program-end-data-through-close",
-        "tests/core-acceptance/cases/program-end-data-through-close.hew",
-        ProgramEndReport::Quiet,
-    ),
-    (
-        "program-end-scope-fault-cancels-observer",
-        "tests/core-acceptance/cases/program-end-scope-fault-cancels-observer.hew",
-        ProgramEndReport::Quiet,
-    ),
-    (
-        "program-end-queued-work-finishes",
-        "tests/core-acceptance/cases/program-end-queued-work-finishes.hew",
-        ProgramEndReport::Quiet,
-    ),
-    (
-        "program-end-sleeping-handler-finishes",
-        "tests/core-acceptance/cases/program-end-sleeping-handler-finishes.hew",
-        ProgramEndReport::Quiet,
-    ),
-    (
-        "program-end-due-timer-survives-close",
-        "tests/core-acceptance/cases/program-end-due-timer-survives-close.hew",
-        ProgramEndReport::Quiet,
-    ),
-    (
-        "program-end-pending-timer-fires",
-        "tests/core-acceptance/cases/program-end-pending-timer-fires.hew",
-        ProgramEndReport::Quiet,
-    ),
-    (
-        "program-end-idle-periodic-exits-at-once",
-        "tests/core-acceptance/cases/program-end-idle-periodic-exits-at-once.hew",
-        ProgramEndReport::Quiet,
-    ),
-    (
-        "program-end-periodic-ticks-while-work-remains",
-        "tests/core-acceptance/cases/program-end-periodic-ticks-while-work-remains.hew",
-        ProgramEndReport::Quiet,
-    ),
-    (
-        "program-end-deadline-cuts-work",
-        "tests/core-acceptance/cases/program-end-deadline-cuts-work.hew",
-        ProgramEndReport::Report {
-            first: "hew: shutdown deadline (2s) reached; cancelled 2 actors",
-            listed: &[("hew:   Sleeper#", ""), ("hew:   Queue#", "3 queued")],
-            unlisted: &[],
-        },
-    ),
-    (
-        "program-end-deadline-cut-stops-idle-gracefully",
-        "tests/core-acceptance/cases/program-end-deadline-cut-stops-idle-gracefully.hew",
-        ProgramEndReport::Report {
-            first: "hew: shutdown deadline (2s) reached; cancelled 1 actor",
-            listed: &[("hew:   Sleeper#", "")],
-            unlisted: &["hew:   Idle#"],
-        },
-    ),
-    (
-        "program-end-deadline-cuts-running-main",
-        "tests/core-acceptance/cases/program-end-deadline-cuts-running-main.hew",
-        ProgramEndReport::Report {
-            first: "hew: shutdown deadline (0s) reached; cancelled 1 actor",
-            listed: &[("hew:   main: running", ""), ("hew:   Sleeper#", "")],
-            unlisted: &[],
-        },
-    ),
-    (
-        "program-end-cut-permanent-child",
-        "tests/core-acceptance/cases/program-end-cut-permanent-child.hew",
-        ProgramEndReport::Report {
-            first: "hew: shutdown deadline (10ms) reached; cancelled 1 actor",
-            listed: &[("hew:   Worker#", "suspended")],
-            unlisted: &[],
-        },
-    ),
-    (
-        "program-end-deadline-cuts-restart",
-        "tests/core-acceptance/cases/program-end-deadline-cuts-restart.hew",
-        ProgramEndReport::Unchecked,
-    ),
-    (
-        "program-end-request-cancels-new-timers",
-        "tests/core-acceptance/cases/program-end-request-cancels-new-timers.hew",
-        ProgramEndReport::Quiet,
-    ),
-    (
-        "program-end-stop-hook-timer-refused",
-        "tests/core-acceptance/cases/program-end-stop-hook-timer-refused.hew",
-        ProgramEndReport::Unchecked,
-    ),
-    (
-        "program-end-deadline-spares-work",
-        "tests/core-acceptance/cases/program-end-deadline-spares-work.hew",
-        ProgramEndReport::Quiet,
-    ),
-    (
-        "program-end-zero-deadline-idle-exits-zero",
-        "tests/core-acceptance/cases/program-end-zero-deadline-idle-exits-zero.hew",
-        ProgramEndReport::Quiet,
-    ),
-    (
-        "program-end-shutdown-code-status",
-        "tests/core-acceptance/cases/program-end-shutdown-code-status.hew",
-        ProgramEndReport::Quiet,
-    ),
-    (
-        "program-end-shutdown-main-status",
-        "tests/core-acceptance/cases/program-end-shutdown-main-status.hew",
-        ProgramEndReport::Quiet,
-    ),
-    (
-        "program-end-stream-stall-reported",
-        "tests/core-acceptance/cases/program-end-stream-stall-reported.hew",
-        ProgramEndReport::Report {
-            first: "hew: program cannot finish: 1 actor waits on work that cannot arrive",
-            listed: &[("hew:   Consumer#", "")],
-            unlisted: &["hew:   Producer#"],
-        },
-    ),
-    (
-        "program-end-stream-producer-finishes",
-        "tests/core-acceptance/cases/program-end-stream-producer-finishes.hew",
-        ProgramEndReport::Quiet,
-    ),
-    (
-        "program-end-close-preserves-backoff",
-        "tests/core-acceptance/cases/program-end-close-preserves-backoff.hew",
-        ProgramEndReport::Unchecked,
-    ),
-    (
-        "program-end-restart-backoff-completes",
-        "tests/core-acceptance/cases/program-end-restart-backoff-completes.hew",
-        ProgramEndReport::Unchecked,
-    ),
-    (
-        "program-end-exit-skips-queued-work",
-        "tests/core-acceptance/cases/program-end-exit-skips-queued-work.hew",
-        ProgramEndReport::Quiet,
-    ),
-];
-
-// Program end under the deterministic driver: the same stdout, stderr and
-// exit status natively and in the sandbox VM, with the cut and stall reports
-// in the form spec §5.9.5 gives them.
-#[cfg(unix)]
-#[test]
-fn program_end_matches_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    for &(test_name, source_rel, ref report) in PROGRAM_END_CASES {
-        let case = ParityCase {
-            test_name,
-            source_rel,
-        };
-        let (native, sandbox) =
-            case_outputs_with_inputs(&case, "", hew_compile::SourceSet::in_memory());
-        assert_exit_code_parity(&case, &native, &sandbox);
-        assert_stdout_parity(&case, &native, &sandbox);
-        assert_stderr_parity(&case, &native, &sandbox);
-        assert_program_end_report(test_name, report, &String::from_utf8_lossy(&native.stderr));
-    }
-}
-
-#[cfg(unix)]
-fn assert_program_end_report(test_name: &str, report: &ProgramEndReport, stderr: &str) {
-    match report {
-        ProgramEndReport::Quiet => {
-            assert_eq!(stderr, "", "{test_name} must end without a report");
+fn vm_cases() -> Vec<VmCase> {
+    let root = repo_root().join("tests/core-acceptance");
+    let mut paths: Vec<_> = std::fs::read_dir(root.join("cases"))
+        .expect("read core acceptance manifests")
+        .map(|entry| entry.expect("core acceptance manifest entry").path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "toml")
+        })
+        .collect();
+    paths.sort();
+    let mut cases = Vec::new();
+    for path in paths {
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
+        let manifest: toml::Value =
+            toml::from_str(&text).unwrap_or_else(|err| panic!("parse {}: {err}", path.display()));
+        let case = &manifest["case"][0];
+        let names_vm = case
+            .get("engines")
+            .and_then(toml::Value::as_array)
+            .is_some_and(|engines| engines.iter().any(|engine| engine.as_str() == Some("vm")));
+        if !names_vm {
+            continue;
         }
-        ProgramEndReport::Unchecked => {}
-        ProgramEndReport::Report {
-            first,
-            listed,
-            unlisted,
-        } => {
-            assert_eq!(
-                stderr.lines().next(),
-                Some(*first),
-                "{test_name} report heading\n{stderr}"
+        let environment: CaseEnvironment = case
+            .clone()
+            .try_into()
+            .unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+        let expected = &case["expected"];
+        let leak = |text: &str| -> &'static str { Box::leak(text.to_owned().into_boxed_str()) };
+        let source = case["source"].as_str().expect("source path");
+        cases.push(VmCase {
+            parity: ParityCase {
+                test_name: leak(case["id"].as_str().expect("case id")),
+                source_rel: leak(&format!("tests/core-acceptance/{source}")),
+            },
+            environment: native_environment(&environment),
+            stdout: match expected.get("stdout_file") {
+                Some(file) => {
+                    std::fs::read_to_string(root.join(file.as_str().expect("stdout_file path")))
+                        .expect("shared expected output")
+                }
+                None => expected["stdout"]
+                    .as_str()
+                    .expect("expected stdout")
+                    .to_owned(),
+            },
+            exit: i32::try_from(expected["exit"].as_integer().expect("expected exit"))
+                .expect("exit status"),
+            reports: expected
+                .get("reports")
+                .and_then(toml::Value::as_str)
+                .map(str::to_owned),
+        });
+    }
+    cases
+}
+
+/// Run every case of one shard natively and in the sandbox VM: the two agree
+/// on exit, stdout and stderr, and the native run is what the manifest says.
+/// Cases split into shards by id so each test keeps its own deadline; every
+/// failure of a shard is reported together.
+#[cfg(unix)]
+fn assert_vm_shard(shard: u64, shards: u64) {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    let mut failures = Vec::new();
+    let mut ran = 0;
+    for case in vm_cases() {
+        let hash = case
+            .parity
+            .test_name
+            .bytes()
+            .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+            });
+        if hash % shards != shard {
+            continue;
+        }
+        ran += 1;
+        let outcome = std::panic::catch_unwind(|| {
+            let (native, sandbox) = case_outputs_in(
+                &case.parity,
+                "",
+                hew_compile::SourceSet::in_memory(),
+                &case.environment,
             );
-            for (prefix, fragment) in *listed {
-                assert!(
-                    stderr
-                        .lines()
-                        .any(|line| line.starts_with(prefix) && line.contains(fragment)),
-                    "{test_name} report must list {prefix} with {fragment:?}\n{stderr}"
+            assert_exit_code_parity(&case.parity, &native, &sandbox);
+            assert_stdout_parity(&case.parity, &native, &sandbox);
+            assert_stderr_parity(&case.parity, &native, &sandbox);
+            assert_eq!(
+                String::from_utf8_lossy(&native.stdout),
+                case.stdout,
+                "{} stdout differs from its manifest",
+                case.parity.test_name
+            );
+            assert_eq!(
+                native.status.code(),
+                Some(case.exit),
+                "{} exit differs from its manifest",
+                case.parity.test_name
+            );
+            if let Some(reports) = &case.reports {
+                assert_eq!(
+                    hew_testutil::program_end_reports(&String::from_utf8_lossy(&sandbox.stderr)),
+                    *reports,
+                    "{} sandbox reports differ from its manifest",
+                    case.parity.test_name
                 );
             }
-            for prefix in *unlisted {
-                assert!(
-                    !stderr.lines().any(|line| line.starts_with(prefix)),
-                    "{test_name} report must not list {prefix}\n{stderr}"
-                );
-            }
+        });
+        if outcome.is_err() {
+            failures.push(case.parity.test_name);
         }
     }
+    assert!(ran > 0, "shard {shard} of {shards} selected no case");
+    assert!(
+        failures.is_empty(),
+        "sandbox rows differ from their manifests: {}",
+        failures.join(", ")
+    );
 }
+
+#[cfg(unix)]
+macro_rules! vm_shards {
+    ($($name:ident = $index:literal),* $(,)?) => {
+        $(
+            #[test]
+            fn $name() {
+                assert_vm_shard($index, 8);
+            }
+        )*
+    };
+}
+
+// Every core-acceptance case that names the `vm` engine runs in one of these.
+#[cfg(unix)]
+vm_shards!(
+    vm_manifest_shard_0 = 0,
+    vm_manifest_shard_1 = 1,
+    vm_manifest_shard_2 = 2,
+    vm_manifest_shard_3 = 3,
+    vm_manifest_shard_4 = 4,
+    vm_manifest_shard_5 = 5,
+    vm_manifest_shard_6 = 6,
+    vm_manifest_shard_7 = 7,
+);
 
 #[cfg(unix)]
 #[test]
@@ -1622,118 +1223,6 @@ fn crash_reports_match_native() {
             .collect();
         assert_eq!(contexts, expected, "{stderr}");
     }
-}
-
-#[cfg(unix)]
-#[test]
-fn machine_initial_constructors_match_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    for case in [
-        ParityCase {
-            test_name: "machine-initial-constructors",
-            source_rel: "tests/core-acceptance/cases/machine-initial-constructors.hew",
-        },
-        ParityCase {
-            test_name: "machine-initial-rollback",
-            source_rel: "tests/core-acceptance/cases/machine-initial-rollback.hew",
-        },
-    ] {
-        assert_case(&case, "");
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn machine_shallow_history_matches_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    for case in [
-        ParityCase {
-            test_name: "machine-history-nested-regions",
-            source_rel: "tests/core-acceptance/cases/machine-history-nested-regions.hew",
-        },
-        ParityCase {
-            test_name: "machine-history-capture-rollback",
-            source_rel: "tests/core-acceptance/cases/machine-history-capture-rollback.hew",
-        },
-        ParityCase {
-            test_name: "machine-history-entry-rollback",
-            source_rel: "tests/core-acceptance/cases/machine-history-entry-rollback.hew",
-        },
-    ] {
-        assert_case(&case, "");
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn machine_shallow_history_codecs_match_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    assert_case(
-        &ParityCase {
-            test_name: "machine-shallow-history",
-            source_rel: "tests/core-acceptance/cases/machine-shallow-history.hew",
-        },
-        "",
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn ordinary_and_machine_wire_values_match_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    for case in [
-        ParityCase {
-            test_name: "wire-generic-values",
-            source_rel: "tests/core-acceptance/cases/wire-generic-values.hew",
-        },
-        ParityCase {
-            test_name: "machine-wire-values",
-            source_rel: "tests/core-acceptance/cases/machine-wire-values.hew",
-        },
-    ] {
-        assert_case(&case, "");
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn finite_value_shapes_match_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    for case in [
-        ParityCase {
-            test_name: "phantom-recursive-argument",
-            source_rel: "tests/core-acceptance/cases/phantom-recursive-argument.hew",
-        },
-        ParityCase {
-            test_name: "finite-generic-recursion",
-            source_rel: "tests/core-acceptance/cases/finite-generic-recursion.hew",
-        },
-        ParityCase {
-            test_name: "indirect-scalar-value",
-            source_rel: "tests/core-acceptance/cases/indirect-scalar-value.hew",
-        },
-    ] {
-        assert_case(&case, "");
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn lexical_path_helpers_match_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    assert_case(
-        &ParityCase {
-            test_name: "path_value_copies",
-            source_rel: "tests/core-acceptance/cases/path-value-copies.hew",
-        },
-        "",
-    );
 }
 
 #[cfg(unix)]
@@ -1784,53 +1273,6 @@ fn actor_completion_ring_reports_failure_without_deadlocking() {
     }
 }
 
-/// Unbounded recursion fails with `StackOverflow` on both engines: an actor
-/// is restarted by its supervisor, and in `main` the process exits 1 after its
-/// cleanup. The floor depth succeeds in main, a handler and a task.
-#[cfg(unix)]
-#[test]
-fn stack_overflow_matches_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    for case in [
-        ParityCase {
-            test_name: "stack_overflow_supervised_restart",
-            source_rel: "tests/core-acceptance/cases/stack-overflow-supervised-restart.hew",
-        },
-        ParityCase {
-            test_name: "stack_overflow_unsupervised_root",
-            source_rel: "tests/core-acceptance/cases/stack-overflow-unsupervised-root.hew",
-        },
-        ParityCase {
-            test_name: "stack_overflow_callback",
-            source_rel: "tests/core-acceptance/cases/stack-overflow-callback.hew",
-        },
-    ] {
-        assert_case(&case, "");
-    }
-}
-
-/// Both engines number actors by spawn order, so a program prints the same
-/// identities, and crash reports name the same actors.
-#[cfg(unix)]
-#[test]
-fn actor_identities_match_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    for case in [
-        ParityCase {
-            test_name: "actor_identity_spawn_order",
-            source_rel: "tests/core-acceptance/cases/actor-identity-spawn-order.hew",
-        },
-        ParityCase {
-            test_name: "actor_identity_wait_cycle",
-            source_rel: "tests/core-acceptance/cases/actor-identity-wait-cycle.hew",
-        },
-    ] {
-        assert_case(&case, "");
-    }
-}
-
 #[cfg(unix)]
 #[test]
 fn authored_error_sources_match_native() {
@@ -1838,84 +1280,6 @@ fn authored_error_sources_match_native() {
     ensure_native_toolchain();
     for case in ERROR_PARITY_CASES {
         assert_case(case, "");
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn frontend_completion_forms_match_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    for case in [
-        ParityCase {
-            test_name: "irrefutable-iteration-bindings",
-            source_rel: "tests/core-acceptance/cases/irrefutable-iteration-bindings.hew",
-        },
-        ParityCase {
-            test_name: "selected-product-patterns",
-            source_rel: "tests/core-acceptance/cases/selected-product-patterns.hew",
-        },
-        ParityCase {
-            test_name: "whole-owner-index",
-            source_rel: "tests/core-acceptance/cases/whole-owner-index.hew",
-        },
-        ParityCase {
-            test_name: "lifecycle-function-values",
-            source_rel: "tests/core-acceptance/cases/lifecycle-function-values.hew",
-        },
-        ParityCase {
-            test_name: "scalar-constant-composition",
-            source_rel: "tests/core-acceptance/cases/scalar-constant-composition.hew",
-        },
-        ParityCase {
-            test_name: "intrinsic-function-values",
-            source_rel: "tests/core-acceptance/cases/intrinsic-function-values.hew",
-        },
-        ParityCase {
-            test_name: "execution-context-readers",
-            source_rel: "tests/core-acceptance/cases/execution-context-readers.hew",
-        },
-        ParityCase {
-            test_name: "scalar-pattern-composition",
-            source_rel: "tests/core-acceptance/cases/scalar-pattern-composition.hew",
-        },
-        ParityCase {
-            test_name: "associated-record-constructor",
-            source_rel: "tests/core-acceptance/cases/associated-record-constructor.hew",
-        },
-        ParityCase {
-            test_name: "guarded-aggregate-match",
-            source_rel: "tests/core-acceptance/cases/guarded-aggregate-match.hew",
-        },
-        ParityCase {
-            test_name: "range-adapter-composition",
-            source_rel: "tests/core-acceptance/cases/range-adapter-composition.hew",
-        },
-        ParityCase {
-            test_name: "generic-numeric-bounds",
-            source_rel: "tests/core-acceptance/cases/generic-numeric-bounds.hew",
-        },
-    ] {
-        assert_case(&case, "");
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn bounded_range_values_match_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    for case in [
-        ParityCase {
-            test_name: "bounded-range-values",
-            source_rel: "tests/core-acceptance/cases/bounded-range-values.hew",
-        },
-        ParityCase {
-            test_name: "bounded-range-step-fault",
-            source_rel: "tests/core-acceptance/cases/bounded-range-step-fault.hew",
-        },
-    ] {
-        assert_case(&case, "");
     }
 }
 
@@ -1941,100 +1305,6 @@ fn qualified_record_bindings_match_native() {
 
 #[cfg(unix)]
 #[test]
-fn generic_sort_and_reverse_match_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    for case in [
-        ParityCase {
-            test_name: "float_sort_values",
-            source_rel: "tests/core-acceptance/cases/float-sort-values.hew",
-        },
-        ParityCase {
-            test_name: "sort_values",
-            source_rel: "tests/core-acceptance/cases/sort-values.hew",
-        },
-    ] {
-        assert_case(&case, "");
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn impl_method_ownership_matches_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    assert_case(
-        &ParityCase {
-            test_name: "impl_method_ownership",
-            source_rel: "tests/core-acceptance/cases/impl-method-ownership.hew",
-        },
-        "",
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn checked_for_loops_match_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    assert_case(
-        &ParityCase {
-            test_name: "checked_for_loops",
-            source_rel: "tests/core-acceptance/cases/associated-bound-iterator.hew",
-        },
-        "",
-    );
-    assert_case(
-        &ParityCase {
-            test_name: "generic_index_protocol",
-            source_rel: "tests/core-acceptance/cases/generic-index-protocol.hew",
-        },
-        "",
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn implicit_iterator_suspension_matches_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    assert_case(
-        &ParityCase {
-            test_name: "implicit_iterator_suspension",
-            source_rel: "tests/core-acceptance/cases/iterator-implicit-suspension.hew",
-        },
-        "",
-    );
-    assert_case(
-        &ParityCase {
-            test_name: "nested_iterator_callback_effects",
-            source_rel: "tests/core-acceptance/cases/nested-iterator-callback-effects.hew",
-        },
-        "",
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn actor_state_iterator_snapshots_and_explicit_drains_match_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    for case in [
-        ParityCase {
-            test_name: "actor_state_vec_seat",
-            source_rel: "tests/core-acceptance/cases/actor-state-vec-seat.hew",
-        },
-        ParityCase {
-            test_name: "actor_state_iterator_snapshot",
-            source_rel: "tests/core-acceptance/cases/actor-state-iterator-snapshot.hew",
-        },
-    ] {
-        assert_case(&case, "");
-    }
-}
-
-#[cfg(unix)]
-#[test]
 fn http_codec_identity_and_hardening_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
@@ -2046,175 +1316,6 @@ fn http_codec_identity_and_hardening_match_native() {
         ParityCase {
             test_name: "http_codec_hardening",
             source_rel: "examples/net/await_http_codec_hardening.hew",
-        },
-    ] {
-        assert_case(&case, "");
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn numeric_iterator_terminals_match_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    assert_case(
-        &ParityCase {
-            test_name: "numeric_iterator_terminals",
-            source_rel: "tests/core-acceptance/cases/numeric-iterator-terminals.hew",
-        },
-        "",
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn vec_iter_owned_slots_match_native_and_vm() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    for case in [
-        ParityCase {
-            test_name: "owning_call_value_semantics",
-            source_rel: "tests/core-acceptance/cases/owning-call-value-semantics.hew",
-        },
-        ParityCase {
-            test_name: "vec_iter_copies",
-            source_rel: "tests/core-acceptance/cases/vector-iteration-next.hew",
-        },
-        ParityCase {
-            test_name: "vec_iter_owned_cleanup",
-            source_rel: "tests/core-acceptance/cases/vector-into-iter-owning.hew",
-        },
-        ParityCase {
-            test_name: "vec_iter_borrowed_source",
-            source_rel: "tests/core-acceptance/cases/vector-borrowed-iteration.hew",
-        },
-        ParityCase {
-            test_name: "vec_iter_swap_left_fault",
-            source_rel: "tests/core-acceptance/cases/vector-swap-left-fault.hew",
-        },
-        ParityCase {
-            test_name: "vec_iter_swap_right_fault",
-            source_rel: "tests/core-acceptance/cases/vector-swap-right-fault.hew",
-        },
-    ] {
-        assert_case(&case, "");
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn hashset_iteration_matches_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    assert_case(
-        &ParityCase {
-            test_name: "hashset_iteration",
-            source_rel: "tests/core-acceptance/cases/hashset-iteration.hew",
-        },
-        "",
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn utf8_decode_matches_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    for case in [
-        ParityCase {
-            test_name: "utf8-decode-loop",
-            source_rel: "tests/core-acceptance/cases/utf8-decode-loop.hew",
-        },
-        ParityCase {
-            test_name: "utf8-decode-errors",
-            source_rel: "tests/core-acceptance/cases/utf8-decode-errors.hew",
-        },
-    ] {
-        assert_case(&case, "");
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn associated_fields_and_index_match_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    assert_case(
-        &ParityCase {
-            test_name: "associated-index-dispatch",
-            source_rel: "tests/core-acceptance/cases/associated-index-dispatch.hew",
-        },
-        "",
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn encoding_values_match_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    for case in [
-        ParityCase {
-            test_name: "sir-json-value-collections",
-            source_rel: "tests/core-acceptance/cases/sir-json-value-collections.hew",
-        },
-        ParityCase {
-            test_name: "vec-element-json-value",
-            source_rel: "tests/core-acceptance/cases/vec-element-json-value.hew",
-        },
-        ParityCase {
-            test_name: "yaml-value-composition",
-            source_rel: "tests/core-acceptance/cases/yaml-value-composition.hew",
-        },
-        ParityCase {
-            test_name: "yaml-mapping-keys",
-            source_rel: "tests/core-acceptance/cases/yaml-mapping-keys.hew",
-        },
-        ParityCase {
-            test_name: "yaml-value-argument-fault",
-            source_rel: "tests/core-acceptance/cases/yaml-value-argument-fault.hew",
-        },
-        ParityCase {
-            test_name: "value-tree-resource-toml-value-tree",
-            source_rel: "tests/core-acceptance/cases/value-tree-resource-toml-value-tree.hew",
-        },
-        ParityCase {
-            test_name: "value-tree-resource-toml-parse-handled-error",
-            source_rel:
-                "tests/core-acceptance/cases/value-tree-resource-toml-parse-handled-error.hew",
-        },
-    ] {
-        assert_case(&case, "");
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn user_codec_stream_matches_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    assert_case(
-        &ParityCase {
-            test_name: "user_codec_stream",
-            source_rel: "tests/core-acceptance/cases/user-codec-stream.hew",
-        },
-        "",
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn forwarded_streams_match_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    for case in [
-        ParityCase {
-            test_name: "stream-forward-owned",
-            source_rel: "tests/core-acceptance/cases/stream-forward-owned.hew",
-        },
-        ParityCase {
-            test_name: "stream-adaptors-consume",
-            source_rel: "tests/core-acceptance/cases/stream-adaptors-consume.hew",
         },
     ] {
         assert_case(&case, "");
@@ -2372,20 +1473,6 @@ fn assert_case(case: &ParityCase, stdin: &str) {
 
 #[cfg(unix)]
 #[test]
-fn postfix_chain_owned_values_match_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    assert_case(
-        &ParityCase {
-            test_name: "postfix_chain_owned_values",
-            source_rel: "tests/core-acceptance/cases/postfix-chain-owned-values.hew",
-        },
-        "",
-    );
-}
-
-#[cfg(unix)]
-#[test]
 fn quoted_file_import_aliases_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
@@ -2398,6 +1485,52 @@ fn quoted_file_import_aliases_match_native() {
         &ParityCase {
             test_name: "file_import_alias_same_source",
             source_rel: "tests/core-acceptance/fixtures/file-import-alias/same_source.hew",
+        },
+        "",
+        inputs,
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn imported_supervisor_stop_bounds_match_native() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    let mut inputs = hew_compile::SourceSet::in_memory();
+    inputs.insert(
+        "lib.hew",
+        include_str!("../../tests/core-acceptance/fixtures/imported-supervisor-stop-bound/lib.hew"),
+    );
+    assert_case_with_inputs(
+        &ParityCase {
+            test_name: "imported_supervisor_stop_bound",
+            source_rel: "tests/core-acceptance/fixtures/imported-supervisor-stop-bound/main.hew",
+        },
+        "",
+        inputs,
+    );
+}
+
+/// Each module reads `stop: none` in its own scope, including two clauses at
+/// the same byte offset in different files.
+#[cfg(unix)]
+#[test]
+fn stop_none_scopes_match_native() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    let mut inputs = hew_compile::SourceSet::in_memory();
+    inputs.insert(
+        "lib.hew",
+        include_str!("../../tests/core-acceptance/fixtures/stop-none-scopes/lib.hew"),
+    );
+    inputs.insert(
+        "clock.hew",
+        include_str!("../../tests/core-acceptance/fixtures/stop-none-scopes/clock.hew"),
+    );
+    assert_case_with_inputs(
+        &ParityCase {
+            test_name: "stop_none_scopes",
+            source_rel: "tests/core-acceptance/fixtures/stop-none-scopes/main.hew",
         },
         "",
         inputs,
@@ -2655,10 +1788,20 @@ fn case_outputs_with_inputs(
     stdin: &str,
     inputs: hew_compile::SourceSet,
 ) -> (Output, Output) {
+    let environment = fixture_environment(&repo_root().join(case.source_rel));
+    case_outputs_in(case, stdin, inputs, &environment)
+}
+
+#[cfg(unix)]
+fn case_outputs_in(
+    case: &ParityCase,
+    stdin: &str,
+    inputs: hew_compile::SourceSet,
+    environment: &BTreeMap<String, String>,
+) -> (Output, Output) {
     let repo_root = repo_root();
     let source_path = repo_root.join(case.source_rel);
-    let environment = fixture_environment(&source_path);
-    let native = run_native(&source_path, stdin, &environment);
+    let native = run_native(&source_path, stdin, environment);
     let source = std::fs::read_to_string(&source_path).unwrap_or_else(|err| {
         panic!(
             "failed to read parity source {} for {}: {err}",
@@ -2689,7 +1832,7 @@ fn case_outputs_with_inputs(
     let stdin_path = tempdir.path().join("stdin.txt");
     std::fs::write(&stdin_path, stdin)
         .unwrap_or_else(|err| panic!("failed to write stdin for {}: {err}", case.test_name));
-    let sandbox = run_sandbox(&bytecode_path, &stdin_path, &environment);
+    let sandbox = run_sandbox(&bytecode_path, &stdin_path, environment);
     (native, sandbox)
 }
 
@@ -2730,10 +1873,6 @@ fn comparable_stderr(stderr: &str) -> Vec<String> {
                 || line.starts_with("hew: exiting 1: ")
                     && (line.ends_with(" unrecovered actor crash")
                         || line.ends_with(" unrecovered actor crashes"))
-                || line.starts_with("hew: supervisor ")
-                    && line.contains(" giving up on child ")
-                    && line.contains(": restart intensity ")
-                    && line.ends_with(" exceeded; escalating")
             {
                 return None;
             }
@@ -2802,7 +1941,9 @@ hew:   supervised as supervisor#3/worker\n\
 hew: supervisor supervisor#3 [one_for_one] giving up on child worker: restart intensity 0 in 60s exceeded; escalating\n\
 user stderr\nhew: exiting 1: 1 unrecovered actor crashes\n";
     let sandbox = "hew: failure: UserPanic (212): bad: value\n\
-hew: actor crash in Worker.run (actor 2): UserPanic\nuser stderr\n";
+hew: actor crash in Worker.run (actor 2): UserPanic\n\
+hew: supervisor supervisor#3 [one_for_one] giving up on child worker: restart intensity 0 in 60s exceeded; escalating\n\
+user stderr\n";
     assert_eq!(comparable_stderr(native), comparable_stderr(sandbox));
     assert_eq!(
         comparable_stderr(&native.replace(" (thread hew-worker-1)", "")),
@@ -2827,6 +1968,10 @@ hew: actor crash in Worker.run (actor 2): UserPanic\nuser stderr\n";
     assert_ne!(
         comparable_stderr(native),
         comparable_stderr(&format!("{sandbox}hew: supervisor unexpected failure\n"))
+    );
+    assert_ne!(
+        comparable_stderr(native),
+        comparable_stderr(&sandbox.replace("; escalating", "; stopping"))
     );
     assert_ne!(
         comparable_stderr(native),
@@ -2894,20 +2039,10 @@ fn assert_exact_stdout(case: &ParityCase, native: &Output) {
         "signed_min_div_neighbours" => Some(
             "-128 0 127 0 -64 0\n-32768 0 32767 0 -16384 0\n-2147483648 0 2147483647 0 -1073741824 0\n-9223372036854775808 0 9223372036854775807 0 -4611686018427387904 0\n",
         ),
-        "sort_values" | "float_sort_values" => Some("sort-authority=0\n"),
-        "user_codec_stream" => Some("user codec frames\n"),
-        "wire-generic-values" => Some("generic wire values passed\n"),
-        "machine-wire-values" => Some("machine wire checkpoints passed\n"),
-        "recursive_structural_equality" => Some("json true false true\nvec true false true\nnode true false\nrecursive keys ok\nlist true false\n"),
-        "lambda_actor_private_capture" => Some("501\n1202\n2303\nouter 0 0\n2\n"),
-        "dyn_subtrait_display" => Some("point at 1\n(1, 2)\npoint at 3 / (3, 4)\n"),
-        "dyn_multibound_dispatch" => {
-            Some("alpha 3\nbeta 3\n300\nalpha 3\nbeta 5 alpha 5 500\nright\nleft\ntag 7\n")
-        }
+        "sort_values" => Some("sort-authority=0\n"),
         "identity_w7_sandbox" | "identity_w7_sandbox_control" => Some("7\n8\n"),
         "http_codec_module_identity" => Some("0\n400\ntrue\ntrue\n"),
         "http_codec_hardening" => Some("codec-hardening-ok\n"),
-        "numeric_iterator_terminals" => Some("numeric iterators ok\n"),
         "stdin_concurrent" => Some("one line each\nrest=[three\nfour]\n"),
         "stdin_lines" => Some("literal io.read_line()\nfirst=[alpha] second=[]\nrest=[beta\r\ngamma]\nafter end\n"),
         "closure_edges" => Some(
@@ -3134,75 +2269,6 @@ fn doc_fence_imports_its_package_outside_the_working_directory() {
         let events = String::from_utf8_lossy(&output.stdout);
         assert!(events.contains("\"passed\":1"), "{engine}: {events}");
         assert!(events.contains("hello, Hew\\n"), "{engine}: {events}");
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn machine_internal_reactions_match_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    for case in [
-        ParityCase {
-            test_name: "machine-internal-reactions",
-            source_rel: "tests/core-acceptance/cases/machine-internal-reactions.hew",
-        },
-        ParityCase {
-            test_name: "machine-internal-fault-rollback",
-            source_rel: "tests/core-acceptance/cases/machine-internal-fault-rollback.hew",
-        },
-        ParityCase {
-            test_name: "machine-internal-default-limit",
-            source_rel: "tests/core-acceptance/cases/machine-internal-default-limit.hew",
-        },
-    ] {
-        assert_case(&case, "");
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn machine_deep_history_matches_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    for case in [
-        ParityCase {
-            test_name: "machine-deep-history",
-            source_rel: "tests/core-acceptance/cases/machine-deep-history.hew",
-        },
-        ParityCase {
-            test_name: "machine-deep-history-parallel",
-            source_rel: "tests/core-acceptance/cases/machine-deep-history-parallel.hew",
-        },
-        ParityCase {
-            test_name: "machine-deep-history-rollback",
-            source_rel: "tests/core-acceptance/cases/machine-deep-history-rollback.hew",
-        },
-    ] {
-        assert_case(&case, "");
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn recovered_and_actor_fault_messages_match_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    for case in [
-        ParityCase {
-            test_name: "scope-failure-helper-match",
-            source_rel: "tests/core-acceptance/cases/scope-failure-helper-match.hew",
-        },
-        ParityCase {
-            test_name: "actor-crash-hook-live-state",
-            source_rel: "tests/core-acceptance/cases/actor-crash-hook-live-state.hew",
-        },
-        ParityCase {
-            test_name: "task-fault-cleanup-diagnostic",
-            source_rel: "tests/core-acceptance/cases/task-fault-cleanup-diagnostic.hew",
-        },
-    ] {
-        assert_case(&case, "");
     }
 }
 

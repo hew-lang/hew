@@ -913,7 +913,7 @@ pub unsafe extern "C" fn hew_actor_wait_edge_fault(
     // SAFETY: the operation retains the diagnosed edge until this copy returns.
     let edge = unsafe { &*edge };
     Box::into_raw(Box::new(crate::fault::HewFault::with_message(
-        crate::internal::types::HEW_TRAP_USER_PANIC,
+        crate::internal::types::HEW_TRAP_ACTOR_WAIT_CYCLE,
         edge.diagnostic
             .as_deref()
             .expect("confirmed actor cycle")

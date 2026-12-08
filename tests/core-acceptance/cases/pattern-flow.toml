@@ -4,6 +4,7 @@ intent = "An `if let` without `else` runs only on a match, a failed guard moves 
 source = "cases/pattern-flow.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "found 5\n10 0\nnegative\neven\nodd\nnone\ncheck 0\nitem 10\ncheck 1\nitem 20\ncheck 2\ninner 5\ncheck 9\nempty bodies\nmarker rest\n"

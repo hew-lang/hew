@@ -1,0 +1,43 @@
+// A shutdown deadline that arrives while a group restart is still stopping a
+// sibling cuts that sibling like any busy actor: its turn is cancelled and its
+// stop hook does not run. The sibling the restart had already stopped ran its
+// hook gracefully first. The restart never runs and the cut fails the run.
+import std.stream;
+
+actor Worker {
+    let name: string;
+
+    receive fn hold(started: stream.Sink<i64>, span: duration) {
+        started.send(1).expect("the started signal is read");
+        sleep(span);
+        println(f"{name}: the held turn finishes");
+    }
+
+    receive fn fail() {
+        panic("a sibling failed");
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println(f"{name}: stop hook");
+    }
+}
+
+supervisor Group {
+    strategy: one_for_all;
+    intensity: 5 within 60s;
+
+    child trigger: Worker { name: "trigger" };
+    child slow: Worker { name: "slow" } stop: 10s;
+    child after: Worker { name: "after" };
+}
+
+fn main() {
+    let group = spawn Group;
+    let (started, signal): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("signal");
+    let _ = mailbox(group.slow).hold(started, 5s);
+    let _ = signal.recv();
+    println("the trigger fails");
+    let _ = group.trigger.fail();
+    shutdown(within: 50ms);
+}

@@ -340,6 +340,7 @@ impl LowerCtx<'_> {
             methods: Vec::new(),
             lifecycle_hooks: Vec::new(),
             max_heap_bytes: None,
+            is_background: false,
             is_isolated: false,
             cycle_capable: false,
             protocol_descriptor,

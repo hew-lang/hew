@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-stop-hook-fault-observers"
+intent = "A fault in a stop hook stays with the observers: `stopped` returns to its caller for an actor and for a role, while monitors see Crashed and links fire, whether they were attached before the stop or while the hook ran."
+source = "cases/supervisor-stop-hook-fault-observers.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2, 8]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "stopped returned for an actor\nits monitor: Crashed\nits link: a link notice\nstopped returned for a role\nearly monitor: Crashed\nearly link: a link notice\nlate monitor: Crashed\nlate link: a link notice\nafter restarted: Dead\ndone\n"
+exit = 1

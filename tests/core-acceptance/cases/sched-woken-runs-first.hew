@@ -1,0 +1,40 @@
+// An actor woken during a turn runs before that turn ends, although the turn
+// spends eight compute budgets of 4000 loop rounds (spec 4.5): when one is
+// spent while the woken actor waits, the turn's own actor queues behind it. A
+// worker looks at that queue first now and then, so the turn may go on for one
+// more budget, but never to its end.
+actor Listener {
+    receive fn hit() {
+        println("listener ran");
+    }
+}
+
+fn spin(rounds: i64) -> i64 {
+    var state = 1;
+    for _ in 0..rounds {
+        state = (state * 48271) % 2147483647;
+    }
+    state
+}
+
+actor Worker {
+    let peer: Listener;
+
+    receive fn work(rounds: i64) -> i64 {
+        let _ = mailbox(peer).hit();
+        let result = spin(rounds);
+        println("worker finished");
+        result
+    }
+}
+
+fn main() -> i64 {
+    let listener = spawn Listener;
+    let worker = spawn Worker { peer: listener };
+    worker.work(32000).expect("work");
+    stop(worker);
+    stopped(worker);
+    stop(listener);
+    stopped(listener);
+    0
+}

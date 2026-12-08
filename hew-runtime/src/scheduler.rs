@@ -339,6 +339,26 @@ fn settled_claim_epochs(sched: &Scheduler) -> Option<u64> {
     Some(sum)
 }
 
+/// Whether a worker is awake: running a turn, looking for one, about to park,
+/// notified and not yet out of its wait, or waiting out a watch interval. Each
+/// runs again with nothing else happening; the last one to park raises an
+/// idle edge.
+pub(crate) fn worker_awake() -> bool {
+    get_scheduler().is_some_and(|sched| !all_asleep(sched))
+}
+
+/// Whether every worker sleeps until something wakes it. A notified worker
+/// still counts itself parked until it leaves its wait, and so does the slot
+/// watcher through the interval it waits out; either will run regardless.
+fn all_asleep(sched: &Scheduler) -> bool {
+    usize::try_from(sched.parked_workers.load(Ordering::SeqCst)) == Ok(sched.worker_count)
+        && sched.watcher.load(Ordering::SeqCst) != WATCH_HELD
+        && sched
+            .parkers
+            .iter()
+            .all(|parker| parker.parked.load(Ordering::SeqCst))
+}
+
 /// Whether another activation or continuation can use a yielded worker.
 pub(crate) fn has_runnable_work() -> bool {
     let bound = CURRENT_WORKER.with(std::cell::Cell::get);
@@ -718,7 +738,6 @@ pub extern "C" fn hew_sched_init() -> c_int {
     // Install crash signal handlers for the entire process.
     crate::signal::init_crash_handling();
 
-    crate::observe::configure_from_env();
     crate::observe::register_reset_hooks();
 
     // SIGTERM/SIGINT without a `shutdown_signal()` subscriber now start
@@ -781,13 +800,10 @@ pub extern "C" fn hew_sched_init() -> c_int {
     };
     sched.worker_handles.access(|lock| *lock = handles);
 
-    // Register subsystem reset hooks for JIT session lifecycle.
-    // Tracing first so events are cleared before the profiler type registry.
+    // Register subsystem reset hooks for JIT session lifecycle. Tracing first
+    // so events are cleared before the type names they refer to.
     crate::tracing::register_trace_reset_hook();
-    // Profiler dispatch-registry clear second (native + profiler feature only;
-    // the stub profiler module does not expose register_reset_hooks).
-    #[cfg(all(not(target_arch = "wasm32"), feature = "profiler"))]
-    crate::profiler::register_reset_hooks();
+    crate::actor_names::register_reset_hook();
 
     // Start the profiler if HEW_PPROF is set.
     crate::profiler::maybe_start();
@@ -809,13 +825,10 @@ pub extern "C" fn hew_sched_init() -> c_int {
 /// scheduler — deques, parkers, stealers — as the final teardown step). The
 /// scheduler is owned by the runtime, so detaching the runtime is what frees
 /// the scheduler.
-/// Maximum total time worker teardown will wait for ALL workers to exit.
-///
-/// Chosen to match `shutdown::DEFAULT_DRAIN_TIMEOUT_MS` (5s): by the time
-/// teardown runs, the drain phase has already had its own budget, so this is a
-/// backstop against a worker that cannot return (parked in a blocking syscall),
-/// not a second drain window.
-const WORKER_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long worker teardown waits for ALL workers to exit. A worker that does
+/// not return is in foreign code or a blocking syscall, which the cancellation
+/// grace already bounds: foreign code has one bound, not two.
+const WORKER_JOIN_GRACE: Duration = crate::program_end::CANCELLATION_GRACE;
 
 /// Poll interval while waiting for a worker to finish.
 const WORKER_JOIN_POLL_INTERVAL: Duration = Duration::from_millis(2);
@@ -827,7 +840,7 @@ struct WorkerTeardown {
 
 fn join_worker_handles(mut handles: Vec<Option<JoinHandle<()>>>) -> (Vec<JoinHandle<()>>, usize) {
     let current_id = thread::current().id();
-    let deadline = Instant::now() + WORKER_JOIN_TIMEOUT;
+    let deadline = Instant::now() + WORKER_JOIN_GRACE;
     let mut pending = Vec::new();
     let mut timed_out = 0;
     for handle in &mut handles {
@@ -870,6 +883,9 @@ fn teardown_workers(
     for parker in &sched.parkers {
         parker.notify_one();
     }
+    // Parked teardowns run on this thread to their next wait, where each one
+    // that cannot finish without a worker hands its tree back.
+    crate::program_end::idle_edge();
 
     loop {
         match sched.worker_join_state.load(Ordering::Acquire) {
@@ -914,7 +930,7 @@ fn teardown_workers(
         if timed_out > 0 {
             eprintln!(
                 "hew: scheduler shutdown timed out joining {timed_out} worker thread(s) after \
-                 {WORKER_JOIN_TIMEOUT:?}; preserving their handles for a later cleanup"
+                 {WORKER_JOIN_GRACE:?}; preserving their handles for a later cleanup"
             );
         }
         return WorkerTeardown {
@@ -977,7 +993,7 @@ fn teardown_after_spawn_failure(handles: Vec<Option<JoinHandle<()>>>) {
 /// Gracefully shut down the scheduler.
 ///
 /// Sets the shutdown flag, wakes all parked workers, then joins every worker
-/// thread subject to a bounded overall deadline (`WORKER_JOIN_TIMEOUT`). A
+/// thread subject to a bounded overall deadline (the cancellation grace). A
 /// worker that has not exited by the deadline remains scheduler-owned and is
 /// retried by later shutdown or cleanup calls. Safe to call if the scheduler was
 /// never initialized.
@@ -999,12 +1015,11 @@ pub extern "C" fn hew_sched_shutdown() {
     //
     // Together these make the immediate (supervisor-program) shutdown path
     // report the same exit status as the graceful one for the same program.
-    // Both waits are bounded: an actor that never yields cannot hold exit open.
-    quiesce_before_worker_teardown(SHUTDOWN_QUIESCE_TIMEOUT);
+    // A crash's publication guard is dropped by its own frame and a ruling is
+    // a supervisor turn, so both are edges the wait sleeps on.
+    quiesce_before_worker_teardown();
 
-    if !sched.shutdown.load(Ordering::Acquire)
-        && !crate::shutdown::drain_native_actor_cleanup(Duration::from_secs(5))
-    {
+    if !sched.shutdown.load(Ordering::Acquire) && !crate::shutdown::stop_remaining_actors() {
         return;
     }
 
@@ -1013,40 +1028,43 @@ pub extern "C" fn hew_sched_shutdown() {
     }
 }
 
-/// Ceiling on the pre-teardown quiesce. Reached only by a program whose
-/// scheduler never goes idle (an actor spinning without yielding) or whose
-/// supervisor never rules — both already-degenerate cases whose exit is allowed
-/// to cost a bounded wait. A healthy program observes idle on the first poll.
-const SHUTDOWN_QUIESCE_TIMEOUT: Duration = Duration::from_millis(500);
-
-/// Poll interval for [`quiesce_before_worker_teardown`].
-const SHUTDOWN_QUIESCE_POLL: Duration = Duration::from_millis(1);
-
-/// Wait, bounded, until `settled` holds. The one wait loop every termination
-/// path runs; what each waits FOR is the only thing that differs.
-fn quiesce_until(timeout: Duration, settled: impl Fn() -> bool) {
-    let mut deadline = crate::clock::RuntimeDeadline::after(timeout);
+/// Wait until `settled` holds. The one wait loop every termination path
+/// runs; what each waits FOR is the only thing that differs. The driver steps
+/// until nothing it could run would change the answer; threads sleep on idle
+/// edges.
+fn quiesce_until(settled: impl Fn() -> bool) {
+    if crate::driver::active() {
+        while !settled()
+            && crate::driver::advance_program(|| !settled()) == crate::driver::Advance::Recheck
+        {
+        }
+        return;
+    }
     loop {
+        let edge = crate::program_end::EdgeSample::take();
         if settled() {
             return;
         }
-        if deadline.remaining().is_zero() {
-            return;
-        }
-        crate::driver::drain_poll(SHUTDOWN_QUIESCE_POLL, || !settled());
-        deadline.polled(SHUTDOWN_QUIESCE_POLL);
+        edge.wait(None);
     }
 }
 
-/// Wait, bounded, for queued work to run and for every crash it raised to be
-/// published and ruled on.
-fn quiesce_before_worker_teardown(timeout: Duration) {
-    quiesce_until(timeout, || {
-        drain_is_idle() && !crate::exit_status::has_unsettled_faults()
-    });
+/// Wait for queued work to run and for every crash it raised to be published
+/// and ruled on.
+fn quiesce_before_worker_teardown() {
+    quiesce_until(|| drain_is_idle() && !crate::exit_status::has_unsettled_faults());
 }
 
-/// Wait, bounded, for the exit-status authority to stop moving.
+/// Whether the calling thread is the scheduler's only worker, so no other
+/// thread can run a turn while it waits.
+fn caller_is_the_only_worker() -> bool {
+    let bound = CURRENT_WORKER.with(std::cell::Cell::get);
+    // SAFETY: a bound worker's scheduler outlives its `worker_loop` frame,
+    // which is on this thread's stack.
+    !bound.sched.is_null() && unsafe { (*bound.sched).worker_count } == 1
+}
+
+/// Wait for the exit-status authority to stop moving.
 ///
 /// The precondition for RESOLVING an exit code, and the one every termination
 /// path shares: a crash still publishing its fault, or a record still awaiting
@@ -1054,17 +1072,16 @@ fn quiesce_before_worker_teardown(timeout: Duration) {
 /// whichever answer the threads happened to reach first.
 ///
 /// Deliberately NOT the teardown wait above. `exit()` can be called from inside
-/// an actor's own dispatch, where the scheduler is by definition not idle and
-/// waiting for idleness would spend the whole ceiling on every call. What has to
-/// settle before an exit code is read is the STATUS, not the queue.
+/// an actor's own dispatch, where the scheduler is by definition not idle. What
+/// has to settle before an exit code is read is the STATUS, not the queue. A
+/// caller that is the only worker holds the thread a ruling would run on, so
+/// it reads the status as it stands: an open record counts as a failure.
 pub(crate) fn quiesce_before_exit_status_read() {
-    quiesce_until(SHUTDOWN_QUIESCE_TIMEOUT, || {
-        !crate::exit_status::has_unsettled_faults()
-    });
-}
-
-pub(crate) fn shutdown_requested() -> bool {
-    get_scheduler().is_some_and(|sched| sched.shutdown.load(Ordering::Acquire))
+    if caller_is_the_only_worker() {
+        return;
+    }
+    flush_current_worker_lifo_slot();
+    quiesce_until(|| !crate::exit_status::has_unsettled_faults());
 }
 
 /// Spin a synchronous waiter outside the worker pool within its adaptive
@@ -1112,6 +1129,11 @@ pub(crate) fn actor_progress_available() -> bool {
 /// In compiled native Hew programs this is called automatically from the shared
 /// `main` return tail after graceful drain or immediate supervisor-safe worker
 /// shutdown. It is a no-op if the scheduler was never initialized.
+///
+/// C ABI contract: cleanup waits for C ABI calls in flight on other threads to
+/// return. A supervisor pin or lease never outlives the call that took it, so
+/// the thread that runs cleanup holds none, and each release is the edge the
+/// wait sleeps on; there is no deadline.
 #[no_mangle]
 pub extern "C" fn hew_runtime_cleanup() {
     crate::shutdown_signal::disarm_runtime_handlers();
@@ -1151,41 +1173,21 @@ pub extern "C" fn hew_runtime_cleanup() {
     // is about to free (cleanup-all-exits / reactor shutdown ordering).
     crate::reactor::reactor_shutdown();
 
-    // Stop the periodic ticker thread before any timer wheel memory is freed.
-    // SAFETY: shutdown_ticker joins the thread, so no concurrent ticks after this.
-    unsafe { crate::timer_periodic::hew_periodic_shutdown() };
-
     if let Some(rt) = crate::runtime::rt_default() {
         rt.monitors.drain_remote_observations_for_shutdown();
     }
 
-    // A handler-initiated supervisor stop may have deferred ownership to a
-    // teardown thread. Once scheduler shutdown begins, that thread returns the
-    // partially stopped supervisor to the root registry instead of waiting for
-    // Runnable children that workers can no longer drain. Join that handoff
-    // before taking the root list for canonical destruction.
-    crate::lifetime::live_actors::drain_deferred_teardown_threads();
-
     // Close the shared publication gate before supervisor reclamation, then
     // close destructor-owner admission, retire every direct supervisor route,
-    // and wait for already-pinned handle operations. Existing destructor owners
-    // then drain before cleanup can touch roots, actors, or runtime storage. A
-    // timeout is fail-closed: keep the runtime and allocations installed rather
-    // than freeing memory beneath a live dereference or destructor.
+    // and wait for already-pinned handle operations. A pin is a scoped guard
+    // inside one C ABI call, so this thread holds none and each release is an
+    // edge: cleanup waits for C ABI calls in flight on other threads to
+    // return. Existing destructor owners then drain before cleanup can touch
+    // roots, actors, or runtime storage.
     crate::lifetime::local_handles::begin_current_shutdown();
     crate::lifetime::local_handles::close_current_supervisor_teardown_admission();
-    if !crate::lifetime::local_handles::close_current_supervisors_for_cleanup(
-        std::time::Duration::from_secs(30),
-    ) {
-        set_last_error("runtime cleanup: supervisor handle pins did not drain");
-        return;
-    }
-    if !crate::lifetime::local_handles::wait_for_current_supervisor_teardowns(
-        std::time::Duration::from_secs(30),
-    ) {
-        set_last_error("runtime cleanup: supervisor destructor owners did not drain");
-        return;
-    }
+    crate::lifetime::local_handles::close_current_supervisors_for_cleanup();
+    crate::lifetime::local_handles::wait_for_current_supervisor_teardowns();
 
     // Free any registered top-level supervisors — this drops their child
     // specs (names + init_state) via the InternalChildSpec Drop impl.
@@ -1193,15 +1195,16 @@ pub extern "C" fn hew_runtime_cleanup() {
     // drop the struct.
     // SAFETY: All workers have been joined by hew_sched_shutdown.
     if !unsafe { crate::shutdown::free_registered_supervisors() } {
-        // A delayed-restart timer still holds a raw supervisor borrow. The
-        // retained root points into this runtime and its actors, so do not
-        // sweep actors or detach the runtime underneath it. No background retry
-        // is installed: embedders may explicitly call cleanup again after the
-        // borrower drains; one-shot process teardown intentionally leaks this
-        // state fail-closed rather than freeing through a raw borrow.
-        set_last_error("runtime cleanup retained supervisor tree with pending restart timer");
+        // A supervisor without an access control stays registered; its tree
+        // points into this runtime, so do not sweep actors under it.
         return;
     }
+
+    // Stop the periodic ticker thread and free the process wheel, now that
+    // supervisor reclamation has cancelled the restart timers and stop bounds
+    // armed on it, and before any actor a timer names is freed.
+    // SAFETY: shutdown_ticker joins the thread, so no concurrent ticks after this.
+    unsafe { crate::timer_periodic::hew_periodic_shutdown() };
 
     // SAFETY: All workers have been joined by hew_sched_shutdown.
     unsafe { actor::cleanup_all_actors() };
@@ -1299,6 +1302,8 @@ pub(crate) fn publish_requeue_entry(mut entry: SchedulerQueueEntry) {
     #[cfg(test)]
     run_scheduler_queue_handoff_hook(&SCHED_ENQUEUE_PRE_PUBLISH_HOOK, actor);
     TASKS_SPAWNED.fetch_add(1, Ordering::Relaxed);
+    // SAFETY: the queue entry holds a reference to the actor it schedules.
+    crate::program_end::count_foreground_move(unsafe { &*actor });
     sched.global_queue.push(actor.cast::<()>());
     entry.disarm();
     wake_one_worker(sched);
@@ -1422,6 +1427,8 @@ fn sched_enqueue_owned_inner(sched: &Scheduler, mut entry: SchedulerQueueEntry) 
     #[cfg(test)]
     run_scheduler_queue_handoff_hook(&SCHED_ENQUEUE_PRE_PUBLISH_HOOK, actor);
     TASKS_SPAWNED.fetch_add(1, Ordering::Relaxed);
+    // SAFETY: the queue entry holds a reference to the actor it schedules.
+    crate::program_end::count_foreground_move(unsafe { &*actor });
     let bound = CURRENT_WORKER.with(std::cell::Cell::get);
     if !std::ptr::eq(bound.sched, sched) || bound.local.is_null() {
         sched.global_queue.push(actor.cast::<()>());
@@ -1514,6 +1521,16 @@ fn release_abandoned_global_queue_refs(sched: &Scheduler) {
 pub fn sched_try_wake() {
     if let Some(sched) = get_scheduler() {
         wake_one_worker(sched);
+    }
+}
+
+/// Wake one worker when every worker sleeps, so that it parks again as the
+/// last one and looks at the program anew.
+pub(crate) fn wake_a_parked_worker() {
+    if let Some(sched) = get_scheduler() {
+        if sched.worker_count != 0 && all_asleep(sched) {
+            let _ = notify_parked_worker_inner(sched, 0);
+        }
     }
 }
 
@@ -2322,6 +2339,26 @@ fn park_worker(
         watch.due = true;
         return WorkerParkOutcome::Watched;
     }
+    if all_asleep(sched) {
+        // The last busy worker parks: the program may have gone idle. A
+        // watcher decides this when it gives up its role at a later park. A
+        // notifier clears `parked` under the mutex, which the wait below reads
+        // before it sleeps.
+        drop(guard);
+        crate::program_end::all_idle();
+        guard = parker.mutex.lock_or_recover();
+        // A stall found there cancels parked turns, and this worker's own
+        // wakes go to its slot unannounced: it runs them rather than sleep.
+        if !sched.workers[id].lifo.load(Ordering::SeqCst).is_null() || work_visible(sched, local) {
+            parker.parked.store(false, Ordering::SeqCst);
+            if mask_bit != 0 {
+                sched.parked_mask.fetch_and(!mask_bit, Ordering::Release);
+            }
+            drop(guard);
+            wake_handshake::leave_parked(&sched.parked_workers);
+            return WorkerParkOutcome::WorkAvailable;
+        }
+    }
     while parker.parked.load(Ordering::Acquire) {
         guard = parker.cond.wait_or_recover(guard);
     }
@@ -2833,6 +2870,8 @@ impl NoWorkerSchedulerForTest {
         // matching SCHED_TEST_DRAIN_PTR and registers in the drain counter.
         SCHED_TEST_DRAIN_PTR.store(rt_ptr, Ordering::SeqCst);
         let previous = runtime::test_swap_default(rt_ptr);
+        // A fresh runtime starts with a fresh program, as a stored one does.
+        crate::program_end::reset();
         Self {
             previous,
             _sched_lock: sched_lock,
@@ -3228,7 +3267,7 @@ mod tests {
             "a normally-exiting worker must be joined, not abandoned"
         );
         assert!(
-            elapsed < WORKER_JOIN_TIMEOUT,
+            elapsed < WORKER_JOIN_GRACE,
             "teardown must return as soon as workers exit, took {elapsed:?}"
         );
     }
@@ -3245,12 +3284,12 @@ mod tests {
         let elapsed = start.elapsed();
 
         assert!(
-            elapsed >= WORKER_JOIN_TIMEOUT,
+            elapsed >= WORKER_JOIN_GRACE,
             "teardown must actually wait out the deadline, took {elapsed:?}"
         );
         // The bound is the point: teardown RETURNED.
         assert!(
-            elapsed < WORKER_JOIN_TIMEOUT * 3,
+            elapsed < WORKER_JOIN_GRACE * 3,
             "teardown must be bounded near the deadline, took {elapsed:?}"
         );
 
@@ -3279,7 +3318,7 @@ mod tests {
         let elapsed = start.elapsed();
 
         assert!(
-            elapsed < WORKER_JOIN_TIMEOUT * 2,
+            elapsed < WORKER_JOIN_GRACE * 2,
             "3 stuck workers must share one deadline, not multiply it: took {elapsed:?}"
         );
 
@@ -4121,6 +4160,53 @@ mod tests {
         ));
         release_slot_watch(&sched, 1, &mut pick.watch);
         drop(claim);
+    }
+
+    /// A woken worker counts itself parked until it leaves its wait, yet it
+    /// runs again with nothing else happening. A stall check that took it for
+    /// asleep reported a stop still finishing under load as one that nothing
+    /// could finish.
+    #[test]
+    fn a_woken_worker_still_in_its_wait_can_progress() {
+        let _rt = crate::runtime_test_guard();
+        let _scheduler = RealSchedulerForTest::install_with_workers(2);
+        let sched = get_scheduler().expect("real scheduler installed");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !all_asleep(sched) {
+            assert!(Instant::now() < deadline, "the idle workers park");
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(!worker_awake());
+
+        // Wake worker 0 as a notifier does, and hold its mutex so that it
+        // cannot leave the wait.
+        let parker = &sched.parkers[0];
+        let held = parker.mutex.lock_or_recover();
+        parker.parked.store(false, Ordering::SeqCst);
+        parker.cond.notify_one();
+        assert_eq!(
+            sched.parked_workers.load(Ordering::SeqCst),
+            2,
+            "the woken worker has yet to leave its wait"
+        );
+        assert!(worker_awake());
+        assert!(crate::shutdown::can_progress());
+        drop(held);
+    }
+
+    /// The slot watcher counts itself parked through the interval it waits
+    /// out, and runs again when the interval ends: the scheduler is not
+    /// asleep while it holds the role.
+    #[test]
+    fn a_held_slot_watch_keeps_the_scheduler_awake() {
+        let (sched, _local0, _local1) = two_worker_scheduler();
+        for id in 0..2 {
+            sched.parkers[id].parked.store(true, Ordering::SeqCst);
+        }
+        sched.parked_workers.store(2, Ordering::SeqCst);
+        assert!(all_asleep(&sched));
+        sched.watcher.store(WATCH_HELD, Ordering::SeqCst);
+        assert!(!all_asleep(&sched));
     }
 
     /// With nothing to watch a parker does not take the role, and it settles
@@ -6288,21 +6374,21 @@ mod tests {
     static STOP_ON_RESUME_TERMINATED: AtomicU64 = AtomicU64::new(0);
 
     /// A resume outline that models the reported race: the continuation is
-    /// executing in `Running` when another thread calls `hew_actor_stop` (which
+    /// executing in `Running` when another thread calls `hew_actor_terminate` (which
     /// observes `Running` and latches the out-of-band flag), and then hits
     /// another await. It leaves the frame's resume slot non-null, so
     /// `hew_cont_poll` reports `Pending` and the executor would re-park it.
     ///
     /// Latching from inside the outline is the deterministic single-threaded
     /// equivalent of the concurrent stop: the actor is `Running` at exactly the
-    /// instant `hew_actor_stop` reads its state, which is the only interleaving
+    /// instant `hew_actor_terminate` reads its state, which is the only interleaving
     /// in which the flag is taken.
     unsafe extern "C-unwind" fn stop_during_resume_outline(_frame: *mut std::ffi::c_void) {
         let actor = STOP_ON_RESUME_ACTOR.swap(ptr::null_mut(), Ordering::AcqRel);
         if !actor.is_null() {
             // SAFETY: the actor is live for the duration of the activation that
             // is driving this resume.
-            unsafe { crate::actor::hew_actor_stop(actor) };
+            unsafe { crate::actor::hew_actor_terminate(actor) };
         }
     }
 
@@ -6317,7 +6403,7 @@ mod tests {
     /// when a live parked continuation is present, so the loop-top stop-latch
     /// check is on the fresh-dispatch path only — a resumed activation never
     /// reaches it. Before this fix, a continuation that was `Running` when
-    /// `hew_actor_stop` latched and then returned `Pending` was CAS'd back to
+    /// `hew_actor_terminate` latched and then returned `Pending` was CAS'd back to
     /// `Suspended` with `stop_requested` still set: if the awaited operation
     /// never woke again the actor never reached `Stopped` and never ran its
     /// terminate callback, and every later wake took the same
@@ -6331,7 +6417,7 @@ mod tests {
     /// uncovered.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn stop_latched_during_resume_terminates_a_reparking_continuation() {
+    fn terminate_latched_during_resume_ends_a_reparking_continuation() {
         let sched = NoWorkerSchedulerForTest::install();
         STOP_ON_RESUME_TERMINATED.store(0, Ordering::Release);
 
@@ -6379,13 +6465,13 @@ mod tests {
         assert_eq!(
             actor.actor_state.load(Ordering::Acquire),
             HewActorState::Stopped as i32,
-            "a stop latched during the resume must drive the actor terminal, \
-             not leave it Suspended with the request stranded"
+            "a termination latched during the resume must drive the actor \
+             terminal, not leave it Suspended with the request stranded"
         );
         assert_eq!(
             STOP_ON_RESUME_TERMINATED.load(Ordering::Acquire),
-            1,
-            "the terminate callback must run exactly once"
+            0,
+            "a termination ends the actor without its stop hook"
         );
         assert!(
             actor.suspended_cont.load(Ordering::Acquire).is_null(),
@@ -6499,9 +6585,9 @@ mod tests {
             "the suspend edge transferred the caller's reply channel to the actor slot"
         );
 
-        // Out-of-band stop: latches, CASes Suspended → Runnable, and enqueues.
+        // Termination: latches, CASes Suspended → Runnable, and enqueues.
         // SAFETY: the actor is live and owned by this test.
-        unsafe { crate::actor::hew_actor_stop(actor_ptr) };
+        unsafe { crate::actor::hew_actor_terminate(actor_ptr) };
         // Drive the activation the stop queued (no workers under this guard).
         // A worker dequeues before it activates; the dequeue releases the
         // queue entry's pin lease on this allocation.
@@ -7185,100 +7271,14 @@ mod tests {
         );
     }
 
-    /// Drop-order oracle for the live-actors-on-runtime cleanup restructure:
-    /// `hew_runtime_cleanup` must run the runtime-owned sweep (joining the
-    /// deferred-teardown reapers, which read `rt_current()`) WHILE the runtime
-    /// is still installed, and only THEN detach + drop it — exactly once.
-    ///
-    /// This is the load-bearing ordering: on the pre-restructure path the
-    /// runtime was detached up-front, so `cleanup_all_actors` →
-    /// `drain_deferred_teardown_threads` → `rt_current()` would trap on a
-    /// missing runtime mid-cleanup. A registered-but-not-yet-joined reaper that
-    /// the cleanup joins is the proof the sweep saw an installed runtime; the
-    /// exact per-instance drop-probe delta proves the drop is the single final
-    /// step, never doubled and never driven by detaching the slot.
-    #[test]
-    fn runtime_cleanup_sweeps_before_detach_and_drops_runtime_once() {
-        let _g = SCHED_TEST_MUTEX
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        install_scheduler_for_test(worker_less_scheduler_for_test());
-
-        // Register a deferred-teardown reaper on the runtime-owned registry,
-        // gated open by `release`. `cleanup_all_actors` (inside cleanup) must
-        // JOIN it before sweeping — and must do so against an installed runtime,
-        // or the join's `rt_current()` would trap.
-        let (release, gate) = std::sync::mpsc::channel();
-        let joined = Arc::new(AtomicBool::new(false));
-        let joined2 = Arc::clone(&joined);
-        crate::lifetime::live_actors::push_deferred_teardown_thread(thread::spawn(move || {
-            gate.recv_timeout(EVENT_TIMEOUT * 3).unwrap();
-            joined2.store(true, Ordering::Release);
-        }));
-
-        // Bind a per-instance drop probe to the installed runtime so the oracle
-        // counts only its own drop, immune to concurrent parallel-test drops.
-        let probe =
-            runtime::install_drop_probe_for_test(runtime::default_runtime_ptr(Ordering::SeqCst));
-
-        let cleanup_done = std::sync::Arc::new(AtomicBool::new(false));
-        let cleanup_done2 = std::sync::Arc::clone(&cleanup_done);
-        let cleanup = thread::spawn(move || {
-            hew_runtime_cleanup();
-            cleanup_done2.store(true, Ordering::Release);
-        });
-
-        // Cleanup takes the gated reaper's handle before joining it, so once
-        // the registry reads empty cleanup is blocked in that join: the runtime
-        // must still be installed (not detached up-front), and it must not have
-        // been dropped yet.
-        wait_for("cleanup to take the deferred reaper", || {
-            crate::lifetime::live_actors::deferred_teardown_thread_count() == 0
-        });
-        assert!(
-            !cleanup_done.load(Ordering::Acquire),
-            "cleanup must block in the runtime-owned sweep until the reaper is joined"
-        );
-        assert!(
-            !runtime::default_runtime_ptr(Ordering::SeqCst).is_null(),
-            "runtime must stay installed through the sweep — detach is the FINAL step"
-        );
-        assert_eq!(
-            probe.load(Ordering::SeqCst),
-            0,
-            "runtime must not be dropped before the sweep completes"
-        );
-
-        // Release the reaper; cleanup joins it, then detaches + drops last.
-        release.send(()).unwrap();
-        cleanup.join().unwrap();
-
-        assert!(
-            joined.load(Ordering::Acquire),
-            "the runtime-owned sweep must have joined the deferred-teardown reaper"
-        );
-        assert!(
-            runtime::default_runtime_ptr(Ordering::SeqCst).is_null(),
-            "cleanup must detach the runtime as its final step"
-        );
-        assert_eq!(
-            probe.load(Ordering::SeqCst),
-            1,
-            "cleanup must drop the runtime exactly once as the final teardown step"
-        );
-    }
-
     /// Drop-order oracle for the supervisor-roots de-globalization: a registered
     /// top-level supervisor root lives in the runtime-owned `supervisor_roots`
     /// list, and `hew_runtime_cleanup` frees it via `free_registered_supervisors`
     /// **while the runtime is still installed** — before the runtime is detached
     /// and dropped.
     ///
-    /// The proof is the ordering, not a leak count: deferred teardown is joined
-    /// first so a shutdown-aware supervisor stop can return ownership to the root
-    /// list, then `free_registered_supervisors` consumes that list while the
-    /// runtime is still installed, and detach/drop remains the final step.
+    /// `free_registered_supervisors` consumes that list while the runtime is
+    /// still installed, and detach/drop remains the final step.
     #[test]
     fn runtime_cleanup_frees_supervisor_root_before_detach() {
         let _g = SCHED_TEST_MUTEX
@@ -7297,43 +7297,12 @@ mod tests {
             "supervisor root must be registered on the runtime-owned list before cleanup"
         );
 
-        // Gate cleanup in the deferred-teardown handoff that now precedes the
-        // root sweep. The runtime and root must remain installed until this join
-        // completes, so a shutdown-aware deferred owner can safely restore a root.
-        let (release, reaper) = gated_worker();
-        crate::lifetime::live_actors::push_deferred_teardown_thread(reaper);
-
         // Bind a per-instance drop probe to the installed runtime so the oracle
         // counts only its own drop, immune to concurrent parallel-test drops.
         let probe =
             runtime::install_drop_probe_for_test(runtime::default_runtime_ptr(Ordering::SeqCst));
 
-        let cleanup = thread::spawn(|| hew_runtime_cleanup());
-
-        // Cleanup takes the gated reaper's handle before joining it, so once
-        // the registry reads empty cleanup is blocked before the root sweep. The
-        // runtime and root remain installed until the deferred handoff completes.
-        wait_for("cleanup to take the deferred reaper", || {
-            crate::lifetime::live_actors::deferred_teardown_thread_count() == 0
-        });
-        assert!(
-            !runtime::default_runtime_ptr(Ordering::SeqCst).is_null(),
-            "runtime must stay installed through the supervisor-roots sweep"
-        );
-        assert_eq!(
-            probe.load(Ordering::SeqCst),
-            0,
-            "runtime must not be dropped before the supervisor-roots sweep completes"
-        );
-        assert!(
-            crate::shutdown::is_supervisor_registered_for_test(sup),
-            "supervisor root must remain registered until deferred teardown joins"
-        );
-
-        // Let cleanup finish: it joins the reaper, sweeps the root, then detaches
-        // and drops the runtime last.
-        release.send(()).unwrap();
-        cleanup.join().unwrap();
+        hew_runtime_cleanup();
 
         assert!(
             runtime::default_runtime_ptr(Ordering::SeqCst).is_null(),

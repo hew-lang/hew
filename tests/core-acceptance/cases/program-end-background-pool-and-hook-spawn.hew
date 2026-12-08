@@ -1,0 +1,52 @@
+// Every instance of a #[background] type is background: pool members as
+// well, and an actor a foreground stop hook starts. The sleeping pool
+// members do not hold the program open, the spinner the hook starts is
+// terminated as well, and no background stop hook runs.
+#[background]
+actor Watcher {
+    receive fn watch() {
+        loop {
+            sleep(1h);
+        }
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println("watcher stop");
+    }
+}
+
+#[background]
+actor Spinner {
+    receive fn spin() {
+        let _ = mailbox(self).spin();
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println("spinner stop");
+    }
+}
+
+supervisor Fleet {
+    strategy: simple_one_for_one;
+    pool watchers: Watcher count: 2;
+}
+
+actor Closer {
+    #[on(stop)]
+    fn finish() {
+        let spinner = spawn Spinner;
+        let _ = mailbox(spinner).spin();
+        println("closer stop");
+    }
+}
+
+fn main() {
+    let fleet = spawn Fleet;
+    let _ = mailbox(fleet.watchers.get(0).expect("member")).watch();
+    let _ = mailbox(fleet.watchers.get(1).expect("member")).watch();
+    let closer = spawn Closer;
+    let _ = closer;
+    println("main done");
+}

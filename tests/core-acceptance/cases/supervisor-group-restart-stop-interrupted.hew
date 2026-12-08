@@ -1,0 +1,134 @@
+// A stop that reaches a supervisor while its group restart is still stopping
+// a sibling finishes that sibling's stop as it would stop any child: the
+// sibling's running turn completes within its `stop:` bound, and one that
+// outlasts the bound is terminated when it passes. That sibling finishes,
+// stop hook included, before the supervisor stops the children the restart
+// had not reached yet. The program's end stops the supervisor the same way.
+// The restart never runs, so each crash stays unrecovered.
+import std.stream;
+
+actor Worker {
+    receive fn ping() -> i64 {
+        1
+    }
+
+    receive fn hold(started: stream.Sink<i64>, span: duration) -> i64 {
+        started.send(1).expect("the started signal is read");
+        sleep(span);
+        2
+    }
+
+    receive fn hold_then_report(started: stream.Sink<i64>, span: duration) {
+        started.send(1).expect("the started signal is read");
+        sleep(span);
+        println("the stopping sibling's turn finishes");
+    }
+
+    receive fn fail() {
+        panic("a sibling failed");
+    }
+}
+
+actor Hooked {
+    let name: string;
+
+    receive fn hold(started: stream.Sink<i64>, span: duration) {
+        started.send(1).expect("the started signal is read");
+        sleep(span);
+        println(f"{name}: the held turn finishes");
+    }
+
+    receive fn fail() {
+        panic("a sibling failed");
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println(f"{name}: stop hook");
+    }
+}
+
+supervisor Ordered {
+    strategy: one_for_all;
+    intensity: 5 within 60s;
+
+    child first: Hooked { name: "first" };
+    child trigger: Hooked { name: "trigger" };
+    child slow: Hooked { name: "slow" } stop: 5s;
+}
+
+supervisor Patient {
+    strategy: one_for_all;
+    intensity: 5 within 60s;
+
+    child trigger: Worker;
+    child slow: Worker stop: 5s;
+}
+
+supervisor Bounded {
+    strategy: one_for_all;
+    intensity: 5 within 60s;
+
+    child trigger: Worker;
+    child slow: Worker stop: 50ms;
+}
+
+fn answer<E, Req>(result: Result<i64, ActorError<E, Req>>) -> string {
+    match result {
+        .Ok(n) => f"Ok({n})",
+        .Err(ActorError.Dead) => "Dead",
+        .Err(ActorError.Restarting) => "Restarting",
+        .Err(ActorError.Trapped(_)) => "Trapped",
+        .Err(_) => "another error",
+    }
+}
+
+fn within_bound() {
+    let patient = spawn Patient;
+    let (started, signal): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("signal");
+    let held = fork patient.slow.hold(started, 100ms);
+    let _ = signal.recv();
+    let _ = patient.trigger.fail();
+    stop(patient);
+    stopped(patient);
+    println(f"stopped while a sibling stops within its bound: the running turn {answer(await held)}");
+}
+
+fn past_bound() {
+    let bounded = spawn Bounded;
+    let (started, signal): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("signal");
+    let held = fork bounded.slow.hold(started, 10s);
+    let _ = signal.recv();
+    let _ = bounded.trigger.fail();
+    stop(bounded);
+    stopped(bounded);
+    println(f"stopped while a sibling overruns its bound: the running turn {answer(await held)}");
+}
+
+fn stop_order() {
+    let ordered = spawn Ordered;
+    let (started, signal): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("signal");
+    let _ = mailbox(ordered.slow).hold(started, 100ms);
+    let _ = signal.recv();
+    let _ = mailbox(ordered.trigger).fail();
+    sleep(10ms);
+    stop(ordered);
+    stopped(ordered);
+    println("stopped in order");
+}
+
+fn program_ends() {
+    let ending = spawn Patient;
+    let (started, signal): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("signal");
+    let _ = fork ending.slow.hold_then_report(started, 100ms);
+    let _ = signal.recv();
+    let _ = ending.trigger.fail();
+    println("the program ends while a sibling stops");
+}
+
+fn main() {
+    within_bound();
+    past_bound();
+    stop_order();
+    program_ends();
+}

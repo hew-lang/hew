@@ -4,11 +4,12 @@ intent = "An ordinary affine Codec handles split chunks, terminal typed errors, 
 source = "cases/user-codec-stream.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["driver", "vm"]
+deterministic = ""
 
 [case.env]
 # Advance deadlines at scheduler and compute safepoints so the encoder can
 # publish its entry marker before cancellation, even on a busy host.
-HEW_DETERMINISTIC = ""
 
 [case.expected]
 stdout = "user codec frames\n"

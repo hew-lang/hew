@@ -1,0 +1,64 @@
+// A close that reads its dying Rc backedge faults without stranding the later
+// payloads of the same cleanup: the actor's other cycle still closes once.
+// `stopped` returns, and the fault counts toward the exit status.
+#[resource]
+type Node {
+    id: i64;
+    edge: Rc<Option<Node>>;
+}
+
+impl Node {
+    fn close(consume self) {
+        println(f"close {self.id}");
+    }
+}
+
+fn cycle(id: i64) -> Rc<Option<Node>> {
+    let empty: Option<Node> = .None;
+    let owner = Rc.new(empty);
+    let linked: Option<Node> = .Some(Node { id: id, edge: owner.clone() });
+    owner.set(linked);
+    owner
+}
+
+#[resource]
+type BadNode {
+    edge: Rc<Option<BadNode>>;
+}
+
+impl BadNode {
+    fn close(consume self) {
+        let copied = self.edge;
+        let remaining = self.edge;
+        let _ = remaining;
+        println("copied dead backedge");
+        let _ = copied.strong_count();
+        println("dead backedge was read");
+        panic("dead backedge was read");
+    }
+}
+
+fn bad_cycle() -> Rc<Option<BadNode>> {
+    let empty: Option<BadNode> = .None;
+    let owner = Rc.new(empty);
+    let linked: Option<BadNode> = .Some(BadNode { edge: owner.clone() });
+    owner.set(linked);
+    owner
+}
+
+actor Faulting {
+    let root: Rc<Option<BadNode>> = bad_cycle();
+    init() {
+        let later = cycle(5);
+        let _ = later;
+    }
+    receive fn ready() {}
+}
+
+fn main() {
+    let faulting = spawn Faulting;
+    faulting.ready().expect("faulting ready");
+    stop(faulting);
+    stopped(faulting);
+    println("stopped returned");
+}

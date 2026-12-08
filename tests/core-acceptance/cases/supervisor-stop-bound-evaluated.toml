@@ -1,0 +1,11 @@
+[[case]]
+id = "supervisor-stop-bound-evaluated"
+intent = "A child's `stop:` bound may be a constant, a call or arithmetic over the supervisor's parameters, evaluated once at construction in declaration order after the delay policies and before a pool's count; a bound already passed acts as `0s`."
+source = "cases/supervisor-stop-bound-evaluated.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 20
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "evaluate policy\nevaluate override\nevaluate summed\nevaluate passed\nBOUNDS summed flushed\nbounds stopped\nevaluate member\nevaluate count\nmember flushed\nmember flushed\ncrew stopped\n"
+exit = 0

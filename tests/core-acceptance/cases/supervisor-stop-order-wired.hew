@@ -1,0 +1,74 @@
+// A child wired to a sibling declared after it starts after that sibling, so
+// it stops before it: its stop hook can still call the sibling it is wired
+// to. The order holds for a group restart, for the supervisor's own stop and
+// for the program's end.
+actor Store {
+    receive fn get() -> i64 {
+        7
+    }
+
+    #[on(start)]
+    fn started() {
+        println("start store");
+    }
+
+    #[on(stop)]
+    fn wind() {
+        println("stop store");
+    }
+}
+
+actor Front {
+    let store: Store;
+
+    init(upstream: Store) {
+        self.store = upstream;
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+
+    #[on(start)]
+    fn started() {
+        println("start front");
+    }
+
+    #[on(stop)]
+    fn wind() {
+        match store.get() {
+            .Ok(n) => println(f"stop front: its store still answers {n}"),
+            .Err(_) => println("stop front: its store is already gone"),
+        }
+    }
+}
+
+actor Trigger {
+    receive fn fail() {
+        panic("trigger failed");
+    }
+}
+
+supervisor Service {
+    strategy: one_for_all;
+    intensity: 5 within 60s;
+
+    child trigger: Trigger;
+    child front: Front wired_to: { upstream: store };
+    child store: Store;
+}
+
+fn main() {
+    let service = spawn Service;
+    let _ = service.front.ping();
+    println("-- a group restart");
+    let _ = service.trigger.fail();
+    restarted(service.front);
+    let _ = service.front.ping();
+    println("-- the supervisor's own stop");
+    stop(service);
+    stopped(service);
+    let ending = spawn Service;
+    let _ = ending.front.ping();
+    println("-- the program ends");
+}

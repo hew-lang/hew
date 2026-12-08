@@ -447,7 +447,24 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 let scope = call_value(builder, scope_new, &[token.into()], "crash.scope")?;
                 let duration = builder
                     .build_load(i64_ty, field(2, "crash.budget")?, "crash.budget.ns")
-                    .llvm_ctx("read child stop budget")?;
+                    .llvm_ctx("read child stop budget")?
+                    .into_int_value();
+                // A child with no `stop:` bound runs its crash hook until it
+                // returns; a negative budget arms nothing.
+                let bounded = builder
+                    .build_int_compare(
+                        IntPredicate::SGE,
+                        duration,
+                        i64_ty.const_zero(),
+                        "crash.bounded",
+                    )
+                    .llvm_ctx("check crash hook stop budget")?;
+                let arm = self.ctx.append_basic_block(values.value, "crash.arm");
+                let armed = self.ctx.append_basic_block(values.value, "crash.armed");
+                builder
+                    .build_conditional_branch(bounded, arm, armed)
+                    .llvm_ctx("arm only a bounded crash hook")?;
+                builder.position_at_end(arm);
                 let deadline = get_or_declare_external(
                     &self.llvm,
                     "hew_checked_scope_deadline",
@@ -458,6 +475,10 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 builder
                     .build_call(deadline, &[scope.into(), duration.into()], "")
                     .llvm_ctx("arm crash hook stop budget")?;
+                builder
+                    .build_unconditional_branch(armed)
+                    .llvm_ctx("enter the armed crash hook")?;
+                builder.position_at_end(armed);
                 let scope_token = get_or_declare_external(
                     &self.llvm,
                     "hew_task_scope_cancel_token",
@@ -1079,6 +1100,7 @@ mod abi_tests {
             (CrashKind::HandlerFailed, "HandlerFailed"),
             (CrashKind::TimerOverdue, "TimerOverdue"),
             (CrashKind::StackOverflow, "StackOverflow"),
+            (CrashKind::WaitCycle, "WaitCycle"),
         ];
         assert_eq!(source.variants.len(), kinds.len());
         for (runtime, name) in kinds {

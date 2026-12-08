@@ -4,6 +4,7 @@ intent = "A dependent init failure rolls back an earlier caught prerequisite fau
 source = "cases/supervisor-wired-caught-crash-rollback.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "caught\n"

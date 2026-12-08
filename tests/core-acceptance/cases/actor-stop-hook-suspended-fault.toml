@@ -1,10 +1,10 @@
 [[case]]
 id = "actor-stop-hook-suspended-fault"
-intent = "A stop hook that faults after suspending ends the hook sequence, still releases the resource field once and reaches the closing observer with its diagnostic."
+intent = "A stop hook that faults after suspending ends the hook sequence, still releases the resource field once, keeps the crash exit, and `stopped` returns."
 source = "cases/actor-stop-hook-suspended-fault.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
 
 [case.expected]
-stdout = "1\nstop resumed\nledger closed\n"
+stdout = "1\nstop resumed\nledger closed\nstopped returned\n"
 exit = 1

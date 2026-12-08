@@ -4,10 +4,10 @@ intent = "A handler sleeping for an hour after main returns holds the program op
 source = "cases/program-end-sleeping-handler-finishes.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "wasi", "vm"]
+deterministic = ""
 
 [case.expected]
 stdout = "main done\nwoke after 3600000ms\n"
 exit = 0
+reports = ""

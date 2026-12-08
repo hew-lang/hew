@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-role-quit-then-stopped"
+intent = "`stopped` on a role after a quit waits for the quitting incarnation, and `restarted` then waits for its replacement, so the root's stop runs that replacement's hook on every schedule."
+source = "cases/supervisor-role-quit-then-stopped.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2, 8]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "worker stop\nreplaced\nworker stop\nafter stopped\nworker stop\ndone\n"
+exit = 0

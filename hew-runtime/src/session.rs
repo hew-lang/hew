@@ -12,21 +12,19 @@
 //! scheduler and the native work-stealing scheduler share the same plumbing.
 //! Individual hooks are registered only when their owning module is compiled
 //! (e.g. `hew_trace_reset` is registered on both native and WASM builds since
-//! the `tracing` module is unconditionally compiled; the profiler
-//! dispatch-registry clear is registered only when the `profiler` feature is
-//! active on a native target).
+//! the `tracing` module is unconditionally compiled).
 //!
 //! ## Hook ordering
 //!
 //! Hooks run in the order they were registered.  The intended order is:
 //! 1. Tracing (`hew_trace_reset`)           — disable + clear events first.
 //! 2. Bridge handler-name clear             — clear the WASM/test msg-type side-table.
-//! 3. Profiler dispatch-registry clear      — clear native profiler side-tables last.
+//! 3. Actor type and handler names          — clear the names traces refer to last.
 //!
 //! This ordering is enforced by the init call sites: tracing registers from
 //! `scheduler::hew_sched_init` / `scheduler_wasm::hew_sched_init`, bridge
-//! registers from `bridge::bridge_init`, and profiler registers from
-//! `profiler::register_reset_hooks`.
+//! registers from `bridge::bridge_init`, and actor names register from
+//! `actor_names::register_reset_hook`.
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {

@@ -1,0 +1,52 @@
+// An unsupervised actor's #[resource] close waits on a pipe nothing feeds, so
+// its stop can never end. The stall is reported once, the actor is left
+// behind, and the stop order goes on: its unsupervised sibling still stops and
+// so does the supervised child. The run exits 1.
+//
+// Negative control: waiting for the stuck stop to end holds the program open
+// for good, and no later hook runs.
+import std.stream;
+
+#[resource]
+type Lease {
+    input: Stream<i64>;
+    out: Sink<i64>;
+}
+
+impl Lease {
+    fn close(consume self) {
+        if let .Some(value) = self.input.recv() {
+            println(f"late {value}");
+        }
+        println("lease closed");
+    }
+}
+
+fn lease() -> Lease {
+    let (tx, rx): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    Lease { input: rx, out: tx }
+}
+
+actor Holder {
+    var lease: Lease;
+}
+
+actor Svc {
+    let name: string;
+
+    #[on(stop)]
+    fn finish() {
+        println(f"{name} stop");
+    }
+}
+
+supervisor App {
+    child svc: Svc { name: "supervised" };
+}
+
+fn main() {
+    let app = spawn App;
+    let holder = spawn Holder { lease: lease() };
+    let loose = spawn Svc { name: "loose" };
+    println("main done");
+}

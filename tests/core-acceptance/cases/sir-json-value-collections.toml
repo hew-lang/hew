@@ -4,6 +4,7 @@ intent = "A Vec and a HashMap of managed JSON values verify, read back their ent
 source = "cases/sir-json-value-collections.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "7\nnorth\n2\n9\n2\nsouth\n2\n"

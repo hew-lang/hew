@@ -697,7 +697,7 @@ struct InstanceService<'a> {
     statuses: Vec<Option<SirLoweringStatus>>,
     by_instance: HashMap<SirInstanceKey, CallableId>,
     closures: Vec<crate::SemClosure>,
-    generator_send_obligations: Vec<(CallableId, ResolvedTy, crate::GeneratorSendSite)>,
+    generator_send_obligations: Vec<(CallableId, ResolvedTy, crate::SourceSite)>,
     actors: Vec<crate::SemActor>,
     actor_sources: HashMap<CallableId, ActorBodySource>,
     supervisors: Vec<crate::SemSupervisor>,
@@ -1165,6 +1165,18 @@ pub(crate) fn runtime_variant_tags(
             (Role::ActorErrorPartition, "Partition"),
         ],
         TypeHead::Builtin(BuiltinType::LinkError) => &[(Role::LinkErrorNoContext, "NoContext")],
+        TypeHead::Builtin(BuiltinType::DownTarget) => &[
+            (Role::DownTargetLocal, "Local"),
+            (Role::DownTargetRemote, "Remote"),
+            (Role::DownTargetRole, "Role"),
+        ],
+        TypeHead::Builtin(BuiltinType::DownReason) => &[
+            (Role::DownReasonStopped, "Stopped"),
+            (Role::DownReasonTerminated, "Terminated"),
+            (Role::DownReasonCrashed, "Crashed"),
+            (Role::DownReasonMonitorLost, "MonitorLost"),
+            (Role::DownReasonLocalShutdown, "LocalShutdown"),
+        ],
         TypeHead::Builtin(BuiltinType::CrashKind) => &[
             (Role::CrashKindFault, "Fault"),
             (Role::CrashKindHeapExceeded, "HeapExceeded"),
@@ -1172,6 +1184,7 @@ pub(crate) fn runtime_variant_tags(
             (Role::CrashKindHandlerFailed, "HandlerFailed"),
             (Role::CrashKindTimerOverdue, "TimerOverdue"),
             (Role::CrashKindStackOverflow, "StackOverflow"),
+            (Role::CrashKindWaitCycle, "WaitCycle"),
         ],
         head if *head == KnownDecl::Delivery.head() => &[
             (Role::DeliveryAccepted, "Accepted"),

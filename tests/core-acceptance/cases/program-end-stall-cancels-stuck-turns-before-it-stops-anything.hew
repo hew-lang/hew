@@ -1,0 +1,50 @@
+import std.stream;
+
+actor Consumer {
+    var input: Stream<i64>;
+    var out: Sink<i64>;
+
+    init() {
+        let (tx, rx): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+        self.input = rx;
+        self.out = tx;
+    }
+
+    receive fn drain() {
+        if let .Some(value) = input.recv() {
+            println(f"got {value}");
+        }
+    }
+
+    receive fn count() -> i64 { 3 }
+
+    #[on(stop)]
+    fn finish() { println("consumer stop"); }
+}
+
+actor Reporter {
+    let target: Consumer;
+
+    #[on(stop)]
+    fn finish() {
+        match target.count() {
+            .Ok(value) => println(f"reporter saw {value}"),
+            .Err(_) => println("reporter refused"),
+        }
+    }
+}
+
+supervisor Pipeline {
+    child consumer: Consumer;
+}
+
+supervisor Clients(target: Consumer) {
+    child reporter: Reporter { target: target };
+}
+
+fn main() {
+    let pipeline = spawn Pipeline;
+    let clients = spawn Clients { target: pipeline.consumer };
+    let _ = mailbox(pipeline.consumer).drain();
+    println("main done");
+}

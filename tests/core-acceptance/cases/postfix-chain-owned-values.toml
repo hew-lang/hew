@@ -4,6 +4,7 @@ intent = "Method, field, index, try, optional-chain, `??` and cast chains produc
 source = "cases/postfix-chain-owned-values.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "cHAIN\n6\nMIDDLE\nG/0/1/2\nREFUSED\nbottom\nMISSING\nFOUND\n300\nTOP\nrabcdzz\naAbBtop\n"

@@ -4,6 +4,7 @@ intent = "stopped waits for a suspending stop hook within its child deadline and
 source = "cases/supervisor-stop-waits-for-stop-hooks.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "start quick\nstart mid\nstart slow\nstop mid\nstop quick\nstopped waits\nstopped outlasted\n"

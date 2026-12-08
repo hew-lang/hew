@@ -1,0 +1,64 @@
+// A supervised child is stuck in a turn when the stop order reaches an
+// unsupervised actor whose stop hook asks that child. The stall is reported
+// once and cancels the stuck turn rather than stopping the child, so the
+// child answers the hook and is stopped later in its own phase. The message
+// queued behind the stuck turn is discarded with it.
+//
+// Negative control: stopping the stuck child to recover the stall refuses the
+// hook's call and runs the child's hook before the reporter's finishes.
+import std.stream;
+
+actor Consumer {
+    var input: Stream<i64>;
+    var out: Sink<i64>;
+
+    init() {
+        let (tx, rx): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+        self.input = rx;
+        self.out = tx;
+    }
+
+    receive fn drain() {
+        if let .Some(value) = input.recv() {
+            println(f"got {value}");
+        }
+    }
+
+    receive fn note() {
+        println("queued note ran");
+    }
+
+    receive fn count() -> i64 {
+        3
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println("consumer stop");
+    }
+}
+
+actor Reporter {
+    let target: Consumer;
+
+    #[on(stop)]
+    fn finish() {
+        println("reporter stop begins");
+        match target.count() {
+            .Ok(value) => println(f"reporter saw {value}"),
+            .Err(_) => println("reporter refused"),
+        }
+    }
+}
+
+supervisor Pipeline {
+    child consumer: Consumer;
+}
+
+fn main() {
+    let pipeline = spawn Pipeline;
+    let reporter = spawn Reporter { target: pipeline.consumer };
+    let _ = mailbox(pipeline.consumer).drain();
+    let _ = mailbox(pipeline.consumer).note();
+    println("main done");
+}

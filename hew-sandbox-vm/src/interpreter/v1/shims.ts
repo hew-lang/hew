@@ -86,6 +86,7 @@ export interface ShimHost {
   encodingError?(format: EncodingFormat, message?: string): string;
   pipes?: Pipes;
   semaphores?: import("./semaphores.js").Semaphores;
+  demonitor?(refId: bigint): void;
   newPipe?(capacity: number): VmValue;
   generatorStream?(generator: VmValue): VmValue;
   encoderSink?(sink: VmValue, encoder: VmValue): VmValue;
@@ -927,15 +928,23 @@ const UNIT_FAMILIES = {
     };
   },
 
-  ActorDemonitor: refused("ActorDemonitor"),
-  ActorLink: refused("ActorLink"),
-  ActorMonitor: refused("ActorMonitor"),
+  ActorDemonitor: ordinary(() => {
+    throw new Error("local observations dispatch through actor.call");
+  }),
+  ActorLink: ordinary(() => {
+    throw new Error("local observations dispatch through actor.call");
+  }),
+  ActorMonitor: ordinary(() => {
+    throw new Error("local observations dispatch through actor.call");
+  }),
   ActorCaller: resumable({ handler: "actor_caller" }),
   ContextActorId: resumable({ handler: "context_actor_id" }),
   ContextSupervisor: resumable({ handler: "context_supervisor" }),
   ContextTraceSpan: resumable({ handler: "context_trace_span" }),
   ActorRefusalLog: resumable({ handler: "actor_refusal_log" }),
-  ActorUnlink: refused("ActorUnlink"),
+  ActorUnlink: ordinary(() => {
+    throw new Error("local observations dispatch through actor.call");
+  }),
   AutoMutexAlloc: refused("AutoMutexAlloc"),
   AutoMutexFree: refused("AutoMutexFree"),
   AutoMutexLock: refused("AutoMutexLock"),
@@ -1679,6 +1688,10 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
   },
   hew_semaphore_free: (host, args) => {
     host.semaphores!.close(arg(args, 0));
+    return UNIT;
+  },
+  hew_actor_demonitor: (host, args) => {
+    host.demonitor!(integer(args, 0));
     return UNIT;
   },
   hew_path_separator: () => str("/"),

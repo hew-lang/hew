@@ -4,6 +4,7 @@ intent = "Vec.swap rejects an invalid left index through its logical fault edge 
 source = "cases/vector-swap-left-fault.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = ""

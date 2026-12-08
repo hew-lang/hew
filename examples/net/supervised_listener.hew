@@ -10,8 +10,10 @@
 //! `recv` park on the reactor and leave the scheduler worker free, so `Probe`
 //! still answers on one worker while every other task waits on the network.
 //!
-//! Stopping `Service` cancels the blocked fourth accept and closes the
-//! listener. The sessions here are not supervised children, so they keep
+//! The acceptor declares `stop: 0s`: a graceful stop would wait for its turn,
+//! which waits for a connection that never comes. Stopping `Service`
+//! terminates it at once, which cancels the blocked fourth accept and closes
+//! the listener. The sessions here are not supervised children, so they keep
 //! serving until their peers finish.
 
 import std.net;
@@ -94,7 +96,7 @@ actor Probe {
 supervisor Service(events: Events) {
     strategy: one_for_one;
     intensity: 3 within 60s;
-    child acceptor: Acceptor { address: "127.0.0.1:0", events: events };
+    child acceptor: Acceptor { address: "127.0.0.1:0", events: events } stop: 0s;
 }
 
 fn next(events: stream.Stream<string>) -> string {

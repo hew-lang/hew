@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-background-spinner-yields-the-clock"
+intent = "A #[background] actor that is always ready does not hold the clock: sleeps, replies, a one-shot timer and a stop hook's call all arrive, and the run exits 0."
+source = "cases/program-end-background-spinner-yields-the-clock.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = ""
+
+[case.expected]
+stdout = "main woke\nledger answered 41\ntimer fired\nflusher stop saw 41\nmain done\n"
+exit = 0
+reports = ""

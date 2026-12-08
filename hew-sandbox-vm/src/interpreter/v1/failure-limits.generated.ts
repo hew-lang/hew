@@ -20,6 +20,7 @@ export const HEW_TRAP_CODES = {
   ActorTimerOverdue: 214,
   StackOverflow: 215,
   Failed: 216,
+  ActorWaitCycle: 217,
 } as const;
 
 export type HewTrapKindName = keyof typeof HEW_TRAP_CODES;

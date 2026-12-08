@@ -4,6 +4,7 @@ intent = "Stopping a supervisor while prerequisite init is suspended prevents de
 source = "cases/supervisor-wired-stop-during-reconstruction.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "cancelled reconstruction\n"

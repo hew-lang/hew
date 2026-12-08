@@ -4,6 +4,7 @@ intent = "Closures in handlers, hooks, init and helpers, tasks, generators and l
 source = "cases/actor-field-capture.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "init 140\nstart 140\nreads 42 42 182 84 100\n50\nwrites 51 52 50\n50\nowned 1 2\n156\nconcurrent 51 151 152 101 50\n50\n150\nstop 150\n"

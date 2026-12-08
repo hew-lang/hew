@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-stop-goes-on-beside-other-work"
+intent = "A supervisor's stop takes each child in turn as soon as the one before it has stopped, while other work stays ready to run."
+source = "cases/supervisor-stop-goes-on-beside-other-work.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["driver", "wasi", "vm"]
+deterministic = ""
+
+[case.expected]
+stdout = "main done\nsecond stop\nfirst stop\nchain done\n"
+exit = 0
+reports = ""

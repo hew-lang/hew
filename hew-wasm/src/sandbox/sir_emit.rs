@@ -59,6 +59,7 @@ fn runtime_role_name(role: SirRuntimeVariantRole) -> super::package::RuntimeVari
         Role::CrashKindHandlerFailed => super::package::RuntimeVariantRole::CrashKindHandlerFailed,
         Role::CrashKindTimerOverdue => super::package::RuntimeVariantRole::CrashKindTimerOverdue,
         Role::CrashKindStackOverflow => super::package::RuntimeVariantRole::CrashKindStackOverflow,
+        Role::CrashKindWaitCycle => super::package::RuntimeVariantRole::CrashKindWaitCycle,
         Role::OptionSome => super::package::RuntimeVariantRole::OptionSome,
         Role::OptionNone => super::package::RuntimeVariantRole::OptionNone,
         Role::ResultOk => super::package::RuntimeVariantRole::ResultOk,
@@ -112,6 +113,16 @@ fn runtime_role_name(role: SirRuntimeVariantRole) -> super::package::RuntimeVari
         Role::DeliveryAccepted => super::package::RuntimeVariantRole::DeliveryAccepted,
         Role::DeliveryDiscarded => super::package::RuntimeVariantRole::DeliveryDiscarded,
         Role::LinkErrorNoContext => super::package::RuntimeVariantRole::LinkErrorNoContext,
+        Role::DownTargetLocal => super::package::RuntimeVariantRole::DownTargetLocal,
+        Role::DownTargetRemote => super::package::RuntimeVariantRole::DownTargetRemote,
+        Role::DownTargetRole => super::package::RuntimeVariantRole::DownTargetRole,
+        Role::DownReasonStopped => super::package::RuntimeVariantRole::DownReasonStopped,
+        Role::DownReasonTerminated => super::package::RuntimeVariantRole::DownReasonTerminated,
+        Role::DownReasonCrashed => super::package::RuntimeVariantRole::DownReasonCrashed,
+        Role::DownReasonMonitorLost => super::package::RuntimeVariantRole::DownReasonMonitorLost,
+        Role::DownReasonLocalShutdown => {
+            super::package::RuntimeVariantRole::DownReasonLocalShutdown
+        }
     }
 }
 
@@ -951,6 +962,7 @@ impl<'m> Walker<'m> {
                             .collect(),
                     }),
                     max_heap_bytes: actor.max_heap_bytes.map(|bytes| bytes.to_string()),
+                    background: actor.is_background,
                 })
             })
             .collect()
@@ -964,7 +976,7 @@ impl<'m> Walker<'m> {
                 let hew_sir::SemSupervisor {
                     id,
                     declaration: _,
-                    handle_ty: _,
+                    handle_ty,
                     interceptor_chain: _,
                     config: _,
                     strategy,
@@ -974,8 +986,15 @@ impl<'m> Walker<'m> {
                     children,
                     startup_order,
                 } = supervisor;
+                let hew_types::ResolvedTy::Named { head, .. } = handle_ty else {
+                    return Err(EmitError::new(format!(
+                        "supervisor {} has a handle type without a name: {handle_ty}",
+                        id.0
+                    )));
+                };
                 Ok(Supervisor {
                     id: id.0,
+                    name: Some(head.registry_key().to_owned()),
                     strategy: restart_strategy(*strategy),
                     max_restarts: *max_restarts,
                     window_secs: *window_secs,
@@ -1010,12 +1029,12 @@ impl<'m> Walker<'m> {
                                     hew_sir::SemStopDeadline::Literal(ns) => u64::try_from(ns).ok(),
                                     _ => None,
                                 },
-                                stop_config: match *stop_deadline {
-                                    hew_sir::SemStopDeadline::Config(index) => Some(index),
-                                    _ => None,
-                                },
                                 is_pool: pool_count.is_some(),
                                 backoff: supervisor.child_backoff(index).is_some(),
+                                stop_bound: matches!(
+                                    stop_deadline,
+                                    hew_sir::SemStopDeadline::Evaluated(_)
+                                ),
                                 spawn: self.function_id(*spawn)?,
                             })
                         })

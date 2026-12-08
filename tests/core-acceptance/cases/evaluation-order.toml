@@ -4,6 +4,7 @@ intent = "Operands, arguments, literal elements and fields, f-string parts and a
 source = "cases/evaluation-order.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "eval a\neval b\neval c\nsum 7\neval left\neval right\nless true\neval x\neval y\neval z\ncall 6\neval second\neval first\npair 1 2\neval v0\neval v1\neval t0\neval t1\nliterals 2 1\neval receiver\neval argument\nmethod true\neval and-left\neval or-left\neval bitand-left\neval bitand-right\nlogic false true false\neval second-default\ncoalesce 4\neval p1\neval p2\nparts 1-2\neval index\neval value\neval compound-index\neval compound-value\nslots 5 7\neval condition\neval then\nif 1\n"

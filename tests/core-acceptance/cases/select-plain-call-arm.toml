@@ -4,6 +4,7 @@ intent = "An ordinary call is admitted as a select source and the selected arm r
 source = "cases/select-plain-call-arm.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "done:7\n"

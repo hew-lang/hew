@@ -43,19 +43,7 @@ fn main() {
         .Err(.Trapped(_)) => println("trapped"),
         _ => panic("expected trapped handler"),
     }
-    assert(scope {
-        stopped(closing_reader);
-        false
-    } handle failure {
-        match failure {
-            .Fault { message } => {
-                assert(message.contains("reader state close failed"));
-                println("caught close fault");
-                true
-            }
-            .Deadline { message } => panic(message),
-        }
-    });
+    stopped(closing_reader);
     println("after cleanup stopped");
     match closing_reader.feed("x") {
         .Err(.Dead) => println("dead"),

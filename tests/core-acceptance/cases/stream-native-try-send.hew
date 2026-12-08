@@ -82,6 +82,8 @@ fn cancelled_writer(consume connection: net.Connection, during_finish: bool) -> 
     let (input, output) = connection.split();
     input.close();
     output.try_send("a".repeat(8 * 1024 * 1024).to_bytes()).expect("partial item accepted");
+    // The partial item is pending before the deadline starts, and the scope the
+    // deadline cancels owns the writer.
     scope within 50ms {
         let writer = output;
         if !during_finish {

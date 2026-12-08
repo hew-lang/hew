@@ -1,0 +1,12 @@
+actor Idle { receive fn ping() {} #[on(stop)] fn stopped() { println("hook"); } }
+
+fn main() {
+    let idle = spawn Idle; let _ = idle.ping();
+    shutdown(within: 20ms);
+    var count = 0;
+    while count >= 0 {
+        count += 1;
+        if count > 1000000000000 { break; }
+    }
+    println("never");
+}

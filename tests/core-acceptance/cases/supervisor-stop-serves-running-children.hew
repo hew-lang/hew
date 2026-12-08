@@ -1,0 +1,74 @@
+// A supervisor that is ending does not end its children early: a child that
+// is still running serves calls from inside its tree until its own stop
+// begins. Children stop in reverse start order, so a child's stop hook still
+// reaches the dependency it is wired to, when the supervisor is stopped, when
+// it is a nested supervisor whose parent stops, when it gives up, and at the
+// program's end.
+actor Store {
+    receive fn get() -> i64 {
+        7
+    }
+    #[on(stop)]
+    fn wind() {
+        println("store stop");
+    }
+}
+
+actor Front {
+    let store: Store;
+    init(upstream: Store) {
+        self.store = upstream;
+    }
+    receive fn ping() -> i64 {
+        1
+    }
+    #[on(stop)]
+    fn wind() {
+        match store.get() {
+            .Ok(n) => println(f"front stop: its store still answers {n}"),
+            .Err(_) => println("front stop: its store is already gone"),
+        }
+    }
+}
+
+actor Trigger {
+    receive fn fail() {
+        panic("trigger failed");
+    }
+}
+
+supervisor Service {
+    child store: Store;
+    child front: Front wired_to: { upstream: store };
+}
+
+supervisor Outer {
+    child service: Service;
+}
+
+supervisor Fragile {
+    intensity: 0 within 60s;
+    child store: Store;
+    child front: Front wired_to: { upstream: store };
+    child trigger: Trigger restart: permanent;
+}
+
+fn main() {
+    let service = spawn Service;
+    let _ = service.front.ping();
+    stop(service);
+    stopped(service);
+    println("-- a nested supervisor");
+    let outer = spawn Outer;
+    let _ = outer.service.front.ping();
+    stop(outer);
+    stopped(outer);
+    println("-- a supervisor that gives up");
+    let fragile = spawn Fragile;
+    let _ = fragile.front.ping();
+    let _ = fragile.trigger.fail();
+    stopped(fragile);
+    println("-- the program ends");
+    let last = spawn Service;
+    let _ = last.front.ping();
+}

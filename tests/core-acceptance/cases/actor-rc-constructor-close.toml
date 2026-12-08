@@ -4,6 +4,7 @@ intent = "A child constructor's temporary and scoped task result close under its
 source = "cases/actor-rc-constructor-close.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "close 2\nclose 1\nchild stopped\nparent stopped\n"

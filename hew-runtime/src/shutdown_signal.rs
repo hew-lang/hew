@@ -247,6 +247,7 @@ pub(crate) fn unsubscribe(core: &Arc<ChannelCore>) {
     if let Some(index) = subscribers.iter().position(|live| Arc::ptr_eq(live, core)) {
         subscribers.swap_remove(index);
         SUBSCRIBED.fetch_sub(1, Ordering::AcqRel);
+        crate::program_end::idle_edge();
     }
 }
 

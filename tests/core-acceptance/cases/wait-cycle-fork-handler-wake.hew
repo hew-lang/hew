@@ -1,0 +1,55 @@
+// A real wait cycle through a forked call that outlives a wake of its
+// handler: `a` forks a call to `b`, receives from a pipe, which `b` feeds once
+// it holds the call, and awaits the call; `b` then calls back into `a`. The
+// receive is over, so `a` can finish its turn only after `b` answers and `b`
+// only after `a` does: some member must report the cycle.
+import std.stream;
+
+actor A {
+    receive fn run(b: B) -> string {
+        let (began, b_holds): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("b's pipe");
+        let looped = fork b.call_back(self, began);
+        b_holds.recv().expect("b holds its call");
+        match await looped {
+            .Ok(v) => f"b={v}",
+            .Err(.Trapped(info)) => info.message,
+            .Err(_) => "b failed",
+        }
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+actor B {
+    receive fn call_back(a: A, began: Sink<i64>) -> i64 {
+        began.send(1).expect("a waits for the call to begin");
+        a.ping().expect("a cannot answer while it waits on b")
+    }
+}
+
+fn reported(message: string) -> bool {
+    message.contains("local actor wait cycle")
+}
+
+fn main() {
+    let a = spawn A;
+    let b = spawn B;
+    // Whichever member reports the cycle, `a`'s run fails with the report or
+    // answers with the report its call to `b` failed with.
+    let found = match a.run(b) {
+        .Ok(text) => reported(text),
+        .Err(.Trapped(info)) => reported(info.message),
+        .Err(_) => false,
+    };
+    if found {
+        println("wait cycle reported");
+    } else {
+        println("wait cycle missed");
+    }
+    stop(a);
+    stopped(a);
+    stop(b);
+    stopped(b);
+}

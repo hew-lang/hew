@@ -1,0 +1,119 @@
+// `restarted` on a role waits for the group restart a sibling's crash takes it
+// into: any sibling's under `one_for_all`, an earlier sibling's under
+// `rest_for_one`, through a backoff delay and through a nested owner. A later
+// sibling's crash under `rest_for_one`, or a temporary sibling's, leaves the
+// role's incarnation running. The temporary sibling's crash is never
+// recovered, so the program exits 1.
+import std.restart;
+
+actor Store {
+    var value: i64 = 0;
+
+    receive fn set(v: i64) {
+        value = v;
+    }
+
+    receive fn get() -> i64 {
+        value
+    }
+}
+
+actor Fragile {
+    receive fn fail() {
+        panic("a sibling failed");
+    }
+}
+
+supervisor All {
+    strategy: one_for_all;
+    intensity: 100 within 60s;
+
+    child fragile: Fragile;
+    child store: Store;
+}
+
+supervisor Delayed {
+    strategy: one_for_all;
+    intensity: 10 within 60s;
+    backoff: restart.exponential(initial: 20ms);
+
+    child fragile: Fragile;
+    child store: Store;
+}
+
+supervisor Chain {
+    strategy: rest_for_one;
+    intensity: 10 within 60s;
+
+    child first: Store;
+    child fragile: Fragile;
+    child last: Store;
+}
+
+supervisor Holder {
+    child store: Store;
+}
+
+supervisor Outer {
+    strategy: one_for_all;
+    intensity: 10 within 60s;
+
+    child fragile: Fragile;
+    child inner: Holder;
+}
+
+supervisor Loose {
+    strategy: one_for_all;
+    intensity: 10 within 60s;
+
+    child fragile: Fragile restart: temporary;
+    child store: Store;
+}
+
+fn main() {
+    let all = spawn All;
+    var replaced = 0;
+    for round in 0..30 {
+        all.store.set(round + 1).expect("the store runs");
+        assert(all.fragile.fail().is_err());
+        restarted(all.store);
+        if all.store.get().expect("the replacement runs") == 0 {
+            replaced += 1;
+        }
+    }
+    println(f"one_for_all: {replaced} of 30 waits found the replacement");
+    stop(all);
+    stopped(all);
+    let delayed = spawn Delayed;
+    delayed.store.set(7).expect("the store runs");
+    assert(delayed.fragile.fail().is_err());
+    restarted(delayed.store);
+    println(f"one_for_all after a backoff: {delayed.store.get().expect("the replacement runs")}");
+    stop(delayed);
+    stopped(delayed);
+    let chain = spawn Chain;
+    chain.first.set(7).expect("the first store runs");
+    chain.last.set(7).expect("the last store runs");
+    assert(chain.fragile.fail().is_err());
+    restarted(chain.first);
+    restarted(chain.last);
+    let first = chain.first.get().expect("the first store runs");
+    let last = chain.last.get().expect("the replacement runs");
+    println(f"rest_for_one: the earlier store keeps {first}, the later one reads {last}");
+    stop(chain);
+    stopped(chain);
+    let outer = spawn Outer;
+    outer.inner.store.set(7).expect("the nested store runs");
+    assert(outer.fragile.fail().is_err());
+    restarted(outer.inner.store);
+    println(f"through a nested owner: {outer.inner.store.get().expect("the replacement runs")}");
+    stop(outer);
+    stopped(outer);
+    let loose = spawn Loose;
+    loose.store.set(7).expect("the store runs");
+    assert(loose.fragile.fail().is_err());
+    restarted(loose.store);
+    println(f"after a temporary sibling's crash: {loose.store.get().expect("the store runs")}");
+    stop(loose);
+    stopped(loose);
+}

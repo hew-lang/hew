@@ -81,6 +81,7 @@ pub(crate) fn read_slot_free_probe_count(probe: &ReadSlotFreeProbe) -> usize {
 /// lock-step with the codegen literals.
 #[repr(i32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
 pub enum ReadStatus {
     /// No deposit yet — the reactor has not fired (only observed transiently;
     /// the resume edge never sees this because it runs after `enqueue_resume`).
@@ -197,7 +198,7 @@ pub extern "C" fn hew_read_slot_new() -> *mut HewReadSlot {
 /// # Safety
 ///
 /// `slot` must be a valid live `HewReadSlot` the caller holds a ref to.
-#[cfg(test)]
+#[cfg(any(test, hew_protocol_host))]
 pub(crate) unsafe fn read_slot_refs_for_test(slot: *mut HewReadSlot) -> usize {
     // SAFETY: caller holds a ref, so the box is live.
     unsafe { (*slot).refs.load(Ordering::Acquire) }

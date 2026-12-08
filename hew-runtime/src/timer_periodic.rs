@@ -63,6 +63,7 @@ fn native_global_wheel() -> *mut HewTimerWheel {
                 return ptr::null_mut();
             }
             crate::timer_wheel::register_insert_hook(wheel_inserted);
+            crate::timer_wheel::register_remove_hook(wheel_removed);
             GLOBAL_WHEEL.store(wheel, Ordering::Release);
         }
     }
@@ -85,6 +86,16 @@ pub(crate) fn process_wheel() -> *mut HewTimerWheel {
 fn wheel_inserted(wheel: *mut HewTimerWheel, deadline_ns: u64) {
     if wheel == GLOBAL_WHEEL.load(Ordering::Acquire) {
         crate::reactor::timer_inserted(deadline_ns);
+    }
+}
+
+/// A pending timer left the process wheel: it may have been the last thing
+/// that could wake a waiting program, so whatever waits for its end looks
+/// again. Removals from other wheels (the driver's) end no such wait.
+#[cfg(not(target_arch = "wasm32"))]
+fn wheel_removed(wheel: *mut HewTimerWheel) {
+    if wheel == GLOBAL_WHEEL.load(Ordering::Acquire) {
+        crate::program_end::idle_edge_if_parked();
     }
 }
 
@@ -674,6 +685,15 @@ mod tests {
                 next_fire.load(Ordering::SeqCst) / 1_000_000,
                 first_fire + 40
             );
+            // Late by exactly one interval, the slot at the cursor is missed
+            // too.
+            let on_slot = first_fire + 50;
+            assert_eq!(crate::timer_wheel::timer_wheel_tick_to(wheel, on_slot), 1);
+            assert_eq!(
+                next_fire.load(Ordering::SeqCst) / 1_000_000,
+                first_fire + 60
+            );
+            assert_eq!(crate::timer_wheel::timer_wheel_tick_to(wheel, on_slot), 0);
             hew_actor_cancel_periodic(handle);
             hew_timer_wheel_free(wheel);
         }

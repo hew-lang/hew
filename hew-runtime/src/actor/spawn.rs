@@ -89,9 +89,6 @@ pub(crate) unsafe fn deep_copy_state(src: *mut c_void, size: usize) -> *mut c_vo
 /// A native crash hook borrows retained inputs through its release continuation.
 pub type HewNativeCrashFn = hew_cabi::value::HewValueReleaseStart;
 
-/// Default graceful-stop budget shared by declared children and crash hooks.
-pub const DEFAULT_STOP_BUDGET_NS: i64 = 5_000_000_000;
-
 /// Configuration shared by the public actor spawn functions.
 struct ActorSpawnConfig {
     initial_state: HewActorState,
@@ -793,6 +790,7 @@ pub unsafe extern "C" fn hew_actor_construct_native(
         }
     }
     let mut native = crate::actor_native::NativeActor::with_crash(native_crash);
+    native.background = crate::actor_names::is_background(dispatch as usize);
     // SAFETY: generated code retains the source descriptor during construction;
     // acquire its independent actor owner before any scheduler publication.
     native.cleanup.code = unsafe { state_layout.as_ref() }.map(|layout| {
@@ -1027,8 +1025,8 @@ pub unsafe extern "C" fn hew_actor_abort_construction(
         if let Some(construction) = &execution.construction {
             construction.end();
         }
-        mailbox::mailbox_close(actor.mailbox.cast());
         mailbox::mailbox_request_terminate(actor.mailbox.cast());
+        mailbox::mailbox_close(actor.mailbox.cast());
         mailbox::mailbox_request_stop(actor.mailbox.cast());
     }
     crate::timer_periodic::cancel_all_timers_for_actor(raw);

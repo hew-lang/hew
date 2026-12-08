@@ -39,6 +39,8 @@ struct LocalCall {
     channel: *mut HewReplyChannel,
     timer: *mut HewCoroSleep,
     request: Option<Arc<RequestState>>,
+    /// The handle the call names: a role token, or an actor's own.
+    token: HewLocalPidId,
 }
 
 impl LocalCall {
@@ -265,10 +267,37 @@ impl HewActorCall {
         // SAFETY: this operation owns the live channel with its checked reply size.
         let status = unsafe { hew_reply_channel_status_native(channel, self.expected_size) };
         if status != -1 {
+            let status = self.answer_unrun(status);
             self.state = CallState::Ready(RequestOutcome::Completed(status));
             return status;
         }
         self.poll_deadline()
+    }
+
+    /// A request its receiver's mailbox freed unrun answers by the ruling of
+    /// the role it was called through (spec 5.10.3): `Restarting` while the
+    /// role comes back or a later incarnation holds it, since its handler
+    /// never ran and the caller may call again. Through an actor's own handle,
+    /// a role that is gone, or a turn a stall cancelled on a live
+    /// incarnation, it stays orphaned and answers `Dead`.
+    fn answer_unrun(&self, status: i32) -> i32 {
+        if status != AskError::OrphanedAsk as i32 {
+            return status;
+        }
+        let (CallRoute::Local(local), Some(queued_on)) = (&self.route, self.target) else {
+            return status;
+        };
+        // SAFETY: the operation retains its receiving channel reference.
+        if unsafe { crate::reply_channel::native_request_dispatched(local.channel) } {
+            return status;
+        }
+        match crate::supervisor::actor_role_ruling(local.token) {
+            (crate::supervisor::Ruling::Returning(_), _) => AskError::ActorRestarting as i32,
+            (crate::supervisor::Ruling::Live, Some(current)) if current != queued_on => {
+                AskError::ActorRestarting as i32
+            }
+            _ => status,
+        }
     }
 
     fn poll_deadline(&mut self) -> i32 {
@@ -305,6 +334,7 @@ impl HewActorCall {
         unsafe { crate::reply_channel::native::expire_native_request(channel) };
         // SAFETY: the operation still owns its receiver and exact reply layout.
         let result = unsafe { hew_reply_channel_status_native(channel, self.expected_size) };
+        let result = self.answer_unrun(result);
         if result != -1 {
             self.state = CallState::Ready(if unadmitted {
                 RequestOutcome::refused(result)
@@ -822,6 +852,7 @@ unsafe fn actor_call_resume_into(
                     channel,
                     timer,
                     request,
+                    token,
                 }),
                 owned_target: None,
                 expected_size: reply_size,
@@ -1285,6 +1316,7 @@ mod tests {
                         channel,
                         timer: ptr::null_mut(),
                         request: crate::reply_channel::native_request_state(channel),
+                        token: HewLocalPidId::INVALID,
                     }),
                     owned_target: None,
                     expected_size: size_of::<*const AtomicUsize>(),
@@ -1376,6 +1408,7 @@ mod tests {
                     channel,
                     timer: ptr::null_mut(),
                     request: crate::reply_channel::native_request_state(channel),
+                    token: HewLocalPidId::INVALID,
                 }),
                 owned_target: None,
                 expected_size: size_of::<*const AtomicUsize>(),

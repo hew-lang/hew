@@ -4,6 +4,7 @@ intent = "Alternating valid and malformed UTF-8 decoding reuses bounded scratch 
 source = "cases/utf8-decode-loop.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "1152:2:1\n"

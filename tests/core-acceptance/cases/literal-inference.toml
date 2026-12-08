@@ -4,6 +4,7 @@ intent = "All uses select a literal’s type through aggregates, results and clo
 source = "cases/literal-inference.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = """

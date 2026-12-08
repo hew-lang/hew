@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-stop-none-beside-a-function-warns"
+intent = "`stop: none` beside a function named `none` draws exactly one warning, at the clause."
+source = "cases/supervisor-stop-none-beside-a-function.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "SupervisorStopNoneNamesNoValue"
+severity = "warning"
+line = 20
+column = 48

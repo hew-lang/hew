@@ -47,8 +47,8 @@
 //! actor outcomes. A missing child or exhausted restart budget must be handled as
 //! failure. Do not use a sleep as proof that a replacement is ready.
 //!
-//! `stop(supervisor)` requests graceful shutdown of children in reverse
-//! declaration order; `terminate(supervisor)` requests cancellation.
+//! `stop(supervisor)` requests graceful shutdown of children in reverse start
+//! order, one at a time; `terminate(supervisor)` requests cancellation.
 //! `stopped(supervisor)` waits for the whole tree's terminal cleanup.
 //!
 //! Supervisor strategy and runtime support can differ by compilation target;

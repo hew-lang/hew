@@ -1,0 +1,24 @@
+// A `stop:` bound that faults while the supervisor is constructed fails the
+// construction: no child starts and the parameters are released.
+actor Flusher {
+    let name: string;
+
+    #[on(start)]
+    fn begin() {
+        println(f"{name} started");
+    }
+}
+
+fn unbounded() -> duration {
+    panic("no stop bound");
+}
+
+supervisor Faulty(label: string) {
+    child only: Flusher { name: label } stop: unbounded();
+}
+
+fn main() {
+    println("constructing");
+    let _faulty = spawn Faulty { label: "faulty".to_upper() };
+    println("unreachable");
+}

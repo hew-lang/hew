@@ -4,6 +4,7 @@ intent = "A Result entry returning Err preserves the authored Display data and e
 source = "cases/entry-result-err.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "held:err\nfailed: too large\n"

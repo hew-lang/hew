@@ -4,6 +4,7 @@ intent = "Copied double-ended cursors keep independent positions and items after
 source = "cases/vector-iteration-next.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "first\nthird\nthird\nsecond\nempty\nempty\nfirst\nsecond\nempty\n"

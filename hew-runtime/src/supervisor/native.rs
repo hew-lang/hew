@@ -178,21 +178,23 @@ impl Drop for NativeInvocation {
 pub(super) unsafe fn discard_native_result(
     sup: *mut HewSupervisor,
     kind: c_int,
+    slot: usize,
     token: HewLocalPidId,
 ) {
     // SAFETY: The invocation transfers one unpublished result into the existing terminal owner joined to its retained parent.
     unsafe {
         if kind == ROLE_KIND_SUPERVISOR {
             retain_nested_completion(sup, token);
-            stop_local_supervisor(token, true);
+            stop_local_supervisor(token);
         } else if let Some(pin) = crate::lifetime::live_actors::pin_actor(token) {
             // The unadopted actor stays runtime-owned: the runtime frees it
             // once the stop below finishes its terminal cleanup.
             if let Some(completion) = pin.actor().native_completion().cloned() {
                 retain_child_completion(sup, completion);
             }
+            // Its stop is bounded by its declaration's `stop:` clause.
             // SAFETY: the pin keeps the actor live across the stop request.
-            actor::hew_actor_stop(pin.as_ptr());
+            child_stop::stop_detached(pin.as_ptr(), child_stop_ns(sup, slot));
         }
     }
 }
@@ -233,6 +235,23 @@ impl HewSupervisorConstruction {
     }
 }
 
+/// Extract a non-empty supervisor type name from a caller-provided C string.
+///
+/// # Safety
+/// When non-null, `name` must point to a valid NUL-terminated C string for
+/// the duration of this call.
+unsafe fn supervisor_type_name(name: *const std::ffi::c_char) -> Option<String> {
+    if name.is_null() {
+        return None;
+    }
+    // SAFETY: forwarded from this helper's contract.
+    unsafe { std::ffi::CStr::from_ptr(name) }
+        .to_str()
+        .ok()
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
 /// Adopt config and copy descriptors without invoking child code.
 ///
 /// # Safety
@@ -250,6 +269,7 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_new(
     pool_count: i64,
     waker: *const HewWaker,
     code_owner: *const hew_cabi::code::HewCodeLeaseSlot,
+    name: *const std::ffi::c_char,
 ) -> *mut HewSupervisorConstruction {
     // SAFETY: The caller transfers config and lends readable descriptors and a retained waker; this operation owns the private parent.
     unsafe {
@@ -314,6 +334,7 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_new(
         }
         // Only the token reaches the program, so a spent root may retire itself.
         (*op.supervisor).token_owned = true;
+        (*op.supervisor).type_name = supervisor_type_name(name);
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
@@ -334,6 +355,7 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_new(
             roster.native_code = Some(op.code.clone());
             if valid_order {
                 pool::register_native_roster(
+                    &(*op.supervisor).book,
                     &mut roster,
                     &op.children,
                     &declarations,
@@ -428,7 +450,7 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_poll(
                 Ok(token) => {
                     let kind = op.children[declaration].role_kind;
                     if cancelled || !pool::adopt_native_child(op.supervisor, slot, kind, token) {
-                        discard_native_result(op.supervisor, kind, token);
+                        discard_native_result(op.supervisor, kind, slot, token);
                         if op.fault.is_null() {
                             op.fault = crate::fault::hew_fault_new(
                                 if cancelled || (*op.supervisor).cancelled.load(Ordering::Acquire) {
@@ -511,7 +533,7 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_take(
                 crate::fault::hew_fault_drop(op_fault);
             }
             if result != HewLocalPidId::INVALID {
-                super::lifecycle::stop_local_supervisor(result, true);
+                super::lifecycle::stop_local_supervisor(result);
                 local_handles::hew_actor_handle_release(result);
             }
             return HewLocalPidId::INVALID;
@@ -562,6 +584,12 @@ impl NativePublication {
         match self {
             Self::Actor { .. } => ROLE_KIND_ACTOR,
             Self::Supervisor { .. } => ROLE_KIND_SUPERVISOR,
+        }
+    }
+
+    fn index(&self) -> usize {
+        match self {
+            Self::Actor { index, .. } | Self::Supervisor { index, .. } => *index,
         }
     }
 
@@ -674,11 +702,16 @@ impl NativePublication {
                     (*child).index_in_parent = *index;
                     roots::hew_shutdown_unregister_supervisor(child);
 
-                    roster.child_supervisors[*index] = child;
-                    roster.child_supervisor_tokens[*index] = token;
+                    let effects = roster.publish_nested(&(*sup).book, *index, child, token);
                     if let Some(spec) = roster.child_supervisor_specs[*index].as_mut() {
                         spec.backoff.published();
                     }
+                    drop(roster);
+                    super::role::apply_effects(
+                        sup,
+                        role_book::Slot::nested(u32::try_from(*index).unwrap_or(u32::MAX)),
+                        effects,
+                    );
                     true
                 }
             }
@@ -741,15 +774,17 @@ impl NativeReconstruction {
         // SAFETY: This execution owner serializes the live invocation frame, state, result and fault slots through final cleanup.
         unsafe {
             loop {
+                // Every role published: a stop that began after the last
+                // publication finds the group restarted.
+                if self.invocation.is_none() && self.next == self.roles.len() {
+                    return Some(true);
+                }
                 if (*sup).cancelled.load(Ordering::Acquire)
                     || !crate::program_end::permits_restart()
                 {
                     return self.drain_cancelled(sup).then_some(false);
                 }
                 if self.invocation.is_none() {
-                    if self.next == self.roles.len() {
-                        return Some(true);
-                    }
                     let Some((publication, callback, config)) =
                         NativePublication::snapshot(sup, self.roles[self.next])
                     else {
@@ -768,7 +803,12 @@ impl NativeReconstruction {
                         if publication.publish(sup, token) {
                             true
                         } else {
-                            discard_native_result(sup, publication.kind(), token);
+                            discard_native_result(
+                                sup,
+                                publication.kind(),
+                                publication.index(),
+                                token,
+                            );
                             false
                         }
                     }
@@ -803,7 +843,9 @@ impl NativeReconstruction {
                 return false;
             };
             match outcome {
-                Ok(token) => discard_native_result(sup, publication.kind(), token),
+                Ok(token) => {
+                    discard_native_result(sup, publication.kind(), publication.index(), token);
+                }
                 Err(fault) => crate::fault::hew_fault_drop(fault),
             }
             self.invocation.take();
@@ -845,6 +887,7 @@ pub(crate) unsafe fn native_spawn_for_test(
             child_count,
             pool_count,
             waker.descriptor(),
+            ptr::null(),
             ptr::null(),
         );
         while hew_supervisor_native_spawn_poll(op, 0) == 0 {
@@ -999,8 +1042,8 @@ mod tests {
             .supervisor();
         // SAFETY: the program's handle value keeps this test's access.
         unsafe { hew_supervisor_stop(supervisor) };
-        // A view projected from the stopped supervisor consumes one value and
-        // is refused.
+        // A pool view projected from a supervisor that holds no pool consumes
+        // one value and is refused; its recorded ends name no pool extent.
         let view_value = local_handles::hew_actor_handle_retain(token);
         let mut fault = ptr::null_mut();
         // SAFETY: the fault slot is writable and empty.
@@ -1188,6 +1231,7 @@ mod tests {
                     0,
                     waker.descriptor(),
                     ptr::null(),
+                    ptr::null(),
                 );
                 assert_eq!(hew_supervisor_native_spawn_poll(op, 0), 0);
                 assert_eq!(destroyed.load(Ordering::Acquire), 0);
@@ -1213,6 +1257,26 @@ mod tests {
                 }
                 assert_eq!(dropped.load(Ordering::Acquire), 1);
             }
+        }
+    }
+
+    /// Wait until `parent`'s group restart has begun constructing.
+    ///
+    /// # Safety
+    ///
+    /// `parent` stays live throughout the wait.
+    unsafe fn wait_for_pending_construction(parent: *mut HewSupervisor) {
+        loop {
+            // SAFETY: forwarded from this function's contract.
+            let constructing = unsafe { &(*parent).roster }
+                .lock_or_recover()
+                .pending_group_restart
+                .as_ref()
+                .is_some_and(|group| group.construction.is_some());
+            if constructing {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
 
@@ -1266,6 +1330,7 @@ mod tests {
                     0,
                     waker.descriptor(),
                     ptr::null(),
+                    ptr::null(),
                 );
                 assert_eq!(hew_supervisor_native_spawn_poll(op, 0), 0);
                 assert_eq!(hew_supervisor_native_spawn_poll(op, 0), 1);
@@ -1286,15 +1351,13 @@ mod tests {
                     ),
                     FaultRuling::ArmedForRestart
                 );
-                assert!((*parent)
-                    .roster
-                    .lock_or_recover()
-                    .pending_group_restart
-                    .as_ref()
-                    .is_some_and(|group| group.construction.is_some()));
+                // The restart constructs once the failed child's stop has
+                // finished on a worker.
+                wait_for_pending_construction(parent);
                 assert_eq!(destroyed.load(Ordering::Acquire), 0);
                 drop(pin);
                 hew_supervisor_stop(parent);
+                crate::supervisor::lifecycle::tests::wait_for_published_stops();
                 assert_eq!(destroyed.load(Ordering::Acquire), 1);
                 assert_eq!(dropped.load(Ordering::Acquire), 1);
             }
@@ -1353,6 +1416,7 @@ mod tests {
                 0,
                 waker.descriptor(),
                 ptr::null(),
+                ptr::null(),
             );
             assert_eq!(hew_supervisor_native_spawn_poll(op, 0), 0);
             assert_eq!(hew_supervisor_native_spawn_poll(op, 0), 1);
@@ -1374,13 +1438,14 @@ mod tests {
                 ),
                 FaultRuling::ArmedForRestart
             );
+            wait_for_pending_construction(parent);
             // Hold the stop between cancelling the constructor and settling
             // the group until the supervisor's own dispatch has ruled on the
             // declined restart. The hook registers nothing on the parent:
             // when the race is lost, another owner may already be freeing it.
             let (ready, restart_waker) = crate::wake::blocking::Readiness::new();
             let restart_waker = Arc::new(restart_waker);
-            (*parent).native_restart_wakers.register(&restart_waker);
+            (*parent).book.register(&restart_waker);
             drop(pin);
             crate::supervisor::teardown::CONSTRUCTION_CANCELLED_HOOK.set(Some(Box::new(
                 move || {
@@ -1400,6 +1465,7 @@ mod tests {
                 },
             )));
             hew_supervisor_stop(parent);
+            crate::supervisor::lifecycle::tests::wait_for_published_stops();
             assert!(!crate::shutdown::is_supervisor_registered_for_test(parent));
             assert_eq!(destroyed.load(Ordering::Acquire), 1);
             assert_eq!(dropped.load(Ordering::Acquire), 1);
@@ -1430,6 +1496,7 @@ mod tests {
                 0,
                 ptr::null(),
                 ptr::null(),
+                ptr::null(),
             )
             .is_null());
             assert_eq!(CONFIG_DROPS.load(Ordering::SeqCst), 1);
@@ -1447,6 +1514,7 @@ mod tests {
                 1,
                 0,
                 waker.descriptor(),
+                ptr::null(),
                 ptr::null(),
             )
             .is_null());
@@ -1509,6 +1577,7 @@ mod tests {
                 -1,
                 waker.descriptor(),
                 ptr::null(),
+                ptr::null(),
             );
             assert!(!op_fail.is_null());
             assert_eq!(hew_supervisor_native_spawn_poll(op_fail, 0), 1);
@@ -1529,6 +1598,7 @@ mod tests {
                 0,
                 0,
                 waker.descriptor(),
+                ptr::null(),
                 ptr::null(),
             );
             assert!(!op_ok.is_null());

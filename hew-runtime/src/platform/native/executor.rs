@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::sync::{Condvar, MutexGuard, OnceLock};
 
 use crate::activation::SchedulerQueueEntry;
-use crate::lifetime::local_handles::{LocalHandles, SupervisorTeardownLease};
+use crate::lifetime::local_handles::LocalHandles;
 use crate::metrics::MetricsState;
 use crate::monitor::MonitorState;
 use crate::runtime_id::RuntimeId;
@@ -48,26 +48,7 @@ impl RuntimeHandle {
     pub(crate) fn as_raw(self) -> *const crate::runtime::RuntimeInner {
         self.0
     }
-
-    /// Enter this handle's runtime on the current thread.
-    ///
-    /// # Safety
-    /// `self` must point to a live [`crate::runtime::RuntimeInner`] for the
-    /// lifetime of the returned guard.
-    #[inline]
-    pub(crate) unsafe fn enter(self) -> RuntimeContextGuard {
-        // SAFETY: forwarded from caller contract.
-        RuntimeContextGuard(unsafe { crate::runtime::enter(&*self.0) })
-    }
 }
-
-pub(crate) struct RuntimeContextGuard(
-    #[expect(
-        dead_code,
-        reason = "guard restores thread-local runtime selection on drop"
-    )]
-    crate::runtime::EnterGuard,
-);
 
 pub(crate) struct ExternalIngressPermit(
     #[expect(
@@ -164,11 +145,6 @@ pub(crate) fn send_abandoned_by_shutdown() -> bool {
 }
 
 #[inline]
-pub(crate) fn shutdown_requested() -> bool {
-    crate::scheduler::shutdown_requested()
-}
-
-#[inline]
 pub(crate) fn actor_progress_available() -> bool {
     crate::scheduler::actor_progress_available()
 }
@@ -191,90 +167,6 @@ pub(crate) fn publish_crash_cleanup_drain_to_signal_handler(active: bool) {
 #[inline]
 pub(crate) fn local_route_slot() -> u16 {
     crate::runtime::rt_current_opt().map_or(0, |rt| rt.node.local_route_slot())
-}
-
-pub(crate) fn spawn_deferred_thread(
-    name: &'static str,
-    work: impl FnOnce() + Send + 'static,
-) -> bool {
-    if let Ok(handle) = std::thread::Builder::new().name(name.into()).spawn(work) {
-        crate::lifetime::live_actors::push_deferred_teardown_thread(handle);
-        true
-    } else {
-        false
-    }
-}
-
-struct DeferredActorBatch(Vec<usize>);
-
-// SAFETY: pointers in `DeferredActorBatch` point to live detached actor allocations
-// whose exclusive cleanup ownership transferred to the background teardown thread.
-unsafe impl Send for DeferredActorBatch {}
-
-#[derive(Clone, Copy)]
-struct DeferredActorFree(*mut crate::actor::HewActor);
-
-// SAFETY: the deferred free thread observes the actor pointer only after the
-// owning dispatch thread requests teardown and returns out of dispatch.
-unsafe impl Send for DeferredActorFree {}
-
-pub(crate) fn defer_actor_free(actors: Vec<*mut crate::actor::HewActor>) {
-    if actors.is_empty() {
-        return;
-    }
-    let batch = DeferredActorBatch(actors.into_iter().map(|ptr| ptr as usize).collect());
-    if !spawn_deferred_thread("deferred-free", move || {
-        for addr in batch.0 {
-            let actor = addr as *mut crate::actor::HewActor;
-            // SAFETY: caller transferred exclusive stopped-actor ownership after
-            // dropping any supervisor reference.
-            unsafe { crate::actor::hew_actor_free(actor) };
-        }
-    }) {
-        eprintln!("hew: warning: failed to spawn deferred-free thread");
-    }
-}
-
-pub(crate) fn defer_single_actor_free(actor: *mut crate::actor::HewActor) -> std::ffi::c_int {
-    let deferred = DeferredActorFree(actor);
-    let spawned = spawn_deferred_thread("deferred-actor-free", move || {
-        let deferred = deferred;
-        // SAFETY: the runtime still owns `actor`; the background thread retries
-        // the same free once the current dispatch unwinds.
-        let rc = unsafe { crate::actor::hew_actor_free(deferred.0) };
-        if rc != 0 {
-            eprintln!("hew: warning: deferred actor free failed with rc={rc}");
-        }
-    });
-    if spawned {
-        0
-    } else {
-        crate::set_last_error("hew_actor_free: failed to spawn deferred free thread");
-        -1
-    }
-}
-
-pub(crate) fn schedule_deferred_supervisor_stop(
-    sup: *mut crate::supervisor::HewSupervisor,
-    teardown: SupervisorTeardownLease,
-    work: impl FnOnce(*mut crate::supervisor::HewSupervisor, SupervisorTeardownLease) + Send + 'static,
-) -> bool {
-    if crate::driver::active() {
-        crate::driver::publish_supervisor_stop(crate::supervisor::QueuedSupervisorStop {
-            supervisor: sup,
-            root_unregistered: false,
-            teardown,
-        });
-        return true;
-    }
-    let sup_addr = sup as usize;
-    let spawned = spawn_deferred_thread("deferred-sup-stop", move || {
-        work(sup_addr as *mut crate::supervisor::HewSupervisor, teardown);
-    });
-    if !spawned {
-        eprintln!("hew: warning: failed to spawn deferred supervisor-stop thread");
-    }
-    spawned
 }
 
 pub(crate) fn output_drainer_running(drain_entry: fn()) -> bool {
@@ -354,15 +246,35 @@ pub(crate) fn program_can_progress() -> bool {
     crate::shutdown::can_progress()
 }
 
+/// Close outside admission before the stop order begins.
+#[inline]
+pub(crate) fn close_stop_admission() {
+    crate::shutdown::close_stop_admission();
+}
+
+/// Whether no spawn or wake is still publishing work.
+#[inline]
+pub(crate) fn program_quiet() -> bool {
+    crate::shutdown::runtime_is_quiet()
+}
+
+/// Grows whenever the program moves: a driver pick, or a turn scheduled,
+/// parked or ended on the worker threads.
+#[inline]
+pub(crate) fn progress_stamp() -> u64 {
+    if crate::driver::active() {
+        crate::driver::steps()
+    } else {
+        crate::shutdown::turns_moved()
+    }
+}
+
 pub(crate) fn running_turns() -> Vec<crate::program_end::RunningTurn> {
     crate::observe::busy_workers()
         .into_iter()
         .map(|busy| crate::program_end::RunningTurn {
             actor_id: busy.actor_id,
-            handler: crate::profiler::actor_registry::handler_name_by_ptr(
-                busy.dispatch,
-                busy.msg_type,
-            ),
+            handler: crate::actor_names::handler_name(busy.dispatch, busy.msg_type),
             place: match busy.worker_id {
                 0 => "the main thread".to_owned(),
                 worker => format!("worker {}", worker - 1),

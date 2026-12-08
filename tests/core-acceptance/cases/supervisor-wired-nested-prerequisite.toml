@@ -4,6 +4,7 @@ intent = "A nested supervisor role is available to dependent init; its exhausted
 source = "cases/supervisor-wired-nested-prerequisite.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "caught nested\nnested recovered\n"

@@ -1,0 +1,71 @@
+// A stop that reaches a supervisor while its group restart is still stopping
+// a sibling waits for that sibling for as long as its `stop:` bound allows,
+// even past the five seconds the supervisor otherwise gives a child to wind
+// down once it is cut short. That holds for an actor sibling and for a nested
+// supervisor whose own child is still busy: each six-second turn finishes
+// within its ten-second bound and answers. Neither restart runs, so both
+// crashes stay unrecovered and the run exits 1. The program runs on the wall
+// clock, which is what that wait is measured on.
+import std.stream;
+
+actor Worker {
+    receive fn hold(started: stream.Sink<i64>, span: duration) -> i64 {
+        started.send(1).expect("the started signal is read");
+        sleep(span);
+        2
+    }
+
+    receive fn fail() {
+        panic("a sibling failed");
+    }
+}
+
+supervisor Patient {
+    strategy: one_for_all;
+    intensity: 5 within 60s;
+
+    child trigger: Worker;
+    child slow: Worker stop: 10s;
+}
+
+supervisor Inner {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+
+    child slow: Worker stop: 10s;
+}
+
+supervisor Nesting {
+    strategy: one_for_all;
+    intensity: 5 within 60s;
+
+    child trigger: Worker;
+    child inner: Inner stop: 10s;
+}
+
+fn answer<E, Req>(result: Result<i64, ActorError<E, Req>>) -> string {
+    match result {
+        .Ok(n) => f"Ok({n})",
+        .Err(ActorError.Dead) => "Dead",
+        .Err(_) => "another error",
+    }
+}
+
+fn main() {
+    let patient = spawn Patient;
+    let nesting = spawn Nesting;
+    let (started, signal): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("signal");
+    let (nested_started, nested_signal): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("signal");
+    let held = fork patient.slow.hold(started, 6s);
+    let nested_held = fork nesting.inner.slow.hold(nested_started, 6s);
+    let _ = signal.recv();
+    let _ = nested_signal.recv();
+    let _ = patient.trigger.fail();
+    let _ = nesting.trigger.fail();
+    stop(patient);
+    stop(nesting);
+    stopped(patient);
+    stopped(nesting);
+    println(f"a sibling stopping: the running turn {answer(await held)}");
+    println(f"a nested supervisor stopping: the running turn {answer(await nested_held)}");
+}

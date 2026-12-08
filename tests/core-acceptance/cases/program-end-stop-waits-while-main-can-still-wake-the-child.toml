@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-stop-waits-while-main-can-still-wake-the-child"
+intent = "A stop whose child main later feeds finishes the turn and its hook."
+source = "cases/program-end-stop-waits-while-main-can-still-wake-the-child.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "got 7\nconsumer stop\nmain after stop\n"
+exit = 0
+reports = ""

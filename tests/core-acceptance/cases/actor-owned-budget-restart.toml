@@ -1,6 +1,6 @@
 [[case]]
 id = "actor-owned-budget-restart"
-intent = "Supervised restart starts a fresh incarnation account after terminal cleanup, under the same max_heap limit."
+intent = "Supervised restart starts a fresh incarnation account after terminal cleanup, and a restarted incarnation is held to a max_heap limit."
 source = "cases/actor-owned-budget-restart.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30

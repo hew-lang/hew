@@ -4,6 +4,7 @@ intent = "A MonitorRef built inside a handler closes at scope exit and the progr
 source = "../vertical-slice/accept/link_monitor_value_monitor.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = ""

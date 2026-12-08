@@ -1029,7 +1029,8 @@ fn remote_monitor_down_on_crash() {
 
 /// The target holds state cleanup until the origin sees the remote stopped
 /// registration. A second call observes the completed actor through the same
-/// authenticated grant, without replacing its original crash with cleanup failure.
+/// authenticated grant. Both return, whether or not cleanup faulted, and the
+/// cleanup fault stays in the target's report beside its original crash.
 fn assert_remote_stopped_crash(fail_close: bool) {
     let scenario = if fail_close {
         "remote_stopped_cleanup_fault"
@@ -1046,7 +1047,7 @@ fn assert_remote_stopped_crash(fail_close: bool) {
             stdout.contains(&format!(
                 "PASS remote_stopped pass={pass} cleanup={fail_close}"
             )),
-            "live and late stopped must distinguish cleanup from original crash:\n{stdout}"
+            "live and late stopped must return:\n{stdout}"
         );
     }
     // The client acknowledges both observations before the origin shuts down.
@@ -1098,7 +1099,7 @@ fn remote_stopped_preserves_original_crash_without_cleanup_failure() {
 }
 
 #[test]
-fn remote_stopped_recovers_secondary_cleanup_fault_live_and_late() {
+fn remote_stopped_returns_over_a_secondary_cleanup_fault_live_and_late() {
     assert_remote_stopped_crash(true);
 }
 

@@ -4,6 +4,7 @@ intent = "Mutually recursive generic enums reset a wrapped argument to a constan
 source = "cases/finite-generic-recursion.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "VALUE\n42\n"

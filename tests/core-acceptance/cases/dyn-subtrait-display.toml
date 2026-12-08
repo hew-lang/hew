@@ -4,6 +4,7 @@ intent = "`dyn` over a user trait that extends `Display` reaches both its own me
 source = "cases/dyn-subtrait-display.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "point at 1\n(1, 2)\npoint at 3 / (3, 4)\n"

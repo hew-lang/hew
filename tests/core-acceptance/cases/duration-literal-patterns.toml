@@ -4,6 +4,7 @@ intent = "A duration literal is a match pattern, alone or in an or-pattern, and 
 source = "cases/duration-literal-patterns.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "brisk\nbrisk\nsteady\nsteady\nother\n"

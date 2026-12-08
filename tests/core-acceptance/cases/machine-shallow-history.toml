@@ -4,6 +4,7 @@ intent = "Shallow history restores immediate child payload after exits, enters n
 source = "cases/machine-shallow-history.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "shallow history values and codecs passed\n"

@@ -431,7 +431,7 @@ pub(crate) fn current_allocations() -> Option<Arc<RcAllocations>> {
             .map(|native| native.cleanup.rc.clone());
     }
     // Independently scheduled scoped tasks retain their creator attribution.
-    let owner = crate::fault::owning_actor_at_spawn();
+    let owner = crate::fault::owning_actor();
     let pin = crate::lifetime::live_actors::pin_incarnation(owner)?;
     pin.actor()
         .native
@@ -1115,14 +1115,14 @@ pub unsafe extern "C" fn hew_rc_release_begin(
 ///
 /// `ptr` must have been returned by [`hew_rc_new`] or [`hew_rc_clone`].
 #[no_mangle]
-pub unsafe extern "C" fn hew_rc_strong_count(ptr: *mut u8) -> usize {
+pub unsafe extern "C" fn hew_rc_strong_count(ptr: *mut u8) -> u64 {
     if ptr.is_null() {
         return 0;
     }
     // SAFETY: caller guarantees ptr is valid.
     let header = unsafe { header_from_data(ptr) };
     // SAFETY: header is valid.
-    unsafe { (*header).strong.get() }
+    u64::try_from(unsafe { (*header).strong.get() }).unwrap_or(u64::MAX)
 }
 
 /// Get the current weak reference count.
@@ -1131,14 +1131,14 @@ pub unsafe extern "C" fn hew_rc_strong_count(ptr: *mut u8) -> usize {
 ///
 /// `ptr` must have been returned by [`hew_rc_new`] or [`hew_rc_clone`].
 #[no_mangle]
-pub unsafe extern "C" fn hew_rc_weak_count(ptr: *mut u8) -> usize {
+pub unsafe extern "C" fn hew_rc_weak_count(ptr: *mut u8) -> u64 {
     if ptr.is_null() {
         return 0;
     }
     // SAFETY: caller guarantees ptr is valid.
     let header = unsafe { header_from_data(ptr) };
     // SAFETY: header is valid.
-    unsafe { (*header).weak.get() }
+    u64::try_from(unsafe { (*header).weak.get() }).unwrap_or(u64::MAX)
 }
 
 /// Get the data pointer from an `Rc`. In the current layout the handle

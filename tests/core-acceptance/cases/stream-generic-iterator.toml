@@ -4,6 +4,8 @@ intent = "Streams satisfy generic Iterator bounds while preserving item order an
 source = "cases/stream-generic-iterator.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
+
 [case.expected]
 stdout = "stream generic iterator passed\n"
 exit = 0

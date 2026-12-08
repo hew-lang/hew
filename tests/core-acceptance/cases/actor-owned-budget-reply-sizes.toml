@@ -1,0 +1,13 @@
+[[case]]
+id = "actor-owned-budget-reply-sizes"
+intent = "Replies of 8, 16 and 24 bytes, from a budgeted or an unbudgeted replier, are each charged to the budgeted receiver, refused one byte short and released; a budgeted replier pays for a reply of each size and is repaid once the receiver has it."
+source = "cases/actor-owned-budget-reply-sizes.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "driver"]
+workers = [2]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "6000\n8 bytes refused: true\n16 bytes refused: true\n24 bytes refused: true\n6000\n6000\n8 bytes between budgets refused: true\n16 bytes between budgets refused: true\n24 bytes between budgets refused: true\n8 bytes refused to the replier: true\n16 bytes refused to the replier: true\n24 bytes refused to the replier: true\n2\n"
+exit = 1

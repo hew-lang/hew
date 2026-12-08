@@ -1,0 +1,67 @@
+// A group restart stops a sibling as its supervisor's own stop does. Without
+// a `stop:` bound the sibling's running turn and the call queued behind it
+// both finish before it stops. Under `stop: 0s` it is terminated at once: the
+// running turn is cancelled and the queued call never runs, so it answers
+// `Restarting`. A turn that outlasts its `stop:` bound is terminated when the
+// bound passes, and the group restart goes on. The trigger fails a fifth of a
+// second into its own turn, long after the main task's call has joined the
+// queue behind the sibling's running turn.
+import std.stream;
+
+actor Worker {
+    receive fn ping() -> i64 {
+        1
+    }
+
+    receive fn hold(started: stream.Sink<i64>, span: duration) -> i64 {
+        started.send(1).expect("the started signal is read");
+        sleep(span);
+        2
+    }
+
+    receive fn fail_later() {
+        sleep(200ms);
+        panic("a sibling failed");
+    }
+}
+
+supervisor Group {
+    strategy: one_for_all;
+    intensity: 5 within 60s;
+
+    child trigger: Worker;
+    child patient: Worker;
+    child prompt: Worker stop: 0s;
+    child bounded: Worker stop: 50ms;
+}
+
+fn answer<E, Req>(result: Result<i64, ActorError<E, Req>>) -> string {
+    match result {
+        .Ok(n) => f"Ok({n})",
+        .Err(ActorError.Dead) => "Dead",
+        .Err(ActorError.Restarting) => "Restarting",
+        .Err(ActorError.Trapped(_)) => "Trapped",
+        .Err(_) => "another error",
+    }
+}
+
+fn sibling(label: string, group: Group, role: Worker, span: duration) {
+    let (started, signal): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("signal");
+    let held = fork role.hold(started, span);
+    let _ = signal.recv();
+    let failing = fork group.trigger.fail_later();
+    let queued = answer(role.ping());
+    let running = answer(await held);
+    let _ = await failing;
+    restarted(role);
+    println(f"{label}: the running turn {running}, the call behind it {queued}, then {answer(role.ping())}");
+}
+
+fn main() {
+    let group = spawn Group;
+    sibling("without a bound", group, group.patient, 1s);
+    sibling("stop: 0s", group, group.prompt, 1s);
+    sibling("past its bound", group, group.bounded, 10s);
+    stop(group);
+    stopped(group);
+}

@@ -4,7 +4,9 @@ intent = "Main can give each actor it publishes during Finish one handler turn."
 source = "cases/program-end-main-first-turn.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
 
 [case.expected]
 stdout = "served\n"
 exit = 0
+reports = ""

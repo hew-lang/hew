@@ -4,6 +4,7 @@ intent = "A native actor without lifecycle hooks turns an unhandled linked EXIT 
 source = "cases/actor-linked-exit-plain.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "unhandled EXIT terminated linked actor\n"

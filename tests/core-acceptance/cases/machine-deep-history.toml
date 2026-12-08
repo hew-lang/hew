@@ -4,6 +4,7 @@ intent = "The history owner retains nested descendant payload after exits, resto
 source = "cases/machine-deep-history.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "deep history values passed\n"

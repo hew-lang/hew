@@ -4,6 +4,7 @@ intent = "Checked builtin signatures support passing, storing and invoking callb
 source = "cases/intrinsic-function-values.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "stored\npassed\n42\nowned\ninferred\nresumed\n"

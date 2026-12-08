@@ -4,6 +4,7 @@ source = "cases/bounded-range-step-fault.hew"
 intent = "A dynamic zero stride faults while constructing even an empty saved range, preserving ordinary owner cleanup."
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "CLOSED\n"

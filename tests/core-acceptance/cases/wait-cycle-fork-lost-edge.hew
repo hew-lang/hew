@@ -1,24 +1,36 @@
-// A real wait cycle beside a second fork: `a` forks a call to `b`, then an
-// unrelated call to `c`, and awaits both; `b` calls back into `a`. Once `c`
+// A real wait cycle through the earlier of two forked calls: `a` forks a call
+// to `b`, then one to `c`, and awaits both; `b` calls back into `a`. Once `c`
 // has answered, `a` can finish its turn only after `b` answers and `b` only
 // after `a` does, so the cycle persists and some member must report it.
 //
-// The case runs on the deterministic driver, where `sleep` advances the
-// virtual clock: `b` calls back once both forked calls are waiting, and `c`
-// answers after that.
+// The pipes fix the order on every schedule: `b` holds its call before the
+// second task makes the one to `c`, and `c` answers only once `b` is calling
+// back. They wake tasks, never `a`'s handler.
+import std.stream;
+
+// Calls `c` once `b` holds its call.
+fn call_c(b_holds: Stream<i64>, c: C, consume began: Sink<i64>, consume gate: Stream<i64>) -> Result<i64, ActorError> {
+    b_holds.recv().expect("b holds its call");
+    c.get(began, gate)
+}
+
 actor A {
     receive fn run(b: B, c: C) -> string {
-        let looped = fork b.call_back(self);
-        let other = fork c.get();
+        let (b_began, b_holds): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("b's pipe");
+        let (c_began, c_holds): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("c's pipe");
+        let (calling, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate pipe");
+        let looped = fork b.call_back(self, b_began, c_holds, calling);
+        let other = fork call_c(b_holds, c, c_began, gate);
         let second = match await other {
             .Ok(v) => f"c={v}",
             .Err(_) => "c failed",
         };
         let first = match await looped {
             .Ok(v) => f"b={v}",
+            .Err(.Trapped(info)) => info.message,
             .Err(_) => "b failed",
         };
-        f"{first} {second}"
+        f"{second} {first}"
     }
 
     receive fn ping() -> i64 {
@@ -27,31 +39,38 @@ actor A {
 }
 
 actor B {
-    receive fn call_back(a: A) -> i64 {
-        sleep(100ms);
+    receive fn call_back(a: A, began: Sink<i64>, c_holds: Stream<i64>, calling: Sink<i64>) -> i64 {
+        began.send(1).expect("the second task waits for the call");
+        c_holds.recv().expect("c holds its call");
+        calling.send(1).expect("c waits for the call back");
         a.ping().expect("a cannot answer while it waits on b")
     }
 }
 
 actor C {
-    receive fn get() -> i64 {
-        sleep(300ms);
+    receive fn get(began: Sink<i64>, gate: Stream<i64>) -> i64 {
+        began.send(1).expect("b waits for the call to begin");
+        gate.recv().expect("b is calling back");
         7
     }
+}
+
+fn reported(message: string) -> bool {
+    message.contains("local actor wait cycle")
 }
 
 fn main() {
     let a = spawn A;
     let b = spawn B;
     let c = spawn C;
-    // Whichever member reports the cycle, `a`'s run fails or reports that
-    // its call to `b` failed.
-    let reported = match a.run(b, c) {
-        .Ok(text) => text == "b failed c=7",
-        .Err(.Trapped(_)) => true,
+    // Whichever member reports the cycle, `a`'s run fails with the report or
+    // answers with the report its call to `b` failed with.
+    let found = match a.run(b, c) {
+        .Ok(text) => text.starts_with("c=7 ") && reported(text),
+        .Err(.Trapped(info)) => reported(info.message),
         .Err(_) => false,
     };
-    if reported {
+    if found {
         println("wait cycle reported");
     } else {
         println("wait cycle missed");

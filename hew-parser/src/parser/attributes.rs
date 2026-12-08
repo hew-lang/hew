@@ -79,7 +79,7 @@ fn legal_positions(name: &str) -> Option<&'static [AttrPosition]> {
         "on" => &[ActorMemberFn],
         "intercept" => &[ActorMemberFn, SupervisorMemberFn],
         "every" => &[ActorReceiveFn],
-        "max_heap" => &[ActorDecl],
+        "max_heap" | "background" => &[ActorDecl],
         "confined" => &[FreeFn, ActorDecl],
         "extern_symbol" => &[ImplMethod, ExternFn],
         "offload" => &[ExternFn],
@@ -109,7 +109,7 @@ impl Parser<'_> {
         quoted_arguments: bool,
     ) {
         let (valid, hint) = match attr.name.as_str() {
-            "test" | "bench" | "real_time" | "offload" | "confined" => {
+            "test" | "bench" | "real_time" | "offload" | "confined" | "background" => {
                 (argument_count == 0, "remove the arguments")
             }
             "ignore" | "should_panic" => (

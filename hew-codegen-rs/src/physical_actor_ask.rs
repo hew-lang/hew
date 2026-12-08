@@ -96,7 +96,13 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .llvm_ctx("inspect completion readiness")?;
         self.builder.position_at_end(pending);
         self.check_actor_wait_cycle(wait_edge, cycle)?;
-        frame.suspend(self.ctx, &self.builder, poll, destroyed)?;
+        frame.suspend(
+            self.ctx,
+            &self.builder,
+            TurnWait::Named(HewTurnWait::Reply),
+            poll,
+            destroyed,
+        )?;
         self.builder.position_at_end(destroyed);
         self.builder
             .build_unconditional_branch(cancelled)

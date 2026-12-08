@@ -4,6 +4,8 @@ intent = "Lazy initialization consumes its captured resource once, caches errors
 source = "cases/lazy-values.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
+
 [case.expected]
 stdout = "unused initializer retained\nclose 1\ninitialize 2\nclose 2\ninitialize error\nclose 3\nlazy values passed\n"
 exit = 0

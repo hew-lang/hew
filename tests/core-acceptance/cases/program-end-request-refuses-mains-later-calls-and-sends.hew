@@ -1,0 +1,19 @@
+actor Late {
+    receive fn note() { println("ran"); }
+    receive fn answer() -> i64 { 3 }
+    #[on(stop)]
+    fn stopped() { println("stopped"); }
+}
+
+fn main() {
+    let late = spawn Late;
+    shutdown();
+    match mailbox(late).note() {
+        .Ok(_) => println("sent"),
+        .Err(refused) => println(f"{refused}"),
+    }
+    match late.answer() {
+        .Ok(_) => println("answered"),
+        .Err(error) => println(f"{error}"),
+    }
+}

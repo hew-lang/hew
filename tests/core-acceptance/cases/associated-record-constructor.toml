@@ -4,6 +4,7 @@ intent = "An associated type projecting to a generic record uses ordinary field 
 source = "cases/associated-record-constructor.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "ready 42\n"

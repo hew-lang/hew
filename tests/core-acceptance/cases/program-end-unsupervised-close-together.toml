@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-unsupervised-close-together"
+intent = "The stop order closes all unsupervised actors before their hooks run, so each session hook's call to the shared logger is refused and the run exits 0."
+source = "cases/program-end-unsupervised-close-together.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "main done\nsession log refused\nsession log refused\nsession log refused\nsession log refused\n"
+exit = 0
+reports = ""

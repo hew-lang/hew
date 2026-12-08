@@ -4,6 +4,7 @@ intent = "A variant written without its payload matches and covers it whatever i
 source = "cases/variant-pattern-payload-forms.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "hop 1 2\nslide 4 3\nstay 0 -1\ntrue false\ntext memo\ntagged todo\nblank -\ntrue false\n"

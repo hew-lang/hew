@@ -141,9 +141,7 @@ fn render_method(
     );
     let lowering = take(&mut fields, "lowering");
     if lowering == "direct" {
-        return Some(render_direct(
-            module, receiver, method, family, authority, fields,
-        ));
+        return Some(render_direct(receiver, method, family, authority, fields));
     }
     assert_eq!(lowering, "actor_ingress");
     let symbol = take(&mut fields, "symbol");
@@ -155,15 +153,16 @@ fn render_method(
     assert_eq!(take(&mut fields, "target"), "native");
     let data = take(&mut fields, "data");
     let close = take(&mut fields, "close");
-    let receiver_kind = match take(&mut fields, "receiver") {
-        "opaque" => format!("K::NamedOpaque({:?})", format!("{module}.{receiver}")),
-        other => panic!("unknown runtime receiver {other}"),
+    let receiver_identity = match (take(&mut fields, "receiver"), module, receiver) {
+        ("opaque", "std.net.tls", "TlsStream") => "crate::KnownDecl::TlsStream",
+        ("opaque", "std.net.websocket", "Conn") => "crate::KnownDecl::WebSocketConnection",
+        (kind, _, _) => panic!("unknown runtime receiver {kind} for {module}.{receiver}"),
     };
     assert!(fields.is_empty(), "unknown runtime fields: {fields:?}");
     let consumes = method.consumes_self || method.params.first().is_some_and(|p| p.is_consume);
     let effect = if consumes { "Move" } else { "Borrow" };
-    let declaration = format!("{module}.{receiver}::{}", method.name);
-    let row = format!("DeclaredRuntimeMethod {{ module: {module:?}, declaration: {declaration:?}, family: RuntimeCallFamily::{family}, data_handler: {data:?}, close_handler: {close:?}, consumes_receiver: {consumes}, row: RuntimeOpRow {{ authority: super::RuntimeAuthority::{authority}, symbol: {symbol:?}, contract: Some(RuntimeSemanticContract {{ arguments: &[A {{ ty: {receiver_kind}, effect: E::{effect} }}, A {{ ty: K::ActorHandle, effect: E::Borrow }}, A {{ ty: K::ConstBytePointer, effect: E::Copy }}, A {{ ty: K::ConstBytePointer, effect: E::Copy }}], result: R::BitCopy(K::I32), failures: &[] }}), staging: RuntimeStaging::Declared, abi_shape: RuntimeCallAbiShape::Other, physical: RuntimePhysicalForm::Direct, c_return: RuntimeCReturn::Storage }} }}");
+    let name = method.name.to_string();
+    let row = format!("DeclaredRuntimeMethod {{ receiver: {receiver_identity}, name: {name:?}, family: RuntimeCallFamily::{family}, data_handler: {data:?}, close_handler: {close:?}, consumes_receiver: {consumes}, row: RuntimeOpRow {{ authority: super::RuntimeAuthority::{authority}, symbol: {symbol:?}, contract: Some(RuntimeSemanticContract {{ arguments: &[A {{ ty: K::NamedOpaque({receiver_identity}), effect: E::{effect} }}, A {{ ty: K::ActorHandle, effect: E::Borrow }}, A {{ ty: K::ConstBytePointer, effect: E::Copy }}, A {{ ty: K::ConstBytePointer, effect: E::Copy }}], result: R::BitCopy(K::I32), failures: &[] }}), staging: RuntimeStaging::Declared, abi_shape: RuntimeCallAbiShape::Other, physical: RuntimePhysicalForm::Direct, c_return: RuntimeCReturn::Storage }} }}");
     let ownership_effect = if consumes { "consume" } else { "borrow" };
     let nominal = format!("{module}.{receiver}");
     let ownership = format!("[[ownership.contracts]]\nsymbol = {symbol:?}\nresult = \"none\"\nparams = [{ownership_effect:?}, \"borrow\", \"borrow\", \"borrow\"]\nresource-param-types = [{nominal:?}, \"\", \"\", \"\"]\nrelease-symbol = \"\"\ndischarge-depth = \"none\"\n\n");
@@ -261,7 +260,6 @@ fn runtime_value_kind(ty: &str) -> &str {
 }
 
 fn render_direct(
-    module: &str,
     receiver: &str,
     method: &FnDecl,
     family: &str,
@@ -325,7 +323,8 @@ fn render_direct(
     };
     let receiver_param = method.params.first().is_some_and(|p| p.is_receiver);
     let logical_params = &params[usize::from(receiver_param)..];
-    let signature_key = format!("{receiver}::{}", method.name);
+    let receiver = scalar_named(receiver);
+    let name = method.name.to_string();
     let logical = logical_params
         .iter()
         .map(|p| format!("super::CanonicalExternTy::{p}"))
@@ -356,7 +355,7 @@ fn render_direct(
         String::new()
     };
     let result_kind = runtime_value_kind(result);
-    let rust = format!("DeclaredDirectRuntimeMethod {{ signature: super::CanonicalStdlibExternSignature {{ module: {module:?}, signature_key: {signature_key:?}, symbol: {symbol:?}, family: Some(RuntimeCallFamily::{family}), params: &[{logical}], result: super::CanonicalExternTy::{result} }}, params: &[{physical}], target: DeclaredRuntimeTarget::Native, row: RuntimeOpRow {{ authority: super::RuntimeAuthority::{authority}, symbol: {symbol:?}, contract: Some(RuntimeSemanticContract {{ arguments: &[{arguments}], result: R::BitCopy(K::{result_kind}), failures: &[] }}), staging: RuntimeStaging::Declared, abi_shape: RuntimeCallAbiShape::Other, physical: RuntimePhysicalForm::Direct, c_return: RuntimeCReturn::{c_return} }} }}");
+    let rust = format!("DeclaredDirectRuntimeMethod {{ signature: super::CanonicalStdlibExternSignature {{ receiver: super::CanonicalExternTy::{receiver}, has_receiver: {receiver_param}, name: {name:?}, symbol: {symbol:?}, family: RuntimeCallFamily::{family}, params: &[{logical}], result: super::CanonicalExternTy::{result} }}, params: &[{physical}], target: DeclaredRuntimeTarget::Native, row: RuntimeOpRow {{ authority: super::RuntimeAuthority::{authority}, symbol: {symbol:?}, contract: Some(RuntimeSemanticContract {{ arguments: &[{arguments}], result: R::BitCopy(K::{result_kind}), failures: &[] }}), staging: RuntimeStaging::Declared, abi_shape: RuntimeCallAbiShape::Other, physical: RuntimePhysicalForm::Direct, c_return: RuntimeCReturn::{c_return} }} }}");
     (
         family.to_ascii_uppercase(),
         GeneratedMethod {

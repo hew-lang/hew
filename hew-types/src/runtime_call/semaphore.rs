@@ -1,10 +1,9 @@
 //! The existing standard-library semaphore waits are owned suspension points.
 
 use super::{
-    RuntimeArgumentContract, RuntimeArgumentEffect, RuntimeCallFamily, RuntimeResultEffect,
-    RuntimeSemanticContract, RuntimeValueKind,
+    RuntimeArgumentContract, RuntimeArgumentEffect, RuntimeResultEffect, RuntimeSemanticContract,
+    RuntimeValueKind,
 };
-use crate::ResolvedTy;
 use serde::{Deserialize, Serialize};
 use strum::EnumIter;
 
@@ -41,7 +40,7 @@ impl SemaphoreOp {
     #[must_use]
     pub const fn contract(self) -> RuntimeSemanticContract {
         const HANDLE: RuntimeArgumentContract = RuntimeArgumentContract {
-            ty: RuntimeValueKind::NominalArgument("std.semaphore.SemaphoreHandle"),
+            ty: RuntimeValueKind::NominalArgument(crate::KnownDecl::SemaphoreHandle),
             effect: RuntimeArgumentEffect::Borrow,
         };
         RuntimeSemanticContract {
@@ -61,33 +60,5 @@ impl SemaphoreOp {
             },
             failures: &[],
         }
-    }
-}
-
-impl RuntimeCallFamily {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "each part of the extern declaration is matched independently"
-    )]
-    #[must_use]
-    pub fn matches_semaphore_extern(
-        self,
-        defs: &crate::DefTable,
-        module: &str,
-        declaration: &str,
-        symbol: &str,
-        params: &[ResolvedTy],
-        result: &ResolvedTy,
-        consuming: &[bool],
-    ) -> bool {
-        let Self::Semaphore(operation) = self else {
-            return false;
-        };
-        module == "std.semaphore"
-            && declaration == format!("{module}.{}", operation.c_symbol())
-            && symbol == operation.c_symbol()
-            && consuming.len() == params.len()
-            && consuming.iter().all(|consume| !consume)
-            && operation.contract().matches_signature(defs, params, result)
     }
 }

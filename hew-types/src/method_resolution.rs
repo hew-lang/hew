@@ -7,7 +7,6 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::builtin_names::{builtin_named_kind, builtin_type_def as builtin_named_type_def};
-use crate::check::dispatch_table::MethodSelection;
 #[cfg(test)]
 use crate::check::TypeDefKind;
 use crate::check::{FnSig, FnSigView, ReceiverObligation, TypeDef};
@@ -192,16 +191,15 @@ pub fn lookup_named_method_sig(
     let instance = ResolvedTy::from_ty(&receiver)
         .ok()
         .and_then(|ty| ty.impl_receiver_instance());
-    let declaration = match fn_sigs.dispatch.select(head, instance.as_ref(), name) {
-        MethodSelection::Unique(_, method) => method,
-        MethodSelection::Ambiguous(_) => return None,
-        MethodSelection::Missing => {
+    let declaration = fn_sigs
+        .dispatch
+        .inherent_method(head, instance.as_ref(), name)
+        .or_else(|| {
             let owner = head.declaration(defs)?.declaration();
             MEMBER_METHOD_KINDS
                 .into_iter()
-                .find_map(|kind| defs.member_of_kind(owner, name, kind))?
-        }
-    };
+                .find_map(|kind| defs.member_of_kind(owner, name, kind))
+        })?;
     let sig = fn_sigs.of(declaration)?;
     let type_params = user.map_or(&sig.type_params, |td| &td.type_params);
     Some(instantiate_named_method_sig(

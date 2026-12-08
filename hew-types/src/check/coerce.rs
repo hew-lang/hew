@@ -881,22 +881,42 @@ impl Checker {
         }
         // How the concrete type satisfies each bound. Bail if any bound is
         // unsatisfied or not object-safe.
-        let mut structural_by_bound = Vec::with_capacity(traits.len());
         for bound in traits {
-            let structural = self.validate_dyn_trait_bound(bound, concrete_type, span)?;
-            structural_by_bound.push(structural);
+            self.validate_dyn_trait_bound(bound, concrete_type, span)?;
         }
 
-        // The fillers feed the slot-effect obligations; lowering reaches the
-        // same declarations through the layout and the impl index.
+        // Fill the slot-effect obligations with the same concrete selections
+        // that SIR queries when it builds a vtable.
+        let layout = self.dyn_layout(traits, span)?;
         let mut fillers = Vec::new();
-        for slot in self.dyn_layout(traits, span)? {
-            let impl_method = if structural_by_bound[slot.bound] {
-                self.inherent_impl_method_declaration(concrete_type, &slot.method_name)
-            } else {
-                self.trait_impl_method_declaration(concrete_type, slot.trait_id, &slot.method_name)
-            };
-            fillers.extend(impl_method.map(|impl_method| (slot.method, impl_method)));
+        if let Ok(receiver) = ResolvedTy::from_ty(&self.normalize_preserving_aliases(concrete_type))
+        {
+            for slot in layout {
+                let written = TraitRef::from_object_bound(&traits[slot.bound])?;
+                let Some(application) = self
+                    .applied_trait_closure(&written, Some(concrete_type))
+                    .into_iter()
+                    .find(|application| application.trait_id == slot.declaring_trait)
+                else {
+                    continue;
+                };
+                let Some(trait_args) = application
+                    .args
+                    .iter()
+                    .map(|ty| ResolvedTy::from_ty(&self.normalize_for_use(ty)).ok())
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    continue;
+                };
+                if let Some(selection) = self.select_trait_method(
+                    slot.declaring_trait,
+                    slot.method,
+                    &receiver,
+                    &trait_args,
+                ) {
+                    fillers.push((slot.method, selection.declaration));
+                }
+            }
         }
         self.record_dyn_slot_obligations(traits, &fillers, concrete_type, span);
         let target = self.dyn_coercion_target(traits, span)?;

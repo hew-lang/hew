@@ -75,9 +75,6 @@ pub struct HirModule {
     /// by its canonical type: the one slot list dispatch and tables read.
     pub trait_object_layouts:
         Arc<std::collections::BTreeMap<ResolvedTy, hew_types::TraitObjectLayout>>,
-    /// The checker's structural trait satisfactions; the impl index files
-    /// each where no nominal impl provides the method.
-    pub structural_witnesses: Vec<hew_types::StructuralWitness>,
     /// Per-named-type classification table populated during HIR lowering from
     /// each `Item::TypeDecl` carrying a user marker and from compiler-known
     /// substrate registrations.
@@ -309,16 +306,6 @@ pub struct HirImplBlock {
     /// Outer type parameters on the impl, e.g. `["T"]` for
     /// `impl<T> Iterator for VecIter<T>`.
     pub type_params: Vec<hew_types::ParamHead>,
-    /// The impl target's type arguments as written: `[T]` for
-    /// `impl<T> Iterator for VecIter<T>`, `[ResolvedTy::I64]` for the concrete
-    /// specialisation `impl Describe for Wrapper<i64>`. A concrete
-    /// specialisation keys the dispatch index and method symbol on them, so
-    /// `Wrapper<i64>` and `Wrapper<string>` stay distinct; a generic impl
-    /// binds its parameters by matching them against the concrete `Self`.
-    pub self_type_args: Vec<ResolvedTy>,
-    /// The implemented trait's arguments as written (`Low` in
-    /// `impl From<Low> for Wrapped`), possibly naming `type_params`.
-    pub trait_args: Vec<ResolvedTy>,
     /// Associated-type bindings declared on the impl
     /// (e.g. `type Item = T;` → `("Item", ResolvedTy::TypeParam("T"))`).
     pub type_aliases: Vec<(String, ResolvedTy)>,
@@ -329,24 +316,12 @@ pub struct HirImplBlock {
     /// `method_item_ids`. For an inline supertrait method in `impl Sub for T`,
     /// this records the supertrait that declared the method, not `Sub`.
     pub method_declaring_traits: Vec<String>,
-    /// Checker-published declaring-trait identities, parallel to
-    /// `method_declaring_traits`. An absent identity is never reconstructed
-    /// from the diagnostic spelling and is excluded from static dispatch.
-    pub method_declaring_trait_ids: Vec<Option<hew_types::DefId>>,
-    /// Checker-published trait-method declaration identities, parallel to
-    /// `method_names`. This is the identity selected by a
-    /// `CallTarget::StaticTraitMethod`, so it keys the static impl registry.
-    /// It is deliberately distinct from the implementation declaration ID
-    /// below: an implementation of `Render::render` is not the declaration
-    /// `Render::render` itself.
-    pub method_trait_method_ids: Vec<Option<hew_types::DefId>>,
     /// Checker-published implementation-method declaration identities,
     /// parallel to `method_names`. Direct `CallTarget::ImplMethod` calls use
     /// this identity to project to the emitted impl-method symbol.
     pub method_ids: Vec<Option<hew_types::DefId>>,
     /// Exact HIR item identities of the emitted impl-method bodies, parallel
-    /// to `method_names`. Static trait dispatch uses this to enter the same
-    /// caller/callee ownership-summary protocol as an ordinary direct call.
+    /// to `method_names`.
     pub method_item_ids: Vec<ItemId>,
     pub span: hew_parser::ast::Span,
 }
@@ -1863,19 +1838,12 @@ pub enum HirExprKind {
     /// The checker owns capture legality and records binding-accurate capture
     /// facts keyed by the closure literal span. HIR lowers those facts into a
     /// resolved capture ledger with HIR binding ids and fully-resolved field
-    /// types so MIR can materialise a concrete environment record rather than
-    /// rediscovering captures from expression shape.
+    /// types so SIR can materialize a concrete environment record.
     Closure {
         params: Vec<HirBinding>,
         ret_ty: ResolvedTy,
         body: Box<HirExpr>,
         captures: Vec<HirClosureCapture>,
-        /// Conservative escape classification recorded by the checker's
-        /// `closure_escape_facts` side-table. Consumed by MIR's
-        /// `ClosureEnvLayout::allocation_strategy` to dispatch between
-        /// stack-allocated (`Local`), heap-boxed (`Escapes`), and
-        /// scope-owned (`Forked`) environment storage.
-        escape_kind: hew_types::ClosureEscapeKind,
     },
     /// `gen { ... }` generator literal.
     ///

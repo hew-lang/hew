@@ -817,10 +817,11 @@ impl Checker {
                 self.type_def_spans
                     .entry(qualified_type)
                     .or_insert_with(|| span.clone());
-                if !tr.visibility.is_pub() {
-                    continue;
-                }
-                if !self.register_type_namespace_name(Some(module_full_path), tr.name, span) {
+                // Private traits still supply slots for the methods on their
+                // receiver's public API. Only public traits claim an import name.
+                if tr.visibility.is_pub()
+                    && !self.register_type_namespace_name(Some(module_full_path), tr.name, span)
+                {
                     continue;
                 }
                 let info = self.trait_shell_from_decl(
@@ -999,9 +1000,6 @@ impl Checker {
                     self.record_module_type_export(module_full_path, &event_name);
                 }
                 Item::Trait(tr) => {
-                    if !tr.visibility.is_pub() {
-                        continue;
-                    }
                     let qualified = format!("{module_full_path}.{}", tr.name);
                     if let Some(trait_id) = self.lookup_declaration(&qualified) {
                         let saved_importer_module =
@@ -1567,9 +1565,6 @@ impl Checker {
                 self.type_def_spans
                     .entry(qualified_trait.clone())
                     .or_insert_with(|| span.clone());
-                if !tr.visibility.is_pub() {
-                    continue;
-                }
                 let saved_importer_module =
                     self.current_module.replace(module_full_path.to_string());
                 self.current_module_idx = declaring_file_idx;
@@ -1929,9 +1924,6 @@ impl Checker {
                     }
                 }
                 Item::Trait(tr) => {
-                    if !tr.visibility.is_pub() {
-                        continue;
-                    }
                     let qualified = format!("{module_full_path}.{}", tr.name);
                     if let Some(trait_id) = self.lookup_declaration(&qualified) {
                         let saved_importer_module =
@@ -1948,6 +1940,9 @@ impl Checker {
                         self.exit_primary_sig_scope(trait_scope);
                         self.current_module = saved_importer_module;
                         self.current_module_idx = importer_file_idx;
+                    }
+                    if !tr.visibility.is_pub() {
+                        continue;
                     }
                     let import_binding = if Self::should_import_name(tr.name.name.as_str(), spec) {
                         let binding_name = Self::resolve_import_name(spec, tr.name.name.as_str())

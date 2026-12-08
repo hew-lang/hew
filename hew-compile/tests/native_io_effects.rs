@@ -1,8 +1,11 @@
 use std::path::Path;
 
-use hew_compile::{run_file_frontend_to_typecheck, FrontendDiagnosticKind, FrontendOptions};
+use hew_compile::{
+    run_file_frontend_to_typecheck, FrontendDiagnosticKind, FrontendOptions, Session,
+};
+use hew_sir::{SemTerminator, SuspendKind};
 use hew_types::check::effects::SuspensionEffect;
-use hew_types::runtime_call::AsyncIoOp;
+use hew_types::runtime_call::{AsyncIoOp, SemaphoreOp};
 use hew_types::{CallTarget, RuntimeCallFamily};
 
 const SOURCE: &str = r#"
@@ -93,4 +96,62 @@ fn canonical_io_wrappers_propagate_checked_native_operation_effects() {
         }),
         "missing redundant await refusal: {diagnostics:#?}"
     );
+}
+
+#[test]
+fn http_accept_and_semaphore_calls_lower_to_resumable_operations() {
+    let directory = tempfile::tempdir().unwrap();
+    let input = directory.path().join("main.hew");
+    std::fs::write(
+        &input,
+        r"
+import std.net.http.server as http;
+import std.semaphore;
+
+pub fn accept(server: http.Server) {
+    let _ = server.accept();
+}
+
+pub fn acquire(sem: semaphore.Semaphore) -> bool {
+    sem.acquire();
+    sem.acquire_timeout(1ms)
+}
+
+fn main() {}
+",
+    )
+    .unwrap();
+    let options = FrontendOptions {
+        module_search_paths: Some(vec![Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .to_path_buf()]),
+        project_dir: Some(directory.path().to_path_buf()),
+        ..FrontendOptions::default()
+    };
+    let state = run_file_frontend_to_typecheck(input.to_str().unwrap(), &options)
+        .unwrap_or_else(|error| panic!("{error:#?}"));
+    let output = state.typecheck_result.tco.expect("checked source output");
+    let lowered = Session::from_frontend_options(&options)
+        .lower_program(&state.program, &output)
+        .unwrap_or_else(|error| panic!("{error:#?}"));
+    let suspends = |expected| {
+        lowered.semantics().module.functions.iter().any(|function| {
+            function.blocks.iter().any(|block|
+                matches!(block.terminator, SemTerminator::Suspend { kind, .. } if kind == expected))
+        })
+    };
+    for kind in [
+        SuspendKind::NativeIo {
+            operation: AsyncIoOp::HttpAccept,
+        },
+        SuspendKind::SemaphoreAcquire {
+            operation: SemaphoreOp::Acquire,
+        },
+        SuspendKind::SemaphoreAcquire {
+            operation: SemaphoreOp::AcquireTimeout,
+        },
+    ] {
+        assert!(suspends(kind), "missing SIR suspension {kind:?}");
+    }
 }

@@ -24,8 +24,8 @@ use hew_types::env::TypeBindingId;
 use hew_types::BuiltinType;
 use hew_types::{
     ActorMethodKind, ActorStateGuard, AssignTargetKind, CallTarget, ChildSlot, ClosureCaptureFact,
-    ClosureEscapeFact, Codec, ExecutionContextReader, MethodCallReceiverKind, MethodCallRewrite,
-    PatternKind, RcIntrinsicOp, ResolvedTraitBound, ResolvedTy, SpanKey, Ty, TypeCheckOutput,
+    Codec, ExecutionContextReader, MethodCallReceiverKind, MethodCallRewrite, PatternKind,
+    RcIntrinsicOp, ResolvedTraitBound, ResolvedTy, SpanKey, Ty, TypeCheckOutput,
     UserComparisonDispatch,
 };
 
@@ -193,22 +193,6 @@ fn literal_to_hir(lit: &Literal) -> (HirLiteral, ResolvedTy) {
         Literal::Char(value) => (HirLiteral::Char(*value), ResolvedTy::Char),
         Literal::Duration(value) => (HirLiteral::Duration(*value), ResolvedTy::Duration),
     }
-}
-
-#[derive(Debug, Clone)]
-enum ForIterNextCall {
-    /// A checker-selected ordinary iterator call.
-    Checked(Box<hew_types::CheckedForMethod>),
-    /// `for x in stream` over `Stream<T>` — each iteration borrows the
-    /// stream binding and emits the layout-witness runtime recv call
-    /// (`hew_stream_next_layout`), reusing MIR's existing
-    /// `Terminator::SuspendingStreamNext` flip.
-    StreamRecv,
-    /// `for x in <generator>` — each iteration consumes one value via the
-    /// generator `.next()` consumption seam (`HirExprKind::GeneratorNext`).
-    /// The generator handle is the loop's `__hew_for_iter_*` binding; it is
-    /// borrowed by each `.next()` and freed by its scope-exit drop on loop exit.
-    Generator,
 }
 
 fn literal_match_supported(lit: &HirLiteral, ty: &ResolvedTy) -> bool {
@@ -887,12 +871,6 @@ struct LowerCtx<'checked> {
     closure_capture_facts: HashMap<SpanKey, Vec<ClosureCaptureFact>>,
     generator_capture_facts: HashMap<hew_types::ty::EffectBody, Vec<ClosureCaptureFact>>,
     resolved_binding_types: HashMap<TypeBindingId, ResolvedTy>,
-    /// Checker-authoritative escape classification keyed by closure literal
-    /// span (the checker's `closure_escape_facts`). HIR threads this fact into
-    /// `HirExprKind::Closure::escape_kind` so MIR's
-    /// `ClosureEnvLayout::allocation_strategy` can dispatch between
-    /// `Local`/`Forked`/`Escapes` storage without re-deriving classification.
-    closure_escape_facts: HashMap<SpanKey, ClosureEscapeFact>,
     /// Stack of checker-inferred generator Yield parameters while lowering
     /// nested `gen {}` bodies. `Expr::Yield` consumes the innermost entry.
     generator_yield_tys: Vec<ResolvedTy>,
@@ -929,8 +907,6 @@ struct LowerCtx<'checked> {
     actor_deferred_field_decls: HashSet<SpanKey>,
     /// Assignment target spans that are a deferred field's first store (D447).
     first_stores: HashSet<SpanKey>,
-    /// Iterable spans of `for` loops the checker admitted in borrow mode (D432).
-    borrowed_element_for_loops: HashSet<SpanKey>,
     for_loop_plans: HashMap<SpanKey, hew_types::CheckedForLoop>,
     /// `xs[i]` spans the checker admitted as a borrowed element read (D432).
     borrowed_element_index_reads: HashSet<SpanKey>,

@@ -12,13 +12,7 @@ impl Checker {
         span: &Span,
     ) -> Option<Ty> {
         let receiver = &self.method_receiver_type(receiver, "at", span);
-        let (head, instance) = self.dispatch_receiver(receiver)?;
-        let declaration = match self.dispatch.select_trait(
-            head,
-            instance.as_ref(),
-            trait_id,
-            crate::Symbol::intern("at"),
-        ) {
+        let declaration = match self.select_trait_method_by_name(receiver, trait_id, "at") {
             super::super::dispatch_table::MethodSelection::Unique(_, declaration) => declaration,
             super::super::dispatch_table::MethodSelection::Ambiguous(traits) => {
                 self.synthesize(&index.0, &index.1);

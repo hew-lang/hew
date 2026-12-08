@@ -2229,7 +2229,13 @@ impl Checker {
                             self.record_value_transfer(&receiver.0, &receiver.1);
                         }
                     }
-                    self.record_handle_method_call_rewrite_if_any(&resolved, method, args, span);
+                    self.record_handle_method_call_rewrite_if_any(
+                        &resolved,
+                        method,
+                        selected_def,
+                        args,
+                        span,
+                    );
                     self.record_named_extern_symbol_rewrite_if_any(
                         &canonical_receiver_name,
                         type_args,

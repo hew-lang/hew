@@ -1750,15 +1750,10 @@ fn builtin_lowering_gates_use_discriminants_not_type_spellings() {
 fn missing_closure_facts_fail_closed() {
     enum MissingFact {
         ExprType,
-        EscapeFacts,
         CaptureFacts,
     }
 
-    for missing in [
-        MissingFact::ExprType,
-        MissingFact::EscapeFacts,
-        MissingFact::CaptureFacts,
-    ] {
+    for missing in [MissingFact::ExprType, MissingFact::CaptureFacts] {
         let (program, mut tco, _) =
             parse_typecheck_and_lower("fn main() { let k: i32 = 2; let f = |n: i32| n + k; }");
         assert!(
@@ -1770,7 +1765,6 @@ fn missing_closure_facts_fail_closed() {
                 tco.expr_types
                     .retain(|key, _| !tco.closure_capture_facts.contains_key(key));
             }
-            MissingFact::EscapeFacts => tco.closure_escape_facts.clear(),
             MissingFact::CaptureFacts => tco.closure_capture_facts.clear(),
         }
         let lowered = lower_program(&program, &tco, &ResolutionCtx, TargetArch::host());

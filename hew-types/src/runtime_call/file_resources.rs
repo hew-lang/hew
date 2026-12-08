@@ -1,8 +1,8 @@
 //! Synchronous file-read operations over the existing runtime owners.
 
 use crate::runtime_call::{
-    runtime_semantic_contract, RuntimeArgumentContract, RuntimeArgumentEffect, RuntimeCallFamily,
-    RuntimeResultEffect, RuntimeSemanticContract, RuntimeValueKind,
+    runtime_semantic_contract, RuntimeArgumentContract, RuntimeArgumentEffect, RuntimeResultEffect,
+    RuntimeSemanticContract, RuntimeValueKind,
 };
 use crate::{BuiltinType, ResolvedTy};
 use serde::{Deserialize, Serialize};
@@ -24,10 +24,7 @@ impl FileReadHandleKind {
     pub fn matches(self, ty: &ResolvedTy) -> bool {
         match (self, ty) {
             (Self::Nominal, ResolvedTy::Named { head, args, .. }) => {
-                crate::ffi_contracts::extern_owned_resource_result(FileReadOp::Open.c_symbol())
-                    .is_some_and(|contract| {
-                        head.registry_key() == contract.resource_type && args.is_empty()
-                    })
+                *head == crate::KnownDecl::FileReadStream.head() && args.is_empty()
             }
             (
                 Self::Stream,
@@ -150,173 +147,33 @@ impl FileReadOp {
     }
 }
 
-impl RuntimeCallFamily {
-    /// Admit file operations only through their exact shipped source declaration.
-    /// The checker separately proves the module's canonical source provenance.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "each part of the extern declaration is matched independently"
-    )]
-    #[must_use]
-    pub fn matches_file_read_extern(
-        self,
-        defs: &crate::DefTable,
-        module: &str,
-        declaration: &str,
-        symbol: &str,
-        params: &[ResolvedTy],
-        result: &ResolvedTy,
-        consuming: &[bool],
-    ) -> bool {
-        let owner_matches = match self {
-            Self::FileRead(
-                FileReadOp::Open | FileReadOp::IsValid | FileReadOp::Collect | FileReadOp::Close,
-            ) => module == "std.fs",
-            Self::FileRead(FileReadOp::StreamIsValid) | Self::StreamClose => module == "std.stream",
-            Self::FileRead(
-                FileReadOp::HasError
-                | FileReadOp::LastErrorKind
-                | FileReadOp::LastErrno
-                | FileReadOp::LastError
-                | FileReadOp::ErrnoKind,
-            ) => matches!(module, "std.fs" | "std.io" | "std.stream" | "std.net"),
-            _ => false,
-        };
-        owner_matches
-            && symbol == self.c_symbol()
-            && declaration == format!("{module}.{symbol}")
-            && self.semantic_contract().is_some_and(|contract| {
-                contract.matches_signature(defs, params, result)
-                    && consuming.len() == contract.arguments.len()
-                    && consuming
-                        .iter()
-                        .zip(contract.arguments)
-                        .all(|(consume, argument)| {
-                            *consume == (argument.effect == RuntimeArgumentEffect::Move)
-                        })
-            })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::RuntimeCallFamily;
 
     #[test]
-    fn file_resource_extern_authority_requires_the_exact_owner_and_transfer_signature() {
+    fn a_file_read_close_requires_the_canonical_owner_and_consumes_it() {
+        let close = RuntimeCallFamily::FileRead(FileReadOp::Close);
+        let defs = crate::DefTable::new();
         let owner = ResolvedTy::opaque_for_test("std.fs.FileReadStream", vec![]);
-        let family = RuntimeCallFamily::FileRead(FileReadOp::Close);
-        assert!(family.matches_file_read_extern(
-            &crate::DefTable::new(),
-            "std.fs",
-            "std.fs.hew_file_read_stream_close",
-            family.c_symbol(),
-            std::slice::from_ref(&owner),
-            &ResolvedTy::Unit,
-            &[true]
-        ));
-        assert!(!family.matches_file_read_extern(
-            &crate::DefTable::new(),
-            "std.fs",
-            "other.hew_file_read_stream_close",
-            family.c_symbol(),
-            std::slice::from_ref(&owner),
-            &ResolvedTy::Unit,
-            &[true]
-        ));
-        assert!(!family.matches_file_read_extern(
-            &crate::DefTable::new(),
-            "std.fs",
-            "std.fs.hew_file_read_stream_close",
-            family.c_symbol(),
-            std::slice::from_ref(&owner),
-            &ResolvedTy::Unit,
-            &[false]
-        ));
-        assert!(!family.matches_file_read_extern(
-            &crate::DefTable::new(),
-            "std.fs",
-            "std.fs.hew_file_read_stream_close",
-            family.c_symbol(),
-            &[ResolvedTy::String],
-            &ResolvedTy::Unit,
-            &[true]
-        ));
-        let valid = RuntimeCallFamily::FileRead(FileReadOp::IsValid);
-        assert!(valid.matches_file_read_extern(
-            &crate::DefTable::new(),
-            "std.fs",
-            "std.fs.hew_file_read_stream_is_valid",
-            valid.c_symbol(),
-            std::slice::from_ref(&owner),
-            &ResolvedTy::Bool,
-            &[false]
-        ));
-        assert!(!valid.matches_file_read_extern(
-            &crate::DefTable::new(),
-            "std.fs",
-            "std.fs.hew_file_read_stream_is_valid",
-            valid.c_symbol(),
-            &[owner],
-            &ResolvedTy::I32,
-            &[false]
-        ));
-    }
-
-    #[test]
-    fn errno_kind_extern_authority_requires_exact_signature_and_std_module() {
-        let errno_kind = RuntimeCallFamily::FileRead(FileReadOp::ErrnoKind);
-        assert_eq!(
-            FileReadOp::ErrnoKind.authority(),
-            crate::runtime_call::RuntimeAuthority::Value
+        let same_spelling = ResolvedTy::named_opaque(
+            crate::NominalHead::new(
+                crate::NominalId::for_test("user.FileReadStream"),
+                "std.fs.FileReadStream",
+            ),
+            vec![],
         );
-        for module in ["std.fs", "std.net"] {
-            let declaration = format!("{module}.hew_errno_kind");
-            assert!(errno_kind.matches_file_read_extern(
-                &crate::DefTable::new(),
-                module,
-                &declaration,
-                errno_kind.c_symbol(),
-                &[ResolvedTy::I32],
-                &ResolvedTy::I32,
-                &[false],
-            ));
-        }
-        assert!(!errno_kind.matches_file_read_extern(
-            &crate::DefTable::new(),
-            "application",
-            "application.hew_errno_kind",
-            errno_kind.c_symbol(),
-            &[ResolvedTy::I32],
-            &ResolvedTy::I32,
-            &[false],
-        ));
-        assert!(!errno_kind.matches_file_read_extern(
-            &crate::DefTable::new(),
-            "std.fs",
-            "std.fs.hew_errno_kind",
-            errno_kind.c_symbol(),
-            &[ResolvedTy::I32],
-            &ResolvedTy::I32,
-            &[true],
-        ));
-        assert!(!errno_kind.matches_file_read_extern(
-            &crate::DefTable::new(),
-            "std.fs",
-            "std.fs.hew_errno_kind",
-            errno_kind.c_symbol(),
-            &[ResolvedTy::I64],
-            &ResolvedTy::I32,
-            &[false],
-        ));
-        assert!(!errno_kind.matches_file_read_extern(
-            &crate::DefTable::new(),
-            "std.fs",
-            "std.fs.hew_errno_kind",
-            errno_kind.c_symbol(),
-            &[ResolvedTy::I32],
-            &ResolvedTy::I64,
-            &[false],
-        ));
+        let accepts = |argument: &ResolvedTy, consuming| {
+            close.matches_source_extern_signature(
+                &defs,
+                std::slice::from_ref(argument),
+                &ResolvedTy::Unit,
+                &[consuming],
+            )
+        };
+        assert!(accepts(&owner, true));
+        assert!(!accepts(&owner, false));
+        assert!(!accepts(&same_spelling, true));
     }
 }

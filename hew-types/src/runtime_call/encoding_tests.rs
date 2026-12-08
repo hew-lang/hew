@@ -57,19 +57,14 @@ fn source_signature(
 }
 
 #[test]
-fn every_encoding_extern_checks_its_complete_source_abi_and_identity() {
+fn every_encoding_extern_checks_its_complete_source_abi() {
     for format in EncodingFormat::iter() {
         for op in EncodingOp::iter().filter(|op| op.supported(format)) {
             let family = RuntimeCallFamily::Encoding { format, op };
-            let symbol = family.c_symbol();
-            let declaration = format!("{}.{}", format.module(), symbol);
             let (params, result, consuming) = source_signature(op, &value(format));
             let admits = |params: &[ResolvedTy], result: &ResolvedTy, consuming: &[bool]| {
-                family.matches_encoding_extern(
+                family.matches_source_extern_signature(
                     &crate::DefTable::new(),
-                    format.module(),
-                    &declaration,
-                    symbol,
                     params,
                     result,
                     consuming,
@@ -100,33 +95,6 @@ fn every_encoding_extern_checks_its_complete_source_abi_and_identity() {
                     "wrong ownership {index}: {family:?}"
                 );
             }
-            assert!(!family.matches_encoding_extern(
-                &crate::DefTable::new(),
-                "user.json",
-                &declaration,
-                symbol,
-                &params,
-                &result,
-                &consuming
-            ));
-            assert!(!family.matches_encoding_extern(
-                &crate::DefTable::new(),
-                format.module(),
-                symbol,
-                symbol,
-                &params,
-                &result,
-                &consuming
-            ));
-            assert!(!family.matches_encoding_extern(
-                &crate::DefTable::new(),
-                format.module(),
-                &declaration,
-                "user_parse",
-                &params,
-                &result,
-                &consuming
-            ));
         }
     }
 }

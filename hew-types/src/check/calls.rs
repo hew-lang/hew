@@ -1959,11 +1959,8 @@ impl Checker {
         if let Some(target) = self.builtin_call_target(declaration) {
             return target;
         }
-        if self.defs.kind(declaration) == crate::DeclarationKind::Record {
-            CallTarget::RecordConstructor(declaration)
-        } else {
-            CallTarget::User(declaration)
-        }
+        self.declared_call_target(declaration)
+            .unwrap_or(CallTarget::User(declaration))
     }
 
     /// The target a record or extern declaration publishes by its identity
@@ -1973,6 +1970,9 @@ impl Checker {
             return Some(CallTarget::RecordConstructor(declaration));
         }
         let extern_decl = self.extern_table.declaration(declaration)?;
+        if let Some(target) = self.bound_std_runtime_target(declaration) {
+            return Some(target);
+        }
         if extern_decl.symbol.is_empty() {
             return Some(CallTarget::Unsupported {
                 reason: format!(
@@ -1984,9 +1984,6 @@ impl Checker {
         // Provenance is per DECLARATION: `trusted_compiled_stdlib` derives
         // from the declaring module of the declaration used at the call site,
         // never from whichever declaration minted the symbol's ABI contract.
-        if let Some(family) = self.source_runtime_target(declaration, extern_decl) {
-            return Some(CallTarget::Runtime(family));
-        }
         Some(CallTarget::Extern {
             declaration,
             endpoint: extern_decl.symbol.clone(),
@@ -2010,18 +2007,16 @@ impl Checker {
             .map(|declaration| self.source_call_target(declaration))
     }
 
-    /// Select a static runtime method through its checked declaration, including
-    /// the same canonical source provenance required by receiver methods.
-    fn associated_runtime_target_for_signature(
-        &self,
-        signature_key: &str,
-        sig: &FnSig,
-    ) -> Option<crate::RuntimeCallFamily> {
-        if !sig.associated {
-            return None;
-        }
-        let spec = sig.extern_symbol.as_ref()?;
-        self.canonical_std_io_runtime_method_family(signature_key, &spec.template.raw, sig)
+    fn bound_std_runtime_target(&self, declaration: crate::DefId) -> Option<CallTarget> {
+        Some(match self.extern_table.runtime_family(declaration)? {
+            Ok(family) => CallTarget::Runtime(family),
+            Err(()) => CallTarget::Unsupported {
+                reason: format!(
+                    "invalid standard-library runtime signature for `{}`",
+                    self.defs.path(declaration)
+                ),
+            },
+        })
     }
 
     /// The registered endpoint of a compiler callable, by any declaration of
@@ -2071,10 +2066,12 @@ impl Checker {
         // provenance contract as receiver methods. No synthetic callee spelling
         // is needed merely because a method has no receiver.
         if let Some(sig) = declaration.and_then(|id| self.fn_sigs.get(&id)) {
-            if let Some(family) = self.associated_runtime_target_for_signature(signature_key, sig) {
-                return Some(CallTarget::Runtime(family));
-            }
             if let Some(method) = sig.impl_method.as_ref() {
+                if sig.associated {
+                    if let Some(target) = self.bound_std_runtime_target(method.declaration) {
+                        return Some(target);
+                    }
+                }
                 return Some(CallTarget::ImplMethod(method.declaration));
             }
         }
@@ -2160,100 +2157,6 @@ impl Checker {
                 "checker admitted `{signature_key}` without a source declaration or runtime family"
             ),
         }
-    }
-
-    /// A runtime symbol alone never authorizes a managed-value operation. Read the
-    /// selected declaration's own module and signature, even when a different
-    /// declaration was first to mint the shared C ABI contract.
-    fn source_runtime_target(
-        &self,
-        declaration: crate::DefId,
-        extern_decl: &crate::extern_table::ExternDeclaration,
-    ) -> Option<crate::RuntimeCallFamily> {
-        let module = extern_decl.declaring_module.as_deref()?;
-        if !self.canonical_std_module_sources.contains(module) {
-            return None;
-        }
-        let family = crate::RuntimeCallFamily::from_c_symbol(&extern_decl.symbol)?;
-        // The nominal close wrapper must retain the release declaration for
-        // HIR's exact forwarding proof. SIR selects its runtime action from
-        // that validated lifecycle, after this declaration boundary.
-        if family == crate::RuntimeCallFamily::FileRead(crate::runtime_call::FileReadOp::Close)
-            || family == crate::RuntimeCallFamily::ActorRequestRelease
-            || matches!(family, crate::RuntimeCallFamily::Tcp(op) if op.is_release())
-        {
-            return None;
-        }
-        let contract = self.extern_table.contract_for_declaration(declaration)?;
-        if contract.is_variadic {
-            return None;
-        }
-        let signature = self.fn_sigs.get(&declaration)?;
-        if !signature.type_params.is_empty() {
-            return None;
-        }
-        let params = signature
-            .params
-            .iter()
-            .map(|parameter| ResolvedTy::from_ty(&self.subst.resolve(&parameter.ty)))
-            .collect::<Result<Vec<_>, _>>()
-            .ok()?;
-        let result = ResolvedTy::from_ty(&self.subst.resolve(&signature.return_type)).ok()?;
-        let consumes: Vec<_> = contract
-            .params
-            .iter()
-            .map(|parameter| parameter.ownership == crate::ParameterOwnership::Consume)
-            .collect();
-        (family.matches_encoding_extern(
-            &self.defs,
-            module,
-            self.defs.path(declaration),
-            &extern_decl.symbol,
-            &params,
-            &result,
-            &consumes,
-        ) || family.matches_deque_extern(
-            &self.defs,
-            module,
-            self.defs.path(declaration),
-            &extern_decl.symbol,
-            &params,
-            &result,
-            &consumes,
-        ) || family.matches_file_read_extern(
-            &self.defs,
-            module,
-            self.defs.path(declaration),
-            &extern_decl.symbol,
-            &params,
-            &result,
-            &consumes,
-        ) || family.matches_tcp_extern(
-            &self.defs,
-            module,
-            self.defs.path(declaration),
-            &extern_decl.symbol,
-            &params,
-            &result,
-            &consumes,
-        ) || family.matches_semaphore_extern(
-            &self.defs,
-            module,
-            self.defs.path(declaration),
-            &extern_decl.symbol,
-            &params,
-            &result,
-            &consumes,
-        ) || family.matches_async_io_extern(
-            &self.defs,
-            module,
-            self.defs.path(declaration),
-            &extern_decl.symbol,
-            &params,
-            &result,
-            &consumes,
-        ))
-        .then_some(family)
     }
 
     pub(super) fn check_call(

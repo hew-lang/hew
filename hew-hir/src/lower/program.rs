@@ -2133,8 +2133,8 @@ pub fn lower_program(
     );
 
     // Inject executable std builtins.hew impls through the same lowering path
-    // as user and imported impls so direct method rewrites and the
-    // static-dispatch index see them. Keep them after source items to avoid
+    // as user and imported impls so their checked declarations have bodies.
+    // Keep them after source items to avoid
     // changing user-item ordering guarantees.
     if let Some(builtins) = builtin_program {
         let item_start = items.len();
@@ -2399,7 +2399,6 @@ pub fn lower_program(
         entry_exit_plan,
         test_entry_plans: type_check_output.test_entry_plans.clone(),
         trait_object_layouts: Arc::clone(&ctx.trait_object_layouts),
-        structural_witnesses: type_check_output.structural_witnesses.clone(),
         type_classes: ctx.type_classes,
         call_site_type_args,
         supervisor_child_slots,

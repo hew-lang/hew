@@ -44,6 +44,77 @@ fn canonical_io_declarations_publish_suspension_without_symbol_alias_authority()
 }
 
 #[test]
+fn a_shipped_io_signature_mismatch_is_rejected_at_the_declaration() {
+    let source = r#"
+extern "C" { fn hew_stdin_read_line() -> string; }
+pub fn read() -> string { unsafe { hew_stdin_read_line() } }
+"#;
+    let (output, module) = super::check_source_in_canonical_std_module_with_index(
+        source,
+        &["std".into(), "io".into()],
+    );
+    assert!(
+        output.errors.iter().any(|error| error.kind
+            == crate::error::TypeErrorKind::MalformedStdSource
+            && error.message.contains("hew_stdin_read_line")),
+        "{:?}",
+        output.errors
+    );
+    assert!(
+        super::module_values(&output.direct_call_targets, module).all(
+            |target| !matches!(target, crate::CallTarget::Extern { endpoint, .. }
+            if endpoint == "hew_stdin_read_line")
+        )
+    );
+    let user = check_source(source);
+    assert!(user.errors.is_empty(), "{:?}", user.errors);
+    assert!(super::root_values(&user.direct_call_targets).any(
+        |target| matches!(target, crate::CallTarget::Extern { endpoint, .. }
+            if endpoint == "hew_stdin_read_line")
+    ));
+}
+
+#[test]
+fn shipped_extern_method_signatures_are_checked_before_calls() {
+    let (accepted, module) = super::check_source_in_canonical_std_module_with_index(
+        r"
+impl bytes {
+    #[extern_symbol(hew_bytes_push)]
+    pub fn push(self, byte: u8) {}
+}
+pub fn write(value: bytes) { var buffer = value; buffer.push(1); }
+",
+        &["std".into(), "io".into()],
+    );
+    assert!(accepted.errors.is_empty(), "{:?}", accepted.errors);
+    assert!(
+        super::module_values(&accepted.method_call_rewrites, module).any(|rewrite| matches!(
+            rewrite,
+            crate::MethodCallRewrite::RewriteToFunction {
+                target: crate::CallTarget::Runtime(crate::RuntimeCallFamily::BytesPush),
+                ..
+            }
+        ))
+    );
+    let rejected = super::check_source_in_canonical_std_module(
+        r"
+impl bytes {
+    #[extern_symbol(hew_bytes_push)]
+    pub fn push(self, byte: i64) {}
+}
+",
+        &["std".into(), "io".into()],
+    );
+    assert!(
+        rejected.errors.iter().any(|error| error.kind
+            == crate::error::TypeErrorKind::MalformedStdSource
+            && error.message.contains("hew_bytes_push")),
+        "{:?}",
+        rejected.errors
+    );
+}
+
+#[test]
 fn offload_marks_a_user_extern_call_as_suspending_by_declaration() {
     let output = check_source(
         r#"

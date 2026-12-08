@@ -124,84 +124,28 @@ impl Checker {
         );
     }
 
-    /// Return the runtime family for a canonical stdlib extern method whose
-    /// ABI is compiler-lowered.
-    ///
-    /// The endpoint spelling is deliberately insufficient here: user impls
-    /// may publish the same `#[extern_symbol]`.  This join requires the exact
-    /// registered method identity, its canonical stdlib provenance, and the
-    /// checked parameter/result shape before a runtime descriptor can cross
-    /// the checker boundary.
-    pub(in crate::check) fn canonical_std_io_runtime_method_family(
-        &self,
-        signature_key: &str,
-        c_symbol: &str,
-        sig: &FnSig,
-    ) -> Option<crate::runtime_call::RuntimeCallFamily> {
-        let parameter_types: Vec<_> = sig
-            .params
-            .iter()
-            .map(|parameter| parameter.ty.clone())
-            .collect();
-        let selected = sig.impl_method.as_ref().map(|method| method.declaration);
-        let origin = selected.and_then(|declaration| self.extern_method_origins.get(&declaration));
-        if let Some(operation) = crate::runtime_call::ServiceOp::source_method(
-            signature_key,
-            c_symbol,
-            &parameter_types,
-            &sig.return_type,
-        ) {
-            let canonical = origin
-                .is_some_and(|(module, trusted)| *trusted && module.as_deref() == Some("std.net"))
-                || self.canonical_std_root_sources.contains("std.net");
-            return canonical.then_some(crate::RuntimeCallFamily::Service(operation));
+    /// Project the runtime binding of the already-selected method.
+    fn record_bound_runtime_method(&mut self, signature: &FnSig, span: &Span) -> bool {
+        let Some(binding) = signature
+            .impl_method
+            .as_ref()
+            .and_then(|method| self.extern_table.runtime_family(method.declaration))
+        else {
+            return false;
+        };
+        if let Ok(family) = binding {
+            if matches!(
+                family,
+                crate::RuntimeCallFamily::Service(
+                    crate::runtime_call::ServiceOp::Export
+                        | crate::runtime_call::ServiceOp::Receive
+                )
+            ) {
+                self.reject_wasm_feature(span, WasmUnsupportedFeature::Distributed);
+            }
+            self.record_runtime_method_family_rewrite(span, family);
         }
-        let declaration = crate::runtime_call::canonical_std_io_extern_signature(
-            signature_key,
-            c_symbol,
-            &parameter_types,
-            &sig.return_type,
-        )
-        .or_else(|| {
-            let selected = selected?;
-            // Runtime declarations publish a source signature, while imported
-            // calls may select its qualified alias. Join through the exact
-            // selected implementation declaration, retaining the metadata's
-            // endpoint and complete signature checks.
-            crate::runtime_call::canonical_std_io_extern_signatures()
-                .iter()
-                .filter(|entry| entry.symbol == c_symbol)
-                .find_map(|entry| {
-                    let canonical_key = format!("{}.{}", entry.module, entry.signature_key);
-                    let same_declaration = [entry.signature_key, canonical_key.as_str()]
-                        .into_iter()
-                        .any(|key| self.impl_method_declaration_ids.get(key) == Some(&selected));
-                    if !same_declaration {
-                        return None;
-                    }
-                    crate::runtime_call::canonical_std_io_extern_signature(
-                        entry.signature_key,
-                        c_symbol,
-                        &parameter_types,
-                        &sig.return_type,
-                    )
-                })
-        })?;
-        let canonical_stdlib = origin
-                .is_some_and(|(module, trusted)| {
-                    *trusted && module.as_deref() == Some(declaration.module)
-                })
-            // Directly checking a shipped stdlib file has a root module id
-            // unrelated to its dotted import owner. `canonical_std_root_sources`
-            // is populated only for that exact root path (not for an ordinary
-            // user program that merely imports the module), so it is a safe
-            // provenance substitute for the registration origin here.
-            || self.canonical_std_root_sources.contains(declaration.module);
-        if !canonical_stdlib {
-            return None;
-        }
-        // The exact trusted declaration selects the semantic operation.
-        declaration.family
+        true
     }
 
     /// Record a rewrite for a **closed-set builtin** runtime-ABI method call.
@@ -327,12 +271,13 @@ impl Checker {
     pub(super) fn record_source_extern_handle_method_rewrite(
         &mut self,
         span: &Span,
-        receiver_name: &str,
-        c_symbol: String,
+        receiver: crate::NominalId,
+        c_symbol: &str,
     ) -> bool {
-        let Some((owner_module, _)) = receiver_name.rsplit_once('.') else {
+        let Some(module) = self.defs.module(receiver.declaration()) else {
             return false;
         };
+        let owner_module = self.defs.module_path(module);
         // rc1-F1 stage B: resolve through the extern table's declaration
         // index — the receiver's canonical owner must ITSELF declare the
         // symbol, and the published identity is THAT declaration (its own
@@ -340,14 +285,22 @@ impl Checker {
         // mint the symbol's ABI contract.
         let Some((declaration_key, declaration)) = self
             .extern_table
-            .declaration_by_symbol_and_module(&c_symbol, owner_module)
+            .declaration_by_symbol_and_module(c_symbol, owner_module)
         else {
             return false;
         };
 
+        let declaration_key = *declaration_key;
+        let Some(target) = self.declared_call_target(declaration_key) else {
+            return false;
+        };
+        if let CallTarget::Runtime(family) = target {
+            self.record_runtime_method_family_rewrite(span, family);
+            return true;
+        }
         let extern_identity = ExternMethodCallIdentity {
             endpoint: declaration.symbol.clone(),
-            signature_key: self.defs.path(*declaration_key).to_string(),
+            signature_key: self.defs.path(declaration_key).to_string(),
             declaring_module: declaration.declaring_module.clone(),
             trusted_compiled_stdlib: self.canonical_std_module_sources.contains(owner_module),
         };
@@ -356,12 +309,8 @@ impl Checker {
         self.record_method_call_rewrite(
             span,
             MethodCallRewrite::RewriteToFunction {
-                target: CallTarget::Extern {
-                    declaration: *declaration_key,
-                    endpoint: extern_identity.endpoint.clone(),
-                    trusted_compiled_stdlib: extern_identity.trusted_compiled_stdlib,
-                },
-                c_symbol,
+                target,
+                c_symbol: c_symbol.to_string(),
                 descriptor: None,
                 extern_identity: Some(extern_identity),
                 consumes_receiver,
@@ -512,19 +461,7 @@ impl Checker {
         let Some(spec) = &sig.extern_symbol else {
             return false;
         };
-        if let Some(family) =
-            self.canonical_std_io_runtime_method_family(signature_key, &spec.template.raw, sig)
-        {
-            if matches!(
-                family,
-                crate::RuntimeCallFamily::Service(
-                    crate::runtime_call::ServiceOp::Export
-                        | crate::runtime_call::ServiceOp::Receive
-                )
-            ) {
-                self.reject_wasm_feature(span, WasmUnsupportedFeature::Distributed);
-            }
-            self.record_runtime_method_family_rewrite(span, family);
+        if self.record_bound_runtime_method(sig, span) {
             return true;
         }
         if !spec.template.is_monomorphic() {
@@ -562,19 +499,7 @@ impl Checker {
             return false;
         };
         let signature_key = format!("{receiver_type_name}::{method}");
-        if let Some(family) =
-            self.canonical_std_io_runtime_method_family(&signature_key, &spec.template.raw, sig)
-        {
-            if matches!(
-                family,
-                crate::RuntimeCallFamily::Service(
-                    crate::runtime_call::ServiceOp::Export
-                        | crate::runtime_call::ServiceOp::Receive
-                )
-            ) {
-                self.reject_wasm_feature(span, WasmUnsupportedFeature::Distributed);
-            }
-            self.record_runtime_method_family_rewrite(span, family);
+        if self.record_bound_runtime_method(sig, span) {
             return true;
         }
         if spec.template.is_monomorphic() {
@@ -697,18 +622,18 @@ impl Checker {
     ) {
         let c_symbol = c_symbol.into();
         let source_declaration = source_declaration.into();
-        let target = if let Some(family) =
-            crate::runtime_call::RuntimeCallFamily::from_c_symbol(&c_symbol)
-        {
-            CallTarget::Runtime(family)
-        } else {
-            self.lookup_declaration(&source_declaration).map_or_else(
-                || CallTarget::Builtin {
-                    endpoint: c_symbol.clone(),
-                },
-                |declaration| self.source_call_target(declaration),
-            )
-        };
+        let declaration = self.lookup_declaration(&source_declaration);
+        let target = declaration
+            .and_then(|id| self.declared_call_target(id))
+            .or_else(|| {
+                crate::RuntimeCallFamily::from_c_symbol(&c_symbol)
+                    .filter(|family| !family.is_std_extern_family())
+                    .map(CallTarget::Runtime)
+            })
+            .or_else(|| declaration.map(|id| self.source_call_target(id)))
+            .unwrap_or_else(|| CallTarget::Builtin {
+                endpoint: c_symbol.clone(),
+            });
         self.record_method_call_rewrite(
             span,
             MethodCallRewrite::RewriteModuleQualifiedToFunction { target, c_symbol },
@@ -759,6 +684,7 @@ impl Checker {
         &mut self,
         receiver_ty: &Ty,
         method: &str,
+        declaration: Option<crate::DefId>,
         args: &[CallArg],
         span: &Span,
     ) {
@@ -767,7 +693,13 @@ impl Checker {
             return;
         };
         let name = head.registry_key();
-        if self.record_declared_runtime_method(name, method, args, span) {
+        let declaration = declaration.or_else(|| {
+            match self.call_target(&SpanKey::in_module(span, self.current_module_idx))? {
+                CallTarget::ImplMethod(declaration) => Some(*declaration),
+                _ => None,
+            }
+        });
+        if declaration.is_some_and(|id| self.record_declared_runtime_method(id, args, span)) {
             return;
         }
         if let Some(c_symbol) = self.module_registry.resolve_handle_method(name, method) {
@@ -789,45 +721,31 @@ impl Checker {
                     .module_registry
                     .handle_method_dispatches_through_impl(name, method)
             {
-                if crate::runtime_call::RuntimeCallFamily::from_c_symbol(&c_symbol).is_some() {
-                    self.record_runtime_method_call_rewrite(span, c_symbol);
-                } else {
-                    let _ = self.record_source_extern_handle_method_rewrite(span, name, c_symbol);
+                if head.nominal().is_some_and(|id| {
+                    self.record_source_extern_handle_method_rewrite(span, id, &c_symbol)
+                }) {
+                    return;
+                }
+                if let Some(family) = crate::RuntimeCallFamily::from_c_symbol(&c_symbol)
+                    .filter(|family| !family.is_std_extern_family())
+                {
+                    self.record_runtime_method_family_rewrite(span, family);
                 }
             }
         }
     }
 
-    pub(super) fn record_declared_runtime_method(
+    fn record_declared_runtime_method(
         &mut self,
-        receiver_name: &str,
-        method: &str,
+        declaration: crate::DefId,
         args: &[CallArg],
         span: &Span,
     ) -> bool {
-        let canonical = self
-            .canonical_nominal_name(receiver_name)
-            .unwrap_or_else(|| receiver_name.to_string());
-        let key = format!("{canonical}::{method}");
-        let Some(contract) = crate::runtime_call::declared_runtime_method(&key) else {
+        let Some(contract) = self.extern_table.actor_ingress(declaration) else {
             return false;
         };
-        if !self.canonical_std_module_sources.contains(contract.module)
-            || self.user_modules.contains(contract.module)
-            || self
-                .module_registry
-                .canonical_handle_type_identity(receiver_name)
-                .as_deref()
-                != Some(canonical.as_str())
-        {
-            return false;
-        }
         let selected = (|| {
-            let declaration = self
-                .impl_method_declaration_ids
-                .get(&key)
-                .copied()
-                .ok_or_else(|| format!("runtime method `{key}` has no declaration identity"))?;
+            let key = self.defs.path(declaration);
             let [handler] = args else {
                 return Err(format!("runtime method `{key}` requires one actor handler"));
             };

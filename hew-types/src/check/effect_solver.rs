@@ -1196,12 +1196,16 @@ impl<'a> EffectSolver<'a> {
                 | CallTarget::Builtin { .. }
                 | CallTarget::RuntimeCollection(_),
             ) => {}
-            Some(CallTarget::DynamicVtable { .. }) => {
-                if site
+            Some(CallTarget::DynamicVtable { method, .. }) => {
+                let effect = site
                     .authored_span()
                     .and_then(|key| self.checker.dyn_trait_method_calls.get(key))
-                    .is_none_or(|call| call.effect == super::super::SlotEffect::Suspends)
-                {
+                    .map(|call| call.effect)
+                    .or_else(|| match invocation.receiver.as_ref()? {
+                        Ty::TraitObject { traits } => self.checker.dyn_slot_effect(traits, *method),
+                        _ => None,
+                    });
+                if effect.is_none_or(|effect| effect == super::super::SlotEffect::Suspends) {
                     result.suspends(&invocation.name);
                 }
             }

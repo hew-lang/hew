@@ -1,18 +1,20 @@
 //! Imported `std::iter` adapters must retain their exact `Iterator::next`
-//! impl registrations.  The `VecIter` cursor is the terminal builtin; adapters
-//! themselves always travel through the ordinary static-dispatch index.
+//! impl registrations. The checker selects a body for a concrete cursor and
+//! HIR projects that declaration to its emitted symbol.
 
 use crate::support;
-use hew_hir::dispatch::{build_trait_impl_method_index, lookup_trait_impl_entry_by_id};
+use hew_hir::dispatch::build_direct_call_symbol_index;
 use hew_parser::{
     ast::{Item, Program},
     module::{Module, ModuleGraph, ModulePath},
 };
-use hew_types::{ReceiverInstance, TypeHead};
+use hew_types::{
+    type_facts::SelectedTraitMethod, BuiltinType, NominalId, ResolvedTy, TypeCheckOutput, TypeHead,
+};
 
 const ADAPTERS: &[&str] = &["Map", "Filter", "Take", "Skip"];
 
-fn std_iter_output(root_body: &str) -> hew_hir::LowerOutput {
+fn std_iter_output(root_body: &str) -> (TypeCheckOutput, hew_hir::LowerOutput) {
     let iter = support::checker_pipeline::parse_source(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../std/iter.hew"
@@ -64,98 +66,85 @@ fn std_iter_output(root_body: &str) -> hew_hir::LowerOutput {
         hew_types::Checker::new(hew_types::module_registry::ModuleRegistry::new(vec![]));
     let output = checker.check_program(&program);
     assert!(output.errors.is_empty(), "{:?}", output.errors);
-    hew_hir::lower_program_host_target(&program, &output, &hew_hir::ResolutionCtx)
+    let lowered = hew_hir::lower_program_host_target(&program, &output, &hew_hir::ResolutionCtx);
+    assert!(lowered.diagnostics.is_empty(), "{:?}", lowered.diagnostics);
+    (output, lowered)
+}
+
+fn named_receiver(output: &TypeCheckOutput, path: &str, args: Vec<ResolvedTy>) -> ResolvedTy {
+    let nominal = NominalId::of_declaration(output.defs.lookup_path(path).expect("receiver type"));
+    ResolvedTy::named_head(TypeHead::of_declaration(&output.defs, nominal), args)
+}
+
+fn selected_next(output: &TypeCheckOutput, receiver: &ResolvedTy) -> SelectedTraitMethod {
+    let iterator = output
+        .defs
+        .lookup_path("std.builtins.Iterator")
+        .expect("Iterator trait");
+    let next = output
+        .defs
+        .lookup_path("std.builtins.Iterator::next")
+        .expect("Iterator::next slot");
+    output
+        .type_fact_context
+        .select_trait_method(iterator, next, receiver, &[])
+        .unwrap_or_else(|| panic!("expected Iterator::next implementation for {receiver:?}"))
+}
+
+fn vec_iter() -> ResolvedTy {
+    ResolvedTy::named_builtin(BuiltinType::VecIter, vec![ResolvedTy::I64])
 }
 
 #[test]
 fn imported_iter_adapter_next_impls_are_registered_by_exact_owner() {
-    let output = std_iter_output("fn main() -> i64 { 0 }");
-    let index =
-        build_trait_impl_method_index(&output.module.items, &output.module.structural_witnesses);
-    let iterator = output
-        .module
-        .defs
-        .lookup_path("std.builtins.Iterator")
-        .expect("declared");
-    let next = output
-        .module
-        .defs
-        .lookup_path("std.builtins.Iterator::next")
-        .expect("declared");
-
+    let (checked, lowered) = std_iter_output("fn main() -> i64 { 0 }");
+    let symbols = build_direct_call_symbol_index(&lowered.module.items);
     for adapter in ADAPTERS {
-        let nominal = output
-            .module
-            .defs
-            .lookup_path(&format!("std.iter.{adapter}"))
-            .map(hew_types::NominalId::of_declaration)
-            .expect("declared");
-        let entry = lookup_trait_impl_entry_by_id(
-            &index,
-            &iterator,
-            &ReceiverInstance {
-                head: TypeHead::of_declaration(&output.module.defs, nominal),
-                args: Vec::new(),
-            },
-            &[],
-            &next,
-        )
-        .unwrap_or_else(|| {
-            panic!(
-                "std.iter.{adapter} must register its exact Iterator::next impl; index keys: {:#?}",
-                index.keys().collect::<Vec<_>>()
-            )
-        });
-        assert!(
-            entry
-                .method_symbol
-                .starts_with(&format!("std.iter.{adapter}::next")),
-            "{adapter} must retain its imported owner, got {entry:?}"
-        );
+        let path = format!("std.iter.{adapter}");
+        let mut args = vec![vec_iter(), ResolvedTy::I64];
+        if *adapter == "Map" {
+            args.push(ResolvedTy::Bool);
+        }
+        let receiver = named_receiver(&checked, &path, args.clone());
+        let selected = selected_next(&checked, &receiver);
+        assert_eq!(selected.impl_arguments, args);
+        assert_eq!(symbols[&selected.declaration], format!("{path}::next"));
     }
 }
 
 #[test]
 fn compiler_iterator_impls_retain_their_typed_receiver_identities() {
-    let output = std_iter_output("fn main() -> i64 { 0 }");
-    let index =
-        build_trait_impl_method_index(&output.module.items, &output.module.structural_witnesses);
-    let iterator = output
-        .module
-        .defs
-        .lookup_path("std.builtins.Iterator")
-        .expect("declared");
-    let next = output
-        .module
-        .defs
-        .lookup_path("std.builtins.Iterator::next")
-        .expect("declared");
-    let receivers: Vec<_> = index
-        .keys()
-        .filter(|key| key.declaring_trait == iterator && key.method == next)
-        .map(|key| {
-            key.self_type
-                .head
-                .receiver_path(&output.module.defs)
-                .to_string()
-        })
-        .collect();
-
-    for expected in [
-        "std.builtins.VecIter",
-        "std.builtins.HashMapIter",
-        "Generator",
+    let (checked, lowered) = std_iter_output("fn main() -> i64 { 0 }");
+    let symbols = build_direct_call_symbol_index(&lowered.module.items);
+    for (receiver, owner, args) in [
+        (vec_iter(), "VecIter", vec![ResolvedTy::I64]),
+        (
+            ResolvedTy::named_builtin(
+                BuiltinType::HashMapIter,
+                vec![ResolvedTy::I64, ResolvedTy::Bool],
+            ),
+            "HashMapIter",
+            vec![ResolvedTy::I64, ResolvedTy::Bool],
+        ),
+        (
+            ResolvedTy::Generator {
+                yields: Box::new(ResolvedTy::I64),
+                returns: Box::new(ResolvedTy::Unit),
+                producers: Vec::new(),
+            },
+            "Generator",
+            vec![ResolvedTy::I64, ResolvedTy::Unit],
+        ),
     ] {
-        assert!(
-            receivers.iter().any(|receiver| receiver == expected),
-            "missing exact builtin Iterator impl receiver `{expected}`; registered: {receivers:?}"
-        );
+        let selection = selected_next(&checked, &receiver);
+        assert_eq!(selection.impl_arguments, args);
+        assert!(symbols[&selection.declaration].ends_with(&format!("{owner}::next")));
     }
 }
 
 #[test]
 fn user_hashmap_iter_shadow_cannot_capture_the_std_cursor_impl() {
-    let output = std_iter_output(
+    let (checked, lowered) = std_iter_output(
         r"type HashMapIter<T> {
     value: Option<T>;
 }
@@ -172,65 +161,22 @@ fn main() -> i64 {
 }
 ",
     );
-    let index =
-        build_trait_impl_method_index(&output.module.items, &output.module.structural_witnesses);
-    let iterator = output
-        .module
-        .defs
-        .lookup_path("std.builtins.Iterator")
-        .expect("declared");
-    let next = output
-        .module
-        .defs
-        .lookup_path("std.builtins.Iterator::next")
-        .expect("declared");
-    let std_cursor = output
-        .module
-        .defs
-        .lookup_path("std.builtins.HashMapIter")
-        .map(hew_types::NominalId::of_declaration)
-        .expect("declared");
-    let builtin = lookup_trait_impl_entry_by_id(
-        &index,
-        &iterator,
-        &ReceiverInstance {
-            head: TypeHead::of_declaration(&output.module.defs, std_cursor),
-            args: Vec::new(),
-        },
-        &[],
-        &next,
-    )
-    .unwrap_or_else(|| {
-        panic!(
-            "the std cursor keeps its exact impl; keys: {:#?}",
-            index.keys().collect::<Vec<_>>()
-        )
-    });
-    let user_cursor = output
-        .module
-        .defs
-        .lookup_path("HashMapIter")
-        .map(hew_types::NominalId::of_declaration)
-        .expect("declared");
-    let user = lookup_trait_impl_entry_by_id(
-        &index,
-        &iterator,
-        &ReceiverInstance {
-            head: TypeHead::of_declaration(&output.module.defs, user_cursor),
-            args: Vec::new(),
-        },
-        &[],
-        &next,
-    )
-    .expect("the user same-leaf nominal keeps an independent impl");
+    let symbols = build_direct_call_symbol_index(&lowered.module.items);
+    let std_cursor = ResolvedTy::named_builtin(
+        BuiltinType::HashMapIter,
+        vec![ResolvedTy::I64, ResolvedTy::Bool],
+    );
+    let user_cursor = named_receiver(&checked, "HashMapIter", vec![ResolvedTy::I64]);
+    let builtin = selected_next(&checked, &std_cursor);
+    let user = selected_next(&checked, &user_cursor);
 
-    assert_ne!(builtin.method, user.method);
-    assert_ne!(builtin.method_symbol, user.method_symbol);
+    assert_ne!(builtin.declaration, user.declaration);
+    assert_ne!(symbols[&builtin.declaration], symbols[&user.declaration]);
 }
 
 #[test]
 fn user_map_shadow_does_not_capture_imported_iter_map_dispatch() {
-    let output = std_iter_output(
+    let (checked, lowered) = std_iter_output(
         r"type Map<T> {
     value: Option<T>;
 }
@@ -247,52 +193,16 @@ fn main() -> i64 {
 }
 ",
     );
-    let index =
-        build_trait_impl_method_index(&output.module.items, &output.module.structural_witnesses);
-    let iterator = output
-        .module
-        .defs
-        .lookup_path("std.builtins.Iterator")
-        .expect("declared");
-    let next = output
-        .module
-        .defs
-        .lookup_path("std.builtins.Iterator::next")
-        .expect("declared");
-    let std_map = output
-        .module
-        .defs
-        .lookup_path("std.iter.Map")
-        .map(hew_types::NominalId::of_declaration)
-        .expect("declared");
-    let std_entry = lookup_trait_impl_entry_by_id(
-        &index,
-        &iterator,
-        &ReceiverInstance {
-            head: TypeHead::of_declaration(&output.module.defs, std_map),
-            args: Vec::new(),
-        },
-        &[],
-        &next,
-    )
-    .expect("std.iter.Map remains registered despite a local Map");
-    let local_map = output
-        .module
-        .defs
-        .lookup_path("Map")
-        .map(hew_types::NominalId::of_declaration)
-        .expect("declared");
-    let local_entry = lookup_trait_impl_entry_by_id(
-        &index,
-        &iterator,
-        &ReceiverInstance {
-            head: TypeHead::of_declaration(&output.module.defs, local_map),
-            args: Vec::new(),
-        },
-        &[],
-        &next,
-    )
-    .expect("the local Map is independently registered");
-    assert_ne!(std_entry.method, local_entry.method);
-    assert_ne!(std_entry.method_symbol, local_entry.method_symbol);
+    let symbols = build_direct_call_symbol_index(&lowered.module.items);
+    let std_map = named_receiver(
+        &checked,
+        "std.iter.Map",
+        vec![vec_iter(), ResolvedTy::I64, ResolvedTy::Bool],
+    );
+    let local_map = named_receiver(&checked, "Map", vec![ResolvedTy::I64]);
+    let imported = selected_next(&checked, &std_map);
+    let local = selected_next(&checked, &local_map);
+
+    assert_ne!(imported.declaration, local.declaration);
+    assert_ne!(symbols[&imported.declaration], symbols[&local.declaration]);
 }

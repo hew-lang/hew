@@ -1,7 +1,7 @@
 //! Value-kind and argument/result contract types for runtime calls.
 
 use super::{FileReadHandleKind, IoHandleKind};
-use crate::{BuiltinType, ResolvedTy};
+use crate::{BuiltinType, KnownDecl, ResolvedTy};
 use serde::{Deserialize, Serialize};
 use strum::EnumIter;
 
@@ -125,11 +125,11 @@ pub enum RuntimeValueKind {
     /// to `I64` before SIR sees it (`ResolvedTy::from_ty`).
     Duration,
     /// A concrete source-owned prelude nominal with no type parameters.
-    Named(&'static str),
+    Named(KnownDecl),
     /// A concrete `#[opaque]` runtime-handle nominal with no type parameters.
-    NamedOpaque(&'static str),
+    NamedOpaque(KnownDecl),
     /// A canonical nominal argument, preserving the phase's checked type facts.
-    NominalArgument(&'static str),
+    NominalArgument(KnownDecl),
     /// A monomorphic enum whose source declaration supplies its exact owner.
     MonomorphicBuiltin(BuiltinType),
     /// The signature's receiver, constrained by canonical builtin identity.
@@ -209,13 +209,9 @@ impl RuntimeValueKind {
         defs: &crate::DefTable,
         receiver: Option<&ResolvedTy>,
     ) -> Option<ResolvedTy> {
-        // A contract type is named by its canonical declaration path: the
-        // runtime table is keyed by linker contract, not by source spelling.
-        let contract = |path: &str| {
-            Some(crate::NominalHead::new(
-                crate::NominalId::from_minted_declaration(defs.lookup_path(path)?),
-                path,
-            ))
+        let nominal = |known: KnownDecl| {
+            let id = known.nominal();
+            crate::NominalHead::new(id, defs.path(id.declaration()))
         };
         Some(match self {
             Self::ServiceHandle(kind) => {
@@ -257,13 +253,9 @@ impl RuntimeValueKind {
                 receiver.clone()
             }
             Self::ServiceResult(_) | Self::PipeHalfResult(_) | Self::PipePairResult => return None,
-            Self::StreamPair => ResolvedTy::named_opaque(
-                contract(
-                    crate::ffi_contracts::extern_owned_resource_result("hew_stream_channel")?
-                        .resource_type,
-                )?,
-                Vec::new(),
-            ),
+            Self::StreamPair => {
+                ResolvedTy::named_opaque(nominal(KnownDecl::StreamPair), Vec::new())
+            }
             Self::ActorRequestOwner => actor_request_owner_ty(),
             Self::ActorHandle => {
                 let actor = receiver?;
@@ -315,9 +307,9 @@ impl RuntimeValueKind {
                 _ => return None,
             },
             Self::StructuralOperand => receiver?.clone(),
-            Self::Named(name) => ResolvedTy::named_user(contract(name)?, Vec::new()),
-            Self::NamedOpaque(name) => ResolvedTy::named_opaque(contract(name)?, Vec::new()),
-            Self::NominalArgument(name) => {
+            Self::Named(known) => ResolvedTy::named_user(nominal(known), Vec::new()),
+            Self::NamedOpaque(known) => ResolvedTy::named_opaque(nominal(known), Vec::new()),
+            Self::NominalArgument(known) => {
                 let argument @ ResolvedTy::Named {
                     head: crate::TypeHead::Nominal(head),
                     args,
@@ -326,7 +318,7 @@ impl RuntimeValueKind {
                 else {
                     return None;
                 };
-                if head.id != contract(name)?.id || !args.is_empty() {
+                if head.id != known.nominal() || !args.is_empty() {
                     return None;
                 }
                 argument.clone()
@@ -482,7 +474,7 @@ impl RuntimeVariantResultKind {
     #[must_use]
     pub fn payload_types<'a>(
         self,
-        defs: &crate::DefTable,
+        _defs: &crate::DefTable,
         ty: &'a ResolvedTy,
     ) -> Option<(&'a ResolvedTy, &'a ResolvedTy)> {
         match (self, ty) {
@@ -502,7 +494,7 @@ impl RuntimeVariantResultKind {
                         args,
                         ..
                     } if args.is_empty()
-                        && defs.path(nominal.id.declaration()) == "std.encoding.utf8.Utf8Error"
+                        && nominal.id == KnownDecl::Utf8Error.nominal()
                 ) =>
             {
                 Some((&args[0], &args[1]))
@@ -793,6 +785,7 @@ impl RuntimeSemanticContract {
                     || matches!(
                         expected.ty,
                         RuntimeValueKind::PipeHalf(_)
+                            | RuntimeValueKind::IoHandle(_)
                             | RuntimeValueKind::ServiceHandle(_)
                             | RuntimeValueKind::NominalArgument(_)
                             | RuntimeValueKind::BuiltinArgument(_)
@@ -1167,15 +1160,6 @@ impl EncodingFormat {
             BuiltinType::YamlValue => Some(Self::Yaml),
             BuiltinType::TomlValue => Some(Self::Toml),
             _ => None,
-        }
-    }
-
-    #[must_use]
-    pub const fn module(self) -> &'static str {
-        match self {
-            Self::Json => "std.encoding.json",
-            Self::Yaml => "std.encoding.yaml",
-            Self::Toml => "std.encoding.toml",
         }
     }
 }

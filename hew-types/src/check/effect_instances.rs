@@ -144,7 +144,6 @@ impl Checker {
         raw_trait_args: &[Ty],
         actuals: &Actuals,
     ) -> Option<(crate::DefId, Actuals)> {
-        use super::super::dispatch_table::MethodOwner;
         let receiver_ty = self
             .subst
             .resolve(raw_receiver)
@@ -154,65 +153,34 @@ impl Checker {
         // Apply the settled numeric defaults before crossing the
         // resolved-type boundary, just as finalized call arguments do.
         let receiver = crate::ResolvedTy::from_ty(&receiver_ty).ok()?;
-        let trait_args: Vec<_> = raw_trait_args
+        let trait_args = raw_trait_args
             .iter()
             .map(|ty| {
-                self.subst
+                let ty = self
+                    .subst
                     .resolve(ty)
                     .substitute_type_params_parallel(actuals)
-                    .materialize_literal_defaults()
+                    .materialize_literal_defaults();
+                crate::ResolvedTy::from_ty(&ty).ok()
             })
-            .collect();
-        let instantiate = |declaration| {
-            let binders = self.impl_method_binders.get(&declaration)?;
-            let arguments = binders.implementation_arguments(
-                &self.defs,
-                declaration,
-                &receiver,
-                &trait_args,
-            )?;
-            let mut applied =
-                self.call_cleanup_substitutions(declaration, site, Some(raw_receiver), actuals);
-            applied.extend(
-                binders
-                    .impl_params
-                    .iter()
-                    .copied()
-                    .zip(arguments.iter().map(crate::ResolvedTy::to_ty)),
-            );
-            Some((declaration, applied))
-        };
-        // Builtin receivers have no nominal dispatch instance. Use
-        // the checker's selected trait-slot identity for the exact
-        // receiver, then verify its impl binders as for nominals.
-        if Self::canonical_primitive_or_builtin_key(&receiver_ty).is_some() {
-            let declaration = self.trait_impl_method_declaration(
-                &receiver_ty,
-                declaring_trait,
-                self.defs.name(method).as_str(),
-            )?;
-            return instantiate(declaration);
-        }
-        let instance = receiver.impl_receiver_instance()?;
-        let mut candidates = self
-            .dispatch
-            .candidates(instance.head, Some(&instance), self.defs.name(method))
-            .into_iter()
-            .filter_map(|(owner, declaration)| {
-                let admitted = owner == MethodOwner::Trait(declaring_trait)
-                    || (owner == MethodOwner::Inherent
-                        && self.structural_witnesses.iter().any(|witness| {
-                            witness.self_type == instance.head
-                                && witness.declaring_trait == declaring_trait
-                                && witness.method == method
-                                && witness.inherent == declaration
-                        }));
-                if !admitted {
-                    return None;
-                }
-                instantiate(declaration)
-            });
-        let selected = candidates.next()?;
-        candidates.next().is_none().then_some(selected)
+            .collect::<Option<Vec<_>>>()?;
+        let selected = self
+            .trait_selection
+            .as_ref()?
+            .lock()
+            .ok()?
+            .select_trait_method(declaring_trait, method, &receiver, &trait_args)?;
+        let declaration = selected.declaration;
+        let binders = self.impl_method_binders.get(&declaration)?;
+        let mut applied =
+            self.call_cleanup_substitutions(declaration, site, Some(raw_receiver), actuals);
+        applied.extend(
+            binders
+                .impl_params
+                .iter()
+                .copied()
+                .zip(selected.impl_arguments.iter().map(crate::ResolvedTy::to_ty)),
+        );
+        Some((declaration, applied))
     }
 }

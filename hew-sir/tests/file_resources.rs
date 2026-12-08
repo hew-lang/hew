@@ -60,7 +60,11 @@ fn resource_module() -> hew_sir::SemModule {
     graph.topo_order = vec![encoding, root];
     let mut program = imported.program;
     program.module_graph = Some(graph);
-    let checked = Checker::new(ModuleRegistry::new(vec![])).check_program(&program);
+    let std_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let checked = Checker::new(ModuleRegistry::new(vec![std_root])).check_program(&program);
     assert!(checked.errors.is_empty(), "{:?}", checked.errors);
     let hir = lower_program_host_target(&program, &checked, &ResolutionCtx);
     assert!(hir.diagnostics.is_empty(), "{:?}", hir.diagnostics);

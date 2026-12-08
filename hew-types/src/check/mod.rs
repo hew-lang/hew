@@ -115,14 +115,14 @@ pub use self::types::{
     ActorMethodKind, ActorStateGuard, AllocationClass, ArmResolution, AssignTargetKind,
     AssignTargetShape, BinderTraitCall, CallableArgumentFlow, CallableCandidate,
     CallableDispatchActual, CallableFieldFlow, CheckedDefaultArgument, CheckedForLoop,
-    CheckedForMethod, CheckedSelectSource, Checker, ChildKind, ChildSlot, ClosureCaptureFact,
-    ClosureEscapeFact, ClosureEscapeKind, ClosureEscapeRule, Codec, CodecDirection, CodecFormat,
-    DefaultArgumentProvider, DynCoercion, DynMethodCall, EntryCallableInstance, EntryDisplayTarget,
-    EntryExitAction, EntryExitPlan, EntryIntegerType, ErrorConversion, ExecutionContextReader,
-    ExternMethodCallIdentity, ExternMethodSignature, FnSig, FnSigView, FromImpl,
-    ImplMethodProvenance, ImportedImplBodyFact, IndirectCallCandidates, LiteralTest,
-    MachineMethodKind, MathGenericOp, MethodCallReceiverKind, MethodCallRewrite,
-    OpaqueResourceCandidateGraph, OpaqueResourceLifecycleCandidate,
+    CheckedForLoopKind, CheckedForMethod, CheckedIteratorLoop, CheckedSelectSource, Checker,
+    ChildKind, ChildSlot, ClosureCaptureFact, ClosureEscapeFact, ClosureEscapeKind,
+    ClosureEscapeRule, Codec, CodecDirection, CodecFormat, DefaultArgumentProvider, DynCoercion,
+    DynMethodCall, EntryCallableInstance, EntryDisplayTarget, EntryExitAction, EntryExitPlan,
+    EntryIntegerType, ErrorConversion, ExecutionContextReader, ExternMethodCallIdentity,
+    ExternMethodSignature, FnSig, FnSigView, FromImpl, ImplMethodProvenance, ImportedImplBodyFact,
+    IndirectCallCandidates, LiteralTest, MachineMethodKind, MathGenericOp, MethodCallReceiverKind,
+    MethodCallRewrite, OpaqueResourceCandidateGraph, OpaqueResourceLifecycleCandidate,
     OpaqueResourceLifecycleConflict, OpaqueResourceLifecycleConflictKind, ParamBounds, PatternKind,
     PatternPlan, PayloadBinding, PayloadLiteralPattern, PayloadVariantPattern, PlanField, PlanSub,
     PoolAccessor, PoolAccessorKind, RaceOperandKind, RcIntrinsicOp, ReceiverObligation,
@@ -779,20 +779,34 @@ impl Checker {
             memo.type_fact_visited = visited;
             memo.type_fact_rows.clone_from(&facts);
         }
-        let fact_context = fact_context.with_method_trait_applications(
-            self.impl_method_binders
-                .iter()
-                .filter_map(|(method, binders)| {
-                    binders.implemented_trait.as_ref().map(|bound| {
-                        (
-                            *method,
-                            self.applied_trait_closure(bound, Some(&binders.receiver)),
-                        )
-                    })
-                })
-                .collect(),
-        );
         (fact_context, facts, refusals.into_values().collect())
+    }
+
+    /// Retain declaration and proof state for instantiations that only become
+    /// concrete in SIR. Body-local inference and diagnostics stay with the
+    /// checker that admitted the program.
+    fn trait_selection_checker(&self) -> Self {
+        Self {
+            defs: self.defs.clone(),
+            subst: self.subst.clone(),
+            scopes: self.scopes.clone(),
+            registry: self.registry.clone(),
+            type_defs: self.type_defs.clone(),
+            type_aliases: self.type_aliases.clone(),
+            trait_defs: self.trait_defs.clone(),
+            trait_method_ids: self.trait_method_ids.clone(),
+            trait_super: self.trait_super.clone(),
+            trait_impls: self.trait_impls.clone(),
+            lang_items: self.lang_items.clone(),
+            dispatch: self.dispatch.clone(),
+            fn_sigs: self.fn_sigs.clone(),
+            impl_method_declaration_ids: self.impl_method_declaration_ids.clone(),
+            impl_method_binders: self.impl_method_binders.clone(),
+            trait_impl_method_declaration_ids: self.trait_impl_method_declaration_ids.clone(),
+            associated_schema_parameters: self.associated_schema_parameters.clone(),
+            structural_witnesses: self.structural_witnesses.clone(),
+            ..Self::new(self.module_registry.clone())
+        }
     }
 
     /// Snapshot the declaration authority used to classify accepted types.
@@ -824,6 +838,7 @@ impl Checker {
                 self.trait_impl_method_declaration_ids.clone(),
                 self.impl_method_binders.clone(),
             )
+            .with_trait_selection(self.trait_selection.clone())
             .with_display_method(
                 self.lang_trait(crate::LangItem::Display)
                     .and_then(|display| self.trait_method_ids_of(display, "fmt"))
@@ -1643,12 +1658,8 @@ impl Checker {
                         display: EntryDisplayTarget::DynSlot { slot, method },
                     });
                 }
-                let Some(display_declaration) =
-                    self.lang_trait(crate::LangItem::Display)
-                        .and_then(|display| {
-                            self.trait_impl_method_declaration(&error_ty, display, "fmt")
-                        })
-                else {
+                let resolved_error_ty = ResolvedTy::from_ty(&error_ty).ok()?;
+                let Some(selection) = self.select_display_method(&resolved_error_ty) else {
                     self.errors.push(TypeError::new(
                         TypeErrorKind::BoundsNotSatisfied,
                         span.clone(),
@@ -1659,11 +1670,7 @@ impl Checker {
                     ));
                     return None;
                 };
-                let resolved_error_ty = ResolvedTy::from_ty(&error_ty).ok()?;
-                let type_args = match &resolved_error_ty {
-                    ResolvedTy::Named { args, .. } => args.clone(),
-                    _ => Vec::new(),
-                };
+                let display_declaration = selection.declaration;
                 let Some(display_signature) = resolved_fn_sigs.get(&display_declaration) else {
                     self.errors.push(TypeError::new(
                         TypeErrorKind::InvalidOperation,
@@ -1678,7 +1685,9 @@ impl Checker {
                 let instance = if display_signature.type_params.is_empty() {
                     EntryCallableInstance::Declared
                 } else {
-                    EntryCallableInstance::Generic { type_args }
+                    EntryCallableInstance::Generic {
+                        type_args: selection.impl_arguments,
+                    }
                 };
                 Some(EntryExitAction::Result {
                     result_ty: resolved_return_type?,
@@ -1756,16 +1765,16 @@ impl Checker {
         if matches!(error_ty, Ty::String) {
             return Some(crate::actor_protocol::ReceiveFailureDisplay::Identity);
         }
-        let display = self.lang_trait(crate::LangItem::Display)?;
-        let declaration = self.trait_impl_method_declaration(error_ty, display, "fmt")?;
+        let receiver = ResolvedTy::from_ty(error_ty).ok()?;
+        let selected = self.select_display_method(&receiver)?;
+        let declaration = selected.declaration;
         let signature = resolved_fn_sigs.get(&declaration)?;
         let instance = if signature.type_params.is_empty() {
             EntryCallableInstance::Declared
         } else {
-            let ResolvedTy::Named { args, .. } = ResolvedTy::from_ty(error_ty).ok()? else {
-                return None;
-            };
-            EntryCallableInstance::Generic { type_args: args }
+            EntryCallableInstance::Generic {
+                type_args: selected.impl_arguments,
+            }
         };
         Some(crate::actor_protocol::ReceiveFailureDisplay::Declared {
             declaration,
@@ -3121,7 +3130,6 @@ impl Checker {
             first_stores: self.first_stores.clone(),
             actor_deferred_fields: self.actor_deferred_fields.clone(),
             checking_actor_init: self.checking_actor_init.clone(),
-            borrowed_element_for_loops: self.borrowed_element_for_loops.clone(),
             for_loop_plans: self.for_loop_plans.clone(),
             borrowed_element_index_reads: self.borrowed_element_index_reads.clone(),
             borrowed_element_option_reads: self.borrowed_element_option_reads.clone(),
@@ -3254,6 +3262,7 @@ impl Checker {
             trait_defs: self.trait_defs.clone(),
             trait_super: self.trait_super.clone(),
             trait_impls: self.trait_impls.clone(),
+            trait_selection: None,
             active_trait_proofs: self.active_trait_proofs.clone(),
             trait_proof_limit_reached: self.trait_proof_limit_reached,
             source_impl_declarations: self.source_impl_declarations.clone(),
@@ -3857,6 +3866,9 @@ impl Checker {
         self.report_completion_call_cycles();
         let checked_impl_body_callees = self.checked_impl_body_callees();
         self.call_type_args = resolved_call_type_args;
+        self.trait_selection = Some(std::sync::Arc::new(std::sync::Mutex::new(
+            self.trait_selection_checker(),
+        )));
         let callable_argument_flows = self.finish_callable_argument_flows();
         self.solve_callback_arguments(&callable_argument_flows);
         self.classify_closure_escapes(program);
@@ -4236,15 +4248,14 @@ impl Checker {
                         .collect();
                     call
                 };
-                (
-                    key.clone(),
-                    CheckedForLoop {
-                        into_iter: plan.into_iter.as_ref().map(finalize_call),
-                        next: finalize_call(&plan.next),
-                        cursor_type: self.finalize_type_for_handoff(&plan.cursor_type),
-                        item_type: self.finalize_type_for_handoff(&plan.item_type),
-                    },
-                )
+                let mut plan = plan.clone();
+                plan.item_type = self.finalize_type_for_handoff(&plan.item_type);
+                if let CheckedForLoopKind::Iterator(iterator) = &mut plan.kind {
+                    iterator.into_iter = iterator.into_iter.as_ref().map(finalize_call);
+                    iterator.next = finalize_call(&iterator.next);
+                    iterator.cursor_type = self.finalize_type_for_handoff(&iterator.cursor_type);
+                }
+                (key.clone(), plan)
             })
             .collect();
         let source_function_targets = resolved_fn_sigs
@@ -4302,7 +4313,6 @@ impl Checker {
             actor_self_state_fields: std::mem::take(&mut self.actor_self_state_fields),
             actor_deferred_field_decls: std::mem::take(&mut self.actor_deferred_field_decls),
             first_stores: std::mem::take(&mut self.first_stores),
-            borrowed_element_for_loops: std::mem::take(&mut self.borrowed_element_for_loops),
             for_loop_plans,
             borrowed_element_index_reads: std::mem::take(&mut self.borrowed_element_index_reads),
             borrowed_element_option_reads: std::mem::take(&mut self.borrowed_element_option_reads),
@@ -4593,11 +4603,9 @@ impl Checker {
         for (item, _) in &program.items {
             self.classify_escapes_in_item(item);
         }
-        // Read the SAME per-file index allocation body checking used, so each
-        // `closure_escape_facts` entry is stamped with the `module_idx` the HIR
-        // consumer reads back via `mk_key` and the fail-closed validator keys
-        // on. `current_module_idx` was reset to 0 before this pass, so the root
-        // items above used idx 0.
+        // Use the same per-file span indices as body checking so actor
+        // callback validation and host admission can locate each literal.
+        // The root items above used index 0.
         let (module_order, span_indices) = match &program.module_graph {
             Some(mg) => (
                 mg.topo_order

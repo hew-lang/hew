@@ -140,7 +140,7 @@ impl RuntimeCallFamily {
                 symbol: "hew_call_caller",
                 contract: Some(RuntimeSemanticContract {
                     arguments: &[],
-                    result: R::BitCopy(K::Named(crate::KnownDecl::Caller.path())),
+                    result: R::BitCopy(K::Named(crate::KnownDecl::Caller)),
                     failures: &[],
                 }),
                 staging: RuntimeStaging::PreStaged,
@@ -365,7 +365,7 @@ impl RuntimeCallFamily {
                 symbol: "hew_deque_pop_front",
                 contract: Some(RuntimeSemanticContract {
                     arguments: &[A {
-                        ty: K::NominalArgument("std.deque.DequeHandle"),
+                        ty: K::NominalArgument(crate::KnownDecl::DequeHandle),
                         effect: E::Borrow,
                     }],
                     result: R::BitCopy(K::I64),
@@ -381,7 +381,7 @@ impl RuntimeCallFamily {
                 symbol: "hew_deque_pop_back",
                 contract: Some(RuntimeSemanticContract {
                     arguments: &[A {
-                        ty: K::NominalArgument("std.deque.DequeHandle"),
+                        ty: K::NominalArgument(crate::KnownDecl::DequeHandle),
                         effect: E::Borrow,
                     }],
                     result: R::BitCopy(K::I64),
@@ -5165,7 +5165,7 @@ impl RuntimeCallFamily {
                 symbol: "Node::start",
                 contract: Some(RuntimeSemanticContract {
                     arguments: &[A {
-                        ty: K::Named("std.builtins.NodeConfig"),
+                        ty: K::Named(crate::KnownDecl::NodeConfig),
                         effect: E::Move,
                     }],
                     result: R::IndependentValue(K::Applied(
@@ -5634,7 +5634,7 @@ impl RuntimeCallFamily {
                         ty: K::I64,
                         effect: E::Copy,
                     }],
-                    result: R::BitCopy(K::NamedOpaque("std.text.regex.PatternHandle")),
+                    result: R::BitCopy(K::NamedOpaque(crate::KnownDecl::RegexPatternHandle)),
                     failures: &[],
                 }),
                 staging: RuntimeStaging::Declared,

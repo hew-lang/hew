@@ -1,7 +1,83 @@
 //! Implicit loop calls have their own checker identity and ordinary HIR calls.
 use crate::support;
 use hew_hir::{HirExprKind, HirItem, HirStmtKind, HirVarSelfMethodTarget};
-use hew_types::{CallTarget, ResolvedTy};
+use hew_types::{CallTarget, CheckedForLoopKind, ResolvedTy, Ty};
+
+#[test]
+fn checker_publishes_a_plan_at_each_loop_node() {
+    use hew_types::runtime_call::{ArrayValueOp, RuntimeCallFamily};
+    use CheckedForLoopKind as Kind;
+
+    let loops = [
+        ("for n in 0..1 { println(n); }", Ty::I64),
+        ("for c in \"a\" { println(c); }", Ty::Char),
+        ("for n in raw { println(n); }", Ty::U8),
+        ("for n in numbers { println(n); }", Ty::I64),
+        ("for n in produce() { println(n); }", Ty::I64),
+        ("for n in incoming { println(n); }", Ty::I64),
+    ];
+    let mut source = String::from(
+        "gen fn produce() -> i64 { yield 1; }\n\
+         fn walk(raw: bytes, numbers: [i64; 1], incoming: Stream<i64>) {\n",
+    );
+    for (statement, _) in &loops {
+        source.push_str(statement);
+        source.push('\n');
+    }
+    source.push('}');
+    let (parsed, checked) = support::checker_pipeline::typecheck_source(&source);
+    assert!(checked.errors.is_empty(), "{:?}", checked.errors);
+    assert_eq!(checked.for_loop_plans.len(), loops.len());
+    let plans: Vec<_> = loops
+        .iter()
+        .map(|(statement, item)| {
+            let start = source.find(statement).unwrap();
+            let key = hew_types::SpanKey::from(&(start..start + statement.len()));
+            let plan = &checked.for_loop_plans[&key];
+            assert_eq!(&plan.item_type, item);
+            &plan.kind
+        })
+        .collect();
+    assert!(matches!(
+        plans.as_slice(),
+        [
+            Kind::Range,
+            Kind::Sequence {
+                length: RuntimeCallFamily::StringByteLen,
+                borrowed: false
+            },
+            Kind::Sequence {
+                length: RuntimeCallFamily::BytesLen,
+                borrowed: false
+            },
+            Kind::Sequence {
+                length: RuntimeCallFamily::Array(ArrayValueOp::Len),
+                borrowed: false
+            },
+            Kind::Generator,
+            Kind::Stream,
+        ],
+    ));
+    let lowered =
+        hew_hir::lower_program_host_target(&parsed.program, &checked, &hew_hir::ResolutionCtx);
+    assert!(lowered.diagnostics.is_empty(), "{:?}", lowered.diagnostics);
+}
+
+#[test]
+fn erased_iterator_publishes_its_checked_vtable_slot() {
+    let source = "fn walk(consume it: dyn Iterator<Item = i64>) { for x in it { println(x); } }";
+    let (parsed, checked) = support::checker_pipeline::typecheck_source(source);
+    assert!(checked.errors.is_empty(), "{:?}", checked.errors);
+    let plan = checked.for_loop_plans.values().next().unwrap();
+    assert!(matches!(
+        &plan.kind,
+        CheckedForLoopKind::Iterator(iterator)
+            if matches!(iterator.next.target, CallTarget::DynamicVtable { .. })
+    ));
+    let lowered =
+        hew_hir::lower_program_host_target(&parsed.program, &checked, &hew_hir::ResolutionCtx);
+    assert!(lowered.diagnostics.is_empty(), "{:?}", lowered.diagnostics);
+}
 
 #[test]
 fn checked_for_loops_preserve_bound_calls_and_associated_cursor_identity() {
@@ -19,6 +95,10 @@ fn total<I>(input: I) -> i64 where I: IntoIterator<Item = i64> {
         panic!("one ordinary checked loop plan required");
     };
     assert!(!checked.method_call_rewrites.contains_key(key));
+    assert_eq!(plan.item_type, Ty::I64);
+    let CheckedForLoopKind::Iterator(plan) = &plan.kind else {
+        panic!("ordinary iterator plan");
+    };
     let into_iter = plan.into_iter.as_ref().expect("IntoIterator call");
     assert!(matches!(
         into_iter.target,
@@ -29,7 +109,6 @@ fn total<I>(input: I) -> i64 where I: IntoIterator<Item = i64> {
         CallTarget::StaticTraitMethod { .. }
     ));
     assert_ne!(into_iter.receiver_parameter, plan.next.receiver_parameter);
-    assert_eq!(plan.item_type, hew_types::Ty::I64);
     assert_eq!(
         hew_types::ResolvedTy::from_ty(&plan.cursor_type).unwrap(),
         ResolvedTy::from_ty(&into_iter.return_type).unwrap()
@@ -108,12 +187,18 @@ fn checked_for_loops_diagnose_unresolved_plan_types() {
         assert!(checked.errors.is_empty(), "{:?}", checked.errors);
         let plan = checked.for_loop_plans.values_mut().next().unwrap();
         let unresolved = hew_types::Ty::Var(hew_types::ty::TypeVar::fresh());
-        match role {
-            "cursor" => plan.cursor_type = unresolved,
-            "item" => plan.item_type = unresolved,
-            "call result" => plan.into_iter.as_mut().unwrap().return_type = unresolved,
-            "trait argument" => plan.into_iter.as_mut().unwrap().trait_args.push(unresolved),
-            _ => unreachable!("all checked loop boundary roles are listed"),
+        if role == "item" {
+            plan.item_type = unresolved;
+        } else {
+            let CheckedForLoopKind::Iterator(plan) = &mut plan.kind else {
+                panic!("ordinary iterator plan");
+            };
+            match role {
+                "cursor" => plan.cursor_type = unresolved,
+                "call result" => plan.into_iter.as_mut().unwrap().return_type = unresolved,
+                "trait argument" => plan.into_iter.as_mut().unwrap().trait_args.push(unresolved),
+                _ => unreachable!("all checked iterator boundary roles are listed"),
+            }
         }
         let lowered =
             hew_hir::lower_program_host_target(&parsed.program, &checked, &hew_hir::ResolutionCtx);

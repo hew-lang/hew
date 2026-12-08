@@ -888,9 +888,38 @@ impl Checker {
             || (ty.contains_open_literal()
                 && self.dispatch_receiver(ty).is_some_and(|(head, _)| {
                     self.dispatch
-                        .selects_by_instance(head, Symbol::intern(method))
+                        .instances(head, Symbol::intern(method))
+                        .any(|instance| {
+                            probe_method_receiver(ty, instance)
+                                .is_some_and(|(_, depends_on_width)| depends_on_width)
+                        })
                 }))
     }
+}
+
+/// Probe the width constraints implied by a filed method pattern. Bind its
+/// parameters with scratch variables so a fixed sibling argument does not
+/// interfere with normal contextual typing of an open numeric argument.
+fn probe_method_receiver(open: &Ty, instance: &crate::ReceiverInstance) -> Option<(Ty, bool)> {
+    fn open_parameters(ty: &Ty, parameters: &mut HashMap<crate::ParamHead, Ty>) -> Ty {
+        if let Some(parameter) = Checker::bare_param(ty) {
+            return parameters
+                .entry(parameter)
+                .or_insert_with(|| Ty::Var(TypeVar::fresh()))
+                .clone();
+        }
+        ty.map_children(&mut |child| open_parameters(child, parameters))
+    }
+
+    fn changes_width(ty: &Ty, subst: &Substitution) -> bool {
+        (ty.is_numeric_literal() && subst.resolve(ty) != *ty)
+            || ty.any_child(&|child| changes_width(child, subst))
+    }
+
+    let pattern = open_parameters(&instance.to_resolved_ty().to_ty(), &mut HashMap::new());
+    let mut subst = Substitution::new();
+    crate::unify::unify(&mut subst, open, &pattern).ok()?;
+    Some((subst.resolve(open), changes_width(open, &subst)))
 }
 
 /// The shortest Hew spelling that reads back as `value`: an exponent where

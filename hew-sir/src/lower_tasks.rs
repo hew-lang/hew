@@ -288,7 +288,6 @@ impl Builder<'_, '_> {
             ret_ty: *output,
             body: Box::new(child_body),
             captures: captures.to_vec(),
-            escape_kind: hew_types::ClosureEscapeKind::Forked,
         };
         let callable = self.lower_closure(&closure)?;
         self.owned_live.remove(&callable);

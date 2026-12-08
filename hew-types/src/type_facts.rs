@@ -394,7 +394,7 @@ impl ImplMethodBinders {
         self.receiver_arguments(defs, method, receiver)
     }
 
-    fn receiver_arguments(
+    pub(crate) fn receiver_arguments(
         &self,
         defs: &crate::DefTable,
         method: crate::DefId,
@@ -539,17 +539,14 @@ fn is_authored_display_method(defs: &crate::DefTable, method: Option<crate::DefI
         })
 }
 
-pub(crate) fn select_builtin_display_plan(
-    ty: &ResolvedTy,
-    defs: &crate::DefTable,
-    methods: &HashMap<ImplMethodKey, crate::DefId>,
-    display_method: Option<crate::DefId>,
-) -> Option<BuiltinDisplayPlan> {
-    let plan = BuiltinDisplayPlan::for_type(ty)?;
-    let selected = display_method
-        .and_then(|method| selected_impl_method(methods, ty, ImplMethodSlot::Declared(method)));
-    (!is_authored_display_method(defs, selected)).then_some(plan)
+/// A checked implementation body and its impl-level arguments in binder order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectedTraitMethod {
+    pub declaration: crate::DefId,
+    pub impl_arguments: Vec<ResolvedTy>,
 }
+
+pub(crate) type TraitSelection = std::sync::Arc<std::sync::Mutex<crate::Checker>>;
 
 /// Checker-owned declaration context for concrete fact expansion.
 ///
@@ -565,8 +562,8 @@ pub struct TypeFactContext {
     type_defs: HashMap<crate::NominalId, TypeDef>,
     method_ids: HashMap<ImplMethodKey, crate::DefId>,
     method_binders: HashMap<crate::DefId, ImplMethodBinders>,
-    /// Applied supertrait patterns from the checker's substitution authority.
-    method_trait_applications: HashMap<crate::DefId, Vec<crate::check::TraitRef>>,
+    /// The checker proof state for concrete trait slots demanded by lowering.
+    pub(crate) trait_selection: Option<TraitSelection>,
     /// The declaration table every `DefId` above indexes.
     defs: std::sync::Arc<crate::DefTable>,
     display_method: Option<crate::DefId>,
@@ -644,22 +641,35 @@ impl TypeFactContext {
             .map(ImplMethodBinders::source_parameters)
     }
 
-    /// Instantiate a selected trait implementation's body schema. Call-site
-    /// arguments contain only authored method binders; associated projections
-    /// are supplied by the checker's registered schema after receiver binding.
-    ///
-    /// # Errors
-    /// Returns an error for absent binder metadata, incorrect method arity or
-    /// receiver/projection arguments that cannot be resolved from checked facts.
-    pub fn trait_method_instance_arguments(
+    pub(crate) fn with_trait_selection(mut self, selection: Option<TraitSelection>) -> Self {
+        self.trait_selection = selection;
+        self
+    }
+
+    /// Resolve a concrete static trait slot through the checker's impl proof.
+    #[must_use]
+    pub fn select_trait_method(
         &self,
+        declaring_trait: crate::DefId,
         method: crate::DefId,
         receiver: &ResolvedTy,
-        trait_method: (crate::DefId, crate::DefId),
-        trait_arguments: &[ResolvedTy],
+        trait_args: &[ResolvedTy],
+    ) -> Option<SelectedTraitMethod> {
+        let mut checker = self.trait_selection.as_ref()?.lock().ok()?;
+        checker.select_trait_method(declaring_trait, method, receiver, trait_args)
+    }
+
+    /// Instantiate the selected body schema, resolving associated projections
+    /// after binding the authored impl and method parameters.
+    ///
+    /// # Errors
+    /// Refuses missing checked binder metadata or inconsistent argument arity.
+    pub fn trait_method_instance_arguments(
+        &self,
+        selection: SelectedTraitMethod,
         method_arguments: &[ResolvedTy],
-        structural_witnesses: &[crate::check::StructuralWitness],
     ) -> Result<Vec<ResolvedTy>, String> {
+        let method = selection.declaration;
         let binders = self.method_binders.get(&method).ok_or_else(|| {
             format!(
                 "implementation `{}` has no checked binder schema",
@@ -673,48 +683,7 @@ impl TypeFactContext {
                 method_arguments.len()
             ));
         }
-        let structurally_selected = receiver.impl_receiver_instance().is_some_and(|receiver| {
-            structural_witnesses.iter().any(|witness| {
-                witness.self_type == receiver.head
-                    && (witness.declaring_trait, witness.method) == trait_method
-                    && witness.inherent == method
-            })
-        });
-        let mut arguments = if structurally_selected {
-            binders
-                .receiver_arguments(&self.defs, method, receiver)
-                .map_err(|error| error.to_string())?
-        } else {
-            let mut candidates = self
-                .method_trait_applications
-                .get(&method)
-                .into_iter()
-                .flatten()
-                .filter(|bound| bound.trait_id == trait_method.0)
-                .filter_map(|bound| {
-                    binders
-                        .bound_arguments(
-                            &self.defs,
-                            method,
-                            receiver,
-                            Some((&bound.args, trait_arguments)),
-                        )
-                        .ok()
-                });
-            let arguments = candidates.next().ok_or_else(|| {
-                format!(
-                    "implementation `{}` cannot bind its receiver and applied trait arguments",
-                    self.defs.path(method),
-                )
-            })?;
-            if candidates.any(|candidate| candidate != arguments) {
-                return Err(format!(
-                    "implementation `{}` has ambiguous applied trait bindings",
-                    self.defs.path(method)
-                ));
-            }
-            arguments
-        };
+        let mut arguments = selection.impl_arguments;
         arguments.extend_from_slice(method_arguments);
         let parameters = binders.source_parameters();
         self.associated_types
@@ -757,7 +726,7 @@ impl TypeFactContext {
             type_defs,
             method_ids: HashMap::new(),
             method_binders: HashMap::new(),
-            method_trait_applications: HashMap::new(),
+            trait_selection: None,
             defs: std::sync::Arc::default(),
             display_method: None,
             aliases: HashMap::new(),
@@ -801,14 +770,6 @@ impl TypeFactContext {
     ) -> Self {
         self.method_ids = ids;
         self.method_binders = binders;
-        self
-    }
-
-    pub(crate) fn with_method_trait_applications(
-        mut self,
-        applications: HashMap<crate::DefId, Vec<crate::check::TraitRef>>,
-    ) -> Self {
-        self.method_trait_applications = applications;
         self
     }
 
@@ -1234,15 +1195,23 @@ impl TypeFactService {
     /// Select the intrinsic path, preserving an authored Display override.
     #[must_use]
     pub fn builtin_display_plan(&self, source: &ResolvedTy) -> Option<BuiltinDisplayPlan> {
-        select_builtin_display_plan(
-            source,
-            &self.context.defs,
-            &self.context.method_ids,
-            self.context.display_method,
-        )
+        let plan = BuiltinDisplayPlan::for_type(source)?;
+        (!self.has_explicit_display_impl(source)).then_some(plan)
+    }
+
+    fn proved_display_method(&self, receiver: &ResolvedTy) -> Option<SelectedTraitMethod> {
+        let method = self.context.display_method?;
+        let trait_id = self.context.defs.owner(method)?;
+        self.context
+            .select_trait_method(trait_id, method, receiver, &[])
     }
 
     fn selected_display_method(&self, source: &ResolvedTy) -> Option<crate::DefId> {
+        if self.context.trait_selection.is_some() {
+            return self
+                .proved_display_method(source)
+                .map(|selected| selected.declaration);
+        }
         let slot = ImplMethodSlot::Declared(self.context.display_method?);
         selected_impl_method(&self.context.method_ids, source, slot).or_else(|| {
             let expanded = self.rendering_source(source).ok()?;
@@ -1276,6 +1245,9 @@ impl TypeFactService {
         walk: &mut DisplayWalk,
     ) -> DisplayResult {
         require_concrete_capability_type(ty)?;
+        if self.context.trait_selection.is_some() {
+            return self.display_method_for_checked_type(ty, source);
+        }
         let Some(method) = self.selected_display_method(source) else {
             return Ok(None);
         };

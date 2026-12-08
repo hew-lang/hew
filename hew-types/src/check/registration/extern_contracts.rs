@@ -584,6 +584,7 @@ impl Checker {
             ) else {
                 continue;
             };
+            self.bind_std_runtime_extern(declaration, &source_symbol, &sig, f);
             self.record_fn_sig_inference_holes(declaration, hole_vars);
             self.insert_fn_sig(declaration, sig);
             if f.is_offload() {
@@ -614,6 +615,144 @@ impl Checker {
 
             self.record_root_value_binding(f.name.name.as_str());
         }
+    }
+
+    /// Bind a shipped declaration to its runtime operation after ordinary
+    /// name resolution and before any call can select its endpoint.
+    fn bind_std_runtime_extern(
+        &mut self,
+        declaration: crate::DefId,
+        endpoint: &str,
+        sig: &FnSig,
+        source: &hew_parser::ast::ExternFnDecl,
+    ) {
+        use crate::RuntimeCallFamily as Family;
+
+        if !self
+            .defs
+            .module(declaration)
+            .is_some_and(|module| self.defs.is_standard_library(module))
+        {
+            return;
+        }
+        let Some(family) = Family::from_c_symbol(self.defs.name(declaration).as_str()) else {
+            return;
+        };
+        if !family.is_std_extern_family() {
+            return;
+        }
+        let valid = endpoint == family.c_symbol()
+            && !source.is_variadic
+            && !source.is_offload()
+            && self.std_runtime_extern_signature_matches(family, sig);
+        // Lifecycle forwarding resolves an exact release declaration.
+        // Its already validated contract still reaches SIR via the owner.
+        if valid
+            && (family == Family::FileRead(crate::runtime_call::FileReadOp::Close)
+                || matches!(family, Family::Tcp(op) if op.is_release()))
+        {
+            return;
+        }
+        let selection = valid.then_some(family).ok_or(());
+        if self
+            .extern_table
+            .bind_runtime_family(declaration, selection)
+        {
+            self.report_error(
+                TypeErrorKind::MalformedStdSource,
+                &source.span,
+                format!(
+                    "standard-library extern `{}` does not match the runtime signature for `{}`",
+                    self.defs.path(declaration),
+                    family.c_symbol(),
+                ),
+            );
+        }
+    }
+
+    pub(super) fn bind_std_runtime_extern_method(
+        &mut self,
+        declaration: crate::DefId,
+        receiver: &Ty,
+        signature: &FnSig,
+        span: &Span,
+    ) {
+        let Some(extern_symbol) = &signature.extern_symbol else {
+            return;
+        };
+        let name = self.defs.name(declaration);
+        let endpoint = &extern_symbol.template.raw;
+        let (family, valid) = if let Some(op) =
+            crate::runtime_call::ServiceOp::extern_method(receiver, name.as_str())
+        {
+            (
+                crate::RuntimeCallFamily::Service(op),
+                op.matches_extern_method(endpoint, signature),
+            )
+        } else if let Some(contract) =
+            crate::runtime_call::std_extern_method_contract(receiver, name.as_str())
+        {
+            (
+                contract.family,
+                contract.has_receiver != signature.associated
+                    && !signature.consumes_receiver
+                    && !signature.requires_mutable_receiver
+                    && signature.type_params.is_empty()
+                    && contract.matches_signature(
+                        endpoint,
+                        &signature.params,
+                        &signature.return_type,
+                    ),
+            )
+        } else {
+            return;
+        };
+        let selection = valid.then_some(family).ok_or(());
+        if self
+            .extern_table
+            .bind_runtime_family(declaration, selection)
+        {
+            self.report_error(
+                TypeErrorKind::MalformedStdSource,
+                span,
+                format!(
+                    "standard-library extern `{}` does not match the runtime signature for `{}`",
+                    self.defs.path(declaration),
+                    family.c_symbol(),
+                ),
+            );
+        }
+    }
+
+    fn std_runtime_extern_signature_matches(
+        &self,
+        family: crate::RuntimeCallFamily,
+        signature: &FnSig,
+    ) -> bool {
+        let resolve = |ty: &Ty| {
+            ResolvedTy::from_ty(&self.subst.resolve(ty)).map(|ty| {
+                restore_member_opacity(ty, &self.defs, &|id| {
+                    self.class_declarations().is_opaque_type(id)
+                })
+            })
+        };
+        let Ok(params) = signature
+            .params
+            .iter()
+            .map(|parameter| resolve(&parameter.ty))
+            .collect::<Result<Vec<_>, _>>()
+        else {
+            return false;
+        };
+        let Ok(result) = resolve(&signature.return_type) else {
+            return false;
+        };
+        let consuming: Vec<_> = signature
+            .params
+            .iter()
+            .map(|parameter| parameter.ownership == crate::ParameterOwnership::Consume)
+            .collect();
+        family.matches_source_extern_signature(&self.defs, &params, &result, &consuming)
     }
 
     /// Validate every `#[offload]` declaration and publish the valid ones.

@@ -281,13 +281,32 @@ pub struct CheckedForMethod {
     pub return_type: Ty,
 }
 
-/// The ordinary trait calls a checked iterable requires.
+/// The item type and iteration strategy selected for a source loop node.
 #[derive(Debug, Clone)]
 pub struct CheckedForLoop {
+    pub item_type: Ty,
+    pub kind: CheckedForLoopKind,
+}
+
+#[derive(Debug, Clone)]
+pub enum CheckedForLoopKind {
+    Range,
+    Sequence {
+        length: crate::RuntimeCallFamily,
+        borrowed: bool,
+    },
+    Stream,
+    Generator,
+    Iterator(Box<CheckedIteratorLoop>),
+    Diverges,
+}
+
+/// The ordinary trait calls a checked iterable requires.
+#[derive(Debug, Clone)]
+pub struct CheckedIteratorLoop {
     pub into_iter: Option<CheckedForMethod>,
     pub next: CheckedForMethod,
     pub cursor_type: Ty,
-    pub item_type: Ty,
 }
 
 /// Typed process-entry exit plan keyed by the selected source declaration.
@@ -510,11 +529,7 @@ pub struct TypeCheckOutput {
     pub actor_deferred_field_decls: HashSet<SpanKey>,
     /// Assignment target spans that initialize a local or actor state seat.
     pub first_stores: HashSet<SpanKey>,
-    /// Iterable spans of `for` loops whose element type has no clone, so each
-    /// element is bound as a loan of the slot the sequence still owns (D432).
-    /// The checker decides borrow versus clone once, here; no lowering stage
-    /// re-derives it from the element's facts.
-    pub borrowed_element_for_loops: HashSet<SpanKey>,
+    /// Iteration strategy keyed by the complete `Stmt::For` span.
     pub for_loop_plans: HashMap<SpanKey, CheckedForLoop>,
     /// Spans of `xs[i]` reads over a `Vec<T>` whose element has no clone, so
     /// the read is a loan of the slot the vector still owns (D432).
@@ -885,10 +900,8 @@ pub struct TypeCheckOutput {
     pub generator_capture_facts: HashMap<super::effects::EffectBody, Vec<ClosureCaptureFact>>,
     /// Checker-authoritative per-closure escape classification.
     ///
-    /// Sibling to `closure_capture_facts` (one entry per closure literal,
-    /// not per captured binding). Missing entry for a known closure span
-    /// is treated as the conservative default (`Escapes`) by downstream
-    /// consumers — the absence is itself fail-closed metadata.
+    /// The checker uses the rule to validate actor callbacks. Host admission
+    /// reads the literal spans to identify closure bodies.
     pub closure_escape_facts: HashMap<SpanKey, ClosureEscapeFact>,
     /// Per-actor protocol descriptor — the stable name → `msg_id` mapping
     /// for every `receive fn`. Keyed by actor type name.
@@ -1422,10 +1435,11 @@ pub struct DynCoercion {
 /// fills `Named.name` with its own `name`. Static and `dyn` dispatch reach
 /// the inherent declaration through this fact; a nominal impl of the trait
 /// takes precedence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct StructuralWitness {
     pub declaring_trait: crate::DefId,
-    pub self_type: crate::TypeHead,
+    pub self_type: crate::ReceiverInstance,
+    pub trait_args: Vec<ResolvedTy>,
     /// The trait method declaration.
     pub method: crate::DefId,
     /// The method declaration that fills it: an inherent method, or another
@@ -1869,10 +1883,14 @@ impl TypeCheckOutput {
         let instance = crate::ResolvedTy::from_ty(receiver)
             .ok()
             .and_then(|ty| ty.impl_receiver_instance());
-        let super::dispatch_table::MethodSelection::Unique(_, declaration) =
-            self.dispatch.select(head, instance.as_ref(), name)
-        else {
-            return None;
+        let Some(declaration) = self.dispatch.inherent_method(head, instance.as_ref(), name) else {
+            return self
+                .type_fact_context
+                .trait_selection
+                .as_ref()?
+                .lock()
+                .ok()?
+                .checked_method_sig(receiver, name.as_str());
         };
         let signature = self.fn_sigs.get(&declaration)?.clone();
         let type_params = self
@@ -1933,11 +1951,9 @@ impl TypeCheckOutput {
             .or_else(|| {
                 let (receiver, name) = path.rsplit_once("::")?;
                 let head = self.visible_type_head(receiver)?;
-                let super::dispatch_table::MethodSelection::Unique(_, id) =
-                    self.dispatch.select(head, None, Symbol::intern(name))
-                else {
-                    return None;
-                };
+                let id = self
+                    .dispatch
+                    .inherent_method(head, None, Symbol::intern(name))?;
                 self.fn_sigs.get(&id)
             })
             .or_else(|| {
@@ -2259,16 +2275,10 @@ pub enum MethodCallRewrite {
     /// will be retired once every downstream consumer has migrated onto the
     /// descriptor.
     ///
-    /// `consumes_receiver` is `true` when the rewritten runtime call takes
-    /// ownership of its receiver. The sole symbol authority is
-    /// [`crate::builtin_names::runtime_symbol_consumes_receiver`]. HIR lowers a
-    /// consuming receiver with `IntentKind::Consume` so the MIR move-checker
-    /// marks the handle moved-out; its scope-exit drop must not fire again
-    /// (double-`close`/double-free). Borrowing methods (`send`/`recv`) leave
-    /// this `false`. The verdict is derived from the resolved `c_symbol` in
-    /// the single rewrite-recording authority, keyed on the runtime
-    /// discriminant rather than a receiver type name
-    /// (LESSONS: drop-allowset-from-value-flow, raii-null-after-move).
+    /// `consumes_receiver` carries the selected method's receiver ownership
+    /// contract. HIR uses it to lower the receiver's transfer intent, including
+    /// preservation when the checker proves a discarded result retains the
+    /// receiver's identity.
     RewriteToFunction {
         /// Canonical callee identity selected by checking.  `c_symbol` remains
         /// an ABI/linker payload only; later phases must dispatch on this
@@ -3415,6 +3425,8 @@ pub(super) struct TraitImplArgs {
     pub(super) target: Ty,
     pub(super) args: Vec<Ty>,
     pub(super) params: Vec<crate::ParamHead>,
+    /// Trait method slot to the body defined by this impl.
+    pub(super) methods: HashMap<crate::DefId, crate::DefId>,
     /// Bounds declared by the impl, independent of any method's constraints.
     pub(super) bounds: ParamBounds,
 }
@@ -3815,8 +3827,6 @@ pub struct Checker {
     /// Whether the body being checked is an actor `init`, where a `return`
     /// must leave every deferred field initialized.
     pub(super) checking_actor_init: bool,
-    /// See [`TypeCheckOutput::borrowed_element_for_loops`].
-    pub(super) borrowed_element_for_loops: HashSet<SpanKey>,
     pub(super) for_loop_plans: HashMap<SpanKey, CheckedForLoop>,
     /// See [`TypeCheckOutput::borrowed_element_index_reads`].
     pub(super) borrowed_element_index_reads: HashSet<SpanKey>,
@@ -4167,6 +4177,8 @@ pub struct Checker {
     /// Declared trait impls: the receiver with its type arguments erased and
     /// the trait, to the trait arguments of each impl.
     pub(super) trait_impls: BTreeMap<(ResolvedTy, crate::DefId), Vec<TraitImplArgs>>,
+    /// Settled declaration authority shared by effect solving and IR consumers.
+    pub(super) trait_selection: Option<crate::type_facts::TraitSelection>,
     /// Ordinary trait obligations currently being proven, with applied arguments.
     pub(super) active_trait_proofs: Vec<(TraitProofKind, Ty, TraitRef)>,
     /// Abort remaining candidates after this root proof exhausts its budget.
@@ -4916,7 +4928,6 @@ impl Checker {
             first_stores: HashSet::new(),
             actor_deferred_fields: HashMap::new(),
             checking_actor_init: false,
-            borrowed_element_for_loops: HashSet::new(),
             for_loop_plans: HashMap::new(),
             borrowed_element_index_reads: HashSet::new(),
             borrowed_element_option_reads: HashSet::new(),
@@ -5046,6 +5057,7 @@ impl Checker {
             trait_defs: HashMap::new(),
             trait_super: HashMap::new(),
             trait_impls: BTreeMap::new(),
+            trait_selection: None,
             active_trait_proofs: Vec::new(),
             trait_proof_limit_reached: false,
             source_impl_declarations: HashMap::new(),

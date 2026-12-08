@@ -522,8 +522,7 @@ fn encoding_extern_calls_require_the_exact_shipped_declaration_and_signature() {
             )
         );
 
-        // A real source path cannot repair a malformed extern ABI. The value
-        // identity still resolves, but its endpoint receives no runtime family.
+        // A malformed shipped ABI is rejected at its declaration.
         let malformed = source
             .replace("-> i64;", "-> i32;")
             .replace("-> i64 {", "-> i32 {");
@@ -531,7 +530,15 @@ fn encoding_extern_calls_require_the_exact_shipped_declaration_and_signature() {
             &malformed,
             &["std".into(), "encoding".into(), format.into()],
         );
-        assert!(wrong.errors.is_empty(), "{:?}", wrong.errors);
+        assert!(
+            wrong.errors.iter().any(|error| error.kind
+                == crate::error::TypeErrorKind::MalformedStdSource
+                && error
+                    .message
+                    .contains("does not match the runtime signature")),
+            "{:?}",
+            wrong.errors
+        );
         assert!(
             !super::module_values(&wrong.direct_call_targets, wrong_idx).any(|target| *target
                 == CallTarget::Runtime(RuntimeCallFamily::Encoding {

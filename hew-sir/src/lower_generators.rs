@@ -87,7 +87,6 @@ impl Builder<'_, '_> {
             ret_ty: output,
             body: Box::new(producer),
             captures,
-            escape_kind: hew_types::ClosureEscapeKind::Escapes,
         };
         let id = self
             .service

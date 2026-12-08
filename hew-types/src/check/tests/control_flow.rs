@@ -846,16 +846,8 @@ mod for_loop_iterable_fail_closed {
 
     #[test]
     fn vec_with_type_arg_is_valid() {
-        let errors = check_for_over(Ty::Named {
-            head: crate::TypeHead::Builtin(crate::BuiltinType::Vec),
-            args: vec![Ty::I64],
-        });
-        assert!(
-            !errors
-                .iter()
-                .any(|e| e.kind == TypeErrorKind::InvalidOperation),
-            "Vec<i64> iterable must not emit InvalidOperation; got: {errors:?}",
-        );
+        let output = check_source("fn walk(it: Vec<i64>) { for x in it { let _ = x; } }");
+        assert!(output.errors.is_empty(), "{:?}", output.errors);
     }
 
     #[test]

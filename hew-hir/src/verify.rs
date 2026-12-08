@@ -1512,7 +1512,6 @@ mod tests {
             item_receivers: HashMap::new(),
             root_item_ids: HashSet::default(),
             trait_object_layouts: Arc::default(),
-            structural_witnesses: Vec::new(),
             type_classes: TypeClassTable::default(),
 
             call_site_type_args: HashMap::new(),

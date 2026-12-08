@@ -186,8 +186,7 @@ pub(super) struct Invocation {
     source_module: Option<String>,
 }
 
-/// A loop performs two distinct calls at one iterable expression. Keep those
-/// calls separate from an authored call at that same span.
+/// A loop performs two distinct calls under the same loop node.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) enum EffectCallSite {
     Authored(SpanKey),
@@ -297,6 +296,9 @@ impl Checker {
 
     fn effect_for_method(&self, site: &EffectCallSite) -> Option<&super::types::CheckedForMethod> {
         let plan = self.for_loop_plans.get(site.diagnostic_span())?;
+        let crate::CheckedForLoopKind::Iterator(plan) = &plan.kind else {
+            return None;
+        };
         match site {
             EffectCallSite::ForIntoIter(_) => plan.into_iter.as_ref(),
             EffectCallSite::ForNext(_) => Some(&plan.next),
@@ -327,48 +329,63 @@ impl Checker {
         ty: &Ty,
         candidates: super::IndirectCallCandidates,
     ) {
+        let key = SpanKey::in_module(span, self.current_module_idx);
         self.generic_trait_call_arguments
-            .entry(SpanKey::in_module(span, self.current_module_idx))
+            .entry(key.clone())
             .or_insert_with(|| {
                 vec![super::CallableDispatchActual {
                     slot: 0,
                     candidates,
                 }]
             });
-        self.effect_graph.iteration_operations.insert(
-            SpanKey::in_module(span, self.current_module_idx),
-            ty.clone(),
-        );
+        if let Some(owner) = &self.effect_graph.current_body {
+            self.effect_graph
+                .expression_owners
+                .entry(key.clone())
+                .or_insert_with(|| owner.clone());
+        }
+        self.effect_graph
+            .iteration_operations
+            .insert(key, ty.clone());
+    }
+
+    pub(super) fn record_iterator_protocol_effects(
+        &mut self,
+        span: &Span,
+        receiver: &Ty,
+        plan: &crate::CheckedForLoop,
+        deferred: bool,
+    ) {
+        let crate::CheckedForLoopKind::Iterator(plan) = &plan.kind else {
+            return;
+        };
         let key = SpanKey::in_module(span, self.current_module_idx);
-        if let Some(plan) = self.for_loop_plans.get(&key).cloned() {
-            let owner = self.effect_graph.current_body.clone();
-            let deferred = self.deferred_body.is_some();
-            let source_module = self.current_module.clone();
-            if plan.into_iter.is_some() {
-                self.effect_graph.calls.insert(
-                    EffectCallSite::ForIntoIter(key.clone()),
-                    Invocation {
-                        owner: owner.clone(),
-                        receiver: Some(ty.clone()),
-                        callee: None,
-                        name: "IntoIterator.into_iter(...)".to_string(),
-                        deferred,
-                        source_module: source_module.clone(),
-                    },
-                );
-            }
+        let owner = self.effect_graph.current_body.clone();
+        let source_module = self.current_module.clone();
+        if plan.into_iter.is_some() {
             self.effect_graph.calls.insert(
-                EffectCallSite::ForNext(key),
+                EffectCallSite::ForIntoIter(key.clone()),
                 Invocation {
-                    owner,
-                    receiver: Some(plan.cursor_type),
+                    owner: owner.clone(),
+                    receiver: Some(receiver.clone()),
                     callee: None,
-                    name: "Iterator.next(...)".to_string(),
+                    name: "IntoIterator.into_iter(...)".to_string(),
                     deferred,
-                    source_module,
+                    source_module: source_module.clone(),
                 },
             );
         }
+        self.effect_graph.calls.insert(
+            EffectCallSite::ForNext(key),
+            Invocation {
+                owner,
+                receiver: Some(plan.cursor_type.clone()),
+                callee: None,
+                name: "Iterator.next(...)".to_string(),
+                deferred,
+                source_module,
+            },
+        );
     }
 
     pub(super) fn record_rendering_effect(&mut self, span: &Span, ty: &Ty) {

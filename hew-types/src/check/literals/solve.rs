@@ -22,7 +22,7 @@ pub(super) enum Member {
 }
 
 impl Member {
-    fn value(&self, checker: &Checker, receiver: &Ty) -> Option<Ty> {
+    fn value(&self, checker: &mut Checker, receiver: &Ty) -> Option<Ty> {
         match self {
             Self::Field(name) => match receiver {
                 Ty::Tuple(items) => items.get(name.parse::<usize>().ok()?).cloned(),
@@ -35,13 +35,7 @@ impl Member {
                 parameter,
             } => {
                 let selected = if let Some(trait_id) = required {
-                    let (head, instance) = checker.dispatch_receiver(receiver)?;
-                    checker.dispatch.select_trait(
-                        head,
-                        instance.as_ref(),
-                        *trait_id,
-                        crate::Symbol::intern(name),
-                    )
+                    checker.select_trait_method_by_name(receiver, *trait_id, name)
                 } else {
                     checker.select_method(receiver, name)
                 };
@@ -570,7 +564,7 @@ impl Graph {
         }
     }
 
-    fn votes(&self, checker: &Checker, id: usize, defaults: bool) -> State {
+    fn votes(&self, checker: &mut Checker, id: usize, defaults: bool) -> State {
         let node = &self.nodes[id];
         let mut requests = Vec::new();
         let mut calculated = Vec::new();
@@ -687,7 +681,7 @@ impl Graph {
 
     fn propagate(
         &mut self,
-        checker: &Checker,
+        checker: &mut Checker,
         defaults: bool,
         failed: &mut [bool],
         cycles: &mut Vec<Cycle>,

@@ -755,11 +755,10 @@ fn dump_expr_inner(defs: &hew_types::DefTable, out: &mut String, expr: &HirExpr,
             ret_ty,
             body,
             captures,
-            escape_kind,
         } => {
             writeln!(
                 out,
-                "{pad}  closure params={} ret_ty={} captures={} escape={escape_kind:?}",
+                "{pad}  closure params={} ret_ty={} captures={}",
                 params.len(),
                 ret_ty.user_facing(),
                 captures.len()

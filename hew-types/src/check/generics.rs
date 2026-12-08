@@ -850,13 +850,8 @@ impl Checker {
                 continue;
             };
 
-            let Some(type_sig) = shared_lookup_method_sig(
-                &self.defs,
-                &self.type_defs,
-                self.sigs(),
-                &concrete_ty,
-                method_name,
-            ) else {
+            let Some(type_sig) = self.structural_receiver_signature(&concrete_ty, method_name)
+            else {
                 missing.push(format!("`{method_name}`"));
                 continue;
             };
@@ -1072,6 +1067,7 @@ impl Checker {
         // The concrete type, used for Self substitution in trait signatures.
         let concrete_ty = ty.clone();
 
+        let mut fillers = Vec::new();
         for method_name in &required {
             // Resolve the trait method's expected signature.
             // lookup_trait_method strips the receiver and walks super-traits.
@@ -1083,13 +1079,8 @@ impl Checker {
 
             // Look up the concrete type's method using the shared builtin-aware
             // resolver so imported stdlib stubs cannot shadow intrinsic surfaces.
-            let Some(type_sig) = shared_lookup_method_sig(
-                &self.defs,
-                &self.type_defs,
-                self.sigs(),
-                &concrete_ty,
-                method_name,
-            ) else {
+            let Some(type_sig) = self.structural_receiver_signature(&concrete_ty, method_name)
+            else {
                 return false;
             };
 
@@ -1130,10 +1121,20 @@ impl Checker {
                         return false;
                     }
                 }
+                fillers.extend(self.structural_witness(
+                    &concrete_ty,
+                    applied,
+                    method_name,
+                    &type_sig,
+                ));
             }
         }
 
-        self.record_structural_witnesses(trait_id, &concrete_ty, &required);
+        for witness in fillers {
+            if !self.structural_witnesses.contains(&witness) {
+                self.structural_witnesses.push(witness);
+            }
+        }
         true
     }
 
@@ -1201,42 +1202,47 @@ impl Checker {
         self.type_structurally_satisfies_bound(ty, &TraitRef::bare(trait_id))
     }
 
-    /// Publish the inherent method that fills each required method of
-    /// `trait_id` or one of its super-traits for `concrete_ty`.
-    fn record_structural_witnesses(
-        &mut self,
-        trait_id: crate::DefId,
-        concrete_ty: &Ty,
-        required: &[String],
-    ) {
-        let Some(self_type) = ResolvedTy::from_ty(concrete_ty)
-            .ok()
-            .and_then(|ty| ty.impl_receiver_instance())
-            .map(|instance| instance.head)
-        else {
-            return;
-        };
-        for method_name in required {
-            let Some((declaring, _)) = self.lookup_trait_method_with_origin(trait_id, method_name)
-            else {
-                continue;
-            };
-            let (Some((declaring_trait, method)), Some(inherent)) = (
-                self.trait_method_ids_of(declaring, method_name),
-                self.inherent_impl_method_declaration(concrete_ty, method_name),
-            ) else {
-                continue;
-            };
-            let witness = StructuralWitness {
-                declaring_trait,
-                self_type,
-                method,
-                inherent,
-            };
-            if !self.structural_witnesses.contains(&witness) {
-                self.structural_witnesses.push(witness);
+    fn structural_receiver_signature(&mut self, receiver: &Ty, method: &str) -> Option<FnSig> {
+        match receiver {
+            Ty::Named {
+                head: crate::TypeHead::Nominal(head),
+                args,
+            } => self.lookup_named_method_sig(crate::TypeHead::Nominal(*head), args, method),
+            _ => {
+                shared_lookup_method_sig(&self.defs, &self.type_defs, self.sigs(), receiver, method)
             }
         }
+    }
+
+    /// Record the already-checked body and its full application for this slot.
+    fn structural_witness(
+        &self,
+        receiver: &Ty,
+        bound: &TraitRef,
+        name: &str,
+        signature: &FnSig,
+    ) -> Option<StructuralWitness> {
+        let (declaring_trait, method) = self.trait_method_ids_of(bound.trait_id, name)?;
+        let inherent = signature
+            .impl_method
+            .as_ref()
+            .map(|origin| origin.declaration)
+            .or_else(|| self.inherent_impl_method_declaration(receiver, name))?;
+        let self_type = ResolvedTy::from_ty(&receiver.materialize_literal_defaults())
+            .ok()?
+            .impl_receiver_instance()?;
+        let trait_args = bound
+            .args
+            .iter()
+            .map(|ty| ResolvedTy::from_ty(&ty.materialize_literal_defaults()).ok())
+            .collect::<Option<_>>()?;
+        Some(StructuralWitness {
+            declaring_trait,
+            self_type,
+            trait_args,
+            method,
+            inherent,
+        })
     }
 
     /// Run `f` with the lexical scope of the module that declared `trait_id`.

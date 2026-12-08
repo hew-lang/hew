@@ -10,7 +10,7 @@ use hew_parser::ParseResult;
 use hew_types::check::scope::Resolution;
 use hew_types::check::{FnSig, SpanKey, TypeDef, TypeDefKind};
 use hew_types::method_resolution;
-use hew_types::{BuiltinType, ResolvedTy, Ty, TypeCheckOutput, VariantDef};
+use hew_types::{ResolvedTy, Ty, TypeCheckOutput, VariantDef};
 
 use crate::{HoverResult, OffsetSpan};
 
@@ -849,26 +849,11 @@ fn hover_binding_in_stmt(
                 hover_binding_in_expr(&else_expr.0, type_output, word, word_span, offset)
             })
         }
-        Stmt::For {
-            pattern,
-            iterable,
-            body,
-            ..
-        } => {
-            if let Some(elem_ty) = type_output
-                .for_loop_plans
-                .get(&SpanKey::from(&iterable.1))
-                .map(|plan| plan.item_type.clone())
-                .or_else(|| {
-                    type_output
-                        .expr_types
-                        .get(&SpanKey::from(&iterable.1))
-                        .and_then(iterable_element_type)
-                })
-            {
+        Stmt::For { pattern, body, .. } => {
+            if let Some(plan) = type_output.for_loop_plans.get(&SpanKey::from(stmt_span)) {
                 if let Some(result) = hover_pattern_binding(
                     pattern,
-                    &elem_ty,
+                    &plan.item_type,
                     type_output.types(),
                     word,
                     word_span,
@@ -1190,31 +1175,6 @@ fn apply_type_args_to_ty(ty: &Ty, type_params: &[hew_types::ParamHead], type_arg
         .fold(ty.clone(), |acc, (param, arg)| {
             acc.substitute_type_param(*param, arg)
         })
-}
-
-fn iterable_element_type(iterable_ty: &Ty) -> Option<Ty> {
-    match iterable_ty {
-        Ty::Array(inner, _) | Ty::Slice(inner) => Some((**inner).clone()),
-        Ty::Named {
-            head: hew_types::TypeHead::Builtin(BuiltinType::Range),
-            args,
-            ..
-        } if args.len() == 1 => args.first().cloned(),
-        Ty::Named {
-            head:
-                hew_types::TypeHead::Builtin(
-                    BuiltinType::Stream | BuiltinType::Generator | BuiltinType::Vec,
-                ),
-            args,
-            ..
-        } => args.first().cloned(),
-        Ty::Named {
-            head: hew_types::TypeHead::Builtin(BuiltinType::HashMap),
-            args,
-            ..
-        } if args.len() >= 2 => Some(Ty::Tuple(vec![args[0].clone(), args[1].clone()])),
-        _ => None,
-    }
 }
 
 fn is_var_name_span(

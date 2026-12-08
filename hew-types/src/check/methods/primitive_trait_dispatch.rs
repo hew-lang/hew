@@ -192,21 +192,9 @@ impl Checker {
                 owner_type_args: receiver_type_args,
             }),
         );
-        let method_key = format!("{canonical}::{method}");
-        let c_symbol = self.primitive_impl_symbol(&canonical, method, resolved_receiver);
-        let target = self
-            .impl_method_declaration_ids
-            .get(&c_symbol)
-            .or_else(|| self.impl_method_declaration_ids.get(&method_key))
-            .copied()
-            .map_or_else(
-                || CallTarget::Unsupported {
-                    reason: format!(
-                        "primitive impl method `{c_symbol}` has no registered declaration identity"
-                    ),
-                },
-                CallTarget::impl_method,
-            );
+        let declaration = sig.impl_method.as_ref()?.declaration;
+        let c_symbol = self.defs.path(declaration).to_string();
+        let target = CallTarget::ImplMethod(declaration);
         self.record_method_call_receiver_kind(
             span,
             MethodCallReceiverKind::PrimitiveTraitImpl {
@@ -283,32 +271,6 @@ impl Checker {
             }
         }
         false
-    }
-
-    /// The symbol a primitive impl's method is registered under.
-    ///
-    /// Concrete-specialised primitive impl (#2270): when the builtin receiver
-    /// has non-empty type args (e.g. `Vec<i64>`) and the impl is a concrete
-    /// specialisation (`impl Summable for Vec<i64>` — no generic impl type
-    /// params), the HIR `fn_registry` key is the mangled form
-    /// (`"Vec$$i64::total"`), not the bare `"Vec::total"`. The HIR first pass
-    /// mangled the key to prevent `impl Trait for Vec<i64>` and
-    /// `impl Trait for Vec<string>` from registering the same LLVM symbol.
-    /// The mangled symbol lets HIR resolve it to a `ResolvedRef::Item`; generic
-    /// impls and any type arg that cannot be mangled keep the bare key.
-    fn primitive_impl_symbol(&self, canonical: &str, method: &str, receiver: &Ty) -> String {
-        let method_key = format!("{canonical}::{method}");
-        let Ty::Named { args, .. } = receiver else {
-            return method_key;
-        };
-        let resolved_args: Option<Vec<ResolvedTy>> =
-            args.iter().map(|ty| ResolvedTy::from_ty(ty).ok()).collect();
-        resolved_args
-            .filter(|args| !args.is_empty())
-            .and_then(|args| crate::resolved_ty::mangle_impl_self_name(canonical, &args))
-            .map(|mangled| format!("{mangled}::{method}"))
-            .filter(|mangled| self.impl_method_declaration_ids.contains_key(mangled))
-            .unwrap_or(method_key)
     }
 
     /// Revisit an inferred receiver once the rest of its scope settles.
@@ -603,33 +565,21 @@ impl Checker {
         }
         let resolved_receiver = self.method_receiver_type(&open_receiver, method_name, span);
         let canonical = Checker::canonical_primitive_or_builtin_key(&resolved_receiver)?;
-        // Lookup keyed on the canonical receiver kind + trait name +
-        // method.  We call into the table directly (not the
-        // walk-every-trait helper) because the trait name is known at
-        // this call site and there is no ambiguity to resolve.
-        let mut candidates = self
-            .primitive_trait_impls
-            .get(&(canonical.clone(), trait_id))
-            .and_then(|methods| methods.get(method_name))
-            .cloned()?;
-        candidates
-            .sort_by_key(|entry| entry.origin == super::super::types::SourceImplOrigin::Prelude);
-        // Bind the impl's type params from the concrete receiver before
-        // applying the signature, and prove `Self` matches (mirroring the
-        // method-form path) so a UFCS call (`Index::get(v, i)`) on a generic
-        // builtin receiver projects its `Output`/return instead of leaking an
-        // unresolved inference var — and a constrained/concrete impl is not
-        // over-applied. On a non-match, fall through to the trait-qualified
-        // path, which fails closed.
-        let mut sig = candidates.into_iter().find_map(|entry| {
-            self.instantiate_primitive_trait_method_sig(
-                entry.signature,
-                &entry.receiver,
-                trait_id,
-                &resolved_receiver,
-            )
-        })?;
+        let mut sig = match self.select_primitive_trait_method(
+            &resolved_receiver,
+            method_name,
+            Some(trait_id),
+        ) {
+            Ok(Some((_, signature))) => signature,
+            Ok(None) => return None,
+            Err(traits) => {
+                self.synthesize_call_arguments(&args[1..]);
+                self.report_ambiguous_method(&resolved_receiver, method_name, &traits, span);
+                return Some(Ty::Error);
+            }
+        };
         self.relate_literal_self(&open_receiver, &resolved_receiver, &mut sig);
+        self.defer_inferred_receiver_bound(&resolved_receiver, trait_id, span);
         // Do not add an outer check_arity here.  apply_instantiated_call_signature
         // already calls check_arity on trailing_args via PositionalOnly, matching
         // the receiver-form path at try_dispatch_primitive_trait_method.  An

@@ -227,16 +227,6 @@ impl LowerCtx<'_> {
                 "closure_capture_facts has no record for closure literal span",
             );
         };
-        let Some(escape_kind) = self
-            .closure_escape_facts
-            .get(&checker_key)
-            .map(|fact| fact.kind)
-        else {
-            return self.reject_closure_boundary(
-                span,
-                "closure_escape_facts has no record for closure literal span",
-            );
-        };
         let captures = self.materialize_closure_captures(checker_facts, &span);
         self.push_scope();
         let hir_params = params
@@ -264,7 +254,6 @@ impl LowerCtx<'_> {
                 ret_ty,
                 body: Box::new(lowered_body),
                 captures,
-                escape_kind,
             },
             closure_ty,
         )

@@ -1936,20 +1936,23 @@ impl Checker {
             (Some(crate::Predicate::Ord | crate::Predicate::PartialOrd), "ge") => {
                 Some(ImplMethodSlot::Value(ValueCapability::GreaterEqual))
             }
-            _ => self
-                .trait_method_ids_of(trait_id, method_name)
-                .map(|(_, method)| ImplMethodSlot::Declared(method)),
+            _ if method_name == "fmt"
+                && self.lang_trait(crate::LangItem::Display) == Some(trait_id) =>
+            {
+                self.trait_method_ids_of(trait_id, method_name)
+                    .map(|(_, method)| ImplMethodSlot::Declared(method))
+            }
+            _ => None,
         }
     }
 
-    pub(in crate::check) fn trait_impl_method_declaration(
-        &self,
-        ty: &Ty,
-        trait_id: crate::DefId,
-        method_name: &str,
-    ) -> Option<crate::DefId> {
-        let slot = self.impl_method_slot(trait_id, method_name)?;
-        self.impl_method_declaration_for_slot(ty, slot)
+    pub(in crate::check) fn select_display_method(
+        &mut self,
+        receiver: &ResolvedTy,
+    ) -> Option<crate::type_facts::SelectedTraitMethod> {
+        let trait_id = self.lang_trait(crate::LangItem::Display)?;
+        let (_, method) = self.trait_method_ids_of(trait_id, "fmt")?;
+        self.select_trait_method(trait_id, method, receiver, &[])
     }
 
     pub(in crate::check) fn impl_method_declaration_for_slot(
@@ -2042,45 +2045,54 @@ impl Checker {
         let Some(canonical) = Self::canonical_primitive_or_builtin_key(receiver_ty) else {
             return Ok(None);
         };
-        let mut candidates: Vec<(crate::DefId, super::super::types::PrimitiveTraitMethod)> = self
+        let mut owners: Vec<_> = self
             .primitive_trait_impls
             .iter()
-            .filter(|((rx_key, trait_id), _)| {
-                rx_key == &canonical && required_trait.is_none_or(|required| *trait_id == required)
-            })
-            .flat_map(|((_, trait_id), methods)| {
-                methods
-                    .get(method)
-                    .into_iter()
-                    .flatten()
-                    .map(|entry| (*trait_id, entry.clone()))
+            .filter_map(|((head, owner), methods)| {
+                (head == &canonical
+                    && required_trait.is_none_or(|required| *owner == required)
+                    && methods.contains_key(method))
+                .then_some(*owner)
             })
             .collect();
-        candidates.sort_unstable_by_key(|(trait_id, entry)| {
-            (
-                self.defs.path(*trait_id),
-                entry.origin == super::super::types::SourceImplOrigin::Prelude,
-            )
-        });
+        owners.sort_unstable();
         let mut matches = Vec::new();
-        for (trait_id, entry) in candidates {
-            if matches.iter().any(|(owner, _)| *owner == trait_id) {
-                continue;
-            }
-            if let Some(sig) = self.instantiate_primitive_trait_method_sig(
-                entry.signature,
-                &entry.receiver,
-                trait_id,
-                receiver_ty,
-            ) {
-                matches.push((trait_id, sig));
+        let mut ambiguous = Vec::new();
+        for owner in owners {
+            match self.select_trait_method_by_name(receiver_ty, owner, method) {
+                crate::check::dispatch_table::MethodSelection::Unique(_, declaration) => {
+                    let Some(entry) = self.primitive_trait_impls[&(canonical.clone(), owner)]
+                        [method]
+                        .iter()
+                        .find(|entry| {
+                            entry
+                                .signature
+                                .impl_method
+                                .as_ref()
+                                .is_some_and(|origin| origin.declaration == declaration)
+                        })
+                        .cloned()
+                    else {
+                        continue;
+                    };
+                    if let Some(sig) = self.instantiate_primitive_trait_method_sig(
+                        entry.signature,
+                        &entry.receiver,
+                        owner,
+                        receiver_ty,
+                    ) {
+                        ambiguous.push((owner, declaration));
+                        matches.push((owner, sig));
+                    }
+                }
+                crate::check::dispatch_table::MethodSelection::Ambiguous(candidates) => {
+                    ambiguous.extend(candidates);
+                }
+                crate::check::dispatch_table::MethodSelection::Missing => {}
             }
         }
-        if matches.len() > 1 {
-            return Err(matches
-                .iter()
-                .filter_map(|(owner, _)| self.trait_method_ids_of(*owner, method))
-                .collect());
+        if ambiguous.len() > 1 {
+            return Err(ambiguous);
         }
         Ok(matches.pop())
     }

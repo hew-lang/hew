@@ -97,6 +97,15 @@ impl LowerCtx<'_> {
         span: &Span,
     ) -> Option<HirExpr> {
         let ret_ty = self.checked_for_type(&call.return_type, "call result", span)?;
+        if let CallTarget::DynamicVtable {
+            declaring_trait,
+            method,
+            slot,
+        } = call.target
+        {
+            let vtable_slot = (declaring_trait, method, slot);
+            return Some(self.lower_for_vtable_call(call, receiver, vtable_slot, ret_ty, span));
+        }
         receiver.intent = if call.requires_mutable_receiver || call.consumes_receiver {
             IntentKind::Consume
         } else {
@@ -185,6 +194,39 @@ impl LowerCtx<'_> {
             );
         }
         Some(result)
+    }
+
+    fn lower_for_vtable_call(
+        &mut self,
+        call: &hew_types::CheckedForMethod,
+        mut receiver: HirExpr,
+        (declaring_trait, method, slot): (hew_types::DefId, hew_types::DefId, u32),
+        ret_ty: ResolvedTy,
+        span: &Span,
+    ) -> HirExpr {
+        receiver.intent = if call.consumes_receiver {
+            IntentKind::Consume
+        } else {
+            IntentKind::Read
+        };
+        let kind = HirExprKind::CallDynMethod {
+            receiver: Box::new(receiver),
+            target: call.target.clone(),
+            trait_name: self.defs.path(declaring_trait).to_string(),
+            method_name: self.defs.name(method).to_string(),
+            slot,
+            args: Vec::new(),
+            evaluation_order: Vec::new(),
+            ret_ty: ret_ty.clone(),
+            signature: Box::new(hew_types::FnSig {
+                return_type: call.return_type.clone(),
+                requires_mutable_receiver: call.requires_mutable_receiver,
+                consumes_receiver: call.consumes_receiver,
+                receiver_update: call.receiver_update,
+                ..hew_types::FnSig::default()
+            }),
+        };
+        self.make_expr(kind, ret_ty, IntentKind::Read, span.clone())
     }
 
     /// Whether an expression is a re-readable *place* — an identifier, or a
@@ -389,27 +431,20 @@ impl LowerCtx<'_> {
     pub(super) fn lower_for_sequence_index_desugar(
         &mut self,
         sequence: HirExpr,
-        element: (&str, &Span, &ResolvedTy, bool),
+        element: (&str, &Spanned<Pattern>, &ResolvedTy),
         body: &Block,
         label: Option<&String>,
         span: Span,
         source: (&Span, Option<&Spanned<Expr>>),
-        borrowed: bool,
+        strategy: (hew_types::RuntimeCallFamily, bool),
     ) -> HirExprKind {
-        let (var_name, pattern_span, element_ty, checked_binding) = element;
+        let (var_name, pattern, element_ty) = element;
+        let pattern_span = &pattern.1;
+        let (length_family, borrowed) = strategy;
         let (iterable_span, place_source) = source;
         let element_ty = element_ty.clone();
         let sequence_ty = sequence.ty.clone();
-        let string = sequence_ty == ResolvedTy::String;
-        let length_family = if string {
-            hew_types::RuntimeCallFamily::StringByteLen
-        } else if sequence_ty == ResolvedTy::Bytes {
-            hew_types::RuntimeCallFamily::BytesLen
-        } else if matches!(sequence_ty, ResolvedTy::Array(_, _)) {
-            hew_types::RuntimeCallFamily::Array(hew_types::runtime_call::ArrayValueOp::Len)
-        } else {
-            hew_types::RuntimeCallFamily::Vector(hew_types::VecValueOp::Len)
-        };
+        let string = length_family == hew_types::RuntimeCallFamily::StringByteLen;
 
         self.push_scope();
         let block_scope = self.ids.scope();
@@ -477,7 +512,7 @@ impl LowerCtx<'_> {
         let start = self.make_i64_literal(0, iterable_span.clone());
 
         self.push_scope();
-        let element_binding = if checked_binding {
+        let element_binding = if matches!(pattern.0, Pattern::Identifier(_)) {
             self.bind_checked(
                 var_name.to_string(),
                 element_ty.clone(),
@@ -504,7 +539,24 @@ impl LowerCtx<'_> {
             (None, None) => unreachable!("a sequence walk has a temp or a place source"),
         };
         self.release_place_operands(hoisted);
+        let mut destructure = Vec::new();
+        if !matches!(pattern.0, Pattern::Identifier(_) | Pattern::Wildcard) {
+            let value = self.synthetic_binding_ref(
+                &element_binding.name,
+                element_binding.id,
+                element_ty.clone(),
+                pattern_span,
+            );
+            self.lower_pattern_value_into_stmts(
+                pattern,
+                value,
+                element_ty.clone(),
+                &mut destructure,
+                pattern_span.clone(),
+            );
+        }
         let mut loop_body = self.lower_block(body, &ResolvedTy::Unit);
+        loop_body.statements.splice(0..0, destructure);
         if string {
             let step =
                 self.string_loop_step(container, &index_binding, element_binding, pattern_span);
@@ -611,6 +663,21 @@ impl LowerCtx<'_> {
         label: Option<&String>,
         span: Span,
     ) -> HirExprKind {
+        use hew_types::CheckedForLoopKind as Kind;
+
+        let Some(plan) = self.for_loop_plans.get(&self.mk_key(&span)).cloned() else {
+            self.missing_checked_fact(
+                span,
+                "for loop has no checked iteration plan",
+                "iterator-runtime-dispatch",
+            );
+            return HirExprKind::Unsupported("for loop has no checked iteration plan".into());
+        };
+        let invalid_plan =
+            || HirExprKind::Unsupported("checked iteration plan is not representable".into());
+        let Some(elem_ty) = self.checked_for_type(&plan.item_type, "item", &iterable.1) else {
+            return invalid_plan();
+        };
         let (var_name, destructure_pattern) = if let Pattern::Identifier(var_name) = &pattern.0 {
             (var_name.to_string(), None)
         } else {
@@ -619,185 +686,66 @@ impl LowerCtx<'_> {
                 Some(pattern.clone()),
             )
         };
-        // Retain the checked iterable and source intent for iterator desugaring.
-        let mut lowered_iterable = self.lower_expr(iterable, IntentKind::Read);
-        if let ResolvedTy::Named {
-            head: hew_types::TypeHead::Builtin(BuiltinType::Range),
-            args,
-            ..
-        } = &lowered_iterable.ty
-        {
-            let [element_ty] = args.as_slice() else {
-                return HirExprKind::Unsupported("checked range has no element type".into());
-            };
-            let element_ty = element_ty.clone();
-            self.push_scope();
-            let binding = if matches!(pattern.0, Pattern::Identifier(_)) {
-                self.bind_checked(var_name, element_ty, false, pattern.1.clone())
-            } else {
-                self.bind(var_name, element_ty, false, pattern.1.clone())
-            };
-            let body = self.lower_block(body, &ResolvedTy::Unit);
-            self.pop_scope();
-            return HirExprKind::ForRange {
-                label: label.cloned(),
-                binding,
-                range: Box::new(lowered_iterable),
-                body,
-                walks: None,
-            };
-        }
-
-        // Strings and bytes yield scalar copies from a single captured snapshot.
-        if matches!(lowered_iterable.ty, ResolvedTy::String | ResolvedTy::Bytes) {
-            let element_ty = if lowered_iterable.ty == ResolvedTy::String {
-                ResolvedTy::Char
-            } else {
-                ResolvedTy::U8
-            };
-            return self.lower_for_sequence_index_desugar(
-                lowered_iterable,
-                (
-                    &var_name,
-                    &pattern.1,
-                    &element_ty,
-                    destructure_pattern.is_none(),
-                ),
-                body,
-                label,
-                span,
-                (&iterable.1, None),
-                false,
-            );
-        }
-
-        if let ResolvedTy::Array(element_ty, _) = lowered_iterable.ty.clone() {
-            let borrowed = self
-                .borrowed_element_for_loops
-                .contains(&SpanKey::in_module(&iterable.1, self.current_module_idx));
-            let source = (borrowed && self.for_in_iterable_is_place(iterable)).then_some(iterable);
-            return self.lower_for_sequence_index_desugar(
-                lowered_iterable,
-                (
-                    &var_name,
-                    &pattern.1,
-                    &element_ty,
-                    destructure_pattern.is_none(),
-                ),
-                body,
-                label,
-                span,
-                (&iterable.1, source),
-                borrowed,
-            );
-        }
-
-        // D432: the checker admitted this loop in borrow mode, so each element
-        // is a loan of the slot the vector still owns rather than a copy.
-        if self
-            .borrowed_element_for_loops
-            .contains(&SpanKey::in_module(&iterable.1, self.current_module_idx))
-        {
-            if let ResolvedTy::Named {
-                args,
-                head: hew_types::TypeHead::Builtin(BuiltinType::Vec),
-                ..
-            } = lowered_iterable.ty.clone()
-            {
-                let element_ty = args[0].clone();
-                // A place source is re-read per use: binding it to a temp would
-                // TRANSFER the vector (its element has no clone), leaving the
-                // source uninitialized for the rest of the body.
-                let source = self.for_in_iterable_is_place(iterable).then_some(iterable);
+        let mut iter_init = self.lower_expr(iterable, IntentKind::Read);
+        let iter_ty = match &plan.kind {
+            Kind::Range => {
+                self.push_scope();
+                let binding = if destructure_pattern.is_none() {
+                    self.bind_checked(var_name, elem_ty, false, pattern.1.clone())
+                } else {
+                    self.bind(var_name, elem_ty, false, pattern.1.clone())
+                };
+                let body = self.lower_block(body, &ResolvedTy::Unit);
+                self.pop_scope();
+                return HirExprKind::ForRange {
+                    label: label.cloned(),
+                    binding,
+                    range: Box::new(iter_init),
+                    body,
+                    walks: None,
+                };
+            }
+            Kind::Sequence { length, borrowed } => {
+                let source =
+                    (*borrowed && self.for_in_iterable_is_place(iterable)).then_some(iterable);
                 return self.lower_for_sequence_index_desugar(
-                    lowered_iterable,
-                    (
-                        &var_name,
-                        &pattern.1,
-                        &element_ty,
-                        destructure_pattern.is_none(),
-                    ),
+                    iter_init,
+                    (&var_name, pattern, &elem_ty),
                     body,
                     label,
                     span,
                     (&iterable.1, source),
-                    true,
+                    (*length, *borrowed),
                 );
             }
-        }
-
-        let (iter_init, iter_ty, elem_ty, next_call) = match lowered_iterable.ty.clone() {
-            ResolvedTy::Named {
-                args,
-                head: hew_types::TypeHead::Builtin(BuiltinType::Stream),
-                ..
-            } if !args.is_empty() => {
-                let elem_ty = args[0].clone();
-                // Stream is an affine resource: `for x in stream` drains it;
-                // the source binding is consumed.
-                // The layout-witness receive carries every describable
-                // element type.
-                lowered_iterable.intent = IntentKind::Consume;
-                let iter_ty = lowered_iterable.ty.clone();
-                (
-                    lowered_iterable,
-                    iter_ty,
-                    elem_ty,
-                    ForIterNextCall::StreamRecv,
-                )
+            Kind::Stream | Kind::Generator => {
+                // The loop owns the handle and takes it from its source.
+                // SIR checks that the source is live on this path.
+                iter_init.intent = IntentKind::Consume;
+                iter_init.ty.clone()
             }
-            // `for x in <generator>`: the generator value IS the iterator. The
-            // loop binds it to `__hew_for_iter_*` (consuming it) and drives one
-            // `.next()` per iteration; the binding's scope-exit drop frees it.
-            ref generator if generator.generator_parts().is_some() => {
-                let elem_ty = generator
-                    .generator_parts()
-                    .expect("generator contract")
-                    .0
-                    .clone();
-                let gen_ty = lowered_iterable.ty.clone();
-                // Generator is a linear resource: iterating consumes it.
-                lowered_iterable.intent = IntentKind::Consume;
-                (
-                    lowered_iterable,
-                    gen_ty,
-                    elem_ty,
-                    ForIterNextCall::Generator,
-                )
-            }
-            other => {
-                let plan = self.for_loop_plans.get(&self.mk_key(&iterable.1)).cloned();
-                let shape = plan.and_then(|plan| {
-                    let cursor_ty =
-                        self.checked_for_type(&plan.cursor_type, "cursor", &iterable.1)?;
-                    let elem_ty = self.checked_for_type(&plan.item_type, "item", &iterable.1)?;
-                    let init = if let Some(call) = plan.into_iter {
-                        self.lower_checked_for_call(&call, lowered_iterable.clone(), &iterable.1)?
-                    } else {
-                        lowered_iterable.clone()
+            Kind::Iterator(iterator) => {
+                let Some(cursor_ty) =
+                    self.checked_for_type(&iterator.cursor_type, "cursor", &iterable.1)
+                else {
+                    return invalid_plan();
+                };
+                if let Some(call) = &iterator.into_iter {
+                    let Some(init) = self.lower_checked_for_call(call, iter_init, &iterable.1)
+                    else {
+                        return invalid_plan();
                     };
-                    Some((
-                        init,
-                        cursor_ty,
-                        elem_ty,
-                        ForIterNextCall::Checked(Box::new(plan.next)),
-                    ))
-                });
-                if let Some(shape) = shape {
-                    shape
-                } else {
-                    self.missing_checked_fact(
-                        iterable.1.clone(),
-                        format!("for-in iterable `{other}` has no checked iterator call plan"),
-                        "iterator-runtime-dispatch",
-                    );
-                    self.push_scope();
-                    let _ = self.lower_block(body, &ResolvedTy::Unit);
-                    self.pop_scope();
-                    return HirExprKind::Unsupported(
-                        "for-in over unsupported non-Range iterable type".into(),
-                    );
+                    iter_init = init;
                 }
+                cursor_ty
+            }
+            Kind::Diverges => {
+                return HirExprKind::Block(self.make_unit_block(
+                    Vec::new(),
+                    Some(iter_init),
+                    ResolvedTy::Never,
+                    span,
+                ));
             }
         };
 
@@ -811,8 +759,8 @@ impl LowerCtx<'_> {
             span: iterable.1.clone(),
         };
 
-        let next_expr = match next_call {
-            ForIterNextCall::Checked(call) => {
+        let next_expr = match plan.kind {
+            Kind::Iterator(iterator) => {
                 let receiver = self.make_binding_ref(
                     iter_name.clone(),
                     iter_binding.id,
@@ -820,7 +768,7 @@ impl LowerCtx<'_> {
                     IntentKind::Consume,
                     iterable.1.clone(),
                 );
-                self.lower_checked_for_call(&call, receiver, &iterable.1)
+                self.lower_checked_for_call(&iterator.next, receiver, &iterable.1)
                     .unwrap_or_else(|| {
                         self.make_expr(
                             HirExprKind::Unsupported(
@@ -832,7 +780,7 @@ impl LowerCtx<'_> {
                         )
                     })
             }
-            ForIterNextCall::StreamRecv => {
+            Kind::Stream => {
                 // Borrow the stream binding (Read) and emit the layout-witness
                 // receive, which SIR lowers as a suspension.
                 let stream = self.make_binding_ref(
@@ -852,7 +800,7 @@ impl LowerCtx<'_> {
                 );
                 self.make_expr(kind, option_ty, IntentKind::Read, iterable.1.clone())
             }
-            ForIterNextCall::Generator => {
+            Kind::Generator => {
                 // Borrow the generator binding (Read) and emit the dedicated
                 // `GeneratorNext` consumption node — identical to a source-level
                 // `g.next()`. The binding stays the sole owner so its scope-exit
@@ -875,6 +823,9 @@ impl LowerCtx<'_> {
                     IntentKind::Read,
                     iterable.1.clone(),
                 )
+            }
+            Kind::Range | Kind::Sequence { .. } | Kind::Diverges => {
+                unreachable!("these loop kinds do not use a cursor")
             }
         };
 

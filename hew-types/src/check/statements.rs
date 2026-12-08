@@ -299,40 +299,28 @@ impl Checker {
             return None;
         };
         let key = SpanKey::in_module(span, self.current_module_idx);
-        let rewrite_identity = matches!(
-            self.method_call_rewrites.get(&key),
-            Some(
-                MethodCallRewrite::RewriteToFunction {
-                    returns_receiver_identity: true,
-                    ..
-                } | MethodCallRewrite::StaticTraitDispatch {
-                    returns_receiver_identity: true,
-                    ..
-                }
-            )
-        );
-        let dyn_signature = self
-            .dyn_trait_method_calls
-            .get(&key)
-            .map(|call| &call.signature);
-        let is_identity = rewrite_identity
-            || dyn_signature.is_some_and(|signature| signature.returns_receiver_identity);
-        let rewrite_consumes = matches!(
-            self.method_call_rewrites.get(&key),
-            Some(
-                MethodCallRewrite::RewriteToFunction {
-                    consumes_receiver: true,
-                    ..
-                } | MethodCallRewrite::StaticTraitDispatch {
-                    consumes_receiver: true,
-                    ..
-                }
-            )
-        );
-        let consumes = rewrite_consumes
-            || self.method_call_discharges_receiver.contains(&key)
-            || dyn_signature.is_some_and(|signature| signature.consumes_receiver);
-        if consumes && !is_identity {
+        let (consumes, is_identity) = match self.dyn_trait_method_calls.get(&key) {
+            Some(call) => (
+                call.signature.consumes_receiver,
+                call.signature.returns_receiver_identity,
+            ),
+            None => match self.method_call_rewrites.get(&key) {
+                Some(
+                    MethodCallRewrite::RewriteToFunction {
+                        consumes_receiver,
+                        returns_receiver_identity,
+                        ..
+                    }
+                    | MethodCallRewrite::StaticTraitDispatch {
+                        consumes_receiver,
+                        returns_receiver_identity,
+                        ..
+                    },
+                ) => (*consumes_receiver, *returns_receiver_identity),
+                _ => (false, false),
+            },
+        };
+        if self.method_call_discharges_receiver.contains(&key) || (consumes && !is_identity) {
             return None;
         }
 
@@ -486,6 +474,21 @@ impl Checker {
                     Some(parameter),
                     bound.args.clone(),
                 )
+            } else if let Ty::TraitObject { traits } = &receiver {
+                let slot = self.dyn_layout_slot_of(traits, required_trait, method, span)?;
+                let bound = &traits[slot.bound];
+                let mut signature = self.lookup_trait_method(slot.trait_id, method)?;
+                self.apply_trait_object_bound_substitutions(&mut signature, bound);
+                (
+                    signature,
+                    crate::CallTarget::DynamicVtable {
+                        declaring_trait: slot.declaring_trait,
+                        method: slot.method,
+                        slot: slot.slot,
+                    },
+                    None,
+                    bound.args.clone(),
+                )
             } else if Self::canonical_primitive_or_builtin_key(&receiver).is_some() {
                 let (declaring, signature) = self
                     .select_primitive_trait_method(&receiver, method, Some(required_trait))
@@ -501,14 +504,8 @@ impl Checker {
                     Vec::new(),
                 )
             } else {
-                let (head, instance) = self.dispatch_receiver(&receiver)?;
                 let super::dispatch_table::MethodSelection::Unique(_, declaration) =
-                    self.dispatch.select_trait(
-                        head,
-                        instance.as_ref(),
-                        required_trait,
-                        crate::Symbol::intern(method),
-                    )
+                    self.select_trait_method_by_name(&receiver, required_trait, method)
                 else {
                     return None;
                 };
@@ -537,39 +534,25 @@ impl Checker {
         })
     }
 
-    fn iterator_trait_item_ty(&mut self, iter_ty: &Ty, span: &Span) -> Option<Ty> {
-        let resolved = self.subst.resolve(iter_ty);
+    fn check_iterator_loop(
+        &mut self,
+        iterable: &Spanned<Expr>,
+        receiver: &Ty,
+        span: &Span,
+    ) -> Option<Ty> {
         let iterator = self.lang_trait(crate::LangItem::Iterator)?;
-        if let Ty::TraitObject { traits } = &resolved {
-            for bound in traits {
-                if !bound
-                    .trait_id
-                    .is_some_and(|id| id == iterator || self.trait_extends(id, iterator))
-                {
-                    continue;
-                }
-                if let Some((_, item_ty)) =
-                    bound.assoc_bindings.iter().find(|(name, _)| name == "Item")
-                {
-                    return Some(item_ty.clone());
-                }
-                self.report_error(
-                    TypeErrorKind::InvalidOperation,
-                    span,
-                    "`for` over `dyn Iterator` requires an `Item` associated-type binding"
-                        .to_string(),
-                );
-                return Some(Ty::Error);
-            }
-        }
-
         let into_iterator = self.lang_trait(crate::LangItem::IntoIterator)?;
-        if self.width_dependent_receiver(&resolved, "into_iter")
-            || self.width_dependent_receiver(&resolved, "next")
+        let deferred = self.deferred_body.is_some();
+        let item_type = if self.width_dependent_receiver(receiver, "into_iter")
+            || self.width_dependent_receiver(receiver, "next")
         {
-            return self.defer_numeric_iteration(&resolved, iterator, into_iterator, span);
-        }
-        self.record_iterator_plan(&resolved, iterator, into_iterator, span)
+            self.defer_numeric_iteration(receiver, iterator, into_iterator, span)?
+        } else {
+            self.record_iterator_plan(receiver, iterator, into_iterator, span, deferred)?
+        };
+        let candidates = self.callable_candidates_for_expr(&iterable.0, &iterable.1);
+        self.record_iteration_effect(span, receiver, candidates);
+        Some(item_type)
     }
 
     pub(super) fn record_iterator_plan(
@@ -578,8 +561,10 @@ impl Checker {
         iterator: crate::DefId,
         into_iterator: crate::DefId,
         span: &Span,
+        deferred: bool,
     ) -> Option<Ty> {
         let plan = self.iterator_method_plan(receiver, iterator, into_iterator, span)?;
+        self.record_iterator_protocol_effects(span, receiver, &plan, deferred);
         let ty = plan.item_type.clone();
         self.for_loop_plans
             .insert(SpanKey::in_module(span, self.current_module_idx), plan);
@@ -621,11 +606,167 @@ impl Checker {
         };
         let item_type = item_type.clone();
         Some(super::types::CheckedForLoop {
-            into_iter,
-            next,
-            cursor_type,
             item_type,
+            kind: super::types::CheckedForLoopKind::Iterator(Box::new(
+                super::types::CheckedIteratorLoop {
+                    into_iter,
+                    next,
+                    cursor_type,
+                },
+            )),
         })
+    }
+
+    fn check_for_iterable(&mut self, iterable: &Spanned<Expr>, span: &Span) -> Option<Ty> {
+        use crate::runtime_call::{ArrayValueOp, RuntimeCallFamily, VecValueOp};
+        use crate::CheckedForLoopKind as Kind;
+
+        let sequence = |item, length, borrowed| (item, Kind::Sequence { length, borrowed });
+        let ty = self.synthesize(&iterable.0, &iterable.1);
+        let receiver = self.normalize_for_use(&ty);
+        let (item_type, kind) = if let Some((yields, _)) = receiver.as_generator() {
+            self.mark_body_suspends("generator iteration");
+            if self.deferred_body.is_some() {
+                self.report_error(
+                    TypeErrorKind::InvalidOperation,
+                    span,
+                    "a deferred body cannot suspend while advancing a generator".to_string(),
+                );
+            }
+            let candidates = self.callable_candidates_for_expr(&iterable.0, &iterable.1);
+            self.record_iteration_effect(span, &receiver, candidates);
+            (yields.clone(), Kind::Generator)
+        } else {
+            match &receiver {
+                Ty::Array(inner, _) => sequence(
+                    (**inner).clone(),
+                    RuntimeCallFamily::Array(ArrayValueOp::Len),
+                    self.vec_iteration_element_mode(inner, &iterable.1)
+                        == Some(super::types::VecIterationMode::Borrow),
+                ),
+                Ty::Named {
+                    head: crate::TypeHead::Builtin(BuiltinType::Range),
+                    args,
+                } if args.len() == 1 => (args[0].clone(), Kind::Range),
+                Ty::Named {
+                    head: crate::TypeHead::Builtin(BuiltinType::Stream),
+                    args,
+                } => (
+                    self.check_for_stream_item(iterable, args, span),
+                    Kind::Stream,
+                ),
+                Ty::String => sequence(Ty::Char, RuntimeCallFamily::StringByteLen, false),
+                Ty::Bytes => sequence(Ty::U8, RuntimeCallFamily::BytesLen, false),
+                Ty::Named {
+                    head: crate::TypeHead::Builtin(BuiltinType::Vec),
+                    args,
+                } if args.is_empty() => {
+                    self.report_error(
+                        TypeErrorKind::InvalidOperation,
+                        &iterable.1,
+                        "`for` over a Vec requires a resolved element type".to_string(),
+                    );
+                    return Some(Ty::Error);
+                }
+                Ty::Named {
+                    head: crate::TypeHead::Builtin(BuiltinType::Vec),
+                    args,
+                } if matches!(args.as_slice(), [Ty::TraitObject { .. }]) => {
+                    self.report_error(
+                        TypeErrorKind::InvalidOperation,
+                        &iterable.1,
+                        "direct `for` over `Vec<dyn Trait>` would require a cloneable \
+                         borrowed snapshot; use `for value in values.into_iter()` to \
+                         consume and move each trait object instead"
+                            .to_string(),
+                    );
+                    return Some(Ty::Error);
+                }
+                Ty::Named {
+                    head: crate::TypeHead::Builtin(BuiltinType::Vec),
+                    args,
+                } if args.len() == 1
+                    && self.vec_iteration_element_mode(&args[0], &iterable.1)
+                        == Some(super::types::VecIterationMode::Borrow) =>
+                {
+                    sequence(
+                        args[0].clone(),
+                        RuntimeCallFamily::Vector(VecValueOp::Len),
+                        true,
+                    )
+                }
+                Ty::Error => return Some(Ty::Error),
+                Ty::Never => (Ty::Never, Kind::Diverges),
+                _ => return self.check_iterator_loop(iterable, &receiver, span),
+            }
+        };
+        if item_type != Ty::Error {
+            self.for_loop_plans.insert(
+                SpanKey::in_module(span, self.current_module_idx),
+                super::types::CheckedForLoop {
+                    item_type: item_type.clone(),
+                    kind,
+                },
+            );
+        }
+        Some(item_type)
+    }
+
+    fn check_for_stream_item(&mut self, iterable: &Spanned<Expr>, args: &[Ty], span: &Span) -> Ty {
+        self.mark_body_suspends("stream iteration");
+        if self.deferred_body.is_some() {
+            self.report_error(
+                TypeErrorKind::InvalidOperation,
+                span,
+                "a deferred body cannot suspend while draining a stream".to_string(),
+            );
+            return Ty::Error;
+        }
+        let Some(inner) = args.first() else {
+            self.report_error(
+                TypeErrorKind::InvalidOperation,
+                &iterable.1,
+                "`for` over a stream requires a resolved element type".to_string(),
+            );
+            return Ty::Error;
+        };
+        if let Some(handler) = self.stream_source_actor_handler(&iterable.0) {
+            if !self.receive_generator_methods.contains(&handler) {
+                self.report_error(
+                    TypeErrorKind::InvalidOperation,
+                    &iterable.1,
+                    format!(
+                        "`for` over actor method `{}` requires a `receive gen fn`",
+                        self.defs.path(handler)
+                    ),
+                );
+                return Ty::Error;
+            }
+            let resolved_inner = self.subst.resolve(inner);
+            if resolved_inner.has_inference_var() {
+                self.report_error(
+                    TypeErrorKind::InvalidOperation,
+                    &iterable.1,
+                    "`for` over a generator receive fn requires a resolved element type"
+                        .to_string(),
+                );
+                return Ty::Error;
+            }
+            return resolved_inner;
+        }
+        let inner = Self::stream_element_type(args);
+        if let Some((kind, reason)) = self.element_admission_refusal(&self.subst.resolve(&inner)) {
+            self.report_error(
+                kind,
+                &iterable.1,
+                format!(
+                    "`Stream<{}>` is not supported in a `for` loop: {reason}",
+                    inner.user_facing()
+                ),
+            );
+            return Ty::Error;
+        }
+        inner
     }
 
     /// Reassigning a `var` whose type was inferred from a closure literal
@@ -2181,207 +2322,15 @@ impl Checker {
                 iterable,
                 body,
             } => {
-                let iter_ty = self.synthesize(&iterable.0, &iterable.1);
-                // Generator iteration advances the deferred body; constructing
-                // the iterable does not execute that body.
-                let resolved_iter_ty = self.subst.resolve(&iter_ty);
-                if resolved_iter_ty.as_generator().is_some() {
-                    self.mark_body_suspends("generator iteration");
-                    if self.deferred_body.is_some() {
-                        self.report_error(
-                            TypeErrorKind::InvalidOperation,
-                            span,
-                            "a deferred body cannot suspend while advancing a generator"
-                                .to_string(),
-                        );
-                    }
-                }
-                // A stream loop waits per item, exactly like a generator
-                // loop, so it suspends the enclosing body too.
-                if matches!(
-                    resolved_iter_ty,
-                    Ty::Named {
-                        head: crate::TypeHead::Builtin(BuiltinType::Stream),
-                        ..
-                    }
-                ) {
-                    self.mark_body_suspends("stream iteration");
-                    if self.deferred_body.is_some() {
-                        self.report_error(
-                            TypeErrorKind::InvalidOperation,
-                            span,
-                            "a deferred body cannot suspend while draining a stream".to_string(),
-                        );
-                        return;
-                    }
-                    // Draining a pipe consumes its read half: the loop
-                    // closes the stream at end of data, so a later
-                    // `rx.close()` is a use after move here rather than an
-                    // unbalanced close in SIR.
-                    self.mark_expr_moved(&iterable.0, &iterable.1);
-                }
-                // Infer the element type from the iterable.
-                let elem_ty = match &iter_ty {
-                    Ty::Array(inner, _) => {
-                        if self.vec_iteration_element_mode(inner, &iterable.1)
-                            == Some(super::types::VecIterationMode::Borrow)
-                        {
-                            self.borrowed_element_for_loops
-                                .insert(SpanKey::in_module(&iterable.1, self.current_module_idx));
-                        }
-                        (**inner).clone()
-                    }
-                    Ty::Slice(inner) => (**inner).clone(),
-                    Ty::Named {
-                        head: crate::TypeHead::Builtin(BuiltinType::Range),
-                        args,
-                        ..
-                    } if args.len() == 1 => args[0].clone(),
-                    Ty::Named {
-                        head: crate::TypeHead::Builtin(BuiltinType::Stream),
-                        args,
-                        ..
-                    } => {
-                        let inner_opt = args.first().cloned();
-                        if args.is_empty() {
-                            self.report_error(
-                                TypeErrorKind::InvalidOperation,
-                                &iterable.1,
-                                "`for` over a stream requires a resolved element type".to_string(),
-                            );
-                            Ty::Error
-                        } else if let Some(handler) = self.stream_source_actor_handler(&iterable.0)
-                        {
-                            // SAFETY: args is non-empty (checked above)
-                            let inner = inner_opt.unwrap();
-                            if self.receive_generator_methods.contains(&handler) {
-                                let resolved_inner = self.subst.resolve(&inner);
-                                if resolved_inner.has_inference_var() {
-                                    self.report_error(
-                                        TypeErrorKind::InvalidOperation,
-                                        &iterable.1,
-                                        "`for` over a generator receive fn requires a resolved element type"
-                                            .to_string(),
-                                    );
-                                    Ty::Error
-                                } else {
-                                    resolved_inner
-                                }
-                            } else {
-                                self.report_error(
-                                    TypeErrorKind::InvalidOperation,
-                                    &iterable.1,
-                                    format!(
-                                        "`for` over actor method `{}` requires a `receive gen fn`",
-                                        self.defs.path(handler)
-                                    ),
-                                );
-                                Ty::Error
-                            }
-                        } else {
-                            let inner = Self::stream_element_type(args);
-                            let resolved = self.subst.resolve(&inner);
-                            if let Some((kind, reason)) = self.element_admission_refusal(&resolved)
-                            {
-                                self.report_error(
-                                    kind,
-                                    &iterable.1,
-                                    format!(
-                                        "`Stream<{}>` is not supported in a `for` loop: {reason}",
-                                        inner.user_facing()
-                                    ),
-                                );
-                                Ty::Error
-                            } else {
-                                inner
-                            }
-                        }
-                    }
-                    // `for c in s` walks a string's codepoints and `for b in
-                    // raw` walks a bytes value's bytes. Both yield a scalar
-                    // copy, so neither needs a clone recipe or a cursor.
-                    Ty::String | Ty::Bytes => {
-                        if matches!(iter_ty, Ty::String) {
-                            Ty::Char
-                        } else {
-                            Ty::U8
-                        }
-                    }
-                    Ty::Named {
-                        head: crate::TypeHead::Builtin(BuiltinType::Vec),
-                        args,
-                        ..
-                    } => {
-                        if let Some(elem) = args.first().cloned() {
-                            if matches!(self.subst.resolve(&elem), Ty::TraitObject { .. }) {
-                                self.report_error(
-                                    TypeErrorKind::InvalidOperation,
-                                    &iterable.1,
-                                    "direct `for` over `Vec<dyn Trait>` would require a cloneable \
-                                     borrowed snapshot; use `for value in values.into_iter()` to \
-                                     consume and move each trait object instead"
-                                        .to_string(),
-                                );
-                                Ty::Error
-                            } else {
-                                match self.vec_iteration_element_mode(&elem, &iterable.1) {
-                                    Some(super::types::VecIterationMode::Clone) => {
-                                        if let Some(item_ty) =
-                                            self.iterator_trait_item_ty(&iter_ty, &iterable.1)
-                                        {
-                                            let candidates = self.callable_candidates_for_expr(
-                                                &iterable.0,
-                                                &iterable.1,
-                                            );
-                                            self.record_iteration_effect(
-                                                &iterable.1,
-                                                &iter_ty,
-                                                candidates,
-                                            );
-                                            item_ty
-                                        } else {
-                                            Ty::Error
-                                        }
-                                    }
-                                    Some(super::types::VecIterationMode::Borrow) => {
-                                        self.borrowed_element_for_loops.insert(SpanKey::in_module(
-                                            &iterable.1,
-                                            self.current_module_idx,
-                                        ));
-                                        elem
-                                    }
-                                    None => Ty::Error,
-                                }
-                            }
-                        } else {
-                            self.report_error(
-                                TypeErrorKind::InvalidOperation,
-                                &iterable.1,
-                                "`for` over a Vec requires a resolved element type".to_string(),
-                            );
-                            Ty::Error
-                        }
-                    }
-                    // Propagate already-errored or divergent iterable expressions
-                    // without adding a redundant "type is not iterable" diagnostic.
-                    Ty::Error => Ty::Error,
-                    Ty::Never => Ty::Never,
-                    _ => {
-                        if let Some(item_ty) = self.iterator_trait_item_ty(&iter_ty, &iterable.1) {
-                            let candidates =
-                                self.callable_candidates_for_expr(&iterable.0, &iterable.1);
-                            self.record_iteration_effect(&iterable.1, &iter_ty, candidates);
-                            item_ty
-                        } else {
-                            self.report_error(
-                                TypeErrorKind::InvalidOperation,
-                                &iterable.1,
-                                "type is not iterable".to_string(),
-                            );
-                            Ty::Error
-                        }
-                    }
-                };
+                let elem_ty = self.check_for_iterable(iterable, span).unwrap_or_else(|| {
+                    self.report_error(
+                        TypeErrorKind::InvalidOperation,
+                        &iterable.1,
+                        "type is not iterable".to_string(),
+                    );
+                    Ty::Error
+                });
+                let key = SpanKey::in_module(span, self.current_module_idx);
                 self.env.push_scope();
                 // The pattern binds afresh on every iteration, so it opens
                 // inside the loop rather than among the values the loop carries.
@@ -2393,8 +2342,14 @@ impl Checker {
                 // Each element of a borrowed-element loop is a loan of the slot
                 // the sequence still owns (D432).
                 let loan = self
-                    .borrowed_element_for_loops
-                    .contains(&SpanKey::in_module(&iterable.1, self.current_module_idx))
+                    .for_loop_plans
+                    .get(&key)
+                    .is_some_and(|plan| {
+                        matches!(
+                            plan.kind,
+                            crate::CheckedForLoopKind::Sequence { borrowed: true, .. }
+                        )
+                    })
                     .then(|| iterable.1.clone());
                 self.bind_scrutinee_pattern(pattern, &elem_ty, true, None, loan);
                 self.require_irrefutable_binding(pattern, &elem_ty, "for");

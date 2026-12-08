@@ -235,7 +235,8 @@ pub(crate) unsafe fn start_swim_driver(node: *mut HewNode) -> bool {
         // The node belongs to the runtime starting it. Its membership effects
         // (quarantine, monitor fan-out, current-node lookups) must resolve
         // that runtime on the ticker thread too, not the process default.
-        let runtime = RuntimePtr(crate::runtime::rt_current_opt().map(std::ptr::from_ref));
+        let runtime =
+            RuntimePtr(crate::runtime::rt_current_opt().map(|rt| std::ptr::from_ref(&*rt)));
         let runtime_key = runtime.0.map_or(0, |rt| rt as usize);
         // Select clock once at start: sim when SIMTIME_ENABLED, real otherwise.
         let clock = MonoClock::for_current_context();

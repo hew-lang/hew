@@ -673,8 +673,9 @@ mod tests {
                 let actor = crate::test_actor::TrackedTestActor::install(stub);
                 let runtime = crate::runtime::rt_current();
                 let token = actor.local_pid_id;
-                (*actor.ptr()).runtime =
-                    crate::platform::executor::RuntimeHandle::from_raw(std::ptr::from_ref(runtime));
+                (*actor.ptr()).runtime = crate::platform::executor::RuntimeHandle::from_raw(
+                    std::ptr::from_ref(&*runtime),
+                );
                 if outcome != "immediate" {
                     assert_eq!(mailbox::hew_mailbox_send(mailbox, 0, ptr::null_mut(), 0), 0);
                 }

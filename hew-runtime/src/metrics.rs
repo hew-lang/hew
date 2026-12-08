@@ -178,7 +178,7 @@ impl MetricsState {
 /// Resolve this thread's metric state: the current runtime's `metrics` field on
 /// native, the single cooperative-runtime state on wasm.
 #[inline]
-fn metrics_state() -> &'static MetricsState {
+fn metrics_state() -> crate::platform::executor::RuntimeSubRef<MetricsState> {
     crate::platform::executor::current_metrics()
 }
 
@@ -188,7 +188,7 @@ fn metrics_state() -> &'static MetricsState {
 /// runtime exists or after teardown: with no runtime there are no per-runtime
 /// metrics to read or clear, so those callers treat `None` as "empty".
 #[inline]
-fn metrics_state_opt() -> Option<&'static MetricsState> {
+fn metrics_state_opt() -> Option<crate::platform::executor::RuntimeSubRef<MetricsState>> {
     crate::platform::executor::current_metrics_opt()
 }
 

@@ -1197,7 +1197,7 @@ pub(crate) use remote::{
 };
 
 #[inline]
-fn monitor_state() -> &'static MonitorState {
+fn monitor_state() -> crate::platform::executor::RuntimeSubRef<MonitorState> {
     crate::platform::executor::current_monitors()
 }
 
@@ -1220,14 +1220,22 @@ fn monitor_state() -> &'static MonitorState {
 /// (mirroring the metrics register/mutate vs read split on
 /// [`crate::runtime::rt_current_opt`]).
 #[inline]
-fn monitor_state_opt() -> Option<&'static MonitorState> {
+fn monitor_state_opt() -> Option<crate::platform::executor::RuntimeSubRef<MonitorState>> {
     crate::platform::executor::current_monitors_opt()
 }
 
 #[cfg(test)]
 #[inline]
-fn monitor_table_for_test() -> &'static [PoisonSafeRw<MonitorShard>; MONITOR_SHARDS] {
-    &monitor_state().table
+fn monitor_table_for_test(
+) -> crate::platform::executor::RuntimeSubRef<[PoisonSafeRw<MonitorShard>; MONITOR_SHARDS]> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        monitor_state().map(|s| &s.table)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        &monitor_state().table
+    }
 }
 
 #[cfg(test)]
@@ -1867,7 +1875,7 @@ pub(crate) fn notify_monitors_on_end(
         }
 
         let remote_watchers =
-            crate::platform::host_io::take_remote_watchers_for_actor(state, actor_id);
+            crate::platform::host_io::take_remote_watchers_for_actor(&state, actor_id);
         (monitors, remote_watchers)
     });
 
@@ -2048,15 +2056,14 @@ pub(crate) fn remove_all_monitors_for_actor(actor_id: u64, _actor_addr: *mut Hew
 #[cfg(test)]
 pub(crate) fn has_monitors_for_actor(actor_id: u64, _actor_addr: *mut HewActor) -> bool {
     let state = monitor_state();
-    state
+    let observations = state
         .observations
         .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .values()
-        .any(|entry| {
-            matches!(entry.target, ObservationTarget::Local(target) if target == actor_id)
-                || entry.action.belongs_to(actor_id)
-        })
+        .unwrap_or_else(PoisonError::into_inner);
+    observations.values().any(|entry| {
+        matches!(entry.target, ObservationTarget::Local(target) if target == actor_id)
+            || entry.action.belongs_to(actor_id)
+    })
 }
 
 /// Returns true if any monitor index still contains `ref_id`.

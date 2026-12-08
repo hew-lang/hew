@@ -77,7 +77,8 @@ fn reply_table_fail_connection_sets_connection_dropped_status() {
     drop(guard);
 
     // Verify the entry was removed from the pending table.
-    let map = reply_table()
+    let table = reply_table();
+    let map = table
         .pending
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -117,7 +118,8 @@ fn reply_table_fail_connection_with_partition_sets_partition_status() {
     );
     drop(guard);
 
-    let map = reply_table()
+    let table = reply_table();
+    let map = table
         .pending
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -155,7 +157,8 @@ fn reply_table_fail_all_wakes_all_pending() {
             .unwrap_or_else(|| panic!("entry {id} not woken"));
         assert_eq!(outcome.status, ReplyStatus::Failed);
     }
-    let map = reply_table()
+    let table = reply_table();
+    let map = table
         .pending
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);

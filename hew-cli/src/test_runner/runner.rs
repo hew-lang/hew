@@ -2051,7 +2051,10 @@ fn held_open() {
     }
 }
 ",
-            Duration::from_millis(100),
+            // Cold-exec of a newly linked binary on macOS takes ~180 ms under
+            // dyld/syspolicyd; allow enough time for `Sleeper` to spawn before
+            // the timeout fires.
+            Duration::from_secs(1),
         );
         let result = &summary.results[0];
         assert!(

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -49,6 +50,9 @@ def check(root: Path) -> int:
         result = subprocess.run([shell, "-n", script], cwd=root, check=False)
         if result.returncode:
             return result.returncode
+    if shutil.which("shellcheck") is None:
+        print("shell script lint: shellcheck is required", file=sys.stderr)
+        return 1
     result = subprocess.run(["shellcheck", *scripts], cwd=root, check=False)
     if result.returncode:
         return result.returncode

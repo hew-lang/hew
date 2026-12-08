@@ -3,15 +3,28 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import os
 import re
+import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def gnu_make() -> str:
+    make = os.environ.get("MAKE")
+    if make:
+        return make
+    if sys.platform.startswith("freebsd"):
+        return shutil.which("gmake") or "gmake"
+    return "make"
 
 
 def load(name: str, path: Path):
@@ -27,7 +40,7 @@ shell_lint = load("shell_script_lint", ROOT / "scripts" / "shell-script-lint.py"
 
 def test_make_help_renders_the_current_target_index() -> None:
     result = subprocess.run(
-        ["make", "--no-print-directory", "help"],
+        [gnu_make(), "--no-print-directory", "help"],
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -41,9 +54,10 @@ def test_sandbox_parity_complement_covers_all_hew_wasm_tests() -> None:
     env = dict(os.environ)
     env.setdefault("CARGO_TARGET_DIR", "target")
     env.setdefault("HOST_TRIPLE", "x86_64-unknown-linux-gnu")
+    make = gnu_make()
     playground = subprocess.run(
         [
-            "make",
+            make,
             "-n",
             "-o",
             "playground-manifest-check",
@@ -59,7 +73,7 @@ def test_sandbox_parity_complement_covers_all_hew_wasm_tests() -> None:
     )
     parity = subprocess.run(
         [
-            "make",
+            make,
             "-n",
             "-o",
             "hew-native",
@@ -100,6 +114,27 @@ def test_sandbox_parity_complement_covers_all_hew_wasm_tests() -> None:
     )
 
 
+@contextlib.contextmanager
+def with_shellcheck_or_stub():
+    if shutil.which("shellcheck") is not None:
+        yield
+        return
+    real_run = subprocess.run
+
+    def fake_run(args, *popenargs, **kwargs):
+        if args and args[0] == "shellcheck":
+            return subprocess.CompletedProcess(args, 0)
+        return real_run(args, *popenargs, **kwargs)
+
+    with (
+        mock.patch.object(
+            shell_lint.shutil, "which", return_value="/usr/bin/shellcheck"
+        ),
+        mock.patch.object(shell_lint.subprocess, "run", side_effect=fake_run),
+    ):
+        yield
+
+
 def test_shell_lint_discovers_tracked_nested_scripts_only() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -119,7 +154,8 @@ def test_shell_lint_discovers_tracked_nested_scripts_only() -> None:
         (root / "scripts" / "untracked.sh").write_text("if broken\n")
         subprocess.run(["git", "add", *tracked], cwd=root, check=True)
         assert shell_lint.tracked_shell_scripts(root) == tracked
-        assert shell_lint.check(root) == 0
+        with with_shellcheck_or_stub():
+            assert shell_lint.check(root) == 0
 
 
 def test_tracked_nested_syntax_error_fails_shell_lint() -> None:
@@ -143,7 +179,8 @@ def test_posix_installer_rejects_bash_syntax() -> None:
         installer.write_text(
             "#!/usr/bin/env bash\nvalues=(one two)\nprintf '%s\\n' \"${values[@]}\"\n"
         )
-        assert shell_lint.check(root) == 0
+        with with_shellcheck_or_stub():
+            assert shell_lint.check(root) == 0
 
 
 def tests() -> list:

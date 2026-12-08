@@ -15,6 +15,15 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def gnu_make() -> str:
+    make = os.environ.get("MAKE")
+    if make:
+        return make
+    if sys.platform.startswith("freebsd"):
+        return shutil.which("gmake") or "gmake"
+    return "make"
+
+
 class SharedTargetVersion(unittest.TestCase):
     def test_source_worktree_refs_and_dirty_inputs(self) -> None:
         with tempfile.TemporaryDirectory(prefix="hew-version-") as temporary:
@@ -108,7 +117,7 @@ class SharedTargetVersion(unittest.TestCase):
             def probe(directory: Path, expected: str, *, reused: bool = False) -> None:
                 observed = run(
                     directory,
-                    "make",
+                    gnu_make(),
                     "--no-print-directory",
                     "-s",
                     "probe",
@@ -254,7 +263,7 @@ class SharedTargetVersion(unittest.TestCase):
             ]:
                 result = subprocess.run(
                     [
-                        "make",
+                        gnu_make(),
                         "--no-print-directory",
                         "-s",
                         "probe",
@@ -305,6 +314,7 @@ class VersionBump(unittest.TestCase):
                 cwd=base,
                 env={
                     **os.environ,
+                    "MAKE": "make",
                     "PATH": str(tools) + os.pathsep + os.environ["PATH"],
                 },
                 text=True,

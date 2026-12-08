@@ -263,6 +263,44 @@ fn display_path_strips_windows_verbatim_prefix() {
     );
 }
 
+#[test]
+fn companion_import_path_strips_windows_verbatim_prefix_and_normalizes_separators() {
+    use crate::pipeline::companion_import_path;
+
+    assert_eq!(
+        companion_import_path(
+            Path::new("/work/app/greeting/dog_test.hew"),
+            Path::new("/work/app/greeting/greeting.hew"),
+        ),
+        "greeting.hew",
+    );
+    assert_eq!(
+        companion_import_path(
+            Path::new("P:/work/app/greeting/dog_test.hew"),
+            Path::new(r"\\?\P:\work\app\greeting\greeting.hew"),
+        ),
+        "greeting.hew",
+    );
+    assert_eq!(
+        companion_import_path(
+            Path::new("dog_test.hew"),
+            Path::new(r"\\?\P:\work\app\greeting\greeting.hew"),
+        ),
+        "P:/work/app/greeting/greeting.hew",
+    );
+    assert_eq!(
+        companion_import_path(
+            Path::new("dog_test.hew"),
+            Path::new(r"\\?\UNC\server\share\greeting\greeting.hew"),
+        ),
+        "//server/share/greeting/greeting.hew",
+    );
+    assert_eq!(
+        companion_import_path(Path::new("dog_test.hew"), Path::new(r"sub\peer.hew")),
+        "sub/peer.hew",
+    );
+}
+
 /// An unsaved buffer checks against its saved siblings: the driver reads
 /// the open document for `lib.hew` and the file on disk for everything
 /// else.

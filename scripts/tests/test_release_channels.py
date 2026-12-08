@@ -13,6 +13,7 @@ import os
 import secrets
 from pathlib import Path
 import subprocess
+import sys
 import tarfile
 import tempfile
 import threading
@@ -236,7 +237,7 @@ class NpmDelivery(unittest.TestCase):
 
     def run_adapter(self):
         return subprocess.run(
-            ["python3", str(ROOT / "scripts/release-channel.py"), "npm"],
+            [sys.executable, str(ROOT / "scripts/release-channel.py"), "npm"],
             cwd=self.root,
             env=dict(
                 PATH=os.environ["PATH"],

@@ -1546,6 +1546,22 @@ fn cancelling_a_file_resource_read_releases_its_pipe_loan() {
     assert_eq!(resource.read_remaining().unwrap(), b"still open");
 }
 
+#[cfg(windows)]
+#[test]
+fn cancelling_file_cancellation_before_register_file_rejects_without_reading() {
+    let (reader, _writer) = pipe_ends();
+    let cancel = file::FileCancellation::default();
+    let caller = library::SocketCancellation::default();
+    assert!(!cancel.cancel());
+    assert!(cancel.is_cancelled());
+    let err = cancel
+        .register_file(&reader, &caller)
+        .err()
+        .expect("register_file after cancel must fail with Interrupted");
+    assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
+    assert!(!cancel.is_registered());
+}
+
 /// The two ends of a new pipe.
 fn pipe_ends() -> (std::fs::File, std::fs::File) {
     #[cfg(unix)]

@@ -542,7 +542,10 @@ function checkAdmission(
   }
 
   for (const entry of pkg.runtime_families) {
-    const refusal = registrationRefusal(resolveRuntime(entry), bridges);
+    const refusal = registrationRefusal(
+      resolveRuntime(entry, pkg.actors),
+      bridges,
+    );
     if (refusal) return rejectRegistration(refusal);
   }
 

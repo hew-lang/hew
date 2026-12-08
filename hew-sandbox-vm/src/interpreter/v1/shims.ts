@@ -34,6 +34,7 @@ import {
 } from "../values.js";
 import { Mt19937, seededMt } from "./mt19937.js";
 import type {
+  ActorShape,
   AggregateShape,
   RuntimeFamilyEntry,
   RuntimeVariantRole,
@@ -281,7 +282,10 @@ export const CODEC_REGISTRATION = {
 
 /// Each typed runtime identity has exactly one host disposition. An added Rust
 /// family or nested operation must acquire a disposition before TypeScript builds.
-export function resolveRuntime(entry: RuntimeFamilyEntry): RuntimeRegistration {
+export function resolveRuntime(
+  entry: RuntimeFamilyEntry,
+  actors: readonly ActorShape[] | undefined,
+): RuntimeRegistration {
   switch (entry.family) {
     case "SupervisorPool":
       return resumable({ handler: "supervisor_pool", operation: entry.detail });
@@ -315,24 +319,24 @@ export function resolveRuntime(entry: RuntimeFamilyEntry): RuntimeRegistration {
     case "VecGet":
     case "VecSliceRange":
       return refused(`${entry.family}::${entry.detail}`);
-    case "Encoding":
-      return (
-        entry.detail.op === "GetDatetime"
-          ? entry.detail.format === "Toml"
-          : entry.detail.format !== "Toml" ||
-            !["GetU64", "IntStatus", "FromU64", "FromNull"].includes(
-              entry.detail.op,
-            )
+    case "Encoding": {
+      const { format, op } = entry.detail;
+      if (
+        op === "GetDatetime"
+          ? format !== "Toml"
+          : format === "Toml" &&
+            ["GetU64", "IntStatus", "FromU64", "FromNull"].includes(op)
       )
-        ? {
-            kind: "ordinary",
-            shim: (host, args) =>
-              executeEncoding(host, entry.detail.format, entry.detail.op, args),
-            ...(entry.detail.op === "Parse" || entry.detail.op === "Stringify"
-              ? { bridge: "codecBridge" as const }
-              : {}),
-          }
-        : refused(`Encoding::${entry.detail.format}`);
+        return refused(`Encoding::${format}`);
+      const shim: RuntimeShim = (host, args) =>
+        executeEncoding(host, format, op, args);
+      // Actor heap accounting uses the native codec to measure retained trees.
+      return op === "Parse" ||
+        op === "Stringify" ||
+        actors?.some((actor) => actor.max_heap_bytes != null)
+        ? bridged("codecBridge", shim)
+        : ordinary(shim);
+    }
     case "VecScalar":
       return refused(entry.family);
     case "Vector":

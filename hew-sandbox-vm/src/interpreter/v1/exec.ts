@@ -2861,7 +2861,7 @@ class ExecutorV1 {
       case "runtime.call": {
         const entry = this.pkg.runtime_families[term.family];
         if (!entry) throw new Error("runtime family is absent after admission");
-        const registration = resolveRuntime(entry);
+        const registration = resolveRuntime(entry, this.pkg.actors);
         if (registration.kind === "ordinary") {
           this.callShim(act, term, registration.shim);
           return;

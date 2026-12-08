@@ -1,4 +1,6 @@
 import type { RunOptions, UnicodeBridge } from "./types.js";
+import type { PackageV1 } from "./v1/package.js";
+import { validPackage } from "./v1/package-validator.generated.js";
 import { resolveExtern, resolveRuntime } from "./v1/shims.js";
 
 export type WasmBridgeOptions = Pick<
@@ -30,42 +32,27 @@ interface WasmExports {
  * authority instead of duplicating family/symbol allowlists.
  */
 export function packageNeedsWasmBridges(pkg: unknown): boolean {
-  if (typeof pkg !== "object" || pkg === null) return false;
-  const candidate = pkg as {
-    codecs?: unknown[];
-    regex_patterns?: unknown[];
-    runtime_families?: Array<{ family?: string; detail?: string }>;
-    externs?: Array<{ symbol?: string; native_capability?: string | null }>;
-  };
-  if (Array.isArray(candidate.codecs) && candidate.codecs.length > 0)
-    return true;
-  if (
-    Array.isArray(candidate.regex_patterns) &&
-    candidate.regex_patterns.length > 0
-  )
-    return true;
-  if (
-    Array.isArray(candidate.runtime_families) &&
-    candidate.runtime_families.some((entry) => {
-      if (typeof entry?.family !== "string") return false;
-      const reg = resolveRuntime(entry as Parameters<typeof resolveRuntime>[0]);
-      return reg.kind === "ordinary" && Boolean(reg.bridge);
-    })
-  )
-    return true;
-  if (
-    Array.isArray(candidate.externs) &&
-    candidate.externs.some((entry) => {
-      if (typeof entry?.symbol !== "string") return false;
-      const reg = resolveExtern({
-        symbol: entry.symbol,
-        native_capability: entry.native_capability,
-      });
-      return reg.kind === "ordinary" && Boolean(reg.bridge);
-    })
-  )
-    return true;
-  return false;
+  try {
+    if (!validPackage(pkg)) return false;
+    const { actors, codecs, regex_patterns, runtime_families, externs } =
+      pkg as PackageV1;
+    return (
+      !!codecs?.length ||
+      !!regex_patterns?.length ||
+      runtime_families.some((entry) => {
+        const reg = resolveRuntime(entry, actors);
+        return reg.kind === "ordinary" && Boolean(reg.bridge);
+      }) ||
+      externs.some((entry) => {
+        const reg = resolveExtern(entry);
+        return reg.kind === "ordinary" && Boolean(reg.bridge);
+      })
+    );
+  } catch {
+    // Untrusted JavaScript input can throw during property access. runBytecode
+    // reports package errors through its structured validation path.
+    return false;
+  }
 }
 
 export function extractUnicodeBridge(

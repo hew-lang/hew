@@ -406,6 +406,39 @@ for (const [name, file, stdout, exit] of [
   });
 }
 
+test("heap-budgeted encoding messages discover the codec bridge automatically", async () => {
+  const source = fs.readFileSync(
+    path.join(
+      repoRoot,
+      "tests/core-acceptance/cases/actor-owned-budget-encoding-message.hew",
+    ),
+    "utf8",
+  );
+  const compiled = JSON.parse(
+    globalThis.__hewSandboxCompileToSandboxBytecode(
+      source,
+      "sandbox-vm-export",
+    ),
+  );
+  assert.ok(compiled.bytecode, JSON.stringify(compiled.diagnostics));
+  const bytecode = compiled.bytecode;
+
+  const withoutBridge = await runBytecode(bytecode);
+  assert.equal(withoutBridge.result, "sandbox_rejected");
+  assert.equal(withoutBridge.final_state.step_count, 0);
+  assert.equal(
+    withoutBridge.final_state.sandbox_rejections[0].capability,
+    "codecBridge",
+  );
+
+  const needsBridges = packageNeedsWasmBridges(bytecode);
+  assert.equal(needsBridges, true);
+  const result = await runBytecode(bytecode, needsBridges ? wasmBridges : {});
+  assert.equal(result.result, "ok");
+  assert.equal(result.final_state.stdout.join(""), "40\n41\n42\n");
+  assert.equal(result.final_state.exit_code, 0);
+});
+
 test("actor-owned map and set snapshots retain native Vec capacity", async () => {
   const source = fs.readFileSync(
     path.join(

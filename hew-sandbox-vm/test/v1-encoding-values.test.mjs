@@ -45,7 +45,7 @@ test("JSON invalid handles differ from live null and rejected insertion consumes
 
 test("each Encoding format requires the text bridge and refuses only its absent operations", () => {
   const registration = (format, op) =>
-    resolveRuntime({ family: "Encoding", detail: { format, op } });
+    resolveRuntime({ family: "Encoding", detail: { format, op } }, []);
   for (const format of ["Json", "Yaml", "Toml"]) {
     assert.equal(
       registrationRefusal(registration(format, "Parse"), {}).capability,

@@ -245,6 +245,43 @@ impl Checker {
         for projection in projections {
             self.intern_associated_schema_parameter(projection);
         }
+        self.prepare_call_associated_schema_parameters();
+    }
+
+    fn prepare_call_associated_schema_parameters(&mut self) {
+        // A generic body can forward an associated type to a callee without
+        // naming the projection itself. Repeat until callers of those bodies
+        // also carry the required projections.
+        loop {
+            let mut projections = std::collections::BTreeSet::new();
+            for (site, arguments) in &self.call_type_args {
+                let arguments: Vec<_> = arguments
+                    .iter()
+                    .map(|ty| self.normalize_for_use(ty))
+                    .collect();
+                let expanded = self
+                    .expand_call_associated_schema_arguments(site, &arguments)
+                    .unwrap_or(arguments);
+                for argument in expanded {
+                    self.collect_associated_schema_projections(
+                        &self.normalize_for_use(&argument),
+                        &mut projections,
+                    );
+                }
+            }
+            projections.retain(|projection| {
+                !self
+                    .associated_schema_parameters
+                    .parameters
+                    .contains_key(projection)
+            });
+            if projections.is_empty() {
+                break;
+            }
+            for projection in projections {
+                self.intern_associated_schema_parameter(projection);
+            }
+        }
     }
 
     fn intern_associated_schema_parameter(
@@ -363,28 +400,32 @@ impl Checker {
         calls: &mut HashMap<SpanKey, Vec<Ty>>,
     ) {
         for (site, arguments) in calls {
-            let Some(declaration) = self.selected_callable_declaration_at(site) else {
-                continue;
-            };
-            let Some(signature) = self.fn_sigs.get(&declaration) else {
-                continue;
-            };
-            let mut expanded = Vec::new();
-            for (parameter, argument) in signature.type_params.iter().zip(arguments.iter()) {
-                expanded.push(argument.clone());
-                for (base, trait_id, associated) in
-                    self.associated_schema_parameters.parameters.keys()
-                {
-                    if base == parameter {
-                        let projected =
-                            self.project_associated_type(argument, *trait_id, *associated);
-                        expanded.push(self.finalize_type_for_handoff(&projected));
-                    }
-                }
-            }
-            if !expanded.is_empty() {
-                *arguments = expanded;
+            if let Some(expanded) = self.expand_call_associated_schema_arguments(site, arguments) {
+                *arguments = expanded
+                    .iter()
+                    .map(|ty| self.finalize_type_for_handoff(ty))
+                    .collect();
             }
         }
+    }
+
+    fn expand_call_associated_schema_arguments(
+        &self,
+        site: &SpanKey,
+        arguments: &[Ty],
+    ) -> Option<Vec<Ty>> {
+        let declaration = self.selected_callable_declaration_at(site)?;
+        let signature = self.fn_sigs.get(&declaration)?;
+        let mut expanded = Vec::new();
+        for (parameter, argument) in signature.type_params.iter().zip(arguments) {
+            expanded.push(argument.clone());
+            for (base, trait_id, associated) in self.associated_schema_parameters.parameters.keys()
+            {
+                if base == parameter {
+                    expanded.push(self.project_associated_type(argument, *trait_id, *associated));
+                }
+            }
+        }
+        (!expanded.is_empty()).then_some(expanded)
     }
 }

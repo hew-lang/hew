@@ -7,7 +7,7 @@ use common::typecheck as typecheck_inline;
 use hew_parser::ast::Item;
 use hew_types::check::MethodCallRewrite;
 use hew_types::error::TypeErrorKind;
-use hew_types::NominalId;
+use hew_types::{NominalId, ResolvedTy, SpanKey};
 
 #[test]
 fn resource_inherent_close_publishes_authority_and_discharges() {
@@ -376,6 +376,41 @@ fn resource_close_bounds_must_follow_from_the_declaration() {
                 output.errors
             );
         }
+    }
+}
+
+#[test]
+fn resource_close_accepts_reflexive_associated_equality() {
+    let source = r"trait Tagged<Tag> { type Item; }
+#[resource]
+type Bag<T: Tagged<i64>> { value: T; }
+impl<T: Tagged<i64, Item = T.Item>> Bag<T> {
+    fn close(consume self) {}
+}
+fn finish<T: Tagged<i64>>(consume bag: Bag<T>) {
+    bag.close();
+}
+fn relay<T: Tagged<i64>>(consume bag: Bag<T>) {
+    finish(bag);
+}";
+    let output = typecheck_inline(source);
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+    let decl = output
+        .defs
+        .lookup_path("Bag")
+        .expect("resource declaration");
+    assert!(output
+        .resource_close
+        .contains_key(&NominalId::of_declaration(decl)));
+    for call in ["bag.close()", "finish(bag)"] {
+        let start = source.find(call).expect("generic call site");
+        let key = SpanKey::in_module(&(start..start + call.len()), 0);
+        let args = &output.call_type_args[&key];
+        assert_eq!(args.len(), 2, "receiver and item at `{call}`");
+        assert!(
+            args.iter().all(|ty| ResolvedTy::from_ty(ty).is_ok()),
+            "unresolved type arguments for `{call}`: {args:?}"
+        );
     }
 }
 

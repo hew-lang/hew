@@ -923,16 +923,30 @@ impl Checker {
             let receiver = self.normalize_preserving_aliases(receiver);
             if self.bound_parameter(&receiver).is_some() || matches!(receiver, Ty::AssocType { .. })
             {
-                return self
+                let mut matching_application = false;
+                let mut other_application = false;
+                for carried in self
                     .active_bounds_for_type(&receiver)
                     .into_iter()
-                    .filter(|carried| self.bound_arguments_agree(carried, bound))
-                    .find_map(|carried| {
-                        carried
-                            .assoc
-                            .into_iter()
-                            .find_map(|(associated, ty)| (associated == name).then_some(ty))
-                    });
+                    .filter(|carried| carried.trait_id == bound.trait_id)
+                {
+                    if self.bound_arguments_agree(&carried, bound) {
+                        matching_application = true;
+                        if let Some((_, ty)) =
+                            carried.assoc.into_iter().find(|(assoc, _)| *assoc == name)
+                        {
+                            return Some(ty);
+                        }
+                    } else {
+                        other_application = true;
+                    }
+                }
+                // An unbound item still equals its own projection. The
+                // projection has no trait arguments, so use it only when
+                // the matching application is unambiguous.
+                if !matching_application || other_application {
+                    return None;
+                }
             }
         }
         Some(self.project_associated_type(receiver, bound.trait_id, name))

@@ -2,7 +2,10 @@
 //! discarded consumed values, module constants and value clones.
 
 use hew_hir::{lower_program_host_target, ResolutionCtx};
-use hew_sir::{lower_module, verify_module, SemFunction, SemOpKind, SirLoweringStatus};
+use hew_sir::{
+    lower_module, verify_module, BindingTarget, PlaceBase, ReleaseDisposition, SemFunction,
+    SemOpKind, SirLoweringStatus,
+};
 use hew_types::{module_registry::ModuleRegistry, Checker};
 
 fn lower_source(source: &str) -> hew_sir::LoweredModule {
@@ -81,16 +84,23 @@ fn generic_resource_release_requires_its_exact_consuming_close_instance() {
     assert_eq!(resources.len(), 2);
     let module = hew_sir::check_module(&lowered.module).expect("generic close bodies verify");
     for (ty, close) in &resources {
+        let function = lowered
+            .module
+            .functions
+            .iter()
+            .find(|function| function.callable == *close)
+            .expect("the exact generic close has a body");
+        let receiver = &function.params[0];
+        assert_eq!(&receiver.ty, ty);
+        let BindingTarget::Place(seat) = function.bindings[0].target else {
+            panic!("the consuming receiver lives in a local place");
+        };
         let lifetimes = module.function(*close).unwrap().place_lifetimes();
-        for (other_ty, other_close) in &resources {
+        for source in [PlaceBase::Value(receiver.value), PlaceBase::Place(seat)] {
             assert_eq!(
-                lifetimes.release_disposition(other_ty),
-                if close == other_close {
-                    hew_sir::ReleaseDisposition::Members
-                } else {
-                    hew_sir::ReleaseDisposition::Whole
-                },
-                "only the exact close instance for {ty:?} releases its members"
+                lifetimes.release_disposition(source),
+                ReleaseDisposition::Members,
+                "the receiver of the exact close instance for {ty:?} releases its members"
             );
         }
     }
@@ -125,6 +135,14 @@ fn generic_resource_release_requires_its_exact_consuming_close_instance() {
 fn opaque_close_must_discharge_the_receiver_on_normal_and_fault_exits() {
     for (body, discharges) in [
         ("unsafe { hew_deque_free(self) };", true),
+        (
+            "unsafe { hew_deque_free(self) }; let _fresh = unsafe { hew_deque_new() };",
+            true,
+        ),
+        (
+            "let fresh = unsafe { hew_deque_new() }; unsafe { hew_deque_free(fresh) };",
+            false,
+        ),
         (
             "let free_it = true; if free_it { unsafe { hew_deque_free(self) }; }",
             false,

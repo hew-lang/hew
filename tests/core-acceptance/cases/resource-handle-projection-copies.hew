@@ -1,0 +1,47 @@
+#[opaque]
+type Handle {
+}
+
+extern "C" {
+    fn hew_deque_new() -> Handle;
+    fn hew_deque_free(consume handle: Handle);
+}
+
+type Phantom<T> {
+    tag: i64;
+}
+
+#[resource]
+type Owner {
+    handles: Vec<Handle>;
+    counts: Vec<i64>;
+    phantom: Phantom<Handle>;
+}
+
+impl Owner {
+    fn close(consume self) {
+        let first = self.phantom;
+        let second = self.phantom;
+        assert(first.tag == second.tag);
+        unsafe {
+            hew_deque_free(self.handles[0])
+        };
+    }
+}
+
+fn count(owner: Owner) -> i64 {
+    owner.counts[0]
+}
+
+fn tag(owner: Owner) -> Phantom<Handle> {
+    owner.phantom
+}
+
+fn main() {
+    let owner = Owner { handles: [unsafe {
+        hew_deque_new()
+    }], counts: [7], phantom: Phantom { tag: 3 } };
+    println(count(owner));
+    let phantom = tag(owner);
+    println(phantom.tag);
+}

@@ -6,7 +6,9 @@
     clippy::wildcard_imports,
     reason = "chunk files share the parent module's import header"
 )]
-use super::super::admissibility::StructuralTypeWalk;
+use super::super::admissibility::{
+    builtin_carries_handle_contents, StructuralDemand, StructuralTypeWalk,
+};
 use super::super::branch_join::BranchArmExit;
 use super::super::coerce::{cast_is_valid, common_integer_type, common_numeric_type};
 #[allow(
@@ -105,11 +107,10 @@ impl Checker {
             return false;
         }
         if walk.growing(ty) {
-            if let Ty::Named { args, .. } = ty {
-                return args
-                    .iter()
-                    .any(|arg| self.carries_resource_handle_on_graph(arg, walk));
-            }
+            return walk
+                .demanded_arguments(self, ty, StructuralDemand::ResourceHandle)
+                .iter()
+                .any(|arg| self.carries_resource_handle_on_graph(arg, walk));
         }
         walk.active.push(ty.clone());
         let found = (|| match ty {
@@ -136,10 +137,10 @@ impl Checker {
                 {
                     return true;
                 }
-                if args.iter().any(|arg| {
-                    self.carries_resource_handle_on_graph(&self.subst.resolve(arg), walk)
-                }) {
-                    return true;
+                if head.builtin().is_some_and(builtin_carries_handle_contents) {
+                    return args.iter().any(|arg| {
+                        self.carries_resource_handle_on_graph(&self.subst.resolve(arg), walk)
+                    });
                 }
                 let Some(members) = self.registry.member_types(*head) else {
                     return false;
@@ -157,6 +158,7 @@ impl Checker {
             Ty::Tuple(elements) => elements
                 .iter()
                 .any(|element| self.carries_resource_handle_on_graph(element, walk)),
+            Ty::Array(_, 0) => false,
             Ty::Array(element, _) | Ty::Slice(element) => {
                 self.carries_resource_handle_on_graph(element, walk)
             }

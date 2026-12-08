@@ -125,9 +125,10 @@ impl FunctionLowerer<'_> {
             .unwrap_or_default()
         {
             let id = self.place(place)?;
-            let ty = &self.storage[id.0 as usize].ty;
             if state != hew_sir::LeafContents::Absent
-                && self.lifetimes.release_disposition(ty)
+                && self
+                    .lifetimes
+                    .release_disposition(hew_sir::PlaceBase::Place(place))
                     == hew_sir::ReleaseDisposition::MustConsume
             {
                 return Err(PhysicalError::new(
@@ -149,12 +150,14 @@ impl FunctionLowerer<'_> {
     pub(super) fn optional_destroy(
         &self,
         id: StorageId,
+        place: hew_sir::PlaceId,
     ) -> Result<Option<DestroyAction>, PhysicalError> {
         let slot = &self.storage[id.0 as usize];
         if slot.own == OwnKind::None {
             Ok(None)
         } else {
-            self.destroy_action(&slot.ty).map(Some)
+            self.destroy_action(id, hew_sir::PlaceBase::Place(place))
+                .map(Some)
         }
     }
 
@@ -185,6 +188,7 @@ impl FunctionLowerer<'_> {
             places
                 .iter()
                 .map(|place| {
+                    let storage = self.place(*place)?;
                     let projection = self.projections.projection(*place).ok_or_else(|| {
                         PhysicalError::new("aggregate leaf lacks its SIR projection recipe")
                     })?;
@@ -198,14 +202,11 @@ impl FunctionLowerer<'_> {
                     recipe.destroy = if projection.recipe.own == OwnKind::Owned
                         && (projection.path.is_empty() || !self.released_whole(projection.root)?)
                     {
-                        Some(self.destroy_action(&projection.recipe.ty)?)
+                        Some(self.destroy_action(storage, hew_sir::PlaceBase::Place(*place))?)
                     } else {
                         None
                     };
-                    Ok(PhysicalPlaceLeaf {
-                        storage: self.place(*place)?,
-                        recipe,
-                    })
+                    Ok(PhysicalPlaceLeaf { storage, recipe })
                 })
                 .collect::<Result<Vec<_>, PhysicalError>>()
         };

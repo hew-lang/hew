@@ -317,7 +317,7 @@ impl FunctionLowerer<'_> {
                 let source = self.value(value.value)?;
                 one(PhysicalOp::Destroy {
                     source,
-                    action: self.destroy_action(&self.storage[source.0 as usize].ty)?,
+                    action: self.destroy_action(source, hew_sir::PlaceBase::Value(value.value))?,
                     cleanup: self.cleanup_recipe(operation.id, site, source)?,
                 })
             }
@@ -539,7 +539,7 @@ impl FunctionLowerer<'_> {
                 one(PhysicalOp::Assign {
                     dest,
                     source,
-                    destroy_old: self.optional_destroy(dest)?,
+                    destroy_old: self.optional_destroy(dest, *place)?,
                     cleanup: self.cleanup_recipe(operation.id, site, dest)?,
                 })
             }
@@ -548,7 +548,7 @@ impl FunctionLowerer<'_> {
                 let storage = self.place(*place)?;
                 one(PhysicalOp::StorageDead {
                     storage,
-                    destroy: self.optional_destroy(storage)?,
+                    destroy: self.optional_destroy(storage, *place)?,
                     cleanup: self.cleanup_recipe(operation.id, site, storage)?,
                 })
             }
@@ -1463,8 +1463,13 @@ impl FunctionLowerer<'_> {
         })
     }
 
-    pub(crate) fn destroy_action(&self, ty: &ResolvedTy) -> Result<DestroyAction, PhysicalError> {
-        if self.lifetimes.release_disposition(ty) == hew_sir::ReleaseDisposition::Members {
+    pub(crate) fn destroy_action(
+        &self,
+        storage: StorageId,
+        source: hew_sir::PlaceBase,
+    ) -> Result<DestroyAction, PhysicalError> {
+        let ty = &self.storage[storage.0 as usize].ty;
+        if self.lifetimes.release_disposition(source) == hew_sir::ReleaseDisposition::Members {
             return self
                 .glue_ids
                 .aggregates

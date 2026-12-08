@@ -128,6 +128,7 @@ struct State {
     defers: crate::defer::Schedule,
     receiver_return: bool,
     linear_origins: super::linear::Origins,
+    release_inputs: crate::defer::LocalReleaseInputs,
 }
 
 const ORDINARY: u8 = 1;
@@ -187,11 +188,19 @@ pub struct PlaceLifetimes {
     operations: BTreeMap<crate::OpId, CleanupMode>,
     /// Merged availability bits per content leaf at each cleanup site.
     contents: BTreeMap<crate::OpId, BTreeMap<crate::PlaceId, u8>>,
-    own_close: Option<(hew_types::ResolvedTy, ReleaseDisposition)>,
+    local_release_inputs: BTreeMap<crate::OpId, BTreeSet<ValueId>>,
+    own_close: Option<CloseReceiver>,
     unconsumed_close: Option<crate::OpId>,
     reachable: BTreeSet<BlockId>,
     /// Existing owners, loans and initialized scalars after a yielded value transfers.
     generator_residency: BTreeMap<BlockId, BTreeSet<PlaceBase>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CloseReceiver {
+    value: ValueId,
+    seat: Option<crate::PlaceId>,
+    release: ReleaseDisposition,
 }
 
 impl PlaceLifetimes {
@@ -199,6 +208,7 @@ impl PlaceLifetimes {
         Self {
             operations: BTreeMap::new(),
             contents: BTreeMap::new(),
+            local_release_inputs: BTreeMap::new(),
             own_close: None,
             unconsumed_close: None,
             reachable: BTreeSet::new(),
@@ -243,17 +253,20 @@ impl PlaceLifetimes {
 
     /// Select the release for a cleanup source or one of its canonical leaves.
     #[must_use]
-    pub fn release_disposition(&self, ty: &hew_types::ResolvedTy) -> ReleaseDisposition {
+    pub fn release_disposition(&self, source: PlaceBase) -> ReleaseDisposition {
         self.own_close
             .as_ref()
-            .filter(|(receiver, _)| receiver == ty)
-            .map_or(ReleaseDisposition::Whole, |(_, release)| *release)
+            .filter(|receiver| match source {
+                PlaceBase::Value(value) => receiver.value == value,
+                PlaceBase::Place(place) => receiver.seat == Some(place),
+            })
+            .map_or(ReleaseDisposition::Whole, |receiver| receiver.release)
     }
 
     fn own_close_for(
         function: &SemFunction,
         resources: &BTreeMap<hew_types::ResolvedTy, crate::ResourceRelease>,
-    ) -> Option<(hew_types::ResolvedTy, ReleaseDisposition)> {
+    ) -> Option<CloseReceiver> {
         let receiver = function.params.first()?;
         let disposition = match resources.get(&receiver.ty) {
             Some(crate::ResourceRelease::RecordClose { close, .. })
@@ -268,31 +281,36 @@ impl PlaceLifetimes {
             }
             _ => return None,
         };
-        Some((receiver.ty.clone(), disposition))
-    }
-
-    /// Certify exact-type cleanup sites after availability has converged.
-    fn certify_close(&mut self, function: &SemFunction) {
-        if self.unconsumed_close.is_some()
-            || !matches!(self.own_close, Some((_, ReleaseDisposition::MustConsume)))
-        {
-            return;
-        }
-        let value_types = function.value_types();
-        self.unconsumed_close = function
+        // Owned source parameters enter their lexical storage in the entry
+        // block. Follow the store of the incoming receiver, whose SSA identity
+        // is fixed by the selected consuming close signature.
+        let seat = function
             .blocks
             .iter()
-            .flat_map(crate::SemBlock::operations)
-            .find(|op| {
-                self.visit_released_types(function, &value_types, op, |_, release| {
-                    release == ReleaseDisposition::MustConsume
-                })
-            })
-            .map(|op| op.id);
+            .find(|block| block.id == function.entry)?
+            .operations()
+            .find_map(|op| match &op.kind {
+                SemOpKind::StoreInit { place, value } if value.value == receiver.value => {
+                    Some(*place)
+                }
+                _ => None,
+            });
+        Some(CloseReceiver {
+            value: receiver.value,
+            seat,
+            release: disposition,
+        })
     }
 
     pub(crate) fn unconsumed_close(&self) -> Option<crate::OpId> {
         self.unconsumed_close
+    }
+
+    pub(crate) fn local_release_inputs(
+        &self,
+        operation: crate::OpId,
+    ) -> Option<&BTreeSet<ValueId>> {
+        self.local_release_inputs.get(&operation)
     }
 
     /// Visit each type potentially held at a checked cleanup site and its
@@ -311,22 +329,24 @@ impl PlaceLifetimes {
         let place_ty = |id: crate::PlaceId| {
             crate::projection::declaration(&function.places, id).map(|place| &place.ty)
         };
-        let mut release = |ty| visit(ty, self.release_disposition(ty));
+        let mut release = |source, ty| visit(ty, self.release_disposition(source));
         if let Some(leaves) = self.contents.get(&op.id) {
             let mut any = false;
             for (&place, &state) in leaves {
-                any |= state & LIVE != 0 && place_ty(place).is_some_and(&mut release);
+                any |= state & LIVE != 0
+                    && place_ty(place).is_some_and(|ty| release(PlaceBase::Place(place), ty));
             }
             return any;
         }
-        let ty = match &op.kind {
-            SemOpKind::DestroyValue { value } => types.get(&value.value).copied(),
+        match &op.kind {
+            SemOpKind::DestroyValue { value } => types
+                .get(&value.value)
+                .is_some_and(|ty| release(PlaceBase::Value(value.value), ty)),
             SemOpKind::EndLifetime { place } | SemOpKind::StoreAssign { place, .. } => {
-                place_ty(*place)
+                place_ty(*place).is_some_and(|ty| release(PlaceBase::Place(*place), ty))
             }
-            _ => None,
-        };
-        ty.is_some_and(release)
+            _ => false,
+        }
     }
 }
 
@@ -420,10 +440,10 @@ pub(crate) fn verify(
     );
     let mut lifetimes = PlaceLifetimes::new();
     lifetimes.own_close = PlaceLifetimes::own_close_for(function, resources);
-    let opaque_receiver = function.params.first().and_then(|receiver| {
-        (lifetimes.release_disposition(&receiver.ty) == ReleaseDisposition::MustConsume)
-            .then_some(receiver.value)
-    });
+    let opaque_receiver = lifetimes
+        .own_close
+        .filter(|receiver| receiver.release == ReleaseDisposition::MustConsume)
+        .map(|receiver| receiver.value);
     if !flow.blocks.contains_key(&function.entry) {
         return Analysis {
             violations: Vec::new(),
@@ -438,6 +458,7 @@ pub(crate) fn verify(
         defers: crate::defer::Schedule::default(),
         receiver_return: false,
         linear_origins: super::linear::Origins::default(),
+        release_inputs: crate::defer::LocalReleaseInputs::default(),
         locals: Cells::new(flow.local_indices.len(), DEAD),
         places: Cells::from_cells(flow.places.iter().map(|(id, owner)| {
             if let OwnerRoot::Session(root) = owner {
@@ -524,6 +545,7 @@ pub(crate) fn verify(
                     changed |= previous.scalar_values.join(&state.scalar_values);
                     changed |= previous.defers.join(&state.defers);
                     changed |= previous.linear_origins.join(&state.linear_origins);
+                    changed |= previous.release_inputs.join(&state.release_inputs);
                     changed |= previous.locals.join(&state.locals);
                     changed |= previous.values.join(&state.values);
                     changed |= previous.places.join(&state.places);
@@ -541,6 +563,7 @@ pub(crate) fn verify(
     let mut violations = Vec::new();
     lifetimes.operations.clear();
     lifetimes.contents.clear();
+    lifetimes.local_release_inputs.clear();
     lifetimes.unconsumed_close = None;
     lifetimes.generator_residency.clear();
     lifetimes.reachable.extend(incoming.keys().copied());
@@ -560,7 +583,6 @@ pub(crate) fn verify(
             );
         }
     }
-    lifetimes.certify_close(function);
     Analysis {
         violations,
         lifetimes,
@@ -705,6 +727,7 @@ struct Flow<'a> {
     local_indices: BTreeMap<crate::PlaceId, usize>,
     /// The local each `local_indices` position names.
     local_places: Vec<crate::PlaceId>,
+    local_release_places: BTreeSet<crate::PlaceId>,
     linear_places: BTreeSet<crate::PlaceId>,
     linear_values: BTreeSet<ValueId>,
     cleanup_suffixes: BTreeMap<BlockId, usize>,
@@ -906,6 +929,15 @@ impl<'a> Flow<'a> {
             .enumerate()
             .map(|(index, &place)| (place, index))
             .collect();
+        let local_release_places = function
+            .places
+            .iter()
+            .filter(|place| {
+                place.origin == crate::PlaceOrigin::Local
+                    && crate::defer::LocalReleaseInputs::tracks(&place.ty)
+            })
+            .map(|place| place.id)
+            .collect();
         let linear_places = function
             .places
             .iter()
@@ -1007,6 +1039,7 @@ impl<'a> Flow<'a> {
             dependents,
             local_indices,
             local_places,
+            local_release_places,
             linear_places,
             linear_values,
             cleanup_suffixes,
@@ -1985,6 +2018,11 @@ impl<'a> Flow<'a> {
                 &self.linear_records,
                 &self.linear_values,
                 &self.linear_places,
+            );
+            state.release_inputs.operation(
+                op,
+                &self.local_release_places,
+                &mut lifetimes.local_release_inputs,
             );
         }
     }

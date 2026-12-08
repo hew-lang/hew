@@ -1,0 +1,36 @@
+#[opaque]
+type Handle {
+}
+
+extern "C" {
+    fn hew_deque_new() -> Handle;
+    fn hew_deque_free(consume handle: Handle);
+}
+
+#[resource]
+type Mark {
+    id: i64;
+    handle: Handle;
+}
+
+impl Mark {
+    fn close(consume self) {
+        if self.id == 1 {
+            let _nested = mark(2);
+        }
+        unsafe {
+            hew_deque_free(self.handle)
+        };
+        println(self.id);
+    }
+}
+
+fn mark(id: i64) -> Mark {
+    Mark { id: id, handle: unsafe {
+        hew_deque_new()
+    } }
+}
+
+fn main() {
+    let _mark = mark(1);
+}

@@ -1,0 +1,32 @@
+#[opaque]
+type Handle {
+}
+
+extern "C" {
+    fn hew_deque_free(consume handle: Handle);
+}
+
+#[resource]
+type Owner {
+    handles: Vec<Handle>;
+    fixed: [Handle; 1];
+}
+
+impl Owner {
+    fn close(consume self) {
+        unsafe {
+            hew_deque_free(self.handles[0]);
+            hew_deque_free(self.fixed[0]);
+        }
+    }
+}
+
+fn inspect(owner: Owner) -> Handle {
+    owner.handles[0]
+}
+
+fn inspect_fixed(owner: Owner) -> Handle {
+    owner.fixed[0]
+}
+
+fn main() {}

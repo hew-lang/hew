@@ -1,0 +1,36 @@
+import std.os;
+
+#[resource]
+#[opaque]
+type Handle {
+}
+
+extern "C" {
+    fn hew_deque_new() -> Handle;
+    fn hew_deque_free(consume handle: Handle);
+}
+
+impl Handle {
+    fn close(consume self) {
+        unsafe {
+            hew_deque_free(self)
+        };
+        if os.has_env("HEW_TEST_NESTED_OPAQUE_CLOSE") {
+            os.remove_env("HEW_TEST_NESTED_OPAQUE_CLOSE").expect("clear nested close flag");
+            let _fresh = unsafe {
+                hew_deque_new()
+            };
+        } else {
+            println("fresh");
+            return;
+        }
+        println("receiver");
+    }
+}
+
+fn main() {
+    os.set_env("HEW_TEST_NESTED_OPAQUE_CLOSE", "1").expect("set nested close flag");
+    let _handle = unsafe {
+        hew_deque_new()
+    };
+}

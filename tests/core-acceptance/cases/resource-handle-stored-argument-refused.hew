@@ -1,0 +1,30 @@
+#[opaque]
+type Handle {
+}
+
+extern "C" {
+    fn hew_deque_free(consume handle: Handle);
+}
+
+type Stored<T> {
+    handle: T;
+}
+
+#[resource]
+type Owner {
+    slot: Stored<Handle>;
+}
+
+impl Owner {
+    fn close(consume self) {
+        unsafe {
+            hew_deque_free(self.slot.handle)
+        };
+    }
+}
+
+fn inspect(owner: Owner) -> Stored<Handle> {
+    owner.slot
+}
+
+fn main() {}

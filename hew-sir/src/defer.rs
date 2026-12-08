@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    BlockId, CallableId, CheckedFunction, DeferId, DeferScopeId, FaultParkId, PlaceId,
-    PlaceLifetimes, SemFunction, SemOpKind, SemTerminator, ValueId,
+    BlockId, CallableId, CheckedFunction, DeferId, DeferScopeId, FaultParkId, OpId, PlaceId,
+    PlaceLifetimes, SemFunction, SemOp, SemOpKind, SemTerminator, ValueId,
 };
 
 #[derive(Debug)]
@@ -513,6 +513,70 @@ fn body_effect(
     Ok(callees)
 }
 
+/// Values reaching a local erased owner on the verified lifetime paths.
+/// Stores replace the set. Only control-flow joins union alternative stores.
+#[derive(Clone, Default)]
+pub(super) struct LocalReleaseInputs(BTreeMap<PlaceId, BTreeSet<ValueId>>);
+
+impl LocalReleaseInputs {
+    pub(super) fn tracks(ty: &hew_types::ResolvedTy) -> bool {
+        use hew_types::ResolvedTy;
+        matches!(
+            ty,
+            ResolvedTy::Function { .. }
+                | ResolvedTy::Closure { .. }
+                | ResolvedTy::GenericCallable { .. }
+                | ResolvedTy::TraitObject { .. }
+        )
+    }
+
+    pub(super) fn join(&mut self, other: &Self) -> bool {
+        let mut changed = false;
+        for (place, inputs) in &other.0 {
+            let stored = self.0.entry(*place).or_default();
+            let before = stored.len();
+            stored.extend(inputs);
+            changed |= stored.len() != before;
+        }
+        changed
+    }
+
+    pub(super) fn operation(
+        &mut self,
+        op: &SemOp,
+        tracked: &BTreeSet<PlaceId>,
+        at_use: &mut BTreeMap<OpId, BTreeSet<ValueId>>,
+    ) {
+        let (SemOpKind::StoreInit { place, .. }
+        | SemOpKind::StoreAssign { place, .. }
+        | SemOpKind::EndLifetime { place }
+        | SemOpKind::LoadBorrow { place }
+        | SemOpKind::LoadCopy { place }
+        | SemOpKind::LoadTake { place }) = op.kind
+        else {
+            return;
+        };
+        if !tracked.contains(&place) {
+            return;
+        }
+        if !matches!(op.kind, SemOpKind::StoreInit { .. }) {
+            // A replacement releases exactly the contents before its store.
+            if let Some(inputs) = self.0.get(&place) {
+                at_use.entry(op.id).or_default().extend(inputs);
+            }
+        }
+        match &op.kind {
+            SemOpKind::StoreInit { value, .. } | SemOpKind::StoreAssign { value, .. } => {
+                self.0.insert(place, BTreeSet::from([value.value]));
+            }
+            SemOpKind::EndLifetime { .. } | SemOpKind::LoadTake { .. } => {
+                self.0.remove(&place);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Inputs preserved by an SSA transfer or stored in a freshly constructed
 /// environment. An erased callable still drops its actual captures when those
 /// inputs are known. An open origin uses the type's release contract.
@@ -520,24 +584,17 @@ struct ReleaseInputs<'a> {
     function: &'a SemFunction,
     lifetimes: &'a PlaceLifetimes,
     values: BTreeMap<ValueId, Vec<ValueId>>,
-    locals: BTreeMap<PlaceId, Vec<ValueId>>,
 }
 
 impl<'a> ReleaseInputs<'a> {
     fn new(function: &'a SemFunction, lifetimes: &'a PlaceLifetimes) -> Self {
         let mut values = BTreeMap::<_, Vec<_>>::new();
-        let mut locals = BTreeMap::<_, Vec<_>>::new();
         for block in function
             .blocks
             .iter()
             .filter(|block| lifetimes.is_reachable(block.id))
         {
             for op in block.operations() {
-                if let SemOpKind::StoreInit { place, value }
-                | SemOpKind::StoreAssign { place, value } = &op.kind
-                {
-                    locals.entry(*place).or_default().push(value.value);
-                }
                 let [result] = op.results.as_slice() else {
                     continue;
                 };
@@ -548,7 +605,17 @@ impl<'a> ReleaseInputs<'a> {
                     }
                     SemOpKind::CallableCoerce { source, .. }
                     | SemOpKind::CopyValue { source }
+                    | SemOpKind::Move { source }
+                    | SemOpKind::BeginBorrow { owner: source }
                     | SemOpKind::DynMake { value: source, .. } => vec![source.value],
+                    SemOpKind::LoadBorrow { .. }
+                    | SemOpKind::LoadCopy { .. }
+                    | SemOpKind::LoadTake { .. } => {
+                        let Some(inputs) = lifetimes.local_release_inputs(op.id) else {
+                            continue;
+                        };
+                        inputs.iter().copied().collect()
+                    }
                     _ => continue,
                 };
                 values.entry(result.id).or_default().extend(inputs);
@@ -565,7 +632,6 @@ impl<'a> ReleaseInputs<'a> {
             function,
             lifetimes,
             values,
-            locals,
         }
     }
 
@@ -578,16 +644,6 @@ impl<'a> ReleaseInputs<'a> {
         callees: &mut Vec<CallableId>,
     ) -> bool {
         use hew_types::ResolvedTy;
-        let released_values = match &operation.kind {
-            SemOpKind::DestroyValue { value } => Some(std::slice::from_ref(&value.value)),
-            SemOpKind::EndLifetime { place } | SemOpKind::StoreAssign { place, .. }
-                if crate::projection::declaration(&self.function.places, *place)
-                    .is_some_and(|place| place.origin == crate::PlaceOrigin::Local) =>
-            {
-                self.locals.get(place).map(Vec::as_slice)
-            }
-            _ => None,
-        };
         let mut visit = |ty: &ResolvedTy, disposition| {
             let (intrinsic, dependencies) =
                 crate::semantic_release_dependencies(module, ty, disposition);
@@ -608,32 +664,30 @@ impl<'a> ReleaseInputs<'a> {
                 {
                     return false;
                 }
-                if matches!(
-                    ty,
-                    ResolvedTy::Function { .. }
-                        | ResolvedTy::Closure { .. }
-                        | ResolvedTy::GenericCallable { .. }
-                        | ResolvedTy::TraitObject { .. }
-                ) {
-                    if let Some(inputs) = released_values {
-                        let mut pending = inputs.to_vec();
-                        let mut seen = BTreeSet::new();
-                        let mut intrinsic = false;
-                        while let Some(value) = pending.pop() {
-                            if seen.insert(value) {
-                                if let Some(inputs) = self.values.get(&value) {
-                                    pending.extend(inputs);
-                                } else {
-                                    intrinsic |= types.get(&value).is_none_or(|ty| {
-                                        visit(ty, crate::ReleaseDisposition::Whole)
-                                    });
-                                }
-                            }
+                if !LocalReleaseInputs::tracks(ty) {
+                    return visit(ty, release);
+                }
+                let mut pending = if let SemOpKind::DestroyValue { value } = &operation.kind {
+                    vec![value.value]
+                } else if let Some(inputs) = self.lifetimes.local_release_inputs(operation.id) {
+                    inputs.iter().copied().collect()
+                } else {
+                    return visit(ty, release);
+                };
+                let mut seen = BTreeSet::new();
+                let mut intrinsic = false;
+                while let Some(value) = pending.pop() {
+                    if seen.insert(value) {
+                        if let Some(inputs) = self.values.get(&value) {
+                            pending.extend(inputs);
+                        } else {
+                            intrinsic |= types
+                                .get(&value)
+                                .is_none_or(|ty| visit(ty, crate::ReleaseDisposition::Whole));
                         }
-                        return intrinsic;
                     }
                 }
-                visit(ty, release)
+                intrinsic
             })
     }
 }

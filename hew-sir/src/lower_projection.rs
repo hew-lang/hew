@@ -46,7 +46,7 @@ impl Builder<'_, '_> {
             return Err(SirLoweringError::Ownership {
                 kind: crate::SirOwnershipError::PartialConsume,
                 message: format!(
-                    "`{}` releases the opaque handle carried by this field; destructure the resource to transfer it",
+                    "`{}` releases the opaque handle carried by this projection; destructure the resource to transfer it",
                     owner.user_facing(),
                 ),
                 span: Some(expression.span.clone()),
@@ -64,6 +64,9 @@ impl Builder<'_, '_> {
             let parent = match &selected.kind {
                 HirExprKind::FieldAccess { object, .. } => object,
                 HirExprKind::TupleIndex { tuple, .. } => tuple,
+                HirExprKind::Index { container, .. }
+                | HirExprKind::BorrowedIndex { container, .. }
+                | HirExprKind::Slice { container, .. } => container,
                 HirExprKind::SubsumedValue { source } => {
                     selected = source;
                     continue;
@@ -93,7 +96,6 @@ impl Builder<'_, '_> {
 
     fn contains_opaque_handle(&self, ty: ResolvedTy) -> bool {
         let mut pending = vec![ty];
-        let mut declarations = BTreeSet::new();
         let mut seen = BTreeSet::new();
         while let Some(ty) = pending.pop() {
             if !seen.insert(ty.clone())
@@ -110,14 +112,18 @@ impl Builder<'_, '_> {
                         return true;
                     }
                 }
-                ResolvedTy::Named { args, head, .. } => {
-                    pending.extend(args.iter().cloned());
-                    // Type arguments already account for new contents at a
-                    // recursive instantiation. Visit its declaration once.
-                    if let Some(declaration) = head.declaration(&self.service.module.defs) {
-                        if !declarations.insert(declaration) {
-                            continue;
-                        }
+                ResolvedTy::Named { .. } => {
+                    // Only instantiated storage can carry a handle. A
+                    // generic declaration may never store its parameter.
+                    if let Some((_, stored)) =
+                        hew_types::runtime_call::collection_type_arguments(&ty)
+                    {
+                        pending.extend(stored.iter().cloned());
+                        continue;
+                    }
+                    if let Some(payload) = hew_types::runtime_call::shared_handle_payload(&ty) {
+                        pending.push(payload.clone());
+                        continue;
                     }
                     if let Ok((_, fields)) = self.service.checked_facts.record_fields(&ty) {
                         pending.extend(fields.into_iter().map(|(_, ty)| ty));
@@ -134,6 +140,7 @@ impl Builder<'_, '_> {
                     }
                 }
                 ResolvedTy::Tuple(fields) => pending.extend(fields.iter().cloned()),
+                ResolvedTy::Array(_, 0) => {}
                 ResolvedTy::Array(element, _) | ResolvedTy::Slice(element) => {
                     pending.push((**element).clone());
                 }

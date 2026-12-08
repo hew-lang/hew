@@ -21,6 +21,21 @@ pub(in crate::check) enum StructuralDemand {
     VectorCallable,
     CloneBlocker,
     RcPayload,
+    ResourceHandle,
+}
+
+/// Compiler-owned containers whose type arguments describe stored contents.
+pub(in crate::check) fn builtin_carries_handle_contents(builtin: BuiltinType) -> bool {
+    matches!(
+        builtin,
+        BuiltinType::Option
+            | BuiltinType::Result
+            | BuiltinType::Vec
+            | BuiltinType::HashSet
+            | BuiltinType::HashMap
+            | BuiltinType::Rc
+            | BuiltinType::Weak
+    )
 }
 
 impl StructuralTypeWalk {
@@ -584,6 +599,9 @@ impl Checker {
                                     | BuiltinType::HashSet
                                     | BuiltinType::HashMap
                             ),
+                            StructuralDemand::ResourceHandle => {
+                                builtin_carries_handle_contents(builtin)
+                            }
                         };
                         if transparent {
                             for arg in args {
@@ -603,6 +621,7 @@ impl Checker {
                         parameters(item, demands, demand, found);
                     }
                 }
+                Ty::Array(_, 0) if demand == StructuralDemand::ResourceHandle => {}
                 Ty::Array(item, _) | Ty::Slice(item) => parameters(item, demands, demand, found),
                 _ => {}
             }
@@ -623,11 +642,14 @@ impl Checker {
         while let Some(id) = pending.pop_front() {
             queued.remove(&id);
             let definition = &self.type_defs[&id];
-            if matches!(
-                demand,
-                StructuralDemand::CloneBlocker | StructuralDemand::RcPayload
-            ) && (self.registry.is_resource(id) || self.registry.is_linear(id))
-            {
+            let stops_at_marker = match demand {
+                StructuralDemand::VectorCallable => false,
+                StructuralDemand::CloneBlocker | StructuralDemand::RcPayload => {
+                    self.registry.is_resource(id) || self.registry.is_linear(id)
+                }
+                StructuralDemand::ResourceHandle => self.registry.is_resource(id),
+            };
+            if stops_at_marker {
                 continue;
             }
             let mut found = HashSet::new();

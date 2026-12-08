@@ -1,0 +1,10 @@
+[[case]]
+id = "defer-callable-replacement"
+intent = "A factory called by defer replaces a plain function and returns a closure. The capture closes after the action finishes."
+source = "cases/defer-callable-replacement.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "body\nmade closure\nclose 3\n"
+exit = 0

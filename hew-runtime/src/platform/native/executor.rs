@@ -41,7 +41,7 @@ impl RuntimeHandle {
 
     #[inline]
     pub(crate) fn current() -> Self {
-        Self(std::ptr::from_ref(crate::runtime::rt_current()))
+        Self(std::ptr::from_ref(&*crate::runtime::rt_current()))
     }
 
     #[inline]
@@ -50,12 +50,14 @@ impl RuntimeHandle {
     }
 }
 
+pub(crate) type RuntimeSubRef<T> = crate::runtime::RuntimeSubRef<T>;
+
 pub(crate) struct ExternalIngressPermit(
     #[expect(
         dead_code,
         reason = "ingress permit releases on drop after publication completes"
     )]
-    crate::shutdown::IngressPermit<'static>,
+    crate::shutdown::IngressPermit,
 );
 
 #[inline]
@@ -65,12 +67,12 @@ pub(crate) fn current_runtime_id_or_default() -> RuntimeId {
 
 #[inline]
 pub(crate) fn current_runtime_id() -> Option<RuntimeId> {
-    crate::runtime::rt_current_opt().map(crate::runtime::RuntimeInner::runtime_id)
+    crate::runtime::rt_current_opt().map(|rt| rt.runtime_id())
 }
 
 #[inline]
-pub(crate) fn current_handles() -> Option<&'static LocalHandles> {
-    crate::runtime::rt_current_opt().map(|rt| &rt.local_handles)
+pub(crate) fn current_handles() -> Option<RuntimeSubRef<LocalHandles>> {
+    crate::runtime::rt_current_opt().map(|rt| rt.project(|r| &r.local_handles))
 }
 
 #[inline]
@@ -84,23 +86,23 @@ pub(crate) unsafe fn with_actor_runtime_handles<R>(
 }
 
 #[inline]
-pub(crate) fn current_monitors() -> &'static MonitorState {
-    &crate::runtime::rt_current().monitors
+pub(crate) fn current_monitors() -> RuntimeSubRef<MonitorState> {
+    crate::runtime::rt_current().project(|r| &r.monitors)
 }
 
 #[inline]
-pub(crate) fn current_monitors_opt() -> Option<&'static MonitorState> {
-    crate::runtime::rt_current_opt().map(|rt| &rt.monitors)
+pub(crate) fn current_monitors_opt() -> Option<RuntimeSubRef<MonitorState>> {
+    crate::runtime::rt_current_opt().map(|rt| rt.project(|r| &r.monitors))
 }
 
 #[inline]
-pub(crate) fn current_metrics() -> &'static MetricsState {
-    &crate::runtime::rt_current().metrics
+pub(crate) fn current_metrics() -> RuntimeSubRef<MetricsState> {
+    crate::runtime::rt_current().project(|r| &r.metrics)
 }
 
 #[inline]
-pub(crate) fn current_metrics_opt() -> Option<&'static MetricsState> {
-    crate::runtime::rt_current_opt().map(|rt| &rt.metrics)
+pub(crate) fn current_metrics_opt() -> Option<RuntimeSubRef<MetricsState>> {
+    crate::runtime::rt_current_opt().map(|rt| rt.project(|r| &r.metrics))
 }
 
 #[inline]
@@ -313,14 +315,14 @@ pub(crate) fn init_root_crash_handling() {
 }
 
 #[inline]
-pub(crate) fn current_live_actors() -> &'static crate::lifetime::live_actors::LiveActors {
-    &crate::runtime::rt_current().live_actors
+pub(crate) fn current_live_actors() -> RuntimeSubRef<crate::lifetime::live_actors::LiveActors> {
+    crate::runtime::rt_current().project(|r| &r.live_actors)
 }
 
 #[inline]
-pub(crate) fn current_live_actors_opt() -> Option<&'static crate::lifetime::live_actors::LiveActors>
-{
-    crate::runtime::rt_current_opt().map(|rt| &rt.live_actors)
+pub(crate) fn current_live_actors_opt(
+) -> Option<RuntimeSubRef<crate::lifetime::live_actors::LiveActors>> {
+    crate::runtime::rt_current_opt().map(|rt| rt.project(|r| &r.live_actors))
 }
 
 #[inline]

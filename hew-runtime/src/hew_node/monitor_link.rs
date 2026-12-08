@@ -607,7 +607,7 @@ pub(crate) fn handle_inbound_link_req(
         );
     }
 
-    handle_inbound_original_link_req(rt, payload, selected, conn_mgr, conn_id, claim_token)
+    handle_inbound_original_link_req(&rt, payload, selected, conn_mgr, conn_id, claim_token)
 }
 
 struct ReverseLinkSetup {
@@ -1272,8 +1272,9 @@ pub(crate) fn poll_imported_observation(operation: &mut HewNativeActorObservatio
                 .remote
                 .expect("remote setup owns target");
             if operation.kind == 1 {
+                let rt = crate::runtime::rt_current();
                 link_unreachable(
-                    crate::runtime::rt_current(),
+                    &rt,
                     Some(operation.ref_id),
                     operation.actor_id,
                     target,
@@ -1432,7 +1433,7 @@ pub(crate) unsafe fn start_imported_observation(
             operation.ref_id = ref_id;
             if operation.kind == 1 {
                 link_unreachable(
-                    rt,
+                    &rt,
                     None,
                     operation.actor_id,
                     imported.identity(),

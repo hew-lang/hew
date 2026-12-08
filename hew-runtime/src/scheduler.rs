@@ -257,17 +257,26 @@ impl Drop for SchedDrainGuard {
     }
 }
 
-/// Get a reference to the default runtime's scheduler, if initialized.
+/// Scoped borrow of the default runtime's [`Scheduler`].
 ///
-/// # Safety
-///
-/// The returned reference is valid as long as `hew_runtime_cleanup()`
-/// has not been called. Since cleanup only runs after all worker
-/// threads have been joined, this is safe for all normal use.
-fn get_scheduler() -> Option<&'static Scheduler> {
-    // The scheduler now lives in the default `RuntimeInner`; its lifetime is
-    // the runtime's, freed by `hew_runtime_cleanup` after workers are joined.
-    runtime::rt_default().map(|rt| &rt.scheduler)
+/// Mirrors [`runtime::RuntimeRef`]: zero atomic RMWs when the calling thread
+/// already entered a runtime, and holds [`runtime::DefaultRuntimeGuard`] on
+/// off-dispatch threads so `take_default()` cannot free `Scheduler` while it is
+/// borrowed.
+struct SchedulerRef(runtime::RuntimeRef);
+
+impl std::ops::Deref for SchedulerRef {
+    type Target = Scheduler;
+
+    #[inline]
+    fn deref(&self) -> &Scheduler {
+        &self.0.scheduler
+    }
+}
+
+/// Borrow the default runtime's scheduler, if initialized.
+fn get_scheduler() -> Option<SchedulerRef> {
+    runtime::rt_current_opt().map(SchedulerRef)
 }
 
 /// Per-worker state that other threads read, on the worker's own cache line.
@@ -344,7 +353,7 @@ fn settled_claim_epochs(sched: &Scheduler) -> Option<u64> {
 /// runs again with nothing else happening; the last one to park raises an
 /// idle edge.
 pub(crate) fn worker_awake() -> bool {
-    get_scheduler().is_some_and(|sched| !all_asleep(sched))
+    get_scheduler().is_some_and(|sched| !all_asleep(&sched))
 }
 
 /// Whether every worker sleeps until something wakes it. A notified worker
@@ -396,7 +405,7 @@ pub(crate) fn drain_is_idle() -> bool {
     let Some(sched) = get_scheduler() else {
         return true;
     };
-    let Some(opening) = settled_claim_epochs(sched) else {
+    let Some(opening) = settled_claim_epochs(&sched) else {
         return false;
     };
     #[cfg(test)]
@@ -417,7 +426,7 @@ pub(crate) fn drain_is_idle() -> bool {
             .workers
             .iter()
             .all(|worker| worker.lifo.load(Ordering::SeqCst).is_null());
-    idle && settled_claim_epochs(sched) == Some(opening)
+    idle && settled_claim_epochs(&sched) == Some(opening)
 }
 
 /// The scheduler owns the shared global queue, per-worker stealers,
@@ -761,7 +770,7 @@ pub extern "C" fn hew_sched_init() -> c_int {
     // null here would mean a concurrent `take_default` raced cleanup against init,
     // which `hew_sched_init`'s once-from-main-thread contract forbids; bail loudly
     // rather than spawn an unbound worker.
-    let Some(rt) = runtime::rt_default().map(|r| WorkerRuntimePtr(r as *const RuntimeInner)) else {
+    let Some(rt) = runtime::rt_default().map(|r| WorkerRuntimePtr(std::ptr::from_ref(&*r))) else {
         eprintln!("hew: scheduler init failed — default runtime lost after install");
         std::process::exit(1);
     };
@@ -980,14 +989,14 @@ fn teardown_after_spawn_failure(handles: Vec<Option<JoinHandle<()>>>) {
         eprintln!("hew: shutdown work remains active after scheduler initialization failed");
         std::process::exit(1);
     }
-    let Some(sched) = get_scheduler() else {
+    let Some(sched_ptr) = get_scheduler().map(|sched| std::ptr::from_ref(&*sched)) else {
         eprintln!(
             "hew: scheduler spawn-failure teardown lost the installed runtime; \
              terminating without detaching spawned workers"
         );
         std::process::exit(1);
     };
-    drop(teardown_workers(sched as *const Scheduler, Some(handles), true).runtime);
+    drop(teardown_workers(sched_ptr, Some(handles), true).runtime);
 }
 
 /// Gracefully shut down the scheduler.
@@ -1023,8 +1032,8 @@ pub extern "C" fn hew_sched_shutdown() {
         return;
     }
 
-    if teardown_workers(sched as *const Scheduler, None, false).all_joined {
-        finalize_scheduler_shutdown(sched);
+    if teardown_workers(std::ptr::from_ref(&*sched), None, false).all_joined {
+        finalize_scheduler_shutdown(&sched);
     }
 }
 
@@ -1141,20 +1150,34 @@ pub extern "C" fn hew_runtime_cleanup() {
         set_last_error("runtime cleanup: shutdown work remains active");
         return;
     }
-    let Some(sched) = get_scheduler() else {
-        return;
-    };
-    if !sched.shutdown.load(Ordering::Acquire) {
+    let mut need_shutdown = false;
+    {
+        let Some(sched) = get_scheduler() else {
+            return;
+        };
+        if !sched.shutdown.load(Ordering::Acquire) {
+            need_shutdown = true;
+        }
+    }
+    if need_shutdown {
         hew_sched_shutdown();
+    }
+    let sched_ptr = {
+        let Some(sched) = get_scheduler() else {
+            return;
+        };
         if !sched.shutdown.load(Ordering::Acquire) {
             return;
         }
-    }
-    if !teardown_workers(sched as *const Scheduler, None, false).all_joined {
+        std::ptr::from_ref(&*sched)
+    };
+    if !teardown_workers(sched_ptr, None, false).all_joined {
         set_last_error("runtime cleanup: scheduler workers remain joinable");
         return;
     }
-    finalize_scheduler_shutdown(sched);
+    if let Some(sched) = get_scheduler() {
+        finalize_scheduler_shutdown(&sched);
+    }
 
     // Release any activation still parked at a suspend point FIRST, while the
     // machinery its continuation frame unwinds through is still alive. A frame
@@ -1206,6 +1229,15 @@ pub extern "C" fn hew_runtime_cleanup() {
     // SAFETY: shutdown_ticker joins the thread, so no concurrent ticks after this.
     unsafe { crate::timer_periodic::hew_periodic_shutdown() };
 
+    // Stop and drain the runtime's blocking pool (joining all non-detached pool
+    // threads) before freeing actors and detaching `RuntimeInner`, so any
+    // non-detached job finishing `OwnedWaker::wake` sees live actors and
+    // scheduler state. Detached abandonable threads still guard their brief
+    // scheduler/runtime borrows via `DefaultRuntimeGuard`.
+    if let Some(rt) = crate::runtime::rt_default() {
+        crate::blocking_pool::stop_for_runtime(&rt);
+    }
+
     // SAFETY: All workers have been joined by hew_sched_shutdown.
     unsafe { actor::cleanup_all_actors() };
 
@@ -1241,10 +1273,8 @@ pub extern "C" fn hew_runtime_cleanup() {
 /// weakening the existing timed-out shutdown policy.
 #[no_mangle]
 pub extern "C" fn hew_runtime_cleanup_after_main() {
-    let Some(sched) = get_scheduler() else {
-        return;
-    };
-    if !sched.shutdown.load(Ordering::Acquire) {
+    let is_shut = get_scheduler().is_some_and(|sched| sched.shutdown.load(Ordering::Acquire));
+    if !is_shut {
         return;
     }
     hew_runtime_cleanup();
@@ -1285,7 +1315,7 @@ pub(crate) fn publish_queue_entry(entry: SchedulerQueueEntry) {
     let Some(sched) = get_scheduler() else {
         return;
     };
-    sched_enqueue_owned_inner(sched, entry);
+    sched_enqueue_owned_inner(&sched, entry);
 }
 
 /// Push a running actor's own requeue onto the global FIFO and wake a worker.
@@ -1306,7 +1336,7 @@ pub(crate) fn publish_requeue_entry(mut entry: SchedulerQueueEntry) {
     crate::program_end::count_foreground_move(unsafe { &*actor });
     sched.global_queue.push(actor.cast::<()>());
     entry.disarm();
-    wake_one_worker(sched);
+    wake_one_worker(&sched);
 }
 
 /// Publish ready work on the same worker pool as actor activations.
@@ -1329,7 +1359,7 @@ pub(crate) fn sched_enqueue(actor: *mut HewActor) {
     // SAFETY: every production caller holds a live actor while transferring
     // that lifetime to the scheduler queue entry.
     let entry = unsafe { SchedulerQueueEntry::retain(actor) };
-    sched_enqueue_owned_inner(sched, entry);
+    sched_enqueue_owned_inner(&sched, entry);
 }
 
 /// Maximum consecutive LIFO-slot activations before the oldest entry of the
@@ -1492,7 +1522,7 @@ pub(crate) unsafe fn sched_enqueue_omitting_queue_ref_for_test(actor: *mut HewAc
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn release_late_global_queue_refs() {
     if let Some(sched) = get_scheduler() {
-        release_abandoned_global_queue_refs(sched);
+        release_abandoned_global_queue_refs(&sched);
     }
 }
 
@@ -1520,7 +1550,7 @@ fn release_abandoned_global_queue_refs(sched: &Scheduler) {
 /// avoiding always waking the same worker.
 pub fn sched_try_wake() {
     if let Some(sched) = get_scheduler() {
-        wake_one_worker(sched);
+        wake_one_worker(&sched);
     }
 }
 
@@ -1528,8 +1558,8 @@ pub fn sched_try_wake() {
 /// last one and looks at the program anew.
 pub(crate) fn wake_a_parked_worker() {
     if let Some(sched) = get_scheduler() {
-        if sched.worker_count != 0 && all_asleep(sched) {
-            let _ = notify_parked_worker_inner(sched, 0);
+        if sched.worker_count != 0 && all_asleep(&sched) {
+            let _ = notify_parked_worker_inner(&sched, 0);
         }
     }
 }
@@ -1683,7 +1713,8 @@ fn worker_loop(id: usize, rt: WorkerRuntimePtr, local: &WorkDeque) {
     // outlives this guard (held for the loop body) and every `rt_current()`
     // deref taken through it, satisfying `enter`'s lifetime obligation.
     let _rt_guard = unsafe { runtime::enter(&*rt.0) };
-    let sched = get_scheduler().expect("worker runtime has a scheduler");
+    let sched_ref = get_scheduler().expect("worker runtime has a scheduler");
+    let sched: &Scheduler = &sched_ref;
     // Workers stop promptly when shutdown is published. Any pointers still in
     // their owner deque retain actor allocations, so release those references
     // when this loop exits (including unwinding).
@@ -2779,7 +2810,7 @@ impl RealSchedulerForTest {
     /// down a worker-backed scheduler an earlier test left installed.
     pub(crate) fn install_with_workers(workers: usize) -> Self {
         let sched_lock = SchedTestLock::acquire();
-        if get_scheduler().is_some_and(Scheduler::is_worker_backed) {
+        if get_scheduler().is_some_and(|s| s.is_worker_backed()) {
             hew_sched_shutdown();
             hew_runtime_cleanup();
         }
@@ -3432,7 +3463,6 @@ mod tests {
     #[test]
     fn a_late_worker_observes_its_own_runtime_shutdown() {
         let foreign = NoWorkerSchedulerForTest::install();
-        let foreign_scheduler = get_scheduler().expect("foreign scheduler installed");
         let own_runtime = worker_less_runtime_box();
         // SAFETY: this test owns the detached runtime until the worker joins.
         unsafe {
@@ -3452,9 +3482,12 @@ mod tests {
         let stopped = completion.recv_timeout(Duration::from_secs(10));
         // Also release a regressed worker that followed the foreign scheduler,
         // so a failed assertion cannot leave a worker or runtime behind.
-        foreign_scheduler.shutdown.store(true, Ordering::Release);
-        for parker in &foreign_scheduler.parkers {
-            parker.notify_all();
+        {
+            let foreign_scheduler = get_scheduler().expect("foreign scheduler installed");
+            foreign_scheduler.shutdown.store(true, Ordering::Release);
+            for parker in &foreign_scheduler.parkers {
+                parker.notify_all();
+            }
         }
         worker.join().expect("late worker exits");
         // SAFETY: the detached runtime's only worker has joined.
@@ -3497,7 +3530,7 @@ mod tests {
         let sched = get_scheduler().expect("test scheduler installed");
 
         assert_eq!(
-            park_worker(sched, 0, &local, true, &mut StallWatch::new(sched)),
+            park_worker(&sched, 0, &local, true, &mut StallWatch::new(&sched)),
             WorkerParkOutcome::WorkAvailable,
             "the mutex-synchronized final probe must observe runnable work without waiting"
         );
@@ -3507,7 +3540,7 @@ mod tests {
             "the fixed path must leave the exact enqueued work for the next worker-loop probe"
         );
 
-        let counterfactual = park_worker(sched, 0, &local, false, &mut StallWatch::new(sched));
+        let counterfactual = park_worker(&sched, 0, &local, false, &mut StallWatch::new(&sched));
         assert!(
             matches!(
                 counterfactual,
@@ -3720,9 +3753,9 @@ mod tests {
         let sched = get_scheduler().expect("worker-less scheduler installed");
         // SAFETY: the test thread owns this deque and stands in for its worker.
         let (local, _stealer) = unsafe { crate::deque::WorkDeque::new() };
-        let _worker = CurrentWorkerDequeGuard::enter(sched, 0, &local);
+        let _worker = CurrentWorkerDequeGuard::enter(&sched, 0, &local);
         let mut rng = Xorshift64::new(1);
-        let mut pick = PickState::new(sched);
+        let mut pick = PickState::new(&sched);
 
         // Picks only move these pointers between queues; nothing activates
         // them, so they carry no queue references.
@@ -3741,7 +3774,7 @@ mod tests {
         let mut found = None;
         for n in 1..=limit {
             sched.workers[0].lifo.store(handoff_ptr, Ordering::SeqCst);
-            let taken = match next_work(sched, 0, &local, &mut rng, &mut pick) {
+            let taken = match next_work(&sched, 0, &local, &mut rng, &mut pick) {
                 Some(Work::Actor(actor)) if actor == woken_ptr => Wanted::GlobalActor,
                 Some(Work::Actor(actor)) => {
                     if actor == backlog_ptr {
@@ -3774,7 +3807,7 @@ mod tests {
             .store(ptr::null_mut(), Ordering::SeqCst);
         while local.pop().is_some() {}
         while sched.global_queue.steal().is_some() {}
-        while pop_task(sched).is_some() {}
+        while pop_task(&sched).is_some() {}
         found
     }
 
@@ -3819,9 +3852,9 @@ mod tests {
         let sched = get_scheduler().expect("worker-less scheduler installed");
         // SAFETY: the test thread owns this deque and stands in for its worker.
         let (local, _stealer) = unsafe { crate::deque::WorkDeque::new() };
-        let _worker = CurrentWorkerDequeGuard::enter(sched, 0, &local);
+        let _worker = CurrentWorkerDequeGuard::enter(&sched, 0, &local);
         let mut rng = Xorshift64::new(1);
-        let mut pick = PickState::new(sched);
+        let mut pick = PickState::new(&sched);
 
         // Picks only move these pointers between queues; nothing activates
         // them, so they carry no queue references.
@@ -3837,7 +3870,7 @@ mod tests {
         for n in 1..=4 * GLOBAL_QUEUE_INTERVAL {
             sched.workers[0].lifo.store(handoff_ptr, Ordering::SeqCst);
             local.push(chatter_ptr.cast());
-            match next_work(sched, 0, &local, &mut rng, &mut pick) {
+            match next_work(&sched, 0, &local, &mut rng, &mut pick) {
                 Some(Work::Actor(actor)) if actor == victim_ptr => {
                     found = Some(n);
                     break;
@@ -4172,7 +4205,7 @@ mod tests {
         let _scheduler = RealSchedulerForTest::install_with_workers(2);
         let sched = get_scheduler().expect("real scheduler installed");
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !all_asleep(sched) {
+        while !all_asleep(&sched) {
             assert!(Instant::now() < deadline, "the idle workers park");
             thread::sleep(Duration::from_millis(1));
         }
@@ -7583,11 +7616,8 @@ mod tests {
         let sched = NoWorkerSchedulerForTest::install();
         // SAFETY: the test thread owns this deque and stands in for its worker.
         let (local, _stealer) = unsafe { crate::deque::WorkDeque::new() };
-        let _worker = CurrentWorkerDequeGuard::enter(
-            get_scheduler().expect("worker-less scheduler installed"),
-            0,
-            &local,
-        );
+        let sched_ref = get_scheduler().expect("worker-less scheduler installed");
+        let _worker = CurrentWorkerDequeGuard::enter(&sched_ref, 0, &local);
 
         // SAFETY: fresh mailbox, owned through the end of the test.
         let mailbox = unsafe { mailbox::hew_mailbox_new() };
@@ -7802,7 +7832,7 @@ mod tests {
         entered.wait();
         let mut release_guard = ReleaseOnDrop(Some(release));
         assert!(
-            settled_claim_epochs(get_scheduler().expect("real scheduler installed")).is_none(),
+            settled_claim_epochs(&get_scheduler().expect("real scheduler installed")).is_none(),
             "a worker holding a popped actor must hold its claim"
         );
         assert!(

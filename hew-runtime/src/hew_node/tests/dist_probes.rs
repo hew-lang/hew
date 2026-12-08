@@ -52,7 +52,8 @@ fn dist_partition_probe_fails_pending_remote_asks_with_partition() {
 
     // The entry is drained, so a racing reply finds nothing and a repeat
     // drain is a no-op — exactly-once, matching the SWIM-DEAD fan-out.
-    let map = reply_table()
+    let table = reply_table();
+    let map = table
         .pending
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -106,7 +107,8 @@ fn dist_partition_probe_is_inert_without_test_signal() {
         outcome_unset,
         "an inert probe must not resolve the pending ask"
     );
-    let map = reply_table()
+    let table = reply_table();
+    let map = table
         .pending
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);

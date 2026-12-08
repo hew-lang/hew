@@ -108,6 +108,9 @@ impl LowerCtx<'_> {
         if let Some(input) = self.fork_input(&span, intent) {
             return input;
         }
+        if let Some(operand) = self.hoisted_place_operand(&span) {
+            return operand;
+        }
         if let Some(plan) = self
             .variant_constructor_plans
             .get(&self.mk_key(&span))

@@ -1,0 +1,55 @@
+// Owned elements read through an indexed place with a side-effecting index:
+// the index runs once, and every repeated or spliced slot is an independent
+// owner of its own heap, so mutating one never touches another or the source.
+// Under ASan/LSan this runs with no leak, double free or use after free.
+//
+// Harness verb: hew run
+
+type Bag {
+    name: string;
+    items: Vec<i64>;
+}
+
+fn idx() -> i64 {
+    println("idx");
+    0
+}
+
+// With no proven clone the row walks by borrow: each owned element is a loan
+// of the slot the vector still owns, never a second owner.
+fn names_in_row<T>(rows: Vec<Vec<T>>) -> i64 {
+    var n = 0;
+    for _item in rows[idx()] {
+        n = n + 1;
+    }
+    n
+}
+
+fn main() {
+    let names: Vec<string> = ["a" + "b", "c" + "d"];
+    let bags: Vec<Bag> = [Bag { name: "x" + "y", items: [1, 2] }];
+    let shelves: Vec<Vec<Bag>> = [[Bag { name: "p" + "q", items: [3] }, Bag { name: "r" + "s", items: [4, 5] }]];
+
+    let words = [names[idx()]; 2];
+    println(f"words={words.len()}:{words[0]}{words[1]}");
+
+    let none = [names[idx()]; 0];
+    println(f"none={none.len()}");
+
+    var copies = [bags[idx()]; 2];
+    copies[0].items.push(9);
+    println(f"copies={copies[0].items.len()},{copies[1].items.len()},{bags[0].items.len()}");
+
+    var spliced = [..shelves[idx()]];
+    spliced[1].items.push(6);
+    println(f"spliced={spliced.len()}:{spliced[0].name}{spliced[1].name}:{spliced[1].items.len()},{shelves[0][1].items.len()}");
+
+    var walked = 0;
+    for bag in shelves[idx()] {
+        walked = walked + bag.items.len();
+    }
+    println(f"walked={walked}");
+
+    println(f"source={names[0]}{names[1]}:{bags[0].name}");
+    println(f"borrowed={names_in_row(shelves)}");
+}

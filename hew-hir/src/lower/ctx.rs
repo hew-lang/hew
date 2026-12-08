@@ -96,6 +96,7 @@ impl<'checked> LowerCtx<'checked> {
             task_result_lifetimes: tc_output.task_result_lifetimes.clone(),
             checked_fork_transfers: tc_output.suspension_effects.fork_transfers.clone(),
             fork_call_inputs: None,
+            hoisted_place_operands: HashMap::new(),
             method_call_receiver_kinds: tc_output.method_call_receiver_kinds.clone(),
             dyn_trait_coercions: tc_output.dyn_trait_coercions.clone(),
             error_conversions: tc_output.error_conversions.clone(),

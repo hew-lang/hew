@@ -800,6 +800,10 @@ struct LowerCtx<'checked> {
     task_result_lifetimes: HashSet<SpanKey>,
     checked_fork_transfers: HashMap<SpanKey, hew_types::check::effects::ForkTransferFact>,
     fork_call_inputs: Option<fork::ForkCallInputs>,
+    /// Index operands of a re-read place source, evaluated once into temps by
+    /// `hoist_place_operands`. Keyed by the operand's span while the place's
+    /// reads are lowered, so every read uses the one evaluated value.
+    hoisted_place_operands: HashMap<SpanKey, HirBinding>,
     /// Checker-owned method-call receiver classifications. These facts prevent
     /// HIR from reclassifying a lexical spelling as a module and fail closed
     /// when a classified module or actor call lacks its dispatch fact.

@@ -422,7 +422,7 @@ fn lower_physical_with_inventory(
             .ok_or_else(|| PhysicalError::new("selected callback disappeared during lowering"))?
             .is_resumable = is_resumable;
     }
-    physical.releases = ReleaseEffects::project(&physical, &module.release_effects);
+    physical.releases = ReleaseEffects::project(&physical, &module.release_effects)?;
     let frame_roots = physical
         .functions
         .iter()
@@ -1442,16 +1442,6 @@ pub(crate) fn lower_function(
         hew_sir::PlaceBase::Place(place) => lowerer.place(place),
         hew_sir::PlaceBase::Value(value) => lowerer.value(value),
     };
-    let debug_at = |block, index| -> Result<BTreeSet<_>, PhysicalError> {
-        lowerer
-            .lifetimes
-            .debug_at(block, index)
-            .into_iter()
-            .flatten()
-            .copied()
-            .map(storage_for)
-            .collect()
-    };
     let mut record_owners = |block, semantic_index, physical_index| -> Result<(), PhysicalError> {
         if let Some(owners) = lowerer.lifetimes.suspension_owners(block, semantic_index) {
             let mut slots = BTreeSet::new();
@@ -1498,9 +1488,35 @@ pub(crate) fn lower_function(
                 .map(|argument| lowerer.value(argument.value))
                 .collect::<Result<Vec<_>, _>>()?;
             let mut ops = Vec::new();
-            let mut before = debug_at(block.id, 0)?;
-            available.insert(block.id, before.clone());
-            for (index, operation) in block.ops.iter().enumerate() {
+            let debug = lowerer
+                .lifetimes
+                .debug_block(block.id)
+                .expect("reachable checked SIR block has debug availability");
+            available.insert(
+                block.id,
+                debug
+                    .entry
+                    .iter()
+                    .copied()
+                    .map(storage_for)
+                    .collect::<Result<_, _>>()?,
+            );
+            let (mut bound, mut ended) = (BTreeSet::new(), BTreeSet::new());
+            for (index, (operation, change)) in block.ops.iter().zip(&debug.changes).enumerate() {
+                // Fold changes from elided semantic operations into the next
+                // emitted physical operation, cancelling opposing changes.
+                for slot in change.added.iter().copied().map(storage_for) {
+                    let slot = slot?;
+                    if !ended.remove(&slot) {
+                        bound.insert(slot);
+                    }
+                }
+                for slot in change.removed.iter().copied().map(storage_for) {
+                    let slot = slot?;
+                    if !bound.remove(&slot) {
+                        ended.insert(slot);
+                    }
+                }
                 let first = ops.len();
                 ops.extend(lowerer.lower_op(operation, (block.id, first))?);
                 if ops.len() != first {
@@ -1510,16 +1526,14 @@ pub(crate) fn lower_function(
                             sites.insert((block.id, index_key(index)), offset);
                         }
                     }
-                    let after = debug_at(block.id, index + 1)?;
-                    if after != before {
+                    if !bound.is_empty() || !ended.is_empty() {
                         changes.insert(
                             (block.id, index_key(ops.len() - 1)),
                             super::PhysicalDebugChange {
-                                bound: after.difference(&before).copied().collect(),
-                                ended: before.difference(&after).copied().collect(),
+                                bound: std::mem::take(&mut bound).into_iter().collect(),
+                                ended: std::mem::take(&mut ended).into_iter().collect(),
                             },
                         );
-                        before = after;
                     }
                 }
             }

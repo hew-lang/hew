@@ -2099,18 +2099,6 @@ impl<'a> InstanceService<'a> {
             &self.vtables,
             &self.value_capabilities,
         );
-        let release_effects = type_facts
-            .keys()
-            .map(|key| {
-                (
-                    key.0.clone(),
-                    crate::TypeReleaseEffects {
-                        whole: self.release_properties(&key.0),
-                        members: self.member_release_properties(&key.0),
-                    },
-                )
-            })
-            .collect();
         // Publish in callable order, independently of body discovery order.
         self.functions
             .sort_unstable_by_key(|function| function.callable);
@@ -2188,7 +2176,7 @@ impl<'a> InstanceService<'a> {
                 resources.insert(key.0.clone(), release);
             }
         }
-        SemModule {
+        let mut semantic = SemModule {
             c_abi: callable_facts.checked.c_abi.clone(),
             coverage: crate::CoveragePlan::new(),
             structural_display,
@@ -2196,7 +2184,7 @@ impl<'a> InstanceService<'a> {
             actors,
             supervisors,
             resources,
-            release_effects,
+            release_effects: BTreeMap::new(),
             closures,
             callable_specializations,
             vtables,
@@ -2216,7 +2204,9 @@ impl<'a> InstanceService<'a> {
             value_capabilities,
             defs: std::sync::Arc::clone(&module.defs),
             offloads: self.offloads,
-        }
+        };
+        semantic.release_effects = semantic.derive_release_effects();
+        semantic
     }
 
     pub(super) fn callable_statuses(&self) -> Vec<(CallableId, SirLoweringStatus)> {

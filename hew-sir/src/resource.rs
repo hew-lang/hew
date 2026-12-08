@@ -4,6 +4,7 @@ use hew_types::ffi_contracts::{
     extern_owned_resource_result, extern_ownership_contract, ExternParamOwnership,
 };
 use hew_types::{CloneKind, ResolvedTy, RuntimeCallFamily, TypeFacts, ValueClass};
+use std::collections::BTreeMap;
 
 /// One exact release authority transported from the checked source boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -352,21 +353,103 @@ pub(crate) fn release_leaf(
     module: &hew_hir::HirModule,
     ty: &ResolvedTy,
 ) -> Option<ReleaseProperties> {
+    if record_resource_lifecycle(module, ty).is_some()
+        || authored_opaque_lifecycle(module, ty).is_some()
+    {
+        return Some(ReleaseProperties::ERASED);
+    }
+    leaf_properties(ty, resource_release_from_hir(module, ty).as_ref())
+}
+
+fn leaf_properties(
+    ty: &ResolvedTy,
+    release: Option<&ResourceRelease>,
+) -> Option<ReleaseProperties> {
+    // Authored close bodies are ordinary Hew calls and may propagate faults.
+    // Erased values select the concrete release from their stored descriptor.
     if matches!(
         ty,
         ResolvedTy::GenericCallable { .. }
             | ResolvedTy::Function { .. }
             | ResolvedTy::Closure { .. }
             | ResolvedTy::TraitObject { .. }
-    ) || record_resource_lifecycle(module, ty).is_some()
-        || authored_opaque_lifecycle(module, ty).is_some()
-    {
+    ) || matches!(
+        release,
+        Some(ResourceRelease::RecordClose { .. } | ResourceRelease::OpaqueClose { .. })
+    ) {
         return Some(ReleaseProperties::ERASED);
     }
-    resource_release_from_hir(module, ty).map(|release| ReleaseProperties {
+    release.map(|release| ReleaseProperties {
         runs_user_code: true,
         may_fault: release.releases_continuation(),
     })
+}
+
+impl crate::SemModule {
+    /// Derive release effects from the concrete shapes and release recipes.
+    /// The module verifier checks these inputs, including the authored close
+    /// callable and body, independently of the published effects.
+    #[must_use]
+    pub fn derive_release_effects(&self) -> BTreeMap<ResolvedTy, TypeReleaseEffects> {
+        let fields: BTreeMap<_, Vec<_>> = self
+            .aggregate_shapes
+            .iter()
+            .map(|shape| {
+                (
+                    &shape.aggregate_ty,
+                    shape.fields.iter().map(|field| &field.ty).collect(),
+                )
+            })
+            .chain(self.variant_shapes.iter().map(|shape| {
+                (
+                    &shape.enum_ty,
+                    shape
+                        .variants
+                        .iter()
+                        .flat_map(|variant| &variant.fields)
+                        .map(|field| &field.ty)
+                        .collect(),
+                )
+            }))
+            .collect();
+        let mut whole = BTreeMap::new();
+        let mut compute = |ty: &ResolvedTy| {
+            if let Some(&properties) = whole.get(ty) {
+                return properties;
+            }
+            let properties = release_properties(
+                ty,
+                &whole,
+                |ty| leaf_properties(ty, self.resources.get(ty)),
+                |ty, pending| {
+                    pending.extend(fields.get(ty).into_iter().flatten().map(|&ty| ty.clone()));
+                },
+            );
+            whole.insert(ty.clone(), properties);
+            properties
+        };
+        self.type_facts
+            .keys()
+            .map(|key| {
+                let ty = &key.0;
+                let whole = compute(ty);
+                let members = if matches!(
+                    self.resources.get(ty),
+                    Some(ResourceRelease::RecordClose { .. })
+                ) {
+                    fields
+                        .get(ty)
+                        .into_iter()
+                        .flatten()
+                        .map(|ty| compute(ty))
+                        .fold(ReleaseProperties::default(), ReleaseProperties::union)
+                } else {
+                    whole
+                };
+                (ty.clone(), TypeReleaseEffects { whole, members })
+            })
+            .collect()
+    }
 }
 
 fn extend_release_children(

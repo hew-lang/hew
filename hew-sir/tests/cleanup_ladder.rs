@@ -5,7 +5,7 @@
 use hew_hir::{lower_program_host_target, ResolutionCtx};
 use hew_sir::{
     verify_module, BlockId, BoundaryDecision, SemBlock, SemFunction, SemModule, SemOpKind,
-    SemTerminator, SirLoweringStatus, SuspendKind,
+    SemTerminator, SirDiagnosticKind, SirLoweringStatus, SuspendKind,
 };
 use hew_types::{module_registry::ModuleRegistry, Checker};
 
@@ -322,4 +322,83 @@ fn moved_sequence(store: Store) -> i64 fails ActorError {
         "all three asks share one fault defer rung: {defer_rungs:?}"
     );
     assert_eq!(resume_unwinds(moved), 1);
+}
+
+const FAULTING_RESOURCE: &str = r#"
+#[resource]
+type R { fault: bool; }
+impl R {
+    fn close(consume self) {
+        if self.fault { panic("close failed"); }
+    }
+}
+"#;
+
+#[test]
+fn raw_sir_rejects_forged_or_missing_release_effects() {
+    let mut module = lower_source(
+        &format!("{FAULTING_RESOURCE}\nfn finish(consume resource: R) {{}}"),
+        "finish(R { fault: true })",
+    );
+    let ty = function(&module, "finish").params[0].ty.clone();
+    let finish = module
+        .functions
+        .iter_mut()
+        .find(|body| body.name.ends_with("finish"))
+        .unwrap();
+    let dispatch = finish
+        .blocks
+        .iter_mut()
+        .find(|block| matches!(block.terminator, SemTerminator::CleanupDispatch { .. }))
+        .unwrap();
+    let SemTerminator::CleanupDispatch { normal, .. } = &dispatch.terminator else {
+        unreachable!()
+    };
+    dispatch.terminator = SemTerminator::Goto(normal.clone());
+    assert!(
+        !verify_module(&module).is_empty(),
+        "unwind is required with genuine effects"
+    );
+
+    let effects = module.release_effects.get_mut(&ty).unwrap();
+    assert!(effects.whole.may_fault);
+    effects.whole.may_fault = false;
+    let assert_refused = |module: &SemModule, expected: &str| {
+        let diagnostics = verify_module(module);
+        assert!(
+            diagnostics.iter().any(|diagnostic| matches!(
+                &diagnostic.kind,
+                SirDiagnosticKind::InvalidResourceType { ty: rejected, reason }
+                    if rejected == &ty && reason == expected
+            )),
+            "{diagnostics:#?}"
+        );
+    };
+    assert_refused(
+        &module,
+        "release effects disagree with the checked release recipe",
+    );
+    module.release_effects.remove(&ty).unwrap();
+    assert_refused(&module, "managed type has no release effects row");
+}
+
+#[test]
+fn projected_cleanup_dispatches_only_for_occupied_faulting_leaves() {
+    let module = lower_source(
+        &format!(r"{FAULTING_RESOURCE}
+type Pair {{ r: R; }}
+type Two {{ r: R; remaining: R; }}
+fn take(consume pair: Pair) -> R {{ pair.r }}
+fn take_one(consume pair: Two) -> R {{ pair.r }}"),
+        "take(Pair { r: R { fault: false } }).close();\n    take_one(Two { r: R { fault: false }, remaining: R { fault: true } }).close()",
+    );
+    let dispatches = |name| {
+        function(&module, name)
+            .blocks
+            .iter()
+            .filter(|block| matches!(block.terminator, SemTerminator::CleanupDispatch { .. }))
+            .count()
+    };
+    assert_eq!(dispatches("take"), 0);
+    assert_eq!(dispatches("take_one"), 1);
 }

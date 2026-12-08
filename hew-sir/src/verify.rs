@@ -547,9 +547,13 @@ impl VerifiedModule {
     pub fn optimize(mut self) -> Result<Self, Vec<SirDiagnostic>> {
         crate::canonicalize_module_constant_cfg(&mut self.lowered.module)?;
         crate::transfer_module_dead_local_reads(&mut self.lowered.module);
-        self.functions = check_module_impl(&self.lowered.module, false)?
-            .functions
-            .into_owned();
+        self.functions = check_module_impl(
+            &self.lowered.module,
+            &self.lowered.module.release_effects,
+            Vec::new(),
+        )?
+        .functions
+        .into_owned();
         Ok(self)
     }
 
@@ -751,6 +755,7 @@ fn verify_vtables(module: &SemModule, diagnostics: &mut Vec<SirDiagnostic>) {
 }
 
 fn verify_resources(module: &SemModule, diagnostics: &mut Vec<SirDiagnostic>) {
+    let bodies: BTreeSet<_> = module.functions.iter().map(|body| body.callable).collect();
     for (key, _) in module.type_facts.iter().filter(|(key, facts)| {
         matches!(key.0, ResolvedTy::Task(_))
             || module.aggregate_shapes.iter().any(|shape| {
@@ -798,6 +803,9 @@ fn verify_resources(module: &SemModule, diagnostics: &mut Vec<SirDiagnostic>) {
                     .callables
                     .get(close.0 as usize)
                     .ok_or_else(|| "authored release names no admitted callable".to_string())?;
+                if !bodies.contains(&close) {
+                    return Err("authored release has no concrete close body".into());
+                }
                 if callable.declaration != declaration
                     || callable.signature.params.len() != 1
                     || callable.signature.params[0].ty != *ty
@@ -820,6 +828,45 @@ fn verify_resources(module: &SemModule, diagnostics: &mut Vec<SirDiagnostic>) {
     }
 }
 
+fn verify_release_effects(
+    module: &SemModule,
+    diagnostics: &mut Vec<SirDiagnostic>,
+) -> BTreeMap<ResolvedTy, crate::TypeReleaseEffects> {
+    let expected = module.derive_release_effects();
+    for (key, facts) in &module.type_facts {
+        let effects = expected[&key.0];
+        let reason = match module.release_effects.get(&key.0) {
+            Some(row) if *row != effects => {
+                "release effects disagree with the checked release recipe"
+            }
+            None if effects != crate::TypeReleaseEffects::default()
+                || !matches!(
+                    facts.class,
+                    hew_types::ValueClass::BitCopy | hew_types::ValueClass::View
+                ) =>
+            {
+                "managed type has no release effects row"
+            }
+            _ => continue,
+        };
+        diagnostics.push(module_diag(SirDiagnosticKind::InvalidResourceType {
+            ty: key.0.clone(),
+            reason: reason.into(),
+        }));
+    }
+    for ty in module
+        .release_effects
+        .keys()
+        .filter(|ty| !expected.contains_key(*ty))
+    {
+        diagnostics.push(module_diag(SirDiagnosticKind::InvalidResourceType {
+            ty: ty.clone(),
+            reason: "release effects have no exact type facts".into(),
+        }));
+    }
+    expected
+}
+
 /// Verify all module contracts and every body, retaining their checked places
 /// and lifetime dispositions for the next compiler stage. Module context is
 /// checked once; each body's place plan and lifetime flow are computed once.
@@ -827,22 +874,23 @@ fn verify_resources(module: &SemModule, diagnostics: &mut Vec<SirDiagnostic>) {
 /// # Errors
 /// Returns all diagnostics from the same checks used by [`verify_module`].
 pub fn check_module(module: &SemModule) -> Result<CheckedModule<'_>, Vec<SirDiagnostic>> {
-    check_module_impl(module, true)
+    let mut diagnostics = Vec::new();
+    verify_resources(module, &mut diagnostics);
+    let release_effects = verify_release_effects(module, &mut diagnostics);
+    check_module_impl(module, &release_effects, diagnostics)
 }
 
-fn check_module_impl(
-    module: &SemModule,
-    check_resources: bool,
-) -> Result<CheckedModule<'_>, Vec<SirDiagnostic>> {
+fn check_module_impl<'a>(
+    module: &'a SemModule,
+    release_effects: &BTreeMap<ResolvedTy, crate::TypeReleaseEffects>,
+    mut diagnostics: Vec<SirDiagnostic>,
+) -> Result<CheckedModule<'a>, Vec<SirDiagnostic>> {
     let mut functions = BTreeMap::new();
-    let mut diagnostics = Vec::new();
-    let callables = verify_callable_table(module, &mut diagnostics);
+    let mut callables = verify_callable_table(module, &mut diagnostics);
+    callables.release_effects = release_effects;
     verify_aggregate_shapes(module, &mut diagnostics);
     verify_variant_shapes(module, &mut diagnostics);
     verify_vtables(module, &mut diagnostics);
-    if check_resources {
-        verify_resources(module, &mut diagnostics);
-    }
 
     for (key, render) in &module.structural_display {
         let result = verify_structural_rendering(module, key, render);

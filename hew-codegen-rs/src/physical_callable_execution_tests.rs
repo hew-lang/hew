@@ -390,18 +390,6 @@ fn counter_module(
         supervisors: Vec::new(),
         callables: vec![parent, body],
         type_facts: facts.rows().clone(),
-        release_effects: [ty.clone(), exposed.clone()]
-            .into_iter()
-            .map(|ty| {
-                (
-                    ty,
-                    sir::TypeReleaseEffects {
-                        whole: sir::ReleaseProperties::ERASED,
-                        ..Default::default()
-                    },
-                )
-            })
-            .collect(),
         closures: vec![sir::SemClosure {
             generator_type: None,
             generator_send_sites: Vec::new(),
@@ -439,6 +427,7 @@ fn counter_module(
         factory_body(&module, weak_once, invoke),
         counter_body(&module, mode, fault),
     ];
+    module.release_effects = module.derive_release_effects();
     assert!(
         sir::verify_module(&module).is_empty(),
         "{:?}",

@@ -2444,6 +2444,7 @@ fn collection_parameter_fixture() -> PhysicalModule {
         })
         .collect();
     module.type_facts = facts.into_rows();
+    module.release_effects = module.derive_release_effects();
     lower_physical_module(&module, target_for_inventory(&module))
         .expect("collection parameters have complete physical value recipes")
         .into_unverified()

@@ -185,9 +185,7 @@ impl LeafContents {
 /// Rebuild after changing its operations or control flow.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaceLifetimes {
-    /// Named bindings definitely available before each operation and
-    /// terminator. Position zero is the block-entry fact.
-    debug_at: BTreeMap<BlockId, Vec<BTreeSet<PlaceBase>>>,
+    debug: BTreeMap<BlockId, BlockDebugAvailability>,
     /// Potentially occupied owners and leaves before candidate park points.
     suspension_owners: BTreeMap<(BlockId, usize), BTreeSet<PlaceBase>>,
     operations: BTreeMap<crate::OpId, CleanupMode>,
@@ -201,6 +199,84 @@ pub struct PlaceLifetimes {
     generator_residency: BTreeMap<BlockId, BTreeSet<PlaceBase>>,
 }
 
+/// Named bindings definitely available at entry and changes after each operation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BlockDebugAvailability {
+    pub entry: BTreeSet<PlaceBase>,
+    pub changes: Vec<DebugAvailabilityChange>,
+}
+
+/// Bindings made available or unavailable by one operation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DebugAvailabilityChange {
+    pub added: Vec<PlaceBase>,
+    pub removed: Vec<PlaceBase>,
+}
+
+impl DebugAvailabilityChange {
+    fn apply(&self, available: &mut BTreeSet<PlaceBase>) {
+        for base in &self.removed {
+            available.remove(base);
+        }
+        available.extend(&self.added);
+    }
+}
+
+/// Record one fixed-point alternative, intersecting it with the previous
+/// alternatives as their deltas are replayed in operation order.
+struct DebugRecorder {
+    previous: Option<BlockDebugAvailability>,
+    current: BTreeSet<PlaceBase>,
+    result: BlockDebugAvailability,
+}
+
+impl DebugRecorder {
+    fn new(previous: Option<BlockDebugAvailability>) -> Self {
+        Self {
+            previous,
+            current: BTreeSet::new(),
+            result: BlockDebugAvailability::default(),
+        }
+    }
+
+    fn record(&mut self, position: usize, flow: &Flow<'_>, state: &State) {
+        if let Some(previous) = &mut self.previous {
+            if position > 0 {
+                previous.changes[position - 1].apply(&mut previous.entry);
+            }
+        }
+        let candidates = self
+            .previous
+            .as_ref()
+            .map_or(&flow.debug_bindings, |previous| &previous.entry);
+        if position == 0 {
+            self.current.extend(
+                candidates
+                    .iter()
+                    .copied()
+                    .filter(|&base| flow.debug_contents(base, state)),
+            );
+            self.result.entry = self.current.clone();
+            return;
+        }
+        let mut change = DebugAvailabilityChange::default();
+        self.current.retain(|base| {
+            let retained = candidates.contains(base) && flow.debug_contents(*base, state);
+            if !retained {
+                change.removed.push(*base);
+            }
+            retained
+        });
+        for &base in candidates {
+            if !self.current.contains(&base) && flow.debug_contents(base, state) {
+                self.current.insert(base);
+                change.added.push(base);
+            }
+        }
+        self.result.changes.push(change);
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CloseReceiver {
     value: ValueId,
@@ -211,7 +287,7 @@ struct CloseReceiver {
 impl PlaceLifetimes {
     fn new() -> Self {
         Self {
-            debug_at: BTreeMap::new(),
+            debug: BTreeMap::new(),
             suspension_owners: BTreeMap::new(),
             operations: BTreeMap::new(),
             contents: BTreeMap::new(),
@@ -225,8 +301,20 @@ impl PlaceLifetimes {
 
     /// Bindings initialized on every feasible alternative at a block position.
     #[must_use]
-    pub fn debug_at(&self, block: BlockId, position: usize) -> Option<&BTreeSet<PlaceBase>> {
-        self.debug_at.get(&block)?.get(position)
+    pub fn debug_at(&self, block: BlockId, position: usize) -> Option<BTreeSet<PlaceBase>> {
+        let block = self.debug_block(block)?;
+        let changes = block.changes.get(..position)?;
+        let mut available = block.entry.clone();
+        for change in changes {
+            change.apply(&mut available);
+        }
+        Some(available)
+    }
+
+    /// Read availability in operation order without reconstructing snapshots.
+    #[must_use]
+    pub fn debug_block(&self, block: BlockId) -> Option<&BlockDebugAvailability> {
+        self.debug.get(&block)
     }
 
     /// Owners potentially present before the operation or terminator at this
@@ -546,6 +634,7 @@ pub(crate) fn verify(
                 cleanup_exit,
                 &mut |_| {},
                 &mut lifetimes,
+                None,
             ) {
                 let alternatives = incoming.entry(target).or_default();
                 let incompatible = alternatives
@@ -596,16 +685,22 @@ pub(crate) fn verify(
         let cleanup_exit = alternatives
             .iter()
             .fold(0, |causes, state| causes | state.exit);
-        lifetimes.debug_at.insert(block, Vec::new());
+        let mut availability = None;
         for state in alternatives {
+            let mut recorder = DebugRecorder::new(availability);
             flow.block(
                 block,
                 state,
                 cleanup_exit,
                 &mut |v| violations.push(v),
                 &mut lifetimes,
+                Some(&mut recorder),
             );
+            availability = Some(recorder.result);
         }
+        lifetimes
+            .debug
+            .extend(availability.map(|recorded| (block, recorded)));
     }
     Analysis {
         violations,
@@ -1451,27 +1546,13 @@ impl<'a> Flow<'a> {
         }
     }
 
-    fn record_availability(
+    fn record_suspension_owners(
         &self,
         block: BlockId,
         position: usize,
         state: &State,
         lifetimes: &mut PlaceLifetimes,
     ) {
-        let Some(points) = lifetimes.debug_at.get_mut(&block) else {
-            return;
-        };
-        if let Some(point) = points.get_mut(position) {
-            point.retain(|&base| self.debug_contents(base, state));
-        } else {
-            points.push(
-                self.debug_bindings
-                    .iter()
-                    .copied()
-                    .filter(|&base| self.debug_contents(base, state))
-                    .collect(),
-            );
-        }
         let block = self.blocks[&block];
         let may_park = match block.ops.get(position).map(|op| &op.kind) {
             Some(kind) => matches!(
@@ -1528,6 +1609,7 @@ impl<'a> Flow<'a> {
         cleanup_exit: u8,
         emit: &mut impl FnMut(Violation),
         lifetimes: &mut PlaceLifetimes,
+        mut debug: Option<&mut DebugRecorder>,
     ) -> Vec<(BlockId, State)> {
         let block = self.blocks[&id];
         if state.defers.invalid_join {
@@ -1542,8 +1624,19 @@ impl<'a> Flow<'a> {
                 Self::defer_error(id, "defer body entered without its region boundary", emit);
             }
         }
-        self.operations(id, &block.ops, &mut state, cleanup_exit, emit, lifetimes);
-        self.record_availability(id, block.ops.len(), &state, lifetimes);
+        self.operations(
+            id,
+            &block.ops,
+            &mut state,
+            cleanup_exit,
+            emit,
+            lifetimes,
+            debug.as_deref_mut(),
+        );
+        if let Some(debug) = debug {
+            debug.record(block.ops.len(), self, &state);
+            self.record_suspension_owners(id, block.ops.len(), &state, lifetimes);
+        }
         let failure_inputs = match &block.terminator {
             SemTerminator::RtCall { family, .. }
                 if family.semantic_contract().is_some_and(
@@ -1597,6 +1690,7 @@ impl<'a> Flow<'a> {
                     cleanup_exit,
                     emit,
                     lifetimes,
+                    None,
                 );
                 successors.extend(self.edge(id, normal, acquired, emit));
                 // The failure block raises HeapExceeded before cleanup. No
@@ -2026,6 +2120,7 @@ impl<'a> Flow<'a> {
 
     #[expect(
         clippy::too_many_lines,
+        clippy::too_many_arguments,
         reason = "apply cleanup, loan and value transitions for one ordered operation stream"
     )]
     fn operations(
@@ -2036,11 +2131,12 @@ impl<'a> Flow<'a> {
         cleanup_exit: u8,
         emit: &mut impl FnMut(Violation),
         lifetimes: &mut PlaceLifetimes,
+        mut debug: Option<&mut DebugRecorder>,
     ) {
-        let is_block_body = std::ptr::eq(operations, self.blocks[&id].ops.as_slice());
         for (index, op) in operations.iter().enumerate() {
-            if is_block_body {
-                self.record_availability(id, index, state, lifetimes);
+            if let Some(debug) = debug.as_deref_mut() {
+                debug.record(index, self, state);
+                self.record_suspension_owners(id, index, state, lifetimes);
             }
             if matches!(op.kind, SemOpKind::FinishLinearReceiver) {
                 state.receiver_return = self.terminal_receiver.is_some();
@@ -3007,6 +3103,171 @@ mod tests {
 
     fn done() -> SemTerminator {
         SemTerminator::Return { value: None }
+    }
+
+    fn integer(id: u32) -> SemOp {
+        op(
+            id,
+            SemOpKind::ConstInteger(i128::from(id)),
+            vec![ValueDef {
+                id: ValueId(id),
+                ty: ResolvedTy::I64,
+                own: OwnKind::None,
+            }],
+        )
+    }
+
+    fn debug_lifetimes(
+        mut body: SemFunction,
+        targets: &[super::PlaceBase],
+    ) -> super::PlaceLifetimes {
+        body.bindings = targets
+            .iter()
+            .enumerate()
+            .map(|(index, target)| crate::Binding {
+                id: crate::BindingId(u32::try_from(index).unwrap()),
+                name: format!("binding{index}"),
+                span: 0..0,
+                mutable: false,
+                target: match *target {
+                    super::PlaceBase::Value(value) => crate::BindingTarget::Value(value),
+                    super::PlaceBase::Place(place) => crate::BindingTarget::Place(place),
+                },
+            })
+            .collect();
+        let mut facts = hew_types::TypeFactService::new(
+            hew_types::TypeFactContext::default(),
+            std::collections::BTreeMap::new(),
+        );
+        facts.require(&ResolvedTy::String).unwrap();
+        let plan =
+            crate::place_plan(&hew_types::DefTable::new(), &body, &[], facts.rows()).unwrap();
+        let analysis = super::verify(
+            &body,
+            None,
+            &plan,
+            facts.rows(),
+            &[],
+            super::cleanup_suffixes(&body),
+            &std::collections::BTreeMap::new(),
+            &|_, _| false,
+        );
+        assert!(analysis.violations.is_empty(), "{:?}", analysis.violations);
+        analysis.lifetimes
+    }
+
+    #[test]
+    fn debug_availability_replays_branches_loops_moves_and_rebinding() {
+        use super::PlaceBase::{Place, Value};
+        let place = crate::PlaceId(0);
+        let store = |id, value| {
+            op(
+                id,
+                SemOpKind::StoreInit {
+                    place,
+                    value: operand(value),
+                },
+                vec![],
+            )
+        };
+        let take = |id, value| op(id, SemOpKind::LoadTake { place }, vec![owned(value)]);
+        let branch = |then_block, else_block| SemTerminator::Branch {
+            condition: operand(99),
+            then_target: edge(then_block, &[]),
+            else_target: edge(else_block, &[]),
+        };
+        let mut body = function(vec![
+            block(
+                0,
+                vec![
+                    op(10, SemOpKind::AllocPlace { place }, vec![]),
+                    store(11, 0),
+                    integer(100),
+                ],
+                branch(1, 2),
+            ),
+            block(
+                1,
+                vec![take(12, 1), store(13, 1), integer(101)],
+                SemTerminator::Goto(edge(3, &[])),
+            ),
+            block(2, vec![], SemTerminator::Goto(edge(3, &[]))),
+            block(3, vec![], branch(4, 5)),
+            block(
+                4,
+                vec![take(14, 2), store(15, 2)],
+                SemTerminator::Goto(edge(3, &[])),
+            ),
+            block(5, vec![local_end()], done()),
+        ]);
+        body.places.push(crate::PlaceDecl {
+            id: place,
+            ty: ResolvedTy::String,
+            origin: crate::PlaceOrigin::Local,
+        });
+        let (owner, local, moved, loop_moved, scalar, branch_scalar) = (
+            Value(ValueId(0)),
+            Place(place),
+            Value(ValueId(1)),
+            Value(ValueId(2)),
+            Value(ValueId(100)),
+            Value(ValueId(101)),
+        );
+        let lifetimes = debug_lifetimes(
+            body,
+            &[owner, local, moved, loop_moved, scalar, branch_scalar],
+        );
+        let expected: &[&[&[super::PlaceBase]]] = &[
+            &[&[owner], &[owner], &[local], &[local, scalar]],
+            &[
+                &[local, scalar],
+                &[moved, scalar],
+                &[local, scalar],
+                &[local, scalar, branch_scalar],
+            ],
+            &[&[local, scalar]],
+            &[&[local, scalar]],
+            &[&[local, scalar], &[loop_moved, scalar], &[local, scalar]],
+            &[&[local, scalar], &[scalar]],
+        ];
+        for (index, points) in expected.iter().enumerate() {
+            let block = BlockId(u32::try_from(index).unwrap());
+            for (position, bindings) in points.iter().enumerate() {
+                assert_eq!(
+                    lifetimes.debug_at(block, position),
+                    Some(bindings.iter().copied().collect()),
+                    "{block:?} before operation {position}"
+                );
+            }
+            assert_eq!(lifetimes.debug_at(block, points.len()), None);
+        }
+        assert_eq!(lifetimes.debug_at(BlockId(99), 0), None);
+    }
+
+    #[test]
+    fn straight_line_debug_availability_stores_one_entry_per_binding() {
+        for count in [1024, 2048] {
+            let mut body = function(vec![block(0, (0..count).map(integer).collect(), done())]);
+            body.params.clear();
+            let bindings: Vec<_> = (0..count)
+                .map(|id| super::PlaceBase::Value(ValueId(id)))
+                .collect();
+            let lifetimes = debug_lifetimes(body, &bindings);
+            let debug = lifetimes.debug_block(BlockId(0)).unwrap();
+            assert!(debug.entry.is_empty());
+            assert_eq!(debug.changes.len(), bindings.len());
+            let entries = debug.entry.len()
+                + debug
+                    .changes
+                    .iter()
+                    .map(|change| change.added.len() + change.removed.len())
+                    .sum::<usize>();
+            assert_eq!(entries, bindings.len());
+            assert_eq!(
+                lifetimes.debug_at(BlockId(0), bindings.len()),
+                Some(bindings.into_iter().collect())
+            );
+        }
     }
 
     fn begin_borrow(id: u32, owner: u32, loan: u32) -> SemOp {

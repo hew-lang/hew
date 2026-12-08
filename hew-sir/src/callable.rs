@@ -513,7 +513,7 @@ mod tests {
         for required in [&ResolvedTy::I64, &ResolvedTy::Unit, &ty] {
             service.require(required).unwrap();
         }
-        SemModule {
+        let mut module = SemModule {
             debug: crate::SemDebugFacts::default(),
             regex_patterns: Vec::new(),
             actors: Vec::new(),
@@ -543,7 +543,9 @@ mod tests {
             }],
             type_facts: service.rows().clone(),
             ..SemModule::default()
-        }
+        };
+        module.release_effects = module.derive_release_effects();
+        module
     }
 
     #[test]

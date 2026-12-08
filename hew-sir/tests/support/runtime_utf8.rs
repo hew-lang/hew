@@ -161,7 +161,7 @@ pub(super) fn decode_module() -> SemModule {
     ] {
         type_facts.insert(TypeInstanceKey(ty), row);
     }
-    SemModule {
+    let mut module = SemModule {
         c_abi: hew_types::c_abi::SourceCAbi::default(),
         coverage: hew_sir::CoveragePlan::default(),
         offloads: Vec::new(),
@@ -278,5 +278,7 @@ pub(super) fn decode_module() -> SemModule {
         type_facts,
         string_literals: BTreeMap::new(),
         bytes_literals: BTreeMap::new(),
-    }
+    };
+    module.release_effects = module.derive_release_effects();
+    module
 }

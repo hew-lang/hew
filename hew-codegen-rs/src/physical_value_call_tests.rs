@@ -54,6 +54,7 @@ fn selected_calls(source: &str, triple: &str) -> PhysicalModule {
         );
     }
     module.type_facts.extend(service.into_rows());
+    module.release_effects = module.derive_release_effects();
     let mut converted = 0;
     for function in &mut module.functions {
         for block in &mut function.blocks {

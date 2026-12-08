@@ -426,6 +426,7 @@ fn collection_operation_module(family: hew_types::RuntimeCallFamily) -> SemModul
         });
     }
     module.type_facts = facts.into_rows();
+    module.release_effects = module.derive_release_effects();
     module
 }
 

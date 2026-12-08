@@ -235,35 +235,15 @@ pub fn module(case: Case) -> sir::SemModule {
     ] {
         facts.require(&ty).unwrap();
     }
-    sir::SemModule {
-        c_abi: hew_types::c_abi::SourceCAbi::default(),
-        coverage: sir::CoveragePlan::default(),
-        offloads: Vec::new(),
+    let mut module = sir::SemModule {
         defs: hew_types::DefTable::fixture(),
-        structural_display: BTreeMap::new(),
-        debug: hew_sir::SemDebugFacts::default(),
-        regex_patterns: Vec::new(),
-        actors: Vec::new(),
-        supervisors: Vec::new(),
-        resources: BTreeMap::new(),
-        release_effects: BTreeMap::new(),
-        closures: vec![],
-        callable_specializations: Vec::new(),
-        vtables: vec![],
-        value_capabilities: BTreeMap::new(),
         callables: vec![callable],
-        generic_templates: vec![],
-        root_unit_callables: vec![],
-        entry_exit_plan: None,
-        entry_callable: None,
-        test_entries: Vec::new(),
         functions: vec![function],
-        aggregate_shapes: vec![],
-        variant_shapes: vec![],
-        type_facts: facts.rows().clone(),
-        string_literals: BTreeMap::new(),
-        bytes_literals: BTreeMap::new(),
-    }
+        type_facts: facts.into_rows(),
+        ..sir::SemModule::default()
+    };
+    module.release_effects = module.derive_release_effects();
+    module
 }
 
 /// Exercise the same partial writes through a function-owned Local allocation.

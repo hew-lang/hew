@@ -150,7 +150,7 @@ pub fn module(task_count: u32, has_timeout: bool) -> SemModule {
         facts.require(&task_ty).unwrap();
         resources.insert(task_ty, ResourceRelease::Task);
     }
-    SemModule {
+    let mut module = SemModule {
         debug: hew_sir::SemDebugFacts::default(),
         regex_patterns: Vec::new(),
         callables: vec![callable],
@@ -159,5 +159,7 @@ pub fn module(task_count: u32, has_timeout: bool) -> SemModule {
         resources,
         defs: hew_types::DefTable::fixture(),
         ..SemModule::default()
-    }
+    };
+    module.release_effects = module.derive_release_effects();
+    module
 }

@@ -345,6 +345,7 @@ fn exhaustive_choice_switch() -> SemModule {
             partial_ord: false,
         },
     );
+    module.release_effects = module.derive_release_effects();
     module
 }
 

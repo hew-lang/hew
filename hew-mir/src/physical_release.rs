@@ -3,8 +3,9 @@
 //! Faults and observable releases come from SIR. Physical continuation ABI
 //! selection supplies suspension, including an authored close's callee.
 
-use super::{DestroyAction, PhysicalModule, PhysicalValueRecipe};
+use super::{DestroyAction, PhysicalError, PhysicalModule, PhysicalValueRecipe};
 use hew_sir::{ReleaseProperties, TypeReleaseEffects};
+use hew_types::ResolvedTy;
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -34,8 +35,16 @@ impl ReleaseEffects {
     /// Project SIR release facts onto physical glue and resolve suspension.
     pub(crate) fn project(
         module: &PhysicalModule,
-        semantic: &BTreeMap<hew_types::ResolvedTy, TypeReleaseEffects>,
-    ) -> Self {
+        semantic: &BTreeMap<ResolvedTy, TypeReleaseEffects>,
+    ) -> Result<Self, PhysicalError> {
+        let required = |ty: &ResolvedTy| {
+            semantic.get(ty).ok_or_else(|| {
+                PhysicalError::new(format!(
+                    "physical release of `{}` has no checked SIR release effects",
+                    ty.user_facing()
+                ))
+            })
+        };
         let resources = module
             .resources
             .iter()
@@ -44,31 +53,39 @@ impl ReleaseEffects {
                     || resource.release.releases_continuation(),
                     |close| module.callables[close.0 as usize].is_resumable,
                 );
-                Effects {
-                    semantic: semantic
-                        .get(&resource.ty)
-                        .map_or_else(ReleaseProperties::default, |row| row.whole),
+                Ok(Effects {
+                    semantic: required(&resource.ty)?.whole,
                     suspends,
-                }
+                })
             })
-            .collect();
+            .collect::<Result<_, PhysicalError>>()?;
         let mut table = Tables::compute(module, resources);
         macro_rules! project {
-            ($table:ident, $glue:ident, $disposition:ident) => {
+            ($table:ident, $glue:ident, $disposition:ident, $required:expr) => {
                 for (row, glue) in table.$table.iter_mut().zip(&module.$glue) {
-                    row.semantic = semantic
-                        .get(&glue.ty)
-                        .map_or_else(ReleaseProperties::default, |row| row.$disposition);
+                    if $required(glue) {
+                        row.semantic = required(&glue.ty)?.$disposition;
+                    }
                 }
             };
         }
-        project!(aggregate, aggregate_glue, members);
-        project!(variant, variant_glue, whole);
-        project!(vector, vector_glue, whole);
-        project!(map, map_glue, whole);
-        project!(set, set_glue, whole);
-        project!(shared, shared_glue, whole);
-        Self { table }
+        project!(
+            aggregate,
+            aggregate_glue,
+            members,
+            |glue: &super::PhysicalAggregateGlue| glue.own != hew_sir::OwnKind::None
+        );
+        project!(
+            variant,
+            variant_glue,
+            whole,
+            |glue: &super::PhysicalVariantGlue| glue.own != hew_sir::OwnKind::None
+        );
+        project!(vector, vector_glue, whole, |_| true);
+        project!(map, map_glue, whole, |_| true);
+        project!(set, set_glue, whole, |_| true);
+        project!(shared, shared_glue, whole, |_| true);
+        Ok(Self { table })
     }
 
     /// Whether releasing a value through `action` runs any user-visible

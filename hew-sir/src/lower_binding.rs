@@ -124,9 +124,6 @@ impl Builder<'_, '_> {
     }
 
     pub(super) fn note_place_release_may_fault(&mut self, place: PlaceId) {
-        if self.seats.empty.contains(&place) {
-            return;
-        }
         let ty = &self.places[place.0 as usize].ty;
         let closes_receiver =
             self.function.params.first().is_some_and(|receiver| {
@@ -135,12 +132,33 @@ impl Builder<'_, '_> {
                 .is_some_and(|lifecycle| lifecycle.close_declaration == self.function.declaration);
         // An authored record close discharges its receiver's remaining
         // members. Ending that place cannot call the same close again.
-        let may_fault = if closes_receiver {
+        let whole_may_fault = if closes_receiver {
             self.service.member_release_properties(ty).may_fault
         } else {
             self.release_may_fault(ty)
         };
-        self.cleanup_may_fail |= may_fault;
+        self.cleanup_may_fail |= self.occupied_release_may_fault(place, whole_may_fault);
+    }
+
+    fn occupied_release_may_fault(&self, place: PlaceId, whole_may_fault: bool) -> bool {
+        if !whole_may_fault || self.seats.empty.contains(&place) {
+            return false;
+        }
+        // Declaring a projection expands the parent into a complete sibling
+        // partition. Cleanup of an expanded place releases its occupied leaves.
+        let mut children = self
+            .places
+            .iter()
+            .filter(|child| {
+                matches!(child.origin, PlaceOrigin::Aggregate {
+                base: crate::PlaceBase::Place(parent), ..
+            } if parent == place)
+            })
+            .peekable();
+        children.peek().is_none()
+            || children.any(|child| {
+                self.occupied_release_may_fault(child.id, self.release_may_fault(&child.ty))
+            })
     }
 
     /// Record that the release just emitted can run an authored `close`.

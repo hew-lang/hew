@@ -29,7 +29,8 @@ struct Capability {
     inputs: BTreeSet<(CallableId, usize, Vec<u32>)>,
     /// The return forwards one of the input projections in its entirety.
     forwards_inputs: bool,
-    members: Vec<Self>,
+    /// `None` is unexpanded. An empty vector also represents collapsed, incompatible shapes.
+    members: Option<Vec<Self>>,
 }
 
 impl Capability {
@@ -60,7 +61,7 @@ impl Capability {
                 .flat_map(|member| member.inputs.iter().cloned())
                 .collect(),
             forwards_inputs: false,
-            members,
+            members: Some(members),
         }
     }
 
@@ -94,14 +95,14 @@ impl Capability {
             result.generators.extend(argument.generators);
             result.inputs.extend(argument.inputs);
         }
-        for member in &mut result.members {
+        for member in result.members.iter_mut().flatten() {
             *member = member.instantiate(callee, arguments);
         }
         result
     }
 
     fn join(&mut self, other: &Self) -> bool {
-        let mut changed = false;
+        let mut changed = self.join_members(other);
         let next_safe = self.safe & other.safe;
         if next_safe != self.safe {
             self.safe = next_safe;
@@ -119,15 +120,48 @@ impl Capability {
             self.forwards_inputs = false;
             changed = true;
         }
-        if self.members.len() == other.members.len() {
-            for (left, right) in self.members.iter_mut().zip(&other.members) {
-                changed |= left.join(right);
-            }
-        } else if !self.members.is_empty() {
-            self.members.clear();
-            changed = true;
-        }
         changed
+    }
+
+    fn join_members(&mut self, other: &Self) -> bool {
+        // Project each unexpanded alternative using its own whole-value facts
+        // before merging those facts with the structured alternative.
+        match (&mut self.members, &other.members) {
+            (None, None) => false,
+            (None, Some(right)) => {
+                self.members = Some(
+                    right
+                        .iter()
+                        .enumerate()
+                        .map(|(index, member)| {
+                            let mut left = self.field(member_index(index));
+                            left.join(member);
+                            left
+                        })
+                        .collect(),
+                );
+                true
+            }
+            (Some(left), None) => {
+                let mut changed = false;
+                for (index, member) in left.iter_mut().enumerate() {
+                    changed |= member.join(&other.field(member_index(index)));
+                }
+                changed
+            }
+            (Some(left), Some(right)) if left.len() == right.len() => {
+                let mut changed = false;
+                for (left, right) in left.iter_mut().zip(right) {
+                    changed |= left.join(right);
+                }
+                changed
+            }
+            (Some(left), Some(_)) => {
+                let changed = !left.is_empty();
+                left.clear();
+                changed
+            }
+        }
     }
 
     fn join_all<'a>(items: impl IntoIterator<Item = &'a Self>) -> Self {
@@ -143,11 +177,15 @@ impl Capability {
     }
 
     fn field(&self, index: u32) -> Self {
-        if let Some(member) = self.members.get(index as usize) {
+        if let Some(member) = self
+            .members
+            .as_ref()
+            .and_then(|fields| fields.get(index as usize))
+        {
             return member.clone();
         }
         let mut projected = self.clone();
-        projected.members.clear();
+        projected.members = None;
         // Only forwarded inputs describe the value being projected. Other
         // input dependencies can describe values it captures.
         if projected.forwards_inputs {
@@ -164,18 +202,23 @@ impl Capability {
     }
 
     fn without_members(mut self) -> Self {
-        self.members.clear();
+        self.members = None;
         self.forwards_inputs = false;
         self
     }
 
     fn tuple_projection(&self, fields: &[usize]) -> Option<&Self> {
         fields.iter().try_fold(self, |cap, &field| {
-            cap.members.get(field).or_else(|| {
-                (cap.members.is_empty() && cap.safe && cap.inputs.is_empty()).then_some(cap)
+            let members = cap.members.as_deref().unwrap_or_default();
+            members.get(field).or_else(|| {
+                (members.is_empty() && cap.safe && cap.inputs.is_empty()).then_some(cap)
             })
         })
     }
+}
+
+fn member_index(index: usize) -> u32 {
+    u32::try_from(index).expect("checked aggregate field index exceeds u32")
 }
 
 type State = BTreeMap<PlaceId, Capability>;
@@ -1371,7 +1414,7 @@ fn write_operation_results(
             operation.kind,
             SemOpKind::Destructure { .. } | SemOpKind::VariantDestructure { .. }
         ) {
-            derived.field(u32::try_from(index).expect("checked aggregate result index exceeds u32"))
+            derived.field(member_index(index))
         } else {
             derived.clone()
         };
@@ -1384,5 +1427,43 @@ fn write_operation_results(
             result.id,
             &refined,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mixed_tuple_join_projects_nested_fields_and_stabilizes() {
+        let direct = Capability::input(CallableId(0), 0, Vec::new());
+        let first = direct.field(0).field(0);
+        let second = direct.field(1);
+        let rebuilt = Capability::aggregate(vec![
+            Capability::aggregate(vec![first.clone()]),
+            second.clone(),
+        ]);
+
+        let mut joined = direct.clone();
+        assert!(joined.join(&rebuilt));
+        assert_eq!(joined.field(0).field(0), first);
+        assert_eq!(joined.field(1), second);
+        assert!(!joined.join(&direct));
+        assert!(!joined.join(&rebuilt));
+
+        let mut reversed = rebuilt;
+        assert!(reversed.join(&direct));
+        assert_eq!(reversed, joined);
+    }
+
+    #[test]
+    fn incompatible_member_shapes_stay_collapsed() {
+        let one = Capability::aggregate(vec![Capability::known()]);
+        let two = Capability::aggregate(vec![Capability::known(), Capability::default()]);
+        let mut joined = one.clone();
+        assert!(joined.join(&two));
+        assert!(!joined.field(0).safe);
+        assert!(!joined.join(&one));
+        assert!(!joined.join(&two));
     }
 }

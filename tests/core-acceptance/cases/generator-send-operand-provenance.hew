@@ -13,6 +13,15 @@ fn identity<T>(consume value: T) -> T {
     value
 }
 
+fn choose<T, U>(flag: bool, consume p: (T, U)) -> (T, U) {
+    if flag {
+        p
+    } else {
+        let (first, second) = p;
+        (first, second)
+    }
+}
+
 fn left<T, U>(consume pair: (T, U)) -> T {
     let (first, _) = pair;
     first
@@ -71,6 +80,13 @@ fn main() {
     let projected_local = Rc.new(11);
     let projected_bad: Generator<i64, ()> = gen { yield projected_local.get(); };
     require_send(left(identity((good, projected_bad))));
+
+    for flag in [true, false] {
+        let good: Generator<i64, ()> = gen { yield 18; };
+        let local = Rc.new(19);
+        let bad: Generator<i64, ()> = gen { yield local.get(); };
+        require_send(left(choose(flag, (good, bad))));
+    }
 
     let nested_local = Rc.new(12);
     let outer_local = Rc.new(13);

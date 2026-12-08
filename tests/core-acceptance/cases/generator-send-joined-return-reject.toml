@@ -1,0 +1,17 @@
+[[case]]
+id = "generator-send-joined-return-reject"
+intent = "A tuple return join retains the projected generator's non-Send capture from either branch."
+source = "cases/generator-send-joined-return-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "InvalidSend"
+line = 39
+column = 5
+
+[[case.expected.diagnostics]]
+code = "InvalidSend"
+line = 44
+column = 5

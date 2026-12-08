@@ -1,0 +1,45 @@
+fn require_send<T: Send>(consume _value: T) {}
+
+fn choose<T, U>(flag: bool, consume p: (T, U)) -> (T, U) {
+    if flag {
+        p
+    } else {
+        let (first, second) = p;
+        (first, second)
+    }
+}
+
+fn erase_producer(consume generator: Generator<i64, ()>) -> Generator<i64, ()> {
+    generator
+}
+
+fn choose_swapped<T>(flag: bool, consume p: (T, T)) -> (T, T) {
+    if flag {
+        p
+    } else {
+        let (first, second) = p;
+        (second, first)
+    }
+}
+
+fn left<T, U>(consume p: (T, U)) -> T {
+    let (first, _) = p;
+    first
+}
+
+fn right<T, U>(consume p: (T, U)) -> U {
+    let (_, second) = p;
+    second
+}
+
+fn main() {
+    let good: Generator<i64, ()> = gen { yield 1; };
+    let local = Rc.new(2);
+    let bad: Generator<i64, ()> = gen { yield local.get(); };
+    require_send(right(choose(true, (good, bad))));
+
+    let swap_good = erase_producer(gen { yield 3; });
+    let swap_local = Rc.new(4);
+    let swap_bad = erase_producer(gen { yield swap_local.get(); });
+    require_send(left(choose_swapped(true, (swap_good, swap_bad))));
+}

@@ -211,6 +211,12 @@ generate_expected_failures_file() {
     local -a xtask_cmd
     out="$(mktemp)"
     RATCHET_GENERATED_FILES="${RATCHET_GENERATED_FILES:-}${out}"$'\n'
+    if [[ -f "$REPO_ROOT/tests/expected-failures.tsv" ]] &&
+        ! grep -qE '^[[:space:]]*[^[:space:]#]' "$REPO_ROOT/tests/expected-failures.tsv"; then
+        : >"$out"
+        printf '%s' "$out"
+        return 0
+    fi
     if [[ -n "${HEW_XTASK_BIN:-}" && -x "${HEW_XTASK_BIN}" ]]; then
         xtask_cmd=("$HEW_XTASK_BIN")
     else
@@ -263,11 +269,6 @@ read_expected_failures() {
     EXPECTED_DIAGNOSTICS_STR=""
     EXPECTED_FAILURE_KINDS_STR=""
     while IFS= read -r line; do
-        # A "# ── ... ──" section header resets sort order: rows are sorted
-        # by id within their own section, not across the whole file.
-        case "$line" in
-        "# ──"*) last_id="" ;;
-        esac
         entry="${line%%#*}"
         entry="${entry#"${entry%%[![:space:]]*}"}" # ltrim
         entry="${entry%"${entry##*[![:space:]]}"}" # rtrim
@@ -841,6 +842,24 @@ is_separately_gated_or_reject_fixture() {
 HEW_CORPUS_DIAGNOSTIC_DRIFT=""
 HEW_CORPUS_DIAGNOSTIC_DRIFT_COUNT=0
 
+default_corpus_jobs() {
+    local cpus=""
+    if command -v nproc >/dev/null 2>&1; then
+        cpus="$(nproc 2>/dev/null || true)"
+    fi
+    if [[ -z "$cpus" ]] && command -v getconf >/dev/null 2>&1; then
+        cpus="$(getconf _NPROCESSORS_ONLN 2>/dev/null || true)"
+    fi
+    if [[ -z "$cpus" ]] && command -v sysctl >/dev/null 2>&1; then
+        cpus="$(sysctl -n hw.ncpu 2>/dev/null || true)"
+    fi
+    if [[ ! "$cpus" =~ ^[1-9][0-9]*$ ]]; then
+        cpus=4
+    fi
+    ((cpus > 16)) && cpus=16
+    printf '%s\n' "$cpus"
+}
+
 run_hew_corpus() {
     local swept=() excluded=0 total f index worker pid jobs
     local check_log status expected_code actual_codes
@@ -873,7 +892,7 @@ run_hew_corpus() {
 
     # Each check is independent. Keep output and exit status per input so the
     # existing ratchet still classifies every result in inventory order.
-    jobs="${HEW_CORPUS_JOBS:-4}"
+    jobs="${HEW_CORPUS_JOBS:-$(default_corpus_jobs)}"
     if [[ ! "$jobs" =~ ^[1-9][0-9]*$ ]]; then
         echo "error: HEW_CORPUS_JOBS must be a positive integer" >&2
         exit 1

@@ -22,6 +22,7 @@ use hew_parser::fmt::{fidelity, format_source};
 use hew_parser::{parse, Severity};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use walkdir::WalkDir;
 
 /// A walk that finds fewer files than this has lost a root.
@@ -110,6 +111,80 @@ fn reprint(source: &str) -> Outcome {
     Outcome::Faithful
 }
 
+fn check_dir_parallel(
+    dir: &Path,
+    files: &[PathBuf],
+    track_unparsed: bool,
+) -> (usize, usize, Vec<String>, Vec<String>) {
+    let workers = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(files.len().max(1));
+    let next = AtomicUsize::new(0);
+    let dir_results = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            handles.push(scope.spawn(|| {
+                let mut local_checked = 0usize;
+                let mut local_unparsed = 0usize;
+                let mut local_unparsed_paths = Vec::new();
+                let mut local_failures = Vec::new();
+                loop {
+                    let idx = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(path) = files.get(idx) else {
+                        break;
+                    };
+                    let shown = path
+                        .strip_prefix(dir)
+                        .unwrap_or(path)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    let source = match std::fs::read_to_string(path) {
+                        Ok(source) => source,
+                        Err(e) => {
+                            local_failures.push((idx, format!("{shown}: cannot read: {e}")));
+                            continue;
+                        }
+                    };
+                    match reprint(&source) {
+                        Outcome::Faithful => local_checked += 1,
+                        Outcome::Unparsed => {
+                            local_unparsed += 1;
+                            if track_unparsed && !is_reject_fixture(&shown) {
+                                local_unparsed_paths.push(shown);
+                            }
+                        }
+                        Outcome::Failed(why) => {
+                            local_failures.push((idx, format!("{shown}: {why}")));
+                        }
+                    }
+                }
+                (
+                    local_checked,
+                    local_unparsed,
+                    local_unparsed_paths,
+                    local_failures,
+                )
+            }));
+        }
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("fmt_roundtrip_corpus worker panicked"))
+            .collect::<Vec<_>>()
+    });
+    let (mut checked, mut unparsed) = (0usize, 0usize);
+    let mut unparsed_paths = Vec::new();
+    let mut dir_failures = Vec::new();
+    for (local_checked, local_unparsed, local_unparsed_paths, local_failures) in dir_results {
+        checked += local_checked;
+        unparsed += local_unparsed;
+        unparsed_paths.extend(local_unparsed_paths);
+        dir_failures.extend(local_failures);
+    }
+    dir_failures.sort_by_key(|(idx, _)| *idx);
+    let failures = dir_failures.into_iter().map(|(_, msg)| msg).collect();
+    (checked, unparsed, unparsed_paths, failures)
+}
+
 #[test]
 fn every_hew_file_reprints_faithfully() {
     let root = workspace_root();
@@ -136,31 +211,10 @@ fn every_hew_file_reprints_faithfully() {
         } else {
             assert!(!files.is_empty(), "{} holds no .hew files", dir.display());
         }
-        let (mut checked, mut unparsed) = (0usize, 0usize);
-        for path in &files {
-            let shown = path
-                .strip_prefix(dir)
-                .unwrap_or(path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            let source = match std::fs::read_to_string(path) {
-                Ok(source) => source,
-                Err(e) => {
-                    failures.push(format!("{shown}: cannot read: {e}"));
-                    continue;
-                }
-            };
-            match reprint(&source) {
-                Outcome::Faithful => checked += 1,
-                Outcome::Unparsed => {
-                    unparsed += 1;
-                    if dir == &root && !is_reject_fixture(&shown) {
-                        workspace_unparsed.insert(shown);
-                    }
-                }
-                Outcome::Failed(why) => failures.push(format!("{shown}: {why}")),
-            }
-        }
+        let (checked, unparsed, dir_unparsed, dir_failures) =
+            check_dir_parallel(dir, &files, dir == &root);
+        workspace_unparsed.extend(dir_unparsed);
+        failures.extend(dir_failures);
         eprintln!(
             "fmt fidelity: {}: {} files, {checked} reprinted faithfully, {unparsed} do not parse",
             dir.display(),

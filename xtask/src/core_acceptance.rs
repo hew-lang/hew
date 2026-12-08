@@ -530,16 +530,6 @@ fn current_platform() -> &'static str {
         .unwrap_or_else(|| panic!("unsupported core-acceptance host platform {os:?}"))
 }
 
-/// The one expected-failure ledger for the acceptance runner: a row is
-/// `<platforms>\t<id>  # <reason>`, where `<platforms>` is a comma-separated
-/// list drawn from [`PLATFORMS`] (a row that applies everywhere spells all
-/// four; there is no wildcard). Only rows naming `platform` are returned.
-///
-/// A row naming a case that no longer exists is refused here rather than
-/// silently ignored — a renamed or deleted case must take its row with it,
-/// otherwise the ledger accumulates rows that can never be retired. Two rows
-/// selecting the same case for the same platform are refused as an overlap,
-/// the same rule the nextest ratchet enforces.
 /// Reads `tests/expected-failures.tsv` through the shared ratchet parser
 /// (`suite = "acceptance"`; `safety` runs the same manifest's cases under
 /// the same rows) and refuses a row naming a case that no longer exists —
@@ -652,10 +642,16 @@ fn parse_options(args: &[String]) -> Result<Options> {
     if compile_timeout_seconds == 0 {
         return Err("--compile-timeout-seconds must be positive".to_string());
     }
-    // Safety runs sanitizer-instrumented binaries whose faults and scheduler
-    // interleavings are the subject; running them alongside 31 others changes
-    // what is being observed, and each one is memory-heavy besides.
-    let jobs = jobs.unwrap_or_else(|| if suite == "safety" { 1 } else { default_jobs() });
+    // Safety runs sanitizer-instrumented binaries, and each case has its own
+    // isolated temp directory; cap concurrency at 8 to keep memory pressure
+    // bounded while avoiding serial ~1.8h bottlenecks.
+    let jobs = jobs.unwrap_or_else(|| {
+        if suite == "safety" {
+            default_jobs_capped(MAX_SAFETY_DEFAULT_JOBS)
+        } else {
+            default_jobs()
+        }
+    });
     Ok(Options {
         suite,
         cases,
@@ -711,11 +707,16 @@ fn partition_cases(selected: Vec<&Case>, partition: (usize, usize)) -> Vec<&Case
 /// compile is an LLVM pass and a link against a multi-hundred-MB archive, and
 /// past a point more of those at once only produces timeouts on a shared box.
 const MAX_DEFAULT_JOBS: usize = 16;
+const MAX_SAFETY_DEFAULT_JOBS: usize = 8;
 
 fn default_jobs() -> usize {
+    default_jobs_capped(MAX_DEFAULT_JOBS)
+}
+
+fn default_jobs_capped(cap: usize) -> usize {
     thread::available_parallelism()
         .map_or(1, std::num::NonZero::get)
-        .min(MAX_DEFAULT_JOBS)
+        .min(cap)
 }
 
 fn required_value<'a>(args: &'a [String], index: &mut usize, flag: &str) -> Result<&'a str> {
@@ -734,7 +735,7 @@ fn usage() -> String {
         "  --case ID                             run one named manifest case",
         "  --hew-bin PATH                        use a prebuilt compiler binary",
         "  --kind run,check,reject               run only cases of these kinds",
-        "  --jobs N                              cases to run concurrently (default: cores; 1 for safety)",
+        "  --jobs N                              cases to run concurrently (default: min(cores, 16); min(cores, 8) for safety)",
         "  --timeout-seconds N                   override each runtime or check timeout",
         "  --compile-timeout-seconds N           compiler process deadline (default: 120)",
         "  --partition K/N                       run only shard K of N (0-based, stable by id)",

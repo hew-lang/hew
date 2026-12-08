@@ -180,28 +180,6 @@ runs:
           "${GITHUB_ACTION_PATH}/../../scripts/download-verify-llvm.sh" \
           "${url}" "${{ steps.layout.outputs.sha256 }}" "${tarball}" "${install_root}"
 
-    - name: Stub xml2s.lib for the upstream Windows tarball
-      if: runner.os == 'Windows'
-      shell: bash
-      run: |
-        set -euo pipefail
-        # The upstream LLVM Windows tarball is built with LLVM_ENABLE_LIBXML2=ON
-        # but ships no xml2s.lib, so lld-link fails to open it when linking
-        # anything against llvm-sys. The xml2 symbols are never exercised by
-        # the Hew codegen path; an empty import library satisfies the linker.
-        # Verified workaround tracked in #1788; obsolete when the toolchain
-        # moves to a tarball built with LLVM_ENABLE_LIBXML2=OFF.
-        prefix="${{ steps.layout.outputs.prefix }}"
-        if [ ! -f "${prefix}/lib/xml2s.lib" ]; then
-          # An import library is an ar archive; an empty archive (global
-          # header only) satisfies lld-link's open AND resolves nothing,
-          # which is exactly right — no tool dependency (llvm-lib does not
-          # implement /DEF).
-          printf '!<arch>\n' > "${prefix}/lib/xml2s.lib"
-          test -s "${prefix}/lib/xml2s.lib" || { echo "::error::xml2s.lib stub was not created"; exit 1; }
-          echo "Stubbed ${prefix}/lib/xml2s.lib"
-        fi
-
     - name: Export LLVM environment
       if: runner.os != 'macOS'
       shell: bash

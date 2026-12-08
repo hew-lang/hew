@@ -17,6 +17,8 @@ Thumbs.db
 .ast-grep/
 build/
 dist/
+*.tsbuildinfo
+.tsbuildinfo
 
 # Worktrees
 .worktree/
@@ -33,13 +35,10 @@ completions/
 __pycache__/
 
 # Fuzz artifacts
-hew-parser/fuzz/corpus/
-hew-parser/fuzz/artifacts/
 node_modules/
 /.bin
 /.cache
 .claude/
-/Testing/
 
 # AI assistant configs (machine-specific)
 CLAUDE.md
@@ -64,10 +63,6 @@ hew-lsp/.test-artifacts/
 # Scratchpad output directory (local tooling, not committed)
 out/
 
-# Hew test runner temp files (hew test writes hew_test_XXXXXX.hew + emit dirs
-# into the test source tree; never commit these)
-tests/hew/hew_test_*.hew
-tests/hew/hew_test_emit_*/
 **/.hew/test-runs/
 **/.hew/generate/
 

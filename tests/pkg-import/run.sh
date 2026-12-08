@@ -26,9 +26,9 @@ if [[ ! -x "${HEW}" ]]; then
     echo "       run 'make test-pkg-import' or set HEW_BIN to a provisioned compiler" >&2
     exit 1
 fi
-mkdir -p "${ROOT}/.tmp"
-actual_output="${ROOT}/.tmp/pkg-import-actual.txt"
-trap 'rm -f "${actual_output}"' EXIT
+WORK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/hew-pkg-import.XXXXXX")"
+actual_output="${WORK_TMP}/pkg-import-actual.txt"
+trap 'rm -rf -- "${WORK_TMP}"' EXIT
 
 fixtures=(
     # Two nested module paths (`left::render`, `right::render`) share their final
@@ -1022,7 +1022,7 @@ echo "PASS ${qualified_affine_clone_reject}"
 # The executable two-module fixture checks distinct layouts and values. This
 # negative control also requires distinct source types: a keyright constructor
 # cannot satisfy a keyleft annotation, regardless of LLVM symbol spelling.
-two_module_generic_mix="${ROOT}/.tmp/pkg-import-two-module-generic-mix.hew"
+two_module_generic_mix="${WORK_TMP}/pkg-import-two-module-generic-mix.hew"
 cat >"${two_module_generic_mix}" <<'MIXEOF'
 import hew.keyleft;
 

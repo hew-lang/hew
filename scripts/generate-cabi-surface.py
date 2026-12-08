@@ -9,6 +9,7 @@ behaviour must reject every row until a later measured slice changes it.
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import re
 import subprocess
@@ -163,15 +164,25 @@ def local_cfg_expressions(text: str, declaration_offset: int) -> list[str]:
     return expressions
 
 
-def enclosing_cfg_expressions(text: str, declaration_offset: int) -> list[str]:
-    expressions: list[str] = []
-    pattern = re.compile(
-        r"(?P<attrs>(?:\s*#\[[^\]]+\])+)"
-        r"\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{",
-        re.DOTALL,
-    )
-    for match in pattern.finditer(text):
-        block_expressions = re.findall(r"#\[cfg\((.*)\)\]", match.group("attrs"))
+_ENCLOSING_MOD_PATTERN = re.compile(
+    r"(?P<attrs>(?:\s*#\[[^\]]+\])+)"
+    r"\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{",
+    re.DOTALL,
+)
+_MOD_DECL_PATTERN = re.compile(
+    r"(?P<attrs>(?:\s*#\[[^\]]+\])*)"
+    r"\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+" + r"(?P<name>\w+)\s*(?:;|\{)",
+    re.DOTALL,
+)
+_CFG_ATTR_PATTERN = re.compile(r"#\[cfg\((.*)\)\]")
+_PATH_ATTR_PATTERN = re.compile(r'#\[path\s*=\s*"([^"]+)"\]')
+
+
+@functools.lru_cache(maxsize=None)
+def _enclosing_cfg_blocks(text: str) -> tuple[tuple[int, int, tuple[str, ...]], ...]:
+    blocks: list[tuple[int, int, tuple[str, ...]]] = []
+    for match in _ENCLOSING_MOD_PATTERN.finditer(text):
+        block_expressions = tuple(_CFG_ATTR_PATTERN.findall(match.group("attrs")))
         if not any(
             all(evaluate_cfg(expression, wasm) for expression in block_expressions)
             for wasm in (False, True)
@@ -179,12 +190,35 @@ def enclosing_cfg_expressions(text: str, declaration_offset: int) -> list[str]:
             continue
         block_open = match.end() - 1
         block_end = balanced_end(text, block_open, "{", "}")
+        blocks.append((block_open, block_end, block_expressions))
+    return tuple(blocks)
+
+
+def enclosing_cfg_expressions(text: str, declaration_offset: int) -> list[str]:
+    expressions: list[str] = []
+    for block_open, block_end, block_expressions in _enclosing_cfg_blocks(text):
         if block_open < declaration_offset < block_end:
             expressions.extend(block_expressions)
     return expressions
 
 
-def module_cfg_expressions(path: Path) -> list[str]:
+@functools.lru_cache(maxsize=None)
+def _mod_declarations(
+    parent: Path,
+) -> tuple[tuple[str, str | None, tuple[str, ...]], ...]:
+    source = parent.read_text(encoding=SOURCE_ENCODING)
+    declarations: list[tuple[str, str | None, tuple[str, ...]]] = []
+    for match in _MOD_DECL_PATTERN.finditer(source):
+        attrs = match.group("attrs")
+        path_match = _PATH_ATTR_PATTERN.search(attrs)
+        explicit_path = path_match.group(1) if path_match is not None else None
+        cfgs = tuple(_CFG_ATTR_PATTERN.findall(attrs))
+        declarations.append((match.group("name"), explicit_path, cfgs))
+    return tuple(declarations)
+
+
+@functools.lru_cache(maxsize=None)
+def module_cfg_expressions(path: Path) -> tuple[str, ...]:
     for root_name in ("hew-runtime", "hew-std"):
         source_root = ROOT / root_name / "src"
         try:
@@ -193,33 +227,18 @@ def module_cfg_expressions(path: Path) -> list[str]:
             continue
         parts = list(relative.with_suffix("").parts)
         if parts == ["lib"]:
-            return []
+            return ()
         parent = source_root / "lib.rs"
         expressions: list[str] = []
         for part in parts:
-            source = parent.read_text(encoding=SOURCE_ENCODING)
-            pattern = re.compile(
-                r"(?P<attrs>(?:\s*#\[[^\]]+\])*)"
-                r"\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+" + r"(?P<name>\w+)\s*(?:;|\{)",
-                re.DOTALL,
-            )
-            matches = list(pattern.finditer(source))
+            declarations = _mod_declarations(parent)
             match = next(
                 (
                     candidate
-                    for candidate in matches
-                    if candidate.group("name") == part
+                    for candidate in declarations
+                    if candidate[0] == part
                     or Path(
-                        (
-                            path_match.group(1)
-                            if (
-                                path_match := re.search(
-                                    r'#\[path\s*=\s*"([^"]+)"\]',
-                                    candidate.group("attrs"),
-                                )
-                            )
-                            else candidate.group("name")
-                        )
+                        candidate[1] if candidate[1] is not None else candidate[0]
                     ).stem
                     == part
                 ),
@@ -227,12 +246,11 @@ def module_cfg_expressions(path: Path) -> list[str]:
             )
             if match is None:
                 break
-            expressions.extend(re.findall(r"#\[cfg\((.*)\)\]", match.group("attrs")))
-            path_match = re.search(r'#\[path\s*=\s*"([^"]+)"\]', match.group("attrs"))
-            module_name = match.group("name")
+            module_name, explicit_path, cfgs = match
+            expressions.extend(cfgs)
             file_candidate = (
-                parent.parent / path_match.group(1)
-                if path_match is not None
+                parent.parent / explicit_path
+                if explicit_path is not None
                 else parent.parent / f"{module_name}.rs"
             )
             mod_candidate = parent.parent / module_name / "mod.rs"
@@ -242,15 +260,15 @@ def module_cfg_expressions(path: Path) -> list[str]:
                 parent = mod_candidate
             else:
                 break
-        return expressions
-    return []
+        return tuple(expressions)
+    return ()
 
 
 def declaration_targets(path: Path, text: str, declaration_offset: int) -> list[str]:
     expressions = (
         local_cfg_expressions(text, declaration_offset)
         + enclosing_cfg_expressions(text, declaration_offset)
-        + module_cfg_expressions(path)
+        + list(module_cfg_expressions(path))
     )
     return [
         target
@@ -259,16 +277,17 @@ def declaration_targets(path: Path, text: str, declaration_offset: int) -> list[
     ]
 
 
-def source_files() -> list[tuple[Path, str]]:
+@functools.lru_cache(maxsize=1)
+def source_files() -> tuple[tuple[Path, str], ...]:
     files: list[tuple[Path, str]] = []
     for source_root in (ROOT / "hew-runtime" / "src", ROOT / "hew-std" / "src"):
         for path in sorted(source_root.rglob("*.rs")):
             files.append((path, path.read_text(encoding=SOURCE_ENCODING)))
-    return files
+    return tuple(files)
 
 
 def macro_signatures(
-    sources: list[tuple[Path, str]],
+    sources: list[tuple[Path, str]] | tuple[tuple[Path, str], ...],
 ) -> list[tuple[Path, str, int, str, str]]:
     recovered: list[tuple[Path, str, int, str, str]] = []
     for path, source in sources:

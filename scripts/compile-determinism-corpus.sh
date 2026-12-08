@@ -29,7 +29,7 @@
 #
 # Environment:
 #   HEW_BIN                         compiler binary (default: target/debug/hew)
-#   COMPILE_DETERMINISM_MIN_VERIFIED  minimum verified compiler outcomes (default: 16; may only raise)
+#   COMPILE_DETERMINISM_MIN_VERIFIED  minimum verified compiler outcomes (default: 15; may only raise)
 #   COMPILE_DETERMINISM_JOBS        concurrent fixture workers (default: host CPU count)
 
 set -euo pipefail
@@ -181,28 +181,21 @@ run_compile() {
     return "$status"
 }
 
-physical_dump() {
-    local output_path="$1"
-    cat "$output_path"
-}
-
 check_fixture() {
     local index="$1"
     local fixture="$2"
     local label="${fixture#"$ROOT"/}"
     local baseline_out="$tmpdir/$index.baseline.out"
     local baseline_err="$tmpdir/$index.baseline.err"
-    local baseline_edges="$tmpdir/$index.baseline.edges"
     local stdout_log="$tmpdir/$index.summary.out"
     local stderr_log="$tmpdir/$index.summary.err"
     local result_file="$tmpdir/$index.result"
     local baseline_status=0
     local fixture_failed=0
-    local run repeated_out repeated_err repeated_edges repeated_status
+    local run repeated_out repeated_err repeated_status
 
     run_compile "$baseline_out" "$baseline_err" \
         "$HEW_BIN" tool compile --dump-mir physical "$fixture" || baseline_status=$?
-    physical_dump "$baseline_out" >"$baseline_edges"
 
     if [[ "$baseline_status" -ne 0 && "$baseline_status" -ne 1 ]]; then
         printf 'FAIL %s: compiler exited abnormally with status %s\n' "$label" "$baseline_status" >>"$stderr_log"
@@ -212,17 +205,15 @@ check_fixture() {
     for ((run = 2; run <= DETERMINISM_RUNS; run++)); do
         repeated_out="$tmpdir/$index.baseline.$run.out"
         repeated_err="$tmpdir/$index.baseline.$run.err"
-        repeated_edges="$tmpdir/$index.baseline.$run.edges"
         repeated_status=0
         run_compile "$repeated_out" "$repeated_err" \
             "$HEW_BIN" tool compile --dump-mir physical "$fixture" || repeated_status=$?
-        physical_dump "$repeated_out" >"$repeated_edges"
         if [[ "$baseline_status" -ne "$repeated_status" ]]; then
             printf 'FAIL %s: repeated compile %s changed exit status from %s to %s\n' \
                 "$label" "$run" "$baseline_status" "$repeated_status" >>"$stderr_log"
             fixture_failed=1
         fi
-        if ! diff -u "$baseline_edges" "$repeated_edges" >>"$stdout_log" 2>>"$stderr_log"; then
+        if ! diff -u "$baseline_out" "$repeated_out" >>"$stdout_log" 2>>"$stderr_log"; then
             printf 'FAIL %s: repeated compile %s changed the physical MIR dump\n' \
                 "$label" "$run" >>"$stderr_log"
             fixture_failed=1

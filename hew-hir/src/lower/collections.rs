@@ -617,7 +617,8 @@ impl LowerCtx<'_> {
     /// owner of the same heap. A value-producing operand keeps an eval-once
     /// temp so a side-effecting source runs once. The place question is the
     /// one [`Self::for_in_iterable_is_place`] already answers for the same
-    /// reason on the `for`-in path.
+    /// reason on the `for`-in path. A place's index operands still run once:
+    /// [`Self::hoist_place_operands`] evaluates them ahead of the reads.
     #[expect(
         clippy::too_many_lines,
         reason = "the spread desugar is a single ownership-sensitive expansion; splitting it would obscure the temp binding's lifetime"
@@ -631,14 +632,16 @@ impl LowerCtx<'_> {
     ) -> HirStmt {
         let (vec_name, vec_id, vec_ty) = target;
         let operand_span = operand.1.clone();
-        let source_is_place = Self::for_in_iterable_is_place(&operand.0);
+        let source_is_place = self.for_in_iterable_is_place(operand);
 
         let source_ty = self
             .checked_expr_type(&self.mk_key(&operand_span))
             .and_then(|ty| ResolvedTy::from_ty(&ty).ok())
             .unwrap_or_else(|| vec_ty.clone());
 
+        let mut hoisted = Vec::new();
         let source_ref: Option<(String, BindingId)> = if source_is_place {
+            hoisted = self.hoist_place_operands(operand, statements);
             None
         } else {
             let lowered = self.lower_expr(operand, IntentKind::Read);
@@ -710,6 +713,7 @@ impl LowerCtx<'_> {
             IntentKind::Read,
             operand_span.clone(),
         );
+        self.release_place_operands(hoisted);
         let vec_ref = self.make_binding_ref(
             vec_name.to_string(),
             vec_id,
@@ -812,9 +816,15 @@ impl LowerCtx<'_> {
         // nothing else aliases it, so it is already the SOLE owner. Evaluating it
         // once is required so a side-effecting source runs exactly once (e.g.
         // `[f(); 0]` must still call `f` once and drop it once).
-        let source_is_place = Self::for_in_iterable_is_place(&value.0);
+        //
+        // A place source's index operands (`xs[idx()]`) are not re-readable:
+        // they are evaluated once here, before the count, so they run exactly
+        // once even when the count is zero.
+        let source_is_place = self.for_in_iterable_is_place(value);
 
+        let mut hoisted = Vec::new();
         let value_binding_ref: Option<(String, BindingId)> = if source_is_place {
+            hoisted = self.hoist_place_operands(value, &mut statements);
             None
         } else {
             let lowered_value = self.lower_expr(value, IntentKind::Read);
@@ -872,6 +882,7 @@ impl LowerCtx<'_> {
             ),
             None => self.lower_expr(value, IntentKind::Read),
         };
+        self.release_place_operands(hoisted);
         let push_expr = self.make_vec_push_expr(vec_ref, push_elem, span.clone());
         let push_stmt = HirStmt {
             node: self.ids.node(),
@@ -1029,7 +1040,7 @@ impl LowerCtx<'_> {
         // refcount. Give the synthetic source binding an independent snapshot
         // through the checker-preauthored element-aware clone. A non-place
         // producer has no surviving source and moves directly into the binding.
-        let lowered_receiver = if Self::for_in_iterable_is_place(&receiver.0) {
+        let lowered_receiver = if self.for_in_iterable_is_place(receiver) {
             let value = self.lower_expr(receiver, IntentKind::Read);
             let kind = Self::resolved_impl_call(source_clone, value, Vec::new(), &src_vec_ty);
             self.make_expr(

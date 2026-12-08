@@ -4,6 +4,7 @@
 use crate::common;
 
 use common::typecheck as typecheck_inline;
+use hew_parser::ast::Item;
 use hew_types::check::MethodCallRewrite;
 use hew_types::error::TypeErrorKind;
 use hew_types::NominalId;
@@ -374,6 +375,48 @@ fn resource_close_bounds_must_follow_from_the_declaration() {
                 "{source}: {:?}",
                 output.errors
             );
+        }
+    }
+}
+
+#[test]
+fn imported_resource_close_uses_declared_bounds() {
+    for (declaration, accepted) in [
+        ("<S: Service, C: Codec<i64, Encoded = string>>", true),
+        ("<S, C>", false),
+    ] {
+        let module = common::parse_program(&format!(
+            "pub trait Service {{}}
+             pub trait Codec<T> {{ type Encoded; }}
+             #[resource] pub type Delivery{declaration} {{ service: S; codec: C; }}
+             impl<B: Codec<i64, Encoded = string>, A: Service> Delivery<A, B> {{
+                 pub fn close(consume self) {{}}
+             }}"
+        ));
+        let mut root = common::parse_program("import support.component;");
+        let [(Item::Import(import), _)] = root.items.as_mut_slice() else {
+            panic!("expected a single import");
+        };
+        import.resolved_items = Some(module.items.into());
+
+        let output = common::isolated_checker().check_program(&root);
+        let decl = output
+            .defs
+            .lookup_path("support.component.Delivery")
+            .expect("imported resource declaration");
+        assert_eq!(
+            output
+                .resource_close
+                .contains_key(&NominalId::of_declaration(decl)),
+            accepted,
+            "{declaration}: {:?}",
+            output.errors
+        );
+        if accepted {
+            assert!(output.errors.is_empty(), "{:?}", output.errors);
+        } else {
+            assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
+            assert_eq!(output.errors[0].kind, TypeErrorKind::ResourceMissingClose);
         }
     }
 }

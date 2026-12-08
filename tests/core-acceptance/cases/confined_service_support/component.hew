@@ -8,7 +8,7 @@ pub trait Codec<T> {
 }
 
 #[resource]
-pub type Delivery<S, C> {
+pub type Delivery<S: Service, C: Codec<i64, Encoded = string>> {
     service: S;
     codec: C;
 }

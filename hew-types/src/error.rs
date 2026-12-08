@@ -122,7 +122,7 @@ impl DiagChannel {
 pub type TypeErrorNote = (Span, String, Option<String>);
 
 /// A type error with location, message, and diagnostic hints.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeError {
     /// Exact fix alternatives produced with the diagnostic.
     pub fixes: Vec<hew_parser::diagnostic::DiagnosticFix>,

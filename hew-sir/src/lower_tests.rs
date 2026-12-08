@@ -405,6 +405,8 @@ fn generator_send_checks_callable_returns_and_move_closure_fields() {
         calls,
         [
             "bounded((make_bad, 0))",
+            "bounded_fn(bad_alternative)",
+            "bounded_fn(bad_argument)",
             "bounded_fn(f)",
             "bounded_fn(factory)",
             "bounded_fn(second)",

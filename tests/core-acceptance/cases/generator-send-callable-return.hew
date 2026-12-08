@@ -28,6 +28,28 @@ fn first() -> Generator<i64, ()> {
     invoke(make_good)
 }
 
+fn choose_factory(consume f: fn() -> Generator<i64, ()>, flag: bool) -> Generator<i64, ()> {
+    let chosen: fn() -> Generator<i64, ()> = if flag { f } else { make_good };
+    chosen()
+}
+
+fn first_chosen() -> Generator<i64, ()> {
+    choose_factory(make_good, true)
+}
+
+fn select_factory(consume f: fn() -> Generator<i64, ()>, flag: bool) -> fn() -> Generator<i64, ()> {
+    if flag { f } else { make_good }
+}
+
+fn first_selected() -> Generator<i64, ()> {
+    let selected = select_factory(make_good, true);
+    selected()
+}
+
+fn bounded_chosen<T: Send>(f: fn() -> T) -> T {
+    f()
+}
+
 fn main() {
     let from_tuple = bounded((make_good, 0));
     assert(from_tuple.next() == .Some(7));
@@ -47,4 +69,15 @@ fn main() {
     let local = invoke(make_bad);
     assert(from_first.next() == .Some(7));
     assert(local.next() == .Some(2));
+
+    let from_chosen = bounded_chosen(first_chosen);
+    let local_chosen = choose_factory(make_bad, true);
+    assert(from_chosen.next() == .Some(7));
+    assert(local_chosen.next() == .Some(2));
+
+    let from_selected = bounded_chosen(first_selected);
+    let selected = select_factory(make_bad, true);
+    let local_selected = selected();
+    assert(from_selected.next() == .Some(7));
+    assert(local_selected.next() == .Some(2));
 }

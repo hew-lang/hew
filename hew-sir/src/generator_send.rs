@@ -36,16 +36,22 @@ enum PathStep {
 
 type InputPath = (CallableId, usize, Vec<PathStep>);
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Capability {
+    /// Alternatives that forward a parameter projection as the whole value.
+    forwarded: BTreeSet<InputPath>,
+    /// Facts for alternatives constructed independently of whole-value forwarding.
+    concrete: Option<ConcreteCapability>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ConcreteCapability {
     safe: bool,
     generators: BTreeSet<ClosureId>,
-    /// Formal parameters and projections on which this return capability depends.
+    /// Input projections on which the value's Send proof depends.
     inputs: BTreeSet<InputPath>,
-    /// The return forwards one of the input projections in its entirety.
-    forwards_inputs: bool,
     /// `None` is unexpanded. An empty vector also represents collapsed, incompatible shapes.
-    members: Option<Vec<Self>>,
+    members: Option<Vec<Capability>>,
     /// Invocation evidence is independent of whether the callable itself is Send.
     callable: Option<CallableCapability>,
 }
@@ -57,37 +63,50 @@ enum CallableCapability {
     BoundedReturn(Box<Capability>),
 }
 
+impl Default for Capability {
+    fn default() -> Self {
+        Self::from_concrete(ConcreteCapability::default())
+    }
+}
+
 impl Capability {
-    fn known() -> Self {
+    fn from_concrete(concrete: ConcreteCapability) -> Self {
         Self {
-            safe: true,
-            ..Self::default()
+            forwarded: BTreeSet::new(),
+            concrete: Some(concrete),
         }
+    }
+
+    fn known() -> Self {
+        Self::from_concrete(ConcreteCapability {
+            safe: true,
+            ..ConcreteCapability::default()
+        })
     }
 
     fn input(owner: CallableId, index: usize, path: Vec<PathStep>) -> Self {
         Self {
-            inputs: BTreeSet::from([(owner, index, path)]),
-            forwards_inputs: true,
-            ..Self::known()
+            forwarded: BTreeSet::from([(owner, index, path)]),
+            concrete: None,
         }
     }
 
     fn aggregate(members: Vec<Self>) -> Self {
-        Self {
-            safe: members.iter().all(|member| member.safe),
-            generators: members
-                .iter()
-                .flat_map(|member| member.generators.iter().copied())
-                .collect(),
-            inputs: members
-                .iter()
-                .flat_map(|member| member.inputs.iter().cloned())
-                .collect(),
-            forwards_inputs: false,
-            members: Some(members),
-            callable: None,
-        }
+        Self::from_concrete(ConcreteCapability::aggregate(members))
+    }
+
+    fn safe(&self) -> bool {
+        self.concrete.as_ref().is_none_or(|cap| cap.safe)
+    }
+
+    fn generators(&self) -> impl Iterator<Item = &ClosureId> {
+        self.concrete.iter().flat_map(|cap| &cap.generators)
+    }
+
+    fn inputs(&self) -> impl Iterator<Item = &InputPath> {
+        self.forwarded
+            .iter()
+            .chain(self.concrete.iter().flat_map(|cap| &cap.inputs))
     }
 
     fn instantiate(
@@ -106,56 +125,85 @@ impl Capability {
                 },
             )
         };
-        if self.forwards_inputs {
-            let mut forwarded = self.inputs.iter().map(|(owner, index, path)| {
-                if *owner == callee {
-                    project_argument(*index, path)
+        let concrete = self.concrete.clone().map(|mut concrete| {
+            let dependencies = std::mem::take(&mut concrete.inputs);
+            for (owner, index, path) in dependencies {
+                if owner == callee {
+                    let argument = project_argument(index, &path);
+                    concrete.safe &= argument.safe();
+                    concrete.generators.extend(argument.generators());
+                    concrete.inputs.extend(argument.inputs().cloned());
                 } else {
-                    Self::input(*owner, *index, path.clone())
+                    concrete.inputs.insert((owner, index, path));
                 }
-            });
-            let mut result = forwarded.next().expect("a forwarding summary has an input");
-            for argument in forwarded {
-                result.join(&argument);
             }
-            return result;
-        }
-
-        let mut result = self.clone();
-        result.inputs.retain(|(owner, _, _)| *owner != callee);
-        for (_, index, path) in self.inputs.iter().filter(|(owner, _, _)| *owner == callee) {
-            let argument = project_argument(*index, path);
-            result.safe &= argument.safe;
-            result.generators.extend(argument.generators);
-            result.inputs.extend(argument.inputs);
-        }
-        for member in result.members.iter_mut().flatten() {
-            *member = member.instantiate(module, factory_returns, callee, arguments);
+            for member in concrete.members.iter_mut().flatten() {
+                *member = member.instantiate(module, factory_returns, callee, arguments);
+            }
+            Self::from_concrete(concrete)
+        });
+        let forwarded = self.forwarded.iter().map(|(owner, index, path)| {
+            if *owner == callee {
+                project_argument(*index, path)
+            } else {
+                Self::input(*owner, *index, path.clone())
+            }
+        });
+        let mut alternatives = concrete.into_iter().chain(forwarded);
+        let mut result = alternatives
+            .next()
+            .expect("a capability has at least one alternative");
+        for alternative in alternatives {
+            result.join(&alternative);
         }
         result
     }
 
     fn join(&mut self, other: &Self) -> bool {
+        let prev_len = self.forwarded.len();
+        self.forwarded.extend(other.forwarded.iter().cloned());
+        let concrete_changed = match (&mut self.concrete, &other.concrete) {
+            (Some(left), Some(right)) => left.join(right),
+            (None, Some(right)) => {
+                self.concrete = Some(right.clone());
+                true
+            }
+            (_, None) => false,
+        };
+        concrete_changed || self.forwarded.len() != prev_len
+    }
+}
+
+impl ConcreteCapability {
+    fn aggregate(members: Vec<Capability>) -> Self {
+        Self {
+            safe: members.iter().all(Capability::safe),
+            generators: members
+                .iter()
+                .flat_map(Capability::generators)
+                .copied()
+                .collect(),
+            inputs: members
+                .iter()
+                .flat_map(Capability::inputs)
+                .cloned()
+                .collect(),
+            members: Some(members),
+            callable: None,
+        }
+    }
+
+    fn join(&mut self, other: &Self) -> bool {
         let mut changed = self.join_members(other);
         changed |= self.join_callable(other);
-        let next_safe = self.safe & other.safe;
-        if next_safe != self.safe {
-            self.safe = next_safe;
-            changed = true;
-        }
+        changed |= self.safe && !other.safe;
+        self.safe &= other.safe;
         let prev_gen_len = self.generators.len();
         self.generators.extend(&other.generators);
-        if self.generators.len() != prev_gen_len {
-            changed = true;
-        }
+        changed |= self.generators.len() != prev_gen_len;
         let prev_input_len = self.inputs.len();
         self.inputs.extend(other.inputs.iter().cloned());
-        changed |= self.inputs.len() != prev_input_len;
-        if self.forwards_inputs && !other.forwards_inputs {
-            self.forwards_inputs = false;
-            changed = true;
-        }
-        changed
+        changed || self.inputs.len() != prev_input_len
     }
 
     fn join_callable(&mut self, other: &Self) -> bool {
@@ -218,6 +266,25 @@ impl Capability {
         }
     }
 
+    fn field(&self, index: u32) -> Capability {
+        if let Some(member) = self
+            .members
+            .as_ref()
+            .and_then(|fields| fields.get(index as usize))
+        {
+            return member.clone();
+        }
+        Capability::from_concrete(Self {
+            safe: self.safe,
+            generators: self.generators.clone(),
+            inputs: self.inputs.clone(),
+            members: None,
+            callable: None,
+        })
+    }
+}
+
+impl Capability {
     fn join_all<'a>(items: impl IntoIterator<Item = &'a Self>) -> Self {
         let mut iter = items.into_iter();
         let Some(first) = iter.next() else {
@@ -231,40 +298,38 @@ impl Capability {
     }
 
     fn field(&self, index: u32) -> Self {
-        if let Some(member) = self
-            .members
-            .as_ref()
-            .and_then(|fields| fields.get(index as usize))
-        {
-            return member.clone();
-        }
-        let mut projected = self.clone();
-        projected.members = None;
-        projected.callable = None;
-        // Only forwarded inputs describe the value being projected. Other
-        // input dependencies can describe values it captures.
-        if projected.forwards_inputs {
-            projected.inputs = self.project_inputs(PathStep::Field(index));
-        }
+        let concrete = self.concrete.as_ref().map(|cap| cap.field(index));
+        self.join_projection(PathStep::Field(index), concrete)
+    }
+
+    fn join_projection(&self, step: PathStep, concrete: Option<Self>) -> Self {
+        let mut projected = concrete.unwrap_or(Self {
+            forwarded: BTreeSet::new(),
+            concrete: None,
+        });
+        projected
+            .forwarded
+            .extend(
+                self.forwarded
+                    .iter()
+                    .cloned()
+                    .map(|(owner, parameter, mut path)| {
+                        path.push(step);
+                        (owner, parameter, path)
+                    }),
+            );
         projected
     }
 
-    fn project_inputs(&self, step: PathStep) -> BTreeSet<InputPath> {
-        self.inputs
-            .iter()
-            .cloned()
-            .map(|(owner, parameter, mut path)| {
-                path.push(step);
-                (owner, parameter, path)
-            })
-            .collect()
-    }
-
-    fn without_structure(mut self) -> Self {
-        self.members = None;
-        self.forwards_inputs = false;
-        self.callable = None;
-        self
+    fn without_structure(self) -> ConcreteCapability {
+        let mut concrete = self.concrete.unwrap_or_else(|| ConcreteCapability {
+            safe: true,
+            ..ConcreteCapability::default()
+        });
+        concrete.members = None;
+        concrete.inputs.extend(self.forwarded);
+        concrete.callable = None;
+        concrete
     }
 
     fn project(
@@ -291,14 +356,31 @@ impl Capability {
         targets: &[CallableId],
         args: &[Self],
     ) -> Self {
-        // A nullary call can be projected from its callee alone. Resolve that
-        // projection when the actual argument is substituted into the summary.
-        if self.forwards_inputs && args.is_empty() {
-            return Self {
-                inputs: self.project_inputs(PathStep::CallReturn),
-                forwards_inputs: true,
-                ..Self::known()
-            };
+        // A nullary call can be projected from its callee alone. The checked
+        // target set can include other callers' arguments, so use only the
+        // local concrete alternatives when the inputs can be substituted later.
+        if args.is_empty() && !self.forwarded.is_empty() {
+            let concrete = self.concrete.as_ref().map(|cap| {
+                Self::from_concrete(cap.clone()).call_return(module, factory_returns, &[], &[])
+            });
+            return self.join_projection(PathStep::CallReturn, concrete);
+        }
+        let callable = if self.forwarded.is_empty() {
+            self.concrete.as_ref().and_then(|cap| cap.callable.as_ref())
+        } else {
+            None
+        };
+        if let Some(CallableCapability::Targets(local)) = callable {
+            // Local evidence reflects substituted arguments. Checked targets
+            // also narrow the applicable entries of a closure family.
+            let mut applicable = local
+                .iter()
+                .copied()
+                .filter(|target| targets.is_empty() || targets.contains(target))
+                .peekable();
+            if applicable.peek().is_some() {
+                return join_call_returns(module, factory_returns, applicable, Some(self), args);
+            }
         }
         if !targets.is_empty() {
             return join_call_returns(
@@ -309,16 +391,9 @@ impl Capability {
                 args,
             );
         }
-        match &self.callable {
-            Some(CallableCapability::Targets(targets)) => join_call_returns(
-                module,
-                factory_returns,
-                targets.iter().copied(),
-                Some(self),
-                args,
-            ),
+        match callable {
             Some(CallableCapability::BoundedReturn(cap)) => (**cap).clone(),
-            None => Self::default(),
+            Some(CallableCapability::Targets(_)) | None => Self::default(),
         }
     }
 }
@@ -416,11 +491,13 @@ fn typed_param_capability(
                 bounded,
             )),
         ) => {
-            let mut cap = static_capability(module, ty);
-            cap.callable = Some(CallableCapability::BoundedReturn(Box::new(
-                typed_param_capability(module, ret, Some((formal_ret, bounded))),
-            )));
-            return cap;
+            return Capability::from_concrete(ConcreteCapability {
+                safe: static_capability(module, ty).safe(),
+                callable: Some(CallableCapability::BoundedReturn(Box::new(
+                    typed_param_capability(module, ret, Some((formal_ret, bounded))),
+                ))),
+                ..ConcreteCapability::default()
+            });
         }
         _ => {}
     }
@@ -429,10 +506,11 @@ fn typed_param_capability(
             .into_iter()
             .collect();
         if !generators.is_empty() {
-            return Capability {
+            return Capability::from_concrete(ConcreteCapability {
+                safe: true,
                 generators,
-                ..Capability::known()
-            };
+                ..ConcreteCapability::default()
+            });
         }
     }
     static_capability(module, ty)
@@ -443,27 +521,48 @@ fn refine(module: &SemModule, ty: &ResolvedTy, mut value: Capability) -> Capabil
         .type_facts
         .get(&TypeInstanceKey(ty.clone()))
         .map(|facts| facts.send);
+    let deferred = matches!(
+        fact,
+        Some(SendFact::DeferredToClosureFacts | SendFact::DeferredToGeneratorFacts)
+    );
     if let ResolvedTy::Tuple(fields) = ty {
-        // Project symbolic inputs while the whole tuple's provenance is available.
+        if deferred {
+            if let Some(concrete) = &mut value.concrete {
+                concrete.members = Some(
+                    fields
+                        .iter()
+                        .enumerate()
+                        .map(|(index, field)| {
+                            refine(module, field, concrete.field(member_index(index)))
+                        })
+                        .collect(),
+                );
+            }
+            return value;
+        }
         let members = fields
             .iter()
             .enumerate()
             .map(|(index, field)| refine(module, field, value.field(member_index(index))))
             .collect();
-        if fact == Some(SendFact::Known(true)) {
-            return Capability::aggregate(members);
-        }
-        value.members = Some(members);
+        return if fact == Some(SendFact::Known(true)) {
+            Capability::aggregate(members)
+        } else {
+            Capability::from_concrete(ConcreteCapability {
+                members: Some(members),
+                ..ConcreteCapability::default()
+            })
+        };
     } else if fact == Some(SendFact::Known(true)) {
         return Capability::known();
     }
-    match fact {
-        Some(SendFact::DeferredToClosureFacts | SendFact::DeferredToGeneratorFacts) => value,
-        _ if matches!(ty.callable_body(), ResolvedTy::Function { .. }) => value,
-        _ => Capability {
-            members: value.members,
-            ..Capability::default()
-        },
+    if deferred || matches!(ty.callable_body(), ResolvedTy::Function { .. }) {
+        value
+    } else {
+        Capability::from_concrete(ConcreteCapability {
+            members: value.concrete.and_then(|cap| cap.members),
+            ..ConcreteCapability::default()
+        })
     }
 }
 
@@ -685,17 +784,17 @@ pub(crate) fn check_module(
             };
             let cap = cap.project(&demand.projection, module, &factory_returns);
             saw_value = true;
-            let unproven = !cap.safe || !cap.inputs.is_empty();
-            needs_producers |= unproven || !cap.generators.is_empty();
+            let has_generators = cap.generators().next().is_some();
+            let unproven = !cap.safe() || cap.inputs().next().is_some();
+            needs_producers |= unproven || has_generators;
             if unproven {
-                if cap.generators.is_empty() {
-                    missing_frame = true;
+                if has_generators {
+                    fallback_refusals.push((cap.generators().copied().collect(), site.clone()));
                 } else {
-                    fallback_refusals
-                        .push((cap.generators.iter().copied().collect(), site.clone()));
+                    missing_frame = true;
                 }
             }
-            pending.extend(cap.generators.iter().map(|&id| (id, site.clone())));
+            pending.extend(cap.generators().map(|&id| (id, site.clone())));
         }
         // A complete value proof can come from a formal Send bound. Its
         // concrete producer is already checked where the caller supplies it.
@@ -754,7 +853,7 @@ pub(crate) fn check_module(
         };
         if let Some(output) = [yielded, returned]
             .into_iter()
-            .find(|output| !static_capability(module, output).safe)
+            .find(|output| !static_capability(module, output).safe())
         {
             emit_refusal(
                 Some(id),
@@ -767,7 +866,7 @@ pub(crate) fn check_module(
             continue;
         }
         if let Some(capture_caps) = closure_capture_caps.get(&id) {
-            if let Some((index, _)) = capture_caps.iter().enumerate().find(|(_, cap)| !cap.safe) {
+            if let Some((index, _)) = capture_caps.iter().enumerate().find(|(_, cap)| !cap.safe()) {
                 let ty_name = producer
                     .fields
                     .get(index)
@@ -828,7 +927,7 @@ pub(crate) fn check_module(
                         capture_caps,
                         *retained,
                     );
-                    if !value.safe {
+                    if !value.safe() {
                         let name = match retained {
                             PlaceBase::Place(place) => places_by_id
                                 .get(place)
@@ -848,12 +947,7 @@ pub(crate) fn check_module(
                         );
                         break 'entry_loop;
                     }
-                    pending.extend(
-                        value
-                            .generators
-                            .iter()
-                            .map(|nested| (*nested, site.clone())),
-                    );
+                    pending.extend(value.generators().map(|nested| (*nested, site.clone())));
                 }
             }
         }
@@ -1542,12 +1636,12 @@ fn task_spawn_capability(
     mut cap: Capability,
     factory_returns: &HashMap<CallableId, Capability>,
 ) -> Capability {
-    if matches!(&cap.callable, Some(CallableCapability::Targets(targets))
+    if matches!(cap.concrete.as_ref().and_then(|cap| cap.callable.as_ref()), Some(CallableCapability::Targets(targets))
         if targets.iter().any(|target| factory_returns.contains_key(target)))
     {
         cap.join(&cap.call_return(module, factory_returns, &[], &[]));
     }
-    cap.without_structure()
+    Capability::from_concrete(cap.without_structure())
 }
 
 #[expect(
@@ -1576,22 +1670,25 @@ fn apply_operation(
         )
     };
     let derived = match &operation.kind {
-        SemOpKind::FunctionMake { callable } => Capability {
+        SemOpKind::FunctionMake { callable } => Capability::from_concrete(ConcreteCapability {
+            safe: true,
             callable: Some(CallableCapability::Targets(BTreeSet::from([*callable]))),
-            ..Capability::known()
-        },
+            ..ConcreteCapability::default()
+        }),
         SemOpKind::Move { source }
         | SemOpKind::CopyValue { source }
         | SemOpKind::Fork { source }
         | SemOpKind::CallableCoerce { source, .. }
         | SemOpKind::GeneratorCoerce { source }
         | SemOpKind::BeginBorrow { owner: source } => operand(source),
-        SemOpKind::DynMake { value: source, .. } => operand(source).without_structure(),
+        SemOpKind::DynMake { value: source, .. } => {
+            Capability::from_concrete(operand(source).without_structure())
+        }
         SemOpKind::TaskSpawn { callable, .. } => {
             task_spawn_capability(module, operand(callable), factory_returns)
         }
         SemOpKind::ClosureMake { closure, fields } => {
-            let mut cap = Capability::aggregate(fields.iter().map(operand).collect());
+            let mut cap = ConcreteCapability::aggregate(fields.iter().map(operand).collect());
             cap.callable = Some(CallableCapability::Targets(
                 closures_by_id[closure]
                     .entries
@@ -1599,7 +1696,7 @@ fn apply_operation(
                     .map(|entry| entry.body)
                     .collect(),
             ));
-            cap
+            Capability::from_concrete(cap)
         }
         SemOpKind::AggregateMake { fields, .. }
         | SemOpKind::ArrayMake { fields }
@@ -1610,7 +1707,7 @@ fn apply_operation(
         SemOpKind::GeneratorMake { callable, closure } => {
             let mut value = operand(callable).without_structure();
             value.generators.insert(*closure);
-            value
+            Capability::from_concrete(value)
         }
         SemOpKind::TupleGet { tuple, index } => operand(tuple).field(*index),
         SemOpKind::AggregateProjectCopy {
@@ -1725,7 +1822,7 @@ mod tests {
         let two = Capability::aggregate(vec![Capability::known(), Capability::default()]);
         let mut joined = one.clone();
         assert!(joined.join(&two));
-        assert!(!joined.field(0).safe);
+        assert!(!joined.field(0).safe());
         assert!(!joined.join(&one));
         assert!(!joined.join(&two));
     }

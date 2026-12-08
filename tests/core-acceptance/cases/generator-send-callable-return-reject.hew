@@ -25,6 +25,28 @@ fn second() -> Generator<i64, ()> {
     invoke(make_bad)
 }
 
+fn make_good() -> Generator<i64, ()> {
+    gen { yield 1; }
+}
+
+fn choose_with_good(consume f: fn() -> Generator<i64, ()>, flag: bool) -> Generator<i64, ()> {
+    let chosen: fn() -> Generator<i64, ()> = if flag { f } else { make_good };
+    chosen()
+}
+
+fn choose_with_bad(consume f: fn() -> Generator<i64, ()>, flag: bool) -> Generator<i64, ()> {
+    let chosen: fn() -> Generator<i64, ()> = if flag { f } else { make_bad };
+    chosen()
+}
+
+fn bad_argument() -> Generator<i64, ()> {
+    choose_with_good(make_bad, true)
+}
+
+fn bad_alternative() -> Generator<i64, ()> {
+    choose_with_bad(make_good, true)
+}
+
 fn main() {
     bounded((make_bad, 0));
     bounded_fn<Generator<i64, ()>>(make_bad);
@@ -39,4 +61,7 @@ fn main() {
     check_opaque(make_bad);
     let wrapped: Option<Generator<i64, ()>> = .Some(make_bad());
     bounded_option(wrapped);
+
+    bounded_fn(bad_argument);
+    bounded_fn(bad_alternative);
 }

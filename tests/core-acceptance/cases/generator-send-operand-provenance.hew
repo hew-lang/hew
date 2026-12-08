@@ -13,6 +13,21 @@ fn identity<T>(consume value: T) -> T {
     value
 }
 
+fn left<T, U>(consume pair: (T, U)) -> T {
+    let (first, _) = pair;
+    first
+}
+
+fn left_inner<T, U, V>(consume pair: ((T, U), V)) -> T {
+    let ((first, _), _) = pair;
+    first
+}
+
+fn right_inner<T, U, V>(consume pair: ((T, U), V)) -> U {
+    let (_, second) = left(pair);
+    second
+}
+
 type Pair<T, U> = (T, U);
 
 fn take_aliased_pair<T: Send, U>(consume p: Pair<T, U>) -> U {
@@ -51,6 +66,25 @@ fn main() {
     let aliased_bad: Generator<i64, ()> = gen { yield aliased_capture.get(); };
     let aliased_second = take_aliased_pair((aliased_good, aliased_bad));
     assert(aliased_second.next() == .Some(9));
+
+    let good: Generator<i64, ()> = gen { yield 10; };
+    let projected_local = Rc.new(11);
+    let projected_bad: Generator<i64, ()> = gen { yield projected_local.get(); };
+    require_send(left(identity((good, projected_bad))));
+
+    let nested_local = Rc.new(12);
+    let outer_local = Rc.new(13);
+    let nested_good: Generator<i64, ()> = gen { yield 14; };
+    let nested_bad: Generator<i64, ()> = gen { yield nested_local.get(); };
+    let outer_bad: Generator<i64, ()> = gen { yield outer_local.get(); };
+    require_send(left_inner(identity(((nested_good, nested_bad), outer_bad))));
+
+    let inner_good: Generator<i64, ()> = gen { yield 15; };
+    let inner_local = Rc.new(16);
+    let sibling_local = Rc.new(17);
+    let inner_bad: Generator<i64, ()> = gen { yield inner_local.get(); };
+    let sibling_bad: Generator<i64, ()> = gen { yield sibling_local.get(); };
+    require_send(right_inner(identity(((inner_bad, inner_good), sibling_bad))));
 
     require_send(make(Rc.new(7)));
     let made = make(Rc.new(8));

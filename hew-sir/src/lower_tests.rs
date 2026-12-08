@@ -340,6 +340,9 @@ fn generator_send_follows_bounded_operands_and_factory_captures() {
             "../../tests/core-acceptance/cases/generator-send-aliased-tuple-field-reject.hew"
         ),
         include_str!(
+            "../../tests/core-acceptance/cases/generator-send-projected-return-reject.hew"
+        ),
+        include_str!(
             "../../tests/core-acceptance/cases/generator-send-captured-factory-input-reject.hew"
         ),
     ] {

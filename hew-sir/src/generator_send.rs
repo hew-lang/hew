@@ -25,9 +25,9 @@ pub(crate) struct GeneratorSendDemand {
 struct Capability {
     safe: bool,
     generators: BTreeSet<ClosureId>,
-    /// Formal parameters on which this capability depends in a return summary.
-    inputs: BTreeSet<(CallableId, usize)>,
-    /// The return is one of `inputs` in its entirety.
+    /// Formal parameters and field paths on which this return capability depends.
+    inputs: BTreeSet<(CallableId, usize, Vec<u32>)>,
+    /// The return forwards one of the input projections in its entirety.
     forwards_inputs: bool,
     members: Vec<Self>,
 }
@@ -40,9 +40,9 @@ impl Capability {
         }
     }
 
-    fn input(owner: CallableId, index: usize) -> Self {
+    fn input(owner: CallableId, index: usize, fields: Vec<u32>) -> Self {
         Self {
-            inputs: BTreeSet::from([(owner, index)]),
+            inputs: BTreeSet::from([(owner, index, fields)]),
             forwards_inputs: true,
             ..Self::known()
         }
@@ -57,7 +57,7 @@ impl Capability {
                 .collect(),
             inputs: members
                 .iter()
-                .flat_map(|member| member.inputs.iter().copied())
+                .flat_map(|member| member.inputs.iter().cloned())
                 .collect(),
             forwards_inputs: false,
             members,
@@ -65,12 +65,18 @@ impl Capability {
     }
 
     fn instantiate(&self, callee: CallableId, arguments: &[Self]) -> Self {
+        let project_argument = |index: usize, fields: &[u32]| {
+            fields.iter().fold(
+                arguments.get(index).cloned().unwrap_or_default(),
+                |cap, &field| cap.field(field),
+            )
+        };
         if self.forwards_inputs {
-            let mut forwarded = self.inputs.iter().map(|&(owner, index)| {
-                if owner == callee {
-                    arguments.get(index).cloned().unwrap_or_default()
+            let mut forwarded = self.inputs.iter().map(|(owner, index, fields)| {
+                if *owner == callee {
+                    project_argument(*index, fields)
                 } else {
-                    Self::input(owner, index)
+                    Self::input(*owner, *index, fields.clone())
                 }
             });
             let mut result = forwarded.next().expect("a forwarding summary has an input");
@@ -81,15 +87,12 @@ impl Capability {
         }
 
         let mut result = self.clone();
-        result.inputs.retain(|(owner, _)| *owner != callee);
-        for &(_, index) in self.inputs.iter().filter(|(owner, _)| *owner == callee) {
-            if let Some(argument) = arguments.get(index) {
-                result.safe &= argument.safe;
-                result.generators.extend(&argument.generators);
-                result.inputs.extend(&argument.inputs);
-            } else {
-                result.safe = false;
-            }
+        result.inputs.retain(|(owner, _, _)| *owner != callee);
+        for (_, index, fields) in self.inputs.iter().filter(|(owner, _, _)| *owner == callee) {
+            let argument = project_argument(*index, fields);
+            result.safe &= argument.safe;
+            result.generators.extend(argument.generators);
+            result.inputs.extend(argument.inputs);
         }
         for member in &mut result.members {
             *member = member.instantiate(callee, arguments);
@@ -110,7 +113,7 @@ impl Capability {
             changed = true;
         }
         let prev_input_len = self.inputs.len();
-        self.inputs.extend(&other.inputs);
+        self.inputs.extend(other.inputs.iter().cloned());
         changed |= self.inputs.len() != prev_input_len;
         if self.forwards_inputs && !other.forwards_inputs {
             self.forwards_inputs = false;
@@ -140,10 +143,24 @@ impl Capability {
     }
 
     fn field(&self, index: u32) -> Self {
-        self.members
-            .get(index as usize)
-            .cloned()
-            .unwrap_or_else(|| self.clone().without_members())
+        if let Some(member) = self.members.get(index as usize) {
+            return member.clone();
+        }
+        let mut projected = self.clone();
+        projected.members.clear();
+        // Only forwarded inputs describe the value being projected. Other
+        // input dependencies can describe values it captures.
+        if projected.forwards_inputs {
+            projected.inputs = projected
+                .inputs
+                .into_iter()
+                .map(|(owner, parameter, mut fields)| {
+                    fields.push(index);
+                    (owner, parameter, fields)
+                })
+                .collect();
+        }
+        projected
     }
 
     fn without_members(mut self) -> Self {
@@ -199,7 +216,9 @@ fn param_capability(
 ) -> Capability {
     match mode {
         ParamMode::GeneratorFrame if index == 0 => Capability::known(),
-        ParamMode::Symbolic(owner) => refine(module, ty, Capability::input(owner, index)),
+        ParamMode::Symbolic(owner) => {
+            refine(module, ty, Capability::input(owner, index, Vec::new()))
+        }
         ParamMode::Incoming(inputs) if index > 0 => {
             inputs.get(index - 1).cloned().unwrap_or_default()
         }

@@ -391,12 +391,15 @@ RELEASE_LIBHEW = $(RELEASE_LIB_DIR)/$(CARGO_LIBHEW_NAME)
 TEST_RUN_ENV := HEW_TEST_NO_BUILD=1
 
 # Allow CI to reuse a prebuilt xtask binary from the build job rather than
-# compiling xtask independently in every downstream shard. Locally, prebuild
-# xtask once with unified features rather than running repeated `cargo run`.
+# compiling xtask independently in every downstream shard. Locally, build xtask
+# in its own target directory so it never triggers feature-unification churn
+# with `hew-native` / `hew-cli` and never pulls LLVM-dependent crates into
+# LLVM-less jobs such as `playground-wasm-build`.
+XTASK_TARGET_DIR = $(CARGO_TARGET_ROOT)/xtask
 XTASK_BIN ?=
 ifeq ($(strip $(XTASK_BIN)),)
-XTASK_PREREQ := xtask-debug
-XTASK = $(DEBUG_DIR)/xtask$(EXE_SUFFIX)
+XTASK_PREREQ := xtask-tool
+XTASK = $(XTASK_TARGET_DIR)/debug/xtask$(EXE_SUFFIX)
 else
 XTASK_PREREQ :=
 XTASK := $(XTASK_BIN)
@@ -556,12 +559,15 @@ test-debugger: require-host-cargo-target ## Test: run live debugger fixtures wit
 	cargo build -p hew-runtime -p hew-lib -p hew-cli --profile debugger $(CARGO_TARGET_FLAG)
 	$(TEST_RUN_ENV) cargo nextest run --profile ci --cargo-profile debugger -p hew-cli --test dwarf_debugger_locals_e2e $(DEBUGGER_TEST_ARGS)
 
-.PHONY: hew-cli-debug xtask-debug
+.PHONY: hew-cli-debug xtask-debug xtask-tool
 hew-cli-debug: shared-host-debug
 	@:
 
 xtask-debug:
-	cargo build -p hew-runtime -p hew-lib -p hew-cli -p xtask $(CARGO_TARGET_FLAG)
+	cargo build -p xtask $(CARGO_TARGET_FLAG)
+
+xtask-tool:
+	cargo build -p xtask --target-dir "$(XTASK_TARGET_DIR)"
 
 # Build the native artifacts required for `hew build` from a source checkout:
 # the driver plus hew-lib's staticlib in the same Cargo profile.
@@ -1370,7 +1376,7 @@ assemble-release: require-host-cargo-target release-host libhew-cross-release-li
 test: test-artifacts ## Test: run the ratcheted Rust workspace test suite
 	@rm -f "$(NEXTEST_JUNIT)" "$(NEXTEST_RATCHET_JUNIT)" "$(NEXTEST_FULL_INVENTORY)" "$(NEXTEST_SELECTED_INVENTORY)"
 	@if grep -qE '^[[:space:]]*[^[:space:]#]' tests/expected-failures.tsv; then \
-		$(if $(XTASK_PREREQ),cargo build -p hew-runtime -p hew-lib -p hew-cli -p xtask $(CARGO_TARGET_FLAG) || exit $$?;) \
+		$(if $(XTASK_PREREQ),cargo build -p xtask --target-dir "$(XTASK_TARGET_DIR)" || exit $$?;) \
 		$(NEXTEST_PREPARE_FULL_INVENTORY) || exit $$?; \
 		$(NEXTEST_PREPARE_SELECTED_INVENTORY) || exit $$?; \
 		status=0; \

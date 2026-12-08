@@ -1659,3 +1659,349 @@ fn a_closure_whose_body_was_refused_adds_no_never_type_error() {
     assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
     assert_eq!(output.errors[0].kind, TypeErrorKind::UndefinedFunction);
 }
+
+mod capture_acquisition_properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    #[derive(Clone, Copy, Debug)]
+    enum PropConstruct {
+        Closure,
+        MoveClosure,
+        ForkOperand,
+        SelectSource,
+        ActorSend,
+        Generator,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum PropBinding {
+        CopyI64,
+        CloneString,
+        AffineTok,
+        GenericUnbounded,
+        GenericCopy,
+        GenericClone,
+    }
+
+    fn arb_construct() -> impl Strategy<Value = PropConstruct> {
+        prop_oneof![
+            Just(PropConstruct::Closure),
+            Just(PropConstruct::MoveClosure),
+            Just(PropConstruct::ForkOperand),
+            Just(PropConstruct::SelectSource),
+            Just(PropConstruct::ActorSend),
+            Just(PropConstruct::Generator),
+        ]
+    }
+
+    fn arb_binding() -> impl Strategy<Value = PropBinding> {
+        prop_oneof![
+            Just(PropBinding::CopyI64),
+            Just(PropBinding::CloneString),
+            Just(PropBinding::AffineTok),
+            Just(PropBinding::GenericUnbounded),
+            Just(PropBinding::GenericCopy),
+            Just(PropBinding::GenericClone),
+        ]
+    }
+
+    fn expected_acquisition(
+        construct: PropConstruct,
+        binding: PropBinding,
+    ) -> ClosureCaptureAcquisition {
+        let is_copy = matches!(binding, PropBinding::CopyI64 | PropBinding::GenericCopy);
+        let is_independent_clone = matches!(binding, PropBinding::CloneString);
+        match construct {
+            PropConstruct::Closure => ClosureCaptureAcquisition::Snapshot,
+            PropConstruct::MoveClosure => {
+                if is_copy {
+                    ClosureCaptureAcquisition::Snapshot
+                } else {
+                    ClosureCaptureAcquisition::Move
+                }
+            }
+            PropConstruct::ForkOperand
+            | PropConstruct::SelectSource
+            | PropConstruct::ActorSend
+            | PropConstruct::Generator => {
+                if is_copy || is_independent_clone {
+                    ClosureCaptureAcquisition::Snapshot
+                } else {
+                    ClosureCaptureAcquisition::Move
+                }
+            }
+        }
+    }
+
+    fn render_prelude(binding: PropBinding) -> &'static str {
+        match binding {
+            PropBinding::CopyI64 => {
+                "fn touch_val(v: i64) -> i64 { sleep(1ms); v }\n\
+                 fn touch_sync(v: i64) -> i64 { v }\n\
+                 fn drop_before(v: i64) {}\n\
+                 actor Sink { receive fn put(v: i64) {} }\n"
+            }
+            PropBinding::CloneString => {
+                "fn touch_val(v: string) -> i64 { sleep(1ms); v.len() }\n\
+                 fn touch_sync(v: string) -> i64 { v.len() }\n\
+                 fn drop_before(consume v: string) {}\n\
+                 actor Sink { receive fn put(v: string) {} }\n"
+            }
+            PropBinding::AffineTok => {
+                "#[resource]\n\
+                 type Tok { id: i64; }\n\
+                 impl Tok { fn close(consume self) {} }\n\
+                 fn touch_val(consume v: Tok) -> i64 { sleep(1ms); v.id }\n\
+                 fn touch_sync(consume v: Tok) -> i64 { v.id }\n\
+                 fn drop_before(consume v: Tok) {}\n\
+                 actor Sink { receive fn put(consume v: Tok) {} }\n"
+            }
+            PropBinding::GenericUnbounded => {
+                "fn touch_val<T: Send>(consume _v: T) -> i64 { sleep(1ms); 1 }\n\
+                 fn touch_sync<T: Send>(consume _v: T) -> i64 { 1 }\n\
+                 fn drop_before<T>(consume _v: T) {}\n\
+                 actor Sink<T: Send> { receive fn put(consume _v: T) {} }\n"
+            }
+            PropBinding::GenericCopy => {
+                "fn touch_val<T: Copy + Send + Sync>(_v: T) -> i64 { sleep(1ms); 1 }\n\
+                 fn touch_sync<T: Copy + Send + Sync>(_v: T) -> i64 { 1 }\n\
+                 fn drop_before<T: Copy>(_v: T) {}\n\
+                 actor Sink<T: Copy + Send + Sync> { receive fn put(_v: T) {} }\n"
+            }
+            PropBinding::GenericClone => {
+                "fn touch_val<T: Clone + Send + Sync>(consume _v: T) -> i64 { sleep(1ms); 1 }\n\
+                 fn touch_sync<T: Clone + Send + Sync>(_v: T) -> i64 { 1 }\n\
+                 fn drop_before<T>(consume _v: T) {}\n\
+                 actor Sink<T: Clone + Send + Sync> { receive fn put(_v: T) {} }\n"
+            }
+        }
+    }
+
+    fn render_program(
+        construct: PropConstruct,
+        binding: PropBinding,
+        pre_consume: bool,
+        post_use: bool,
+    ) -> String {
+        let prelude = render_prelude(binding);
+        let pre = if pre_consume {
+            "    drop_before(x);\n"
+        } else {
+            ""
+        };
+        let post = if post_use {
+            match binding {
+                PropBinding::AffineTok => "    println(x.id);\n",
+                _ => "    let _after = x;\n",
+            }
+        } else {
+            ""
+        };
+        let capture = match construct {
+            PropConstruct::Closure => match binding {
+                PropBinding::AffineTok => "    let _f = || { let _ = x.id; };\n",
+                PropBinding::CopyI64
+                | PropBinding::CloneString
+                | PropBinding::GenericUnbounded
+                | PropBinding::GenericCopy
+                | PropBinding::GenericClone => "    let _f = || { let _ = touch_sync(x); };\n",
+            },
+            PropConstruct::MoveClosure => "    let _f = move || { let _ = touch_sync(x); };\n",
+            PropConstruct::ForkOperand => {
+                "    scope {\n\
+                     let _h = fork touch_sync(x);\n\
+                 }\n"
+            }
+            PropConstruct::SelectSource => {
+                "    let _sel = select { a from touch_val(x) => a, after 1ms => 0 };\n"
+            }
+            PropConstruct::ActorSend => match binding {
+                PropBinding::CopyI64 | PropBinding::CloneString | PropBinding::AffineTok => {
+                    "    let s = spawn Sink;\n    let _ = s.put(x);\n"
+                }
+                PropBinding::GenericUnbounded
+                | PropBinding::GenericCopy
+                | PropBinding::GenericClone => {
+                    "    let s = spawn Sink<T>;\n    let _ = s.put(x);\n"
+                }
+            },
+            PropConstruct::Generator => match binding {
+                PropBinding::AffineTok => "    let _g = gen { yield x.id; };\n",
+                _ => "    let _g = gen { yield touch_sync(x); };\n",
+            },
+        };
+
+        let body_fn = match binding {
+            PropBinding::CopyI64 => format!("fn run() {{\n    let x: i64 = 7;\n{pre}{capture}{post}}}\nfn main() {{ run(); }}\n"),
+            PropBinding::CloneString => format!("fn run() {{\n    let x = \"hi\";\n{pre}{capture}{post}}}\nfn main() {{ run(); }}\n"),
+            PropBinding::AffineTok => format!("fn run() {{\n    let x = Tok {{ id: 7 }};\n{pre}{capture}{post}}}\nfn main() {{ run(); }}\n"),
+            PropBinding::GenericUnbounded => format!("fn run<T: Send>(consume x: T) {{\n{pre}{capture}{post}}}\nfn main() {{}}\n"),
+            PropBinding::GenericCopy => format!("fn run<T: Copy + Send + Sync>(x: T) {{\n{pre}{capture}{post}}}\nfn main() {{}}\n"),
+            PropBinding::GenericClone => format!("fn run<T: Clone + Send + Sync>(consume x: T) {{\n{pre}{capture}{post}}}\nfn main() {{}}\n"),
+        };
+        format!("{prelude}{body_fn}")
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn all_six_capture_constructs_agree_on_acquisition_and_flow(
+            construct in arb_construct(),
+            binding in arb_binding(),
+            pre_consume in any::<bool>(),
+            post_use in any::<bool>(),
+        ) {
+            let source = render_program(construct, binding, pre_consume, post_use);
+            let output = check_source(&source);
+
+            let is_copy = matches!(binding, PropBinding::CopyI64 | PropBinding::GenericCopy);
+            let is_concrete_move = matches!(binding, PropBinding::AffineTok);
+            let is_pre_move = matches!(binding, PropBinding::AffineTok);
+            let can_snapshot_in_plain_closure =
+                is_copy || matches!(binding, PropBinding::CloneString | PropBinding::GenericClone);
+            // Ordinary calls (`drop_before`) and `select`/`actor send` defer
+            // uninstantiated generic `T` move tracking to SIR instantiation,
+            // while `MoveClosure`, `ForkOperand`, and `Generator` mark `Move`
+            // directly in the checker even for generic `T`.
+            let marks_move_in_checker = match construct {
+                PropConstruct::MoveClosure
+                | PropConstruct::ForkOperand
+                | PropConstruct::Generator => true,
+                PropConstruct::Closure
+                | PropConstruct::SelectSource
+                | PropConstruct::ActorSend => is_concrete_move,
+            };
+            let pre_moves = pre_consume && is_pre_move;
+            let acq = expected_acquisition(construct, binding);
+            let expect_explicit_move = matches!(construct, PropConstruct::Closure)
+                && !can_snapshot_in_plain_closure
+                && !pre_moves;
+            let post_move_conflict = !pre_moves
+                && !expect_explicit_move
+                && acq == ClosureCaptureAcquisition::Move
+                && marks_move_in_checker
+                && post_use;
+            let expect_move_error = pre_moves || post_move_conflict;
+
+            let has_move_error = output.errors.iter().any(|error| {
+                matches!(
+                    error.kind,
+                    TypeErrorKind::UseAfterMove | TypeErrorKind::UseAfterConsume
+                )
+            });
+
+            if expect_move_error {
+                prop_assert!(
+                    has_move_error,
+                    "expected move error for ({:?}, {:?}, pre={}, post={}), got errors={:?}\nsource:\n{}",
+                    construct,
+                    binding,
+                    pre_consume,
+                    post_use,
+                    output.errors,
+                    source
+                );
+            } else if expect_explicit_move {
+                prop_assert!(
+                    output
+                        .errors
+                        .iter()
+                        .any(|error| matches!(error.kind, TypeErrorKind::ClosureExplicitMoveRequired { .. })),
+                    "expected ClosureExplicitMoveRequired for ({:?}, {:?}, pre={}, post={}), got errors={:?}\nsource:\n{}",
+                    construct,
+                    binding,
+                    pre_consume,
+                    post_use,
+                    output.errors,
+                    source
+                );
+            } else {
+                prop_assert!(
+                    output.errors.is_empty(),
+                    "unexpected errors for ({:?}, {:?}, pre={}, post={}): {:?}\nsource:\n{}",
+                    construct,
+                    binding,
+                    pre_consume,
+                    post_use,
+                    output.errors,
+                    source
+                );
+                // Verify the published single-authority capture/transfer fact matches `acq`.
+                match construct {
+                    PropConstruct::Closure | PropConstruct::MoveClosure => {
+                        let facts: Vec<_> = output
+                            .closure_capture_facts
+                            .values()
+                            .flatten()
+                            .filter(|fact| fact.name == "x")
+                            .collect();
+                        prop_assert_eq!(
+                            facts.len(),
+                            1,
+                            "expected one closure capture fact for `x`, got {:?}\nsource:\n{}",
+                            facts,
+                            source
+                        );
+                        prop_assert_eq!(facts[0].acquisition, acq);
+                    }
+                    PropConstruct::Generator => {
+                        let facts: Vec<_> = output
+                            .generator_capture_facts
+                            .values()
+                            .flatten()
+                            .filter(|fact| fact.name == "x")
+                            .collect();
+                        prop_assert_eq!(
+                            facts.len(),
+                            1,
+                            "expected one generator capture fact for `x`, got {:?}\nsource:\n{}",
+                            facts,
+                            source
+                        );
+                        prop_assert_eq!(facts[0].acquisition, acq);
+                    }
+                    PropConstruct::ForkOperand | PropConstruct::SelectSource => {
+                        let transfers: Vec<_> = output
+                            .suspension_effects
+                            .fork_transfers
+                            .values()
+                            .collect();
+                        prop_assert!(
+                            !transfers.is_empty(),
+                            "expected transfer fact for {:?}\nsource:\n{}",
+                            construct,
+                            source
+                        );
+                        prop_assert!(
+                            transfers.iter().any(|fact| fact.acquisition == acq),
+                            "expected acquisition {:?} in {:?}\nsource:\n{}",
+                            acq,
+                            transfers,
+                            source
+                        );
+                    }
+                    PropConstruct::ActorSend => {
+                        let transfers: Vec<_> = output
+                            .suspension_effects
+                            .fork_transfers
+                            .values()
+                            .collect();
+                        // Statically-Send arguments satisfy `type_is_send` eagerly;
+                        // any deferred actor-send transfer fact must match `acq`.
+                        if !transfers.is_empty() {
+                            prop_assert!(
+                                transfers.iter().any(|fact| fact.acquisition == acq),
+                                "expected acquisition {:?} in {:?}\nsource:\n{}",
+                                acq,
+                                transfers,
+                                source
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

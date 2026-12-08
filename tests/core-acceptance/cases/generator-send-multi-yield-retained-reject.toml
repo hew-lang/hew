@@ -1,0 +1,12 @@
+[[case]]
+id = "generator-send-multi-yield-retained-reject"
+intent = "SIR deduplicates InvalidSend refusals per (closure, site) across multi-yield generator blocks retaining Rc."
+source = "cases/generator-send-multi-yield-retained-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "InvalidSend"
+line = 7
+column = 5

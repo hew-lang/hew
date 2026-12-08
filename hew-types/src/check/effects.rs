@@ -258,7 +258,6 @@ enum ObligationSlot {
 #[derive(Debug, Clone, Default)]
 pub(super) struct EffectGraph {
     pub(super) send_obligations: HashMap<SpanKey, Vec<Ty>>,
-    pub(super) conditional_send_bounds: Vec<super::generator_send::ConditionalSendBound>,
     pub builtin_suspensions: HashSet<CallTarget>,
     pub current_body: Option<EffectBody>,
     expression_owners: HashMap<SpanKey, EffectBody>,
@@ -543,6 +542,11 @@ impl Checker {
         shared: bool,
     ) {
         let key = SpanKey::in_module(span, self.current_module_idx);
+        let acquisition = self.capture_acquisition(
+            super::callables::CaptureConstruct::SelectSource { shared },
+            &ty,
+            false,
+        );
         self.effect_graph.fork_transfers.push(PendingForkTransfer {
             required: if shared {
                 crate::traits::MarkerTrait::Sync
@@ -554,7 +558,7 @@ impl Checker {
             ty,
             candidates,
             source_module: self.current_module.clone(),
-            acquisition: crate::ClosureCaptureAcquisition::Snapshot,
+            acquisition,
         });
     }
 
@@ -565,6 +569,8 @@ impl Checker {
         error_span: &Span,
         ty: Ty,
     ) {
+        let acquisition =
+            self.capture_acquisition(super::callables::CaptureConstruct::ActorSend, &ty, false);
         self.effect_graph.fork_transfers.push(PendingForkTransfer {
             required: crate::traits::MarkerTrait::Send,
             context: "actor send",
@@ -572,7 +578,7 @@ impl Checker {
             ty,
             candidates: self.callable_candidates_for_expr(expr, span),
             source_module: self.current_module.clone(),
-            acquisition: crate::ClosureCaptureAcquisition::Move,
+            acquisition,
         });
     }
 
@@ -590,19 +596,12 @@ impl Checker {
     ) {
         let ty = self.subst.resolve(ty);
         let key = SpanKey::in_module(span, self.current_module_idx);
-        // Invocation checking has already recorded explicit consuming
-        // parameters/receivers. Ordinary value operands acquire snapshots.
-        let place = self.expr_place(expr);
-        let consumed = place.as_ref().is_some_and(|(root, path)| {
-            self.env
-                .lookup_ref(*root)
-                .is_some_and(|binding| binding.is_moved)
-                || self.env.place_move_conflict(*root, path).is_some()
-        });
-        let snapshot = place.is_some()
-            && !consumed
-            && !matches!(ty, Ty::Borrow { .. })
-            && self.parameter_has_independent_clone(&ty);
+        let is_place = self.expr_place(expr).is_some();
+        let acquisition = self.capture_acquisition(
+            super::callables::CaptureConstruct::ForkOperand { is_place },
+            &ty,
+            false,
+        );
         self.effect_graph.fork_transfers.push(PendingForkTransfer {
             required: crate::traits::MarkerTrait::Send,
             context: "fork",
@@ -610,11 +609,7 @@ impl Checker {
             ty: ty.clone(),
             candidates,
             source_module: self.current_module.clone(),
-            acquisition: if snapshot {
-                crate::ClosureCaptureAcquisition::Snapshot
-            } else {
-                crate::ClosureCaptureAcquisition::Move
-            },
+            acquisition,
         });
         if matches!(ty, Ty::Borrow { .. }) {
             self.report_error(
@@ -622,10 +617,7 @@ impl Checker {
                 span,
                 "fork cannot retain a borrowed view in its owning task environment".to_string(),
             );
-        } else if !snapshot
-            && !self
-                .registry
-                .implements_marker(&ty, crate::traits::MarkerTrait::Copy)
+        } else if acquisition == crate::ClosureCaptureAcquisition::Move
             && !self.reject_borrowed_consumption(expr, span)
         {
             self.mark_expr_moved(expr, span);
@@ -1246,7 +1238,10 @@ impl Checker {
             };
             let is_send = proven(crate::traits::MarkerTrait::Send);
             let is_sync = proven(crate::traits::MarkerTrait::Sync);
-            if is_send && *required == crate::traits::MarkerTrait::Send {
+            let deferred_generator_send =
+                *required == crate::traits::MarkerTrait::Send && ty.contains_generator();
+            if (is_send && *required == crate::traits::MarkerTrait::Send) || deferred_generator_send
+            {
                 output
                     .send_obligations
                     .entry(key.clone())
@@ -1279,7 +1274,7 @@ impl Checker {
                             && matches!(owner, EffectBody::Declaration(declaration)
                                 if self.fn_sigs.get(declaration).is_some_and(|signature| !signature.type_params.is_empty()))
                     }));
-            if !proven(*required) && !deferred {
+            if !proven(*required) && !deferred && !deferred_generator_send {
                 let mut error = crate::error::TypeError::new(
                     crate::error::TypeErrorKind::InvalidSend,
                     key.start..key.end,
@@ -1543,13 +1538,6 @@ impl Checker {
             }
         }
         self.finish_fork_transfers(&graph, &mut output, flows);
-        self.finish_conditional_send_bounds(
-            &graph.conditional_send_bounds,
-            &graph.send_obligations,
-            &mut output,
-            flows,
-            &graph,
-        );
         // Both transfer checks append exact generator producers. Finalize the
         // complete list together so a literal instance names its concrete frame.
         for types in output.send_obligations.values_mut() {

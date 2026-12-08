@@ -156,6 +156,8 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             receiver_seat: None,
             returned_receiver: None,
             cleanup_ladder: super::cleanup::CleanupLadder::default(),
+            pending_send_obligations: Vec::new(),
+            pending_send_sites: HashMap::new(),
         };
         builder.bind_captures(source)?;
         builder.bind_actor_state(source)?;
@@ -296,29 +298,66 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         Ok(())
     }
 
-    /// Queue the concrete frame audit each inferred generator's Send
+    /// Queue the concrete frame audit each generator's Send
     /// obligation in this body needs. Ordinary Send facts are discharged by
     /// the checker.
     fn record_generator_send_obligations(&mut self) -> Result<(), SirLoweringError> {
+        self.pending_send_obligations.clear();
+        self.pending_send_sites.clear();
         let Some(owner) = self.service.checked_body(self.callable.id) else {
             return Ok(());
         };
         for (site, ty) in self.service.callable_facts.send_obligations(&owner) {
-            if !ty.contains_inferred_generator() {
+            if !ty.contains_generator() {
                 continue;
             }
             let ty = ResolvedTy::from_ty(&ty)
                 .map_err(|error| SirLoweringError::from(error.to_string()))?;
-            self.service.generator_send_obligations.push((
-                self.callable.id,
+            let key = (site.start, site.end);
+            let index = self.pending_send_obligations.len();
+            self.pending_send_obligations.push((
                 self.ty(&ty),
                 crate::SourceSite {
                     span: site.start..site.end,
                     source: self.callable.source_origin.clone(),
                 },
+                Vec::new(),
             ));
+            self.pending_send_sites.entry(key).or_insert(index);
         }
         Ok(())
+    }
+
+    pub(super) fn record_send_operand_at(&mut self, span: &hew_parser::ast::Span, value: ValueId) {
+        let Some(&index) = self.pending_send_sites.get(&(span.start, span.end)) else {
+            return;
+        };
+        if self
+            .value_ty(value)
+            .is_some_and(|ty| ty.contains_generator())
+        {
+            let values = &mut self.pending_send_obligations[index].2;
+            if !values.contains(&value) {
+                values.push(value);
+            }
+        }
+    }
+
+    pub(super) fn record_send_operand(&mut self, value: ValueId) {
+        let Some(span) = self.current_span.clone() else {
+            return;
+        };
+        self.record_send_operand_at(&span, value);
+    }
+
+    fn flush_generator_send_obligations(&mut self) {
+        let callable = self.callable.id;
+        for (ty, site, values) in std::mem::take(&mut self.pending_send_obligations) {
+            self.service
+                .generator_send_obligations
+                .push((callable, ty, site, values));
+        }
+        self.pending_send_sites.clear();
     }
 
     fn lower_body(&mut self, source: BodySource) -> Result<(), SirLoweringError> {
@@ -405,6 +444,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             // A refusal names the source step that made it.
             return Err(error.at(self.current_span.clone()));
         }
+        self.flush_generator_send_obligations();
         let blocks = std::mem::take(&mut self.blocks)
             .into_iter()
             .map(PendingBlock::into_sem_block)

@@ -1,0 +1,7 @@
+fn require_send<T: Send>(consume _value: T) {}
+
+fn main() {
+    let r = Rc.new(7);
+    let g = gen { yield r.get(); };
+    require_send(g);
+}

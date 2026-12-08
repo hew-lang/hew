@@ -5,6 +5,7 @@
 pub enum SirOwnershipError {
     ConsumeBorrowed,
     GuardConsume,
+    InvalidGeneratorSend,
     MutateBorrowed,
     PartialConsume,
     ReceiverHole,
@@ -19,6 +20,7 @@ impl SirOwnershipError {
         match self {
             Self::ConsumeBorrowed => "E_OWN_CONSUME_BORROWED",
             Self::GuardConsume => "E_OWN_GUARD_CONSUME",
+            Self::InvalidGeneratorSend => "InvalidSend",
             Self::MutateBorrowed => "E_OWN_MUTATE_BORROWED",
             Self::PartialConsume => "E_OWN_PARTIAL_CONSUME",
             Self::ReceiverHole => "E_OWN_RECEIVER_HOLE",

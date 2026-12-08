@@ -1649,6 +1649,75 @@ impl TypeEnv {
         false
     }
 
+    /// Mark a binding as moved by its stable [`TypeBindingId`].
+    pub(crate) fn mark_moved_by_id(&mut self, id: TypeBindingId, span: Span) -> bool {
+        for scope in self.scopes.iter_mut().rev() {
+            if let Some(binding) = scope.values_mut().find(|binding| binding.id == id) {
+                binding.capture_consumption = crate::ClosureCaptureConsumption::Consumed;
+                binding.is_moved = true;
+                binding.consumed_at.get_or_insert_with(|| span.clone());
+                binding.moved_at = Some(span);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Snapshot and reset per-body capture observation state on all currently
+    /// visible bindings while checking an inline generator body.
+    pub(crate) fn begin_capture_observation(
+        &mut self,
+    ) -> Vec<(
+        TypeBindingId,
+        MutationState,
+        crate::ClosureCaptureConsumption,
+    )> {
+        let mut saved = Vec::new();
+        for scope in &mut self.scopes {
+            for binding in scope.values_mut() {
+                saved.push((binding.id, binding.mutation, binding.capture_consumption));
+                binding.mutation = MutationState::Unwritten;
+                binding.capture_consumption = crate::ClosureCaptureConsumption::Retained;
+            }
+        }
+        saved
+    }
+
+    /// Read observed capture `(access, consumption)` for `id`, and restore all
+    /// outer observation states captured by [`Self::begin_capture_observation`].
+    pub(crate) fn finish_capture_observation(
+        &mut self,
+        saved: Vec<(
+            TypeBindingId,
+            MutationState,
+            crate::ClosureCaptureConsumption,
+        )>,
+    ) -> std::collections::HashMap<TypeBindingId, (MutationState, crate::ClosureCaptureConsumption)>
+    {
+        let rank = |state: MutationState| match state {
+            MutationState::Unwritten => 0,
+            MutationState::Unobserved => 1,
+            MutationState::Observed => 2,
+        };
+        let mut observed = std::collections::HashMap::with_capacity(saved.len());
+        let saved_map: std::collections::HashMap<_, _> = saved
+            .into_iter()
+            .map(|(id, mutation, consumption)| (id, (mutation, consumption)))
+            .collect();
+        for scope in &mut self.scopes {
+            for binding in scope.values_mut() {
+                observed.insert(binding.id, (binding.mutation, binding.capture_consumption));
+                if let Some(&(old_mutation, old_consumption)) = saved_map.get(&binding.id) {
+                    if rank(old_mutation) > rank(binding.mutation) {
+                        binding.mutation = old_mutation;
+                    }
+                    binding.capture_consumption = old_consumption;
+                }
+            }
+        }
+        observed
+    }
+
     /// Record a strict sub-place of `name` as consumed, returning `true` if the
     /// binding was found.
     ///

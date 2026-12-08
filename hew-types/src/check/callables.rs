@@ -18,6 +18,17 @@ enum SnapshotSupport {
     Unavailable,
 }
 
+/// Every construct that acquires a binding or operand across a boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CaptureConstruct {
+    Closure,
+    MoveClosure,
+    ForkOperand { is_place: bool },
+    SelectSource { shared: bool },
+    ActorSend,
+    Generator,
+}
+
 impl Checker {
     /// Check structural actor operands after destination and later-call
     /// inference have settled a function value's concrete signature.
@@ -694,20 +705,16 @@ impl Checker {
                 .cloned()
                 .unwrap_or_else(super::IndirectCallCandidates::unknown);
             fact.ty = self.subst.resolve(&fact.ty);
-            let fork_snapshot = is_fork_body
-                && !matches!(fact.ty, Ty::Borrow { .. })
-                && self.parameter_has_independent_clone(&fact.ty);
-            // Copy preserves the source owner, including handles acquired by
-            // retain and a generic parameter with a checked Copy bound.
-            let moving = is_move
-                && !fork_snapshot
-                && fact.implicit_actor_method.is_none()
-                && !self.type_has_marker(&fact.ty, MarkerTrait::Copy);
-            fact.acquisition = if moving {
-                ClosureCaptureAcquisition::Move
+            let construct = if is_fork_body {
+                CaptureConstruct::ForkOperand { is_place: true }
+            } else if is_move {
+                CaptureConstruct::MoveClosure
             } else {
-                ClosureCaptureAcquisition::Snapshot
+                CaptureConstruct::Closure
             };
+            fact.acquisition =
+                self.capture_acquisition(construct, &fact.ty, fact.implicit_actor_method.is_some());
+            let moving = fact.acquisition == ClosureCaptureAcquisition::Move;
             fact.access = if body
                 .binding_by_id(fact.binding_id)
                 .is_some_and(|binding| binding.mutation != crate::env::MutationState::Unwritten)
@@ -827,6 +834,73 @@ impl Checker {
             suspends: false,
         }
     }
+    /// Single checker authority for how a capture or boundary operand acquires
+    /// its value across all six constructs (`closure`, `move` closure, `fork`
+    /// operand, `select` source, actor send, and `gen` generator).
+    ///
+    /// Generic `T` is conservative: it moves unless `T: Copy`.
+    pub(super) fn capture_acquisition(
+        &self,
+        construct: CaptureConstruct,
+        ty: &Ty,
+        implicit_actor_method: bool,
+    ) -> ClosureCaptureAcquisition {
+        let ty = self.subst.resolve(ty);
+        match construct {
+            CaptureConstruct::Closure => ClosureCaptureAcquisition::Snapshot,
+            CaptureConstruct::MoveClosure => {
+                if implicit_actor_method || self.type_has_marker(&ty, MarkerTrait::Copy) {
+                    ClosureCaptureAcquisition::Snapshot
+                } else {
+                    ClosureCaptureAcquisition::Move
+                }
+            }
+            CaptureConstruct::ForkOperand { is_place } => {
+                if is_place
+                    && !matches!(ty, Ty::Borrow { .. })
+                    && (self.type_has_marker(&ty, MarkerTrait::Copy)
+                        || self.parameter_has_independent_clone(&ty))
+                {
+                    ClosureCaptureAcquisition::Snapshot
+                } else {
+                    ClosureCaptureAcquisition::Move
+                }
+            }
+            CaptureConstruct::SelectSource { shared } => {
+                if shared
+                    || (!matches!(ty, Ty::Borrow { .. })
+                        && (self.type_has_marker(&ty, MarkerTrait::Copy)
+                            || self.parameter_has_independent_clone(&ty)))
+                {
+                    ClosureCaptureAcquisition::Snapshot
+                } else {
+                    ClosureCaptureAcquisition::Move
+                }
+            }
+            CaptureConstruct::ActorSend => {
+                if !self.ty_contains_affine_actor_transfer(&ty)
+                    && !matches!(ty, Ty::Borrow { .. })
+                    && (self.type_has_marker(&ty, MarkerTrait::Copy)
+                        || self.parameter_has_independent_clone(&ty))
+                {
+                    ClosureCaptureAcquisition::Snapshot
+                } else {
+                    ClosureCaptureAcquisition::Move
+                }
+            }
+            CaptureConstruct::Generator => {
+                if !matches!(ty, Ty::Borrow { .. })
+                    && (self.type_has_marker(&ty, MarkerTrait::Copy)
+                        || self.parameter_has_independent_clone(&ty))
+                {
+                    ClosureCaptureAcquisition::Snapshot
+                } else {
+                    ClosureCaptureAcquisition::Move
+                }
+            }
+        }
+    }
+
     pub(super) fn parameter_has_independent_clone(&self, ty: &Ty) -> bool {
         self.parameter_clone_kind(ty)
             .is_some_and(|clone| clone != crate::type_facts::CloneKind::None)
@@ -902,7 +976,9 @@ impl Checker {
         // take; one without it promises nothing. Spec §3.8.1 puts that on the
         // declaration, so refuse here and name the bound alongside `consume`.
         if let Some(param) = Self::bare_param(&ty) {
-            if !self.param_carries_marker(param.id, MarkerTrait::Clone) {
+            if !self.param_carries_marker(param.id, MarkerTrait::Copy)
+                && !self.param_carries_marker(param.id, MarkerTrait::Clone)
+            {
                 let param = param.spelling;
                 self.report_error_with_suggestions(
                     TypeErrorKind::OwnConsumeBorrowed,

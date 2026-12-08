@@ -29,6 +29,8 @@ impl<'a> InstanceService<'a> {
             by_instance: HashMap::new(),
             closures: Vec::new(),
             generator_send_obligations: Vec::new(),
+            generator_send_demands: Vec::new(),
+            generator_send_refusals: Vec::new(),
             actors: Vec::new(),
             actor_sources: HashMap::new(),
             supervisors: Vec::new(),
@@ -1143,16 +1145,24 @@ impl<'a> InstanceService<'a> {
     }
 
     fn finish_generator_send_obligations(&mut self) {
-        for (owner, ty, site) in std::mem::take(&mut self.generator_send_obligations) {
+        for (owner, ty, site, values) in std::mem::take(&mut self.generator_send_obligations) {
             let mut pending = vec![ty];
             let mut seen = std::collections::BTreeSet::new();
+            let mut producers_list = Vec::new();
+            let mut missing_frame = false;
             while let Some(ty) = pending.pop() {
                 if !seen.insert(ty.clone()) {
                     continue;
                 }
                 match ty {
                     ResolvedTy::Generator { producers, .. } => {
+                        if producers.is_empty() {
+                            missing_frame = true;
+                        }
                         for producer in producers {
+                            if !producers_list.contains(&producer) {
+                                producers_list.push(producer.clone());
+                            }
                             let mut found = false;
                             for closure in &mut self.closures {
                                 if matches!(&closure.generator_type, Some(ResolvedTy::Generator { producers, .. }) if producers.contains(&producer))
@@ -1164,8 +1174,16 @@ impl<'a> InstanceService<'a> {
                                 }
                             }
                             if !found {
-                                self.record_callable_result(owner, Err("cannot prove generator Send: the producer has no checked concrete frame".into()));
+                                missing_frame = true;
                             }
+                        }
+                    }
+                    ResolvedTy::Named {
+                        head: hew_types::TypeHead::Builtin(hew_types::BuiltinType::Generator),
+                        ..
+                    } => {
+                        if values.is_empty() {
+                            missing_frame = true;
                         }
                     }
                     ResolvedTy::Closure { captures, .. } => pending.extend(captures),
@@ -1174,6 +1192,26 @@ impl<'a> InstanceService<'a> {
                     _ => hew_types::type_facts::push_type_components(&ty, &mut pending),
                 }
             }
+            if missing_frame {
+                self.generator_send_refusals.push((
+                    owner,
+                    super::SirSourceRefusal {
+                        kind: crate::SirOwnershipError::InvalidGeneratorSend,
+                        message: "cannot prove generator Send: the producer has no checked concrete frame".into(),
+                        span: Some(site.span.clone()),
+                        step: None,
+                        source: site.source.clone(),
+                    },
+                ));
+            }
+            self.generator_send_demands
+                .push(crate::generator_send::GeneratorSendDemand {
+                    owner,
+                    site,
+                    values,
+                    producers: producers_list,
+                    missing_frame,
+                });
         }
     }
 

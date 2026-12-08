@@ -963,13 +963,15 @@ impl Checker {
     /// falls off its end returns `Ok(())`. Every other body is checked as
     /// written; a `-> Result<T, E>` return is a value the body produces.
     fn check_function_block(&mut self, fd: &FnDecl, block_expected: Option<&Ty>) -> Ty {
-        let generator_captures = fd.is_generator.then(|| self.begin_generator_captures());
+        let generator_captures =
+            (fd.is_generator && !self.in_receive_fn).then(|| self.begin_generator_captures());
         let actual = self.check_block(&fd.body, block_expected);
         if let (Some(previous), Some(declaration)) = (generator_captures, self.checking_declaration)
         {
             self.finish_generator_captures(
                 super::effects::EffectBody::Generator(declaration),
                 previous,
+                &fd.fn_span,
             );
         }
         if self.current_failure_edge.is_some()

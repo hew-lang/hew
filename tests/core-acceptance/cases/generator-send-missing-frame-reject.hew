@@ -1,0 +1,7 @@
+fn _require_send<T: Send>(consume _value: T) {}
+
+fn _take(consume g: Generator<i64, ()>) {
+    _require_send(g);
+}
+
+fn main() {}

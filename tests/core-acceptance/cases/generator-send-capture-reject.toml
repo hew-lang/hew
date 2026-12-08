@@ -1,0 +1,12 @@
+[[case]]
+id = "generator-send-capture-reject"
+intent = "SIR emits one InvalidSend refusal at the Send site when a generator block captures a non-Send Rc."
+source = "cases/generator-send-capture-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "InvalidSend"
+line = 6
+column = 5

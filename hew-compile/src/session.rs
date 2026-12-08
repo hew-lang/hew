@@ -265,14 +265,10 @@ impl Session {
                     site: None,
                 }
             })?;
+        require_complete_semantics(&sir, module.entry_exit_plan.is_some(), &module.defs)?;
         let mut sir =
             hew_sir::VerifiedModule::new(sir).map_err(SessionError::from_semantic_diagnostics)?;
         let semantic = &sir.lowered().module;
-        require_complete_semantics(
-            sir.lowered(),
-            module.entry_exit_plan.is_some(),
-            &module.defs,
-        )?;
         if semantic.test_entries.len() != module.test_entry_plans.len()
             || semantic
                 .test_entries
@@ -491,6 +487,7 @@ fn require_complete_semantics(
     // Bodies the program does not reach are refused as well; one reached
     // and swept alike is reported once.
     let mut refusals = sir.unreached_refusals.clone();
+    refusals.extend(sir.generator_send_refusals.iter().cloned());
     for (callable, status) in &sir.callable_statuses {
         // Each refused callable reports its source step; a compiler failure
         // is reported alone, named by its declaration.

@@ -794,7 +794,7 @@ impl Checker {
     /// and sending one `Holder` twice gives the socket two drop paths. Skipping
     /// the named-member edge left exactly that hole open while the tuple edge
     /// was closed.
-    pub(super) fn ty_contains_affine_actor_transfer(&self, ty: &Ty) -> bool {
+    pub(in crate::check) fn ty_contains_affine_actor_transfer(&self, ty: &Ty) -> bool {
         self.ty_contains_affine_actor_transfer_on_graph(ty, &mut StructuralTypeWalk::default())
     }
 

@@ -62,17 +62,19 @@ impl LowerCtx<'_> {
         };
         let mut captures = Vec::with_capacity(facts.len());
         for fact in facts {
-            let binding = self.lookup_captured(fact.binding_id).and_then(|(id, ty)| {
-                outer_bindings
-                    .get(&id)
-                    .map(|(_, mutable)| (id, ty, *mutable))
-            });
-            if let Some((binding, ty, mutable)) = binding {
+            let binding = self
+                .lookup_captured(fact.binding_id)
+                .and_then(|(id, ty)| outer_bindings.contains_key(&id).then_some((id, ty)));
+            if let Some((binding, ty)) = binding {
                 captures.push(HirGenCapture {
                     binding,
                     name: fact.name,
                     ty,
-                    mutable,
+                    acquisition: fact.acquisition,
+                    access: fact.access,
+                    consumption: fact.consumption,
+                    is_send: fact.is_send,
+                    is_sync: fact.is_sync,
                 });
             } else {
                 self.diagnostics.push(HirDiagnostic::new(

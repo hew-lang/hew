@@ -48,6 +48,9 @@ impl Builder<'_, '_> {
         loan_floor: usize,
     ) -> Result<ValueId, SirLoweringError> {
         self.current_site = Some(expr.site);
+        if !self.pending_send_sites.is_empty() {
+            self.record_send_operand_at(&expr.span, value);
+        }
         if self.is_open()
             && matches!(
                 self.value_own_kind(value),

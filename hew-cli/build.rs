@@ -93,9 +93,9 @@ fn build_renderer(module_name: &str, source_path: &str, exports: &[(&str, &str)]
         .lower_host_program(&state.program, checked, &names)
         .expect("lower presentation renderer");
     let plan = semantic.physical_plan();
-    let target = hew_codegen_rs::physical::physical_target_for_inventory(&triple, plan.inventory())
-        .expect("presentation renderer target layout");
-    let physical = plan.lower(target).expect("physical renderer");
+    let scalars = hew_codegen_rs::physical::target_scalars_for_triple(&triple)
+        .expect("presentation renderer target scalars");
+    let physical = plan.lower_for_target(&scalars).expect("physical renderer");
     let selections: Vec<_> = declarations
         .iter()
         .zip(exports)

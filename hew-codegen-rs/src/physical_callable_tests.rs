@@ -149,11 +149,13 @@ fn vector_environment() -> PhysicalModule {
         ret: Box::new(ResolvedTy::Unit),
         captures: vec![field.ty.clone(), field.ty.clone()],
     };
-    let ctx = Context::create();
-    let data = TargetData::create(&physical.target.data_layout);
+    let scalars = target_scalars_for_triple(&physical.target.triple).unwrap();
     let field_layout = physical.target.layout(&field.ty).unwrap().clone();
-    let layout =
-        callable_environment_layout(&ctx, &data, vec![field_layout.clone(), field_layout]).unwrap();
+    let layout = hew_mir::physical::callable_environment_layout(
+        &scalars,
+        vec![field_layout.clone(), field_layout],
+    )
+    .unwrap();
     physical
         .target
         .insert_environment_layout(ty.clone(), layout);
@@ -428,11 +430,9 @@ fn failed_nested_callable_clone_rolls_back_completed_fields_and_preserves_output
         unreachable!()
     };
     captures[1] = nested;
-    let ctx = Context::create();
-    let data = TargetData::create(&physical.target.data_layout);
-    let layout = callable_environment_layout(
-        &ctx,
-        &data,
+    let scalars = target_scalars_for_triple(&physical.target.triple).unwrap();
+    let layout = hew_mir::physical::callable_environment_layout(
+        &scalars,
         env.fields
             .iter()
             .map(|field| physical.target.layout(&field.ty).unwrap().clone())

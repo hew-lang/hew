@@ -401,15 +401,12 @@ fn lower_session_to_physical(
         ));
     }
     let plan = output.physical_plan();
-    let physical_target = hew_codegen_rs::physical::physical_target_for_inventory(
-        &target.linker_triple(),
-        plan.inventory(),
-    )
-    .map_err(|error| {
-        diagnostic::render_codegen_emit_error(&error, None);
-        diagnostic::codegen_channel(&error)
-    })?;
-    plan.lower(physical_target).map_err(|error| {
+    let scalars = hew_codegen_rs::physical::target_scalars_for_triple(&target.linker_triple())
+        .map_err(|error| {
+            diagnostic::render_codegen_emit_error(&error, None);
+            diagnostic::codegen_channel(&error)
+        })?;
+    plan.lower_for_target(&scalars).map_err(|error| {
         emit_semantic_error(
             "E_PHYSICAL_LOWERING",
             &error.to_string(),

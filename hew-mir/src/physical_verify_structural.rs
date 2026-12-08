@@ -621,16 +621,7 @@ pub(crate) fn verify_variant_glue(
             glue.id.0
         )));
     };
-    let expected_tag_bits = match glue.variants.len() {
-        0..=256 => 8,
-        257..=65_536 => 16,
-        count => {
-            return Err(PhysicalError::new(format!(
-                "physical variant glue {} has unsupported case count {count}",
-                glue.id.0
-            )));
-        }
-    };
+    let expected_tag_bits = super::variant_tag_bits(glue.variants.len(), &glue.ty)?;
     if object_fields.len() != 2
         || object_fields[0].repr
             != (PhysicalRepr::Integer {

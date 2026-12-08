@@ -63,24 +63,26 @@ fn exercise_on_compiler_stack(source: &str, strict_codegen: bool) {
         }
     };
     let triple = hew_codegen_rs::native_emission_triple();
-    let inventory = hew_mir::physical::physical_type_inventory(&output.semantics().module);
-    let target = match hew_codegen_rs::physical::physical_target_for_inventory(&triple, &inventory)
-    {
-        Ok(target) => target,
+    let scalars = match hew_codegen_rs::physical::target_scalars_for_triple(&triple) {
+        Ok(scalars) => scalars,
         Err(error) => {
             assert!(
                 !strict_codegen,
-                "generated program has no physical target: {error}"
+                "generated program has no target scalars: {error}"
             );
             return;
         }
     };
-    // Source rejection has already happened at the frontend, semantic
-    // lowering and target-selection boundaries above. Once those admit a
-    // program, physical lowering and its storage/CFG verifier must succeed.
-    let physical = output
-        .lower_physical(target)
-        .unwrap_or_else(|error| panic!("physical lowering rejected admitted code: {error}"));
+    let physical = match output.physical_plan().lower_for_target(&scalars) {
+        Ok(physical) => physical,
+        Err(error) => {
+            assert!(
+                !strict_codegen,
+                "physical lowering rejected admitted code: {error}"
+            );
+            return;
+        }
+    };
     let result = hew_codegen_rs::validate_physical_codegen(&physical, "hew_fuzz_codegen");
     match result {
         Ok(()) => {}

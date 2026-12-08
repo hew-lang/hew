@@ -100,19 +100,26 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::path::Path;
 
+#[cfg(test)]
 use hew_mir::physical::{
-    BlockId, CallableId, OwnKind, PhysicalAggregateDescriptor, PhysicalAggregateGlue,
-    PhysicalAggregateId, PhysicalCleanup, PhysicalMapId, PhysicalMapOp, PhysicalResourceDescriptor,
-    PhysicalSetId, PhysicalSetOp, PhysicalTypeInventory, PhysicalValueRecipe, PhysicalVariantArm,
-    PhysicalVariantDescriptor, PhysicalVariantGlue, PhysicalVariantId, PhysicalVariantLayout,
-    PhysicalVectorGlue, PhysicalVectorId, PhysicalVectorOp, TrapKind,
+    realize_target_for_inventory, realize_target_for_triple, realize_target_for_types,
+    PhysicalTypeInventory,
 };
+use hew_mir::physical::{
+    BlockId, CallableId, OwnKind, PhysicalAggregateGlue, PhysicalAggregateId, PhysicalCleanup,
+    PhysicalMapId, PhysicalMapOp, PhysicalSetId, PhysicalSetOp, PhysicalValueRecipe,
+    PhysicalVariantArm, PhysicalVariantGlue, PhysicalVariantId, PhysicalVariantLayout,
+    PhysicalVectorGlue, PhysicalVectorId, PhysicalVectorOp, TargetScalarLayout, TargetScalars,
+    TrapKind,
+};
+#[cfg(test)]
+use hew_mir::PhysicalTarget;
 use hew_mir::{
     ArgumentTransfer, CloneAction, DestroyAction, ParamCarrier, PhysicalArguments, PhysicalBlock,
     PhysicalCallable, PhysicalCheckedFailure, PhysicalConst, PhysicalEdge, PhysicalFunction,
     PhysicalLayout, PhysicalModule, PhysicalOp, PhysicalRepr, PhysicalRuntimeAction,
-    PhysicalRuntimeCarrier, PhysicalStorage, PhysicalTarget, PhysicalTerminator, ReturnTransfer,
-    StorageId, VerifiedPhysicalModule,
+    PhysicalRuntimeCarrier, PhysicalStorage, PhysicalTerminator, ReturnTransfer, StorageId,
+    VerifiedPhysicalModule,
 };
 use hew_parser::ast::{BinaryOp, UnaryOp};
 use hew_runtime::internal::types::{
@@ -123,7 +130,7 @@ use hew_runtime::internal::types::{
 use hew_runtime::turn_wait::HewTurnWait;
 use hew_runtime::vec::HewTypeOwnershipKind;
 use hew_types::runtime_call::{
-    collection_type_arguments, FloatMethodOp, IntArithKind, IntBitOp, IntMethodWidth, MathIntrinsic,
+    FloatMethodOp, IntArithKind, IntBitOp, IntMethodWidth, MathIntrinsic,
 };
 use hew_types::{
     EntryExitAction, EntryIntegerType, ResolvedTy, RuntimeCallFamily, ValueCapability,
@@ -170,63 +177,17 @@ pub struct PhysicalEmitOptions<'a> {
     pub debug_script_dir: Option<std::path::PathBuf>,
 }
 
-/// Resolve primitive physical layouts from the exact LLVM target machine.
+/// Query LLVM `TargetData` for primitive scalar sizes and alignments only.
+///
+/// All Hew physical representation decisions (tag widths, payload carriers,
+/// case limits, environment masks, aggregate/tuple structs) live in `hew-mir`
+/// as pure functions of shapes and the returned [`TargetScalars`].
 ///
 /// # Errors
 ///
-/// Returns a target setup error when LLVM cannot create a machine for the
-/// triple, or a fail-closed error when a measured layout cannot fit the
-/// physical model.
-pub fn physical_target_for_triple(triple: &str) -> Result<PhysicalTarget, CodegenError> {
-    physical_target_for_types(triple, std::iter::empty::<&ResolvedTy>())
-}
-
-/// Resolve physical layouts for primitives and the concrete SIR type inventory
-/// using the exact LLVM target machine.
-///
-/// # Errors
-///
-/// Returns a target setup error or a fail-closed error when any demanded type
-/// has no admitted physical representation.
-pub fn physical_target_for_types<'a>(
-    triple: &str,
-    types: impl IntoIterator<Item = &'a ResolvedTy>,
-) -> Result<PhysicalTarget, CodegenError> {
-    physical_target_for_parts(
-        triple,
-        types,
-        std::iter::empty(),
-        std::iter::empty(),
-        std::iter::empty(),
-    )
-}
-
-/// Resolve the exact target layouts for one demanded physical type inventory.
-///
-/// # Errors
-///
-/// Returns a target setup error or refuses a demanded aggregate whose exact
-/// descriptor cannot be realized recursively for the selected target.
-pub fn physical_target_for_inventory(
-    triple: &str,
-    inventory: &PhysicalTypeInventory,
-) -> Result<PhysicalTarget, CodegenError> {
-    physical_target_for_parts(
-        triple,
-        inventory.types(),
-        inventory.aggregates(),
-        inventory.variants(),
-        inventory.resources(),
-    )
-}
-
-fn physical_target_for_parts<'a>(
-    triple: &str,
-    types: impl IntoIterator<Item = &'a ResolvedTy>,
-    aggregates: impl IntoIterator<Item = &'a PhysicalAggregateDescriptor>,
-    variants: impl IntoIterator<Item = &'a PhysicalVariantDescriptor>,
-    resources: impl IntoIterator<Item = &'a PhysicalResourceDescriptor>,
-) -> Result<PhysicalTarget, CodegenError> {
+/// Returns a target setup error when LLVM cannot create a machine for `triple`,
+/// or a fail-closed error when LLVM reports invalid primitive scalar metrics.
+pub fn target_scalars_for_triple(triple: &str) -> Result<TargetScalars, CodegenError> {
     let machine = crate::llvm::target_machine_for_triple_with_opt_level(triple, OptLevel::O0)?;
     let data = machine.get_target_data();
     let data_layout = data
@@ -234,304 +195,73 @@ fn physical_target_for_parts<'a>(
         .as_str()
         .to_string_lossy()
         .into_owned();
-    let mut target = PhysicalTarget::new(triple, data_layout);
     let ctx = Context::create();
-    let aggregate_fields = aggregates
-        .into_iter()
-        .map(|aggregate| (aggregate.ty.clone(), aggregate.fields.clone()))
-        .collect::<BTreeMap<_, _>>();
-    let variant_shapes = variants
-        .into_iter()
-        .map(|variant| (variant.ty.clone(), variant.clone()))
-        .collect::<BTreeMap<_, _>>();
-    for resource in resources {
-        let repr = match resource
-            .release
-            .carrier()
-            .map_err(CodegenError::FailClosed)?
-        {
-            hew_mir::physical::ResourceCarrier::Pointer => PhysicalRepr::Pointer,
-            hew_mir::physical::ResourceCarrier::I32 => PhysicalRepr::Integer { bits: 32 },
-            // A record resource carries its own fields; the ordinary
-            // aggregate walk below realizes its layout.
-            hew_mir::physical::ResourceCarrier::Record => continue,
-        };
-        let (size, align) = measure_layout(&data, llvm_type(&ctx, &repr)?);
-        target.insert_layout(resource.ty.clone(), PhysicalLayout { size, align, repr });
-    }
-    let mut visiting = BTreeSet::new();
-    for ty in primitive_types() {
-        realize_layout(
-            &ctx,
-            &data,
-            &mut target,
-            &ty,
-            &aggregate_fields,
-            &variant_shapes,
-            &mut visiting,
-        )?;
-    }
-    for ty in types {
-        realize_layout(
-            &ctx,
-            &data,
-            &mut target,
-            ty,
-            &aggregate_fields,
-            &variant_shapes,
-            &mut visiting,
-        )?;
-    }
-    Ok(target)
+    let ptr_ty = ctx.ptr_type(AddressSpace::default());
+    let pointer = TargetScalarLayout {
+        size: data.get_abi_size(&ptr_ty),
+        align: data.get_abi_alignment(&ptr_ty),
+    };
+    let int_scalar = |bits: u32| -> CodegenResult<TargetScalarLayout> {
+        let width = NonZeroU32::new(bits)
+            .ok_or_else(|| CodegenError::FailClosed("zero-width physical integer".into()))?;
+        let ty = ctx
+            .custom_width_int_type(width)
+            .map_err(|error| CodegenError::FailClosed(error.into()))?;
+        Ok(TargetScalarLayout {
+            size: data.get_abi_size(&ty),
+            align: data.get_abi_alignment(&ty),
+        })
+    };
+    let f32_ty = ctx.f32_type();
+    let f64_ty = ctx.f64_type();
+    let scalars = TargetScalars {
+        triple: triple.to_owned(),
+        data_layout,
+        pointer,
+        i8: int_scalar(8)?,
+        i16: int_scalar(16)?,
+        i32: int_scalar(32)?,
+        i64: int_scalar(64)?,
+        i128: Some(int_scalar(128)?),
+        f32: TargetScalarLayout {
+            size: data.get_abi_size(&f32_ty),
+            align: data.get_abi_alignment(&f32_ty),
+        },
+        f64: TargetScalarLayout {
+            size: data.get_abi_size(&f64_ty),
+            align: data.get_abi_alignment(&f64_ty),
+        },
+    };
+    scalars
+        .validate()
+        .map_err(|error| CodegenError::FailClosed(error.to_string()))?;
+    Ok(scalars)
 }
 
-fn realize_layout(
-    ctx: &Context,
-    data: &TargetData,
-    target: &mut PhysicalTarget,
-    ty: &ResolvedTy,
-    aggregate_fields: &BTreeMap<ResolvedTy, Vec<ResolvedTy>>,
-    variant_shapes: &BTreeMap<ResolvedTy, PhysicalVariantDescriptor>,
-    visiting: &mut BTreeSet<ResolvedTy>,
-) -> CodegenResult<()> {
-    if target.layout(ty).is_some() {
-        return Ok(());
-    }
-    if !visiting.insert(ty.clone()) {
-        return Err(CodegenError::FailClosed(format!(
-            "physical aggregate `{}` contains itself by value",
-            ty.user_facing()
-        )));
-    }
-    if let ResolvedTy::Array(element, length) = ty {
-        realize_layout(
-            ctx,
-            data,
-            target,
-            element,
-            aggregate_fields,
-            variant_shapes,
-            visiting,
-        )?;
-        let element = target
-            .layout(element)
-            .ok_or_else(|| CodegenError::FailClosed("array element has no target layout".into()))?;
-        hew_mir::physical::validate_array_allocation(
-            *length,
-            element,
-            u64::from(data.get_pointer_byte_size(None)),
-        )
-        .map_err(|error| {
-            CodegenError::FailClosed(format!("{}: {}", ty.user_facing(), error.message))
-        })?;
-    }
-    let captures = match ty.callable_body() {
-        ResolvedTy::Closure { captures, .. } => Some(captures.as_slice()),
-        ResolvedTy::Function { .. } => Some([].as_slice()),
-        _ => None,
-    };
-    if let Some(captures) = captures {
-        for capture in captures {
-            realize_layout(
-                ctx,
-                data,
-                target,
-                capture,
-                aggregate_fields,
-                variant_shapes,
-                visiting,
-            )?;
-        }
-        let fields = captures
-            .iter()
-            .map(|ty| {
-                target.layout(ty).cloned().ok_or_else(|| {
-                    CodegenError::FailClosed("capture lacks its target layout".into())
-                })
-            })
-            .collect::<CodegenResult<Vec<_>>>()?;
-        let environment = callable_environment_layout(ctx, data, fields)?;
-        target.insert_environment_layout(ty.clone(), environment);
-    }
-    if let Some(shape) = variant_shapes.get(ty) {
-        // An indirect enum value is a pointer to its heap node, so the value
-        // layout lands before the node fields: a recursive occurrence finds
-        // it and terminates, and nothing behind the box is by-value containment.
-        let mut node_visiting = BTreeSet::new();
-        let field_visiting = if shape.is_indirect {
-            let (size, align) = measure_layout(data, llvm_type(ctx, &PhysicalRepr::Pointer)?);
-            target.insert_layout(
-                ty.clone(),
-                PhysicalLayout {
-                    size,
-                    align,
-                    repr: PhysicalRepr::Pointer,
-                },
-            );
-            &mut node_visiting
-        } else {
-            &mut *visiting
-        };
-        let mut variant_layouts = Vec::with_capacity(shape.variants.len());
-        for fields in &shape.variants {
-            let mut layouts = Vec::with_capacity(fields.len());
-            for field in fields {
-                realize_layout(
-                    ctx,
-                    data,
-                    target,
-                    field,
-                    aggregate_fields,
-                    variant_shapes,
-                    field_visiting,
-                )?;
-                layouts.push(target.layout(field).cloned().ok_or_else(|| {
-                    CodegenError::FailClosed(format!(
-                        "physical target did not realize variant field `{}`",
-                        field.user_facing()
-                    ))
-                })?);
-            }
-            let repr = PhysicalRepr::Struct(layouts);
-            let (size, align) = measure_layout(data, llvm_type(ctx, &repr)?);
-            variant_layouts.push(PhysicalLayout { size, align, repr });
-        }
-        let payload_size = variant_layouts
-            .iter()
-            .map(|layout| layout.size)
-            .max()
-            .unwrap_or(0)
-            .max(1);
-        let payload_align = variant_layouts
-            .iter()
-            .map(|layout| layout.align)
-            .max()
-            .unwrap_or(1)
-            .max(1);
-        let payload_bits = u16::try_from(payload_align.checked_mul(8).ok_or_else(|| {
-            CodegenError::FailClosed("physical variant payload alignment overflow".into())
-        })?)
-        .map_err(|_| {
-            CodegenError::FailClosed("physical variant payload alignment exceeds u16".into())
-        })?;
-        let payload_element = integer_layout(ctx, data, payload_bits)?;
-        if payload_element.size != u64::from(payload_align)
-            || payload_element.align != payload_align
-        {
-            return Err(CodegenError::FailClosed(format!(
-                "target cannot realize variant payload alignment {payload_align} with an exact integer carrier"
-            )));
-        }
-        let payload_len =
-            u32::try_from(payload_size.div_ceil(u64::from(payload_align))).map_err(|_| {
-                CodegenError::FailClosed("physical variant payload exceeds u32 elements".into())
-            })?;
-        let payload_repr = PhysicalRepr::Array {
-            element: Box::new(payload_element),
-            len: payload_len,
-        };
-        let (realized_payload_size, realized_payload_align) =
-            measure_layout(data, llvm_type(ctx, &payload_repr)?);
-        if realized_payload_size < payload_size || realized_payload_align != payload_align {
-            return Err(CodegenError::FailClosed(
-                "target variant payload carrier disagrees with its required size or alignment"
-                    .into(),
-            ));
-        }
-        let payload_layout = PhysicalLayout {
-            size: realized_payload_size,
-            align: realized_payload_align,
-            repr: payload_repr,
-        };
-        let tag_bits = match shape.variants.len() {
-            0..=256 => 8,
-            257..=65_536 => 16,
-            count => {
-                return Err(CodegenError::FailClosed(format!(
-                    "physical variant `{}` has unsupported case count {count}",
-                    ty.user_facing()
-                )));
-            }
-        };
-        let tag_layout = integer_layout(ctx, data, tag_bits)?;
-        let repr = PhysicalRepr::Struct(vec![tag_layout, payload_layout]);
-        let (size, align) = measure_layout(data, llvm_type(ctx, &repr)?);
-        let object = PhysicalLayout { size, align, repr };
-        if !shape.is_indirect {
-            target.insert_layout(ty.clone(), object.clone());
-        }
-        target.insert_variant_layout(PhysicalVariantLayout {
-            ty: ty.clone(),
-            is_indirect: shape.is_indirect,
-            object,
-            variants: variant_layouts,
-        });
-        visiting.remove(ty);
-        return Ok(());
-    }
-    let fields = match ty {
-        ResolvedTy::Tuple(fields) => Some(fields.as_slice()),
-        _ => aggregate_fields.get(ty).map(Vec::as_slice),
-    };
-    let repr = if let Some(fields) = fields {
-        let mut layouts = Vec::with_capacity(fields.len());
-        for field in fields {
-            realize_layout(
-                ctx,
-                data,
-                target,
-                field,
-                aggregate_fields,
-                variant_shapes,
-                visiting,
-            )?;
-            layouts.push(target.layout(field).cloned().ok_or_else(|| {
-                CodegenError::FailClosed(format!(
-                    "physical target did not realize aggregate field `{}`",
-                    field.user_facing()
-                ))
-            })?);
-        }
-        PhysicalRepr::Struct(layouts)
-    } else {
-        primitive_repr(ctx, data, ty)?
-    };
-    let llvm_ty = llvm_type(ctx, &repr)?;
-    let (size, align) = measure_layout(data, llvm_ty);
-    target.insert_layout(ty.clone(), PhysicalLayout { size, align, repr });
-    visiting.remove(ty);
-    Ok(())
+#[cfg(test)]
+pub fn physical_target_for_triple(triple: &str) -> Result<PhysicalTarget, CodegenError> {
+    let scalars = target_scalars_for_triple(triple)?;
+    realize_target_for_triple(&scalars).map_err(|error| CodegenError::FailClosed(error.to_string()))
 }
 
-/// Mask bits track logical capture initialization, including zero-sized values.
-/// LLVM lays out the mask array and aligned fields as a single native struct.
-fn callable_environment_layout(
-    ctx: &Context,
-    target: &TargetData,
-    fields: Vec<PhysicalLayout>,
-) -> CodegenResult<PhysicalLayout> {
-    let repr = if fields.is_empty() {
-        PhysicalRepr::Unit
-    } else {
-        let mask_len = u32::try_from(fields.len().div_ceil(8)).map_err(|_| {
-            CodegenError::FailClosed("capture initialization mask exceeds u32 bytes".into())
-        })?;
-        let mask_repr = PhysicalRepr::Array {
-            element: Box::new(integer_layout(ctx, target, 8)?),
-            len: mask_len,
-        };
-        let (size, align) = measure_layout(target, llvm_type(ctx, &mask_repr)?);
-        let mut storage = Vec::with_capacity(fields.len() + 1);
-        storage.push(PhysicalLayout {
-            size,
-            align,
-            repr: mask_repr,
-        });
-        storage.extend(fields);
-        PhysicalRepr::Struct(storage)
-    };
-    let (size, align) = measure_layout(target, llvm_type(ctx, &repr)?);
-    Ok(PhysicalLayout { size, align, repr })
+#[cfg(test)]
+pub fn physical_target_for_types<'a>(
+    triple: &str,
+    types: impl IntoIterator<Item = &'a ResolvedTy>,
+) -> Result<PhysicalTarget, CodegenError> {
+    let scalars = target_scalars_for_triple(triple)?;
+    realize_target_for_types(&scalars, types)
+        .map_err(|error| CodegenError::FailClosed(error.to_string()))
+}
+
+#[cfg(test)]
+pub fn physical_target_for_inventory(
+    triple: &str,
+    inventory: &PhysicalTypeInventory,
+) -> Result<PhysicalTarget, CodegenError> {
+    let scalars = target_scalars_for_triple(triple)?;
+    realize_target_for_inventory(&scalars, inventory)
+        .map_err(|error| CodegenError::FailClosed(error.to_string()))
 }
 
 /// Emit one native object and, when requested, diagnostic LLVM IR from
@@ -769,151 +499,6 @@ fn emit_physical_to_paths(
     Ok(())
 }
 
-fn primitive_types() -> Vec<ResolvedTy> {
-    vec![
-        ResolvedTy::I8,
-        ResolvedTy::I16,
-        ResolvedTy::I32,
-        ResolvedTy::I64,
-        ResolvedTy::U8,
-        ResolvedTy::U16,
-        ResolvedTy::U32,
-        ResolvedTy::U64,
-        ResolvedTy::Isize,
-        ResolvedTy::Usize,
-        ResolvedTy::F32,
-        ResolvedTy::F64,
-        ResolvedTy::Bool,
-        ResolvedTy::Char,
-        ResolvedTy::String,
-        ResolvedTy::Bytes,
-        ResolvedTy::CancellationToken,
-        ResolvedTy::Duration,
-        ResolvedTy::Unit,
-        ResolvedTy::Never,
-    ]
-}
-
-fn primitive_repr(
-    ctx: &Context,
-    target: &TargetData,
-    ty: &ResolvedTy,
-) -> CodegenResult<PhysicalRepr> {
-    let pointer_bits = u16::try_from(target.get_pointer_byte_size(None) * 8).map_err(|_| {
-        CodegenError::FailClosed("target pointer width does not fit physical representation".into())
-    })?;
-    Ok(match ty {
-        ResolvedTy::I8 | ResolvedTy::U8 | ResolvedTy::Bool => PhysicalRepr::Integer { bits: 8 },
-        ResolvedTy::I16 | ResolvedTy::U16 => PhysicalRepr::Integer { bits: 16 },
-        ResolvedTy::I32 | ResolvedTy::U32 | ResolvedTy::Char => PhysicalRepr::Integer { bits: 32 },
-        ResolvedTy::I64 | ResolvedTy::U64 | ResolvedTy::Duration => {
-            PhysicalRepr::Integer { bits: 64 }
-        }
-        ResolvedTy::Isize | ResolvedTy::Usize => PhysicalRepr::Integer { bits: pointer_bits },
-        ResolvedTy::F32 => PhysicalRepr::Float { bits: 32 },
-        ResolvedTy::F64 => PhysicalRepr::Float { bits: 64 },
-        ResolvedTy::Borrow { .. }
-        | ResolvedTy::String
-        | ResolvedTy::CancellationToken
-        | ResolvedTy::Array(_, _) => PhysicalRepr::Pointer,
-        // A trait object is the runtime's two-word `HewTraitObject`:
-        // the boxed value and its dispatch table.
-        ResolvedTy::GenericCallable { .. }
-        | ResolvedTy::Function { .. }
-        | ResolvedTy::Closure { .. }
-        | ResolvedTy::TraitObject { .. } => PhysicalRepr::Struct(vec![
-            pointer_layout(ctx, target)?,
-            pointer_layout(ctx, target)?,
-        ]),
-        // A lambda actor's handle addresses an ordinary actor; only its
-        // spelling differs, because it names no source nominal.
-        actor
-            if actor.is_actor()
-                || actor.is_builtin(hew_types::BuiltinType::ActorHandle)
-                || actor.is_builtin(hew_types::BuiltinType::ActorFn) =>
-        {
-            PhysicalRepr::Integer { bits: pointer_bits }
-        }
-        node if node.is_builtin(hew_types::BuiltinType::NodeId) => PhysicalRepr::Struct(vec![
-            integer_layout(ctx, target, 64)?,
-            integer_layout(ctx, target, 64)?,
-        ]),
-        location if location.is_builtin(hew_types::BuiltinType::Location) => {
-            // Matches `HewLocation`: the NodeId words are
-            // flattened; target identity, session and target kind follow.
-            PhysicalRepr::Struct(vec![
-                integer_layout(ctx, target, 64)?,
-                integer_layout(ctx, target, 64)?,
-                integer_layout(ctx, target, 64)?,
-                integer_layout(ctx, target, 32)?,
-                integer_layout(ctx, target, 32)?,
-            ])
-        }
-        // A pool view addresses its members the same way a role addresses one
-        // child: the owning supervisor and the first of the pool's consecutive
-        // slots, with the immutable extent evaluated at construction.
-        pool if pool.is_builtin(hew_types::BuiltinType::SupervisorPool) => {
-            PhysicalRepr::Struct(vec![
-                integer_layout(ctx, target, pointer_bits)?,
-                integer_layout(ctx, target, 32)?,
-                integer_layout(ctx, target, 64)?,
-            ])
-        }
-        // A strong handle is the payload pointer and a weak handle the
-        // allocation header pointer; both are one machine pointer.
-        shared if hew_types::runtime_call::shared_handle_payload(shared).is_some() => {
-            PhysicalRepr::Pointer
-        }
-        collection if collection_type_arguments(collection).is_some() => PhysicalRepr::Pointer,
-        encoding if hew_mir::physical::encoding_format(encoding).is_some() => PhysicalRepr::Pointer,
-        ResolvedTy::Bytes => PhysicalRepr::Struct(vec![
-            pointer_layout(ctx, target)?,
-            integer_layout(ctx, target, 32)?,
-            integer_layout(ctx, target, 32)?,
-        ]),
-        // Uninhabited outputs still need empty storage metadata in containers
-        // such as Generator<Never, T> and Option<Never>. This does not create
-        // a value or a returning call edge for the semantic Never type.
-        ResolvedTy::Unit | ResolvedTy::Never => PhysicalRepr::Unit,
-        ResolvedTy::Pointer { .. } => PhysicalRepr::Pointer,
-        // An `#[opaque]` nominal with no resource descriptor is a bit-copied
-        // FFI id of pointer width; its lifecycle belongs to whatever owns it.
-        ResolvedTy::Named {
-            head: hew_types::TypeHead::Nominal(_) | hew_types::TypeHead::Param(_),
-            is_opaque: true,
-            ..
-        } => PhysicalRepr::Pointer,
-        other => {
-            return Err(CodegenError::FailClosed(format!(
-                "physical target resolver does not support `{}`",
-                other.user_facing()
-            )));
-        }
-    })
-}
-
-fn pointer_layout(ctx: &Context, target: &TargetData) -> CodegenResult<PhysicalLayout> {
-    let ty = ctx.ptr_type(AddressSpace::default());
-    Ok(PhysicalLayout {
-        size: target.get_abi_size(&ty),
-        align: target.get_abi_alignment(&ty),
-        repr: PhysicalRepr::Pointer,
-    })
-}
-
-fn integer_layout(ctx: &Context, target: &TargetData, bits: u16) -> CodegenResult<PhysicalLayout> {
-    let width = NonZeroU32::new(u32::from(bits))
-        .ok_or_else(|| CodegenError::FailClosed("zero-width physical integer".into()))?;
-    let ty = ctx
-        .custom_width_int_type(width)
-        .map_err(|error| CodegenError::FailClosed(error.into()))?;
-    Ok(PhysicalLayout {
-        size: target.get_abi_size(&ty),
-        align: target.get_abi_alignment(&ty),
-        repr: PhysicalRepr::Integer { bits },
-    })
-}
-
 fn measure_layout(target: &TargetData, ty: BasicTypeEnum<'_>) -> (u64, u32) {
     match ty {
         BasicTypeEnum::ArrayType(ty) => (target.get_abi_size(&ty), target.get_abi_alignment(&ty)),
@@ -1094,20 +679,20 @@ mod abi_tests {
 
     fn builtin_struct_mirror<'ctx>(
         ctx: &'ctx Context,
-        target: &TargetData,
+        scalars: &TargetScalars,
         ty: &ResolvedTy,
     ) -> inkwell::types::StructType<'ctx> {
-        let repr = primitive_repr(ctx, target, ty).unwrap();
-        llvm_type(ctx, &repr).unwrap().into_struct_type()
+        let layout = hew_mir::physical::primitive_layout(scalars, ty).unwrap();
+        llvm_type(ctx, &layout.repr).unwrap().into_struct_type()
     }
 
     #[test]
     fn node_id_matches_the_runtime_c_abi() {
         let ctx = Context::create();
-        let target = host_target_data();
+        let scalars = target_scalars_for_triple(&native_emission_triple()).unwrap();
         let mirror = builtin_struct_mirror(
             &ctx,
-            &target,
+            &scalars,
             &ResolvedTy::Named {
                 head: hew_types::TypeHead::Builtin(hew_types::BuiltinType::NodeId),
                 args: Vec::new(),
@@ -1146,10 +731,10 @@ mod abi_tests {
     #[test]
     fn location_matches_the_runtime_c_abi() {
         let ctx = Context::create();
-        let target = host_target_data();
+        let scalars = target_scalars_for_triple(&native_emission_triple()).unwrap();
         let mirror = builtin_struct_mirror(
             &ctx,
-            &target,
+            &scalars,
             &ResolvedTy::Named {
                 head: hew_types::TypeHead::Builtin(hew_types::BuiltinType::Location),
                 args: Vec::new(),
@@ -1201,10 +786,10 @@ mod abi_tests {
     #[test]
     fn trait_object_matches_the_runtime_c_abi() {
         let ctx = Context::create();
-        let target = host_target_data();
+        let scalars = target_scalars_for_triple(&native_emission_triple()).unwrap();
         let mirror = builtin_struct_mirror(
             &ctx,
-            &target,
+            &scalars,
             &ResolvedTy::TraitObject { traits: Vec::new() },
         );
         let fields = [

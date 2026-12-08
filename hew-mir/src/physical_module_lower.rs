@@ -59,6 +59,20 @@ impl<'a> PhysicalPlan<'a> {
     pub fn lower(self, target: PhysicalTarget) -> Result<VerifiedPhysicalModule, PhysicalError> {
         lower_physical_with_inventory(&self.checked, &self.inventory, target, self.sources)
     }
+
+    /// Realize target representations from primitive target scalars and lower
+    /// this plan to verified physical MIR.
+    ///
+    /// # Errors
+    /// Returns a representation, case-count, layout, ownership-realization, or
+    /// physical verification diagnostic.
+    pub fn lower_for_target(
+        self,
+        scalars: &super::TargetScalars,
+    ) -> Result<VerifiedPhysicalModule, PhysicalError> {
+        let target = super::realize_target_for_inventory(scalars, &self.inventory)?;
+        self.lower(target)
+    }
 }
 
 /// Lower raw ownership SIR into the sole target-realized MIR.

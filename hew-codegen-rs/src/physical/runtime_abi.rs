@@ -13,6 +13,27 @@ use generated::FUNCTIONS;
 pub(super) use hew_mir::physical::c_records::*;
 use hew_mir::physical::CRecord;
 
+// Parameter and return attributes that affect how LLVM passes values across
+// a call boundary. Other attributes can describe properties of those values.
+const ABI_ATTRIBUTES: &[&str] = &[
+    "sret",
+    "byval",
+    "byref",
+    "inalloca",
+    "preallocated",
+    "inreg",
+    "nest",
+    "swiftself",
+    "swifterror",
+    "swiftasync",
+    "signext",
+    "zeroext",
+    "noext",
+    "align",
+    "alignstack",
+    "noundef",
+];
+
 #[derive(Clone, Copy)]
 enum Abi {
     // Parameter carriers followed by the return carrier. Lower-case c/s
@@ -133,15 +154,12 @@ impl Signature<'_> {
         [("nounwind", self.nounwind), ("noreturn", self.noreturn)]
     }
 
-    fn check(&self, function: FunctionValue<'_>, widen: &[Option<Widen>]) -> CodegenResult<()> {
-        if function.get_type() != self.ty
-            || widen != self.widen
-            || function.get_call_conventions() != 0
-        {
+    fn check(&self, function: FunctionValue<'_>) -> CodegenResult<()> {
+        if function.get_type() != self.ty || function.get_call_conventions() != 0 {
             let name = function.get_name().to_string_lossy();
             return Err(CodegenError::FailClosed(format!(
-                "runtime import `{name}` has LLVM type {} and widening {widen:?}; target C ABI requires {} and {:?}",
-                function.get_type(), self.ty, self.widen,
+                "runtime import `{name}` has LLVM type {} and calling convention {}; target C ABI requires {} with the C calling convention",
+                function.get_type(), function.get_call_conventions(), self.ty,
             )));
         }
         Ok(())
@@ -177,15 +195,16 @@ pub(super) fn declare<'ctx>(
 
 /// Check the emitted LLVM imports even if a declaration bypassed the builder.
 pub(super) fn verify_imports<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) -> CodegenResult<()> {
+    let abi_attributes: Vec<_> = ABI_ATTRIBUTES
+        .iter()
+        .map(|&name| (name, Attribute::get_named_enum_kind_id(name)))
+        .collect();
     for function in module.get_functions() {
         let name = function.get_name().to_string_lossy();
         let Some(signature) = signature(ctx, module, &name)? else {
             continue;
         };
-        let widen: Vec<_> = (0..function.count_params())
-            .map(|index| c_abi::param_widening(function, index))
-            .collect();
-        signature.check(function, &widen)?;
+        signature.check(function)?;
         for (attribute, expected) in signature.flags() {
             let kind = Attribute::get_named_enum_kind_id(attribute);
             match (
@@ -206,21 +225,31 @@ pub(super) fn verify_imports<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) ->
             .ty
             .get_return_type()
             .is_some_and(|ret| ret.is_int_type() && ret.into_int_type().get_bit_width() == 1);
-        if c_abi::return_widening(function) != boolean.then_some(Widen::Zero) {
-            return Err(CodegenError::FailClosed(format!(
-                "runtime import `{name}` disagrees with target C return widening"
-            )));
-        }
-        if let Some((ty, align)) = signature.sret {
-            let attributes = c_export::memory_attributes(0, ctx, ty, "sret", align);
-            if attributes.iter().any(|(_, attribute)| {
-                !function
-                    .attributes(AttributeLoc::Param(0))
-                    .contains(attribute)
-            }) {
-                return Err(CodegenError::FailClosed(format!(
-                    "runtime import `{name}` disagrees with target C indirect result layout"
-                )));
+        let sret = signature.sret.map(|(ty, align)| {
+            c_export::memory_attributes(0, ctx, ty, "sret", align).map(|(_, attribute)| attribute)
+        });
+        let locations = (0..function.count_params())
+            .zip(signature.widen)
+            .map(|(index, widen)| (AttributeLoc::Param(index), widen))
+            .chain([(AttributeLoc::Return, boolean.then_some(Widen::Zero))]);
+        for (location, widen) in locations {
+            let indirect_result = sret
+                .as_slice()
+                .iter()
+                .flatten()
+                .copied()
+                .filter(|_| location == AttributeLoc::Param(0));
+            let expected = indirect_result.chain(widen.map(|kind| kind.attribute(function)));
+            for &(attribute, kind) in &abi_attributes {
+                if function.get_enum_attribute(location, kind)
+                    != expected
+                        .clone()
+                        .find(|attr| attr.get_enum_kind_id() == kind)
+                {
+                    return Err(CodegenError::FailClosed(format!(
+                        "runtime import `{name}` disagrees with target C ABI attribute `{attribute}` at {location:?}"
+                    )));
+                }
             }
         }
     }
@@ -503,5 +532,52 @@ mod tests {
             .unwrap()
             .to_string()
             .contains("does not export"));
+    }
+
+    #[test]
+    fn aarch64_rejects_an_indirect_caller_stamp_result() {
+        let ctx = Context::create();
+        let module = target_module(&ctx, "aarch64-unknown-linux-gnu");
+        let ptr = ctx.ptr_type(AddressSpace::default());
+        let function = module.add_function(
+            "hew_call_caller",
+            ctx.void_type().fn_type(&[ptr.into()], false),
+            None,
+        );
+        let record = ctx.struct_type(&[ctx.i64_type().into(); 3], false);
+        for (index, attribute) in c_export::memory_attributes(0, &ctx, record.into(), "sret", 8) {
+            function.add_attribute(AttributeLoc::Param(index), attribute);
+        }
+        module.verify().unwrap();
+        let error = verify_imports(&ctx, &module).unwrap_err().to_string();
+        assert!(
+            error.contains("hew_call_caller") && error.contains("`sret`"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn runtime_imports_reject_missing_and_unexpected_abi_attributes() {
+        let ctx = Context::create();
+        let wasi = target_module(&ctx, "wasm32-wasip1");
+        let timestamp = declare(&ctx, &wasi, "hew_timestamp_now").unwrap();
+        verify_imports(&ctx, &wasi).unwrap();
+        timestamp.remove_enum_attribute(
+            AttributeLoc::Param(0),
+            Attribute::get_named_enum_kind_id("sret"),
+        );
+        assert!(verify_imports(&ctx, &wasi)
+            .unwrap_err()
+            .to_string()
+            .contains("`sret`"));
+
+        let native = target_module(&ctx, "x86_64-unknown-linux-gnu");
+        let take = declare(&ctx, &native, "hew_semaphore_acquire_take").unwrap();
+        let kind = Attribute::get_named_enum_kind_id("inreg");
+        take.add_attribute(AttributeLoc::Return, ctx.create_enum_attribute(kind, 0));
+        assert!(verify_imports(&ctx, &native)
+            .unwrap_err()
+            .to_string()
+            .contains("`inreg`"));
     }
 }

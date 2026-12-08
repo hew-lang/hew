@@ -3679,10 +3679,9 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1827] = {
      "native", "stable", "not-applicable", "no-in-signature-extent",
      HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_gen_coro_destroy",
-     "{\"native\": \"fn hew_gen_coro_destroy( *mut c_void)\", "
-     "\"wasm32-wasip1\": \"fn hew_gen_coro_destroy( *mut c_void)\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
+     "{\"native\": \"fn hew_gen_coro_destroy( *mut c_void)\"}", "native",
+     "non-declarable", "not-applicable", "no-in-signature-extent",
+     HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_get_reply_channel",
      "{\"native\": \"fn hew_get_reply_channel() -> *mut c_void\", "
      "\"wasm32-wasip1\": \"fn hew_get_reply_channel() -> *mut c_void\"}",
@@ -6092,10 +6091,9 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1827] = {
      "native,wasm32-wasip1", "stable", "not-applicable", "not-applicable",
      HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_pid_set_local_node",
-     "{\"native\": \"fn hew_pid_set_local_node( u16)\", \"wasm32-wasip1\": "
-     "\"fn hew_pid_set_local_node( u16)\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "not-applicable", HEW_CABI_OWNERSHIP_UNMEASURED},
+     "{\"native\": \"fn hew_pid_set_local_node( u16)\"}", "native",
+     "non-declarable", "not-applicable", "not-applicable",
+     HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_pool_add",
      "{\"native\": \"fn hew_pool_add( *mut HewActorPool, u64) -> c_int\", "
      "\"wasm32-wasip1\": \"fn hew_pool_add( *mut HewActorPool, u64) -> "

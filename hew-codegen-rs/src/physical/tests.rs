@@ -1072,6 +1072,44 @@ fn owned_values_without_managed_backing_need_no_heap_acquisition() {
 }
 
 #[test]
+fn timed_semaphore_acquisition_emits_a_resumable_wait() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap();
+    let input = root.join("tests/vertical-slice/accept/semaphore_owned_waits.hew");
+    let frontend = hew_compile::run_file_frontend_to_typecheck(
+        input.to_str().unwrap(),
+        &hew_compile::FrontendOptions {
+            module_search_paths: Some(vec![root.to_path_buf()]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let checked = frontend.typecheck_result.tco.unwrap();
+    let hir = lower_program_host_target(&frontend.program, &checked, &ResolutionCtx);
+    assert!(hir.diagnostics.is_empty(), "{:?}", hir.diagnostics);
+    let semantic = hew_sir::lower_module(&hir.module, &checked).module;
+    let triple = native_emission_triple();
+    let inventory = hew_mir::physical::physical_type_inventory(&semantic);
+    let target = physical_target_for_inventory(&triple, &inventory).unwrap();
+    let physical = hew_mir::lower_physical_module(&semantic, target).unwrap();
+    let ctx = Context::create();
+    let machine =
+        crate::llvm::target_machine_for_triple_with_opt_level(&triple, OptLevel::O0).unwrap();
+    let module = build_module(&ctx, physical.module(), "semaphore_timeout", &machine).unwrap();
+    module.verify().unwrap();
+    let ir = module
+        .get_function("__hew_fn_std.semaphore.Semaphore::acquire_timeout$resume")
+        .expect("timed semaphore acquisition has a resumable body")
+        .to_string();
+    assert!(ir.contains("call ptr @hew_semaphore_acquire_new("));
+    assert!(ir.contains("call i32 @hew_semaphore_acquire_status("));
+    assert!(module
+        .get_function("hew_semaphore_acquire_timeout")
+        .is_none());
+}
+
+#[test]
 fn string_length_uses_the_widened_runtime_abi() {
     let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()

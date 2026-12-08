@@ -83,11 +83,18 @@ impl RuntimeCallFamily {
         let Self::Semaphore(operation) = self else {
             return false;
         };
+        let semantic_result = match (operation, result) {
+            (SemaphoreOp::AcquireTimeout, ResolvedTy::I32) => &ResolvedTy::Bool,
+            (SemaphoreOp::AcquireTimeout, _) => return false,
+            (SemaphoreOp::Acquire, result) => result,
+        };
         module == "std.semaphore"
             && declaration == format!("{module}.{}", operation.c_symbol())
             && symbol == operation.c_symbol()
             && consuming.len() == params.len()
             && consuming.iter().all(|consume| !consume)
-            && operation.contract().matches_signature(defs, params, result)
+            && operation
+                .contract()
+                .matches_signature(defs, params, semantic_result)
     }
 }

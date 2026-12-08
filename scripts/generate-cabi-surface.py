@@ -41,6 +41,7 @@ CLASSIFICATION_TIERS = (
 )
 TARGETS = ("native", "wasm32-wasip1")
 SOURCE_ENCODING = "utf-8"
+NO_MANGLE_ATTRIBUTES = {"no_mangle", "unsafe(no_mangle)"}
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -396,34 +397,69 @@ def classification() -> dict[str, str]:
 def function_source() -> dict[str, dict[str, dict[str, Any]]]:
     functions = {target: {} for target in TARGETS}
     sources = source_files()
+    outer_attr = r'#\[(?:[^\[\]"]|"(?:\\.|[^"\\])*"|\[[^\[\]]*\])*\]'
+    comment = r"(?>//[^\n]*|/\*.*?\*/)"
     direct_pattern = re.compile(
-        r"#\[(?:no_mangle|cfg_attr\((?P<export_cfg>[^,]+),\s*no_mangle\))\]"
-        r"(?:\s*(?:#\[[^\]]*(?:\([^)]*\))?[^\]]*\]|//[^\n]*))*"
-        r'\s*(?:pub\s+)?(?:const\s+)?(?:unsafe\s+)?extern\s+"(?P<abi>C(?:-unwind)?)"\s+fn\s+'
-        r"(?P<symbol>hew_\w+)",
+        rf"(?P<attrs>(?:{outer_attr}(?:\s|{comment})*)+)"
+        r'(?:pub\s+)?(?:const\s+)?(?:unsafe\s+)?extern\s+"(?P<abi>C(?:-unwind)?)"\s+'
+        r"(?P<fn>fn)\s+(?P<symbol>hew_\w+)",
         re.DOTALL,
     )
-    candidates: list[tuple[Path, str, int, str, str, str, str | None, bool]] = []
+    attribute_pattern = re.compile(rf"{comment}|(?P<attr>{outer_attr})", re.DOTALL)
+    candidates: list[tuple[Path, str, int, str, str, str, list[str], bool]] = []
     for path, source in sources:
         for match in direct_pattern.finditer(source):
-            signature, raw_signature = normalized_signature(
-                source, match.start() + match.group().rfind("fn ")
-            )
+            cfgs = []
+            exports = []
+            for attr in attribute_pattern.finditer(match.group("attrs")):
+                if attr.group("attr") is None:
+                    continue
+                body = attr.group()[2:-1].strip()
+                if body.startswith("cfg("):
+                    cfgs.append(body)
+                if body in NO_MANGLE_ATTRIBUTES:
+                    exports.append((attr.start(), None))
+                elif body.startswith("cfg_attr("):
+                    predicate, *attributes = cfg_arguments(body)
+                    if NO_MANGLE_ATTRIBUTES.intersection(attributes):
+                        exports.append((attr.start(), predicate))
+            if not exports:
+                continue
+            targets = [
+                target
+                for target in declaration_targets(path, source, match.start())
+                if all(evaluate_cfg(cfg, target == "wasm32-wasip1") for cfg in cfgs)
+                and any(
+                    predicate is None
+                    or evaluate_cfg(predicate, target == "wasm32-wasip1")
+                    for _, predicate in exports
+                )
+            ]
+            signature, raw_signature = normalized_signature(source, match.start("fn"))
             candidates.append(
                 (
                     path,
                     source,
-                    match.start(),
+                    match.start("attrs") + exports[0][0],
                     match.group("symbol"),
                     signature,
                     raw_signature,
-                    match.group("export_cfg"),
+                    targets,
                     match.group("abi") == "C-unwind",
                 )
             )
     for path, source, offset, symbol, signature, unwind in macro_signatures(sources):
         candidates.append(
-            (path, source, offset, symbol, signature, signature, None, unwind)
+            (
+                path,
+                source,
+                offset,
+                symbol,
+                signature,
+                signature,
+                declaration_targets(path, source, offset),
+                unwind,
+            )
         )
 
     for (
@@ -433,16 +469,12 @@ def function_source() -> dict[str, dict[str, dict[str, Any]]]:
         symbol,
         signature,
         raw_signature,
-        export_cfg,
+        targets,
         unwind,
     ) in candidates:
         source_location = f"{path.relative_to(ROOT)}:{line_at(source, offset)}"
         nul, extent = nul_and_extent(raw_signature)
-        for target in declaration_targets(path, source, offset):
-            if export_cfg is not None and not evaluate_cfg(
-                export_cfg, target == "wasm32-wasip1"
-            ):
-                continue
+        for target in targets:
             row = {
                 "signature": signature,
                 "source": source_location,

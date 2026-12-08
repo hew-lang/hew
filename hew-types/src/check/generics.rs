@@ -32,6 +32,27 @@ enum StructuralMethodStatus {
     Provided,
 }
 
+fn collect_send_operands(
+    formal: &Ty,
+    param: crate::ParamHead,
+    index: usize,
+    tuple_fields: &mut Vec<usize>,
+    operands: &mut Vec<SendOperand>,
+) {
+    if let Ty::Tuple(fields) = formal {
+        for (field, ty) in fields.iter().enumerate() {
+            tuple_fields.push(field);
+            collect_send_operands(ty, param, index, tuple_fields, operands);
+            tuple_fields.pop();
+        }
+    } else if formal.mentions_type_param(param) {
+        operands.push(SendOperand::ParameterFromEnd {
+            index,
+            tuple_fields: tuple_fields.clone(),
+        });
+    }
+}
+
 impl Checker {
     pub(super) fn apply_trait_object_bound_substitutions(
         &self,
@@ -415,14 +436,15 @@ impl Checker {
                 .iter()
                 .any(|bound| self.trait_marker(bound.trait_id) == Some(MarkerTrait::Send))
             {
-                send_operands.extend(params.iter().rev().enumerate().filter_map(
-                    |(index, formal)| {
-                        formal
-                            .ty
-                            .mentions_type_param(param)
-                            .then_some(SendOperand::ParameterFromEnd(index))
-                    },
-                ));
+                for (index, formal) in params.iter().rev().enumerate() {
+                    collect_send_operands(
+                        &formal.ty,
+                        param,
+                        index,
+                        &mut Vec::new(),
+                        &mut send_operands,
+                    );
+                }
                 if send_operands.is_empty() {
                     send_operands.push(SendOperand::Type);
                 }

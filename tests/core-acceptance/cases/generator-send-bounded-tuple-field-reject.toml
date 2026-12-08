@@ -1,0 +1,12 @@
+[[case]]
+id = "generator-send-bounded-tuple-field-reject"
+intent = "The generator in the tuple field with a Send bound must be Send."
+source = "cases/generator-send-bounded-tuple-field-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "InvalidSend"
+line = 7
+column = 5

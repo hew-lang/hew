@@ -16,6 +16,7 @@ pub(crate) struct GeneratorSendDemand {
     pub(crate) owner: CallableId,
     pub(crate) site: SourceSite,
     pub(crate) values: Vec<ValueId>,
+    pub(crate) tuple_fields: Vec<usize>,
     pub(crate) producers: Vec<hew_types::ty::GeneratorProducer<ResolvedTy>>,
     pub(crate) missing_frame: bool,
 }
@@ -113,6 +114,12 @@ impl Capability {
             .get(index as usize)
             .cloned()
             .unwrap_or_else(|| self.clone())
+    }
+
+    fn tuple_projection(&self, fields: &[usize]) -> Option<&Self> {
+        fields
+            .iter()
+            .try_fold(self, |cap, &field| cap.members.get(field))
     }
 }
 
@@ -406,7 +413,11 @@ pub(crate) fn check_module(
         let mut saw_value = false;
         if let Some(caps) = owner_caps {
             for &value_id in &demand.values {
-                if let Some(cap) = caps.value_caps.get(&value_id) {
+                if let Some(cap) = caps
+                    .value_caps
+                    .get(&value_id)
+                    .and_then(|cap| cap.tuple_projection(&demand.tuple_fields))
+                {
                     saw_value = true;
                     if !cap.safe || !cap.inputs.is_empty() {
                         if cap.generators.is_empty() {
@@ -624,6 +635,7 @@ pub(crate) fn verify(
                 owner,
                 site: site.clone(),
                 values: Vec::new(),
+                tuple_fields: Vec::new(),
                 producers: producers.clone(),
                 missing_frame: false,
             });

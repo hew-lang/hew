@@ -7,12 +7,12 @@ use super::{
     dyn_passing_admits, function_source_origin, is_supported_instance_type_arg, project_type_facts,
     require_aggregate_shape, require_variant_shape, AggregateShapeRef, BTreeMap, BTreeSet,
     BodySource, Builder, BytesLiteralId, CallableId, CallableInstance, CallableState,
-    CallableTable, Cow, DefId, EntryAdapter, EntryExitAction, FunctionSourceOrigin, HashMap,
-    HirExpr, HirExprKind, HirFn, HirModule, InstanceService, LoweringInput, OwnKind, ResolvedTy,
-    SemAbiParam, SemCallConv, SemCallable, SemCallableKind, SemFunction, SemGenericTemplate,
-    SemModule, SemParamPassing, SemSignature, SirInstanceKey, SirLoweringStatus,
-    SirRootSelectionError, StringLiteralId, TypeCheckOutput, TypeFactService, TypeInstanceKey,
-    TypeSubstitution, VariantShapeId, VecDeque, SIR_GENERIC_INSTANCE_CAP,
+    CallableTable, Cow, DefId, EntryAdapter, EntryExitAction, FunctionSourceOrigin,
+    GeneratorSendObligation, HashMap, HirExpr, HirExprKind, HirFn, HirModule, InstanceService,
+    LoweringInput, OwnKind, ResolvedTy, SemAbiParam, SemCallConv, SemCallable, SemCallableKind,
+    SemFunction, SemGenericTemplate, SemModule, SemParamPassing, SemSignature, SirInstanceKey,
+    SirLoweringStatus, SirRootSelectionError, StringLiteralId, TypeCheckOutput, TypeFactService,
+    TypeInstanceKey, TypeSubstitution, VariantShapeId, VecDeque, SIR_GENERIC_INSTANCE_CAP,
 };
 
 impl<'a> InstanceService<'a> {
@@ -1145,11 +1145,18 @@ impl<'a> InstanceService<'a> {
     }
 
     fn finish_generator_send_obligations(&mut self) {
-        for (owner, ty, site, values) in std::mem::take(&mut self.generator_send_obligations) {
+        for (owner, obligation) in std::mem::take(&mut self.generator_send_obligations) {
+            let GeneratorSendObligation {
+                ty,
+                site,
+                tuple_fields,
+                values,
+            } = obligation;
             let mut pending = vec![ty];
             let mut seen = std::collections::BTreeSet::new();
             let mut producers_list = Vec::new();
             let mut missing_frame = false;
+            let mut erased_frame = false;
             while let Some(ty) = pending.pop() {
                 if !seen.insert(ty.clone()) {
                     continue;
@@ -1182,9 +1189,7 @@ impl<'a> InstanceService<'a> {
                         head: hew_types::TypeHead::Builtin(hew_types::BuiltinType::Generator),
                         ..
                     } => {
-                        if values.is_empty() {
-                            missing_frame = true;
-                        }
+                        erased_frame = true;
                     }
                     ResolvedTy::Closure { captures, .. } => pending.extend(captures),
                     ResolvedTy::GenericCallable { callable, .. } => pending.push(*callable),
@@ -1192,7 +1197,7 @@ impl<'a> InstanceService<'a> {
                     _ => hew_types::type_facts::push_type_components(&ty, &mut pending),
                 }
             }
-            if missing_frame {
+            if missing_frame || (erased_frame && values.is_empty()) {
                 self.generator_send_refusals.push((
                     owner,
                     super::SirSourceRefusal {
@@ -1210,8 +1215,9 @@ impl<'a> InstanceService<'a> {
                     owner,
                     site,
                     values,
+                    tuple_fields,
                     producers: producers_list,
-                    missing_frame,
+                    missing_frame: missing_frame || erased_frame,
                 });
         }
     }

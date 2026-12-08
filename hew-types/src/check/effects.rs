@@ -132,13 +132,17 @@ impl ActorMethodFields {
 }
 
 /// The value whose concrete frame must satisfy a Send requirement.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SendOperand {
     /// A fork, select or actor message transfer at the published source site.
     Transfer,
     /// A formal parameter of a generic call, indexed from the end so an
     /// implicit receiver or environment does not shift authored arguments.
-    ParameterFromEnd(usize),
+    /// The tuple field path selects the part constrained by the bound.
+    ParameterFromEnd {
+        index: usize,
+        tuple_fields: Vec<usize>,
+    },
     /// A type application with no corresponding value operand.
     Type,
 }
@@ -314,10 +318,10 @@ impl Checker {
         let key = SpanKey::in_module(span, self.current_module_idx);
         let ty = self.subst.resolve(ty);
         let requirements = self.effect_graph.send_obligations.entry(key).or_default();
-        for &operand in operands {
+        for operand in operands {
             let requirement = SendObligation {
                 ty: ty.clone(),
-                operand,
+                operand: operand.clone(),
             };
             if !requirements.contains(&requirement) {
                 requirements.push(requirement);

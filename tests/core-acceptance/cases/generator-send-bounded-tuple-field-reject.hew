@@ -1,0 +1,8 @@
+fn take_pair<T: Send, U>(consume _p: (T, U)) {}
+
+fn main() {
+    let good_gen: Generator<i64, ()> = gen { yield 3; };
+    let local = Rc.new(8);
+    let bad_gen: Generator<i64, ()> = gen { yield local.get(); };
+    take_pair((bad_gen, good_gen));
+}

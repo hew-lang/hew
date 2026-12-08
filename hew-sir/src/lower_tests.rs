@@ -334,6 +334,9 @@ fn generator_send_follows_erased_closure_arguments_and_factory_captures() {
         include_str!("../../tests/core-acceptance/cases/generator-send-erased-closure-reject.hew"),
         include_str!("../../tests/core-acceptance/cases/generator-send-bounded-operand-reject.hew"),
         include_str!(
+            "../../tests/core-acceptance/cases/generator-send-bounded-tuple-field-reject.hew"
+        ),
+        include_str!(
             "../../tests/core-acceptance/cases/generator-send-captured-factory-input-reject.hew"
         ),
     ] {

@@ -5,10 +5,10 @@ use crate::{SirLoweringError, SirOwnershipError};
 use super::{
     lower_initial_value_transfer, projection, require_initial_scalar_read, tasks, BTreeMap,
     BTreeSet, Binding, BindingId, BindingTarget, BlockArg, BlockId, BodySource, Builder,
-    CallableInstance, ControlState, Cow, Drain, Edge, HashMap, HirBinding, HirExpr, HirExprKind,
-    HirFn, InstanceService, OpId, Operand, OwnKind, OwnedBindingUse, PendingBlock, PlaceId,
-    PlaceOrigin, Provenance, ResolvedRef, ResolvedTy, SemCallable, SemFunction, SemOp, SemOpKind,
-    SemTerminator, TypeInstanceKey, TypeSubstitution, ValueId,
+    CallableInstance, ControlState, Cow, Drain, Edge, GeneratorSendObligation, HashMap, HirBinding,
+    HirExpr, HirExprKind, HirFn, InstanceService, OpId, Operand, OwnKind, OwnedBindingUse,
+    PendingBlock, PlaceId, PlaceOrigin, Provenance, ResolvedRef, ResolvedTy, SemCallable,
+    SemFunction, SemOp, SemOpKind, SemTerminator, TypeInstanceKey, TypeSubstitution, ValueId,
 };
 
 impl<'hir, 'service> Builder<'hir, 'service> {
@@ -302,6 +302,8 @@ impl<'hir, 'service> Builder<'hir, 'service> {
     /// obligation in this body needs. Ordinary Send facts are discharged by
     /// the checker.
     fn record_generator_send_obligations(&mut self) -> Result<(), SirLoweringError> {
+        use hew_types::check::effects::SendOperand;
+
         self.pending_send_obligations.clear();
         self.pending_send_sites.clear();
         let Some(owner) = self.service.checked_body(self.callable.id) else {
@@ -314,17 +316,29 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             if !ty.contains_generator() {
                 continue;
             }
-            let key = (site.start, site.end, requirement.operand);
-            let index = self.pending_send_obligations.len();
-            self.pending_send_obligations.push((
+            let (operand, tuple_fields) = match requirement.operand {
+                SendOperand::Transfer => (Some(None), Vec::new()),
+                SendOperand::ParameterFromEnd {
+                    index,
+                    tuple_fields,
+                } => (Some(Some(index)), tuple_fields),
+                SendOperand::Type => (None, Vec::new()),
+            };
+            if let Some(operand) = operand {
+                self.pending_send_sites
+                    .entry((site.start, site.end, operand))
+                    .or_default()
+                    .push(self.pending_send_obligations.len());
+            }
+            self.pending_send_obligations.push(GeneratorSendObligation {
                 ty,
-                crate::SourceSite {
+                site: crate::SourceSite {
                     span: site.start..site.end,
                     source: self.callable.source_origin.clone(),
                 },
-                Vec::new(),
-            ));
-            self.pending_send_sites.entry(key).or_default().push(index);
+                tuple_fields,
+                values: Vec::new(),
+            });
         }
         Ok(())
     }
@@ -332,7 +346,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
     fn record_send_value(
         &mut self,
         span: &hew_parser::ast::Span,
-        operand: hew_types::check::effects::SendOperand,
+        operand: Option<usize>,
         value: ValueId,
     ) {
         let Some(indices) = self
@@ -346,7 +360,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             .is_some_and(|ty| ty.contains_generator())
         {
             for &index in indices {
-                let values = &mut self.pending_send_obligations[index].2;
+                let values = &mut self.pending_send_obligations[index].values;
                 if !values.contains(&value) {
                     values.push(value);
                 }
@@ -355,11 +369,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
     }
 
     pub(super) fn record_send_operand_at(&mut self, span: &hew_parser::ast::Span, value: ValueId) {
-        self.record_send_value(
-            span,
-            hew_types::check::effects::SendOperand::Transfer,
-            value,
-        );
+        self.record_send_value(span, None, value);
     }
 
     pub(super) fn record_send_operand(&mut self, value: ValueId) {
@@ -377,21 +387,17 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             return;
         }
         for (index, arg) in args.iter().rev().enumerate() {
-            self.record_send_value(
-                span,
-                hew_types::check::effects::SendOperand::ParameterFromEnd(index),
-                arg.operand.value,
-            );
+            self.record_send_value(span, Some(index), arg.operand.value);
         }
     }
 
     fn flush_generator_send_obligations(&mut self) {
         let callable = self.callable.id;
-        for (ty, site, values) in std::mem::take(&mut self.pending_send_obligations) {
-            self.service
-                .generator_send_obligations
-                .push((callable, ty, site, values));
-        }
+        self.service.generator_send_obligations.extend(
+            self.pending_send_obligations
+                .drain(..)
+                .map(|obligation| (callable, obligation)),
+        );
         self.pending_send_sites.clear();
     }
 

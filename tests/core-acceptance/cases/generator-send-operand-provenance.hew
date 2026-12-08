@@ -4,6 +4,11 @@ fn first<T: Send, U>(consume _first: T, consume second: U) -> U {
     second
 }
 
+fn take_pair<T: Send, U>(consume p: (T, U)) -> U {
+    let (_, second) = p;
+    second
+}
+
 fn make(consume _unused: Rc<i64>) -> Generator<i64, ()> {
     gen { yield 1; }
 }
@@ -16,6 +21,13 @@ fn main() {
     let bad = gen { yield local.get(); };
     let remaining = first(gen { yield 2; }, bad);
     assert(remaining.next() == .Some(7));
+
+    let good_gen: Generator<i64, ()> = gen { yield 3; };
+    let captured = Rc.new(8);
+    let bad_gen: Generator<i64, ()> = gen { yield captured.get(); };
+    let pair = (good_gen, bad_gen);
+    let second = take_pair(pair);
+    assert(second.next() == .Some(8));
 
     require_send(make(Rc.new(7)));
     let made = make(Rc.new(8));

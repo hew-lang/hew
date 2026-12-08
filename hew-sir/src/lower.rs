@@ -745,7 +745,7 @@ struct InstanceService<'a> {
     statuses: Vec<Option<SirLoweringStatus>>,
     by_instance: HashMap<SirInstanceKey, CallableId>,
     closures: Vec<crate::SemClosure>,
-    generator_send_obligations: Vec<(CallableId, ResolvedTy, crate::SourceSite, Vec<ValueId>)>,
+    generator_send_obligations: Vec<(CallableId, GeneratorSendObligation)>,
     generator_send_demands: Vec<crate::generator_send::GeneratorSendDemand>,
     generator_send_refusals: Vec<(CallableId, SirSourceRefusal)>,
     actors: Vec<crate::SemActor>,
@@ -2263,9 +2263,17 @@ struct Builder<'hir, 'service> {
     /// lexical state, so control-state snapshots never carry them.
     cleanup_ladder: cleanup::CleanupLadder,
     /// Checked generator `Send` obligations inside this body, flushed on success.
-    pending_send_obligations: Vec<(ResolvedTy, crate::SourceSite, Vec<ValueId>)>,
-    /// All value obligations at a source site, indexed by their checked operand.
-    pending_send_sites: HashMap<(usize, usize, hew_types::check::effects::SendOperand), Vec<usize>>,
+    pending_send_obligations: Vec<GeneratorSendObligation>,
+    /// Value obligations at a source site, keyed by argument index from the
+    /// end or `None` for a direct transfer.
+    pending_send_sites: HashMap<(usize, usize, Option<usize>), Vec<usize>>,
+}
+
+struct GeneratorSendObligation {
+    ty: ResolvedTy,
+    site: crate::SourceSite,
+    tuple_fields: Vec<usize>,
+    values: Vec<ValueId>,
 }
 
 #[path = "lower_aggregate.rs"]

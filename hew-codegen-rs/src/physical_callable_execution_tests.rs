@@ -390,6 +390,18 @@ fn counter_module(
         supervisors: Vec::new(),
         callables: vec![parent, body],
         type_facts: facts.rows().clone(),
+        release_effects: [ty.clone(), exposed.clone()]
+            .into_iter()
+            .map(|ty| {
+                (
+                    ty,
+                    sir::TypeReleaseEffects {
+                        whole: sir::ReleaseProperties::ERASED,
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect(),
         closures: vec![sir::SemClosure {
             generator_type: None,
             generator_send_sites: Vec::new(),

@@ -578,90 +578,11 @@ pub(crate) enum FaultState {
     MaybeActive,
 }
 
-#[derive(Debug)]
-pub(crate) struct FunctionInitialization {
-    pub(crate) available: super::PhysicalDebugAvailability,
-    pub(crate) changes: BTreeMap<(BlockId, u32), super::PhysicalDebugChange>,
-    pub(crate) frame_roots: super::PhysicalFrameRootPlan,
-}
-
-fn retain_frame_roots(
-    function: &PhysicalFunction,
-    state: &FlowState,
-    roots: &mut super::PhysicalFrameRootPlan,
-) {
-    roots
-        .slots
-        .extend(function.storage.iter().filter_map(|slot| {
-            (slot.own == OwnKind::Owned
-                && state.slots[slot.id.0 as usize] != InitState::Uninitialized
-                && !matches!(
-                    slot.origin,
-                    StorageOrigin::ActorState { .. } | StorageOrigin::Capture { .. }
-                ))
-            .then_some(slot.id)
-        }));
-}
-
-fn persistent_frame_roots(function: &PhysicalFunction) -> super::PhysicalFrameRootPlan {
-    let mut roots = super::PhysicalFrameRootPlan::default();
-    // Persistent host slots keep their existing visibility even when this
-    // invocation does not initialize them itself.
-    for slot in &function.storage {
-        if matches!(slot.origin, StorageOrigin::Session { .. }) {
-            roots.slots.insert(slot.id);
-            if let Some(projection) = function.place_storage.get(&slot.id) {
-                roots
-                    .slots
-                    .extend(projection.leaves.iter().map(|leaf| leaf.storage));
-            }
-        }
-    }
-    roots
-}
-
-fn retain_materialization_roots(
-    module: &PhysicalModule,
-    function: &PhysicalFunction,
-    block: &super::PhysicalBlock,
-    borrows: &BorrowDependents,
-    state: &FlowState,
-    roots: &mut super::PhysicalFrameRootPlan,
-) -> Result<(), PhysicalError> {
-    let super::PhysicalTerminator::Materialize { operations, .. } = &block.terminator else {
-        return Ok(());
-    };
-    if operations
-        .iter()
-        .any(|op| super::suspend::operation_suspends(&module.releases, function, op))
-    {
-        let mut acquired = state.clone();
-        for operation in operations {
-            if super::suspend::operation_suspends(&module.releases, function, operation) {
-                retain_frame_roots(function, &acquired, roots);
-            }
-            apply_operation(
-                module,
-                function,
-                borrows,
-                operation,
-                &mut acquired,
-                block.id,
-            )?;
-        }
-    }
-    Ok(())
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "observe frame roots within the existing initialization worklist"
-)]
 pub(crate) fn verify_initialization(
     module: &PhysicalModule,
     function: &PhysicalFunction,
     cleanup_needs_fault: Option<&BTreeSet<BlockId>>,
-) -> Result<FunctionInitialization, PhysicalError> {
+) -> Result<(), PhysicalError> {
     let defer_plan = defer::verify_regions(module, function)?;
     defer::verify_calls(module, function, &defer_plan)?;
     let blocks = function
@@ -698,7 +619,6 @@ pub(crate) fn verify_initialization(
     }
     partial::initialize_session_contents(function, &mut entry)?;
     let borrows = &BorrowDependents::of(function);
-    let mut frame_roots = persistent_frame_roots(function);
     let mut incoming = BTreeMap::from([(function.entry, vec![entry])]);
     // Visit blocks in loop-aware reverse postorder, lowest rank first, each at
     // most once per round. A loop settles before the code after it runs, so a
@@ -706,23 +626,13 @@ pub(crate) fn verify_initialization(
     // block instead of a re-run of everything downstream per loop.
     let order = reverse_postorder(function, &blocks);
     let mut pending = BTreeSet::from([(order[&function.entry], function.entry)]);
-    let mut block_suspension = BTreeMap::new();
     while let Some((_, block_id)) = pending.pop_first() {
         let block = blocks.get(&block_id).ok_or_else(|| {
             PhysicalError::new(format!("physical CFG has no block {}", block_id.0))
         })?;
-        let suspends = match block_suspension.entry(block_id) {
-            std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
-            std::collections::btree_map::Entry::Vacant(entry) => *entry.insert(
-                super::suspend::terminator_suspends(module, function, &block.terminator)?,
-            ),
-        };
         for mut state in incoming[&block_id].clone() {
             defer::verify_entry_phase(&defer_plan, block_id, &state)?;
             for operation in &block.ops {
-                if super::suspend::operation_suspends(&module.releases, function, operation) {
-                    retain_frame_roots(function, &state, &mut frame_roots);
-                }
                 if cleanup_needs_fault.is_some_and(|blocks| blocks.contains(&block_id))
                     && (state.exit == 0 || state.exit & defer::ORDINARY != 0)
                     && matches!(operation, PhysicalOp::Destroy { cleanup, .. } | PhysicalOp::StorageDead { cleanup, .. }
@@ -734,17 +644,6 @@ pub(crate) fn verify_initialization(
                 }
                 apply_operation(module, function, borrows, operation, &mut state, block_id)?;
             }
-            if suspends {
-                retain_frame_roots(function, &state, &mut frame_roots);
-            }
-            retain_materialization_roots(
-                module,
-                function,
-                block,
-                borrows,
-                &state,
-                &mut frame_roots,
-            )?;
             for (target, successor) in terminator_successors(
                 module,
                 function,
@@ -752,7 +651,6 @@ pub(crate) fn verify_initialization(
                 &block.terminator,
                 state,
                 block_id,
-                &defer_plan,
             )? {
                 let alternatives = incoming.entry(target).or_default();
                 if alternatives
@@ -779,69 +677,7 @@ pub(crate) fn verify_initialization(
             }
         }
     }
-    let (available, changes) = debug_availability(module, function, incoming);
-    Ok(FunctionInitialization {
-        available,
-        changes,
-        frame_roots,
-    })
-}
-
-fn debug_availability(
-    module: &PhysicalModule,
-    function: &PhysicalFunction,
-    incoming: BTreeMap<BlockId, Vec<FlowState>>,
-) -> (
-    super::PhysicalDebugAvailability,
-    BTreeMap<(BlockId, u32), super::PhysicalDebugChange>,
-) {
-    let Some(debug) = module.debug.functions.get(&function.callable) else {
-        return (BTreeMap::new(), BTreeMap::new());
-    };
-    let holds = |states: &[FlowState]| -> BTreeSet<StorageId> {
-        debug
-            .locals
-            .keys()
-            .copied()
-            .filter(|id| {
-                states
-                    .iter()
-                    .all(|state| initialization_status(function, state, *id).is_ok())
-            })
-            .collect()
-    };
-    let borrows = BorrowDependents::of(function);
-    let mut available = BTreeMap::new();
-    let mut changes = BTreeMap::new();
-    for (block_id, mut states) in incoming {
-        let mut before = holds(&states);
-        available.insert(block_id, before.clone());
-        let Some(block) = function.blocks.iter().find(|block| block.id == block_id) else {
-            continue;
-        };
-        for (index, operation) in block.ops.iter().enumerate() {
-            let advanced = states.iter_mut().try_for_each(|state| {
-                apply_operation(module, function, &borrows, operation, state, block_id)
-            });
-            if advanced.is_err() {
-                break;
-            }
-            let after = holds(&states);
-            if after != before {
-                if let Ok(index) = u32::try_from(index) {
-                    changes.insert(
-                        (block_id, index),
-                        super::PhysicalDebugChange {
-                            bound: after.difference(&before).copied().collect(),
-                            ended: before.difference(&after).copied().collect(),
-                        },
-                    );
-                }
-                before = after;
-            }
-        }
-    }
-    (available, changes)
+    Ok(())
 }
 
 /// Reverse-postorder rank of every block reachable from the entry. Any rank
@@ -915,26 +751,6 @@ pub(crate) fn initialized(
     context: &str,
 ) -> Result<(), PhysicalError> {
     initialization_status(function, state, id).map_err(|failure| failure.diagnostic(block, context))
-}
-
-pub(super) fn require_defer_owner(
-    function: &PhysicalFunction,
-    state: &FlowState,
-    id: StorageId,
-    block: BlockId,
-) -> Result<(), PhysicalError> {
-    let root = function
-        .place_storage
-        .get(&id)
-        .map_or(id, |entry| entry.root);
-    let status = match storage(function, root)?.origin {
-        StorageOrigin::ActorState { state: owner, .. }
-        | StorageOrigin::Capture {
-            environment: owner, ..
-        } => slot_initialization_status(state, owner),
-        _ => root_initialization_status(function, state, id),
-    };
-    status.map_err(|failure| failure.diagnostic(block, "defer dependency owner"))
 }
 
 fn initialization_status(
@@ -1166,10 +982,6 @@ pub(crate) fn consume_if_owned(
     state: &mut FlowState,
     id: StorageId,
 ) -> Result<(), PhysicalError> {
-    // A take empties a place while leaving its storage available to the action.
-    if !storage(function, id)?.origin.is_place() {
-        defer::require_unreserved(function, state, id)?;
-    }
     if let Some(entry) = function.place_storage.get(&id) {
         require_no_live_borrows(function, borrows, state, id)?;
         if entry.root == id {
@@ -1208,20 +1020,13 @@ pub(crate) fn apply_operation(
     block: BlockId,
 ) -> Result<(), PhysicalError> {
     match operation {
-        PhysicalOp::RegisterDefer {
-            defer,
-            scope,
-            dependencies,
-        } => {
+        PhysicalOp::RegisterDefer { defer, scope, .. } => {
             if state.fault != FaultState::None {
                 return Err(PhysicalError::new(
                     "physical registration would abandon an active fault",
                 ));
             }
-            for dependency in dependencies {
-                require_defer_owner(function, state, *dependency, block)?;
-            }
-            state.defers.register(*defer, *scope, dependencies)?;
+            state.defers.register(*defer, *scope)?;
         }
         PhysicalOp::TaskScopeEnter { duration, .. } => {
             if let Some(duration) = duration {
@@ -1399,7 +1204,6 @@ pub(crate) fn apply_operation(
         PhysicalOp::Destroy {
             source, cleanup, ..
         } => {
-            defer::require_unreserved(function, state, *source)?;
             partial::require_root(function, state, *source, block, "destroy")?;
             partial::require_droppable(module, function, state, *source, cleanup.mode())?;
             require_no_live_borrows(function, borrows, state, *source)?;
@@ -1442,7 +1246,6 @@ pub(crate) fn apply_operation(
             cleanup,
             ..
         } => {
-            defer::require_unreserved(function, state, *id)?;
             partial::require_root(function, state, *id, block, "end-lifetime")?;
             partial::require_droppable(module, function, state, *id, cleanup.mode())?;
             require_no_live_borrows(function, borrows, state, *id)?;

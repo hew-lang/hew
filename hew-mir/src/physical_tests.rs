@@ -499,6 +499,64 @@ fn main() {{
 }
 
 #[test]
+fn conditional_defer_owner_is_a_frame_root_but_unavailable_to_the_debugger() {
+    let mut semantic = lower_source(
+        r#"
+fn discard(consume value: string) { println(value); }
+fn probe(flag: bool) {
+    let held = "kept on one path";
+    {
+        defer { if flag { discard(held); } }
+    }
+    sleep(1ms);
+}
+fn main() {
+    probe(false);
+    probe(true);
+}
+"#,
+    );
+    // Exercise the same last-use transfer as a native build. The source
+    // lowering alone copies the string into the consuming argument.
+    hew_sir::transfer_module_dead_local_reads(&mut semantic);
+    let physical = lower_physical_module(&semantic, target_for_inventory(&semantic)).unwrap();
+    let module = physical.module();
+    let callable = module
+        .callables
+        .iter()
+        .find(|callable| callable.symbol == "__hew_fn_probe")
+        .unwrap()
+        .id;
+    let function = module
+        .functions
+        .iter()
+        .find(|function| function.callable == callable)
+        .unwrap();
+    let debug = &module.debug.functions[&callable];
+    let (&held, _) = debug
+        .locals
+        .iter()
+        .find(|(_, local)| local.name == "held")
+        .unwrap();
+    let sleep = function
+        .blocks
+        .iter()
+        .find(|block| matches!(block.terminator, PhysicalTerminator::Sleep { .. }))
+        .unwrap();
+
+    assert!(function.frame_roots.slots.contains(&held));
+    assert!(!debug.available[&sleep.id].contains(&held));
+    assert!(debug
+        .changes
+        .values()
+        .any(|change| change.bound.contains(&held)));
+    assert!(debug
+        .changes
+        .values()
+        .any(|change| change.ended.contains(&held)));
+}
+
+#[test]
 fn deferred_value_comparison_proves_its_selected_physical_callees() {
     let semantic = lower_source(
         r"type Key { id: i64; }
@@ -831,6 +889,7 @@ fn module_with_return() -> SemModule {
         actors: Vec::new(),
         supervisors: Vec::new(),
         resources: BTreeMap::new(),
+        release_effects: BTreeMap::new(),
         closures: Vec::new(),
         callable_specializations: Vec::new(),
         vtables: Vec::new(),
@@ -1940,8 +1999,6 @@ fn main() {
             block.terminator = PhysicalTerminator::Goto(normal.clone());
         }
     }
-    // Raw IR cannot suppress a close's fault by supplying empty derived facts.
-    physical.releases = ReleaseEffects::default();
     verify_physical_module(&physical)
         .expect_err("the caller owns a possible displaced-release fault");
 }
@@ -3120,7 +3177,6 @@ fn failed_vector_index_clears_a_previous_iteration_scalar_result() {
         &block.terminator,
         state,
         block.id,
-        &defer::verify_regions(&physical, function).unwrap(),
     )
     .unwrap();
     let failed = &successors
@@ -3236,7 +3292,6 @@ fn selected_value_calls_keep_borrowed_operands_and_success_only_results() {
             &block.terminator,
             state,
             block.id,
-            &defer::verify_regions(&module, function).unwrap(),
         )
         .unwrap();
         for (edge, outcome) in successors {

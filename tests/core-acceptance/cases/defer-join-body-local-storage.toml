@@ -1,0 +1,10 @@
+[[case]]
+id = "defer-join-body-local-storage"
+intent = "Conditional deferred take and refill, loop-local owners and checked failure share the same cleanup boundary. Direct reads and private methods both observe the restored actor field, and an unrelated moved field still closes exactly once."
+source = "cases/defer-join-body-local-storage.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "close 10\nclose 1\n11\nclose 11\nclose 2\n13\n3\nclose 3\n3\n4\n4\nclose 4\n4\n5\n5\nclose 12\nclose 5\n17\nclose 9\nclose 8\ntrue\n"
+exit = 1

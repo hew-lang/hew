@@ -1,59 +1,18 @@
 //! What releasing a value does, per release glue identity.
 //!
-//! User code, faults and suspension share one fixpoint over the leaves a
-//! release recipe can reach. Recursive types make that graph cyclic, so each
-//! property starts at no and is raised only by a leaf that says yes.
-//!
-//! * **Runs user-visible action.** The runtime releases a descriptor-backed
-//!   collection through an iterative walker so a deep structure costs no
-//!   native stack (D457). Joining a walk already in progress reorders a
-//!   release against the rest of its parent's cleanup, which only stays
-//!   invisible while the released subtree runs no user code. Codegen emits the
-//!   walker entry only where this answers no.
-//!
-//! * **Raises a fault.** A release the frame emits itself can run an authored
-//!   `close`, which makes it the frame's fault edge (D516): a failing close
-//!   fills the frame's fault record and the frame dispatches that outcome
-//!   instead of resuming the source exit. Only a `#[resource]` record or an
-//!   authored opaque handle runs a body with the fault ABI; every other
-//!   resource protocol releases through a C endpoint that cannot raise one.
-//!
-//!   A collection, a shared handle, a callable environment and an erased
-//!   vtable drop release through runtime glue rather than in the frame's own
-//!   code. Generated code brackets such a release with a release-fault sink,
-//!   so a failing close inside one still reaches the frame that asked for it,
-//!   and they answer the same as a release the frame emits itself.
-//!
-//! * **Suspends.** Resource continuations and authored asynchronous closes
-//!   require suspension-capable cleanup, including through aggregate fields.
+//! Faults and observable releases come from SIR. Physical continuation ABI
+//! selection supplies suspension, including an authored close's callee.
 
 use super::{DestroyAction, PhysicalModule, PhysicalValueRecipe};
+use hew_sir::{ReleaseProperties, TypeReleaseEffects};
+use std::collections::BTreeMap;
 
-/// The release properties propagated together through the glue graph.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Effects {
-    user_code: bool,
-    faults: bool,
+    semantic: ReleaseProperties,
     suspends: bool,
 }
 
-impl Effects {
-    const ALL: Self = Self {
-        user_code: true,
-        faults: true,
-        suspends: true,
-    };
-
-    fn union(self, other: Self) -> Self {
-        Self {
-            user_code: self.user_code || other.user_code,
-            faults: self.faults || other.faults,
-            suspends: self.suspends || other.suspends,
-        }
-    }
-}
-
-/// Per-glue release properties, in glue-id order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Tables {
     resource: Vec<Effects>,
@@ -72,52 +31,58 @@ pub struct ReleaseEffects {
 }
 
 impl ReleaseEffects {
-    /// Resolve the release properties together over one module's glue graph.
-    #[must_use]
-    pub(crate) fn compute(module: &PhysicalModule) -> Self {
+    /// Project SIR release facts onto physical glue and resolve suspension.
+    pub(crate) fn project(
+        module: &PhysicalModule,
+        semantic: &BTreeMap<hew_types::ResolvedTy, TypeReleaseEffects>,
+    ) -> Self {
         let resources = module
             .resources
             .iter()
             .map(|resource| {
-                let authored = match &resource.release {
-                    hew_sir::ResourceRelease::RecordClose { close, .. }
-                    | hew_sir::ResourceRelease::OpaqueClose { close, .. } => {
-                        Some(module.callables[close.0 as usize].is_resumable)
-                    }
-                    _ => None,
-                };
-                let asynchronous = matches!(
-                    resource.release,
-                    hew_sir::ResourceRelease::Generator
-                        | hew_sir::ResourceRelease::ActorCall
-                        | hew_sir::ResourceRelease::ActorRequest
-                        | hew_sir::ResourceRelease::Stream
-                        | hew_sir::ResourceRelease::Sink
+                let suspends = resource.release.close_callable().map_or_else(
+                    || resource.release.releases_continuation(),
+                    |close| module.callables[close.0 as usize].is_resumable,
                 );
                 Effects {
-                    user_code: true,
-                    faults: authored.is_some() || asynchronous,
-                    suspends: authored.unwrap_or(asynchronous),
+                    semantic: semantic
+                        .get(&resource.ty)
+                        .map_or_else(ReleaseProperties::default, |row| row.whole),
+                    suspends,
                 }
             })
-            .collect::<Vec<_>>();
-        Self {
-            table: Tables::compute(module, resources),
+            .collect();
+        let mut table = Tables::compute(module, resources);
+        macro_rules! project {
+            ($table:ident, $glue:ident, $disposition:ident) => {
+                for (row, glue) in table.$table.iter_mut().zip(&module.$glue) {
+                    row.semantic = semantic
+                        .get(&glue.ty)
+                        .map_or_else(ReleaseProperties::default, |row| row.$disposition);
+                }
+            };
         }
+        project!(aggregate, aggregate_glue, members);
+        project!(variant, variant_glue, whole);
+        project!(vector, vector_glue, whole);
+        project!(map, map_glue, whole);
+        project!(set, set_glue, whole);
+        project!(shared, shared_glue, whole);
+        Self { table }
     }
 
     /// Whether releasing a value through `action` runs any user-visible
     /// action, so the runtime must not defer it into a walk in progress.
     #[must_use]
     pub fn runs_user_code(&self, action: DestroyAction) -> bool {
-        self.table.holds(action).user_code
+        self.table.holds(action).semantic.runs_user_code
     }
 
     /// Whether releasing a value through `action` can raise a fault the
     /// enclosing frame must own.
     #[must_use]
     pub fn raises_fault(&self, action: DestroyAction) -> bool {
-        self.table.holds(action).faults
+        self.table.holds(action).semantic.may_fault
     }
 
     /// Whether consuming this value requires a continuation, including erased
@@ -150,21 +115,19 @@ impl Tables {
                 let holds = glue
                     .variants
                     .iter()
-                    .fold(Effects::default(), |effects, case| {
-                        effects.union(table.any_recipe(&case.fields))
-                    });
+                    .any(|case| table.any_recipe(&case.fields));
                 settled &= !raise(&mut table.variant[glue.id.0 as usize], holds);
             }
             for glue in &module.vector_glue {
                 let holds = if matches!(glue.ty, hew_types::ResolvedTy::Array(_, 0)) {
-                    Effects::default()
+                    false
                 } else {
                     table.recipe(&glue.element)
                 };
                 settled &= !raise(&mut table.vector[glue.id.0 as usize], holds);
             }
             for glue in &module.map_glue {
-                let holds = table.recipe(&glue.key).union(table.recipe(&glue.value));
+                let holds = table.recipe(&glue.key) || table.recipe(&glue.value);
                 settled &= !raise(&mut table.map[glue.id.0 as usize], holds);
             }
             for glue in &module.set_glue {
@@ -190,7 +153,9 @@ impl Tables {
             | DestroyAction::PoolRelease
             // A weak handle owns no payload; dropping one only decrements.
             | DestroyAction::WeakRelease => Effects::default(),
-            DestroyAction::Callable | DestroyAction::TraitObject => Effects::ALL,
+            DestroyAction::Callable | DestroyAction::TraitObject => Effects {
+                semantic: ReleaseProperties::ERASED, suspends: true,
+            },
             DestroyAction::Resource(id) => self.resource[id.0 as usize],
             DestroyAction::Aggregate(id) => self.aggregate[id.0 as usize],
             DestroyAction::Variant(id) => self.variant[id.0 as usize],
@@ -201,23 +166,20 @@ impl Tables {
         }
     }
 
-    fn recipe(&self, recipe: &PhysicalValueRecipe) -> Effects {
+    fn recipe(&self, recipe: &PhysicalValueRecipe) -> bool {
         recipe
             .destroy
-            .map_or_else(Effects::default, |action| self.holds(action))
+            .is_some_and(|action| self.holds(action).suspends)
     }
 
-    fn any_recipe(&self, recipes: &[PhysicalValueRecipe]) -> Effects {
-        recipes.iter().fold(Effects::default(), |effects, recipe| {
-            effects.union(self.recipe(recipe))
-        })
+    fn any_recipe(&self, recipes: &[PhysicalValueRecipe]) -> bool {
+        recipes.iter().any(|recipe| self.recipe(recipe))
     }
 }
 
-/// Add newly discovered properties and report whether the fixpoint moved.
-fn raise(entry: &mut Effects, holds: Effects) -> bool {
-    let combined = entry.union(holds);
-    let changed = *entry != combined;
-    *entry = combined;
+/// Add newly discovered suspension and report whether the fixpoint moved.
+fn raise(entry: &mut Effects, suspends: bool) -> bool {
+    let changed = suspends && !entry.suspends;
+    entry.suspends |= suspends;
     changed
 }

@@ -172,6 +172,7 @@ pub(super) fn decode_module() -> SemModule {
         actors: Vec::new(),
         supervisors: Vec::new(),
         resources: BTreeMap::new(),
+        release_effects: BTreeMap::new(),
         closures: Vec::new(),
         callable_specializations: Vec::new(),
         vtables: Vec::new(),

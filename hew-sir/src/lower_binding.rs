@@ -113,7 +113,7 @@ impl Builder<'_, '_> {
         let declaration = self.binding_declarations[&binding];
         if let BindingTarget::Place(place) = self.source_bindings[declaration].target {
             if self.places[place.0 as usize].origin == PlaceOrigin::Local {
-                self.note_release_may_fault(&self.places[place.0 as usize].ty.clone());
+                self.note_place_release_may_fault(place);
                 self.emit_place_operation(
                     SemOpKind::EndLifetime { place },
                     Provenance::Synthesized,
@@ -121,6 +121,26 @@ impl Builder<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn note_place_release_may_fault(&mut self, place: PlaceId) {
+        if self.seats.empty.contains(&place) {
+            return;
+        }
+        let ty = &self.places[place.0 as usize].ty;
+        let closes_receiver =
+            self.function.params.first().is_some_and(|receiver| {
+                self.binding_target(receiver.id).ok() == Some(BindingTarget::Place(place))
+            }) && crate::resource::record_resource_lifecycle(self.service.module, ty)
+                .is_some_and(|lifecycle| lifecycle.close_declaration == self.function.declaration);
+        // An authored record close discharges its receiver's remaining
+        // members. Ending that place cannot call the same close again.
+        let may_fault = if closes_receiver {
+            self.service.member_release_properties(ty).may_fault
+        } else {
+            self.release_may_fault(ty)
+        };
+        self.cleanup_may_fail |= may_fault;
     }
 
     /// Record that the release just emitted can run an authored `close`.

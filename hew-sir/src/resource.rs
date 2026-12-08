@@ -275,132 +275,133 @@ pub(crate) fn authored_opaque_lifecycle<'a>(
         .filter(|lifecycle| lifecycle.release_declaration == lifecycle.close_declaration)
 }
 
-/// The leaf test during lowering, where HIR is the lifecycle authority.
-pub(crate) fn authored_close_in_hir(
-    module: &hew_hir::HirModule,
-) -> impl Fn(&ResolvedTy) -> bool + '_ {
-    |ty| {
-        record_resource_lifecycle(module, ty).is_some()
-            || authored_opaque_lifecycle(module, ty).is_some()
+/// Semantic effects of releasing an initialized value.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReleaseProperties {
+    /// The release must run in order with respect to the enclosing cleanup.
+    pub runs_user_code: bool,
+    /// The release can leave a fault for the enclosing cleanup to dispatch.
+    pub may_fault: bool,
+}
+
+impl ReleaseProperties {
+    /// Erased releases use the descriptor stored with the value.
+    pub const ERASED: Self = Self {
+        runs_user_code: true,
+        may_fault: true,
+    };
+
+    pub(crate) fn union(self, other: Self) -> Self {
+        Self {
+            runs_user_code: self.runs_user_code || other.runs_user_code,
+            may_fault: self.may_fault || other.may_fault,
+        }
     }
 }
 
-/// The leaf test after publication, where the module's resolved releases are.
-pub(crate) fn authored_close_in_module(
-    resources: &std::collections::BTreeMap<ResolvedTy, crate::ResourceRelease>,
-) -> impl Fn(&ResolvedTy) -> bool + '_ {
-    |ty| {
+/// Effects of the two release recipes a type can expose. An authored
+/// record close uses the member recipe to discharge its own receiver.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TypeReleaseEffects {
+    pub whole: ReleaseProperties,
+    pub members: ReleaseProperties,
+}
+
+impl ResourceRelease {
+    /// Whether the runtime protocol can fault or suspend during release.
+    #[must_use]
+    pub fn releases_continuation(&self) -> bool {
         matches!(
-            resources.get(ty),
-            Some(
-                crate::ResourceRelease::RecordClose { .. }
-                    | crate::ResourceRelease::OpaqueClose { .. }
-            )
+            self,
+            Self::Generator | Self::ActorCall | Self::ActorRequest | Self::Stream | Self::Sink
         )
     }
 }
 
-/// Whether releasing `ty` can run an authored `close`, which can fault.
-///
-/// Such a release is the enclosing frame's fault edge (D516): the frame fills
-/// its fault record, keeps releasing what it still owns, and dispatches the
-/// outcome instead of resuming the source exit. The answer is the same one
-/// physical MIR resolves over its release glue, derived here from the checked
-/// shapes so both stages agree on which releases carry a fault slot.
-///
-/// A `#[resource]` record and an authored opaque handle release through a body
-/// with the fault ABI; every other resource protocol releases through a C
-/// endpoint that cannot raise one. A collection, a shared handle, a callable
-/// environment and an erased vtable drop release through runtime glue, which
-/// generated code brackets with a release-fault sink, so a close that fails
-/// inside one reaches the frame too and this answers yes for them.
-pub(crate) fn release_may_fault(
-    authored_close: &dyn Fn(&ResolvedTy) -> bool,
-    aggregates: &[crate::SemAggregateShape],
-    variants: &[crate::SemVariantShape],
+/// Walk the admitted release graph, cutting cycles by exact type. A nominal's
+/// stored fields decide its structural release; phantom type arguments own
+/// nothing. Only the built-in owning collection and shared carriers recurse
+/// through arguments directly.
+pub(crate) fn release_properties(
     ty: &ResolvedTy,
-) -> bool {
-    fn visit(
-        ty: &ResolvedTy,
-        authored_close: &dyn Fn(&ResolvedTy) -> bool,
-        aggregates: &[crate::SemAggregateShape],
-        variants: &[crate::SemVariantShape],
-        seen: &mut Vec<ResolvedTy>,
-    ) -> bool {
-        if seen.contains(ty) {
-            return false;
+    known: &std::collections::BTreeMap<ResolvedTy, ReleaseProperties>,
+    leaf: impl Fn(&ResolvedTy) -> Option<ReleaseProperties>,
+    fields: impl Fn(&ResolvedTy, &mut Vec<ResolvedTy>),
+) -> ReleaseProperties {
+    let mut properties = ReleaseProperties::default();
+    let mut pending = vec![ty.clone()];
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some(ty) = pending.pop() {
+        if !seen.insert(ty.clone()) {
+            continue;
         }
-        // A resource releases through its own protocol, never through its
-        // members: `close(consume self)` destroys what it does not move out.
-        if authored_close(ty) {
-            return true;
+        if let Some(row) = known.get(&ty).copied().or_else(|| leaf(&ty)) {
+            properties = properties.union(row);
+            if properties == ReleaseProperties::ERASED {
+                break;
+            }
+        } else {
+            extend_release_children(&ty, &mut pending, &fields);
         }
-        seen.push(ty.clone());
-        let result = match ty {
-            // A callable environment may capture a resource and an erased
-            // vtable drop is not known until run time.
-            ResolvedTy::GenericCallable { .. }
+    }
+    properties
+}
+
+/// A leaf runs its selected resource protocol or an erased descriptor.
+pub(crate) fn release_leaf(
+    module: &hew_hir::HirModule,
+    ty: &ResolvedTy,
+) -> Option<ReleaseProperties> {
+    if matches!(
+        ty,
+        ResolvedTy::GenericCallable { .. }
             | ResolvedTy::Function { .. }
             | ResolvedTy::Closure { .. }
-            | ResolvedTy::TraitObject { .. } => true,
-            _ if ty.is_builtin(hew_types::BuiltinType::Stream)
-                || ty.is_builtin(hew_types::BuiltinType::Sink)
-                || ty.is_builtin(hew_types::BuiltinType::ActorCall)
-                || ty.is_builtin(hew_types::BuiltinType::Generator) =>
-            {
-                true
-            }
-            _ if *ty == hew_types::runtime_call::actor_request_owner_ty() => true,
-            // A weak handle owns no payload; dropping one only decrements.
-            _ if ty.is_builtin(hew_types::BuiltinType::Weak) => false,
-            ResolvedTy::Array(element, length) => {
-                *length != 0 && visit(element, authored_close, aggregates, variants, seen)
-            }
-            ResolvedTy::Tuple(members) => members
-                .iter()
-                .any(|member| visit(member, authored_close, aggregates, variants, seen)),
-            // A builtin carrier releases through its arguments; a declared
-            // record or enum releases through its published shape. A generic
-            // declaration has both, and neither alone covers it.
-            ResolvedTy::Named { args, .. } => {
-                args.iter()
-                    .any(|argument| visit(argument, authored_close, aggregates, variants, seen))
-                    || aggregates
-                        .iter()
-                        .find(|shape| shape.aggregate_ty == *ty)
-                        .is_some_and(|shape| {
-                            shape.fields.iter().any(|field| {
-                                visit(&field.ty, authored_close, aggregates, variants, seen)
-                            })
-                        })
-                    || variants
-                        .iter()
-                        .find(|shape| shape.enum_ty == *ty)
-                        .is_some_and(|shape| {
-                            shape.variants.iter().any(|variant| {
-                                variant.fields.iter().any(|field| {
-                                    visit(&field.ty, authored_close, aggregates, variants, seen)
-                                })
-                            })
-                        })
-            }
-            _ => false,
-        };
-        seen.pop();
-        result
+            | ResolvedTy::TraitObject { .. }
+    ) || record_resource_lifecycle(module, ty).is_some()
+        || authored_opaque_lifecycle(module, ty).is_some()
+    {
+        return Some(ReleaseProperties::ERASED);
     }
-    visit(ty, authored_close, aggregates, variants, &mut Vec::new())
+    resource_release_from_hir(module, ty).map(|release| ReleaseProperties {
+        runs_user_code: true,
+        may_fault: release.releases_continuation(),
+    })
+}
+
+fn extend_release_children(
+    ty: &ResolvedTy,
+    pending: &mut Vec<ResolvedTy>,
+    fields: impl FnOnce(&ResolvedTy, &mut Vec<ResolvedTy>),
+) {
+    use hew_types::BuiltinType;
+    match ty {
+        ResolvedTy::Tuple(members) => pending.extend(members.iter().cloned()),
+        ResolvedTy::Array(element, length) if *length != 0 => pending.push((**element).clone()),
+        ResolvedTy::Named {
+            head:
+                hew_types::TypeHead::Builtin(
+                    BuiltinType::Vec
+                    | BuiltinType::HashMap
+                    | BuiltinType::HashSet
+                    | BuiltinType::Rc,
+                ),
+            args,
+            ..
+        } => pending.extend(args.iter().cloned()),
+        _ => fields(ty, pending),
+    }
 }
 
 /// Check the release contract independently before any target layout is selected.
 ///
 /// # Errors
 /// Refuses inconsistent declaration, ownership, signature or discharge facts.
-pub fn verify_resource_release(
+pub(crate) fn verify_resource_release(
     defs: &hew_types::DefTable,
     ty: &ResolvedTy,
     release: &ResourceRelease,
-    facts: &TypeFacts,
+    facts: TypeFacts,
 ) -> Result<(), String> {
     if facts.class != ValueClass::AffineResource || facts.clone != CloneKind::None {
         return Err("resource release requires affine ownership without a copy recipe".into());
@@ -644,7 +645,6 @@ pub fn semantic_release_dependencies(
     ty: &ResolvedTy,
     disposition: crate::ReleaseDisposition,
 ) -> (bool, std::collections::BTreeSet<crate::CallableId>) {
-    use hew_types::BuiltinType;
     use std::collections::BTreeSet;
     let mut pending = Vec::new();
     match disposition {
@@ -665,11 +665,7 @@ pub fn semantic_release_dependencies(
                 | ResourceRelease::OpaqueClose { close, .. } => {
                     callees.insert(*close);
                 }
-                ResourceRelease::Generator
-                | ResourceRelease::ActorCall
-                | ResourceRelease::ActorRequest
-                | ResourceRelease::Stream
-                | ResourceRelease::Sink => intrinsic = true,
+                release if release.releases_continuation() => intrinsic = true,
                 _ => {}
             }
             continue;
@@ -679,20 +675,9 @@ pub fn semantic_release_dependencies(
             | ResolvedTy::Function { .. }
             | ResolvedTy::Closure { .. }
             | ResolvedTy::TraitObject { .. } => intrinsic = true,
-            ResolvedTy::Tuple(fields) => pending.extend(fields.iter().cloned()),
-            ResolvedTy::Array(element, size) if *size != 0 => pending.push((**element).clone()),
-            ResolvedTy::Named {
-                head:
-                    hew_types::TypeHead::Builtin(
-                        BuiltinType::Vec
-                        | BuiltinType::HashMap
-                        | BuiltinType::HashSet
-                        | BuiltinType::Rc,
-                    ),
-                args,
-                ..
-            } => pending.extend(args.iter().cloned()),
-            _ => module.extend_release_fields(&ty, &mut pending),
+            _ => extend_release_children(&ty, &mut pending, |ty, pending| {
+                module.extend_release_fields(ty, pending);
+            }),
         }
     }
     (intrinsic, callees)

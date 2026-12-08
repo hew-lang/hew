@@ -3,13 +3,13 @@
 use super::{
     callable, capability, collection_type_arguments, encoding_format, param_carrier, partial,
     sequence_element_type, suspend, verify_initialization, verify_operation_storage,
-    verify_terminator, wire, BTreeMap, BTreeSet, BuiltinType, CloneAction, CloneKind,
-    DestroyAction, OwnKind, PhysicalAggregateGlue, PhysicalAggregateId, PhysicalError,
-    PhysicalFunction, PhysicalLayout, PhysicalMapGlue, PhysicalMapId, PhysicalModule, PhysicalRepr,
-    PhysicalSetGlue, PhysicalSetId, PhysicalSharedGlue, PhysicalSharedId, PhysicalStorage,
-    PhysicalStructuralId, PhysicalStructuralShape, PhysicalValueRecipe, PhysicalVariantCase,
-    PhysicalVariantGlue, PhysicalVariantId, PhysicalVectorGlue, PhysicalVectorId, ResolvedTy,
-    SemParamPassing, StorageId, StorageOrigin, TypeInstanceKey,
+    verify_terminator, wire, BTreeSet, BuiltinType, CloneAction, CloneKind, DestroyAction, OwnKind,
+    PhysicalAggregateGlue, PhysicalAggregateId, PhysicalError, PhysicalFunction, PhysicalLayout,
+    PhysicalMapGlue, PhysicalMapId, PhysicalModule, PhysicalRepr, PhysicalSetGlue, PhysicalSetId,
+    PhysicalSharedGlue, PhysicalSharedId, PhysicalStorage, PhysicalStructuralId,
+    PhysicalStructuralShape, PhysicalValueRecipe, PhysicalVariantCase, PhysicalVariantGlue,
+    PhysicalVariantId, PhysicalVectorGlue, PhysicalVectorId, ResolvedTy, SemParamPassing,
+    StorageId, StorageOrigin, TypeInstanceKey,
 };
 
 pub(crate) fn verify_resources(module: &PhysicalModule) -> Result<(), PhysicalError> {
@@ -21,13 +21,6 @@ pub(crate) fn verify_resources(module: &PhysicalModule) -> Result<(), PhysicalEr
         if !resource_types.insert(&resource.ty) {
             return Err(PhysicalError::new("duplicate physical resource authority"));
         }
-        hew_sir::verify_resource_release(
-            &module.defs,
-            &resource.ty,
-            &resource.release,
-            semantic_type_facts(module, &resource.ty)?,
-        )
-        .map_err(PhysicalError::new)?;
         // A release that runs an authored `close` names the exact callable
         // that executes it; the backend calls that one and derives nothing.
         let authored_close = match &resource.release {
@@ -147,36 +140,17 @@ pub(crate) fn verify_structural_glue(module: &PhysicalModule) -> Result<(), Phys
 }
 
 pub(crate) fn check_physical_module(
-    mut module: PhysicalModule,
+    module: PhysicalModule,
 ) -> Result<super::VerifiedPhysicalModule, PhysicalError> {
-    let mut initialization = verify_and_derive_physical(&mut module)?;
-    for function in &mut module.functions {
-        let facts = initialization
-            .remove(&function.callable)
-            .ok_or_else(|| PhysicalError::new("verified body lacks initialization facts"))?;
-        function.frame_roots = facts.frame_roots;
-        if let Some(debug) = module.debug.functions.get_mut(&function.callable) {
-            debug.available = facts.available;
-            debug.changes = facts.changes;
-        }
-    }
+    verify_physical_module(&module)?;
     Ok(super::VerifiedPhysicalModule(module))
-}
-
-#[cfg(test)]
-pub(crate) fn verify_physical_module(
-    module: &PhysicalModule,
-) -> Result<BTreeMap<super::CallableId, super::verify_ops::FunctionInitialization>, PhysicalError> {
-    verify_and_derive_physical(&mut module.clone())
 }
 
 #[allow(
     clippy::too_many_lines,
     reason = "keep module verification in the dependency order of its physical tables"
 )]
-fn verify_and_derive_physical(
-    module: &mut PhysicalModule,
-) -> Result<BTreeMap<super::CallableId, super::verify_ops::FunctionInitialization>, PhysicalError> {
+pub(crate) fn verify_physical_module(module: &PhysicalModule) -> Result<(), PhysicalError> {
     capability::verify(module)?;
     wire::verify_actor_codecs(module)?;
     verify_resources(module)?;
@@ -302,9 +276,7 @@ fn verify_and_derive_physical(
             ));
         }
     }
-    module.releases = super::ReleaseEffects::compute(module);
     let mut function_ids = BTreeSet::new();
-    let mut availability = BTreeMap::new();
     for function in &module.functions {
         if !function_ids.insert(function.callable) {
             return Err(PhysicalError::new(format!(
@@ -312,10 +284,7 @@ fn verify_and_derive_physical(
                 function.callable.0
             )));
         }
-        availability.insert(
-            function.callable,
-            verify_physical_function(module, function)?,
-        );
+        verify_physical_function(module, function)?;
     }
     if module
         .test_entries
@@ -325,7 +294,7 @@ fn verify_and_derive_physical(
         return Err(PhysicalError::new("test dispatcher callable has no body"));
     }
     suspend::verify_callables(module)?;
-    Ok(availability)
+    Ok(())
 }
 
 pub(crate) fn verify_environment_glue(module: &PhysicalModule) -> Result<(), PhysicalError> {
@@ -460,15 +429,6 @@ pub(crate) fn verify_value_recipe(
     field: &PhysicalValueRecipe,
 ) -> Result<(), PhysicalError> {
     let facts = semantic_type_facts(module, &field.ty)?;
-    if module
-        .managed_types
-        .get(&field.ty)
-        .is_some_and(|row| row.slot_bytes != field.managed_slot_bytes)
-    {
-        return Err(PhysicalError::new(
-            "physical managed width disagrees with its owning type descriptor",
-        ));
-    }
     if field.own != OwnKind::of_class(facts.class)
         || field.clone.is_some() != (facts.clone != CloneKind::None)
         || field.destroy.is_some() != (field.own == OwnKind::Owned)
@@ -734,8 +694,59 @@ pub(crate) fn verify_variant_glue(
 pub(crate) fn verify_physical_function(
     module: &PhysicalModule,
     function: &PhysicalFunction,
-) -> Result<super::verify_ops::FunctionInitialization, PhysicalError> {
+) -> Result<(), PhysicalError> {
     suspend::verify_task_scopes(function)?;
+    for &slot in &function.frame_roots.slots {
+        let root = storage(function, slot)?;
+        if root.own != OwnKind::Owned
+            && !matches!(root.origin, StorageOrigin::Session { .. })
+            && !function.place_storage.get(&slot).is_some_and(|projection| {
+                matches!(
+                    function
+                        .storage
+                        .get(projection.root.0 as usize)
+                        .map(|root| &root.origin),
+                    Some(StorageOrigin::Session { .. })
+                )
+            })
+        {
+            return Err(PhysicalError::new(
+                "physical frame root is not owning storage",
+            ));
+        }
+    }
+    if let Some(debug) = module.debug.functions.get(&function.callable) {
+        for (&block, available) in &debug.available {
+            if !function
+                .blocks
+                .iter()
+                .any(|candidate| candidate.id == block)
+                || available
+                    .iter()
+                    .any(|slot| !debug.locals.contains_key(slot))
+            {
+                return Err(PhysicalError::new(
+                    "physical debug availability has an unknown block or local",
+                ));
+            }
+        }
+        for (&(block, index), change) in &debug.changes {
+            if !function
+                .blocks
+                .iter()
+                .any(|candidate| candidate.id == block && (index as usize) < candidate.ops.len())
+                || change
+                    .bound
+                    .iter()
+                    .chain(&change.ended)
+                    .any(|slot| !debug.locals.contains_key(slot))
+            {
+                return Err(PhysicalError::new(
+                    "physical debug change has an unknown operation or local",
+                ));
+            }
+        }
+    }
     let callable = module
         .callables
         .get(function.callable.0 as usize)
@@ -826,14 +837,14 @@ pub(crate) fn verify_physical_function(
     // Compute the suffix facts once, retaining any error. Initialization keeps
     // its existing diagnostic priority over stale physical cleanup sites.
     let needs_fault = partial::verify_trap_cleanup_refinement(function);
-    let availability = verify_initialization(module, function, needs_fault.as_ref().ok())?;
+    verify_initialization(module, function, needs_fault.as_ref().ok())?;
     for block in &function.blocks {
         for (index, operation) in block.ops.iter().enumerate() {
             partial::verify_cleanup_site(function, operation, (block.id, index))?;
         }
     }
     needs_fault?;
-    Ok(availability)
+    Ok(())
 }
 
 pub(crate) fn storage(

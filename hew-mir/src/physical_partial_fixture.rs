@@ -246,6 +246,7 @@ pub fn module(case: Case) -> sir::SemModule {
         actors: Vec::new(),
         supervisors: Vec::new(),
         resources: BTreeMap::new(),
+        release_effects: BTreeMap::new(),
         closures: vec![],
         callable_specializations: Vec::new(),
         vtables: vec![],

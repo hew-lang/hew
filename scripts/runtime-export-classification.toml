@@ -1924,6 +1924,7 @@ non-declarable = [
   "hew_fault_new",
   "hew_fault_new_assertion",
   "hew_fault_new_bounds",
+  "hew_fault_new_linked_exit",
   "hew_fault_new_panic",
   "hew_fault_new_unhandled_failure",
   "hew_fault_report",
@@ -7077,6 +7078,14 @@ discharge-depth = "none"
 # Private native status-ABI fault owners, not public embedding handles.
 [[ownership.contracts]]
 symbol = "hew_fault_new"
+result = "fresh"
+params = ["borrow"]
+release-symbol = "hew_fault_drop"
+discharge-depth = "shallow"
+result-retention = "transferred"
+
+[[ownership.contracts]]
+symbol = "hew_fault_new_linked_exit"
 result = "fresh"
 params = ["borrow"]
 release-symbol = "hew_fault_drop"

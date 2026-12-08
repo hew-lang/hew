@@ -32,7 +32,8 @@ fn link_unreachable(
             .deliver_link_down_to_ref(
                 ref_id,
                 target,
-                crate::monitor::MONITOR_REASON_LOST,
+                0,
+                crate::monitor::DownReason::MonitorLost as u32,
                 crate::internal::types::CrashKind::PartitionDetected.tag(),
             )
             .is_some()
@@ -41,7 +42,8 @@ fn link_unreachable(
         let _ = crate::link::deliver_cross_node_link_exit(
             local_actor_id,
             target,
-            crate::monitor::MONITOR_REASON_LOST,
+            0,
+            crate::monitor::DownReason::MonitorLost as u32,
             policy_tag,
             crate::internal::types::CrashKind::PartitionDetected.tag(),
         );
@@ -352,6 +354,7 @@ fn apply_observation_notice(notice: ObservationNotice) {
                 payload.ref_id,
                 payload.target,
                 payload.reason,
+                u32::from(payload.end_reason),
                 payload.crash_kind,
             );
         }
@@ -515,7 +518,7 @@ pub(crate) fn send_terminal_setup_notice(
     let payload = crate::envelope::MonitorDownPayload {
         ref_id,
         target,
-        reason: reason.state,
+        reason: reason.code,
         end_reason: reason.end as u8,
         close_fault: terminal.close_fault,
         crash_kind: if reason.end == crate::internal::types::ActorEndReason::Crashed {
@@ -876,13 +879,15 @@ fn rollback_inbound_link_setup(
     if let Some(down) = rt.monitors.deliver_link_down_to_ref(
         reverse_ref,
         payload.linker,
-        crate::monitor::MONITOR_REASON_LOST,
+        0,
+        crate::monitor::DownReason::MonitorLost as u32,
         crate::internal::types::CrashKind::PartitionDetected.tag(),
     ) {
         let _ = crate::link::deliver_cross_node_link_exit(
             down.local_actor_id,
             down.target,
             down.reason,
+            down.end_reason,
             down.policy_tag,
             down.crash_kind,
         );
@@ -1089,6 +1094,7 @@ pub(crate) fn handle_inbound_link_down(
     ref_id: u64,
     target: Location,
     reason: i32,
+    end_reason: u32,
     crash_kind: i32,
 ) {
     let Some(rt) = crate::runtime::rt_current_opt() else {
@@ -1099,12 +1105,13 @@ pub(crate) fn handle_inbound_link_down(
     // diagnostic is consumed only by completion observers (`stopped`).
     if let Some(down) = rt
         .monitors
-        .deliver_link_down_to_ref(ref_id, target, reason, crash_kind)
+        .deliver_link_down_to_ref(ref_id, target, reason, end_reason, crash_kind)
     {
         let _ = crate::link::deliver_cross_node_link_exit(
             down.local_actor_id,
             down.target,
             down.reason,
+            down.end_reason,
             down.policy_tag,
             down.crash_kind,
         );
@@ -1161,6 +1168,7 @@ pub(crate) fn fan_out_monitor_lost_for_publication(
             down.local_actor_id,
             down.target,
             down.reason,
+            down.end_reason,
             down.policy_tag,
             down.crash_kind,
         );

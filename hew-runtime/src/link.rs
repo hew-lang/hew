@@ -204,6 +204,7 @@ pub(crate) fn link_actor_for_observation(target: HewLocalPidId) -> (i32, Option<
                                 current.id,
                                 crate::monitor::HewNotificationTarget::role(token),
                                 last.code,
+                                crate::monitor::DownReason::from(last.end) as u32,
                                 last.crash_kind.cast_signed(),
                             );
                         }
@@ -432,6 +433,7 @@ fn send_exit_signal(linked_actor_id: u64, crashed_actor_id: u64, reason: i32) {
         linked_actor_id,
         crate::monitor::HewNotificationTarget::local(crashed_actor_id),
         reason,
+        crate::monitor::DownReason::Crashed as u32,
         crate::internal::types::CrashKind::tag_from_error_code(reason),
     );
 }
@@ -440,6 +442,7 @@ fn send_exit_notification(
     linked_actor_id: u64,
     target: crate::monitor::HewNotificationTarget,
     reason: i32,
+    end_reason: u32,
     crash_kind: i32,
 ) {
     let Some(linked_actor_pin) = pin_actor_by_id(linked_actor_id) else {
@@ -453,6 +456,7 @@ fn send_exit_notification(
             let exit_data = ExitMessage {
                 target,
                 reason,
+                end_reason,
                 crash_kind,
             };
 
@@ -545,6 +549,7 @@ pub(crate) fn deliver_cross_node_link_exit(
     local_actor_id: u64,
     target: crate::node_identity::Location,
     reason: i32,
+    end_reason: u32,
     policy_tag: u8,
     crash_kind: i32,
 ) -> bool {
@@ -566,6 +571,7 @@ pub(crate) fn deliver_cross_node_link_exit(
         local_actor_id,
         crate::monitor::HewNotificationTarget::remote(target),
         reason,
+        end_reason,
         crash_kind,
     );
     true
@@ -664,8 +670,12 @@ pub(crate) fn remove_all_links_for_actor(actor_id: u64, _actor_addr: *mut HewAct
 #[derive(Debug, Clone, Copy)]
 pub struct ExitMessage {
     pub target: crate::monitor::HewNotificationTarget,
-    /// Terminal reason retained for link policy processing.
+    /// Peer fault code when `end_reason == DownReason::Crashed`, or `0` for
+    /// a clean/partition end (never a `HewActorState` discriminant).
     pub reason: i32,
+    /// [`crate::monitor::DownReason`] discriminant (`Stopped`, `Terminated`,
+    /// `Crashed`, `MonitorLost`, `LocalShutdown`).
+    pub end_reason: u32,
     pub crash_kind: i32,
 }
 
@@ -1180,6 +1190,7 @@ mod tests {
                 crate::monitor::HewNotificationTarget::local((*crashed).id)
             );
             assert_eq!(exit.reason, 77);
+            assert_eq!(exit.end_reason, crate::monitor::DownReason::Crashed as u32);
             assert_eq!(
                 exit.crash_kind,
                 crate::internal::types::CrashKind::tag_from_error_code(77)
@@ -1260,6 +1271,10 @@ mod tests {
                 crate::monitor::HewNotificationTarget::local(target_id)
             );
             assert_eq!(payload.reason, 91);
+            assert_eq!(
+                payload.end_reason,
+                crate::monitor::DownReason::Crashed as u32
+            );
             // M-7 substrate: the delivered EXIT message carries the projected
             // CrashKind tag. reason 91 is not a known trap code → Signal(91) →
             // CrashKind::Crashed (tag 0). Exact-value (wire-contract-presence).

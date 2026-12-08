@@ -381,7 +381,16 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
                 .build_struct_gep(object, destination, index, name)
                 .llvm_ctx("address CrashInfo field")
         };
-        let kind_value = self.actor_unit_variant(&info.fields[0].ty, kind)?;
+        let mapped_kind = super::lifecycle::map_runtime_enum_tag(
+            self.ctx,
+            self.builder,
+            self.module,
+            &info.fields[0].ty,
+            kind,
+            super::lifecycle::CRASH_KIND_ROLE_MAPPING,
+            None,
+        )?;
+        let kind_value = self.actor_unit_variant(&info.fields[0].ty, mapped_kind)?;
         self.builder
             .build_store(field(0, "failure.kind")?, kind_value)
             .llvm_ctx("store crash kind")?;

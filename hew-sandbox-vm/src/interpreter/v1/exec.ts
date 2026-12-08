@@ -78,6 +78,7 @@ import { Mt19937 } from "./mt19937.js";
 import {
   FAILURE_TEXT_LIMIT,
   FAILURE_TRUNCATED_SUFFIX,
+  HEW_FAILURE_KIND_BY_CODE,
 } from "./failure-limits.generated.js";
 import {
   ShimFault,
@@ -262,6 +263,17 @@ type CrashKindRole =
   | "CrashKindTimerOverdue"
   | "CrashKindStackOverflow"
   | "CrashKindWaitCycle";
+
+type CrashActionRole =
+  | "CrashActionRestart"
+  | "CrashActionEscalate"
+  | "CrashActionGiveUp";
+
+const CRASH_ACTION_ROLES: readonly CrashActionRole[] = [
+  "CrashActionRestart",
+  "CrashActionEscalate",
+  "CrashActionGiveUp",
+];
 
 type NotificationTargetPayload =
   | { kind: "local"; serial: bigint }
@@ -5976,9 +5988,7 @@ class ExecutorV1 {
       faultCrashKindRole(origin),
     );
     const trap = variant(someType(trapType));
-    const trapTag = this.pkg.variants[trap.shape]!.cases.findIndex(
-      (item) => item.name === reason,
-    );
+    const trapTag = HEW_FAILURE_KIND_BY_CODE[code]?.trapTag ?? -1;
     const trapValue: VmValue | undefined =
       trapTag < 0
         ? undefined
@@ -7972,13 +7982,13 @@ class ExecutorV1 {
       actor_id: actor.id,
       message: this.faultText(fault),
     });
-    const finished = (asked: string) => {
+    const finished = (asked: CrashActionRole) => {
       // A requested end keeps its ruling: a fault that follows a request its
       // restart kind does not bring back leaves the role gone (D633(1)).
       const slot = this.slotOf({ kind: "actor", id: actor.id });
-      const action =
+      const action: CrashActionRole =
         slot && declinedByRequest(slot.owner.book[slot.child]!)
-          ? "GiveUp"
+          ? "CrashActionGiveUp"
           : asked;
       if (actor.drainingMailbox) {
         actor.mailboxDrained.push(() => finished(action));
@@ -8027,7 +8037,10 @@ class ExecutorV1 {
                   kind: "vacated",
                   target: { kind: "actor", id: actor.id },
                 });
-                if (action !== "Restart" && action !== "Escalate") {
+                if (
+                  action !== "CrashActionRestart" &&
+                  action !== "CrashActionEscalate"
+                ) {
                   // Publish the terminal ruling before waking admission
                   // waiters.
                   owner.spent.add(child);
@@ -8043,9 +8056,9 @@ class ExecutorV1 {
               for (const admit of actor.admission.splice(0)) admit();
               if (supervisor) {
                 const { owner, child } = supervisor;
-                if (action === "Restart")
+                if (action === "CrashActionRestart")
                   this.restartChild(owner, child, [debt]);
-                else if (action === "Escalate")
+                else if (action === "CrashActionEscalate")
                   this.escalateSupervisor(owner, [debt]);
               }
             });
@@ -8062,7 +8075,7 @@ class ExecutorV1 {
           throw new Error("crash hook lacks its crash payload descriptor");
         const info = this.crashInfo(type, fault, actor.budget);
         let cancelTimer: (() => void) | undefined;
-        const complete = (action: string) => {
+        const complete = (action: CrashActionRole) => {
           cancelTimer?.();
           actor.terminalHook = null;
           finished(action);
@@ -8074,7 +8087,11 @@ class ExecutorV1 {
           (value) => {
             const shape = this.pkg.variants[actor.layout.crash_action!];
             const action =
-              value.kind === "enum" ? shape?.cases[value.tag]?.name : undefined;
+              value.kind === "enum" && shape
+                ? CRASH_ACTION_ROLES.find(
+                    (role) => runtimeTag(shape, role) === value.tag,
+                  )
+                : undefined;
             if (!action)
               throw new Error("crash hook returned no declared action");
             complete(action);
@@ -8084,7 +8101,7 @@ class ExecutorV1 {
             fault = combineFaults(fault, hookFault)!;
             actor.crashing = fault;
             this.reportFault(fault);
-            complete("Restart");
+            complete("CrashActionRestart");
           },
         );
         actor.terminalHook = this.beginTurn(hook);
@@ -8105,7 +8122,7 @@ class ExecutorV1 {
         };
         if (stopNs <= 0) expire();
         else cancelTimer = this.scheduler.after(BigInt(stopNs), expire);
-      } else finished("Restart");
+      } else finished("CrashActionRestart");
     };
     this.drainMailbox(actor, this.faultText(fault), (cleanupFault) => {
       actor.closingFault = combineFaults(actor.closingFault, cleanupFault);
@@ -10288,17 +10305,7 @@ function combineFaults(
 
 function faultCrashKindRole(fault: Fault): CrashKindRole {
   const [code] = faultInfo(fault.primary ?? fault);
-  return code === 200
-    ? "CrashKindHeapExceeded"
-    : code === 214
-      ? "CrashKindTimerOverdue"
-      : code === 213
-        ? "CrashKindHandlerFailed"
-        : code === 215
-          ? "CrashKindStackOverflow"
-          : code === 217
-            ? "CrashKindWaitCycle"
-            : "CrashKindFault";
+  return HEW_FAILURE_KIND_BY_CODE[code]?.crashKind ?? "CrashKindFault";
 }
 
 function faultInfo(fault: Fault): [number, string] {

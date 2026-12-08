@@ -616,11 +616,12 @@ fn handle_monitor_down_frame(
         set_last_error("connection reader monitor down target Location mismatch");
         return;
     }
-    let crashed = payload.reason == crate::internal::types::HewActorState::Crashed as i32;
-    if !crashed && payload.reason != crate::internal::types::HewActorState::Stopped as i32 {
+    let Ok(end_reason) = crate::internal::types::ActorEndReason::try_from(payload.end_reason)
+    else {
         set_last_error("connection reader monitor down invalid terminal reason");
         return;
-    }
+    };
+    let crashed = end_reason == crate::internal::types::ActorEndReason::Crashed;
     if !(crate::internal::types::CrashKind::Crashed.tag()
         ..=crate::internal::types::CrashKind::WaitCycle.tag())
         .contains(&payload.crash_kind)
@@ -833,6 +834,24 @@ pub(super) fn handle_link_down_frame(
         set_last_error("connection reader link down target Location mismatch");
         return;
     }
+    let Ok(end_reason) = crate::monitor::DownReason::try_from(payload.end_reason) else {
+        set_last_error("connection reader link down invalid terminal reason");
+        return;
+    };
+    let crashed = end_reason == crate::monitor::DownReason::Crashed;
+    if !(crate::internal::types::CrashKind::Crashed.tag()
+        ..=crate::internal::types::CrashKind::WaitCycle.tag())
+        .contains(&payload.crash_kind)
+        || (!crashed
+            && !matches!(
+                end_reason,
+                crate::monitor::DownReason::MonitorLost | crate::monitor::DownReason::LocalShutdown
+            )
+            && payload.crash_kind != 0)
+    {
+        set_last_error("connection reader link down invalid crash kind");
+        return;
+    }
     if !crate::runtime::rt_current_opt().is_some_and(|rt| {
         rt.monitors
             .permits_terminal(payload.ref_id, payload.target, claim_token)
@@ -843,6 +862,7 @@ pub(super) fn handle_link_down_frame(
         payload.ref_id,
         payload.target,
         payload.reason,
+        u32::from(payload.end_reason),
         payload.crash_kind,
     );
 }

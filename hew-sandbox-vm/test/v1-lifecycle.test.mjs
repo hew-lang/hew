@@ -269,3 +269,49 @@ test("periodic descriptors require a positive interval and zero-argument body", 
   handler.params = 1;
   assert.equal(admitPackage(bytecode)?.code, "sandbox.package.invalid_periodic");
 });
+
+test("CrashAction resolution follows RuntimeVariantRole across permuted tags and renamed cases", async () => {
+  const fs = await import("node:fs");
+  const template = JSON.parse(
+    fs.readFileSync(
+      new URL("../fixtures/27-actor-crash-action/bytecode.json", import.meta.url),
+      "utf8",
+    ),
+  );
+  const workerActor = template.actors.find((actor) => actor.name === "Worker");
+  assert.ok(workerActor && workerActor.crash_action != null && workerActor.crash != null);
+
+  const runWithVariant = async (selectedRole) => {
+    const pkg = structuredClone(template);
+    const shape = pkg.variants[workerActor.crash_action];
+    // Permute declaration order to [GiveUp, Escalate, Restart] with hostile
+    // decoy `.name` values so any name-based or positional lookup fails.
+    shape.cases = [
+      { fields: [], name: "Restart" },
+      { fields: [], name: "GiveUp" },
+      { fields: [], name: "Escalate" },
+    ];
+    shape.runtime_tags = {
+      CrashActionGiveUp: 0,
+      CrashActionEscalate: 1,
+      CrashActionRestart: 2,
+    };
+    const hook = pkg.functions.find((fn) => fn.id === workerActor.crash);
+    const makeOp = hook.blocks
+      .flatMap((b) => b.ops)
+      .find((op) => op.op === "variant.make" && op.shape === workerActor.crash_action);
+    assert.ok(makeOp, "Worker crash hook must construct a CrashAction variant");
+    makeOp.variant = shape.runtime_tags[selectedRole];
+    return runBytecode(pkg);
+  };
+
+  // Tag 0 with decoy case name "Restart" resolves via runtime_tags to GiveUp -> kills worker.
+  const killed = await runWithVariant("CrashActionGiveUp");
+  assert.equal(killed.result, "ok");
+  assert.deepEqual(killed.final_state.stdout, ["killed\n"]);
+
+  // Tag 2 with decoy case name "Escalate" resolves via runtime_tags to Restart -> restarts worker.
+  const restarted = await runWithVariant("CrashActionRestart");
+  assert.equal(restarted.result, "ok");
+  assert.deepEqual(restarted.final_state.stdout, ["unexpected\n"]);
+});

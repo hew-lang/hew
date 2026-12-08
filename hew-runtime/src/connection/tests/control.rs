@@ -647,3 +647,141 @@ fn refuting_a_death_reannounces_local_names() {
     }
     drop(ops);
 }
+
+fn make_down_frame(ctrl_kind: u64, payload: &crate::envelope::MonitorDownPayload) -> ControlFrame {
+    let encoded = if ctrl_kind == CTRL_LINK_DOWN {
+        crate::envelope::encode_link_down_payload(payload).expect("link payload must encode")
+    } else {
+        crate::envelope::encode_monitor_down_payload(payload).expect("monitor payload must encode")
+    };
+    ControlFrame {
+        version: WIRE_VERSION,
+        ctrl_kind,
+        payload: encoded,
+    }
+}
+
+struct DownFrameCase {
+    ctrl_kind: u64,
+    ref_id: u64,
+    slot: u64,
+    reason: i32,
+    end_reason: u8,
+    crash_kind: i32,
+    expected_err: Option<&'static str>,
+}
+
+fn check_down_frame_diagnostic(mgr: *mut HewConnMgr, token: u64, case: &DownFrameCase) {
+    let payload = crate::envelope::MonitorDownPayload {
+        ref_id: case.ref_id,
+        target: test_location(3, case.slot),
+        reason: case.reason,
+        end_reason: case.end_reason,
+        crash_kind: case.crash_kind,
+        close_fault: None,
+    };
+    let frame = make_down_frame(case.ctrl_kind, &payload);
+    handle_control_frame(mgr, 0, 10, token, &frame);
+    let actual = take_hew_last_error();
+    match case.expected_err {
+        Some(needle) => {
+            let err = actual.expect("expected control-frame diagnostic");
+            assert!(err.contains(needle), "unexpected diagnostic: {err}");
+        }
+        None => assert_eq!(actual, None),
+    }
+}
+
+#[test]
+fn monitor_down_and_link_down_frames_preserve_peer_fault_reason() {
+    use crate::envelope::CTRL_MONITOR_DOWN;
+    use crate::internal::types::{
+        ActorEndReason, CrashKind, HEW_TRAP_DIVIDE_BY_ZERO, HEW_TRAP_HEAP_EXCEEDED,
+    };
+    use crate::monitor::DownReason;
+
+    let _guard = crate::runtime_test_guard();
+    let sends = Box::into_raw(Box::new(Mutex::new(Vec::<(c_int, Vec<u8>)>::new())));
+    let ops = Box::new(crate::transport::HewTransportOps {
+        connect: None,
+        listen: None,
+        accept: None,
+        send: Some(record_registry_gossip_send),
+        recv: None,
+        close_conn: None,
+        destroy: None,
+    });
+    let transport_ptr = Box::into_raw(Box::new(HewTransport {
+        ops: &raw const *ops,
+        r#impl: sends.cast(),
+    }));
+    let cfg = crate::cluster::ClusterConfig {
+        local_node_id: 1,
+        ..crate::cluster::ClusterConfig::default()
+    };
+    // SAFETY: cfg is valid for the duration of the call.
+    let cluster = unsafe { crate::cluster::hew_cluster_new(&raw const cfg) };
+    assert!(!cluster.is_null());
+
+    // SAFETY: test-owned manager, transport, and cluster outlive frame dispatch.
+    unsafe {
+        let mgr = hew_connmgr_new(transport_ptr, None, std::ptr::null_mut(), cluster, 1);
+        assert!(!mgr.is_null());
+
+        let mut peer = test_actor(10);
+        peer.peer_node_id = 3;
+        peer.posture = crate::peer_binding::Posture::Strict;
+        peer.state.store(CONN_STATE_ACTIVE, Ordering::Release);
+        (&*mgr).connections.access(|conns| conns.push(peer));
+        let token = test_publish_claim(&*mgr, 3, 10);
+
+        let _ = take_hew_last_error();
+        let cases = [
+            DownFrameCase {
+                ctrl_kind: CTRL_MONITOR_DOWN,
+                ref_id: 101,
+                slot: 44,
+                reason: HEW_TRAP_DIVIDE_BY_ZERO,
+                end_reason: DownReason::MonitorLost as u8,
+                crash_kind: 0,
+                expected_err: Some("monitor down invalid terminal reason"),
+            },
+            DownFrameCase {
+                ctrl_kind: CTRL_MONITOR_DOWN,
+                ref_id: 102,
+                slot: 45,
+                reason: HEW_TRAP_DIVIDE_BY_ZERO,
+                end_reason: ActorEndReason::Crashed as u8,
+                crash_kind: CrashKind::Crashed as i32,
+                expected_err: None,
+            },
+            DownFrameCase {
+                ctrl_kind: CTRL_LINK_DOWN,
+                ref_id: 201,
+                slot: 46,
+                reason: HEW_TRAP_HEAP_EXCEEDED,
+                end_reason: 99,
+                crash_kind: CrashKind::HeapExceeded as i32,
+                expected_err: Some("is not a known actor end reason"),
+            },
+            DownFrameCase {
+                ctrl_kind: CTRL_LINK_DOWN,
+                ref_id: 202,
+                slot: 47,
+                reason: HEW_TRAP_HEAP_EXCEEDED,
+                end_reason: DownReason::Crashed as u8,
+                crash_kind: CrashKind::HeapExceeded as i32,
+                expected_err: None,
+            },
+        ];
+        for case in &cases {
+            check_down_frame_diagnostic(mgr, token, case);
+        }
+
+        hew_connmgr_free(mgr);
+        crate::cluster::hew_cluster_free(cluster);
+        drop(Box::from_raw(transport_ptr));
+        drop(Box::from_raw(sends));
+    }
+    drop(ops);
+}

@@ -8793,6 +8793,24 @@
               "minimum": 0,
               "type": "integer"
             },
+            "CrashActionEscalate": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "CrashActionGiveUp": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "CrashActionRestart": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
             "CrashKindFault": {
               "format": "uint32",
               "maximum": 4294967295,

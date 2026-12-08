@@ -149,7 +149,10 @@ const LOCATION_FIELDS: &[BuiltinTypeField] = &[
     },
 ];
 
-const CRASH_ACTION_VARIANTS: &[&str] = &["Restart", "Escalate", "Kill"];
+const CRASH_ACTION_VARIANTS: &[&str] =
+    hew_types::builtin_enums::monomorphic_builtin_enum_const("std.failure.CrashAction")
+        .expect("generated builtin enum catalog must declare std.failure.CrashAction")
+        .variant_names;
 
 const fn marker(marker: BuiltinTypeMarker) -> ResourceMarker {
     match marker {
@@ -400,6 +403,16 @@ mod tests {
         assert_eq!(registration.marker, ResourceMarker::None);
         assert!(registration.has_role(BuiltinRegistrationRole::CrashInfoPayload));
         assert_eq!(registration.shape, BuiltinTypeShape::SourceStruct);
+    }
+
+    #[test]
+    fn crash_action_variants_are_derived_from_stdlib() {
+        let registration = builtin_type_registration("CrashAction")
+            .expect("CrashAction must be registered in BUILTIN_TYPE_REGISTRATIONS");
+        assert_eq!(
+            registration.shape,
+            BuiltinTypeShape::Enum(&["Restart", "Escalate", "GiveUp"])
+        );
     }
 
     #[test]

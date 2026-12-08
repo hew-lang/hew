@@ -3411,10 +3411,11 @@ pub extern "C" fn hew_actor_self() -> *mut HewActor {
 #[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 pub extern "C-unwind" fn hew_actor_exit_unhandled(reason: i32) {
-    // Coerce a zero (clean) reason to a non-zero crash sentinel: an unhandled
-    // EXIT always crashes the non-trapping linked actor (Crashed, not Stopped).
+    // Coerce a zero (clean) reason to a logical fault code: an unhandled
+    // EXIT always crashes the non-trapping linked actor without ever stuffing
+    // `HewActorState` into a fault-code slot.
     let crash_code = if reason == 0 {
-        HewActorState::Crashed as i32
+        crate::internal::types::HEW_TRAP_USER_PANIC
     } else {
         reason
     };

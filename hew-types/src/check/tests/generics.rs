@@ -5030,6 +5030,16 @@ fn width_selected_associated_result_can_change_shape_and_receive_another_call() 
 }
 
 #[test]
+fn repeated_calls_share_one_concrete_specialization() {
+    let source = format!(
+        "fn same<T>(left: T, right: T) -> bool {{ left == right }}\nfn main() {{\n{}}}",
+        "    let _ = same<i64>(1, 1);\n".repeat(1025),
+    );
+    let output = check_source(&source);
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+}
+
+#[test]
 fn polymorphic_recursion_tuple_doubling_fails_fast_with_specialization_limit() {
     let source = r"
 fn f<T>(x: T, n: i64) -> i64 {
@@ -5083,4 +5093,11 @@ fn main() {
         .unwrap_or_else(|| panic!("expected E_LIMIT_SPECIALIZATION, got: {:?}", output.errors));
     assert_eq!(error.kind.as_kind_str(), "E_LIMIT_SPECIALIZATION");
     assert_eq!(error.kind.channel(), crate::error::DiagChannel::Limitation);
+    assert!(
+        error
+            .message
+            .contains("exceeded 1024 concrete instantiations"),
+        "{}",
+        error.message
+    );
 }

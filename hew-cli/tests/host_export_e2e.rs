@@ -6,59 +6,68 @@ use support::{describe_output, hew_binary, run_bounded_command, tempdir};
 #[test]
 fn host_exports_reject_unselected_or_unsupported_source_contracts() {
     let directory = tempdir();
-    for (name, source, selection, expected) in [
+    for (name, source, selection, code, expected) in [
         (
             "private",
             "fn label(value: string) -> string { value }",
             "label=config_label",
+            "E_SOURCE_SELECTION",
             "public monomorphic root-source function",
         ),
         (
             "missing",
             "pub fn label(value: string) -> string { value }",
             "absent=config_label",
+            "E_SOURCE_SELECTION",
             "public monomorphic root-source function",
         ),
         (
             "generic",
             "pub fn label<T>(value: T) -> T { value }",
             "label=config_label",
+            "E_SOURCE_SELECTION",
             "public monomorphic root-source function",
         ),
         (
             "entry",
             "pub fn label(value: string) -> string { value } fn main() {}",
             "label=config_label",
+            "E_SOURCE_SELECTION",
             "library without a process entry",
         ),
         (
             "reserved",
             "pub fn label(value: string) -> string { value }",
             "label=__hew_fn_label",
+            "E_HOST_EXPORT",
             "non-reserved ASCII C identifier",
         ),
         (
             "sdk_type",
             "pub fn label(value: string) -> string { value }",
             "label=HewRuntime",
+            "E_HOST_EXPORT",
             "non-reserved ASCII C identifier",
         ),
         (
             "sdk_status",
             "pub fn label(value: string) -> string { value }",
             "label=HEW_OK",
+            "E_HOST_EXPORT",
             "non-reserved ASCII C identifier",
         ),
         (
             "keyword",
             "pub fn label(value: string) -> string { value }",
             "label=class",
+            "E_HOST_EXPORT",
             "non-reserved ASCII C identifier",
         ),
         (
             "punctuation",
             "pub fn label(value: string) -> string { value }",
             "label=bad-name",
+            "E_HOST_EXPORT",
             "non-reserved ASCII C identifier",
         ),
     ] {
@@ -80,7 +89,7 @@ fn host_exports_reject_unselected_or_unsupported_source_contracts() {
         );
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
-            stderr.contains("E_HOST_EXPORT") && stderr.contains(expected),
+            stderr.contains(code) && stderr.contains(expected),
             "{name}: {stderr}"
         );
         assert!(

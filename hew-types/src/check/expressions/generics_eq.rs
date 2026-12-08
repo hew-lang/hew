@@ -1144,7 +1144,8 @@ impl Checker {
         const MAX_INSTANTIATION_DEPTH: u32 = 64;
 
         let mut relevant = HashMap::new();
-        let mut seen: HashSet<(GenericInstantiation, usize, Option<String>)> = HashSet::new();
+        let mut visited_sites: HashMap<GenericInstantiation, HashSet<(Span, Option<String>)>> =
+            HashMap::new();
         while let Some(pending) = work.pop_front() {
             if let Some(reason) = pending
                 .substitution
@@ -1159,13 +1160,6 @@ impl Checker {
                     new_errors.push(self.generic_specialization_limit_error(&pending, &reason));
                 }
                 continue;
-            }
-            if seen.len() >= MAX_INSTANTIATION_COUNT {
-                new_errors.push(self.generic_specialization_limit_error(
-                    &pending,
-                    &format!("exceeded {MAX_INSTANTIATION_COUNT} concrete instantiations"),
-                ));
-                break;
             }
             let instance = (
                 pending.callee,
@@ -1183,14 +1177,20 @@ impl Checker {
             ) {
                 continue;
             }
-            // Diagnostic offsets are module-local; keep their source module
-            // alongside the complete instantiated declaration identity.
-            if !seen.insert((
-                instance,
-                pending.report_span.start,
-                pending.report_module.clone(),
-            )) {
+            // Charge each instance once and keep its module-local diagnostic sites.
+            if !visited_sites
+                .entry(instance)
+                .or_default()
+                .insert((pending.report_span.clone(), pending.report_module.clone()))
+            {
                 continue;
+            }
+            if visited_sites.len() > MAX_INSTANTIATION_COUNT {
+                new_errors.push(self.generic_specialization_limit_error(
+                    &pending,
+                    &format!("exceeded {MAX_INSTANTIATION_COUNT} concrete instantiations"),
+                ));
+                break;
             }
             if pending.depth > MAX_INSTANTIATION_DEPTH {
                 new_errors.push(

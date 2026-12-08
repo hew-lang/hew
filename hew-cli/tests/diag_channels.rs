@@ -477,6 +477,43 @@ fn f1_limit_sir_reports_identical_limitation_across_all_five_surfaces() {
 }
 
 #[test]
+fn c_export_preserves_sir_specialization_diagnostic() {
+    let declaration =
+        "fn f<T>(n: i64) -> i64 {\n    if n == 0 { return 0; }\n    f<(T, T)>(n - 1)\n}\n";
+    let source = format!("{declaration}pub fn entry() -> i64 {{ f<i64>(3) }}\n");
+    let (dir, path) = write_fixture(&source);
+    let object = dir.path().join("export.o");
+    let output = run(&[
+        "build",
+        "--format=json",
+        "--emit-obj",
+        "--export-c",
+        "entry=hew_entry",
+        path.to_str().unwrap(),
+        "-o",
+        object.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(3),
+        "{}",
+        describe_output(&output)
+    );
+    let diagnostics = parse_json_array(&output);
+    let diagnostic = diagnostics
+        .iter()
+        .find(|d| d["code"] == "E_LIMIT_SPECIALIZATION")
+        .unwrap_or_else(|| panic!("missing SIR specialization diagnostic: {diagnostics:#?}"));
+    assert_eq!(diagnostic["channel"], "limitation");
+    assert_eq!(diagnostic["source"], "hew-sir");
+    assert_eq!(diagnostic["file"], path.to_str().unwrap());
+    let start = usize::try_from(diagnostic["span"]["start_byte"].as_u64().unwrap()).unwrap();
+    let end = usize::try_from(diagnostic["span"]["end_byte"].as_u64().unwrap()).unwrap();
+    assert_eq!(&source[start..end], declaration);
+    assert!(!object.exists() && !object.with_extension("h").exists());
+}
+
+#[test]
 fn sir_ownership_refusal_reports_identical_diagnostic_across_all_five_surfaces() {
     let decls = "#[resource]\npub type Seat { number: i64; }\nimpl Seat { pub fn close(consume self) { println(self.number); } }\npub fn bad() -> i64 {\n    var seats: Vec<Seat> = [Seat { number: 2 }];\n    var t = 0;\n    for s in seats { t = t + s.number; seats.push(Seat { number: 9 }); }\n    t\n}\n";
     let source = format!("{decls}fn main() {{ println(bad()); }}\n");

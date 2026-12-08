@@ -756,10 +756,7 @@ fn fields<'ctx>(
 ) -> CodegenResult<()> {
     let mut roots = backing.into_iter().collect::<Vec<_>>();
     let mut fields = Vec::new();
-    for (index, recipe) in recipes.iter().enumerate() {
-        let Some(action) = recipe.destroy else {
-            continue;
-        };
+    for (index, recipe, action) in hew_mir::physical::release_fields(recipes) {
         let field = values
             .builder
             .build_struct_gep(object, source, index as u32, "release.field")
@@ -789,7 +786,7 @@ fn fields<'ctx>(
         fields.push((recipe, action, field, initialized));
     }
     frame.bind_root_entries(values.ctx, values.builder, &roots)?;
-    for (recipe, action, field, initialized) in fields.into_iter().rev() {
+    for (recipe, action, field, initialized) in fields {
         // The selected child's own invocation takes over its live descendants.
         values
             .builder
@@ -983,17 +980,16 @@ fn body<'ctx>(
             }
             Ok(())
         }
-        DestroyAction::Vector(_) => {
-            cursor(values, frame, source, "hew_vec_release_begin", false, None)
+        DestroyAction::Vector(_) | DestroyAction::Array(_) => {
+            use hew_mir::physical::{SequenceReleaseOrder, SEQUENCE_RELEASE_ORDER};
+            let symbol = match SEQUENCE_RELEASE_ORDER {
+                SequenceReleaseOrder::Forward if matches!(action, DestroyAction::Array(_)) => {
+                    "hew_array_release_begin"
+                }
+                SequenceReleaseOrder::Forward => "hew_vec_release_begin",
+            };
+            cursor(values, frame, source, symbol, false, None)
         }
-        DestroyAction::Array(_) => cursor(
-            values,
-            frame,
-            source,
-            "hew_array_release_begin",
-            false,
-            None,
-        ),
         DestroyAction::Map(_) => cursor(
             values,
             frame,

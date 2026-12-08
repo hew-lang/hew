@@ -13,6 +13,7 @@ pub use hew_sir::{
     SemSupervisedRole, SemSupervisor, SemVariantKind, SupervisorId, TaskScopeId, TaskScopeJoinMode,
     TaskSelectionOrder,
 };
+pub use hew_types::actor_protocol::CoalesceEq;
 use hew_types::runtime_call::{sequence_element_type, ArrayValueOp};
 
 pub use hew_sir::{
@@ -55,7 +56,10 @@ mod defer_tests;
 mod partial;
 #[path = "physical_release.rs"]
 mod release;
-pub use release::ReleaseEffects;
+pub use release::{
+    release_field_indices, release_fields, FieldReleaseOrder, ReleaseEffects, SequenceReleaseOrder,
+    FIELD_RELEASE_ORDER, SEQUENCE_RELEASE_ORDER,
+};
 #[cfg(test)]
 #[path = "physical_select_tests.rs"]
 mod select_tests;

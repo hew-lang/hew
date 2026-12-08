@@ -1,0 +1,14 @@
+[[case]]
+id = "mailbox-coalesce-key-equality"
+intent = "A full mailbox replaces an equal integer, bool or string key, and drops an incoming message with a different key."
+source = "cases/mailbox-coalesce-key-equality.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = """
+integer -7 latest
+bool true latest
+string cat latest
+"""
+exit = 0

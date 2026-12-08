@@ -1,0 +1,33 @@
+[[case]]
+id = "physical-release-order"
+intent = "Composite cleanup follows physical release order, including each sibling after a close suspends and faults."
+source = "cases/physical-release-order.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = """
+close e1
+close e0
+close t1
+close t0
+close r1
+close r0
+drain
+wait variant
+close variant
+close array0
+wait array1
+close array1
+close array2
+close tuple2
+wait tuple1
+close tuple1
+close tuple0
+close row2
+wait row1
+close row1
+close row0
+close tail
+"""
+exit = 1

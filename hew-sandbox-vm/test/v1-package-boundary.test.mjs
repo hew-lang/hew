@@ -229,13 +229,18 @@ test("unknown actor and supervisor policies reject before execution", async () =
   counter.actors[0].overflow = "coalesce";
   counter.actors[0].coalesce = {
     fallback: "drop_new",
-    keys: [{ message: 0, param: 0 }],
+    keys: [{ message: 0, param: 0, equality: "integer" }],
   };
   assert.equal(
     (await runBytecode(counter)).result,
     "ok",
     "the recorded actor executes with a valid coalescing key",
   );
+  delete counter.actors[0].coalesce.keys[0].equality;
+  assert.equal((await runBytecode(counter)).result, "ok");
+  counter.actors[0].coalesce.keys[0].equality = "structural";
+  await rejected(counter);
+  delete counter.actors[0].coalesce.keys[0].equality;
   counter.actors[0].coalesce.fallback = "invent_fallback";
   await rejected(counter);
 });
@@ -254,6 +259,9 @@ test("managed aggregate shape identities and field arity validate before executi
     shape,
   });
   assert.equal((await runBytecode(baseline)).result, "ok");
+  const invalidRelease = structuredClone(baseline);
+  invalidRelease.managed_types[type].release = [0];
+  await rejected(invalidRelease);
   const missing = structuredClone(baseline);
   missing.managed_types[type].shape = shape + 1;
   await rejected(missing);

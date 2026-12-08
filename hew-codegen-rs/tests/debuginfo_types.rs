@@ -10,9 +10,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gimli::{constants, AttributeValue, DwAte, DwTag, EndianSlice, RunTimeEndian};
-use hew_codegen_rs::physical::physical_target_for_inventory;
 use hew_codegen_rs::{
-    emit_physical_object, native_emission_triple, DebugSource, OptLevel, PhysicalEmitOptions,
+    emit_physical_object, native_emission_triple, target_scalars_for_triple, DebugSource, OptLevel,
+    PhysicalEmitOptions,
 };
 use hew_hir::{lower_program_host_target, ResolutionCtx};
 use hew_types::{module_registry::ModuleRegistry, Checker};
@@ -38,7 +38,9 @@ fn verified(source: &str) -> hew_mir::VerifiedPhysicalModule {
     let semantic = hew_sir::lower_module(&hir.module, &facts).module;
     let triple = native_emission_triple();
     let inventory = hew_mir::physical::physical_type_inventory(&semantic);
-    let target = physical_target_for_inventory(&triple, &inventory).expect("physical target");
+    let scalars = target_scalars_for_triple(&triple).expect("target scalars");
+    let target = hew_mir::physical::realize_target_for_inventory(&scalars, &inventory)
+        .expect("physical target");
     hew_mir::lower_physical_module(&semantic, target).expect("verified physical module")
 }
 

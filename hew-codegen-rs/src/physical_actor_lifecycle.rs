@@ -548,14 +548,14 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 let parameter = callable.params.get(1).ok_or_else(|| {
                     CodegenError::FailClosed("crash hook lacks info parameter".into())
                 })?;
-                let object_ty = llvm_type(self.ctx, &parameter.layout.repr)?.into_struct_type();
+                let object_ty =
+                    llvm_type(self.ctx, &self.layout(&parameter.ty)?.repr)?.into_struct_type();
                 let object = frame.storage(self.ctx, object_ty.into(), "crash.info")?;
                 values.emit_failure_info(&parameter.ty, object, failure, kind)?;
                 let output_ty = llvm_type(
                     self.ctx,
-                    &callable
-                        .return_layout
-                        .as_ref()
+                    &self
+                        .callable_return_layout(callable)?
                         .ok_or_else(|| {
                             CodegenError::FailClosed("crash hook lacks action layout".into())
                         })?
@@ -995,7 +995,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         let parameter = callable(self.module, hook)?.params.get(1).ok_or_else(|| {
             CodegenError::FailClosed("lifecycle hook lacks its payload parameter".into())
         })?;
-        Ok(llvm_type(self.ctx, &parameter.layout.repr)?.into_struct_type())
+        Ok(llvm_type(self.ctx, &self.layout(&parameter.ty)?.repr)?.into_struct_type())
     }
 
     /// Decode a validated runtime notification into the hook's typed payload.
@@ -1060,14 +1060,14 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             ParamCarrier::Indirect => payload.into(),
             ParamCarrier::Direct => builder
                 .build_load(
-                    llvm_type(self.ctx, &parameter.layout.repr)?,
+                    llvm_type(self.ctx, &self.layout(&parameter.ty)?.repr)?,
                     payload,
                     "hook.payload",
                 )
                 .llvm_ctx("load lifecycle hook payload")?
                 .into(),
         });
-        if let Some(layout) = &callable.return_layout {
+        if let Some(layout) = self.callable_return_layout(callable)? {
             let output = builder
                 .build_alloca(llvm_type(self.ctx, &layout.repr)?, "hook.output")
                 .llvm_ctx("allocate lifecycle hook output")?;

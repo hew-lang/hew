@@ -308,7 +308,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             .into_int_value();
         self.check_budget_status(status, failure)?;
         let destination = self.slots[result.0 as usize];
-        let pair_ty = llvm_type(self.ctx, &self.storage(result)?.layout.repr)?.into_struct_type();
+        let pair_ty = llvm_type(self.ctx, &self.slot_layout(result)?.repr)?.into_struct_type();
         let updated = self.load(receiver, "bytes.pop.receiver")?;
         self.clear_owned(receiver)?;
         let owner = self

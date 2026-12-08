@@ -30,6 +30,7 @@ pub mod lowering_facts;
 pub mod mangle;
 pub mod method_resolution;
 pub mod module_registry;
+pub mod pointer_width;
 pub mod range_value;
 pub mod resolved_ty;
 pub mod runtime_call;
@@ -108,6 +109,7 @@ pub use lowering_facts::{
     DropKind, HashSetAbi, HashSetElementType, LoweringFact, LoweringFactError, LoweringKind,
 };
 pub use mangle::mangle_resolved_ty;
+pub use pointer_width::PointerWidth;
 pub use resolved_ty::{
     substitute_type_params, BoundaryError, NominalInstance, ReceiverInstance, ResolvedTraitBound,
     ResolvedTy,

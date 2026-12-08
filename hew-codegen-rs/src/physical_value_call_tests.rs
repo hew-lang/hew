@@ -141,7 +141,7 @@ fn expose_probe<'ctx>(
             ParamCarrier::Indirect => slot.into(),
             ParamCarrier::Direct => builder
                 .build_load(
-                    llvm_type(ctx, &parameter.layout.repr).unwrap(),
+                    llvm_type(ctx, &physical.layout(&parameter.ty).unwrap().repr).unwrap(),
                     slot,
                     "argument",
                 )

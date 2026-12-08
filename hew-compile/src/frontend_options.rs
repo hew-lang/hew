@@ -38,16 +38,20 @@ pub(crate) fn require_host_typecheck(options: &FrontendOptions) -> Result<(), Fr
 #[allow(
     clippy::struct_excessive_bools,
     reason = "each flag is an independent, orthogonal frontend toggle \
-              (no_typecheck/warnings_as_errors/enable_wasm_target/repl_fragment) \
-              queried separately at distinct pipeline stages — collapsing into a \
-              state enum would force unrelated flags to share variants and add \
-              per-flag matches at every read site"
+              (no_typecheck/warnings_as_errors/repl_fragment/ignore_lockfile/\
+              check_recovered_parse) queried separately at distinct pipeline \
+              stages — collapsing into a state enum would force unrelated flags \
+              to share variants and add per-flag matches at every read site"
 )]
 pub struct FrontendOptions {
     /// Compiler-owned retained types for an interactive submission.
     pub session_type_seed: Option<Arc<hew_types::session::SessionTypeSeed>>,
     pub no_typecheck: bool,
-    pub enable_wasm_target: bool,
+    /// Compilation target governing both wasm32 capability gates and the
+    /// language pointer width (`isize` and `usize`). Defaults to
+    /// [`crate::SessionTarget::native`]; browser hosts set
+    /// [`crate::SessionTarget::browser`].
+    pub target: crate::SessionTarget,
     pub pkg_path: Option<PathBuf>,
     /// Select a project directory for manifest and lockfile resolution.
     /// When unset, use the nearest manifest above the input file, or the

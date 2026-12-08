@@ -1,15 +1,15 @@
 //! Module-level lowering from ownership SIR into physical MIR: glue construction and the type inventory.
 
 use super::{
-    actor_value_recipes, capability, check_physical_module, collection_type_arguments, debug_field,
-    debug_variant_field, physical_value_recipe, sequence_element_type, shared_handle_payload,
-    structural, suspend, AggregateShapeRef, BTreeMap, BTreeSet, BlockId, BuiltinType, CallResult,
-    CloneAction, CloneKind, DestroyAction, EncodingFormat, OwnKind, ParamCarrier,
-    PhysicalAggregateDescriptor, PhysicalAggregateGlue, PhysicalAggregateId, PhysicalBlock,
-    PhysicalCallSignature, PhysicalCallable, PhysicalClosure, PhysicalDebug, PhysicalDebugFunction,
-    PhysicalDebugLocal, PhysicalDebugVariant, PhysicalEnvironmentGlue, PhysicalError,
-    PhysicalFunction, PhysicalLayout, PhysicalMapDescriptor, PhysicalMapGlue, PhysicalMapId,
-    PhysicalModule, PhysicalOffload, PhysicalOffloadSlot, PhysicalParam, PhysicalRepr,
+    actor_value_recipes, callable, capability, check_physical_module, collection_type_arguments,
+    debug_field, debug_variant_field, physical_value_recipe, sequence_element_type,
+    shared_handle_payload, structural, suspend, AggregateShapeRef, BTreeMap, BTreeSet, BlockId,
+    BuiltinType, CallResult, CloneAction, CloneKind, DestroyAction, EncodingFormat, OwnKind,
+    ParamCarrier, PhysicalAggregateDescriptor, PhysicalAggregateGlue, PhysicalAggregateId,
+    PhysicalBlock, PhysicalCallSignature, PhysicalCallable, PhysicalClosure, PhysicalDebug,
+    PhysicalDebugFunction, PhysicalDebugLocal, PhysicalDebugVariant, PhysicalEnvironmentGlue,
+    PhysicalError, PhysicalFunction, PhysicalLayout, PhysicalMapDescriptor, PhysicalMapGlue,
+    PhysicalMapId, PhysicalModule, PhysicalOffload, PhysicalOffloadSlot, PhysicalRepr,
     PhysicalResourceDescriptor, PhysicalResourceId, PhysicalSetDescriptor, PhysicalSetGlue,
     PhysicalSetId, PhysicalSharedDescriptor, PhysicalSharedGlue, PhysicalSharedId, PhysicalStorage,
     PhysicalTarget, PhysicalTerminator, PhysicalTypeInventory, PhysicalVariantCase,
@@ -58,6 +58,20 @@ impl<'a> PhysicalPlan<'a> {
     /// Returns a layout, ownership-realization or physical verification diagnostic.
     pub fn lower(self, target: PhysicalTarget) -> Result<VerifiedPhysicalModule, PhysicalError> {
         lower_physical_with_inventory(&self.checked, &self.inventory, target, self.sources)
+    }
+
+    /// Realize target representations from primitive target scalars and lower
+    /// this plan to verified physical MIR.
+    ///
+    /// # Errors
+    /// Returns a representation, case-count, layout, ownership-realization, or
+    /// physical verification diagnostic.
+    pub fn lower_for_target(
+        self,
+        scalars: &super::TargetScalars,
+    ) -> Result<VerifiedPhysicalModule, PhysicalError> {
+        let target = super::realize_target_for_inventory(scalars, &self.inventory)?;
+        self.lower(target)
     }
 }
 
@@ -121,32 +135,19 @@ fn lower_physical_with_inventory(
         .callables
         .iter()
         .map(|callable| {
-            let params = callable
-                .signature
-                .params
-                .iter()
-                .map(|param| {
-                    Ok(PhysicalParam {
-                        ty: param.ty.clone(),
-                        layout: required_layout(&target, &param.ty)?.clone(),
-                        passing: param.passing,
-                        carrier: param_carrier(param.passing, required_layout(&target, &param.ty)?),
-                    })
-                })
-                .collect::<Result<Vec<_>, PhysicalError>>()?;
-            let return_layout = if callable.signature.return_ty == ResolvedTy::Never
-                || (callable.signature.return_ty == ResolvedTy::Unit
-                    && !module.closures.iter().any(|closure| {
+            let params = callable::call_params_for_target(&target, &callable.signature)?;
+            let has_return_slot = callable.signature.return_ty != ResolvedTy::Never
+                && (callable.signature.return_ty != ResolvedTy::Unit
+                    || module.closures.iter().any(|closure| {
                         closure
                             .entries
                             .iter()
                             .any(|entry| entry.body == callable.id)
                             && closure.generator_yield().is_some()
-                    })) {
-                None
-            } else {
-                Some(required_layout(&target, &callable.signature.return_ty)?.clone())
-            };
+                    }));
+            if has_return_slot {
+                target.row(&callable.signature.return_ty)?;
+            }
             Ok(PhysicalCallable {
                 failure_domain: callable.signature.failure_domain,
                 id: callable.id,
@@ -155,11 +156,9 @@ fn lower_physical_with_inventory(
                 symbol: callable.symbol.clone(),
                 params,
                 return_ty: callable.signature.return_ty.clone(),
-                return_recipe: return_layout
-                    .as_ref()
-                    .map(|_| physical_value_recipe(module, &ids, &callable.signature.return_ty))
+                return_recipe: has_return_slot
+                    .then(|| physical_value_recipe(module, &ids, &callable.signature.return_ty))
                     .transpose()?,
-                return_layout,
                 is_resumable: resumable.contains(&callable.id),
                 is_authored_close: module
                     .resources
@@ -275,47 +274,28 @@ fn lower_physical_with_inventory(
                 .slots
                 .iter()
                 .map(|slot| {
-                    let params = slot
-                        .signature
-                        .params
-                        .iter()
-                        .map(|param| {
-                            let layout = required_layout(&target, &param.ty)?.clone();
-                            Ok(PhysicalParam {
-                                ty: param.ty.clone(),
-                                carrier: param_carrier(param.passing, &layout),
-                                passing: param.passing,
-                                layout,
-                            })
-                        })
-                        .collect::<Result<Vec<_>, PhysicalError>>()?;
-                    let return_layout = if slot.signature.return_ty == ResolvedTy::Never
-                        || slot.signature.return_ty == ResolvedTy::Unit
-                    {
-                        None
-                    } else {
-                        Some(required_layout(&target, &slot.signature.return_ty)?.clone())
+                    let params = callable::call_params_for_target(&target, &slot.signature)?;
+                    let signature = PhysicalCallSignature {
+                        failure_domain: slot.signature.failure_domain,
+                        params,
+                        return_ty: slot.signature.return_ty.clone(),
                     };
+                    signature.return_layout(&target)?;
                     Ok(PhysicalVtableSlot {
                         receiver: slot.receiver,
                         slot: slot.slot,
                         is_resumable: resumable_methods.contains(&slot.method),
                         method: slot.method,
                         callee: slot.callee,
-                        signature: PhysicalCallSignature {
-                            failure_domain: slot.signature.failure_domain,
-                            params,
-                            return_ty: slot.signature.return_ty.clone(),
-                            return_layout,
-                        },
+                        signature,
                     })
                 })
                 .collect::<Result<Vec<_>, PhysicalError>>()?;
+            target.row(&vtable.concrete_ty)?;
             Ok(PhysicalVtable {
                 id: PhysicalVtableId(vtable.id.0),
                 dyn_ty: vtable.dyn_ty.clone(),
                 concrete_ty: vtable.concrete_ty.clone(),
-                concrete_layout: required_layout(&target, &vtable.concrete_ty)?.clone(),
                 concrete: physical_value_recipe(module, &ids, &vtable.concrete_ty)?,
                 slots,
             })
@@ -327,10 +307,9 @@ fn lower_physical_with_inventory(
         .iter()
         .map(|signature| {
             let slot = |ty: &ResolvedTy| -> Result<PhysicalOffloadSlot, PhysicalError> {
-                let layout = required_layout(&target, ty)?.clone();
+                target.row(ty)?;
                 Ok(PhysicalOffloadSlot {
                     carrier: extern_param_carrier(ty),
-                    layout,
                     recipe: physical_value_recipe(module, &ids, ty)?,
                 })
             };
@@ -1125,19 +1104,6 @@ pub(crate) fn runtime_param_carrier(ty: &ResolvedTy) -> ParamCarrier {
     }
 }
 
-pub(crate) fn required_layout<'a>(
-    target: &'a PhysicalTarget,
-    ty: &ResolvedTy,
-) -> Result<&'a PhysicalLayout, PhysicalError> {
-    target.layout(ty).ok_or_else(|| {
-        PhysicalError::new(format!(
-            "target `{}` has no concrete layout for `{}`",
-            target.triple,
-            ty.user_facing()
-        ))
-    })
-}
-
 pub(crate) struct FunctionLowerer<'a> {
     pub(crate) module: &'a SemModule,
     pub(crate) resumable_methods: &'a BTreeSet<hew_types::DefId>,
@@ -1254,10 +1220,10 @@ pub(crate) fn lower_function(
                 function.name, place.id.0
             )));
         }
+        target.row(&place.ty)?;
         lowerer.storage.push(PhysicalStorage {
             id,
             ty: place.ty.clone(),
-            layout: required_layout(target, &place.ty)?.clone(),
             own: if let Some(projection) = lowerer.projections.projection(place.id) {
                 projection.recipe.own
             } else {

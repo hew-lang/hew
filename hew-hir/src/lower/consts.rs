@@ -228,11 +228,7 @@ impl LowerCtx<'_> {
             return value;
         }
         let spanned = (expr.clone(), span.clone());
-        let target_width = if self.target_arch == TargetArch::Wasm32 {
-            32
-        } else {
-            64
-        };
+        let target_width = self.pointer_width.bits();
         let result = hew_types::check::const_eval::eval_scalar_const_expr(
             &spanned,
             declared_ty,

@@ -474,8 +474,8 @@ fn main() {
                     .unwrap()
                     .into_pointer_value();
                 let layout = physical.callables[id.0 as usize]
-                    .return_layout
-                    .as_ref()
+                    .return_layout(&physical.target)
+                    .unwrap()
                     .unwrap();
                 builder
                     .build_store(output, llvm_type(&ctx, &layout.repr).unwrap().const_zero())

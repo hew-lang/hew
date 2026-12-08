@@ -439,6 +439,7 @@ pub(crate) fn verify_constant(
     value: &PhysicalConst,
 ) -> Result<(), PhysicalError> {
     let destination = storage(function, dest)?;
+    let dest_layout = module.target.row(&destination.ty)?;
     let matches_destination = match value {
         PhysicalConst::ActorIngressAdapter(adapter) => {
             adapter
@@ -446,12 +447,12 @@ pub(crate) fn verify_constant(
                 .map_err(PhysicalError::new)?;
             destination.ty == hew_sir::static_address_type()
                 && destination.own == OwnKind::None
-                && destination.layout.repr == PhysicalRepr::Pointer
+                && dest_layout.repr == PhysicalRepr::Pointer
         }
         PhysicalConst::IntegerBits(bits) => {
             destination.ty.is_integer()
                 && destination.own == OwnKind::None
-                && integer_width_bits(&destination.layout)
+                && integer_width_bits(dest_layout)
                     .is_some_and(|width| canonical_integer_bits(*bits, width))
         }
         PhysicalConst::Bool(_) => {
@@ -485,7 +486,7 @@ pub(crate) fn verify_constant(
             }
             destination.ty == hew_sir::static_address_type()
                 && destination.own == OwnKind::None
-                && destination.layout.repr == PhysicalRepr::Pointer
+                && dest_layout.repr == PhysicalRepr::Pointer
         }
         PhysicalConst::Bytes(id) => {
             if !module.bytes_literals.contains_key(id) {

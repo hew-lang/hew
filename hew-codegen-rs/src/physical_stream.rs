@@ -30,9 +30,13 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                         )?;
                     }
                 }
-                if let PhysicalTerminator::StreamNext { element, .. }
-                | PhysicalTerminator::StreamSend { element, .. } = &block.terminator
-                {
+                if let PhysicalTerminator::StreamNext { element, .. } = &block.terminator {
+                    self.emit_value_descriptor(
+                        &stream_descriptor_symbol(function.callable, block.id),
+                        element,
+                    )?;
+                }
+                if let PhysicalTerminator::StreamSend { element, .. } = &block.terminator {
                     self.emit_value_descriptor(
                         &stream_descriptor_symbol(function.callable, block.id),
                         element,
@@ -202,7 +206,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .builder
             .build_load(pointer, sink_out, "pipe.sink")
             .llvm_ctx("load typed pipe sink")?;
-        let pair = llvm_type(self.ctx, &self.storage(result)?.layout.repr)?
+        let pair = llvm_type(self.ctx, &self.slot_layout(result)?.repr)?
             .into_struct_type()
             .const_zero();
         let pair = self

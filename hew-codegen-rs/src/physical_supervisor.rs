@@ -292,7 +292,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         let handle = function.get_nth_param(2).unwrap().into_pointer_value();
         let fault = function.get_nth_param(3).unwrap().into_pointer_value();
         let state = function.get_nth_param(4).unwrap().into_pointer_value();
-        if spawn.return_layout.is_none() {
+        if !spawn.has_return_slot() {
             return Err(CodegenError::FailClosed(
                 "child spawn callable produces no handle".into(),
             ));
@@ -313,7 +313,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 ParamCarrier::Indirect => field.into(),
                 ParamCarrier::Direct => builder
                     .build_load(
-                        llvm_type(self.ctx, &parameter.layout.repr)?,
+                        llvm_type(self.ctx, &self.layout(&parameter.ty)?.repr)?,
                         field,
                         "spawn.config.value",
                     )

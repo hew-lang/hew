@@ -273,7 +273,10 @@ impl<'ctx> DebugEmitter<'ctx> {
         let params: Vec<DIType<'ctx>> = callable
             .params
             .iter()
-            .filter_map(|param| self.resolve_type(&param.ty, &param.layout, target))
+            .filter_map(|param| {
+                let layout = target.layout(&param.ty)?;
+                self.resolve_type(&param.ty, layout, target)
+            })
             .collect();
         // No result type: a Hew body returns its fault status in the return
         // register and its value through an out pointer, so a declared result
@@ -910,8 +913,11 @@ pub(super) fn declare_locals<'ctx>(
         ) else {
             continue;
         };
+        let Some(layout) = target.layout(&storage.ty) else {
+            continue;
+        };
         let Some((variable, scope, line)) =
-            emitter.local_variable(function_debug, local, &storage.ty, &storage.layout, target)
+            emitter.local_variable(function_debug, local, &storage.ty, layout, target)
         else {
             continue;
         };

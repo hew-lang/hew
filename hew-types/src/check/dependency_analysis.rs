@@ -130,6 +130,7 @@ impl DependencyAnalysisCache {
         };
         if checker.has_checked_program
             || checker.wasm_target
+            || checker.pointer_width != crate::PointerWidth::Bits64
             || checker.repl_fragment
             || checker.entry_selection.is_some()
             || checker.test_entry_selections.is_some()

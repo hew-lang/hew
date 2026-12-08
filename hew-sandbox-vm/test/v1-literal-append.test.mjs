@@ -5,7 +5,7 @@ import { runBytecode } from "../dist/interpreter/index.js";
 function literalPackage(literal, length) {
   return {
     schema_version: "hew.sandbox.bytecode.v1",
-    hew_version: "0.12.0",
+    hew_version: "0.12.1",
     compiler_version: "literal-append-test",
     profile: "sandbox-vm-export",
     entry: { function: 0, exit: "unit" },

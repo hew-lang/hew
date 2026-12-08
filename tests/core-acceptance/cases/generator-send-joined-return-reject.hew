@@ -42,4 +42,23 @@ fn main() {
     let swap_local = Rc.new(4);
     let swap_bad = erase_producer(gen { yield swap_local.get(); });
     require_send(left(choose_swapped(true, (swap_good, swap_bad))));
+
+    let mixed_local = Rc.new(5);
+    let bad_gen = erase_producer(gen { yield mixed_local.get(); });
+    let (g, _) = choose(true, (bad_gen, Rc.new(2)));
+    require_send(g);
+
+    let nested_good = erase_producer(gen { yield 6; });
+    let nested_local = Rc.new(7);
+    let nested_bad = erase_producer(gen { yield nested_local.get(); });
+    let ((swapped_g, _), _) = choose_swapped(true, ((nested_good, Rc.new(2)), (nested_bad, Rc.new(3))));
+    require_send(swapped_g);
+
+    let whole_good: Generator<i64, ()> = gen { yield 8; };
+    let pair = choose(true, (whole_good, Rc.new(2)));
+    require_send(pair);
+
+    let nested_whole_good: Generator<i64, ()> = gen { yield 9; };
+    let nested_pair = choose(true, ((nested_whole_good, Rc.new(2)), Rc.new(3)));
+    require_send(nested_pair);
 }

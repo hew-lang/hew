@@ -282,13 +282,25 @@ fn param_capability(
     }
 }
 
-fn refine(module: &SemModule, ty: &ResolvedTy, value: Capability) -> Capability {
+fn refine(module: &SemModule, ty: &ResolvedTy, mut value: Capability) -> Capability {
     let fact = module
         .type_facts
         .get(&TypeInstanceKey(ty.clone()))
         .map(|facts| facts.send);
+    if fact == Some(SendFact::Known(true)) {
+        return Capability::known();
+    }
+    if let ResolvedTy::Tuple(fields) = ty {
+        // Project symbolic inputs while the whole tuple's provenance is available.
+        value.members = Some(
+            fields
+                .iter()
+                .enumerate()
+                .map(|(index, field)| refine(module, field, value.field(member_index(index))))
+                .collect(),
+        );
+    }
     match fact {
-        Some(SendFact::Known(true)) => Capability::known(),
         Some(SendFact::DeferredToClosureFacts | SendFact::DeferredToGeneratorFacts) => value,
         _ if matches!(ty.callable_body(), ResolvedTy::Function { .. }) => value,
         _ => Capability {

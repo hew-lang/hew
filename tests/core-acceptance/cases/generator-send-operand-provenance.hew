@@ -86,6 +86,14 @@ fn main() {
         let local = Rc.new(19);
         let bad: Generator<i64, ()> = gen { yield local.get(); };
         require_send(left(choose(flag, (good, bad))));
+
+        let mixed_good: Generator<i64, ()> = gen { yield 20; };
+        let (g, _) = choose(flag, (mixed_good, Rc.new(2)));
+        require_send(g);
+
+        let nested_mixed_good: Generator<i64, ()> = gen { yield 21; };
+        let ((nested_g, _), _) = choose(flag, ((nested_mixed_good, Rc.new(2)), Rc.new(3)));
+        require_send(nested_g);
     }
 
     let nested_local = Rc.new(12);

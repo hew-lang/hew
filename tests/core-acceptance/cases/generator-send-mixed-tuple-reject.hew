@@ -1,0 +1,20 @@
+fn require_send<T: Send>(consume _value: T) {}
+
+fn choose<T, U>(flag: bool, consume p: (T, U)) -> (T, U) {
+    if flag {
+        p
+    } else {
+        let (first, second) = p;
+        (first, second)
+    }
+}
+
+fn main() {
+    let good: Generator<i64, ()> = gen { yield 1; };
+    let (_, r) = choose(true, (good, Rc.new(2)));
+    require_send(r);
+
+    let nested_good: Generator<i64, ()> = gen { yield 1; };
+    let ((_, nested_r), _) = choose(true, ((nested_good, Rc.new(2)), Rc.new(3)));
+    require_send(nested_r);
+}

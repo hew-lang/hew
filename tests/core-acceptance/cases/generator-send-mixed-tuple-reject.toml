@@ -1,0 +1,17 @@
+[[case]]
+id = "generator-send-mixed-tuple-reject"
+intent = "Rc fields stay non-Send when projected from flat and nested tuples with a Send generator."
+source = "cases/generator-send-mixed-tuple-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "BoundsNotSatisfied"
+line = 15
+column = 5
+
+[[case.expected.diagnostics]]
+code = "BoundsNotSatisfied"
+line = 19
+column = 5

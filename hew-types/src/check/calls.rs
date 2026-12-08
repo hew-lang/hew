@@ -708,9 +708,86 @@ impl Checker {
         }
     }
 
+    /// Find the input variables of a projection whose result must be known
+    /// before checking a contextual variant.
+    fn contextual_projection_inputs(expr: &Expr, expected: &Ty, vars: &mut HashSet<TypeVar>) {
+        match (expr, expected) {
+            (Expr::Tuple(elements), Ty::Tuple(types)) => {
+                for ((expr, _), ty) in elements.iter().zip(types) {
+                    Self::contextual_projection_inputs(expr, ty, vars);
+                }
+            }
+            (Expr::ContextVariant(_), Ty::AssocType { .. }) => {
+                collect_unresolved_inference_vars(expected, vars);
+            }
+            (Expr::Call { function, .. }, Ty::AssocType { .. })
+                if matches!(function.0, Expr::ContextVariant(_)) =>
+            {
+                collect_unresolved_inference_vars(expected, vars);
+            }
+            (Expr::Block(block), _) => {
+                if let Some((tail, _)) = block.trailing_expr.as_deref() {
+                    Self::contextual_projection_inputs(tail, expected, vars);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn infer_contextual_projection_inputs(
+        &mut self,
+        args: &[CallArg],
+        slots: impl Iterator<Item = Option<usize>> + Clone,
+        params: &[Ty],
+    ) {
+        if self.probing_projection_arguments {
+            return;
+        }
+        let mut variables = HashSet::new();
+        for (arg, slot) in args.iter().zip(slots.clone()) {
+            if let Some(slot) = slot {
+                let param = &params[slot];
+                if !super::coerce::has_pending_projection(param) {
+                    continue;
+                }
+                let expected = self.normalize_for_use(param);
+                Self::contextual_projection_inputs(&arg.expr().0, &expected, &mut variables);
+            }
+        }
+        if variables.is_empty() {
+            return;
+        }
+
+        // Check for type evidence in isolation. The real argument walk checks
+        // every expression and records moves, effects and call targets in source order.
+        let mut probe = self.fork_input_state();
+        probe.probing_projection_arguments = true;
+        for (arg, slot) in args.iter().zip(slots) {
+            if let Some(slot) = slot {
+                let (expr, span) = arg.expr();
+                probe.check_against(expr, span, &params[slot]);
+            }
+        }
+        probe.finish_argument_projection_checks();
+        for var in variables {
+            let inferred = probe
+                .normalize_preserving_aliases(&Ty::Var(var))
+                .materialize_literal_defaults();
+            if !inferred.has_inference_var() && !inferred.contains_error() {
+                self.subst
+                    .insert(var, &inferred)
+                    .expect("the probe resolved this variable");
+            }
+        }
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "call application needs the signature, source args, span, arity mode, and the callee identity that makes generic obligations discoverable"
+    )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "call application keeps inference, argument ownership, and its checked signature together"
     )]
     pub(super) fn apply_instantiated_call_signature_with_assoc(
         &mut self,
@@ -761,6 +838,8 @@ impl Checker {
                     self.synthesize_call_arguments(args);
                 } else {
                     self.check_arity(args, freshened_params.len(), &arity_context, span);
+                    let slots = (0..freshened_params.len()).map(Some);
+                    self.infer_contextual_projection_inputs(args, slots, &freshened_params);
                     for (i, arg) in args.iter().enumerate() {
                         if let Some(param_ty) = freshened_params.get(i) {
                             let (expr, sp) = arg.expr();
@@ -781,6 +860,11 @@ impl Checker {
                     &sig.param_defaults,
                     &arity_context,
                     span,
+                );
+                self.infer_contextual_projection_inputs(
+                    args,
+                    slots.iter().copied(),
+                    &freshened_params,
                 );
                 for (i, arg) in args.iter().enumerate() {
                     let (expr, sp) = arg.expr();

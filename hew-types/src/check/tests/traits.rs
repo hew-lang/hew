@@ -2118,6 +2118,109 @@ fn take_tag<Tag, T: Tagged<Tag>>(v: T.Item, r: T, tag: Tag) -> T.Item { v }
 }
 
 #[test]
+fn qualified_inherited_projection_requires_the_written_trait_application() {
+    let declarations = r"trait Tagged<Tag> { type Item; }
+trait Child<Tag>: Tagged<Tag> { fn marker(self) -> i64; }
+type Reading {}
+impl Tagged<i64> for Reading { type Item = Option<bool>; }
+impl Tagged<string> for Reading { type Item = Option<bool>; }
+";
+    let child_impl = "impl Child<i64> for Reading { fn marker(self) -> i64 { 1 } }\n";
+    let concrete = "fn read() -> <Reading as Child<i64>>.Item { .None }\n";
+    let generic = "fn keep<T: Child<i64>>(item: <T as Child<i64>>.Item) -> T.Item { item }";
+    let output = check_source(&format!("{declarations}{child_impl}{concrete}{generic}"));
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+
+    for source in [
+        format!("{declarations}{concrete}fn main() {{ assert(read() == .None); }}"),
+        format!(
+            "{declarations}{child_impl}{}",
+            concrete.replace("Child<i64>", "Child<string>")
+        ),
+        format!(
+            "{declarations}{}",
+            generic.replace("T: Child<i64>", "T: Tagged<i64>")
+        ),
+    ] {
+        let output = check_source(&source);
+        assert!(
+            output
+                .errors
+                .iter()
+                .any(|error| error.message.contains("does not satisfy")
+                    && error.message.contains("Child<")),
+            "{:?}",
+            output.errors
+        );
+    }
+}
+
+#[test]
+fn contextual_variant_uses_the_projection_inferred_from_later_arguments() {
+    let declarations = r"trait Tagged<Tag> { type Item; }
+type Reading {}
+impl Tagged<i64> for Reading { type Item = Option<bool>; }
+impl Tagged<string> for Reading { type Item = Option<string>; }
+fn take<T: Tagged<i64>>(v: T.Item, r: T) -> T.Item { v }
+fn take_tag<Tag, T: Tagged<Tag>>(v: T.Item, r: T, tag: Tag) -> T.Item { v }
+";
+    for (valid, invalid, result) in [
+        (
+            "take(.None, Reading {})",
+            "take(.Some(1), Reading {})",
+            "Option<bool>",
+        ),
+        (
+            r#"take_tag(.Some("ok"), Reading {}, tag)"#,
+            "take_tag(.Some(false), Reading {}, tag)",
+            "Option<string>",
+        ),
+    ] {
+        let output = check_source(&format!(
+            "{declarations}fn test(tag: string) -> {result} {{ {valid} }}"
+        ));
+        assert!(output.errors.is_empty(), "{valid}: {:?}", output.errors);
+
+        let output = check_source(&format!(
+            "{declarations}fn test(tag: string) {{ {invalid}; }}"
+        ));
+        assert_eq!(output.errors.len(), 1, "{invalid}: {:?}", output.errors);
+        assert!(matches!(
+            output.errors[0].kind,
+            TypeErrorKind::Mismatch { .. }
+        ));
+    }
+}
+
+#[test]
+fn tuple_argument_projects_an_associated_type_from_its_receiver_element() {
+    let declarations = r"trait Tagged<Tag> { type Item; }
+type Reading {}
+impl Tagged<i64> for Reading { type Item = string; }
+impl Tagged<string> for Reading { type Item = bool; }
+fn take<T: Tagged<i64>>(pair: (T, T.Item)) -> T.Item { pair.1 }
+";
+    for (valid, invalid) in [
+        (r#"take((Reading {}, "ok"))"#, "take((Reading {}, true))"),
+        ("take(pair)", "take(wrong)"),
+    ] {
+        let output = check_source(&format!(
+            "{declarations}fn test(pair: (Reading, string)) -> string {{ {valid} }}"
+        ));
+        assert!(output.errors.is_empty(), "{valid}: {:?}", output.errors);
+
+        let output = check_source(&format!(
+            "{declarations}fn test(wrong: (Reading, bool)) {{ {invalid}; }}"
+        ));
+        assert_eq!(output.errors.len(), 1, "{invalid}: {:?}", output.errors);
+        assert!(matches!(
+            output.errors[0].kind,
+            TypeErrorKind::Mismatch { .. }
+        ));
+    }
+}
+
+#[test]
 fn qualified_projection_uses_the_written_or_bound_trait_application() {
     for (bound, qualifier, valid, invalid, result, mismatch) in [
         (

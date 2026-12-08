@@ -415,11 +415,8 @@ pub enum RaceOperandKind {
 /// Result of type-checking a program.
 #[derive(Debug, Clone, Default)]
 pub struct TypeCheckOutput {
-    /// Language pointer width (`isize`/`usize`) used when checking this program.
-    ///
-    /// Recorded directly by the checker so downstream stages (such as HIR
-    /// constant folding) use the exact width the checker validated rather than
-    /// re-deriving a width from a target architecture.
+    /// Language pointer width (`isize`/`usize`) used for this program's type
+    /// checking and constant evaluation.
     pub pointer_width: crate::PointerWidth,
     /// Explicit C entry points and declared value layouts in this compilation.
     pub c_abi: crate::c_abi::SourceCAbi,
@@ -3950,6 +3947,7 @@ pub struct Checker {
     pub(super) call_result_expectations: Vec<(SpanKey, Ty)>,
     /// Type comparisons awaiting substitutions from this call's arguments.
     pub(super) deferred_argument_projections: Option<Vec<super::coerce::DeferredProjectionCheck>>,
+    pub(super) probing_projection_arguments: bool,
     /// See [`TypeCheckOutput::call_argument_slots`].
     pub(super) call_argument_slots: HashMap<SpanKey, Vec<usize>>,
     pub(super) call_default_arguments: HashMap<SpanKey, Vec<CheckedDefaultArgument>>,
@@ -4695,6 +4693,7 @@ pub struct Checker {
     pub(super) builtin_result_output_type_args: HashMap<SpanKey, (Ty, Ty)>,
     /// Trait-bound checks deferred until inference/defaulting settles.
     pub(super) deferred_bound_checks: Vec<DeferredBoundCheck>,
+    pub(super) qualified_projection_checks: Vec<super::resolution::QualifiedProjectionCheck>,
     /// Wire facade calls awaiting a settled value type.
     pub(super) deferred_wire_codecs: Vec<DeferredWireCodec>,
     /// Intrinsic declarations seen during registration: fn name → intrinsic key.
@@ -4969,6 +4968,7 @@ impl Checker {
             chain_values: Vec::new(),
             call_result_expectations: Vec::new(),
             deferred_argument_projections: None,
+            probing_projection_arguments: false,
             call_argument_slots: HashMap::new(),
             call_default_arguments: HashMap::new(),
             next_default_span: 0,
@@ -5167,6 +5167,7 @@ impl Checker {
             record_init_type_args: HashMap::new(),
             builtin_result_output_type_args: HashMap::new(),
             deferred_bound_checks: Vec::new(),
+            qualified_projection_checks: Vec::new(),
             deferred_wire_codecs: Vec::new(),
             intrinsic_declarations: HashMap::new(),
             pending_let_closure_name: None,

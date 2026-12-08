@@ -576,7 +576,7 @@ impl Checker {
         self.bounds_provide(&self.active_bounds_of(param), wanted)
     }
 
-    fn bounds_provide(&mut self, bounds: &[TraitRef], wanted: &TraitRef) -> bool {
+    pub(super) fn bounds_provide(&mut self, bounds: &[TraitRef], wanted: &TraitRef) -> bool {
         bounds
             .iter()
             .any(|carried| self.bound_arguments_agree(carried, wanted))
@@ -1228,11 +1228,13 @@ impl Checker {
                     _ => false,
                 }
             }
-            Ty::TraitObject { traits } => traits.iter().any(|object| {
-                object.trait_id.is_some_and(|id| {
-                    id == bound.trait_id || self.trait_extends(id, bound.trait_id)
-                })
-            }),
+            Ty::TraitObject { traits } => traits
+                .iter()
+                .filter_map(TraitRef::from_object_bound)
+                .any(|carried| {
+                    let applications = self.applied_trait_closure(&carried, Some(ty));
+                    self.bounds_provide(&applications, bound)
+                }),
             // Primitives: a user impl first, then the structural marker.
             _ => {
                 self.type_implements_trait_ref(ty, bound)

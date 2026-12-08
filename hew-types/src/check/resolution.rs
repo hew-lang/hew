@@ -6,6 +6,15 @@ use super::coerce::cast_is_valid;
 use super::*;
 use crate::BuiltinType;
 
+#[derive(Debug, Clone)]
+pub(super) struct QualifiedProjectionCheck {
+    base: Ty,
+    qualifier: TraitRef,
+    span: Span,
+    source_module: Option<String>,
+    scope_bounds: ParamBounds,
+}
+
 /// The canonical lifecycle owner an ALREADY-MINTED identity carries, paired
 /// with the module binding that owner is written as
 /// (`std.failure.CrashKind` → `failure`).
@@ -2118,6 +2127,14 @@ impl Checker {
             );
             return Ty::Error;
         };
+        let mut bounds = self.active_bounds_for_type(&base);
+        if let Some(current) = self.current_trait_for_self_projection {
+            if base == Ty::param(crate::ParamHead::receiver(current)) {
+                bounds.extend(
+                    self.applied_trait_closure(&self.trait_self_application(current), Some(&base)),
+                );
+            }
+        }
         let applications = if let Some(written) = &path.trait_args {
             let arity = self
                 .trait_info(trait_id)
@@ -2145,19 +2162,16 @@ impl Checker {
                 assoc: Vec::new(),
             }]
         } else {
-            let mut bounds = self.active_bounds_for_type(&base);
-            if let Some(current) = self.current_trait_for_self_projection {
-                if base == Ty::param(crate::ParamHead::receiver(current)) {
-                    bounds.extend(
-                        self.applied_trait_closure(
-                            &self.trait_self_application(current),
-                            Some(&base),
-                        ),
-                    );
-                }
+            let selected: Vec<_> = bounds
+                .iter()
+                .filter(|bound| bound.trait_id == trait_id)
+                .cloned()
+                .collect();
+            if selected.is_empty() {
+                vec![TraitRef::bare(trait_id)]
+            } else {
+                selected
             }
-            bounds.retain(|bound| bound.trait_id == trait_id);
-            bounds
         };
         let Some(trait_args) = self.projection_application_args(
             &base,
@@ -2168,6 +2182,9 @@ impl Checker {
         ) else {
             return Ty::Error;
         };
+        if !self.require_projection_qualifier(&base, &applications[0], &bounds, span) {
+            return Ty::Error;
+        }
         Ty::AssocType {
             base: Box::new(base),
             trait_id: *owner,
@@ -2175,6 +2192,91 @@ impl Checker {
             trait_args,
             assoc_name: associated.name.as_str().into(),
         }
+    }
+
+    /// Prove the qualifier even when a supertrait declares the member.
+    fn require_projection_qualifier(
+        &mut self,
+        base: &Ty,
+        qualifier: &TraitRef,
+        bounds: &[TraitRef],
+        span: &Span,
+    ) -> bool {
+        let base = self.subst.resolve(base);
+        if base.contains_error() || qualifier.args.iter().any(Ty::contains_error) {
+            return false;
+        }
+        let settled = !base.has_inference_var()
+            && !qualifier
+                .args
+                .iter()
+                .any(|arg| self.subst.resolve(arg).has_inference_var());
+        if settled && self.bounds_provide(bounds, qualifier) {
+            return true;
+        }
+        let source_module = self.current_diagnostic_source_module();
+        if self.impls_registered && settled {
+            return self.prove_projection_qualifier(&base, qualifier, span, source_module);
+        }
+        // A signature or field can be resolved before its impl is registered.
+        let mut scope_bounds = self.active_param_bounds();
+        if let Some(param) = self.bound_parameter(&base) {
+            for bound in bounds {
+                scope_bounds.push(param.id, bound.clone());
+            }
+        }
+        self.qualified_projection_checks
+            .push(QualifiedProjectionCheck {
+                base,
+                qualifier: qualifier.clone(),
+                span: span.clone(),
+                source_module,
+                scope_bounds,
+            });
+        true
+    }
+
+    pub(super) fn check_qualified_projection_obligations(&mut self) {
+        for check in std::mem::take(&mut self.qualified_projection_checks) {
+            self.current_type_param_bounds.push(check.scope_bounds);
+            self.prove_projection_qualifier(
+                &check.base,
+                &check.qualifier,
+                &check.span,
+                check.source_module,
+            );
+            self.current_type_param_bounds.pop();
+        }
+    }
+
+    fn prove_projection_qualifier(
+        &mut self,
+        base: &Ty,
+        qualifier: &TraitRef,
+        span: &Span,
+        source_module: Option<String>,
+    ) -> bool {
+        let base = self.normalize_preserving_aliases(base);
+        if base.contains_error() {
+            return false;
+        }
+        if self.type_satisfies_bound(&base, qualifier) {
+            return true;
+        }
+        let qualifier = self.trait_ref_display(qualifier);
+        let message = format!(
+            "type `{}` does not satisfy `{qualifier}` required by this associated type projection",
+            base.user_facing(),
+        );
+        if !self.errors.iter().any(|error| {
+            error.span == *span && error.source_module == source_module && error.message == message
+        }) {
+            let mut error =
+                TypeError::new(TypeErrorKind::BoundsNotSatisfied, span.clone(), message);
+            error.source_module = source_module;
+            self.errors.push(error);
+        }
+        false
     }
 
     /// Walk a `Ty` and collapse `Ty::AssocType` carriers whose `base` resolves
@@ -2188,8 +2290,8 @@ impl Checker {
     ///
     /// Lookup goes through `AssociatedTypeSchemas`, populated at impl-
     /// registration. When no binding exists for the declaring application,
-    /// the carrier passes through — `enforce_type_param_bounds` is the
-    /// authoritative diagnostic surface for "type does not implement trait".
+    /// the carrier passes through. Qualified projection resolution and
+    /// generic bound enforcement diagnose unmet trait requirements.
     pub(super) fn project_assoc_types(&self, ty: &Ty) -> Ty {
         self.project_assoc_types_inner(ty, &mut HashSet::new())
     }

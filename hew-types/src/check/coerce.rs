@@ -11,7 +11,7 @@ pub(super) struct DeferredProjectionCheck {
     span: Span,
 }
 
-fn has_pending_projection(ty: &Ty) -> bool {
+pub(super) fn has_pending_projection(ty: &Ty) -> bool {
     (matches!(ty, Ty::AssocType { .. }) && ty.has_inference_var())
         || ty.any_child(&has_pending_projection)
 }
@@ -507,6 +507,21 @@ impl Checker {
         coerced
     }
 
+    /// Retain receiver inference from ordinary tuple elements so the complete
+    /// tuple relation can be retried after its projections settle.
+    fn infer_tuple_projection_inputs(&mut self, expected: &Ty, actual: &Ty) -> bool {
+        if !has_pending_projection(expected) && !has_pending_projection(actual) {
+            return self.try_unify_with_owner_identity(expected, actual);
+        }
+        if let (Ty::Tuple(expected), Ty::Tuple(actual)) = (expected, actual) {
+            return expected.len() == actual.len()
+                && expected.iter().zip(actual).all(|(expected, actual)| {
+                    self.infer_tuple_projection_inputs(expected, actual)
+                });
+        }
+        true
+    }
+
     /// Two closure literals never share a type; a binding that holds either
     /// needs the written callable type.
     fn report_type_mismatch(&mut self, expected: &Ty, actual: &Ty, span: &Span) {
@@ -558,15 +573,24 @@ impl Checker {
         // A later argument can establish the receiver or the trait arguments
         // of a projection. Keep the comparison while checking each expression
         // and recording its ownership effects in source order.
-        if let Some(checks) = &mut self.deferred_argument_projections {
-            if has_pending_projection(expected) || has_pending_projection(actual) {
-                checks.push(DeferredProjectionCheck {
+        if self.deferred_argument_projections.is_some()
+            && (has_pending_projection(expected) || has_pending_projection(actual))
+        {
+            if matches!((expected, actual), (Ty::Tuple(_), Ty::Tuple(_))) {
+                let snapshot = self.subst.snapshot();
+                if !self.infer_tuple_projection_inputs(expected, actual) {
+                    self.subst.restore(snapshot);
+                }
+            }
+            self.deferred_argument_projections
+                .as_mut()
+                .expect("the argument projection queue is active")
+                .push(DeferredProjectionCheck {
                     expected: expected.clone(),
                     actual: actual.clone(),
                     span: span.clone(),
                 });
-                return;
-            }
+            return;
         }
         let expected_resolved = self.subst.resolve(expected);
         let actual_resolved = self.subst.resolve(actual);

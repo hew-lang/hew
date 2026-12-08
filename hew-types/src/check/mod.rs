@@ -3065,10 +3065,9 @@ impl Checker {
         self.current_module = saved_module;
     }
 
-    /// Fork a configured input or a sealed dependency checkpoint. Callers never copy a
-    /// checker that has registered or checked a real request root. Mutable
-    /// inference, scope, effect and diagnostic tables remain branch-owned;
-    /// shared declaration IDs refer to the identical immutable prefix.
+    /// Fork the checker for another root or an isolated inference probe.
+    /// Mutable inference, scope, effect and diagnostic tables remain branch-owned.
+    /// Shared declaration IDs refer to the identical immutable prefix.
     #[allow(
         clippy::clone_on_copy,
         reason = "the complete sealed checkpoint forks every field explicitly"
@@ -3178,6 +3177,7 @@ impl Checker {
             chain_values: self.chain_values.clone(),
             call_result_expectations: self.call_result_expectations.clone(),
             deferred_argument_projections: self.deferred_argument_projections.clone(),
+            probing_projection_arguments: self.probing_projection_arguments,
             call_argument_slots: self.call_argument_slots.clone(),
             call_default_arguments: self.call_default_arguments.clone(),
             next_default_span: self.next_default_span,
@@ -3374,6 +3374,7 @@ impl Checker {
             record_init_type_args: self.record_init_type_args.clone(),
             builtin_result_output_type_args: self.builtin_result_output_type_args.clone(),
             deferred_bound_checks: self.deferred_bound_checks.clone(),
+            qualified_projection_checks: self.qualified_projection_checks.clone(),
             deferred_wire_codecs: self.deferred_wire_codecs.clone(),
             intrinsic_declarations: self.intrinsic_declarations.clone(),
             pending_pattern_resolutions: self.pending_pattern_resolutions.clone(),
@@ -3793,6 +3794,7 @@ impl Checker {
         // but before unresolved-hole reporting so concrete bound failures stay
         // specific and unresolved holes remain authoritative.
         self.drain_deferred_bound_checks();
+        self.check_qualified_projection_obligations();
         self.drain_deferred_wire_codecs();
 
         // Semantic lint sweep. Runs after inference + defaulting have settled

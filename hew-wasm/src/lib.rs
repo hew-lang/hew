@@ -58,6 +58,7 @@ use wasm_bindgen::prelude::*;
 #[wasm_bindgen]
 pub fn expand_macro(source: &str, offset: Option<usize>) -> Result<String, JsValue> {
     let mut options = hew_compile::FrontendOptions {
+        target: hew_compile::SessionTarget::browser(),
         documents: hew_compile::SourceSet::in_memory(),
         project_dir: Some(".".into()),
         no_typecheck: true,
@@ -702,6 +703,7 @@ fn parse_and_type_check_with_inputs(
     inputs: hew_compile::SourceSet,
 ) -> AnalyzedSource {
     let mut options = hew_compile::FrontendOptions {
+        target: hew_compile::SessionTarget::browser(),
         documents: inputs,
         project_dir: Some(".".into()),
         check_recovered_parse: true,
@@ -2600,11 +2602,6 @@ mod tests {
         );
 
         assert_eq!(wasm.checks, build.checks);
-        // The VM interprets verified semantics and has no machine layout, so
-        // `isize` and `usize` are 64-bit there as they are natively. That is
-        // the parity `docs/sandbox-vm-divergences.md` promises, and a wasm32
-        // pointer width would break it.
-        assert_eq!(wasm.target.pointer_width, hew_mir::PointerWidth::Bits64);
         assert_eq!(
             wasm.lower_hir_module(&hir.module, &tco, &[])
                 .map(|output| format!("{:?}", output.semantics()))

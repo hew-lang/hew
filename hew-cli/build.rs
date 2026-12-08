@@ -58,11 +58,22 @@ fn build_renderer(module_name: &str, source_path: &str, exports: &[(&str, &str)]
     let root = package.parent().unwrap();
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let triple = std::env::var("TARGET").unwrap();
+    let hir_arch = if triple.starts_with("aarch64") {
+        hew_hir::TargetArch::Aarch64
+    } else if triple.starts_with("x86_64") {
+        hew_hir::TargetArch::X86_64
+    } else if triple.starts_with("wasm32") {
+        hew_hir::TargetArch::Wasm32
+    } else {
+        hew_hir::TargetArch::Other
+    };
+    let target = hew_compile::SessionTarget::for_codegen(hir_arch, triple);
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed={}", source.display());
     // Resolve against this source tree, never an installed SDK. Cargo rebuilds
     // the compiler dependencies; the frontend records exact source inputs.
     let frontend = hew_compile::FrontendOptions {
+        target: target.clone(),
         module_search_paths: Some(vec![root.to_path_buf()]),
         ..Default::default()
     };
@@ -76,24 +87,17 @@ fn build_renderer(module_name: &str, source_path: &str, exports: &[(&str, &str)]
         }
     }
     let checked = state.typecheck_result.tco.as_ref().unwrap();
-    let target = hew_compile::SessionTarget {
-        hir_arch: if triple.starts_with("aarch64") {
-            hew_hir::TargetArch::Aarch64
-        } else if triple.starts_with("x86_64") {
-            hew_hir::TargetArch::X86_64
-        } else {
-            hew_hir::TargetArch::Other
-        },
-        codegen_triple: Some(triple.clone()),
-        ..hew_compile::SessionTarget::native()
-    };
     let session = hew_compile::Session::from_frontend_options(target, &frontend);
     let names: Vec<_> = exports.iter().map(|(name, _)| *name).collect();
     let (semantic, declarations) = session
         .lower_host_program(&state.program, checked, &names)
         .expect("lower presentation renderer");
     let plan = semantic.physical_plan();
-    let scalars = hew_codegen_rs::physical::target_scalars_for_triple(&triple)
+    let codegen_triple = semantic
+        .target()
+        .codegen_triple()
+        .expect("presentation renderer codegen triple");
+    let scalars = hew_codegen_rs::physical::target_scalars_for_triple(codegen_triple)
         .expect("presentation renderer target scalars");
     let physical = plan.lower_for_target(&scalars).expect("physical renderer");
     let selections: Vec<_> = declarations
@@ -125,7 +129,7 @@ fn build_renderer(module_name: &str, source_path: &str, exports: &[(&str, &str)]
         &PhysicalEmitOptions {
             module_name,
             out_dir: &out,
-            target_triple: Some(&triple),
+            target_triple: Some(codegen_triple),
             opt_level: hew_codegen_rs::OptLevel::O2,
             emit_llvm: false,
             address_sanitizer: false,

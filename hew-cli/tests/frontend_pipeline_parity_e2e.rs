@@ -330,7 +330,7 @@ fn type_error_in_imported_module_reported_identically() {
 /// frontend layer, both must accept it with no frontend-layer diagnostics.
 ///
 /// `hew check` does not accept `--target` (it hardcodes
-/// `enable_wasm_target: false`).  The invariant here is narrower: for a
+/// `SessionTarget::native()`).  The invariant here is narrower: for a
 /// program that has no WASM-gated symbols, both commands reach the frontend
 /// successfully without rejecting the source.  Any codegen-layer rejection
 /// (e.g. `WasmUnsupportedSubstrate` when duplex symbols are involved) is

@@ -593,10 +593,13 @@ impl ReplSession {
         self.session.add_item(source);
     }
 
-    fn is_wasm_target(&self) -> bool {
-        self.eval_target.as_deref().is_some_and(|t| {
-            crate::target::TargetSpec::from_requested(Some(t)).is_ok_and(|spec| spec.is_wasm())
-        })
+    fn session_target(&self) -> hew_compile::SessionTarget {
+        self.eval_target
+            .as_deref()
+            .and_then(|t| crate::target::TargetSpec::from_requested(Some(t)).ok())
+            .map_or_else(hew_compile::SessionTarget::native, |spec| {
+                crate::session_target(&spec)
+            })
     }
 
     /// Evaluate one REPL input and return the output it printed.
@@ -767,7 +770,7 @@ impl ReplSession {
     /// checked against the session's project, with the completeness lints off.
     fn frontend_options(&self) -> hew_compile::FrontendOptions {
         hew_compile::FrontendOptions {
-            enable_wasm_target: self.is_wasm_target(),
+            target: self.session_target(),
             project_dir: self.project_dir.clone(),
             repl_fragment: true,
             ..hew_compile::FrontendOptions::default()

@@ -107,7 +107,8 @@ fn typecheck_program_with_dependency_cache(
         options.documents.clone(),
         std_roots.clone(),
     )));
-    if options.enable_wasm_target {
+    checker.set_pointer_width(options.target.pointer_width());
+    if options.target.is_wasm_target() {
         checker.enable_wasm_target();
     }
     if options.repl_fragment {

@@ -132,13 +132,8 @@ impl Authoring {
                 ..Default::default()
             },
         );
-        let compiler = hew_compile::Session::from_frontend_options(
-            hew_compile::SessionTarget {
-                hir_arch: crate::hir_target_arch(&target),
-                ..hew_compile::SessionTarget::native()
-            },
-            &options,
-        );
+        let compiler =
+            hew_compile::Session::from_frontend_options(options.target.clone(), &options);
         let target = target.linker_triple();
         let timeout = crate::util::parse_timeout(&args.timeout)?;
         Ok(Self {
@@ -235,11 +230,8 @@ impl Authoring {
         prepared: &PreparedInput,
         symbol: &str,
     ) -> Result<(PathBuf, hew_live::native::Manifest)> {
-        let physical = crate::lower_session_to_physical(
-            &prepared.live.output,
-            &crate::target::TargetSpec::from_requested(None)?,
-        )
-        .map_err(|_| "live physical lowering failed")?;
+        let physical = crate::lower_session_to_physical(&prepared.live.output)
+            .map_err(|_| "live physical lowering failed")?;
         let exports = [(prepared.live.output.compiled_roots()[0], symbol)];
         let export = HostExport::new(&physical, &exports)?.with_live_code_ownership();
         let emitted = emit_host_object(

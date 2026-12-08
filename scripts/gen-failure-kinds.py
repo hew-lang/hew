@@ -26,16 +26,31 @@ VM_OUTPUT = (
     / "v1"
     / "failure-limits.generated.ts"
 )
+INTERNAL_TYPES_SOURCE = ROOT / "hew-runtime" / "src" / "internal" / "types.rs"
 FAILURE_TEXT_LIMIT = 4096
 FAILURE_TRUNCATED_SUFFIX = " [truncated]"
 TRAP_BEGIN = "// BEGIN GENERATED TRAP KINDS\n"
 TRAP_END = "// END GENERATED TRAP KINDS\n"
+EXIT_REASON_BEGIN = "// BEGIN GENERATED EXIT REASON\n"
+EXIT_REASON_END = "// END GENERATED EXIT REASON\n"
 
-# (code, constant suffix, kind name, one-line meaning)
+# Map public CrashKind enum variant name -> runtime CrashKind Rust variant and TS role.
+CRASH_KIND_CLASSES = {
+    "Fault": ("Crashed", "CrashKindFault"),
+    "HeapExceeded": ("HeapExceeded", "CrashKindHeapExceeded"),
+    "PartitionDetected": ("PartitionDetected", "CrashKindPartitionDetected"),
+    "HandlerFailed": ("HandlerFailed", "CrashKindHandlerFailed"),
+    "TimerOverdue": ("TimerOverdue", "CrashKindTimerOverdue"),
+    "StackOverflow": ("StackOverflow", "CrashKindStackOverflow"),
+    "WaitCycle": ("WaitCycle", "CrashKindWaitCycle"),
+}
+
+# (code, constant suffix, kind name, public CrashKind variant, one-line meaning)
 KINDS = [
     (
         200,
         "HEAP_EXCEEDED",
+        "HeapExceeded",
         "HeapExceeded",
         "An actor exceeded its `#[max_heap]` owned-value budget.",
     ),
@@ -43,87 +58,119 @@ KINDS = [
         201,
         "INTEGER_OVERFLOW",
         "IntegerOverflow",
+        "Fault",
         "Checked integer arithmetic overflowed.",
     ),
-    (202, "DIVIDE_BY_ZERO", "DivideByZero", "`/` or `%` with a zero divisor."),
+    (
+        202,
+        "DIVIDE_BY_ZERO",
+        "DivideByZero",
+        "Fault",
+        "`/` or `%` with a zero divisor.",
+    ),
     (
         203,
         "SIGNED_MIN_DIV_NEG_ONE",
         "SignedMinDivNegOne",
+        "Fault",
         "Signed `MIN / -1`, which is not representable.",
     ),
     (
         204,
         "SHIFT_OUT_OF_RANGE",
         "ShiftOutOfRange",
+        "Fault",
         "A shift count outside `[0, width)`.",
     ),
     (
         205,
         "INDEX_OUT_OF_BOUNDS",
         "IndexOutOfBounds",
+        "Fault",
         "An index or range outside its sequence.",
     ),
     (
         206,
         "ACTOR_SEND_FAILED",
         "ActorSendFailed",
+        "Fault",
         "A send to an actor that cannot accept it.",
     ),
     (
         207,
         "MACHINE_DISPATCH_UNREACHABLE",
         "MachineDispatchUnreachable",
+        "Fault",
         "A machine step reached a state and event pair with no transition.",
     ),
     (
         208,
         "EXHAUSTIVENESS_FALLTHROUGH",
         "ExhaustivenessFallthrough",
+        "Fault",
         "A `match` dispatch fell through every arm.",
     ),
     (
         209,
         "MODULE_INIT_REGEX_FAILED",
         "ModuleInitRegexFailed",
+        "Fault",
         "A synthesized helper hit a compiler-invariant violation.",
     ),
     (
         210,
         "WIRE_DECODE_FAILED",
         "WireDecodeFailed",
+        "Fault",
         "Bytes that are not a valid wire encoding of the type.",
     ),
     (
         211,
         "JOIN_BRANCH_FAILED",
         "JoinBranchFailed",
+        "Fault",
         "A `join` branch resolved without a value.",
     ),
-    (212, "USER_PANIC", "UserPanic", "An explicit `panic`, `assert` or `expect`."),
+    (
+        212,
+        "USER_PANIC",
+        "UserPanic",
+        "Fault",
+        "An explicit `panic`, `assert` or `expect`.",
+    ),
     (
         213,
         "ACTOR_UNHANDLED_FAILURE",
         "ActorUnhandledFailure",
+        "HandlerFailed",
         "A `fails` handler's error had no caller to receive it.",
     ),
     (
         214,
         "ACTOR_TIMER_OVERDUE",
         "ActorTimerOverdue",
+        "TimerOverdue",
         "An actor-owned request missed its handler-start deadline.",
     ),
     (
         215,
         "STACK_OVERFLOW",
         "StackOverflow",
+        "StackOverflow",
         "A call exhausted its stack, or a thread hit its stack guard.",
     ),
-    (216, "FAILED", "Failed", "A `fails` error escaped the program entry."),
+    (
+        216,
+        "FAILED",
+        "Failed",
+        "Fault",
+        "A `fails` error escaped the program entry.",
+    ),
     (
         217,
         "ACTOR_WAIT_CYCLE",
         "ActorWaitCycle",
+        "WaitCycle",
         "A turn's wait closed a cycle of actor waits that can never finish.",
     ),
 ]
@@ -156,20 +203,20 @@ def render() -> str:
     w(f"pub const FAILURE_TEXT_LIMIT: usize = {FAILURE_TEXT_LIMIT};\n")
     w("/// Suffix included inside the maximum when a message is truncated.\n")
     w(f'pub const FAILURE_TRUNCATED_SUFFIX: &str = "{FAILURE_TRUNCATED_SUFFIX}";\n\n')
-    for code, suffix, _name, doc in KINDS:
+    for code, suffix, _name, _crash_kind, doc in KINDS:
         w(f"/// {doc}\n")
         w(f"pub const HEW_TRAP_{suffix}: i32 = {code};\n")
     w("\n")
     w("/// Every coded failure kind: `(code, name)`, in code order.\n")
     w("pub const FAILURE_KINDS: &[(i32, &str)] = &[\n")
-    for code, _suffix, name, _doc in KINDS:
+    for code, _suffix, name, _crash_kind, _doc in KINDS:
         w(f'    ({code}, "{name}"),\n')
     w("];\n\n")
     w("/// Declaration-order tag of a public `TrapKind`, when known.\n")
     w(
         "#[must_use]\npub const fn trap_kind_tag(code: i32) -> Option<u32> {\n    match code {\n"
     )
-    for tag, (code, _suffix, _name, _doc) in enumerate(KINDS):
+    for tag, (code, _suffix, _name, _crash_kind, _doc) in enumerate(KINDS):
         w(f"        {code} => Some({tag}),\n")
     w("        _ => None,\n    }\n}\n\n")
     for name, doc in UNCODED_KINDS:
@@ -180,7 +227,7 @@ def render() -> str:
     w("#[must_use]\n")
     w("pub const fn kind_cstr(code: i32) -> Option<&'static CStr> {\n")
     w("    match code {\n")
-    for code, _suffix, name, _doc in KINDS:
+    for code, _suffix, name, _crash_kind, _doc in KINDS:
         w(f'        {code} => Some(c"{name}"),\n')
     w("        _ => None,\n")
     w("    }\n")
@@ -191,7 +238,7 @@ def render() -> str:
     w("\n")
     w("/// Every value the `trap_kind` label of the crash counter can take.\n")
     w("pub const TRAP_KIND_LABEL_VALUES: &[&str] = &[\n")
-    for _code, _suffix, name, _doc in KINDS:
+    for _code, _suffix, name, _crash_kind, _doc in KINDS:
         w(f'    "{name}",\n')
     for name, _doc in UNCODED_KINDS:
         w(f'    "{name}",\n')
@@ -214,19 +261,44 @@ def render_vm_limits() -> str:
         "\n",
         "export const HEW_TRAP_CODES = {\n",
     ]
-    for code, _suffix, name, _doc in KINDS:
+    for code, _suffix, name, _crash_kind, _doc in KINDS:
         out.append(f"  {name}: {code},\n")
     out.append("} as const;\n")
     out.append("\n")
     out.append("export type HewTrapKindName = keyof typeof HEW_TRAP_CODES;\n")
     out.append("export type HewTrapCode = (typeof HEW_TRAP_CODES)[HewTrapKindName];\n")
+    out.append("\n")
+    out.append("export type HewCrashKindRole =\n")
+    for _, ts_role in CRASH_KIND_CLASSES.values():
+        out.append(f'  | "{ts_role}"\n')
+    out[-1] = out[-1][:-1] + ";\n"
+    out.append("\n")
+    out.append("export interface HewFailureKindMeta {\n")
+    out.append("  readonly name: HewTrapKindName;\n")
+    out.append("  readonly crashKind: HewCrashKindRole;\n")
+    out.append("  readonly trapTag: number;\n")
+    out.append("}\n")
+    out.append("\n")
+    out.append(
+        "export const HEW_FAILURE_KIND_BY_CODE: Readonly<\n"
+        "  Record<number, HewFailureKindMeta>\n"
+        "> = {\n"
+    )
+    for tag, (code, _suffix, name, crash_kind, _doc) in enumerate(KINDS):
+        _, ts_role = CRASH_KIND_CLASSES[crash_kind]
+        out.append(f"  {code}: {{\n")
+        out.append(f'    name: "{name}",\n')
+        out.append(f'    crashKind: "{ts_role}",\n')
+        out.append(f"    trapTag: {tag},\n")
+        out.append("  },\n")
+    out.append("};\n")
     return "".join(out)
 
 
 def render_failure_source(source: str) -> str:
     before, rest = source.split(TRAP_BEGIN, 1)
     _, after = rest.split(TRAP_END, 1)
-    variants = "".join(f"    /// {doc}\n    {name};\n" for _, _, name, doc in KINDS)
+    variants = "".join(f"    /// {doc}\n    {name};\n" for _, _, name, _, doc in KINDS)
     return (
         before
         + TRAP_BEGIN
@@ -238,10 +310,111 @@ def render_failure_source(source: str) -> str:
     )
 
 
+def render_internal_types_source(source: str) -> str:
+    before, rest = source.split(EXIT_REASON_BEGIN, 1)
+    _, after = rest.split(EXIT_REASON_END, 1)
+    out = [
+        "/// Named exit reason for a crashed actor.\n",
+        "///\n",
+        "/// Interprets the i32 `error_code` stored on a `HewActor` after a crash.\n",
+        "/// Callers can use `ExitReason::from_error_code(hew_actor_get_error(actor))`\n",
+        "/// to get a named reason.\n",
+        "#[derive(Debug, Clone, Copy, PartialEq, Eq)]\n",
+        "pub enum ExitReason {\n",
+    ]
+    for code, _suffix, name, _crash_kind, doc in KINDS:
+        out.append(f"    /// {doc} (error code {code}).\n")
+        out.append(f"    {name},\n")
+    out.extend(
+        [
+            "    /// Actor crashed with a hardware signal or via `hew_panic`. The raw\n",
+            "    /// signal number is preserved.\n",
+            "    Signal(i32),\n",
+            "    /// Actor stopped normally (`error_code` == 0).\n",
+            "    Normal,\n",
+            "}\n\n",
+            "impl ExitReason {\n",
+            "    /// Return the canonical slug name for this exit reason.\n",
+            "    ///\n",
+            "    /// Stable string identifiers consumed by the profiler/observe event\n",
+            '    /// surface (`/api/crashes` JSON `trap_kind` field). The "Signal" variant\n',
+            "    /// collapses every OS-signal exit into a single bucket; downstream\n",
+            "    /// consumers can still inspect the raw `signal` field for the signal\n",
+            '    /// number. "Normal" appears when an actor stops cleanly (no trap).\n',
+            "    #[must_use]\n",
+            "    pub const fn trap_kind_name(self) -> &'static str {\n",
+            "        match self {\n",
+        ]
+    )
+    for _code, _suffix, name, _crash_kind, _doc in KINDS:
+        out.append(f'            ExitReason::{name} => "{name}",\n')
+    out.extend(
+        [
+            '            ExitReason::Signal(_) => "Signal",\n',
+            '            ExitReason::Normal => "Normal",\n',
+            "        }\n",
+            "    }\n\n",
+            "    /// Convert a raw `error_code` from `hew_actor_get_error` into a named\n",
+            "    /// `ExitReason`.\n",
+            "    #[must_use]\n",
+            "    pub const fn from_error_code(code: i32) -> Self {\n",
+            "        match code {\n",
+            "            0 => ExitReason::Normal,\n",
+        ]
+    )
+    for _code, suffix, name, _crash_kind, _doc in KINDS:
+        out.append(f"            HEW_TRAP_{suffix} => ExitReason::{name},\n")
+    out.extend(
+        [
+            "            sig => ExitReason::Signal(sig),\n",
+            "        }\n",
+            "    }\n\n",
+            "    /// Project this runtime `ExitReason` into the link-cascade `CrashKind`\n",
+            "    /// surfaced to a linked actor.\n",
+            "    ///\n",
+            "    /// This match is intentionally exhaustive without a wildcard so adding an\n",
+            "    /// `ExitReason` variant forces a deliberate `CrashKind` classification.\n",
+            "    /// Remote observation loss carries `CrashKind::PartitionDetected` directly;\n",
+            "    /// it has no actor-local `ExitReason` projection.\n",
+            "    #[must_use]\n",
+            "    pub const fn to_crash_kind(self) -> CrashKind {\n",
+            "        match self {\n",
+        ]
+    )
+    distinct = [
+        (name, CRASH_KIND_CLASSES[crash_kind][0])
+        for _code, _suffix, name, crash_kind, _doc in KINDS
+        if crash_kind != "Fault"
+    ]
+    crashed = [
+        name
+        for _code, _suffix, name, crash_kind, _doc in KINDS
+        if crash_kind == "Fault"
+    ]
+    for name, rust_ck in distinct:
+        out.append(f"            ExitReason::{name} => CrashKind::{rust_ck},\n")
+    first, *rest_crashed = crashed
+    out.append(f"            ExitReason::{first}\n")
+    for name in rest_crashed:
+        out.append(f"            | ExitReason::{name}\n")
+    out.extend(
+        [
+            "            | ExitReason::Signal(_)\n",
+            "            | ExitReason::Normal => CrashKind::Crashed,\n",
+            "        }\n",
+            "    }\n",
+            "}\n",
+        ]
+    )
+    return before + EXIT_REASON_BEGIN + "".join(out) + EXIT_REASON_END + after
+
+
 def main() -> int:
     text = render()
     source = FAILURE_SOURCE.read_text(encoding="utf-8")
     failure_text = render_failure_source(source)
+    internal_types = INTERNAL_TYPES_SOURCE.read_text(encoding="utf-8")
+    internal_types_text = render_internal_types_source(internal_types)
     if "--check" in sys.argv[1:]:
         current = OUTPUT.read_text(encoding="utf-8") if OUTPUT.exists() else ""
         if current != text:
@@ -265,10 +438,17 @@ def main() -> int:
                 file=sys.stderr,
             )
             return 1
+        if internal_types != internal_types_text:
+            print(
+                f"{INTERNAL_TYPES_SOURCE.relative_to(ROOT)} is stale; run scripts/gen-failure-kinds.py",
+                file=sys.stderr,
+            )
+            return 1
         return 0
     OUTPUT.write_text(text, encoding="utf-8")
     VM_OUTPUT.write_text(render_vm_limits(), encoding="utf-8")
     FAILURE_SOURCE.write_text(failure_text, encoding="utf-8")
+    INTERNAL_TYPES_SOURCE.write_text(internal_types_text, encoding="utf-8")
     return 0
 
 

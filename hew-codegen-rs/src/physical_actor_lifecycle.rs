@@ -16,6 +16,130 @@ fn native_crash_context_type(ctx: &Context) -> StructType<'_> {
     )
 }
 
+pub(super) const CRASH_KIND_ROLE_MAPPING: &[(i32, hew_mir::RuntimeVariantRole)] = &[
+    (
+        hew_runtime::internal::types::CrashKind::Crashed as i32,
+        hew_mir::RuntimeVariantRole::CrashKindFault,
+    ),
+    (
+        hew_runtime::internal::types::CrashKind::HeapExceeded as i32,
+        hew_mir::RuntimeVariantRole::CrashKindHeapExceeded,
+    ),
+    (
+        hew_runtime::internal::types::CrashKind::PartitionDetected as i32,
+        hew_mir::RuntimeVariantRole::CrashKindPartitionDetected,
+    ),
+    (
+        hew_runtime::internal::types::CrashKind::HandlerFailed as i32,
+        hew_mir::RuntimeVariantRole::CrashKindHandlerFailed,
+    ),
+    (
+        hew_runtime::internal::types::CrashKind::TimerOverdue as i32,
+        hew_mir::RuntimeVariantRole::CrashKindTimerOverdue,
+    ),
+    (
+        hew_runtime::internal::types::CrashKind::StackOverflow as i32,
+        hew_mir::RuntimeVariantRole::CrashKindStackOverflow,
+    ),
+    (
+        hew_runtime::internal::types::CrashKind::WaitCycle as i32,
+        hew_mir::RuntimeVariantRole::CrashKindWaitCycle,
+    ),
+];
+
+const DOWN_REASON_ROLE_MAPPING: &[(i32, hew_mir::RuntimeVariantRole)] = &[
+    (
+        hew_runtime::monitor::DownReason::Stopped as i32,
+        hew_mir::RuntimeVariantRole::DownReasonStopped,
+    ),
+    (
+        hew_runtime::monitor::DownReason::Terminated as i32,
+        hew_mir::RuntimeVariantRole::DownReasonTerminated,
+    ),
+    (
+        hew_runtime::monitor::DownReason::Crashed as i32,
+        hew_mir::RuntimeVariantRole::DownReasonCrashed,
+    ),
+    (
+        hew_runtime::monitor::DownReason::MonitorLost as i32,
+        hew_mir::RuntimeVariantRole::DownReasonMonitorLost,
+    ),
+    (
+        hew_runtime::monitor::DownReason::LocalShutdown as i32,
+        hew_mir::RuntimeVariantRole::DownReasonLocalShutdown,
+    ),
+];
+
+pub(super) fn map_runtime_enum_tag<'ctx>(
+    ctx: &'ctx Context,
+    builder: &Builder<'ctx>,
+    module: &PhysicalModule,
+    ty: &ResolvedTy,
+    c_discriminant: IntValue<'ctx>,
+    mapping: &[(i32, hew_mir::RuntimeVariantRole)],
+    invalid_block: Option<BasicBlock<'ctx>>,
+) -> CodegenResult<IntValue<'ctx>> {
+    let glue = module
+        .variant_glue
+        .iter()
+        .find(|glue| glue.ty == *ty)
+        .ok_or_else(|| {
+            CodegenError::FailClosed(format!(
+                "missing lifecycle variant recipe for {}",
+                ty.user_facing()
+            ))
+        })?;
+    let i32_ty = ctx.i32_type();
+    let pairs: Vec<(IntValue<'ctx>, IntValue<'ctx>)> = mapping
+        .iter()
+        .map(|&(c_val, role)| {
+            let tag = glue.runtime_tag(role).ok_or_else(|| {
+                CodegenError::FailClosed(format!("lifecycle variant lacks role {role:?}"))
+            })?;
+            Ok((
+                i32_ty.const_int(u64::from(c_val.cast_unsigned()), false),
+                i32_ty.const_int(u64::from(tag), false),
+            ))
+        })
+        .collect::<CodegenResult<Vec<_>>>()?;
+    let c_val = builder
+        .build_int_cast(c_discriminant, i32_ty, "runtime.discriminant")
+        .llvm_ctx("convert runtime enum discriminant")?;
+    if let Some(invalid) = invalid_block {
+        let function = builder
+            .get_insert_block()
+            .and_then(|block| block.get_parent())
+            .ok_or_else(|| {
+                CodegenError::FailClosed("lifecycle enum mapper lacks function".into())
+            })?;
+        let mut any_match = ctx.bool_type().const_zero();
+        for (expected, _) in &pairs {
+            let matches = builder
+                .build_int_compare(IntPredicate::EQ, c_val, *expected, "note.tag.eq")
+                .llvm_ctx("compare runtime enum discriminant")?;
+            any_match = builder
+                .build_or(any_match, matches, "note.tag.any")
+                .llvm_ctx("accumulate runtime enum match")?;
+        }
+        let accepted = ctx.append_basic_block(function, "note.tag.accepted");
+        builder
+            .build_conditional_branch(any_match, accepted, invalid)
+            .llvm_ctx("guard runtime enum discriminant")?;
+        builder.position_at_end(accepted);
+    }
+    let mut mapped = pairs[0].1;
+    for &(expected, tag) in &pairs[1..] {
+        let matches = builder
+            .build_int_compare(IntPredicate::EQ, c_val, expected, "note.tag.match")
+            .llvm_ctx("select runtime enum tag")?;
+        mapped = builder
+            .build_select(matches, tag, mapped, "note.tag.selected")
+            .llvm_ctx("map runtime enum tag")?
+            .into_int_value();
+    }
+    Ok(mapped)
+}
+
 impl<'ctx> ModuleEmitter<'ctx, '_> {
     fn lifecycle_word(
         &self,
@@ -71,42 +195,26 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             })
     }
 
-    fn lifecycle_variant_header(
+    fn lifecycle_variant_tag(
         &self,
-        builder: &Builder<'ctx>,
-        destination: PointerValue<'ctx>,
         builtin: hew_types::BuiltinType,
-        tag: IntValue<'ctx>,
-    ) -> CodegenResult<()> {
-        let layout = self.lifecycle_variant_layout(builtin)?;
-        let function = builder
-            .get_insert_block()
-            .and_then(|block| block.get_parent())
+        role: hew_mir::RuntimeVariantRole,
+    ) -> CodegenResult<u32> {
+        let ty = ResolvedTy::named_builtin(builtin, Vec::new());
+        self.module
+            .variant_glue
+            .iter()
+            .find(|glue| glue.ty == ty)
             .ok_or_else(|| {
-                CodegenError::FailClosed("notification decoder lacks function".into())
-            })?;
-        let valid = builder
-            .build_int_compare(
-                IntPredicate::ULT,
-                tag,
-                tag.get_type()
-                    .const_int(layout.variants.len() as u64, false),
-                "note.tag.valid",
-            )
-            .llvm_ctx("validate notification enum tag")?;
-        let accepted = self.ctx.append_basic_block(function, "note.tag.accepted");
-        let invalid = self.ctx.append_basic_block(function, "note.tag.invalid");
-        builder
-            .build_conditional_branch(valid, accepted, invalid)
-            .llvm_ctx("guard notification enum tag")?;
-        builder.position_at_end(invalid);
-        builder
-            .build_return(Some(
-                &self.ctx.ptr_type(AddressSpace::default()).const_null(),
-            ))
-            .llvm_ctx("ignore invalid notification enum")?;
-        builder.position_at_end(accepted);
-        self.lifecycle_variant_store(builder, destination, builtin, tag)
+                CodegenError::FailClosed(format!(
+                    "missing lifecycle variant recipe for {}",
+                    ty.user_facing()
+                ))
+            })?
+            .runtime_tag(role)
+            .ok_or_else(|| {
+                CodegenError::FailClosed(format!("lifecycle variant lacks role {role:?}"))
+            })
     }
 
     fn lifecycle_variant_store(
@@ -178,31 +286,29 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         target: PointerValue<'ctx>,
         base: usize,
     ) -> CodegenResult<()> {
-        use hew_runtime::monitor::HewNotificationTarget;
+        use hew_mir::RuntimeVariantRole as Role;
+        use hew_runtime::monitor::{
+            HewNotificationTarget, DOWN_TARGET_LOCAL, DOWN_TARGET_REMOTE, DOWN_TARGET_REMOTE_ROLE,
+            DOWN_TARGET_ROLE,
+        };
         use hew_types::BuiltinType;
+        let local_tag =
+            self.lifecycle_variant_tag(BuiltinType::DownTarget, Role::DownTargetLocal)?;
+        let remote_tag =
+            self.lifecycle_variant_tag(BuiltinType::DownTarget, Role::DownTargetRemote)?;
+        let role_tag = self.lifecycle_variant_tag(BuiltinType::DownTarget, Role::DownTargetRole)?;
         let word = |offset, bits| self.lifecycle_word(builder, data, base + offset, bits);
         let target_tag = word(std::mem::offset_of!(HewNotificationTarget, kind), 32)?;
         let remote_role = builder
             .build_int_compare(
                 inkwell::IntPredicate::EQ,
                 target_tag,
-                self.ctx.i32_type().const_int(
-                    u64::from(hew_runtime::monitor::DOWN_TARGET_REMOTE_ROLE),
-                    false,
-                ),
+                self.ctx
+                    .i32_type()
+                    .const_int(u64::from(DOWN_TARGET_REMOTE_ROLE), false),
                 "down.remote.role",
             )
             .llvm_ctx("identify remote role DOWN")?;
-        let source_tag = builder
-            .build_select(
-                remote_role,
-                self.ctx.i32_type().const_int(1, false),
-                target_tag,
-                "down.source.tag",
-            )
-            .llvm_ctx("map remote role DOWN to Remote")?
-            .into_int_value();
-        self.lifecycle_variant_header(builder, target, BuiltinType::DownTarget, source_tag)?;
         let local = self.ctx.append_basic_block(function, "down.local");
         let remote = self.ctx.append_basic_block(function, "down.remote");
         let role = self.ctx.append_basic_block(function, "down.role");
@@ -215,14 +321,28 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 target_tag,
                 invalid,
                 &[
-                    (self.ctx.i32_type().const_zero(), local),
-                    (self.ctx.i32_type().const_int(1, false), remote),
-                    (self.ctx.i32_type().const_int(2, false), role),
                     (
-                        self.ctx.i32_type().const_int(
-                            u64::from(hew_runtime::monitor::DOWN_TARGET_REMOTE_ROLE),
-                            false,
-                        ),
+                        self.ctx
+                            .i32_type()
+                            .const_int(u64::from(DOWN_TARGET_LOCAL), false),
+                        local,
+                    ),
+                    (
+                        self.ctx
+                            .i32_type()
+                            .const_int(u64::from(DOWN_TARGET_REMOTE), false),
+                        remote,
+                    ),
+                    (
+                        self.ctx
+                            .i32_type()
+                            .const_int(u64::from(DOWN_TARGET_ROLE), false),
+                        role,
+                    ),
+                    (
+                        self.ctx
+                            .i32_type()
+                            .const_int(u64::from(DOWN_TARGET_REMOTE_ROLE), false),
                         remote,
                     ),
                 ],
@@ -235,20 +355,33 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             ))
             .llvm_ctx("ignore invalid DOWN tag")?;
         builder.position_at_end(local);
+        self.lifecycle_variant_store(
+            builder,
+            target,
+            BuiltinType::DownTarget,
+            self.ctx.i32_type().const_int(u64::from(local_tag), false),
+        )?;
         let slot = word(std::mem::offset_of!(HewNotificationTarget, slot), 64)?;
         self.lifecycle_variant_payload(
             builder,
             target,
             BuiltinType::DownTarget,
-            0,
+            local_tag as usize,
             &[slot.into()],
         )?;
         builder
             .build_unconditional_branch(reason)
             .llvm_ctx("finish local DOWN target")?;
         builder.position_at_end(remote);
+        self.lifecycle_variant_store(
+            builder,
+            target,
+            BuiltinType::DownTarget,
+            self.ctx.i32_type().const_int(u64::from(remote_tag), false),
+        )?;
         let remote_layout = self.lifecycle_variant_layout(BuiltinType::DownTarget)?;
-        let fields = llvm_type(self.ctx, &remote_layout.variants[1].repr)?.into_struct_type();
+        let fields = llvm_type(self.ctx, &remote_layout.variants[remote_tag as usize].repr)?
+            .into_struct_type();
         let location_ty = fields
             .get_field_type_at_index(0)
             .ok_or_else(|| CodegenError::FailClosed("remote DOWN lacks location".into()))?
@@ -287,19 +420,25 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             builder,
             target,
             BuiltinType::DownTarget,
-            1,
+            remote_tag as usize,
             &[location.into()],
         )?;
         builder
             .build_unconditional_branch(reason)
             .llvm_ctx("finish remote DOWN target")?;
         builder.position_at_end(role);
+        self.lifecycle_variant_store(
+            builder,
+            target,
+            BuiltinType::DownTarget,
+            self.ctx.i32_type().const_int(u64::from(role_tag), false),
+        )?;
         let role_token = word(std::mem::offset_of!(HewNotificationTarget, slot), 64)?;
         self.lifecycle_variant_payload(
             builder,
             target,
             BuiltinType::DownTarget,
-            2,
+            role_tag as usize,
             &[role_token.into()],
         )?;
         builder
@@ -317,6 +456,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         destination: PointerValue<'ctx>,
         object: inkwell::types::StructType<'ctx>,
     ) -> CodegenResult<()> {
+        use hew_mir::RuntimeVariantRole as Role;
         use hew_runtime::monitor::HewDownMessage;
         use hew_types::BuiltinType;
         let word = |offset, bits| self.lifecycle_word(builder, data, offset, bits);
@@ -358,39 +498,61 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         let reason_ptr = builder
             .build_struct_gep(object, destination, 2, "down.reason")
             .llvm_ctx("address DOWN reason")?;
-        let reason_tag = word(std::mem::offset_of!(HewDownMessage, reason_kind), 32)?;
-        self.lifecycle_variant_header(builder, reason_ptr, BuiltinType::DownReason, reason_tag)?;
+        let crashed_tag =
+            self.lifecycle_variant_tag(BuiltinType::DownReason, Role::DownReasonCrashed)?;
+        let raw_reason = word(std::mem::offset_of!(HewDownMessage, reason_kind), 32)?;
+        let down_reason_ty = ResolvedTy::named_builtin(BuiltinType::DownReason, Vec::new());
+        let reason_tag = map_runtime_enum_tag(
+            self.ctx,
+            builder,
+            self.module,
+            &down_reason_ty,
+            raw_reason,
+            DOWN_REASON_ROLE_MAPPING,
+            Some(invalid),
+        )?;
+        self.lifecycle_variant_store(builder, reason_ptr, BuiltinType::DownReason, reason_tag)?;
+        let is_crashed = builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                reason_tag,
+                self.ctx.i32_type().const_int(u64::from(crashed_tag), false),
+                "down.reason.crashed",
+            )
+            .llvm_ctx("check crashed DOWN reason")?;
         let crashed = self.ctx.append_basic_block(function, "down.crashed");
         let done = self.ctx.append_basic_block(function, "down.decoded");
         builder
-            .build_switch(
-                reason_tag,
-                invalid,
-                &[
-                    (self.ctx.i32_type().const_zero(), done),
-                    (self.ctx.i32_type().const_int(1, false), done),
-                    (self.ctx.i32_type().const_int(2, false), crashed),
-                    (self.ctx.i32_type().const_int(3, false), done),
-                    (self.ctx.i32_type().const_int(4, false), done),
-                ],
-            )
-            .llvm_ctx("decode DOWN reason")?;
+            .build_conditional_branch(is_crashed, crashed, done)
+            .llvm_ctx("branch on crashed DOWN reason")?;
         builder.position_at_end(crashed);
         let kind_layout = self.lifecycle_variant_layout(BuiltinType::CrashKind)?;
         let kind_ty = llvm_type(self.ctx, &kind_layout.object.repr)?;
         let kind_ptr = builder
             .build_alloca(kind_ty, "down.crash.kind")
             .llvm_ctx("allocate DOWN crash kind")?;
-        self.lifecycle_variant_header(
+        let crash_kind_ty = ResolvedTy::named_builtin(BuiltinType::CrashKind, Vec::new());
+        let raw_kind = word(std::mem::offset_of!(HewDownMessage, crash_kind), 32)?;
+        let kind_tag = map_runtime_enum_tag(
+            self.ctx,
             builder,
-            kind_ptr,
-            BuiltinType::CrashKind,
-            word(std::mem::offset_of!(HewDownMessage, crash_kind), 32)?,
+            self.module,
+            &crash_kind_ty,
+            raw_kind,
+            CRASH_KIND_ROLE_MAPPING,
+            Some(invalid),
         )?;
+        self.lifecycle_variant_store(builder, kind_ptr, BuiltinType::CrashKind, kind_tag)?;
         let kind = builder
             .build_load(kind_ty, kind_ptr, "down.crash.value")
             .llvm_ctx("read DOWN crash kind")?;
-        self.lifecycle_variant_payload(builder, reason_ptr, BuiltinType::DownReason, 2, &[kind])?;
+        self.lifecycle_variant_payload(
+            builder,
+            reason_ptr,
+            BuiltinType::DownReason,
+            crashed_tag as usize,
+            &[kind],
+        )?;
         builder
             .build_unconditional_branch(done)
             .llvm_ctx("finish crashed DOWN reason")?;
@@ -596,11 +758,49 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                     .build_extract_value(action, 0, "crash.action.tag")
                     .llvm_ctx("read crash ruling tag")?
                     .into_int_value();
-                let tag = builder
+                let hew_tag = builder
                     .build_int_cast(tag, i32_ty, "crash.action.abi")
                     .llvm_ctx("convert crash ruling tag")?;
+                let mut native_action = i32_ty.const_int(
+                    u64::from(hew_runtime::supervisor::CRASH_ACTION_GIVE_UP.cast_unsigned()),
+                    false,
+                );
+                for (role, runtime_action) in [
+                    (
+                        hew_mir::RuntimeVariantRole::CrashActionRestart,
+                        hew_runtime::supervisor::CRASH_ACTION_RESTART,
+                    ),
+                    (
+                        hew_mir::RuntimeVariantRole::CrashActionEscalate,
+                        hew_runtime::supervisor::CRASH_ACTION_ESCALATE,
+                    ),
+                    (
+                        hew_mir::RuntimeVariantRole::CrashActionGiveUp,
+                        hew_runtime::supervisor::CRASH_ACTION_GIVE_UP,
+                    ),
+                ] {
+                    let role_tag =
+                        self.lifecycle_variant_tag(hew_types::BuiltinType::CrashAction, role)?;
+                    let matches = builder
+                        .build_int_compare(
+                            IntPredicate::EQ,
+                            hew_tag,
+                            i32_ty.const_int(u64::from(role_tag), false),
+                            "crash.action.match",
+                        )
+                        .llvm_ctx("compare CrashAction role tag")?;
+                    native_action = builder
+                        .build_select(
+                            matches,
+                            i32_ty.const_int(u64::from(runtime_action.cast_unsigned()), false),
+                            native_action,
+                            "crash.action.native",
+                        )
+                        .llvm_ctx("translate CrashAction role to supervisor ruling")?
+                        .into_int_value();
+                }
                 builder
-                    .build_store(field(3, "crash.action.out")?, tag)
+                    .build_store(field(3, "crash.action.out")?, native_action)
                     .llvm_ctx("publish crash ruling to its owner")?;
                 builder
                     .build_unconditional_branch(done)
@@ -740,37 +940,12 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             .build_conditional_branch(valid, fail, done)
             .llvm_ctx("guard default EXIT decoding")?;
         builder.position_at_end(fail);
-        let reason = self.lifecycle_word(
-            builder,
-            data,
-            std::mem::offset_of!(hew_runtime::link::ExitMessage, reason),
-            32,
-        )?;
-        let clean = builder
-            .build_int_compare(
-                IntPredicate::EQ,
-                reason,
-                self.ctx.i32_type().const_zero(),
-                "exit.clean",
-            )
-            .llvm_ctx("classify linked terminal reason")?;
-        let code = builder
-            .build_select(
-                clean,
-                self.ctx.i32_type().const_int(
-                    hew_runtime::internal::types::HewActorState::Crashed as u64,
-                    false,
-                ),
-                reason,
-                "exit.crash.code",
-            )
-            .llvm_ctx("make an unhandled clean EXIT a crash")?;
         let new_fault = get_or_declare_external(
             &self.llvm,
-            "hew_fault_new",
-            ptr.fn_type(&[self.ctx.i32_type().into()], false),
+            "hew_fault_new_linked_exit",
+            ptr.fn_type(&[ptr.into()], false),
         )?;
-        let fault = call_value(builder, new_fault, &[code.into()], "exit.fault")?;
+        let fault = call_value(builder, new_fault, &[data.into()], "exit.fault")?;
         let publish = get_or_declare_external(
             &self.llvm,
             "hew_actor_dispatch_set_fault",
@@ -1025,16 +1200,38 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 field,
                 std::mem::offset_of!(hew_runtime::link::ExitMessage, target),
             )?;
-            let kind = self.lifecycle_word(
+            let raw_kind = self.lifecycle_word(
                 builder,
                 data,
                 std::mem::offset_of!(hew_runtime::link::ExitMessage, crash_kind),
                 32,
             )?;
+            let invalid = self.ctx.append_basic_block(function, "exit.kind.invalid");
+            let current = builder.get_insert_block().ok_or_else(|| {
+                CodegenError::FailClosed("exit notification decoder lacks block".into())
+            })?;
+            builder.position_at_end(invalid);
+            builder
+                .build_return(Some(
+                    &self.ctx.ptr_type(AddressSpace::default()).const_null(),
+                ))
+                .llvm_ctx("ignore invalid exit crash kind")?;
+            builder.position_at_end(current);
+            let crash_kind_ty =
+                ResolvedTy::named_builtin(hew_types::BuiltinType::CrashKind, Vec::new());
+            let kind = map_runtime_enum_tag(
+                self.ctx,
+                builder,
+                self.module,
+                &crash_kind_ty,
+                raw_kind,
+                CRASH_KIND_ROLE_MAPPING,
+                Some(invalid),
+            )?;
             let field = builder
                 .build_struct_gep(object_ty, payload, 1, "note.kind")
                 .llvm_ctx("address notification kind")?;
-            self.lifecycle_variant_header(builder, field, hew_types::BuiltinType::CrashKind, kind)?;
+            self.lifecycle_variant_store(builder, field, hew_types::BuiltinType::CrashKind, kind)?;
         } else {
             self.emit_down_payload(builder, function, data, payload, object_ty)?;
         }
@@ -1164,5 +1361,584 @@ mod abi_tests {
             false,
         );
         assert!(mismatch(reordered).is_some());
+    }
+}
+
+#[cfg(test)]
+mod variant_permutation_tests {
+    use std::collections::BTreeMap;
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    use hew_hir::{lower_program_host_target, ResolutionCtx};
+    use hew_mir::physical::physical_type_inventory;
+    use hew_sir::{RuntimeVariantRole, SemModule, SemOpKind, SemTerminator, VariantShapeId};
+    use inkwell::context::Context;
+    use inkwell::module::Linkage;
+
+    use crate::physical::{
+        build_module, native_emission_triple, physical_target_for_inventory, test_runtime, OptLevel,
+    };
+
+    static RECORDED_EXIT: AtomicI64 = AtomicI64::new(0);
+    static RECORDED_DOWN: AtomicI64 = AtomicI64::new(0);
+
+    extern "C" fn record_test_tag(slot: i64, val: i64) {
+        match slot {
+            1 => RECORDED_EXIT.store(val, Ordering::SeqCst),
+            2 => RECORDED_DOWN.store(val, Ordering::SeqCst),
+            other => panic!("unexpected record slot {other}"),
+        }
+    }
+
+    fn is_permuted_lifecycle_role(role: RuntimeVariantRole) -> bool {
+        matches!(
+            role,
+            RuntimeVariantRole::CrashActionRestart
+                | RuntimeVariantRole::CrashActionEscalate
+                | RuntimeVariantRole::CrashActionGiveUp
+                | RuntimeVariantRole::CrashKindFault
+                | RuntimeVariantRole::CrashKindHeapExceeded
+                | RuntimeVariantRole::CrashKindPartitionDetected
+                | RuntimeVariantRole::CrashKindHandlerFailed
+                | RuntimeVariantRole::CrashKindTimerOverdue
+                | RuntimeVariantRole::CrashKindStackOverflow
+                | RuntimeVariantRole::CrashKindWaitCycle
+                | RuntimeVariantRole::DownTargetLocal
+                | RuntimeVariantRole::DownTargetRemote
+                | RuntimeVariantRole::DownTargetRole
+                | RuntimeVariantRole::DownReasonStopped
+                | RuntimeVariantRole::DownReasonTerminated
+                | RuntimeVariantRole::DownReasonCrashed
+                | RuntimeVariantRole::DownReasonMonitorLost
+                | RuntimeVariantRole::DownReasonLocalShutdown
+        )
+    }
+
+    /// Reverse variant order for every lifecycle enum (`CrashAction`,
+    /// `CrashKind`, `DownTarget`, `DownReason`) across SIR shapes, tags, ops,
+    /// and switch terminators so no declaration-order index stays in place.
+    fn permute_lifecycle_enums(module: &mut SemModule) -> usize {
+        let mut reversals: BTreeMap<VariantShapeId, u32> = BTreeMap::new();
+        for shape in &mut module.variant_shapes {
+            if !shape
+                .runtime_tags
+                .iter()
+                .any(|(role, _)| is_permuted_lifecycle_role(*role))
+            {
+                continue;
+            }
+            let len = u32::try_from(shape.variants.len()).expect("variant count fits u32");
+            assert!(
+                len >= 3,
+                "expected at least 3 variants for {:?}",
+                shape.enum_ty
+            );
+            shape.variants.reverse();
+            for (_, tag) in &mut shape.runtime_tags {
+                *tag = (len - 1) - *tag;
+            }
+            reversals.insert(shape.id, len);
+        }
+        let flip = |shape: VariantShapeId, variant: &mut u32| {
+            if let Some(&len) = reversals.get(&shape) {
+                *variant = (len - 1) - *variant;
+            }
+        };
+        for function in &mut module.functions {
+            for block in &mut function.blocks {
+                for op in &mut block.ops {
+                    match &mut op.kind {
+                        SemOpKind::VariantMake { shape, variant, .. }
+                        | SemOpKind::VariantIs { shape, variant, .. }
+                        | SemOpKind::VariantProjectCopy { shape, variant, .. }
+                        | SemOpKind::VariantProjectBorrow { shape, variant, .. }
+                        | SemOpKind::VariantDestructure { shape, variant, .. } => {
+                            flip(*shape, variant);
+                        }
+                        _ => {}
+                    }
+                }
+                if let SemTerminator::SwitchVariant { shape, arms, .. } = &mut block.terminator {
+                    for arm in arms {
+                        flip(*shape, &mut arm.variant);
+                    }
+                }
+            }
+        }
+        reversals.len()
+    }
+
+    fn lower_permuted_lifecycle_program() -> (SemModule, u32) {
+        let source = r#"
+import std.failure.{ CrashAction, CrashInfo, CrashKind, CrashNotification, DownTarget };
+import std.link_monitor.{ DownNotification, DownReason };
+
+extern "C" {
+    fn hew_test_record(slot: i64, val: i64);
+}
+
+actor Probe {
+    let tag: i64;
+
+    #[on(crash)]
+    fn on_crash(info: CrashInfo) -> CrashAction {
+        match info.kind {
+            CrashKind.HeapExceeded => CrashAction.GiveUp,
+            CrashKind.WaitCycle => CrashAction.Escalate,
+            _ => CrashAction.Restart,
+        }
+    }
+
+    #[on(link)]
+    fn on_exit(note: CrashNotification) {
+        let target_tag = match note.target {
+            DownTarget.Local(_) => 10,
+            DownTarget.Remote(_) => 20,
+            DownTarget.Role(_) => 30,
+        };
+        let kind_tag = match note.kind {
+            CrashKind.Fault => 1,
+            CrashKind.HeapExceeded => 2,
+            CrashKind.PartitionDetected => 3,
+            CrashKind.HandlerFailed => 4,
+            CrashKind.TimerOverdue => 5,
+            CrashKind.StackOverflow => 6,
+            CrashKind.WaitCycle => 7,
+        };
+        unsafe {
+            hew_test_record(1, target_tag + kind_tag);
+        }
+    }
+
+    #[on(down)]
+    fn on_down(msg: DownNotification) {
+        let target_tag = match msg.target {
+            DownTarget.Local(_) => 100,
+            DownTarget.Remote(_) => 200,
+            DownTarget.Role(_) => 300,
+        };
+        let reason_tag = match msg.reason {
+            DownReason.Stopped => 1,
+            DownReason.Terminated => 2,
+            DownReason.Crashed(k) => match k {
+                CrashKind.HeapExceeded => 32,
+                CrashKind.WaitCycle => 37,
+                _ => 31,
+            },
+            DownReason.MonitorLost => 4,
+            DownReason.LocalShutdown => 5,
+        };
+        unsafe {
+            hew_test_record(2, target_tag + reason_tag);
+        }
+    }
+}
+
+fn main() {
+    let _p = spawn Probe { tag: 0 };
+}
+"#;
+        let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("crate dir has workspace parent")
+            .to_path_buf();
+        let frontend = hew_compile::run_source_frontend(
+            source,
+            "lifecycle_permute.hew",
+            &hew_compile::FrontendOptions {
+                module_search_paths: Some(vec![repo_root]),
+                ..hew_compile::FrontendOptions::default()
+            },
+        );
+        assert!(
+            frontend.stopped.is_none() && frontend.diagnostics.is_empty(),
+            "frontend errors: {:?} {:?}",
+            frontend.stopped,
+            frontend.diagnostics
+        );
+        let checked = frontend
+            .typecheck_result
+            .expect("typecheck result missing")
+            .tco
+            .expect("typecheck output missing");
+        assert!(checked.errors.is_empty(), "{:?}", checked.errors);
+        let hir = lower_program_host_target(&frontend.program, &checked, &ResolutionCtx);
+        assert!(hir.diagnostics.is_empty(), "{:?}", hir.diagnostics);
+        let mut lowered = hew_sir::lower_module(&hir.module, &checked);
+        let permuted = permute_lifecycle_enums(&mut lowered.module);
+        assert_eq!(
+            permuted, 4,
+            "expected CrashAction, CrashKind, DownTarget, and DownReason shapes to permute"
+        );
+        let diags = hew_sir::verify_module(&lowered.module);
+        assert!(diags.is_empty(), "permuted SIR failed verify: {diags:?}");
+        let actor_id = lowered.module.actors[0].id.0;
+        (lowered.module, actor_id)
+    }
+
+    unsafe fn verify_on_crash_roles(
+        on_crash: inkwell::execution_engine::JitFunction<
+            '_,
+            unsafe extern "C" fn(*mut c_void, *mut *mut c_void, *mut c_void) -> *mut c_void,
+        >,
+        state_ptr: *mut c_void,
+        level: OptLevel,
+    ) {
+        use hew_runtime::actor_native::HewNativeCrashContext;
+        use hew_runtime::cont::{hew_cont_destroy, hew_cont_done};
+        use hew_runtime::coro_state::{hew_coro_state_free, hew_coro_state_new};
+        use hew_runtime::internal::types::CrashKind;
+        use hew_runtime::supervisor::{
+            CRASH_ACTION_ESCALATE, CRASH_ACTION_GIVE_UP, CRASH_ACTION_RESTART,
+        };
+        use hew_runtime::wake::HewWaker;
+
+        unsafe extern "C" fn noop_wake(_ctx: *mut c_void) {}
+        let test_waker = HewWaker {
+            context: std::ptr::null_mut(),
+            wake: noop_wake,
+            retain: noop_wake,
+            release: noop_wake,
+        };
+        for (kind, expected_action) in [
+            (CrashKind::HeapExceeded, CRASH_ACTION_GIVE_UP),
+            (CrashKind::WaitCycle, CRASH_ACTION_ESCALATE),
+            (CrashKind::Crashed, CRASH_ACTION_RESTART),
+        ] {
+            let mut crash_ctx = HewNativeCrashContext {
+                state: state_ptr,
+                kind,
+                stop_ns: -1,
+                action: -1,
+                failure: std::ptr::null(),
+            };
+            // SAFETY: test_waker lives through the synchronous hook call and state free.
+            let coro_state =
+                unsafe { hew_coro_state_new(&raw const test_waker, std::ptr::null_mut()) };
+            assert!(!coro_state.is_null());
+            let mut fault_out: *mut c_void = std::ptr::null_mut();
+            // SAFETY: matches emitted HewValueReleaseStart ABI for `on_crash`.
+            let cont = unsafe {
+                on_crash.call(
+                    (&raw mut crash_ctx).cast::<c_void>(),
+                    &raw mut fault_out,
+                    coro_state.cast::<c_void>(),
+                )
+            };
+            if !cont.is_null() {
+                // SAFETY: `cont` is a valid coroutine frame handle returned above.
+                unsafe {
+                    assert!(
+                        hew_cont_done(cont),
+                        "on_crash suspended unexpectedly at {level:?}"
+                    );
+                    hew_cont_destroy(cont);
+                }
+            }
+            assert!(
+                fault_out.is_null(),
+                "on_crash faulted unexpectedly at {level:?}: code={}",
+                // SAFETY: `fault_out` is a non-null owned HewFault reported above.
+                unsafe { hew_runtime::fault::hew_fault_code(fault_out.cast()) }
+            );
+            // SAFETY: `coro_state` was allocated above and its frame is already destroyed.
+            unsafe { hew_coro_state_free(coro_state) };
+            assert_eq!(
+                crash_ctx.action, expected_action,
+                "on_crash at {level:?} must map permuted {kind:?} -> {expected_action}"
+            );
+        }
+    }
+
+    fn target(
+        kind: u32,
+        session_incarnation: u32,
+        node_lo: u64,
+        slot: u64,
+    ) -> hew_runtime::monitor::HewNotificationTarget {
+        hew_runtime::monitor::HewNotificationTarget {
+            kind,
+            session_incarnation,
+            node_hi: 0,
+            node_lo,
+            slot,
+        }
+    }
+
+    unsafe fn dispatch_sys_msg<T>(
+        sys_dispatch: &inkwell::execution_engine::JitFunction<
+            '_,
+            unsafe extern "C" fn(
+                *mut hew_runtime::execution_context::HewExecutionContext,
+                *mut c_void,
+                i32,
+                *mut c_void,
+                usize,
+            ) -> *mut c_void,
+        >,
+        exec_ctx: *mut hew_runtime::execution_context::HewExecutionContext,
+        state_ptr: *mut c_void,
+        msg_type: hew_runtime::mailbox_header::HewSysMsg,
+        payload: &mut T,
+    ) {
+        use hew_runtime::cont::{hew_cont_destroy, hew_cont_done};
+
+        // SAFETY: matches emitted sys_dispatch signature with live context/payload.
+        let ret = unsafe {
+            sys_dispatch.call(
+                exec_ctx,
+                state_ptr,
+                msg_type as i32,
+                std::ptr::from_mut(payload).cast::<c_void>(),
+                std::mem::size_of::<T>(),
+            )
+        };
+        if !ret.is_null() {
+            // SAFETY: `ret` is a finished coroutine handle returned by `sys_dispatch`.
+            unsafe {
+                assert!(hew_cont_done(ret), "sys_dispatch suspended unexpectedly");
+                hew_cont_destroy(ret);
+            }
+        }
+    }
+
+    unsafe fn verify_exit_roles(
+        sys_dispatch: &inkwell::execution_engine::JitFunction<
+            '_,
+            unsafe extern "C" fn(
+                *mut hew_runtime::execution_context::HewExecutionContext,
+                *mut c_void,
+                i32,
+                *mut c_void,
+                usize,
+            ) -> *mut c_void,
+        >,
+        exec_ctx: *mut hew_runtime::execution_context::HewExecutionContext,
+        state_ptr: *mut c_void,
+        level: OptLevel,
+    ) {
+        use hew_runtime::internal::types::{
+            CrashKind, HEW_TRAP_DIVIDE_BY_ZERO, HEW_TRAP_HEAP_EXCEEDED,
+        };
+        use hew_runtime::link::ExitMessage;
+        use hew_runtime::mailbox_header::HewSysMsg;
+        use hew_runtime::monitor::{
+            DownReason, DOWN_TARGET_LOCAL, DOWN_TARGET_REMOTE, DOWN_TARGET_ROLE,
+        };
+
+        let mut exit_cases = [
+            (
+                ExitMessage {
+                    target: target(DOWN_TARGET_LOCAL, 0, 0, 7),
+                    reason: HEW_TRAP_HEAP_EXCEEDED,
+                    end_reason: DownReason::Crashed as u32,
+                    crash_kind: CrashKind::HeapExceeded as i32,
+                },
+                12,
+            ),
+            (
+                ExitMessage {
+                    target: target(DOWN_TARGET_REMOTE, 1, 2, 9),
+                    reason: HEW_TRAP_DIVIDE_BY_ZERO,
+                    end_reason: DownReason::Crashed as u32,
+                    crash_kind: CrashKind::WaitCycle as i32,
+                },
+                27,
+            ),
+            (
+                ExitMessage {
+                    target: target(DOWN_TARGET_ROLE, 0, 0, 42),
+                    reason: 0,
+                    end_reason: DownReason::Stopped as u32,
+                    crash_kind: CrashKind::TimerOverdue as i32,
+                },
+                35,
+            ),
+        ];
+        for (exit_msg, expected_code) in &mut exit_cases {
+            RECORDED_EXIT.store(0, Ordering::SeqCst);
+            // SAFETY: caller ensures live context, state, and exit payload.
+            unsafe {
+                dispatch_sys_msg(sys_dispatch, exec_ctx, state_ptr, HewSysMsg::Exit, exit_msg);
+            }
+            assert_eq!(
+                RECORDED_EXIT.load(Ordering::SeqCst),
+                *expected_code,
+                "#[on(link)] tag mismatch at {level:?}"
+            );
+        }
+    }
+
+    unsafe fn verify_down_roles(
+        sys_dispatch: &inkwell::execution_engine::JitFunction<
+            '_,
+            unsafe extern "C" fn(
+                *mut hew_runtime::execution_context::HewExecutionContext,
+                *mut c_void,
+                i32,
+                *mut c_void,
+                usize,
+            ) -> *mut c_void,
+        >,
+        exec_ctx: *mut hew_runtime::execution_context::HewExecutionContext,
+        state_ptr: *mut c_void,
+        level: OptLevel,
+    ) {
+        use hew_runtime::internal::types::CrashKind;
+        use hew_runtime::mailbox_header::HewSysMsg;
+        use hew_runtime::monitor::{
+            DownReason, HewDownMessage, DOWN_TARGET_LOCAL, DOWN_TARGET_REMOTE, DOWN_TARGET_ROLE,
+        };
+
+        let mut down_cases = [
+            (
+                HewDownMessage {
+                    monitor_id: 1,
+                    target: target(DOWN_TARGET_LOCAL, 0, 0, 11),
+                    reason_kind: DownReason::Crashed as u32,
+                    crash_kind: CrashKind::HeapExceeded as u32,
+                },
+                132,
+            ),
+            (
+                HewDownMessage {
+                    monitor_id: 2,
+                    target: target(DOWN_TARGET_REMOTE, 3, 4, 12),
+                    reason_kind: DownReason::MonitorLost as u32,
+                    crash_kind: 0,
+                },
+                204,
+            ),
+            (
+                HewDownMessage {
+                    monitor_id: 3,
+                    target: target(DOWN_TARGET_ROLE, 0, 0, 55),
+                    reason_kind: DownReason::LocalShutdown as u32,
+                    crash_kind: 0,
+                },
+                305,
+            ),
+        ];
+        for (down_msg, expected_code) in &mut down_cases {
+            RECORDED_DOWN.store(0, Ordering::SeqCst);
+            // SAFETY: caller ensures live context, state, and down payload.
+            unsafe {
+                dispatch_sys_msg(sys_dispatch, exec_ctx, state_ptr, HewSysMsg::Down, down_msg);
+            }
+            assert_eq!(
+                RECORDED_DOWN.load(Ordering::SeqCst),
+                *expected_code,
+                "#[on(down)] tag mismatch at {level:?}"
+            );
+        }
+    }
+
+    unsafe fn verify_sys_dispatch_roles(
+        sys_dispatch: &inkwell::execution_engine::JitFunction<
+            '_,
+            unsafe extern "C" fn(
+                *mut hew_runtime::execution_context::HewExecutionContext,
+                *mut c_void,
+                i32,
+                *mut c_void,
+                usize,
+            ) -> *mut c_void,
+        >,
+        exec_ctx: *mut hew_runtime::execution_context::HewExecutionContext,
+        state_ptr: *mut c_void,
+        level: OptLevel,
+    ) {
+        // SAFETY: caller ensures live context and state across both sys_dispatch checks.
+        unsafe {
+            verify_exit_roles(sys_dispatch, exec_ctx, state_ptr, level);
+            verify_down_roles(sys_dispatch, exec_ctx, state_ptr, level);
+        }
+    }
+
+    fn verify_permuted_lifecycle_at_level(
+        physical: &crate::physical::PhysicalModule,
+        actor_id: u32,
+        level: OptLevel,
+    ) {
+        use hew_runtime::actor::{hew_actor_free, hew_actor_spawn};
+        use hew_runtime::execution_context::{set_current_context, HewExecutionContext};
+
+        type OnCrashFn =
+            unsafe extern "C" fn(*mut c_void, *mut *mut c_void, *mut c_void) -> *mut c_void;
+        type SysDispatchFn = unsafe extern "C" fn(
+            *mut HewExecutionContext,
+            *mut c_void,
+            i32,
+            *mut c_void,
+            usize,
+        ) -> *mut c_void;
+
+        let on_crash_sym = format!("__hew_actor_{actor_id}_on_crash");
+        let sys_dispatch_sym = format!("__hew_actor_{actor_id}_sys_dispatch");
+
+        let ctx = Context::create();
+        let machine =
+            crate::llvm::target_machine_for_triple_with_opt_level(&physical.target.triple, level)
+                .unwrap();
+        let llvm = build_module(&ctx, physical, "lifecycle_permute", &machine).unwrap();
+        for sym in [&on_crash_sym, &sys_dispatch_sym] {
+            llvm.get_function(sym)
+                .unwrap_or_else(|| panic!("missing lifecycle function {sym}"))
+                .set_linkage(Linkage::External);
+        }
+        llvm.set_triple(&machine.get_triple());
+        crate::llvm::run_module_pipeline(&llvm, &machine, level).unwrap();
+        test_runtime::disable_stack_check_for_jit(&llvm);
+        let engine = llvm
+            .create_jit_execution_engine(inkwell::OptimizationLevel::None)
+            .unwrap();
+        test_runtime::bind_runtime(&llvm, &engine);
+        if let Some(record_fn) = llvm.get_function("hew_test_record") {
+            engine.add_global_mapping(&record_fn, record_test_tag as *const () as usize);
+        }
+
+        // SAFETY: JIT symbols match the exact signatures emitted by codegen.
+        unsafe {
+            let on_crash = engine
+                .get_function::<OnCrashFn>(&on_crash_sym)
+                .expect("JIT on_crash");
+            let sys_dispatch = engine
+                .get_function::<SysDispatchFn>(&sys_dispatch_sym)
+                .expect("JIT sys_dispatch");
+
+            assert_eq!(hew_runtime::scheduler::hew_sched_init(), 0);
+            let actor = hew_actor_spawn(std::ptr::null_mut(), 0, None);
+            assert!(!actor.is_null());
+            let mut state_slot = [0_u64; 32];
+            let state_ptr = state_slot.as_mut_ptr().cast::<c_void>();
+            let mut exec_ctx = HewExecutionContext {
+                actor,
+                actor_id: (*actor).id,
+                ..HewExecutionContext::default()
+            };
+            let prev_ctx = set_current_context(&raw mut exec_ctx);
+            verify_on_crash_roles(on_crash, state_ptr, level);
+            verify_sys_dispatch_roles(&sys_dispatch, &raw mut exec_ctx, state_ptr, level);
+            let _ = set_current_context(prev_ctx);
+            hew_actor_free(actor);
+        }
+    }
+
+    #[test]
+    fn runtime_variant_roles_survive_enum_tag_permutation_at_o0_and_o2() {
+        let (sem, actor_id) = lower_permuted_lifecycle_program();
+        let target = physical_target_for_inventory(
+            &native_emission_triple(),
+            &physical_type_inventory(&sem),
+        )
+        .unwrap();
+        let physical = hew_mir::lower_physical_module(&sem, target)
+            .unwrap()
+            .module()
+            .clone();
+        for level in [OptLevel::O0, OptLevel::O2] {
+            verify_permuted_lifecycle_at_level(&physical, actor_id, level);
+        }
     }
 }

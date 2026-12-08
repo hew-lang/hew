@@ -1089,6 +1089,7 @@ mod tests {
                 reason: HewActorState::Crashed as i32,
                 end_reason: crate::internal::types::ActorEndReason::Crashed as u8,
                 crash_kind: crate::internal::types::CrashKind::Crashed.tag(),
+                fault_code: None,
                 close_fault: close_fault.clone(),
             };
             let encoded = crate::envelope::encode_monitor_down_payload(&payload).unwrap();

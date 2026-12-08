@@ -546,7 +546,7 @@ pub(crate) unsafe fn actor_stop_budget(actor: &HewActor) -> i64 {
 // Restart applies the ordinary child policy, budget and circuit breaker.
 pub const CRASH_ACTION_RESTART: i32 = 0;
 pub const CRASH_ACTION_ESCALATE: i32 = 1;
-pub const CRASH_ACTION_KILL: i32 = 2;
+pub const CRASH_ACTION_GIVE_UP: i32 = 2;
 
 // ── Exit reasons ─────────────────────────────────────────────────────────
 //

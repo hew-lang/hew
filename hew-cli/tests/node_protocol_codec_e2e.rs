@@ -6,9 +6,9 @@ mod protocol;
 
 use hew_codec::Format;
 use protocol::{
-    CleanupFault, ClusterEnrollment, ClusterMember, DownReason, MonitorDown, NodeHandshake,
-    RegistryGossip, RelayChunk, RelayClose, RelayOpen, ServiceOffer, ServiceRetract, SwimControl,
-    SwimGossip, WireLocation, WireSession,
+    CleanupFault, ClusterEnrollment, ClusterMember, DownReason, MonitorDown, MonitorDownWithFault,
+    NodeHandshake, RegistryGossip, RelayChunk, RelayClose, RelayOpen, ServiceOffer, ServiceRetract,
+    SwimControl, SwimGossip, WireLocation, WireSession,
 };
 
 fn offer() -> ServiceOffer {
@@ -33,13 +33,20 @@ fn down() -> MonitorDown {
     MonitorDown {
         ref_id: 19,
         target: offer().target,
-        reason: DownReason { tag: 1, code: -1 },
+        reason: DownReason { tag: 1, code: 5 },
         crash_kind: 2,
         end_reason: 2,
         close_fault: Some(CleanupFault {
             code: -7,
             message: "cleanup café".into(),
         }),
+    }
+}
+
+fn down_with_fault() -> MonitorDownWithFault {
+    MonitorDownWithFault {
+        down: down(),
+        fault_code: Some(201),
     }
 }
 
@@ -208,6 +215,11 @@ fn checked_node_values_cross_native_hew_and_rust_in_both_formats() {
             down().encode(format),
         )
         .unwrap();
+        std::fs::write(
+            dir.path().join(format!("rust-down-with-fault.{extension}")),
+            down_with_fault().encode(format),
+        )
+        .unwrap();
     }
     let binary = hew_testutil::compiled_binary_path(dir.path(), "codec_probe");
     let mut compile = std::process::Command::new(support::hew_binary());
@@ -248,5 +260,12 @@ fn checked_node_values_cross_native_hew_and_rust_in_both_formats() {
         assert_eq!(MonitorDown::decode(format, &down_bytes).unwrap(), down());
         assert_eq!(offer_bytes, offer().encode(format), "same accepted bytes");
         assert_eq!(down_bytes, down().encode(format), "same accepted bytes");
+        let with_fault =
+            std::fs::read(dir.path().join(format!("hew-down-with-fault.{extension}"))).unwrap();
+        assert_eq!(
+            MonitorDownWithFault::decode(format, &with_fault).unwrap(),
+            down_with_fault()
+        );
+        assert_eq!(with_fault, down_with_fault().encode(format));
     }
 }

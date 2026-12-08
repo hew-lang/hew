@@ -1,0 +1,149 @@
+// RT-CR-1 local link oracles:
+// 1. Clean stop on a linked peer sends no EXIT (bounded survival oracle).
+// 2. Peer trap (`1 / 0`, `DivideByZero`) crashes a plain linked peer and
+//    propagates the peer's exact fault / CrashKind / TrapKind to a supervised
+//    hookless linker's `#[on(crash)]` hook (both DivideByZero and HeapExceeded).
+import std.failure;
+
+actor CleanPeer {
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+actor DivPeer {
+    receive fn fail(z: i32) -> i32 {
+        1 / z
+    }
+}
+
+#[max_heap(8)]
+actor HeapPeer {
+    receive fn blow() {
+        let _ = "x".repeat(100);
+    }
+}
+
+actor PlainLinker {
+    receive fn arm_clean(peer: CleanPeer) {
+        link(peer).expect("link clean");
+    }
+
+    receive fn arm_div(peer: DivPeer) {
+        link(peer).expect("link div");
+    }
+
+    receive fn ping() -> i64 {
+        2
+    }
+}
+
+actor DivCrashProbe {
+    receive fn arm(peer: DivPeer) {
+        link(peer).expect("link div probe");
+    }
+
+    receive fn ping() -> i64 {
+        3
+    }
+
+    #[on(crash)]
+    fn crashed(info: CrashInfo) -> CrashAction {
+        assert(match info.kind {
+            .Fault => true,
+            _ => false,
+        });
+        assert(match info.trap {
+            .Some(.DivideByZero) => true,
+            _ => false,
+        });
+        println("div probe: Fault DivideByZero");
+        CrashAction.GiveUp
+    }
+}
+
+actor HeapCrashProbe {
+    receive fn arm(peer: HeapPeer) {
+        link(peer).expect("link heap probe");
+    }
+
+    receive fn ping() -> i64 {
+        4
+    }
+
+    #[on(crash)]
+    fn crashed(info: CrashInfo) -> CrashAction {
+        assert(match info.kind {
+            .HeapExceeded => true,
+            _ => false,
+        });
+        assert(match info.trap {
+            .Some(.HeapExceeded) => true,
+            _ => false,
+        });
+        println("heap probe: HeapExceeded");
+        CrashAction.GiveUp
+    }
+}
+
+supervisor DivProbeTree {
+    strategy: one_for_one;
+    intensity: 3 within 60s;
+    child div_probe: DivCrashProbe;
+}
+
+supervisor HeapProbeTree {
+    strategy: one_for_one;
+    intensity: 3 within 60s;
+    child heap_probe: HeapCrashProbe;
+}
+
+fn main() {
+    let clean_peer = spawn CleanPeer;
+    let clean_linker = spawn PlainLinker;
+    clean_linker.arm_clean(clean_peer).expect("arm clean");
+    stop(clean_peer);
+    stopped(clean_peer);
+    assert(clean_linker.ping().is_ok());
+    stop(clean_linker);
+    stopped(clean_linker);
+    println("stop oracle: survived");
+
+    let div_peer = spawn DivPeer;
+    let div_linker = spawn PlainLinker;
+    div_linker.arm_div(div_peer).expect("arm div");
+    let _ = div_peer.fail(0);
+    var attempts: i64 = 0;
+    while div_linker.ping().is_ok() {
+        assert(attempts < 500);
+        attempts = attempts + 1;
+        sleep(5ms);
+    }
+    println("div oracle: linked crashed");
+
+    let div_tree = spawn DivProbeTree;
+    let d = spawn DivPeer;
+    div_tree.div_probe.arm(d).expect("arm div probe");
+    let _ = d.fail(0);
+    var div_attempts: i64 = 0;
+    while div_tree.div_probe.ping().is_ok() {
+        assert(div_attempts < 500);
+        div_attempts = div_attempts + 1;
+        sleep(5ms);
+    }
+    stop(div_tree);
+    stopped(div_tree);
+
+    let heap_tree = spawn HeapProbeTree;
+    let h = spawn HeapPeer;
+    heap_tree.heap_probe.arm(h).expect("arm heap probe");
+    let _ = h.blow();
+    var heap_attempts: i64 = 0;
+    while heap_tree.heap_probe.ping().is_ok() {
+        assert(heap_attempts < 500);
+        heap_attempts = heap_attempts + 1;
+        sleep(5ms);
+    }
+    stop(heap_tree);
+    stopped(heap_tree);
+}

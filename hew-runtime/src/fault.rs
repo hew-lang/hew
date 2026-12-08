@@ -569,6 +569,46 @@ pub unsafe extern "C" fn hew_fault_new_unhandled_failure(
     )))
 }
 
+/// Construct an owned failure for an unhandled linked-actor EXIT message.
+///
+/// Preserves the peer's fault code when the peer crashed so downstream hooks
+/// and supervisors observe the same `CrashKind` locally and remotely. Clean
+/// remote exits and partition/shutdown terminations never inject `HewActorState`
+/// or cancellation sentinels into a fault-code slot. Allocation failure remains
+/// process-fatal, as with [`hew_fault_new`].
+///
+/// # Safety
+/// `exit` may be null or point to a valid [`crate::link::ExitMessage`].
+#[no_mangle]
+#[must_use]
+pub unsafe extern "C" fn hew_fault_new_linked_exit(
+    exit: *const crate::link::ExitMessage,
+) -> *mut HewFault {
+    // SAFETY: caller guarantees `exit` is null or valid to read for this call.
+    let Some(exit) = (unsafe { exit.as_ref() }) else {
+        return Box::into_raw(Box::new(HewFault::new(
+            HEW_TRAP_USER_PANIC,
+            Some("linked actor exited".into()),
+        )));
+    };
+    let (code, message): (i32, Option<Box<str>>) =
+        match crate::monitor::DownReason::try_from(exit.end_reason) {
+            Ok(crate::monitor::DownReason::Crashed) => {
+                if exit.reason != 0 {
+                    (exit.reason, None)
+                } else {
+                    (HEW_TRAP_USER_PANIC, Some("linked actor crashed".into()))
+                }
+            }
+            Ok(
+                crate::monitor::DownReason::MonitorLost | crate::monitor::DownReason::LocalShutdown,
+            ) => (HEW_TRAP_USER_PANIC, Some("linked actor unreachable".into())),
+            Ok(crate::monitor::DownReason::Stopped | crate::monitor::DownReason::Terminated)
+            | Err(_) => (HEW_TRAP_USER_PANIC, Some("linked actor exited".into())),
+        };
+    Box::into_raw(Box::new(HewFault::new(code, message)))
+}
+
 /// Combine optional fault owners, preserving the primary code and message.
 /// Secondary diagnostics are flattened in occurrence order into owned text.
 /// This compiler-private operation does not read or change callable status.
@@ -1655,5 +1695,66 @@ mod tests {
                 .kind(),
             io::ErrorKind::BrokenPipe
         );
+    }
+
+    #[test]
+    fn linked_exit_fault_preserves_peer_reason_and_excludes_actor_states() {
+        use crate::internal::types::{
+            CrashKind, HewActorState, HEW_TRAP_DIVIDE_BY_ZERO, HEW_TRAP_HEAP_EXCEEDED,
+        };
+        use crate::link::ExitMessage;
+        use crate::monitor::{DownReason, HewNotificationTarget};
+
+        let target = HewNotificationTarget::local(42);
+        for code in [HEW_TRAP_HEAP_EXCEEDED, HEW_TRAP_DIVIDE_BY_ZERO] {
+            let msg = ExitMessage {
+                target,
+                reason: code,
+                end_reason: DownReason::Crashed as u32,
+                crash_kind: CrashKind::tag_from_error_code(code),
+            };
+            // SAFETY: msg is a stack-allocated ExitMessage valid for this call.
+            let fault = unsafe { hew_fault_new_linked_exit(&raw const msg) };
+            // SAFETY: fault was returned by hew_fault_new_linked_exit.
+            let borrowed = unsafe { &*fault };
+            assert_eq!(borrowed.code(), code);
+            assert_eq!(
+                CrashKind::tag_from_error_code(borrowed.code()),
+                msg.crash_kind
+            );
+            // SAFETY: sole fault owner released here.
+            unsafe { hew_fault_drop(fault) };
+        }
+
+        for end_reason in [
+            DownReason::Stopped,
+            DownReason::Terminated,
+            DownReason::MonitorLost,
+            DownReason::LocalShutdown,
+        ] {
+            let msg = ExitMessage {
+                target,
+                reason: 0,
+                end_reason: end_reason as u32,
+                crash_kind: if matches!(
+                    end_reason,
+                    DownReason::MonitorLost | DownReason::LocalShutdown
+                ) {
+                    CrashKind::PartitionDetected.tag()
+                } else {
+                    CrashKind::Crashed.tag()
+                },
+            };
+            // SAFETY: msg is valid for this call.
+            let fault = unsafe { hew_fault_new_linked_exit(&raw const msg) };
+            // SAFETY: fault is valid until dropped.
+            let borrowed = unsafe { &*fault };
+            assert_eq!(borrowed.code(), HEW_TRAP_USER_PANIC);
+            assert_ne!(borrowed.code(), HewActorState::Crashed as i32);
+            assert_ne!(borrowed.code(), HewActorState::Stopped as i32);
+            assert_ne!(borrowed.code(), HEW_FAULT_CANCELLED);
+            // SAFETY: sole fault owner released here.
+            unsafe { hew_fault_drop(fault) };
+        }
     }
 }

@@ -20,6 +20,8 @@ pub struct BuiltinMonomorphicEnum {
     pub canonical_name: &'static str,
     /// Variants in `.hew` declaration order.
     pub variants: &'static [BuiltinMonomorphicEnumVariant],
+    /// Variant names in `.hew` declaration order.
+    pub variant_names: &'static [&'static str],
     /// Whether sandbox bytecode should suppress an otherwise unused descriptor.
     pub suppress_from_sandbox_emit: bool,
 }
@@ -65,6 +67,40 @@ pub const fn monomorphic_builtin_enums() -> &'static [BuiltinMonomorphicEnum] {
 #[must_use]
 pub fn monomorphic_builtin_enum(name: &str) -> Option<&'static BuiltinMonomorphicEnum> {
     unique_monomorphic_builtin_enum(monomorphic_builtin_enums(), name)
+}
+
+const fn bytes_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut index = 0;
+    while index < left.len() {
+        if left[index] != right[index] {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
+/// Const lookup of one generated monomorphic builtin enum by exact canonical
+/// identity (`owner.name`) for compile-time catalog projections.
+#[must_use]
+pub const fn monomorphic_builtin_enum_const(
+    canonical_name: &str,
+) -> Option<&'static BuiltinMonomorphicEnum> {
+    let mut index = 0;
+    let facts = monomorphic_builtin_enums();
+    while index < facts.len() {
+        if bytes_eq(
+            facts[index].canonical_name.as_bytes(),
+            canonical_name.as_bytes(),
+        ) {
+            return Some(&facts[index]);
+        }
+        index += 1;
+    }
+    None
 }
 
 /// The exact nominal identity of the monomorphic builtin enum a builtin is.
@@ -166,12 +202,14 @@ mod tests {
     #[test]
     fn duplicate_leaf_catalog_lookup_fails_closed() {
         const VARIANTS: &[BuiltinMonomorphicEnumVariant] = &[];
+        const VARIANT_NAMES: &[&str] = &[];
         let facts = [
             BuiltinMonomorphicEnum {
                 owner: "std.left",
                 name: "Collision",
                 canonical_name: "std.left.Collision",
                 variants: VARIANTS,
+                variant_names: VARIANT_NAMES,
                 suppress_from_sandbox_emit: false,
             },
             BuiltinMonomorphicEnum {
@@ -179,6 +217,7 @@ mod tests {
                 name: "Collision",
                 canonical_name: "std.right.Collision",
                 variants: VARIANTS,
+                variant_names: VARIANT_NAMES,
                 suppress_from_sandbox_emit: false,
             },
         ];

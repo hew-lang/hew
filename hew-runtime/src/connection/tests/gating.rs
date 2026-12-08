@@ -307,9 +307,10 @@ fn link_down_from_unverified_or_superseded_peer_is_gated() {
         let payload = crate::envelope::MonitorDownPayload {
             ref_id,
             target: test_location(route_slot, 1),
-            reason: 2,
+            reason: crate::internal::types::HewActorState::Crashed as i32,
             end_reason: 2,
             crash_kind: 0,
+            fault_code: None,
             close_fault: None,
         };
         let bytes = crate::envelope::encode_link_down_payload(&payload).expect("link down encodes");
@@ -341,7 +342,7 @@ fn link_down_from_unverified_or_superseded_peer_is_gated() {
             0,
             "precondition: Unverified conn 10 must have no authenticated identity"
         );
-        handle_link_down_frame(mgr, 10, conn10_token, &link_down_frame(101, 2));
+        handle_link_down_frame(mgr, 10, conn10_token, &link_down_frame(101, 2), 0);
         let diag = take_hew_last_error().expect("gated link down must leave a diagnostic");
         assert!(
             diag.contains("link down") && diag.contains("missing authenticated peer"),
@@ -366,7 +367,7 @@ fn link_down_from_unverified_or_superseded_peer_is_gated() {
         test_publish_claim(&*mgr, 3, 21);
 
         let _ = take_hew_last_error();
-        handle_link_down_frame(mgr, 20, conn20_token, &link_down_frame(102, 3));
+        handle_link_down_frame(mgr, 20, conn20_token, &link_down_frame(102, 3), 0);
         let diag = take_hew_last_error().expect("superseded link down must leave a diagnostic");
         assert!(
             diag.contains("link down") && diag.contains("missing authenticated peer"),

@@ -517,14 +517,14 @@ impl Checker {
         self.settle_literal_constraints();
         self.record_root_value_binding(cd.name.name.as_str());
 
-        let has_errors = skip_eval || self.errors.len() > err_before;
-        if has_errors {
+        if skip_eval {
             if let Some(id) = def_id {
                 self.failed_constants.insert(id);
                 self.checked_constants.insert(id);
             }
             return;
         }
+        let has_errors = self.errors.len() > err_before;
 
         let Ok(resolved) = ResolvedTy::from_ty(&sealed) else {
             if let Some(id) = def_id {
@@ -538,13 +538,17 @@ impl Checker {
         match self.eval_checked_const_expr(&facts, &cd.value, &resolved) {
             Ok(value) => {
                 if let Some(id) = def_id {
-                    self.typed_constants.insert(
-                        id,
-                        TypedConstant {
-                            ty: resolved,
-                            value,
-                        },
-                    );
+                    if has_errors {
+                        self.failed_constants.insert(id);
+                    } else {
+                        self.typed_constants.insert(
+                            id,
+                            TypedConstant {
+                                ty: resolved,
+                                value,
+                            },
+                        );
+                    }
                     self.checked_constants.insert(id);
                 }
             }
@@ -552,6 +556,14 @@ impl Checker {
                 if let Some(id) = def_id {
                     self.failed_constants.insert(id);
                     self.checked_constants.insert(id);
+                }
+                if has_errors
+                    && matches!(
+                        error,
+                        ConstEvalError::NotConstant | ConstEvalError::UnknownConst(_)
+                    )
+                {
+                    return;
                 }
                 let message = match error {
                     ConstEvalError::ArithmeticOverflow => format!(

@@ -235,6 +235,50 @@ fn main() {
 }
 
 #[test]
+fn resource_close_must_cover_the_generic_receiver() {
+    for (params, implementation, covers_nominal) in [
+        ("T", "<T> Bag<T>", true),
+        ("T", "Bag<i64>", false),
+        ("T, U", "<T, U> Bag<U, T>", true),
+        ("T, U", "<T> Bag<T, T>", false),
+        ("T, U", "<T> Bag<T, i64>", false),
+    ] {
+        let output = typecheck_inline(&format!(
+            "#[resource] type Bag<{params}> {{ value: T; }}
+             impl {implementation} {{ fn close(consume self) {{}} }}"
+        ));
+        let decl = output
+            .defs
+            .lookup_path("Bag")
+            .expect("resource declaration");
+        assert_eq!(
+            output
+                .resource_close
+                .contains_key(&NominalId::of_declaration(decl)),
+            covers_nominal,
+            "{implementation}: {:?}",
+            output.errors
+        );
+        if covers_nominal {
+            assert!(
+                output.errors.is_empty(),
+                "{implementation}: {:?}",
+                output.errors
+            );
+        } else {
+            assert!(
+                output.errors.iter().any(|error| {
+                    error.kind == TypeErrorKind::ResourceMissingClose
+                        && error.message.contains("covers all of its type parameters")
+                }),
+                "{implementation}: {:?}",
+                output.errors
+            );
+        }
+    }
+}
+
+#[test]
 fn generic_opaque_resource_is_rejected_by_checker() {
     let output = typecheck_inline(
         r"#[resource]

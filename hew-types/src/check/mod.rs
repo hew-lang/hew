@@ -3358,6 +3358,8 @@ impl Checker {
             open_literals: self.open_literals.clone(),
             source_constants: self.source_constants.clone(),
             typed_constants: self.typed_constants.clone(),
+            deferred_constants: self.deferred_constants.clone(),
+            deferred_pool_counts: self.deferred_pool_counts.clone(),
             evaluating_constants: Vec::new(),
             checked_constants: self.checked_constants.clone(),
             failed_constants: self.failed_constants.clone(),
@@ -3724,6 +3726,8 @@ impl Checker {
 
         self.prepare_associated_schema_parameters();
         self.finish_literal_conversions();
+        self.finish_deferred_constants();
+        self.finish_supervisor_pool_counts();
         self.check_supervisor_child_cycles();
 
         // Apply final substitutions to all recorded types

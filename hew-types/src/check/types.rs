@@ -4626,14 +4626,19 @@ pub struct Checker {
     /// Literals whose types were open when they were checked.
     pub(super) deferred_literal_patterns: Vec<super::patterns::DeferredLiteralPattern>,
     pub(super) open_literals: Vec<super::literals::OpenLiteral>,
-    /// Source constants' sealed declared types, owned by their declarations
-    /// independently of lexical aliases.
+    /// Source constant types, owned by their declarations independently of
+    /// lexical aliases and shared with any inference uses.
     pub(super) source_constants: HashMap<crate::DefId, Ty>,
     /// Evaluated module constants, keyed by declaration `DefId`.
     pub(super) typed_constants: HashMap<crate::DefId, crate::compile_time::TypedConstant>,
+    /// Initializers awaiting type inference or a dependency's value.
+    /// Insertion order preserves the dependency walk.
+    pub(super) deferred_constants:
+        indexmap::IndexMap<crate::DefId, super::constants::DeferredConstant>,
+    pub(super) deferred_pool_counts: Vec<super::items::DeferredPoolCount>,
     /// Constants currently on the dependency-evaluation stack (cycle detection).
     pub(super) evaluating_constants: Vec<crate::DefId>,
-    /// Constants that have already completed checking/evaluation.
+    /// Constants whose initializers have already been checked.
     pub(super) checked_constants: HashSet<crate::DefId>,
     /// Constants that failed checking/evaluation (cycle, overflow, or error).
     pub(super) failed_constants: HashSet<crate::DefId>,
@@ -5116,6 +5121,8 @@ impl Checker {
             open_literals: Vec::new(),
             source_constants: HashMap::new(),
             typed_constants: HashMap::new(),
+            deferred_constants: indexmap::IndexMap::new(),
+            deferred_pool_counts: Vec::new(),
             evaluating_constants: Vec::new(),
             checked_constants: HashSet::new(),
             failed_constants: HashSet::new(),

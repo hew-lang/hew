@@ -312,8 +312,8 @@ pub(crate) unsafe fn supervisor_sys_dispatch_impl(
 #[no_mangle]
 pub unsafe extern "C" fn hew_supervisor_new(
     strategy: c_int,
-    max_restarts: c_int,
-    window_secs: c_int,
+    max_restarts: u32,
+    window_secs: u32,
 ) -> *mut HewSupervisor {
     let Some(handles) = crate::lifetime::local_handles::current_handles() else {
         set_last_error(
@@ -5272,7 +5272,7 @@ pub(crate) fn role_path(sup: *mut HewSupervisor, child_index: i32) -> String {
 /// Report that `sup` exhausted its restart intensity on `child`: one line,
 /// the give-up counter, and the unrecovered crash when nothing above it can
 /// restart the subtree.
-pub(crate) fn report_giveup(sup: *mut HewSupervisor, child: GiveupChild, restarts: c_int) {
+pub(crate) fn report_giveup(sup: *mut HewSupervisor, child: GiveupChild, restarts: u32) {
     // SAFETY: callers keep the supervisor live; these policy fields are
     // immutable after construction.
     let (strategy, window, root) =

@@ -329,26 +329,42 @@ supervisor App {
 }
 
 #[test]
-fn supervisor_pool_count_zero_literal_is_rejected() {
-    let output = check_source(
-        r"actor Worker {
-    receive fn ping() {}
-}
-
-supervisor App {
-    strategy: simple_one_for_one;
-    pool workers: Worker count: 0;
-}
-",
+fn supervisor_pool_count_checks_evaluated_constants() {
+    let check_count = |count: &str| {
+        check_source(&format!(
+            "actor Worker {{}}
+             supervisor App {{
+                 strategy: simple_one_for_one;
+                 pool workers: Worker count: {count};
+             }}
+             const ZERO: i64 = 0;
+             const OFFSET: i64 = TWO - 2;
+             const TWO: _ = 2;
+             const PENDING: _ = (0, Option.None);
+             fn takes(value: Option<i64>) {{}}
+             fn main() {{ takes(PENDING.1); }}"
+        ))
+    };
+    let literal = check_count("0");
+    let constant = check_count("ZERO");
+    assert_eq!(literal.errors.len(), 1, "{:#?}", literal.errors);
+    assert_eq!(constant.errors.len(), 1, "{:#?}", constant.errors);
+    assert_eq!(
+        constant.errors[0].kind,
+        TypeErrorKind::SupervisorError {
+            subkind: SupervisorErrorKind::PoolCountNonPositive,
+        }
     );
-    assert!(
-        output
-            .errors
-            .iter()
-            .any(|e| e.message.contains("E_SUPERVISOR_POOL_COUNT_NON_POSITIVE")),
-        "a `count: 0` pool must be rejected; errors: {:#?}",
-        output.errors
-    );
+    assert_eq!(constant.errors[0].kind, literal.errors[0].kind);
+    assert_eq!(constant.errors[0].message, literal.errors[0].message);
+    let computed = check_count("OFFSET");
+    assert_eq!(computed.errors.len(), 1, "{:#?}", computed.errors);
+    assert_eq!(computed.errors[0].message, literal.errors[0].message);
+    let deferred = check_count("PENDING.0");
+    assert_eq!(deferred.errors.len(), 1, "{:#?}", deferred.errors);
+    assert_eq!(deferred.errors[0].message, literal.errors[0].message);
+    let positive = check_count("TWO");
+    assert!(positive.errors.is_empty(), "{:#?}", positive.errors);
 }
 
 #[test]
@@ -814,7 +830,9 @@ fn supervisor_restart_budget_publishes_defaults_and_parsed_whole_seconds() {
          supervisor Defaulted { child w: Worker; }\n\
          supervisor Explicit { intensity: 3 within 2s; child w: Worker; }\n\
          supervisor MillisWhole { intensity: 4 within 1000ms; child w: Worker; }\n\
-         supervisor Hours { intensity: 7 within 1h; child w: Worker; }\n",
+         supervisor Hours { intensity: 7 within 1h; child w: Worker; }\n\
+         supervisor HighBit { intensity: 2147483648 within 2147483648s; child w: Worker; }\n\
+         supervisor FullWidth { intensity: 4294967295 within 4294967295s; child w: Worker; }\n",
     );
     assert!(output.errors.is_empty(), "{:#?}", output.errors);
     for (name, expected) in [
@@ -838,6 +856,20 @@ fn supervisor_restart_budget_publishes_defaults_and_parsed_whole_seconds() {
             SupervisorRestartBudget {
                 max_restarts: 7,
                 window_secs: 3600,
+            },
+        ),
+        (
+            "HighBit",
+            SupervisorRestartBudget {
+                max_restarts: 2_147_483_648,
+                window_secs: 2_147_483_648,
+            },
+        ),
+        (
+            "FullWidth",
+            SupervisorRestartBudget {
+                max_restarts: u32::MAX,
+                window_secs: u32::MAX,
             },
         ),
     ] {

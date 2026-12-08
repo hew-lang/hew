@@ -8387,12 +8387,12 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1826] = {
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_supervisor_native_spawn_new",
-     "{\"native\": \"fn hew_supervisor_native_spawn_new( c_int, c_int, c_int, "
-     "*mut c_void, Option<unsafe extern \\\"C\\\" fn(*mut c_void)>, *const "
+     "{\"native\": \"fn hew_supervisor_native_spawn_new( c_int, u32, u32, *mut "
+     "c_void, Option<unsafe extern \\\"C\\\" fn(*mut c_void)>, *const "
      "HewNativeChildSpec, usize, i64, *const HewWaker, *const "
      "hew_cabi::code::HewCodeLeaseSlot, *const c_char, ) -> *mut "
      "HewSupervisorConstruction\", \"wasm32-wasip1\": \"fn "
-     "hew_supervisor_native_spawn_new( c_int, c_int, c_int, *mut c_void, "
+     "hew_supervisor_native_spawn_new( c_int, u32, u32, *mut c_void, "
      "Option<unsafe extern \\\"C\\\" fn(*mut c_void)>, *const "
      "HewNativeChildSpec, usize, i64, *const HewWaker, *const "
      "hew_cabi::code::HewCodeLeaseSlot, *const c_char, ) -> *mut "
@@ -8421,9 +8421,9 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1826] = {
      "native,wasm32-wasip1", "stable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_supervisor_new",
-     "{\"native\": \"fn hew_supervisor_new( c_int, c_int, c_int, ) -> *mut "
-     "HewSupervisor\", \"wasm32-wasip1\": \"fn hew_supervisor_new( c_int, "
-     "c_int, c_int, ) -> *mut HewSupervisor\"}",
+     "{\"native\": \"fn hew_supervisor_new( c_int, u32, u32, ) -> *mut "
+     "HewSupervisor\", \"wasm32-wasip1\": \"fn hew_supervisor_new( c_int, u32, "
+     "u32, ) -> *mut HewSupervisor\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_supervisor_notify_child_actor_event",

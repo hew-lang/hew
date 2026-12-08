@@ -1,14 +1,26 @@
+use super::const_eval::ConstEvalError;
 #[allow(
     clippy::wildcard_imports,
     reason = "submodules mirror the legacy check namespace during the split"
 )]
 use super::*;
+use crate::compile_time::ConstantValue;
 
 pub(super) struct ActorStateHole {
     pub(super) field: u32,
     pub(super) place: String,
     pub(super) moved_at: Span,
     declaration: Span,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct DeferredPoolCount {
+    expr: Spanned<Expr>,
+    ty: Ty,
+    supervisor: Ident,
+    child: Ident,
+    module_idx: u32,
+    source_module: Option<String>,
 }
 
 impl Checker {
@@ -789,9 +801,9 @@ impl Checker {
     ///
     /// A static pool (`pool workers: Worker { .. } count: N`) spawns exactly N
     /// fungible members at bootstrap. The clause is REQUIRED on a pool
-    /// declaration, must type as an integer, and — when a compile-time integer
-    /// literal — must be positive. A non-literal expression is evaluated once
-    /// at construction and checked before any pool member is spawned.
+    /// declaration and must type as an integer. Counts known at compile time
+    /// must be positive. Other counts are evaluated once at construction and
+    /// checked before any pool member is spawned.
     ///
     /// Must run with the supervisor's config params bound in scope (it is
     /// invoked from `check_supervisor_init_args`) so a `config.field` count
@@ -824,64 +836,73 @@ impl Checker {
             // check_against a single width) so `config.workers` resolves and an
             // integer literal stays open; reject a non-integer result.
             let count_ty = self.synthesize(&count_expr.0, &count_expr.1);
-            let resolved = self.subst.resolve(&count_ty);
-            if !resolved.is_integer() && !matches!(resolved, Ty::Error) {
-                self.errors.push(TypeError::new(
-                    TypeErrorKind::SupervisorError {
-                        subkind: SupervisorErrorKind::PoolCountType,
-                    },
-                    count_expr.1.clone(),
-                    format!(
-                        "E_SUPERVISOR_POOL_COUNT_TYPE: supervisor `{}` pool child `{}` `count:` \
-                         must be an integer, found `{}`",
-                        sd.name,
-                        child.name,
-                        resolved.user_facing()
-                    ),
-                ));
+            let resolved = self.normalize_for_use(&count_ty);
+            if !resolved.is_integer() {
+                if resolved != Ty::Error {
+                    self.errors.push(TypeError::new(
+                        TypeErrorKind::SupervisorError {
+                            subkind: SupervisorErrorKind::PoolCountType,
+                        },
+                        count_expr.1.clone(),
+                        format!(
+                            "E_SUPERVISOR_POOL_COUNT_TYPE: supervisor `{}` pool child `{}` `count:` \
+                             must be an integer, found `{}`",
+                            sd.name,
+                            child.name,
+                            resolved.user_facing()
+                        ),
+                    ));
+                }
+                continue;
             }
 
-            // A compile-time-evaluable count must be positive — a zero or
-            // negative pool size is a static error. A dynamic count
-            // (`config.workers`, a call, anything not in the const allow-list)
-            // is accepted and fails closed at bootstrap (trap on `N <= 0`).
-            //   Ok(0)                 → reject (zero pool)
-            //   Ok(n > 0)             → accept
-            //   Err(Overflow)         → reject (negative / out-of-range literal)
-            //   Err(NotConstant|...)  → accept (dynamic; runtime fail-closed)
-            let const_env = super::const_eval::ConstEnv::new();
-            match super::const_eval::eval_const_expr(count_expr, &const_env) {
-                Ok(0) => {
-                    self.errors.push(TypeError::new(
-                        TypeErrorKind::SupervisorError {
-                            subkind: SupervisorErrorKind::PoolCountNonPositive,
-                        },
-                        count_expr.1.clone(),
-                        format!(
-                            "E_SUPERVISOR_POOL_COUNT_NON_POSITIVE: supervisor `{}` pool child \
-                             `{}` `count:` must be a positive integer, found `0`",
-                            sd.name, child.name
-                        ),
-                    ));
-                }
-                Err(super::const_eval::ConstEvalError::Overflow) => {
-                    self.errors.push(TypeError::new(
-                        TypeErrorKind::SupervisorError {
-                            subkind: SupervisorErrorKind::PoolCountNonPositive,
-                        },
-                        count_expr.1.clone(),
-                        format!(
-                            "E_SUPERVISOR_POOL_COUNT_NON_POSITIVE: supervisor `{}` pool child \
-                             `{}` `count:` must be a positive integer (a negative or \
-                             out-of-range size is not allowed)",
-                            sd.name, child.name
-                        ),
-                    ));
-                }
-                // Positive constant or genuinely dynamic — both accepted.
-                Ok(_) | Err(_) => {}
-            }
+            self.deferred_pool_counts.push(DeferredPoolCount {
+                expr: count_expr.clone(),
+                ty: count_ty,
+                supervisor: sd.name,
+                child: child.name,
+                module_idx: self.current_module_idx,
+                source_module: self.current_diagnostic_source_module(),
+            });
         }
+    }
+
+    pub(super) fn finish_supervisor_pool_counts(&mut self) {
+        let saved_idx = self.current_module_idx;
+        // All module constants now have their values. Counts that require
+        // runtime evaluation are checked at bootstrap.
+        for count in std::mem::take(&mut self.deferred_pool_counts) {
+            self.current_module_idx = count.module_idx;
+            let ty = self.finalize_type_for_handoff(&count.ty);
+            let Ok(count_ty) = ResolvedTy::from_ty(&ty) else {
+                continue;
+            };
+            let detail = match self.eval_checked_scalar_const_expr(&count.expr, &count_ty) {
+                Ok(ConstantValue::Integer(0)) => ", found `0`",
+                Ok(ConstantValue::Integer(..=-1))
+                | Err(
+                    ConstEvalError::Overflow
+                    | ConstEvalError::ArithmeticOverflow
+                    | ConstEvalError::DivisionByZero
+                    | ConstEvalError::OutOfRange,
+                ) => " (a negative or out-of-range size is not allowed)",
+                _ => continue,
+            };
+            let mut error = TypeError::new(
+                TypeErrorKind::SupervisorError {
+                    subkind: SupervisorErrorKind::PoolCountNonPositive,
+                },
+                count.expr.1,
+                format!(
+                    "E_SUPERVISOR_POOL_COUNT_NON_POSITIVE: supervisor `{}` pool child \
+                     `{}` `count:` must be a positive integer{detail}",
+                    count.supervisor, count.child
+                ),
+            );
+            error.source_module = count.source_module;
+            self.errors.push(error);
+        }
+        self.current_module_idx = saved_idx;
     }
 
     /// Parse a supervisor `intensity:` duration literal into positive whole
@@ -3156,7 +3177,7 @@ impl Checker {
         if def_id.is_some_and(|id| self.checked_constants.contains(&id)) {
             return;
         }
-        self.check_and_evaluate_const(cd, span, def_id, false);
+        self.check_and_evaluate_const(cd, span, def_id, Vec::new(), false);
     }
 
     /// A trait's supertraits are part of its obligation: `trait Error: Display`

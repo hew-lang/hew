@@ -365,7 +365,7 @@ impl Checker {
         self.evaluating_constants.push(def_id);
         let deps = self.collect_const_dependencies(&entry.decl.value);
         let mut dependency_failed = false;
-        for dep_id in deps {
+        for &dep_id in &deps {
             if let Some(cycle_start) = self
                 .evaluating_constants
                 .iter()
@@ -409,7 +409,7 @@ impl Checker {
         let err_before = self.errors.len();
         let warn_before = self.warnings.len();
         let already_failed = dependency_failed || self.failed_constants.contains(&def_id);
-        self.check_and_evaluate_const(entry.decl, &entry.span, Some(def_id), already_failed);
+        self.check_and_evaluate_const(entry.decl, &entry.span, Some(def_id), deps, already_failed);
         if let Some(diagnostic_source) = &entry.diagnostic_source {
             for error in &mut self.errors[err_before..] {
                 if error
@@ -431,7 +431,6 @@ impl Checker {
             }
         }
         self.evaluating_constants.pop();
-        self.checked_constants.insert(def_id);
 
         self.current_module_idx = saved_idx;
         self.current_item_source = saved_source;
@@ -495,6 +494,7 @@ impl Checker {
         cd: &ConstDecl,
         span: &Span,
         def_id: Option<DefId>,
+        dependencies: Vec<DefId>,
         skip_eval: bool,
     ) {
         if self.reject_protected_prelude_declaration(cd.name.name.as_str(), span) {
@@ -507,35 +507,91 @@ impl Checker {
         let err_before = self.errors.len();
         let expected =
             self.resolve_annotation_with_holes(&cd.ty, format!("constant `{}`", cd.name));
+        self.check_against(&cd.value.0, &cd.value.1, &expected);
+        self.check_constant_eligibility(&cd.value);
+        self.settle_literal_constraints();
+
+        // Default the literal widths after the initializer has constrained them.
         let sealed = self.subst.resolve(&expected).materialize_literal_defaults();
         let def_id = def_id.or_else(|| self.constant_declaration(cd.name));
         if let Some(id) = def_id {
             self.source_constants.insert(id, sealed.clone());
+            self.checked_constants.insert(id);
         }
-        self.check_against(&cd.value.0, &cd.value.1, &expected);
-        self.check_constant_eligibility(&cd.value);
-        self.settle_literal_constraints();
         self.record_root_value_binding(cd.name.name.as_str());
 
         if skip_eval {
             if let Some(id) = def_id {
                 self.failed_constants.insert(id);
-                self.checked_constants.insert(id);
             }
             return;
         }
         let has_errors = self.errors.len() > err_before;
+        if let Some(id) = def_id {
+            // Uses can constrain a constant's type, for example Option.None.
+            // Keep the type open and finish its value and dependants in order.
+            if sealed.has_inference_var()
+                || dependencies
+                    .iter()
+                    .any(|dep| self.deferred_constants.contains_key(dep))
+            {
+                self.deferred_constants.insert(
+                    id,
+                    DeferredConstant {
+                        dependencies,
+                        initializer: cd.value.clone(),
+                        module_idx: self.current_module_idx,
+                        source_module: self.current_diagnostic_source_module(),
+                        has_errors,
+                    },
+                );
+                return;
+            }
+        }
+        self.evaluate_constant(def_id, &cd.value, &sealed, has_errors);
+    }
 
-        let Ok(resolved) = ResolvedTy::from_ty(&sealed) else {
+    pub(super) fn finish_deferred_constants(&mut self) {
+        let saved_idx = self.current_module_idx;
+        let saved_module = self.current_module.take();
+        for (id, pending) in std::mem::take(&mut self.deferred_constants) {
+            if pending
+                .dependencies
+                .iter()
+                .any(|dep| self.failed_constants.contains(dep))
+            {
+                self.failed_constants.insert(id);
+                continue;
+            }
+            self.current_module_idx = pending.module_idx;
+            self.current_module = pending.source_module;
+            let sealed = self
+                .subst
+                .resolve(&self.source_constants[&id])
+                .materialize_literal_defaults();
+            self.source_constants.insert(id, sealed.clone());
+            self.evaluate_constant(Some(id), &pending.initializer, &sealed, pending.has_errors);
+        }
+        self.current_module_idx = saved_idx;
+        self.current_module = saved_module;
+    }
+
+    fn evaluate_constant(
+        &mut self,
+        def_id: Option<DefId>,
+        initializer: &Spanned<Expr>,
+        sealed: &Ty,
+        has_errors: bool,
+    ) {
+        let Ok(resolved) = ResolvedTy::from_ty(sealed) else {
             if let Some(id) = def_id {
                 self.failed_constants.insert(id);
-                self.checked_constants.insert(id);
             }
             return;
         };
 
         let facts = crate::TypeFactService::new(self.type_fact_context(), BTreeMap::new());
-        match self.eval_checked_const_expr(&facts, &cd.value, &resolved) {
+        match self.eval_checked_const_expr(&facts, initializer, &resolved) {
             Ok(value) => {
                 if let Some(id) = def_id {
                     if has_errors {
@@ -549,13 +605,11 @@ impl Checker {
                             },
                         );
                     }
-                    self.checked_constants.insert(id);
                 }
             }
             Err(error) => {
                 if let Some(id) = def_id {
                     self.failed_constants.insert(id);
-                    self.checked_constants.insert(id);
                 }
                 if has_errors
                     && matches!(
@@ -587,7 +641,7 @@ impl Checker {
                         "constant initializer could not be evaluated at compile time".to_string()
                     }
                 };
-                self.report_error(TypeErrorKind::ConstInitializer, &cd.value.1, message);
+                self.report_error(TypeErrorKind::ConstInitializer, &initializer.1, message);
             }
         }
     }
@@ -1013,4 +1067,13 @@ struct ModuleConstEntry<'a> {
     item_source: Option<std::path::PathBuf>,
     diagnostic_source: Option<String>,
     owner_module: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct DeferredConstant {
+    dependencies: Vec<DefId>,
+    initializer: Spanned<Expr>,
+    module_idx: u32,
+    source_module: Option<String>,
+    has_errors: bool,
 }

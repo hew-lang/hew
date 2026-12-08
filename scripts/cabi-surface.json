@@ -21303,8 +21303,8 @@
       "nul": "nul-terminated",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_supervisor_native_spawn_new( c_int, c_int, c_int, *mut c_void, Option<unsafe extern \"C\" fn(*mut c_void)>, *const HewNativeChildSpec, usize, i64, *const HewWaker, *const hew_cabi::code::HewCodeLeaseSlot, *const c_char, ) -> *mut HewSupervisorConstruction",
-        "wasm32-wasip1": "fn hew_supervisor_native_spawn_new( c_int, c_int, c_int, *mut c_void, Option<unsafe extern \"C\" fn(*mut c_void)>, *const HewNativeChildSpec, usize, i64, *const HewWaker, *const hew_cabi::code::HewCodeLeaseSlot, *const c_char, ) -> *mut HewSupervisorConstruction"
+        "native": "fn hew_supervisor_native_spawn_new( c_int, u32, u32, *mut c_void, Option<unsafe extern \"C\" fn(*mut c_void)>, *const HewNativeChildSpec, usize, i64, *const HewWaker, *const hew_cabi::code::HewCodeLeaseSlot, *const c_char, ) -> *mut HewSupervisorConstruction",
+        "wasm32-wasip1": "fn hew_supervisor_native_spawn_new( c_int, u32, u32, *mut c_void, Option<unsafe extern \"C\" fn(*mut c_void)>, *const HewNativeChildSpec, usize, i64, *const HewWaker, *const hew_cabi::code::HewCodeLeaseSlot, *const c_char, ) -> *mut HewSupervisorConstruction"
       },
       "symbol": "hew_supervisor_native_spawn_new"
     },
@@ -21363,8 +21363,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_supervisor_new( c_int, c_int, c_int, ) -> *mut HewSupervisor",
-        "wasm32-wasip1": "fn hew_supervisor_new( c_int, c_int, c_int, ) -> *mut HewSupervisor"
+        "native": "fn hew_supervisor_new( c_int, u32, u32, ) -> *mut HewSupervisor",
+        "wasm32-wasip1": "fn hew_supervisor_new( c_int, u32, u32, ) -> *mut HewSupervisor"
       },
       "symbol": "hew_supervisor_new"
     },

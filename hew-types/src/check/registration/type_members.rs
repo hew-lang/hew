@@ -774,6 +774,44 @@ impl Checker {
             .declaration_diagnostic_source(close_id)
             .or_else(|| decl_source.map(str::to_owned));
 
+        // Match against the nominal's distinct, rigid parameters. A valid
+        // receiver pattern must instantiate the close for this arbitrary receiver.
+        if let Some(type_def) = self
+            .type_defs
+            .get(&nominal)
+            .filter(|td| !td.type_params.is_empty())
+        {
+            let receiver = Ty::named_head(
+                crate::TypeHead::of_declaration(&self.defs, nominal),
+                type_def
+                    .type_params
+                    .iter()
+                    .copied()
+                    .map(Ty::param)
+                    .collect(),
+            );
+            let covers_nominal = ResolvedTy::from_ty(&receiver).ok().is_some_and(|receiver| {
+                self.impl_method_binders
+                    .get(&close_id)
+                    .is_some_and(|binders| {
+                        binders.arguments(&self.defs, close_id, &receiver).is_ok()
+                    })
+            });
+            if !covers_nominal {
+                let mut error = TypeError::new(
+                    TypeErrorKind::ResourceMissingClose,
+                    close_span,
+                    format!(
+                        "`#[resource]` type `{decl_name}` requires an inherent `close` \
+                         whose receiver covers all of its type parameters"
+                    ),
+                );
+                error.source_module = close_source;
+                self.errors.push(error);
+                return;
+            }
+        }
+
         let mut valid = true;
         if !sig.consumes_receiver {
             valid = false;

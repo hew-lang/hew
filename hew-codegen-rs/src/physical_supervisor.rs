@@ -664,14 +664,17 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             head.registry_key(),
             &symbol(supervisor, "type_name"),
         );
+        // LLVM integers are signless. The two restart-budget words carry the
+        // native ABI's u32 count and whole seconds without sign extension.
+        let restart_budget_ty = self.ctx.i32_type();
         let spawn = get_or_declare_external(
             self.llvm,
             "hew_supervisor_native_spawn_new",
             ptr.fn_type(
                 &[
                     self.ctx.i32_type().into(),
-                    self.ctx.i32_type().into(),
-                    self.ctx.i32_type().into(),
+                    restart_budget_ty.into(),
+                    restart_budget_ty.into(),
                     ptr.into(),
                     ptr.into(),
                     ptr.into(),
@@ -707,12 +710,10 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                         .i32_type()
                         .const_int(strategy_code(supervisor.strategy), false)
                         .into(),
-                    self.ctx
-                        .i32_type()
+                    restart_budget_ty
                         .const_int(u64::from(supervisor.max_restarts), false)
                         .into(),
-                    self.ctx
-                        .i32_type()
+                    restart_budget_ty
                         .const_int(u64::from(supervisor.window_secs), false)
                         .into(),
                     config.into(),

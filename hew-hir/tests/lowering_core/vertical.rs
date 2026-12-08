@@ -1129,6 +1129,48 @@ fn top_level_const_consumes_checker_typed_constant() {
 }
 
 #[test]
+fn top_level_const_infers_annotation_before_lowering() {
+    let output = lower("const V: _ = 1; fn main() -> i64 { V }");
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    assert!(verify_hir(&output.module).is_empty());
+    let value = output
+        .module
+        .items
+        .iter()
+        .find_map(|item| match item {
+            hew_hir::HirItem::Const(constant) => Some(&constant.value),
+            _ => None,
+        })
+        .expect("module lowers V");
+    assert_eq!(value.ty, hew_types::ResolvedTy::I64);
+    assert_eq!(
+        value.kind,
+        HirExprKind::Literal(hew_hir::HirLiteral::Integer(1))
+    );
+}
+
+#[test]
+fn top_level_const_waits_for_later_inference_and_seals_dependants() {
+    let output = lower(
+        "const COPY: _ = MAYBE;
+         const MAYBE: _ = Option.None;
+         fn takes(value: Option<i64>) {}
+         fn main() { takes(COPY); }",
+    );
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    assert!(verify_hir(&output.module).is_empty());
+    assert_eq!(
+        output
+            .module
+            .items
+            .iter()
+            .filter(|item| matches!(item, hew_hir::HirItem::Const(_)))
+            .count(),
+        2
+    );
+}
+
+#[test]
 fn top_level_string_const_folds_literal() {
     let output = lower("const NAME: string = \"hew\"; fn main() -> i64 { return 0; }");
     assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);

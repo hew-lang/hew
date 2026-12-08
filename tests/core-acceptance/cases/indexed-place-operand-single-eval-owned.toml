@@ -1,0 +1,12 @@
+[[case]]
+id = "indexed-place-operand-single-eval-owned"
+intent = "Owned elements read through an indexed place with a side-effecting index run the index once and yield independent heap owners with no leak, double free or use after free under ASan/LSan."
+source = "cases/indexed-place-operand-single-eval-owned.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "idx\nwords=2:abab\nidx\nnone=0\nidx\ncopies=3,2,2\nidx\nspliced=2:pqrs:3,2\nidx\nwalked=3\nsource=abcd:xy\nidx\nborrowed=2\n"
+exit = 0
+reports = ""

@@ -20,10 +20,6 @@ impl LowerCtx<'_> {
         self.lower_type_decl_with_identity(decl, decl.name.name.as_str(), span, declaration)
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "declaration lowering keeps checker classification, scoped fields and variants together"
-    )]
     pub(super) fn lower_type_decl_with_identity(
         &mut self,
         decl: &TypeDecl,

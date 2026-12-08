@@ -14,7 +14,7 @@ use hew_types::error::TypeErrorKind;
 #[test]
 fn selected_borrowing_inherent_method_is_not_tainted_by_consuming_trait() {
     let output = typecheck_inline(
-        r#"trait Take {
+        r"trait Take {
     fn peek(consume self) -> i64;
 }
 
@@ -46,7 +46,7 @@ fn main() {
     println(a + b);
     h.close();
 }
-"#,
+",
     );
     assert!(
         output.errors.is_empty(),

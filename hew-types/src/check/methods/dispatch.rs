@@ -294,6 +294,7 @@ impl Checker {
 
     #[allow(
         clippy::too_many_lines,
+        clippy::too_many_arguments,
         reason = "the checker dispatches the complete method-call surface"
     )]
     pub(super) fn check_method_call_inner(

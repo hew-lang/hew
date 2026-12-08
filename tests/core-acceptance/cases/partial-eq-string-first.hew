@@ -1,0 +1,26 @@
+type Pair<A, B> {
+    first: A;
+    second: B;
+}
+
+impl<T> Eq for Pair<string, T> {
+    fn eq(self, other: Pair<string, T>) -> bool {
+        self.first == other.first
+    }
+}
+
+impl<T> Eq for Pair<bool, T> {
+    fn eq(self, other: Pair<bool, T>) -> bool {
+        self.first != other.first
+    }
+}
+
+fn main() {
+    let text = Pair { first: "hew", second: [1, 2] };
+    let other_text = Pair { first: "hew", second: [3, 4] };
+    let flag = Pair { first: true, second: [1, 2] };
+    let other_flag = Pair { first: false, second: [1, 2] };
+    println(text == other_text);
+    println(flag == other_flag);
+    println(!(flag == flag));
+}

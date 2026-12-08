@@ -34,8 +34,16 @@ impl Checker {
     ) -> Option<FnSig> {
         let receiver = Ty::named_head(head, type_args.to_vec());
         match self.select_method(&receiver, method) {
-            crate::check::dispatch_table::MethodSelection::Unique(_, declaration) => {
-                return self.selected_method_sig(&receiver, declaration);
+            crate::check::dispatch_table::MethodSelection::Unique(
+                _,
+                declaration,
+                impl_arguments,
+            ) => {
+                return self.selected_dot_method_sig(
+                    &receiver,
+                    declaration,
+                    impl_arguments.as_deref(),
+                );
             }
             crate::check::dispatch_table::MethodSelection::Ambiguous(_) => return None,
             crate::check::dispatch_table::MethodSelection::Missing => {}
@@ -127,7 +135,7 @@ impl Checker {
         };
         let name = Symbol::intern(method);
         if let Some(declaration) = self.dispatch.inherent_method(head, instance.as_ref(), name) {
-            return MethodSelection::Unique(MethodOwner::Inherent, declaration);
+            return MethodSelection::Unique(MethodOwner::Inherent, declaration, None);
         }
         let mut owners: Vec<_> = self
             .dispatch
@@ -140,9 +148,13 @@ impl Checker {
         owners.sort_unstable();
         owners.dedup();
         let mut candidates = Vec::new();
+        let mut bindings = None;
         for owner in owners {
             match self.select_trait_method_by_name(receiver, owner, method) {
-                MethodSelection::Unique(_, declaration) => candidates.push((owner, declaration)),
+                MethodSelection::Unique(_, declaration, impl_arguments) => {
+                    candidates.push((owner, declaration));
+                    bindings = impl_arguments;
+                }
                 MethodSelection::Ambiguous(methods) => candidates.extend(methods),
                 MethodSelection::Missing => {}
             }
@@ -150,7 +162,7 @@ impl Checker {
         match candidates.as_slice() {
             [] => MethodSelection::Missing,
             [(owner, declaration)] => {
-                MethodSelection::Unique(MethodOwner::Trait(*owner), *declaration)
+                MethodSelection::Unique(MethodOwner::Trait(*owner), *declaration, bindings)
             }
             _ => MethodSelection::Ambiguous(candidates),
         }
@@ -163,13 +175,17 @@ impl Checker {
         method: &str,
     ) -> crate::check::dispatch_table::MethodSelection {
         use crate::check::dispatch_table::{MethodOwner, MethodSelection};
-        let Some((_, slot)) = self.trait_method_ids_of(owner, method) else {
+        let Some(slot) = self.impl_method_slot(owner, method) else {
             return MethodSelection::Missing;
         };
-        let candidates = self.trait_method_candidates(receiver, &TraitRef::bare(owner), slot);
+        let candidates = self.impl_method_candidates(receiver, &TraitRef::bare(owner), slot);
         match candidates.as_slice() {
             [] => MethodSelection::Missing,
-            [(declaration, _)] => MethodSelection::Unique(MethodOwner::Trait(owner), *declaration),
+            [(declaration, impl_arguments)] => MethodSelection::Unique(
+                MethodOwner::Trait(owner),
+                *declaration,
+                Some(impl_arguments.clone()),
+            ),
             _ => MethodSelection::Ambiguous(
                 candidates
                     .into_iter()
@@ -184,12 +200,45 @@ impl Checker {
         receiver: &Ty,
         method: &str,
     ) -> Option<FnSig> {
-        let crate::check::dispatch_table::MethodSelection::Unique(_, declaration) =
+        let crate::check::dispatch_table::MethodSelection::Unique(_, declaration, impl_arguments) =
             self.select_method(receiver, method)
         else {
             return None;
         };
-        self.selected_method_sig(receiver, declaration)
+        self.selected_dot_method_sig(receiver, declaration, impl_arguments.as_deref())
+    }
+
+    pub(super) fn selected_source_call_sig(
+        &self,
+        receiver: &Ty,
+        declaration: crate::DefId,
+        impl_arguments: Option<&[Ty]>,
+    ) -> Option<FnSig> {
+        if impl_arguments.is_some() {
+            self.fn_sigs.get(&declaration).cloned()
+        } else {
+            self.selected_method_sig(receiver, declaration)
+        }
+    }
+
+    /// Instantiate a signature for callers that inspect it without applying a call.
+    pub(in crate::check) fn selected_dot_method_sig(
+        &self,
+        receiver: &Ty,
+        declaration: crate::DefId,
+        impl_arguments: Option<&[Ty]>,
+    ) -> Option<FnSig> {
+        let Some(arguments) = impl_arguments else {
+            return self.selected_method_sig(receiver, declaration);
+        };
+        let sig = self.fn_sigs.get(&declaration)?.clone();
+        let substitutions = sig
+            .type_params
+            .iter()
+            .copied()
+            .zip(arguments.iter().cloned())
+            .collect();
+        Some(crate::method_resolution::apply_method_receiver_substitution(sig, &substitutions))
     }
 
     /// The signature of a selected source method, instantiated for the
@@ -281,11 +330,19 @@ impl Checker {
         let canonical_name = self
             .canonical_nominal_name(name)
             .unwrap_or_else(|| name.to_string());
-        let (sig, selected) = match self.select_method(receiver_ty, method) {
-            crate::check::dispatch_table::MethodSelection::Unique(_, declaration) => (
-                self.selected_method_sig(receiver_ty, declaration)?,
-                Some(declaration),
-            ),
+        let (sig, selected, impl_arguments) = match self.select_method(receiver_ty, method) {
+            crate::check::dispatch_table::MethodSelection::Unique(
+                _,
+                declaration,
+                impl_arguments,
+            ) => {
+                let sig = self.selected_source_call_sig(
+                    receiver_ty,
+                    declaration,
+                    impl_arguments.as_deref(),
+                )?;
+                (sig, Some(declaration), impl_arguments)
+            }
             crate::check::dispatch_table::MethodSelection::Ambiguous(traits) => {
                 for arg in args {
                     let (expr, arg_span) = arg.expr();
@@ -299,6 +356,7 @@ impl Checker {
             {
                 (
                     self.lookup_named_method_sig(receiver_ty.head()?, type_args, method)?,
+                    None,
                     None,
                 )
             }
@@ -319,10 +377,13 @@ impl Checker {
                 },
                 true,
                 Some(GenericCallee::Method {
-                    declaration: None,
+                    declaration: selected,
                     type_name: &canonical_name,
                     method,
-                    owner_type_args: type_args,
+                    receiver: impl_arguments.as_deref().map_or(
+                        crate::check::types::MethodReceiver::TypeArguments(type_args),
+                        crate::check::types::MethodReceiver::ImplArguments,
+                    ),
                 }),
             )
             .return_type;

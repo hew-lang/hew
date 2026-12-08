@@ -1041,7 +1041,7 @@ impl Checker {
         let Ok(resolved) = crate::ResolvedTy::from_ty(&ty) else {
             return false;
         };
-        crate::TypeFactService::new(self.type_fact_context(), BTreeMap::new())
+        crate::TypeFactService::new(self.type_fact_context_with_selection(), BTreeMap::new())
             .capability_plan(&resolved, capability)
             .is_ok_and(|selection| selection.is_some())
     }

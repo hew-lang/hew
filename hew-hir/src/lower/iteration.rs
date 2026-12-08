@@ -112,12 +112,12 @@ impl LowerCtx<'_> {
             IntentKind::Read
         };
         let receiver_ty = receiver.ty.clone();
-        let trait_args = call
-            .trait_args
-            .iter()
-            .map(|ty| self.checked_for_type(ty, "trait argument", span))
-            .collect::<Option<Vec<_>>>()?;
         let kind = if let Some(receiver_type_param) = call.receiver_parameter {
+            let trait_args = call
+                .trait_args
+                .iter()
+                .map(|ty| self.checked_for_type(ty, "trait argument", span))
+                .collect::<Option<Vec<_>>>()?;
             if call.requires_mutable_receiver {
                 HirExprKind::VarSelfMethodCall {
                     receiver_update: call.receiver_update,
@@ -151,49 +151,42 @@ impl LowerCtx<'_> {
                 return None;
             };
             let symbol = self.registered_impl_method_symbol(declaration)?;
-            if call.requires_mutable_receiver {
-                HirExprKind::VarSelfMethodCall {
-                    receiver_update: call.receiver_update,
-                    receiver: Box::new(receiver),
-                    call_target: call.target.clone(),
-                    target: HirVarSelfMethodTarget::Direct,
-                    args: Vec::new(),
-                    evaluation_order: Vec::new(),
-                    ret_ty: ret_ty.clone(),
-                    receiver_ty: receiver_ty.clone(),
-                }
+            let type_args = call
+                .impl_args
+                .iter()
+                .map(|ty| self.checked_for_type(ty, "impl argument", span))
+                .collect::<Option<Vec<_>>>()?;
+            let result = if call.requires_mutable_receiver {
+                self.make_expr(
+                    HirExprKind::VarSelfMethodCall {
+                        receiver_update: call.receiver_update,
+                        receiver: Box::new(receiver),
+                        call_target: call.target.clone(),
+                        target: HirVarSelfMethodTarget::Direct,
+                        args: Vec::new(),
+                        evaluation_order: Vec::new(),
+                        ret_ty: ret_ty.clone(),
+                        receiver_ty,
+                    },
+                    ret_ty,
+                    IntentKind::Read,
+                    span.clone(),
+                )
             } else {
-                let direct = self.make_direct_method_call(
+                self.make_direct_method_call(
                     call.target.clone(),
-                    symbol.clone(),
+                    symbol,
                     receiver,
                     &ret_ty,
                     span.clone(),
-                );
-                self.record_method_call_type_args(
-                    &symbol,
-                    &call.target,
-                    &receiver_ty,
-                    span,
-                    None,
-                    direct.site,
-                );
-                return Some(direct);
+                )
+            };
+            if !type_args.is_empty() {
+                self.call_site_type_args.insert(result.site, type_args);
             }
+            return Some(result);
         };
-        let result = self.make_expr(kind, ret_ty, IntentKind::Read, span.clone());
-        if let hew_types::CallTarget::ImplMethod(declaration) = call.target {
-            let symbol = self.registered_impl_method_symbol(declaration)?;
-            self.record_method_call_type_args(
-                &symbol,
-                &call.target,
-                &receiver_ty,
-                span,
-                None,
-                result.site,
-            );
-        }
-        Some(result)
+        Some(self.make_expr(kind, ret_ty, IntentKind::Read, span.clone()))
     }
 
     fn lower_for_vtable_call(

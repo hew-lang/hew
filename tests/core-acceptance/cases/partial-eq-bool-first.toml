@@ -1,0 +1,10 @@
+[[case]]
+id = "partial-eq-bool-first"
+intent = "Both disjoint partial Eq implementations run when the bool receiver pattern is declared first."
+source = "cases/partial-eq-bool-first.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "true\ntrue\ntrue\n"
+exit = 0

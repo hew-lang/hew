@@ -31,12 +31,14 @@ pub(super) fn impl_method_symbol_collisions(
         let Some((_, declared_receiver)) = impl_name.split_once(" for ") else {
             continue;
         };
-        // Concrete arguments already appear in the emitted owner. Generic
-        // impls omit receiver arguments, so partial patterns can share it.
+        // Only a concrete specialization with receiver arguments mangles the
+        // owner. A generic impl and a monomorphic impl for Boxed both use Boxed.
         let concrete_receiver = signatures
             .get(&id)
             .and_then(|signature| signature.impl_method.as_ref())
-            .is_none_or(|origin| origin.receiver_parameters.is_empty())
+            .map_or(declared_receiver != receiver, |origin| {
+                origin.receiver_parameters.is_empty() && !origin.receiver_args.is_empty()
+            })
             .then_some(declared_receiver);
         groups
             .entry((receiver, concrete_receiver, method))

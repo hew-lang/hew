@@ -584,8 +584,12 @@ impl Checker {
         receiver_ty: &Ty,
     ) -> Option<Ty> {
         let sig = match self.select_method(receiver_ty, method) {
-            crate::check::dispatch_table::MethodSelection::Unique(_, declaration) => {
-                self.selected_method_sig(receiver_ty, declaration)?
+            crate::check::dispatch_table::MethodSelection::Unique(
+                _,
+                declaration,
+                impl_arguments,
+            ) => {
+                self.selected_dot_method_sig(receiver_ty, declaration, impl_arguments.as_deref())?
             }
             crate::check::dispatch_table::MethodSelection::Missing => {
                 self.lookup_named_method_sig(receiver_ty.head()?, type_args, method)?
@@ -607,7 +611,7 @@ impl Checker {
                 declaration: None,
                 type_name: receiver_type_name,
                 method,
-                owner_type_args: type_args,
+                receiver: crate::check::types::MethodReceiver::TypeArguments(type_args),
             }),
         );
         self.record_monomorphic_extern_symbol_rewrite_if_any(&sig, &method_key, span, receiver_ty);

@@ -1196,10 +1196,15 @@ impl Checker {
         let mut substitutions = receiver.map_or_else(HashMap::new, |receiver| {
             self.receiver_cleanup_substitutions(declaration, receiver, enclosing)
         });
-        if let Some(arguments) = site
+        let arguments = site
             .authored_span()
             .and_then(|key| self.call_type_args.get(key))
-        {
+            .or_else(|| {
+                self.effect_for_method(site)
+                    .filter(|method| method.target == CallTarget::ImplMethod(declaration))
+                    .map(|method| &method.impl_args)
+            });
+        if let Some(arguments) = arguments {
             // Checked applications publish impl and method arguments in declaration
             // order. A trait slot can carry only the method's own arguments.
             let complete = arguments.len() == signature.type_params.len();

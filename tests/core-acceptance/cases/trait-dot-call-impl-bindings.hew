@@ -1,0 +1,15 @@
+trait Echo<X> {
+    fn echo(self, v: X) -> X;
+}
+
+type Boxed {}
+
+impl<X> Echo<X> for Boxed {
+    fn echo(self, v: X) -> X {
+        v
+    }
+}
+
+fn main() {
+    println(Boxed {}.echo(42));
+}

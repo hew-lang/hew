@@ -438,8 +438,8 @@ impl Checker {
         method: &str,
         span: &Span,
     ) -> Option<super::types::CheckedForMethod> {
-        let receiver = self.normalize_for_use(receiver);
-        let receiver = self.method_receiver_type(&receiver, method, span);
+        let receiver = self.method_receiver_type(&self.normalize_for_use(receiver), method, span);
+        let mut impl_args = Vec::new();
         let (signature, target, parameter, trait_args) =
             if let Some(parameter) = self.register_projection_bound_subject(&receiver) {
                 let (bounds, hits) = self.bound_receiver_method_candidates(
@@ -467,7 +467,7 @@ impl Checker {
                 let (declaring_trait, method) = self.trait_method_ids_of(*declaring, method)?;
                 (
                     signature,
-                    crate::CallTarget::StaticTraitMethod {
+                    CallTarget::StaticTraitMethod {
                         declaring_trait,
                         method,
                     },
@@ -481,7 +481,7 @@ impl Checker {
                 self.apply_trait_object_bound_substitutions(&mut signature, bound);
                 (
                     signature,
-                    crate::CallTarget::DynamicVtable {
+                    CallTarget::DynamicVtable {
                         declaring_trait: slot.declaring_trait,
                         method: slot.method,
                         slot: slot.slot,
@@ -489,29 +489,34 @@ impl Checker {
                     None,
                     bound.args.clone(),
                 )
-            } else if Self::canonical_primitive_or_builtin_key(&receiver).is_some() {
-                let (declaring, signature) = self
-                    .select_primitive_trait_method(&receiver, method, Some(required_trait))
-                    .ok()??;
-                if declaring != required_trait {
-                    return None;
-                }
-                let declaration = signature.impl_method.as_ref()?.declaration;
+            } else {
+                let (declaration, signature, arguments) =
+                    if Self::canonical_primitive_or_builtin_key(&receiver).is_some() {
+                        let (declaring, signature, arguments) = self
+                            .select_primitive_trait_method(&receiver, method, Some(required_trait))
+                            .ok()??;
+                        if declaring != required_trait {
+                            return None;
+                        }
+                        let declaration = signature.impl_method.as_ref()?.declaration;
+                        (declaration, signature, arguments)
+                    } else {
+                        let super::dispatch_table::MethodSelection::Unique(
+                            _,
+                            declaration,
+                            Some(arguments),
+                        ) = self.select_trait_method_by_name(&receiver, required_trait, method)
+                        else {
+                            return None;
+                        };
+                        let signature =
+                            self.selected_dot_method_sig(&receiver, declaration, Some(&arguments))?;
+                        (declaration, signature, arguments)
+                    };
+                impl_args = arguments;
                 (
                     signature,
-                    crate::CallTarget::ImplMethod(declaration),
-                    None,
-                    Vec::new(),
-                )
-            } else {
-                let super::dispatch_table::MethodSelection::Unique(_, declaration) =
-                    self.select_trait_method_by_name(&receiver, required_trait, method)
-                else {
-                    return None;
-                };
-                (
-                    self.selected_method_sig(&receiver, declaration)?,
-                    crate::CallTarget::ImplMethod(declaration),
+                    CallTarget::ImplMethod(declaration),
                     None,
                     Vec::new(),
                 )
@@ -527,6 +532,7 @@ impl Checker {
             target,
             receiver_parameter: parameter,
             trait_args,
+            impl_args,
             requires_mutable_receiver: signature.requires_mutable_receiver,
             consumes_receiver: signature.consumes_receiver,
             receiver_update: signature.receiver_update,

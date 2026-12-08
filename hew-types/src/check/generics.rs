@@ -1,3 +1,5 @@
+use super::types::MethodReceiver;
+
 #[allow(
     clippy::wildcard_imports,
     reason = "submodules mirror the legacy check namespace during the split"
@@ -127,6 +129,25 @@ impl Checker {
         span: &Span,
         receiver_type_args: &[Ty],
     ) -> (Vec<Ty>, Ty, Vec<Ty>) {
+        self.instantiate_fn_sig_for_method_call(
+            sig,
+            type_args,
+            span,
+            MethodReceiver::TypeArguments(receiver_type_args),
+        )
+    }
+
+    pub(super) fn instantiate_fn_sig_for_method_call(
+        &mut self,
+        sig: &FnSig,
+        type_args: Option<&[Spanned<TypeExpr>]>,
+        span: &Span,
+        receiver: MethodReceiver<'_>,
+    ) -> (Vec<Ty>, Ty, Vec<Ty>) {
+        let (receiver_type_args, impl_arguments) = match receiver {
+            MethodReceiver::TypeArguments(args) => (args, &[][..]),
+            MethodReceiver::ImplArguments(args) => (&[][..], args),
+        };
         let mut params: Vec<_> = sig
             .params
             .iter()
@@ -135,36 +156,29 @@ impl Checker {
         let mut ret = self.subst.resolve(&sig.return_type);
         let mut resolved_type_args = Vec::new();
 
-        if let Some(type_args) = type_args {
-            if sig.type_params.is_empty() {
-                self.report_error(
-                    TypeErrorKind::ArityMismatch,
-                    span,
-                    format!(
-                        "this function takes 0 type parameter(s) but {} type argument(s) were supplied",
-                        type_args.len()
-                    ),
-                );
-            } else if type_args.len() != sig.type_params.len() {
-                self.report_error(
-                    TypeErrorKind::ArityMismatch,
-                    span,
-                    format!(
-                        "this function takes {} type parameter(s) but {} type argument(s) were supplied",
-                        sig.type_params.len(),
-                        type_args.len()
-                    ),
-                );
-            }
+        let authored_count = sig.type_params.len() - impl_arguments.len();
+        if let Some(type_args) =
+            type_args.filter(|args| args.len() != authored_count || authored_count == 0)
+        {
+            self.report_error(
+                TypeErrorKind::ArityMismatch,
+                span,
+                format!(
+                    "this function takes {authored_count} type parameter(s) but {} type argument(s) were supplied",
+                    type_args.len(),
+                ),
+            );
         }
 
         if !sig.type_params.is_empty() {
-            resolved_type_args = type_args.map_or(vec![], |args| {
-                args.iter()
-                    .take(sig.type_params.len())
-                    .map(|type_arg| self.resolve_type_expr(type_arg))
-                    .collect::<Vec<_>>()
-            });
+            resolved_type_args.extend_from_slice(impl_arguments);
+            resolved_type_args.extend(
+                type_args
+                    .into_iter()
+                    .flatten()
+                    .take(authored_count)
+                    .map(|type_arg| self.resolve_type_expr(type_arg)),
+            );
             while resolved_type_args.len() < sig.type_params.len() {
                 resolved_type_args.push(Ty::Var(TypeVar::fresh()));
             }
@@ -197,7 +211,7 @@ impl Checker {
         // Freshening them would detach `factory().expect(...)` from later
         // constraints on the extracted value.
         let mut receiver_vars = HashSet::new();
-        for argument in receiver_type_args {
+        for argument in receiver_type_args.iter().chain(impl_arguments) {
             collect_unresolved_inference_vars(&self.subst.resolve(argument), &mut receiver_vars);
         }
         // A quantified callable generalizes only its own binders. Any free
@@ -233,7 +247,7 @@ impl Checker {
         // enforce_type_param_bounds to resolve concrete types from the args.
         for ta in &resolved_type_args {
             if let Ty::Var(v) = ta {
-                if let Some(fresh_ty) = mapping.get(&v.0) {
+                if let Some(fresh_ty) = mapping.get(&v.0).filter(|fresh| *fresh != ta) {
                     self.subst.insert(*v, fresh_ty).expect(
                         "freshening an unresolved type variable must not create a substitution cycle",
                     );
@@ -245,7 +259,10 @@ impl Checker {
             sig,
             freshened_ret,
             &resolved_type_args,
-            receiver_type_args,
+            match receiver {
+                MethodReceiver::TypeArguments(args) => Some(args),
+                MethodReceiver::ImplArguments(_) => None,
+            },
             span,
         );
         (freshened_params, freshened_ret, resolved_type_args)

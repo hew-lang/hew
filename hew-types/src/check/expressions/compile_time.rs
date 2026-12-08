@@ -122,7 +122,7 @@ impl Checker {
                 )
             })?;
             let mut facts = crate::TypeFactService::new(
-                self.type_fact_context(),
+                self.type_fact_context_with_selection(),
                 std::collections::BTreeMap::new(),
             );
             let plans = facts

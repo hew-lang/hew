@@ -3,7 +3,7 @@
 use crate::SirLoweringError;
 
 use super::{Builder, CallResult, Edge, HirExpr, Operand, OwnKind, SemTerminator};
-use crate::{BlockArg, BoundaryDecision, BoundaryOperand, SuspendKind, ValueDef};
+use crate::{BlockArg, BoundaryDecision, BoundaryOperand, SemOpKind, SuspendKind, ValueDef};
 use hew_types::runtime_call::AsyncIoOp;
 
 impl Builder<'_, '_> {
@@ -28,7 +28,13 @@ impl Builder<'_, '_> {
         contract: hew_types::runtime_call::RuntimeSemanticContract,
         args: &[&HirExpr],
     ) -> Result<Option<crate::ValueId>, SirLoweringError> {
-        let result_ty = self.ty(&expression.ty);
+        let declared_result = self.ty(&expression.ty);
+        let result_ty = match &kind {
+            SuspendKind::SemaphoreAcquire { operation } => {
+                operation.source_extern_result(&declared_result).clone()
+            }
+            _ => declared_result.clone(),
+        };
         let argument_types = args.iter().map(|arg| self.ty(&arg.ty)).collect::<Vec<_>>();
         contract.instantiate(&self.service.module.defs, &argument_types, &result_ty)?;
         self.service.require_type_facts(&result_ty)?;
@@ -91,8 +97,20 @@ impl Builder<'_, '_> {
         self.current = normal;
         self.owned_live = live;
         self.end_call_loans(&loans)?;
+        let restore_carrier = result_ty != declared_result;
         if own == OwnKind::Owned {
             self.owned_live.insert(value, result_ty);
+        }
+        if restore_carrier {
+            return self
+                .emit(
+                    expression,
+                    SemOpKind::Cast {
+                        value: Operand { value },
+                        to: declared_result,
+                    },
+                )
+                .map(Some);
         }
         Ok(Some(value))
     }

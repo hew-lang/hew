@@ -201,7 +201,8 @@ impl ServiceOp {
             return false;
         }
         if self == Self::Receive {
-            return sig.params.is_empty();
+            return matches!(sig.type_params.as_slice(), [actor]
+                if sig.params.is_empty() && *success == crate::Ty::param(*actor));
         }
         let crate::Ty::Named {
             head,

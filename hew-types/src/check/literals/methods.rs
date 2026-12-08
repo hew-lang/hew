@@ -399,13 +399,17 @@ impl Checker {
                 self.select_primitive_trait_method(&candidate, method, qualified)
                     .ok()
                     .flatten()
-                    .map(|(_, sig)| sig)
+                    .map(|(_, sig, _)| sig)
                     .or_else(|| match self.select_method(&candidate, method) {
-                        super::super::dispatch_table::MethodSelection::Unique(_, declaration)
-                            if qualified.is_none() =>
-                        {
-                            self.selected_method_sig(&candidate, declaration)
-                        }
+                        super::super::dispatch_table::MethodSelection::Unique(
+                            _,
+                            declaration,
+                            impl_arguments,
+                        ) if qualified.is_none() => self.selected_dot_method_sig(
+                            &candidate,
+                            declaration,
+                            impl_arguments.as_deref(),
+                        ),
                         _ => None,
                     })
             } else {
@@ -415,9 +419,15 @@ impl Checker {
                     self.select_method(&candidate, method)
                 };
                 match selection {
-                    super::super::dispatch_table::MethodSelection::Unique(_, declaration) => {
-                        self.selected_method_sig(&candidate, declaration)
-                    }
+                    super::super::dispatch_table::MethodSelection::Unique(
+                        _,
+                        declaration,
+                        impl_arguments,
+                    ) => self.selected_dot_method_sig(
+                        &candidate,
+                        declaration,
+                        impl_arguments.as_deref(),
+                    ),
                     _ => None,
                 }
             };

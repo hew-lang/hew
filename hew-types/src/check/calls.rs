@@ -782,14 +782,12 @@ impl Checker {
         if let Some(method) = &sig.impl_method {
             self.check_declaration_visible(method.declaration, span);
         }
-        let receiver_type_args = match &callee {
-            Some(GenericCallee::Method {
-                owner_type_args, ..
-            }) => *owner_type_args,
-            _ => &[],
+        let receiver = match &callee {
+            Some(GenericCallee::Method { receiver, .. }) => *receiver,
+            _ => super::types::MethodReceiver::TypeArguments(&[]),
         };
         let (freshened_params, freshened_ret, resolved_type_args) =
-            self.instantiate_fn_sig_for_receiver_call(sig, type_args, span, receiver_type_args);
+            self.instantiate_fn_sig_for_method_call(sig, type_args, span, receiver);
 
         // A contextual result constrains fresh generic parameters before
         // arguments are checked. Otherwise a literal argument is published at

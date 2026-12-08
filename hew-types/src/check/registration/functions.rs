@@ -644,7 +644,7 @@ impl Checker {
                                         trait_ref,
                                         default_binders.impl_params.clone(),
                                         row_bounds,
-                                        slot,
+                                        crate::type_facts::ImplMethodSlot::Declared(slot),
                                         declaration,
                                     );
                                 }
@@ -1429,21 +1429,6 @@ impl Checker {
             if let Some(owner) = self.impl_method_owner(trait_bound) {
                 self.record_from_impl(owner, bound, &receiver, &impl_parameters, declaration_id);
             }
-            if let (Some(slot), Ok(receiver)) = (
-                implemented_trait.and_then(|trait_id| {
-                    self.impl_method_slot(trait_id, method.name.name.as_str())
-                }),
-                ResolvedTy::from_ty(&receiver),
-            ) {
-                self.trait_impl_method_declaration_ids.insert(
-                    crate::type_facts::ImplMethodKey::new(
-                        &receiver,
-                        slot,
-                        impl_type_params.is_some_and(|params| !params.is_empty()),
-                    ),
-                    declaration_id,
-                );
-            }
         }
         // Push impl-level bounds onto the resolver's stack so the method
         // signature can reference `T.Bar` where `T` is an impl type param
@@ -1451,8 +1436,8 @@ impl Checker {
         let impl_bounds =
             self.collect_type_param_bounds(impl_type_params, impl_where_clause, &mut Vec::new());
         if let Some(implemented) = implemented_trait_ref.as_ref() {
-            if let Some((_, slot)) =
-                self.trait_method_ids_of(implemented.trait_id, method.name.name.as_str())
+            if let Some(slot) =
+                self.impl_method_slot(implemented.trait_id, method.name.name.as_str())
             {
                 self.record_trait_method_body(
                     &receiver,

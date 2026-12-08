@@ -1082,6 +1082,10 @@ impl RuntimeCallFamily {
         {
             return false;
         }
+        let result = match self {
+            Self::Semaphore(operation) => operation.source_extern_result(result),
+            _ => result,
+        };
         if updates_receiver {
             *result == ResolvedTy::Unit
                 && params

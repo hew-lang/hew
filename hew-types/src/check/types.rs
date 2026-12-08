@@ -275,6 +275,8 @@ pub struct CheckedForMethod {
     pub target: crate::check::dispatch::CallTarget,
     pub receiver_parameter: Option<crate::ParamHead>,
     pub trait_args: Vec<Ty>,
+    /// The selected direct impl's arguments in declaration order.
+    pub impl_args: Vec<Ty>,
     pub requires_mutable_receiver: bool,
     pub consumes_receiver: bool,
     pub receiver_update: ReceiverUpdate,
@@ -2855,18 +2857,20 @@ pub(super) struct GenericFnInstantiationSite {
 pub(super) enum GenericCallee<'a> {
     /// A free or module-qualified function.
     Function { declaration: crate::DefId },
-    /// A method. `owner_type_args` are the receiver's type arguments, needed
-    /// because `lookup_named_method_sig` instantiates the impl-level parameters
-    /// into the signature and drops them from `sig.type_params` before the
-    /// application ever sees it — so for `Holder<HashMap<string, i64>>::same`
-    /// the signature-level instantiation is EMPTY and the only record of
-    /// `T = HashMap<string, i64>` is the receiver.
     Method {
         declaration: Option<crate::DefId>,
         type_name: &'a str,
         method: &'a str,
-        owner_type_args: &'a [Ty],
+        receiver: MethodReceiver<'a>,
     },
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum MethodReceiver<'a> {
+    /// Nominal arguments for signatures already instantiated on the receiver.
+    TypeArguments(&'a [Ty]),
+    /// Impl binders opened by trait selection, in declaration order.
+    ImplArguments(&'a [Ty]),
 }
 
 /// One generic → generic call edge, carrying a partial, binder-keyed
@@ -3426,7 +3430,7 @@ pub(super) struct TraitImplArgs {
     pub(super) args: Vec<Ty>,
     pub(super) params: Vec<crate::ParamHead>,
     /// Trait method slot to the body defined by this impl.
-    pub(super) methods: HashMap<crate::DefId, crate::DefId>,
+    pub(super) methods: HashMap<crate::type_facts::ImplMethodSlot, crate::DefId>,
     /// Bounds declared by the impl, independent of any method's constraints.
     pub(super) bounds: ParamBounds,
 }
@@ -4194,8 +4198,6 @@ pub struct Checker {
     pub(super) trait_impl_method_names: HashMap<(ResolvedTy, crate::DefId), HashSet<Symbol>>,
     /// Resolver-minted implementation method identities keyed by the exact
     /// implemented type, trait, and method selected during type checking.
-    pub(super) trait_impl_method_declaration_ids:
-        HashMap<crate::type_facts::ImplMethodKey, crate::DefId>,
     pub(super) impl_method_binders: HashMap<crate::DefId, crate::type_facts::ImplMethodBinders>,
     /// Trait impls keyed by canonical receiver kind for primitives and
     /// compiler-builtin generics (e.g. `int`, `bool`, `String`, `Vec`,
@@ -5064,7 +5066,6 @@ impl Checker {
             rejected_impl_declarations: HashSet::new(),
             reported_unknown_bounds: HashSet::new(),
             trait_impl_method_names: HashMap::new(),
-            trait_impl_method_declaration_ids: HashMap::new(),
             impl_method_binders: HashMap::new(),
             primitive_trait_impls: HashMap::new(),
             supervisor_children: HashMap::new(),

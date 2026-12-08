@@ -43,7 +43,7 @@ impl LowerCtx<'_> {
             ));
             return self.unsupported_expr(span, format!("comparison dispatch: missing {name}"));
         };
-        let Some(call) = self.build_user_fn_call(&symbol, args, span.clone()) else {
+        let Some(call) = self.build_impl_method_call(*method, &symbol, args, span.clone()) else {
             self.diagnostics.push(HirDiagnostic::new(
                 HirDiagnosticKind::CheckerBoundaryViolation {
                     name: symbol.clone(),
@@ -55,6 +55,7 @@ impl LowerCtx<'_> {
             ));
             return self.unsupported_expr(span, format!("comparison dispatch: missing {symbol}"));
         };
+        self.record_call_type_args(&span, call.site);
         if negate {
             self.build_bool_not(call, span)
         } else {
@@ -487,7 +488,9 @@ impl LowerCtx<'_> {
             .display_method_for_checked_type(&value.ty, ty);
         if let Ok(Some((method, type_args))) = &selected {
             if let Some(symbol) = self.registered_impl_method_symbol(*method) {
-                if let Some(call) = self.build_user_fn_call(&symbol, vec![value], span.clone()) {
+                if let Some(call) =
+                    self.build_impl_method_call(*method, &symbol, vec![value], span.clone())
+                {
                     self.record_display_call_type_args(&symbol, type_args, &span, call.site);
                     return call;
                 }

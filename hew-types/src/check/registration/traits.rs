@@ -1463,7 +1463,7 @@ impl Checker {
             let valid = !impl_sig.associated
                 && !impl_sig.requires_mutable_receiver
                 && !impl_sig.consumes_receiver
-                && impl_sig.type_params.is_empty()
+                && method.type_params.as_ref().is_none_or(Vec::is_empty)
                 && impl_sig.params.len() == 1
                 && self.subst.resolve(&impl_sig.params[0].ty) == receiver
                 && impl_sig.params[0].ownership == crate::ParameterOwnership::Borrow
@@ -1936,13 +1936,9 @@ impl Checker {
             (Some(crate::Predicate::Ord | crate::Predicate::PartialOrd), "ge") => {
                 Some(ImplMethodSlot::Value(ValueCapability::GreaterEqual))
             }
-            _ if method_name == "fmt"
-                && self.lang_trait(crate::LangItem::Display) == Some(trait_id) =>
-            {
-                self.trait_method_ids_of(trait_id, method_name)
-                    .map(|(_, method)| ImplMethodSlot::Declared(method))
-            }
-            _ => None,
+            _ => self
+                .trait_method_ids_of(trait_id, method_name)
+                .map(|(_, method)| ImplMethodSlot::Declared(method)),
         }
     }
 
@@ -1953,19 +1949,6 @@ impl Checker {
         let trait_id = self.lang_trait(crate::LangItem::Display)?;
         let (_, method) = self.trait_method_ids_of(trait_id, "fmt")?;
         self.select_trait_method(trait_id, method, receiver, &[])
-    }
-
-    pub(in crate::check) fn impl_method_declaration_for_slot(
-        &self,
-        ty: &Ty,
-        slot: crate::type_facts::ImplMethodSlot,
-    ) -> Option<crate::DefId> {
-        let receiver = ResolvedTy::from_ty(&self.subst.resolve(ty)).ok()?;
-        crate::type_facts::selected_impl_method(
-            &self.trait_impl_method_declaration_ids,
-            &receiver,
-            slot,
-        )
     }
 
     /// Record an `impl <Trait> for <PrimitiveOrBuiltinGeneric>` method in the
@@ -2025,7 +2008,7 @@ impl Checker {
         &mut self,
         receiver_ty: &Ty,
         method: &str,
-    ) -> Result<Option<(crate::DefId, FnSig)>, Vec<(crate::DefId, crate::DefId)>> {
+    ) -> Result<Option<(crate::DefId, FnSig, Vec<Ty>)>, Vec<(crate::DefId, crate::DefId)>> {
         self.select_primitive_trait_method(receiver_ty, method, None)
     }
 
@@ -2041,7 +2024,7 @@ impl Checker {
         receiver_ty: &Ty,
         method: &str,
         required_trait: Option<crate::DefId>,
-    ) -> Result<Option<(crate::DefId, FnSig)>, Vec<(crate::DefId, crate::DefId)>> {
+    ) -> Result<Option<(crate::DefId, FnSig, Vec<Ty>)>, Vec<(crate::DefId, crate::DefId)>> {
         let Some(canonical) = Self::canonical_primitive_or_builtin_key(receiver_ty) else {
             return Ok(None);
         };
@@ -2060,7 +2043,11 @@ impl Checker {
         let mut ambiguous = Vec::new();
         for owner in owners {
             match self.select_trait_method_by_name(receiver_ty, owner, method) {
-                crate::check::dispatch_table::MethodSelection::Unique(_, declaration) => {
+                crate::check::dispatch_table::MethodSelection::Unique(
+                    _,
+                    declaration,
+                    Some(impl_arguments),
+                ) => {
                     let Some(entry) = self.primitive_trait_impls[&(canonical.clone(), owner)]
                         [method]
                         .iter()
@@ -2082,13 +2069,14 @@ impl Checker {
                         receiver_ty,
                     ) {
                         ambiguous.push((owner, declaration));
-                        matches.push((owner, sig));
+                        matches.push((owner, sig, impl_arguments));
                     }
                 }
                 crate::check::dispatch_table::MethodSelection::Ambiguous(candidates) => {
                     ambiguous.extend(candidates);
                 }
-                crate::check::dispatch_table::MethodSelection::Missing => {}
+                crate::check::dispatch_table::MethodSelection::Unique(_, _, None)
+                | crate::check::dispatch_table::MethodSelection::Missing => {}
             }
         }
         if ambiguous.len() > 1 {

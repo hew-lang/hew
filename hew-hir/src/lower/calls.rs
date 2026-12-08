@@ -275,11 +275,10 @@ impl LowerCtx<'_> {
         self.make_expr(kind, entry.return_ty.to_resolved(), IntentKind::Read, span)
     }
 
-    /// Emit a call to an impl method registered in `fn_registry` under the
-    /// given symbol.  Used by f-string interpolation to invoke `<Type>::fmt`
-    /// for user `impl Display for Type` blocks.
-    pub(super) fn build_user_fn_call(
+    /// Build a call to a checker-selected implementation body.
+    pub(super) fn build_impl_method_call(
         &mut self,
+        method: hew_types::DefId,
         fn_name: &str,
         args: Vec<HirExpr>,
         span: Span,
@@ -310,7 +309,7 @@ impl LowerCtx<'_> {
             ty: return_ty,
             intent: IntentKind::Read,
             kind: HirExprKind::Call {
-                target: self.registered_symbol_target(fn_name),
+                target: CallTarget::ImplMethod(method),
                 callee: Box::new(callee),
                 args,
                 evaluation_order: Vec::new(),

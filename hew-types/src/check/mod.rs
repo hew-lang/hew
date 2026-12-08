@@ -802,11 +802,25 @@ impl Checker {
             fn_sigs: self.fn_sigs.clone(),
             impl_method_declaration_ids: self.impl_method_declaration_ids.clone(),
             impl_method_binders: self.impl_method_binders.clone(),
-            trait_impl_method_declaration_ids: self.trait_impl_method_declaration_ids.clone(),
             associated_schema_parameters: self.associated_schema_parameters.clone(),
             structural_witnesses: self.structural_witnesses.clone(),
+            active_trait_proofs: self.active_trait_proofs.clone(),
+            current_type_param_bounds: self.current_type_param_bounds.clone(),
+            serial_layouts: self.serial_layouts.clone(),
             ..Self::new(self.module_registry.clone())
         }
+    }
+
+    /// Capability queries during body checking need proof rows before the
+    /// final handoff snapshot exists. Nested proofs inherit the active path.
+    fn type_fact_context_with_selection(&self) -> TypeFactContext {
+        let context = self.type_fact_context();
+        if self.trait_selection.is_some() {
+            return context;
+        }
+        context.with_trait_selection(Some(std::sync::Arc::new(std::sync::Mutex::new(
+            self.trait_selection_checker(),
+        ))))
     }
 
     /// Snapshot the declaration authority used to classify accepted types.
@@ -834,10 +848,7 @@ impl Checker {
                     .collect(),
             )
             .with_serial_layouts(self.serial_layouts.clone())
-            .with_impl_methods(
-                self.trait_impl_method_declaration_ids.clone(),
-                self.impl_method_binders.clone(),
-            )
+            .with_impl_method_binders(self.impl_method_binders.clone())
             .with_trait_selection(self.trait_selection.clone())
             .with_display_method(
                 self.lang_trait(crate::LangItem::Display)
@@ -3269,7 +3280,6 @@ impl Checker {
             rejected_impl_declarations: self.rejected_impl_declarations.clone(),
             reported_unknown_bounds: self.reported_unknown_bounds.clone(),
             trait_impl_method_names: self.trait_impl_method_names.clone(),
-            trait_impl_method_declaration_ids: self.trait_impl_method_declaration_ids.clone(),
             impl_method_binders: self.impl_method_binders.clone(),
             primitive_trait_impls: self.primitive_trait_impls.clone(),
             supervisor_children: self.supervisor_children.clone(),
@@ -4241,11 +4251,11 @@ impl Checker {
                 let finalize_call = |call: &CheckedForMethod| {
                     let mut call = call.clone();
                     call.return_type = self.finalize_type_for_handoff(&call.return_type);
-                    call.trait_args = call
-                        .trait_args
-                        .iter()
-                        .map(|ty| self.finalize_type_for_handoff(ty))
-                        .collect();
+                    for arguments in [&mut call.trait_args, &mut call.impl_args] {
+                        for ty in arguments {
+                            *ty = self.finalize_type_for_handoff(ty);
+                        }
+                    }
                     call
                 };
                 let mut plan = plan.clone();

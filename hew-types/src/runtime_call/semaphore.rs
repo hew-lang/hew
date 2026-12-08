@@ -4,6 +4,7 @@ use super::{
     RuntimeArgumentContract, RuntimeArgumentEffect, RuntimeResultEffect, RuntimeSemanticContract,
     RuntimeValueKind,
 };
+use crate::ResolvedTy;
 use serde::{Deserialize, Serialize};
 use strum::EnumIter;
 
@@ -34,6 +35,15 @@ impl SemaphoreOp {
         match self {
             Self::Acquire => "hew_semaphore_acquire",
             Self::AcquireTimeout => "hew_semaphore_acquire_timeout",
+        }
+    }
+
+    /// G2 uses an integer C carrier for the Boolean timeout result.
+    #[must_use]
+    pub fn source_extern_result(self, result: &ResolvedTy) -> &ResolvedTy {
+        match (self, result) {
+            (Self::AcquireTimeout, ResolvedTy::I32) => &ResolvedTy::Bool,
+            _ => result,
         }
     }
 

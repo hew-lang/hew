@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use hew_parser::ast::Symbol;
 
-use crate::{DefId, ReceiverInstance, TypeHead};
+use crate::{DefId, ReceiverInstance, Ty, TypeHead};
 
 /// Whose method a declaration is: the receiver type's own (`impl T`, a type
 /// body method) or a trait's (`impl Trait for T`, a materialized default).
@@ -19,7 +19,7 @@ pub enum MethodOwner {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MethodSelection {
     /// One method: the inherent one, or the only trait method of the name.
-    Unique(MethodOwner, DefId),
+    Unique(MethodOwner, DefId, Option<Vec<Ty>>),
     /// Multiple applicable trait methods, ordered by trait and implementation.
     Ambiguous(Vec<(DefId, DefId)>),
     Missing,

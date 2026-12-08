@@ -365,3 +365,100 @@ pub fn acquire_timeout(handle: SemaphoreHandle, timeout_ms: i64) -> bool {
         crate::CallTarget::Runtime(crate::RuntimeCallFamily::Semaphore(_))
     )));
 }
+
+#[test]
+fn shipped_semaphore_timeout_accepts_both_c_carriers() {
+    use crate::runtime_call::SemaphoreOp;
+    use crate::RuntimeCallFamily;
+
+    for (params, result, accepted) in [
+        ("sem: SemaphoreHandle, timeout_ms: i64", "bool", true),
+        ("sem: SemaphoreHandle, timeout_ms: i64", "i32", true),
+        ("sem: SemaphoreHandle, timeout_ms: i64", "string", false),
+        ("sem: SemaphoreHandle", "i32", false),
+    ] {
+        let source = format!(
+            "#[opaque] type SemaphoreHandle {{}}\n\
+             extern \"C\" {{ fn hew_semaphore_acquire_timeout({params}) -> {result}; }}"
+        );
+        let output = super::check_source_in_canonical_std_module(
+            &source,
+            &["std".into(), "semaphore".into()],
+        );
+        let declaration = output
+            .defs
+            .lookup_path("std.semaphore.hew_semaphore_acquire_timeout")
+            .unwrap();
+        let family = output.extern_contracts.runtime_family(declaration);
+        if accepted {
+            assert!(output.errors.is_empty(), "{:?}", output.errors);
+            assert_eq!(
+                family,
+                Some(Ok(RuntimeCallFamily::Semaphore(
+                    SemaphoreOp::AcquireTimeout
+                )))
+            );
+        } else {
+            assert!(
+                output.errors.iter().any(|error| {
+                    error.kind == crate::error::TypeErrorKind::MalformedStdSource
+                        && error.message.contains("hew_semaphore_acquire_timeout")
+                }),
+                "{:?}",
+                output.errors
+            );
+            assert_eq!(family, Some(Err(())));
+        }
+    }
+}
+
+#[test]
+fn shipped_receive_service_requires_its_actor_parameter_as_success_type() {
+    for success in ["A", "i64"] {
+        let source = format!(
+            r#"
+            #[resource]
+            #[opaque]
+            pub type PeerSession {{}}
+
+            impl PeerSession {{
+                #[extern_symbol(hew_service_receive)]
+                pub fn receive_service<A>(self) -> Result<{success}, ActorError<Never, Never>> {{
+                    panic("service import requires native lowering")
+                }}
+
+                pub fn close(consume self) {{ self.release(); }}
+
+                #[extern_symbol(hew_peer_session_close)]
+                fn release(consume self) {{}}
+            }}
+            "#
+        );
+        let output =
+            super::check_source_in_canonical_std_module(&source, &["std".into(), "net".into()]);
+        let method = output
+            .defs
+            .lookup_path(
+                "std.net.PeerSession::<impl inherent for std.net.PeerSession>::receive_service",
+            )
+            .unwrap();
+        if success == "A" {
+            assert!(output.errors.is_empty(), "{:?}", output.errors);
+            assert_eq!(
+                output.extern_contracts.runtime_family(method),
+                Some(Ok(crate::RuntimeCallFamily::Service(
+                    crate::runtime_call::ServiceOp::Receive
+                )))
+            );
+        } else {
+            assert!(
+                output.errors.iter().any(|error| {
+                    error.kind == crate::error::TypeErrorKind::MalformedStdSource
+                        && error.message.contains("hew_service_receive")
+                }),
+                "{:?}",
+                output.errors
+            );
+        }
+    }
+}

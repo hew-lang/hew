@@ -1061,6 +1061,7 @@ impl Checker {
         if let crate::check::dispatch_table::MethodSelection::Unique(
             crate::check::dispatch_table::MethodOwner::Inherent,
             declaration,
+            _,
         ) = self.select_method(&receiver, method)
         {
             let standard_library = self.defs.module(declaration).is_some_and(|module| {

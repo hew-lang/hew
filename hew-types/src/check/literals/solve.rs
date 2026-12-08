@@ -39,12 +39,19 @@ impl Member {
                 } else {
                     checker.select_method(receiver, name)
                 };
-                let super::super::dispatch_table::MethodSelection::Unique(_, declaration) =
-                    selected
+                let super::super::dispatch_table::MethodSelection::Unique(
+                    _,
+                    declaration,
+                    impl_arguments,
+                ) = selected
                 else {
                     return None;
                 };
-                let sig = checker.selected_method_sig(receiver, declaration)?;
+                let sig = checker.selected_dot_method_sig(
+                    receiver,
+                    declaration,
+                    impl_arguments.as_deref(),
+                )?;
                 let ty = if let Some((pos, label)) = parameter {
                     let slot = label.as_ref().map_or(Some(*pos), |name| {
                         Checker::named_parameter_slot(&sig.param_names, name)

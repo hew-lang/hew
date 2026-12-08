@@ -1,6 +1,6 @@
 [[case]]
 id = "generator-send-callable-return"
-intent = "Send bounds follow the return of direct and tupled callable arguments, and a move closure's generator field keeps its own Send proof."
+intent = "Send bounds follow direct and tupled callable returns, a move closure's generator field, and each invocation of a shared generator factory independently."
 source = "cases/generator-send-callable-return.hew"
 suites = ["acceptance"]
 timeout_seconds = 30

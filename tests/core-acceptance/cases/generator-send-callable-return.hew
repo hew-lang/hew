@@ -15,6 +15,19 @@ fn make_good() -> Generator<i64, ()> {
     gen { yield 7; }
 }
 
+fn make_bad() -> Generator<i64, ()> {
+    let local = Rc.new(2);
+    gen { yield local.get(); }
+}
+
+fn invoke(f: fn() -> Generator<i64, ()>) -> Generator<i64, ()> {
+    f()
+}
+
+fn first() -> Generator<i64, ()> {
+    invoke(make_good)
+}
+
 fn main() {
     let from_tuple = bounded((make_good, 0));
     assert(from_tuple.next() == .Some(7));
@@ -29,4 +42,9 @@ fn main() {
     assert(g.next() == .Some(7));
     assert(pair.1.get() == 2);
     require_send(g);
+
+    let from_first = bounded_fn(first);
+    let local = invoke(make_bad);
+    assert(from_first.next() == .Some(7));
+    assert(local.next() == .Some(2));
 }

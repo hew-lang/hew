@@ -366,8 +366,16 @@ fn generator_send_checks_callable_returns_and_move_closure_fields() {
     let accepted = lower_source_for_send_test(include_str!(
         "../../tests/core-acceptance/cases/generator-send-callable-return.hew"
     ));
-    assert!(accepted.generator_send_refusals.is_empty(), "{accepted:?}");
-    assert!(accepted.unreached_refusals.is_empty(), "{accepted:?}");
+    assert!(
+        accepted.generator_send_refusals.is_empty(),
+        "{:?}",
+        accepted.generator_send_refusals
+    );
+    assert!(
+        accepted.unreached_refusals.is_empty(),
+        "{:?}",
+        accepted.unreached_refusals
+    );
 
     let source =
         include_str!("../../tests/core-acceptance/cases/generator-send-callable-return-reject.hew");
@@ -383,7 +391,9 @@ fn generator_send_checks_callable_returns_and_move_closure_fields() {
                 .expect("Send refusal points to the call");
             let call = source[span].trim_end_matches(';');
             let expected = match call {
-                "bounded_fn(f)" | "bounded_option(wrapped)" => "no checked concrete frame",
+                "bounded_fn(f)" | "bounded_fn(factory)" | "bounded_option(wrapped)" => {
+                    "no checked concrete frame"
+                }
                 _ => "captured `Rc<i64>`",
             };
             assert!(refusal.message.contains(expected), "{call}: {refusal:?}");
@@ -396,6 +406,8 @@ fn generator_send_checks_callable_returns_and_move_closure_fields() {
         [
             "bounded((make_bad, 0))",
             "bounded_fn(f)",
+            "bounded_fn(factory)",
+            "bounded_fn(second)",
             "bounded_fn<Generator<i64, ()>>(make_bad)",
             "bounded_option(wrapped)",
             "require_send(g)",

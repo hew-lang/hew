@@ -28,12 +28,20 @@ pub(crate) struct GeneratorSendCheck {
     pub(crate) producer_sites: Vec<(ClosureId, SourceSite)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum PathStep {
+    Field(u32),
+    CallReturn,
+}
+
+type InputPath = (CallableId, usize, Vec<PathStep>);
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Capability {
     safe: bool,
     generators: BTreeSet<ClosureId>,
-    /// Formal parameters and field paths on which this return capability depends.
-    inputs: BTreeSet<(CallableId, usize, Vec<u32>)>,
+    /// Formal parameters and projections on which this return capability depends.
+    inputs: BTreeSet<InputPath>,
     /// The return forwards one of the input projections in its entirety.
     forwards_inputs: bool,
     /// `None` is unexpanded. An empty vector also represents collapsed, incompatible shapes.
@@ -57,9 +65,9 @@ impl Capability {
         }
     }
 
-    fn input(owner: CallableId, index: usize, fields: Vec<u32>) -> Self {
+    fn input(owner: CallableId, index: usize, path: Vec<PathStep>) -> Self {
         Self {
-            inputs: BTreeSet::from([(owner, index, fields)]),
+            inputs: BTreeSet::from([(owner, index, path)]),
             forwards_inputs: true,
             ..Self::known()
         }
@@ -82,19 +90,28 @@ impl Capability {
         }
     }
 
-    fn instantiate(&self, callee: CallableId, arguments: &[Self]) -> Self {
-        let project_argument = |index: usize, fields: &[u32]| {
-            fields.iter().fold(
+    fn instantiate(
+        &self,
+        module: &SemModule,
+        factory_returns: &HashMap<CallableId, Self>,
+        callee: CallableId,
+        arguments: &[Self],
+    ) -> Self {
+        let project_argument = |index: usize, path: &[PathStep]| {
+            path.iter().fold(
                 arguments.get(index).cloned().unwrap_or_default(),
-                |cap, &field| cap.field(field),
+                |cap, step| match *step {
+                    PathStep::Field(field) => cap.field(field),
+                    PathStep::CallReturn => cap.call_return(module, factory_returns, &[], &[]),
+                },
             )
         };
         if self.forwards_inputs {
-            let mut forwarded = self.inputs.iter().map(|(owner, index, fields)| {
+            let mut forwarded = self.inputs.iter().map(|(owner, index, path)| {
                 if *owner == callee {
-                    project_argument(*index, fields)
+                    project_argument(*index, path)
                 } else {
-                    Self::input(*owner, *index, fields.clone())
+                    Self::input(*owner, *index, path.clone())
                 }
             });
             let mut result = forwarded.next().expect("a forwarding summary has an input");
@@ -106,14 +123,14 @@ impl Capability {
 
         let mut result = self.clone();
         result.inputs.retain(|(owner, _, _)| *owner != callee);
-        for (_, index, fields) in self.inputs.iter().filter(|(owner, _, _)| *owner == callee) {
-            let argument = project_argument(*index, fields);
+        for (_, index, path) in self.inputs.iter().filter(|(owner, _, _)| *owner == callee) {
+            let argument = project_argument(*index, path);
             result.safe &= argument.safe;
             result.generators.extend(argument.generators);
             result.inputs.extend(argument.inputs);
         }
         for member in result.members.iter_mut().flatten() {
-            *member = member.instantiate(callee, arguments);
+            *member = member.instantiate(module, factory_returns, callee, arguments);
         }
         result
     }
@@ -227,16 +244,20 @@ impl Capability {
         // Only forwarded inputs describe the value being projected. Other
         // input dependencies can describe values it captures.
         if projected.forwards_inputs {
-            projected.inputs = projected
-                .inputs
-                .into_iter()
-                .map(|(owner, parameter, mut fields)| {
-                    fields.push(index);
-                    (owner, parameter, fields)
-                })
-                .collect();
+            projected.inputs = self.project_inputs(PathStep::Field(index));
         }
         projected
+    }
+
+    fn project_inputs(&self, step: PathStep) -> BTreeSet<InputPath> {
+        self.inputs
+            .iter()
+            .cloned()
+            .map(|(owner, parameter, mut path)| {
+                path.push(step);
+                (owner, parameter, path)
+            })
+            .collect()
     }
 
     fn without_structure(mut self) -> Self {
@@ -255,7 +276,9 @@ impl Capability {
         for &step in projection {
             self = match step {
                 SendProjection::TupleField(field) => self.field(member_index(field)),
-                SendProjection::CallableReturn => self.call_return(module, factory_returns, &[]),
+                SendProjection::CallableReturn => {
+                    self.call_return(module, factory_returns, &[], &[])
+                }
             };
         }
         self
@@ -265,8 +288,27 @@ impl Capability {
         &self,
         module: &SemModule,
         factory_returns: &HashMap<CallableId, Self>,
+        targets: &[CallableId],
         args: &[Self],
     ) -> Self {
+        // A nullary call can be projected from its callee alone. Resolve that
+        // projection when the actual argument is substituted into the summary.
+        if self.forwards_inputs && args.is_empty() {
+            return Self {
+                inputs: self.project_inputs(PathStep::CallReturn),
+                forwards_inputs: true,
+                ..Self::known()
+            };
+        }
+        if !targets.is_empty() {
+            return join_call_returns(
+                module,
+                factory_returns,
+                targets.iter().copied(),
+                Some(self),
+                args,
+            );
+        }
         match &self.callable {
             Some(CallableCapability::Targets(targets)) => join_call_returns(
                 module,
@@ -1159,7 +1201,11 @@ fn capability_states(
                     refine(
                         module,
                         &capture.ty,
-                        Capability::input(function.callable, 0, vec![member_index(field)]),
+                        Capability::input(
+                            function.callable,
+                            0,
+                            vec![PathStep::Field(member_index(field))],
+                        ),
                     )
                 })
                 .collect::<Vec<_>>()
@@ -1408,7 +1454,7 @@ fn call_result_capability(
             args,
             result: CallResult::Value(result),
             ..
-        } => (Some(std::slice::from_ref(callee)), None, args, result),
+        } => (std::slice::from_ref(callee), None, args, result),
         SemTerminator::IndirectCall {
             targets,
             callee,
@@ -1416,8 +1462,11 @@ fn call_result_capability(
             result: CallResult::Value(result),
             ..
         } => (
-            (!targets.may_be_unknown && !targets.known.is_empty())
-                .then_some(targets.known.as_slice()),
+            if targets.may_be_unknown {
+                &[]
+            } else {
+                targets.known.as_slice()
+            },
             Some(
                 value_caps
                     .get(&callee.operand.value)
@@ -1440,16 +1489,16 @@ fn call_result_capability(
                 .unwrap_or_default()
         })
         .collect();
-    let cap = if let Some(targets) = targets {
+    let cap = if let Some(environment) = environment {
+        environment.call_return(module, factory_returns, targets, &arguments)
+    } else {
         join_call_returns(
             module,
             factory_returns,
             targets.iter().copied(),
-            environment,
+            None,
             &arguments,
         )
-    } else {
-        environment?.call_return(module, factory_returns, &arguments)
     };
     Some((result.id, refine(module, &result.ty, cap)))
 }
@@ -1475,9 +1524,9 @@ fn join_call_returns(
                 .chain(arguments)
                 .cloned()
                 .collect::<Vec<_>>();
-            summary.instantiate(target, &with_receiver)
+            summary.instantiate(module, factory_returns, target, &with_receiver)
         } else {
-            summary.instantiate(target, arguments)
+            summary.instantiate(module, factory_returns, target, arguments)
         }
     });
     capability
@@ -1496,7 +1545,7 @@ fn task_spawn_capability(
     if matches!(&cap.callable, Some(CallableCapability::Targets(targets))
         if targets.iter().any(|target| factory_returns.contains_key(target)))
     {
-        cap.join(&cap.call_return(module, factory_returns, &[]));
+        cap.join(&cap.call_return(module, factory_returns, &[], &[]));
     }
     cap.without_structure()
 }

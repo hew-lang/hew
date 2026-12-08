@@ -9,15 +9,26 @@ fn make_bad() -> Generator<i64, ()> {
     gen { yield local.get(); }
 }
 
-fn check_opaque(f: fn() -> Generator<i64, ()>) {
+fn check_opaque(consume f: fn() -> Generator<i64, ()>) {
     bounded_fn(f);
+    let factory = move || invoke(f);
+    bounded_fn(factory);
 }
 
 fn bounded_option<T: Send>(consume _p: Option<T>) {}
 
+fn invoke(f: fn() -> Generator<i64, ()>) -> Generator<i64, ()> {
+    f()
+}
+
+fn second() -> Generator<i64, ()> {
+    invoke(make_bad)
+}
+
 fn main() {
     bounded((make_bad, 0));
     bounded_fn<Generator<i64, ()>>(make_bad);
+    bounded_fn(second);
 
     let bad_generator = make_bad();
     let wrap = move || (bad_generator, Rc.new(2));

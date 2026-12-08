@@ -1,0 +1,3 @@
+const B: i8 = 127;
+const A: i8 = B + 1;
+fn main() { println(A); }

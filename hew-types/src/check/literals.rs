@@ -619,7 +619,16 @@ impl Checker {
             }
             _ => return None,
         };
-        let value = self.source_constants.get(&id)?.value.clone()?;
+        let constant = self.typed_constants.get(&id)?;
+        let value = match (&constant.ty, &constant.value) {
+            (ResolvedTy::I64, crate::compile_time::ConstantValue::Integer(value)) => {
+                ConstValue::Integer(*value)
+            }
+            (ResolvedTy::F64, crate::compile_time::ConstantValue::Float(value)) => {
+                ConstValue::Float(*value)
+            }
+            _ => return None,
+        };
         Some((name, value))
     }
 

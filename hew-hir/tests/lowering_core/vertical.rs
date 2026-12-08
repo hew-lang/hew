@@ -1116,33 +1116,22 @@ fn top_level_const_folds_signed_binary_subtraction() {
 }
 
 #[test]
-fn top_level_const_integer_failures_keep_precise_source_classes() {
-    for (source, class) in [
-        ("const BAD: u8 = 0 - 1; fn main() {}", "arithmetic-overflow"),
-        (
-            "const BAD: i8 = 127 + 1; fn main() {}",
-            "arithmetic-overflow",
-        ),
-        ("const BAD: i64 = 1 / 0; fn main() {}", "division-by-zero"),
-        ("const BAD: u8 = 256; fn main() {}", "out-of-range"),
-    ] {
-        let output = lower(source);
-        assert!(
-            output.diagnostics.iter().any(|diagnostic| {
-                diagnostic.kind.channel() == hew_types::error::DiagChannel::User && matches!(
-                    &diagnostic.kind,
-                    HirDiagnosticKind::ConstIntegerEvaluation { class: actual } if actual == class
-                )
-            }),
-            "expected {class} for {source}, got {:?}",
-            output.diagnostics
-        );
-    }
+fn top_level_const_consumes_checker_typed_constant() {
+    let source = "const A: i64 = 10; const B: i64 = A + 1; fn main() -> i64 { return B; }";
+    let (_parsed, tco) = crate::support::checker_pipeline::typecheck_source(source);
+    assert!(tco.errors.is_empty(), "{:?}", tco.errors);
+    assert!(
+        !tco.typed_constants.is_empty(),
+        "checker must publish evaluated TypedConstant entries"
+    );
+    let lowered = lower(source);
+    assert!(lowered.diagnostics.is_empty(), "{:?}", lowered.diagnostics);
 }
 
 #[test]
 fn top_level_string_const_folds_literal() {
-    let output = lower("const NAME: String = \"hew\"; fn main() -> i64 { return 0; }");
+    let output = lower("const NAME: string = \"hew\"; fn main() -> i64 { return 0; }");
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
     let value = output
         .module
         .items

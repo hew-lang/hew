@@ -7,6 +7,6 @@ timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "ConstDependencyCycle"
+code = "E_CONST_INITIALIZER"
 line = 1
 column = 16

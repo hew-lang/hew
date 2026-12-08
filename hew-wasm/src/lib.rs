@@ -820,8 +820,6 @@ fn parse_error_to_wasm(err: hew_parser::ParseError) -> WasmDiagnostic {
 fn hir_kind_str(kind: &hew_hir::HirDiagnosticKind) -> &'static str {
     use hew_hir::HirDiagnosticKind as K;
     match kind {
-        K::ConstIntegerEvaluation { .. } => "ConstIntegerEvaluation",
-        K::ConstDependencyCycle { .. } => "ConstDependencyCycle",
         K::UnresolvedSymbol { .. } => "UnresolvedSymbol",
         K::ImportMissing { .. } => "ImportMissing",
         K::UnresolvedBuiltinOverload { .. } => "UnresolvedBuiltinOverload",

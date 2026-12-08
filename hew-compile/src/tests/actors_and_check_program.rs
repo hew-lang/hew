@@ -573,8 +573,8 @@ fn hir_diagnostic_routes_to_imported_module_source() {
     fs::remove_file(dir.path().join("dep.hew")).unwrap();
     let diagnostics = hir_diagnostics_to_frontend(
         vec![hew_hir::HirDiagnostic::new(
-            hew_hir::HirDiagnosticKind::ConstIntegerEvaluation {
-                class: "arithmetic-overflow".to_string(),
+            hew_hir::HirDiagnosticKind::UnresolvedSymbol {
+                name: "missing".to_string(),
             },
             0..3,
             "probe",

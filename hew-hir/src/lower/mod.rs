@@ -55,7 +55,6 @@ mod call_type_args;
 mod calls;
 mod closures;
 mod collections;
-mod const_literals;
 mod consts;
 mod ctx;
 mod dispatch;
@@ -567,8 +566,6 @@ struct FnEntry {
 struct ConstEntry {
     id: ItemId,
     ty: ResolvedTy,
-    initializer: Spanned<Expr>,
-    module_idx: u32,
 }
 #[derive(Debug)]
 struct RecordEntry {
@@ -658,6 +655,7 @@ struct LowerCtx<'checked> {
     /// Receiver binders active while materializing trait default bodies.
     default_receivers: Vec<DefaultReceiver>,
     compile_time_values: HashMap<SpanKey, hew_types::compile_time::ConstantValue>,
+    typed_constants: HashMap<hew_types::DefId, hew_types::compile_time::TypedConstant>,
     ids: IdGen,
     checked_sites: HashMap<SiteId, SpanKey>,
     /// Binding metadata for capture analysis; keyed by the HIR binding id.
@@ -1076,9 +1074,6 @@ struct LowerCtx<'checked> {
     /// regardless of source order. See [`ConstEntry`].
     const_registry: HashMap<String, ConstEntry>,
     source_const_entries: HashMap<hew_types::DefId, ConstEntry>,
-    /// Folded constants, keyed by checker identity.
-    folded_constants: HashMap<hew_types::DefId, hew_types::compile_time::TypedConstant>,
-    folding_constants: HashSet<hew_types::DefId>,
     /// Per-enum variant descriptors keyed by the enum's type name. Populated
     /// between the type-decl second pass and the source-order third pass so
     /// `Expr::Call` (tuple variant ctors like `Shape::Line(5)`) and

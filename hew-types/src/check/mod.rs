@@ -105,7 +105,7 @@ mod visibility;
 #[cfg(any(test, feature = "test"))]
 pub use self::types::FnSigFixture;
 use self::types::{
-    ActorFieldInfo, ConstValue, DeferredBoundCheck, DeferredCastCheck, DeferredHashMapAdmission,
+    ActorFieldInfo, DeferredBoundCheck, DeferredCastCheck, DeferredHashMapAdmission,
     DeferredHashSetAdmission, DeferredInferenceHole, DeferredMonomorphicSite, DeferredNegateCheck,
     DeferredRangeBoundCheck, DeferredVecAdmission, ImplAliasEntry, ImplAliasScope, IndexContext,
     IntegerTypeInfo, PendingLoweringFact, SourceExternDeclaration, TraitAssociatedTypeInfo,
@@ -134,10 +134,9 @@ pub use self::types::{
     WidthCastLowering,
 };
 use self::util::{
-    collect_unresolved_inference_vars, extract_float_literal_value, extract_integer_literal_value,
-    first_infer_span_in_extern_fn, first_infer_span_in_type_expr, integer_fits_type,
-    integer_type_info, integer_type_range, is_float_literal, is_integer_literal,
-    lookup_scoped_item, scoped_module_item_name,
+    collect_unresolved_inference_vars, first_infer_span_in_extern_fn,
+    first_infer_span_in_type_expr, integer_fits_type, integer_type_info, integer_type_range,
+    is_float_literal, is_integer_literal, lookup_scoped_item, scoped_module_item_name,
 };
 use crate::lowering_facts::LoweringFact;
 
@@ -3357,6 +3356,10 @@ impl Checker {
             deferred_literal_patterns: self.deferred_literal_patterns.clone(),
             open_literals: self.open_literals.clone(),
             source_constants: self.source_constants.clone(),
+            typed_constants: self.typed_constants.clone(),
+            evaluating_constants: Vec::new(),
+            checked_constants: self.checked_constants.clone(),
+            failed_constants: self.failed_constants.clone(),
             call_type_args: self.call_type_args.clone(),
             callable_value_specializations: self.callable_value_specializations.clone(),
             record_init_type_args: self.record_init_type_args.clone(),
@@ -3514,13 +3517,6 @@ impl Checker {
     }
 
     fn check_dependency_bodies(&mut self, program: &Program) {
-        // Check non-root module_graph bodies first (dependencies before dependents).
-        // Mirrors the traversal order in collect_functions so every registered
-        // signature has its body validated, not just the root module.
-        // Body-level deferred inference holes (e.g. `as _` cast targets, lambda
-        // parameter `_` types) produced here accumulate in
-        // `self.deferred_inference_holes` and are drained by
-        // `report_unresolved_inference_holes` at the end of check_program.
         if let Some(ref mg) = program.module_graph {
             let span_indices = std::sync::Arc::clone(&self.file_span_indices);
             for mod_id in &mg.topo_order {
@@ -3528,127 +3524,7 @@ impl Checker {
                     continue;
                 }
                 if let Some(module) = mg.modules.get(mod_id) {
-                    let module_name = mod_id.dotted();
-                    self.current_module = Some(module_name.clone());
-                    // Index per SOURCE FILE, not per module: a directory
-                    // module assembles its peer `.hew` files into one module
-                    // whose items keep file-relative spans, so a per-module
-                    // index lets two peers with same-offset expressions
-                    // overwrite each other in `expr_types`.
-                    self.current_module_idx = span_indices.module_base(mod_id).unwrap_or_default();
-                    // Keep type resolution local to this module's declarations.
-                    let saved_local_type_defs = std::mem::take(&mut self.local_type_defs);
-                    let saved_source_type_defs = std::mem::take(&mut self.source_type_defs);
-                    for (item, _) in &module.items {
-                        match item {
-                            Item::TypeDecl(td) => {
-                                self.local_type_defs.insert(td.name.to_string());
-                                self.source_type_defs.insert(td.name.to_string());
-                            }
-                            Item::Machine(md) => {
-                                self.local_type_defs.insert(md.name.to_string());
-                                self.source_type_defs.insert(md.name.to_string());
-                                let event_type_name = format!("{}.Event", md.name);
-                                self.local_type_defs.insert(event_type_name.clone());
-                                self.source_type_defs.insert(event_type_name);
-                            }
-                            Item::Actor(ad) => {
-                                self.local_type_defs.insert(ad.name.to_string());
-                                self.source_type_defs.insert(ad.name.to_string());
-                            }
-                            _ => {}
-                        }
-                    }
-
-                    // Builtin/standard-library modules (`std::`, `hew::`,
-                    // `ecosystem::`) ship with the compiler; scope-level lints
-                    // inside them (UnusedVariable, UnusedMut) are implementation
-                    // details the user cannot act on.  Set the flag transiently
-                    // so `emit_scope_warnings` suppresses them for these bodies.
-                    // Mirrors the stdlib-skip guard already in `run_lints`.
-                    //
-                    // Real stdlib modules are at least 2 path segments deep
-                    // (e.g. ["std", "iter"]).  A single-segment module named
-                    // ["std"] is a user file (std.hew) and must NOT be treated
-                    // as stdlib — it still needs its scope warnings.  This
-                    // matches `is_builtin_module` in hew-compile, which requires
-                    // "std::" / "hew::" / "ecosystem::" (the double-colon
-                    // guarantees 2+ segments).
-                    let saved_is_stdlib_source = self.is_stdlib_source;
-                    if mod_id.segments.len() >= 2
-                        && matches!(
-                            mod_id.segments.first().map(|segment| segment.as_str()),
-                            Some("std" | "hew" | "ecosystem")
-                        )
-                    {
-                        self.is_stdlib_source = true;
-                    }
-
-                    let check_dependency_item = |checker: &mut Self, item_idx: usize| {
-                        let (item, span) = &module.items[item_idx];
-                        checker.current_item_source = checker
-                            .module_item_sources
-                            .get(&module_name)
-                            .and_then(|sources| sources.get(item_idx))
-                            .or_else(|| module.source_paths.first())
-                            .cloned();
-                        checker.current_module_idx = span_indices
-                            .item_index(mod_id, item_idx)
-                            .unwrap_or(checker.current_module_idx);
-                        let diagnostic_source = checker
-                            .item_file_routing_token(
-                                Some(&module_name),
-                                checker.current_item_source.as_ref(),
-                            )
-                            .unwrap_or_else(|| module_name.clone());
-                        let err_before = checker.errors.len();
-                        let warn_before = checker.warnings.len();
-                        checker.check_item(item, span);
-
-                        // An assembled peer retains file-relative spans, so
-                        // tag each item's diagnostics before advancing to the
-                        // next file. Replace the aggregate module fallback as
-                        // well as an absent source, while preserving an
-                        // explicitly different diagnostic owner.
-                        for error in &mut checker.errors[err_before..] {
-                            if error
-                                .source_module
-                                .as_deref()
-                                .is_none_or(|source| source == module_name)
-                            {
-                                error.source_module = Some(diagnostic_source.clone());
-                            }
-                        }
-                        for warning in &mut checker.warnings[warn_before..] {
-                            if warning
-                                .source_module
-                                .as_deref()
-                                .is_none_or(|source| source == module_name)
-                            {
-                                warning.source_module = Some(diagnostic_source.clone());
-                            }
-                        }
-                    };
-                    // Resolve declared supervisor child types before any
-                    // module body projects a child role, matching
-                    // `check_root_bodies`.
-                    for (item_idx, (item, _)) in module.items.iter().enumerate() {
-                        if matches!(item, Item::Supervisor(_)) {
-                            check_dependency_item(self, item_idx);
-                        }
-                    }
-                    for item_idx in return_inference::body_order(&module.items) {
-                        if !matches!(module.items[item_idx].0, Item::Supervisor(_)) {
-                            check_dependency_item(self, item_idx);
-                        }
-                    }
-                    self.current_item_source = None;
-                    self.current_item_ordinal = 0;
-
-                    self.is_stdlib_source = saved_is_stdlib_source;
-
-                    self.local_type_defs = saved_local_type_defs;
-                    self.source_type_defs = saved_source_type_defs;
+                    self.check_dependency_module_bodies(mod_id, module, &span_indices);
                 }
             }
             self.current_module = None;
@@ -3658,7 +3534,139 @@ impl Checker {
         }
     }
 
+    fn check_dependency_module_bodies(
+        &mut self,
+        mod_id: &hew_parser::module::ModulePath,
+        module: &hew_parser::module::Module,
+        span_indices: &hew_parser::module::FileSpanIndices,
+    ) {
+        let module_name = mod_id.dotted();
+        self.current_module = Some(module_name.clone());
+        // Index per SOURCE FILE, not per module: a directory
+        // module assembles its peer `.hew` files into one module
+        // whose items keep file-relative spans, so a per-module
+        // index lets two peers with same-offset expressions
+        // overwrite each other in `expr_types`.
+        self.current_module_idx = span_indices.module_base(mod_id).unwrap_or_default();
+        // Keep type resolution local to this module's declarations.
+        let saved_local_type_defs = std::mem::take(&mut self.local_type_defs);
+        let saved_source_type_defs = std::mem::take(&mut self.source_type_defs);
+        for (item, _) in &module.items {
+            match item {
+                Item::TypeDecl(td) => {
+                    self.local_type_defs.insert(td.name.to_string());
+                    self.source_type_defs.insert(td.name.to_string());
+                }
+                Item::Machine(md) => {
+                    self.local_type_defs.insert(md.name.to_string());
+                    self.source_type_defs.insert(md.name.to_string());
+                    let event_type_name = format!("{}.Event", md.name);
+                    self.local_type_defs.insert(event_type_name.clone());
+                    self.source_type_defs.insert(event_type_name);
+                }
+                Item::Actor(ad) => {
+                    self.local_type_defs.insert(ad.name.to_string());
+                    self.source_type_defs.insert(ad.name.to_string());
+                }
+                _ => {}
+            }
+        }
+
+        // Builtin/standard-library modules (`std::`, `hew::`,
+        // `ecosystem::`) ship with the compiler; scope-level lints
+        // inside them (UnusedVariable, UnusedMut) are implementation
+        // details the user cannot act on.  Set the flag transiently
+        // so `emit_scope_warnings` suppresses them for these bodies.
+        // Mirrors the stdlib-skip guard already in `run_lints`.
+        //
+        // Real stdlib modules are at least 2 path segments deep
+        // (e.g. ["std", "iter"]).  A single-segment module named
+        // ["std"] is a user file (std.hew) and must NOT be treated
+        // as stdlib — it still needs its scope warnings.  This
+        // matches `is_builtin_module` in hew-compile, which requires
+        // "std::" / "hew::" / "ecosystem::" (the double-colon
+        // guarantees 2+ segments).
+        let saved_is_stdlib_source = self.is_stdlib_source;
+        if mod_id.segments.len() >= 2
+            && matches!(
+                mod_id.segments.first().map(|segment| segment.as_str()),
+                Some("std" | "hew" | "ecosystem")
+            )
+        {
+            self.is_stdlib_source = true;
+        }
+
+        let check_dependency_item = |checker: &mut Self, item_idx: usize| {
+            let (item, span) = &module.items[item_idx];
+            checker.current_item_source = checker
+                .module_item_sources
+                .get(&module_name)
+                .and_then(|sources| sources.get(item_idx))
+                .or_else(|| module.source_paths.first())
+                .cloned();
+            checker.current_module_idx = span_indices
+                .item_index(mod_id, item_idx)
+                .unwrap_or(checker.current_module_idx);
+            let diagnostic_source = checker
+                .item_file_routing_token(Some(&module_name), checker.current_item_source.as_ref())
+                .unwrap_or_else(|| module_name.clone());
+            let err_before = checker.errors.len();
+            let warn_before = checker.warnings.len();
+            checker.check_item(item, span);
+
+            // An assembled peer retains file-relative spans, so
+            // tag each item's diagnostics before advancing to the
+            // next file. Replace the aggregate module fallback as
+            // well as an absent source, while preserving an
+            // explicitly different diagnostic owner.
+            for error in &mut checker.errors[err_before..] {
+                if error
+                    .source_module
+                    .as_deref()
+                    .is_none_or(|source| source == module_name)
+                {
+                    error.source_module = Some(diagnostic_source.clone());
+                }
+            }
+            for warning in &mut checker.warnings[warn_before..] {
+                if warning
+                    .source_module
+                    .as_deref()
+                    .is_none_or(|source| source == module_name)
+                {
+                    warning.source_module = Some(diagnostic_source.clone());
+                }
+            }
+        };
+        // Evaluate module constants in dependency order before any
+        // supervisor or function body reads them.
+        self.check_module_constants(mod_id, module, span_indices);
+        // Resolve declared supervisor child types before any
+        // module body projects a child role, matching
+        // `check_root_bodies`.
+        for (item_idx, (item, _)) in module.items.iter().enumerate() {
+            if matches!(item, Item::Supervisor(_)) {
+                check_dependency_item(self, item_idx);
+            }
+        }
+        for item_idx in return_inference::body_order(&module.items) {
+            if !matches!(module.items[item_idx].0, Item::Supervisor(_)) {
+                check_dependency_item(self, item_idx);
+            }
+        }
+        self.current_item_source = None;
+        self.current_item_ordinal = 0;
+
+        self.is_stdlib_source = saved_is_stdlib_source;
+
+        self.local_type_defs = saved_local_type_defs;
+        self.source_type_defs = saved_source_type_defs;
+    }
+
     fn check_root_bodies(&mut self, program: &Program) {
+        // Evaluate root constants in dependency order before any supervisor or
+        // function body reads them.
+        self.check_root_constants(program);
         // Resolve declared child types before any function projects a child
         // role, including a child whose type arguments come from config.
         for (item, span) in program
@@ -4257,6 +4265,7 @@ impl Checker {
                 .map(|provider| provider.inputs())
                 .unwrap_or_default(),
             compile_time_values: std::mem::take(&mut self.compile_time_values),
+            typed_constants: std::mem::take(&mut self.typed_constants),
             declaration_type_parameters: self.scopes.declaration_parameter_facts(),
             associated_type_schemas: self.associated_schema_parameters.clone(),
             resolved_annotation_types,

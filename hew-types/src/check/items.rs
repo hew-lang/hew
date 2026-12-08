@@ -2956,102 +2956,11 @@ impl Checker {
     }
 
     pub(super) fn check_const(&mut self, cd: &ConstDecl, span: &Span) {
-        if self.reject_protected_prelude_declaration(cd.name.name.as_str(), span) {
+        let def_id = self.constant_declaration(cd.name);
+        if def_id.is_some_and(|id| self.checked_constants.contains(&id)) {
             return;
         }
-        let expected =
-            self.resolve_annotation_with_holes(&cd.ty, format!("constant `{}`", cd.name));
-        let actual = self.check_against(&cd.value.0, &cd.value.1, &expected);
-        self.check_constant_eligibility(&cd.value);
-        // Scalar operators consume the checked operand widths. Diagnose
-        // invalid arithmetic here; HIR owns declaration dependencies and
-        // materializes aggregate constants through the same evaluator.
-        if let Ok(resolved) = ResolvedTy::from_ty(&self.subst.resolve(&expected)) {
-            match super::const_eval::eval_scalar_const_expr(
-                &cd.value,
-                &resolved,
-                self.pointer_width(),
-                &mut |span, expr| {
-                    let key = SpanKey::in_module(span, self.current_module_idx);
-                    let ty = self
-                        .numeric_operand_coercions
-                        .get(&key)
-                        .or_else(|| self.expr_types.get(&key))
-                        .map(|ty| self.normalize_for_use(ty))
-                        .and_then(|ty| ResolvedTy::from_ty(&ty).ok());
-                    let value = self.compile_time_values.get(&key).cloned().or_else(|| {
-                        expr.and_then(|expr| self.constant_integer_value(expr))
-                            .map(crate::compile_time::ConstantValue::Integer)
-                    });
-                    (ty, value)
-                },
-            ) {
-                Ok(_)
-                | Err(
-                    super::const_eval::ConstEvalError::NotConstant
-                    | super::const_eval::ConstEvalError::UnknownConst(_),
-                ) => {}
-                Err(super::const_eval::ConstEvalError::ArithmeticOverflow) => {
-                    self.report_error(
-                        TypeErrorKind::ConstInitializer,
-                        &cd.value.1,
-                        format!(
-                            "constant initializer arithmetic overflows declared type `{}`",
-                            resolved.user_facing()
-                        ),
-                    );
-                }
-                Err(super::const_eval::ConstEvalError::DivisionByZero) => {
-                    self.report_error(
-                        TypeErrorKind::ConstInitializer,
-                        &cd.value.1,
-                        "constant initializer divides by zero".to_string(),
-                    );
-                }
-                Err(super::const_eval::ConstEvalError::OutOfRange) => {
-                    self.report_error(
-                        TypeErrorKind::ConstInitializer,
-                        &cd.value.1,
-                        format!(
-                            "constant initializer value does not fit in declared type `{}`",
-                            resolved.user_facing()
-                        ),
-                    );
-                }
-                // The target evaluator never emits the legacy machine
-                // wrapper class. Keep an explicit fail-closed arm so a
-                // future authority regression cannot silently accept it.
-                Err(super::const_eval::ConstEvalError::Overflow) => {
-                    self.report_error(
-                        TypeErrorKind::ConstInitializer,
-                        &cd.value.1,
-                        "constant initializer overflows its declared integer type".to_string(),
-                    );
-                }
-            }
-        }
-        // Store compile-time values for default-width numeric consts so later
-        // coercion sites can reuse the original literal kind/value instead of
-        // depending on synthesis-time i64/f64 defaults.
-        let is_default_int = expected == Ty::I64;
-        let is_default_float = expected == Ty::F64;
-        let const_value = if is_default_int {
-            extract_integer_literal_value(&cd.value.0).map(ConstValue::Integer)
-        } else if is_default_float {
-            extract_float_literal_value(&cd.value.0).map(ConstValue::Float)
-        } else {
-            None
-        };
-        if let Some(declaration) = self.constant_declaration(cd.name) {
-            self.source_constants.insert(
-                declaration,
-                super::types::SourceConstant {
-                    ty: actual,
-                    value: const_value,
-                },
-            );
-        }
-        self.record_root_value_binding(cd.name.name.as_str());
+        self.check_and_evaluate_const(cd, span, def_id, false);
     }
 
     /// A trait's supertraits are part of its obligation: `trait Error: Display`

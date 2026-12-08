@@ -104,6 +104,7 @@ impl<'checked> LowerCtx<'checked> {
             resolved_calls: &tc_output.resolved_calls,
             expr_types: &tc_output.expr_types,
             compile_time_values: tc_output.compile_time_values.clone(),
+            typed_constants: tc_output.typed_constants.clone(),
             type_facts: tc_output.type_facts.clone(),
             type_declarations: tc_output.type_fact_context.declarations().clone(),
             display_facts: hew_types::TypeFactService::new(
@@ -164,8 +165,6 @@ impl<'checked> LowerCtx<'checked> {
             machine_ctor_registry: HashMap::new(),
             const_registry: HashMap::new(),
             source_const_entries: HashMap::new(),
-            folded_constants: HashMap::new(),
-            folding_constants: HashSet::new(),
             enum_variants_by_name: HashMap::new(),
             type_member_tys: HashMap::new(),
             pattern_resolutions: tc_output.pattern_resolutions.clone(),

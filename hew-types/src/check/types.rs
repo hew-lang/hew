@@ -431,6 +431,9 @@ pub struct TypeCheckOutput {
     pub input_references: HashMap<SpanKey, crate::compile_time::InputReference>,
     pub inputs: Vec<crate::compile_time::CompilationInput>,
     pub compile_time_values: HashMap<SpanKey, crate::compile_time::ConstantValue>,
+    /// Evaluated module constants, keyed by declaration `DefId` and evaluated
+    /// once by the checker in dependency order with sealed types.
+    pub typed_constants: HashMap<crate::DefId, crate::compile_time::TypedConstant>,
     /// Ordinary checked program produced by machine normalization, when present.
     pub normalized_program: Option<std::sync::Arc<super::machine_normalize::NormalizedProgram>>,
     pub select_sources: HashMap<SpanKey, Vec<CheckedSelectSource>>,
@@ -4582,8 +4585,17 @@ pub struct Checker {
     /// Literals whose types were open when they were checked.
     pub(super) deferred_literal_patterns: Vec<super::patterns::DeferredLiteralPattern>,
     pub(super) open_literals: Vec<super::literals::OpenLiteral>,
-    /// Source constants are owned by their declarations, independently of lexical aliases.
-    pub(super) source_constants: HashMap<crate::DefId, SourceConstant>,
+    /// Source constants' sealed declared types, owned by their declarations
+    /// independently of lexical aliases.
+    pub(super) source_constants: HashMap<crate::DefId, Ty>,
+    /// Evaluated module constants, keyed by declaration `DefId`.
+    pub(super) typed_constants: HashMap<crate::DefId, crate::compile_time::TypedConstant>,
+    /// Constants currently on the dependency-evaluation stack (cycle detection).
+    pub(super) evaluating_constants: Vec<crate::DefId>,
+    /// Constants that have already completed checking/evaluation.
+    pub(super) checked_constants: HashSet<crate::DefId>,
+    /// Constants that failed checking/evaluation (cycle, overflow, or error).
+    pub(super) failed_constants: HashSet<crate::DefId>,
     /// Inferred type arguments for generic function calls that omit explicit
     /// type annotations.  Populated in `check_call` after argument unification.
     pub(super) call_type_args: HashMap<SpanKey, Vec<Ty>>,
@@ -4696,12 +4708,6 @@ pub struct Checker {
 pub(super) struct IntegerTypeInfo {
     pub(super) width: u8,
     pub(super) signed: bool,
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct SourceConstant {
-    pub ty: Ty,
-    pub value: Option<ConstValue>,
 }
 
 /// Known compile-time numeric literal value (for later coercion checks).
@@ -5067,6 +5073,10 @@ impl Checker {
             deferred_literal_patterns: Vec::new(),
             open_literals: Vec::new(),
             source_constants: HashMap::new(),
+            typed_constants: HashMap::new(),
+            evaluating_constants: Vec::new(),
+            checked_constants: HashSet::new(),
+            failed_constants: HashSet::new(),
             call_type_args: HashMap::new(),
             callable_value_specializations: BTreeMap::new(),
             record_init_type_args: HashMap::new(),

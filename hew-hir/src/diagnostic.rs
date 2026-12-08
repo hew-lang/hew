@@ -63,16 +63,6 @@ impl HirDiagnostic {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HirDiagnosticKind {
-    /// A target-typed integer module-constant initializer is semantically
-    /// invalid. Stop before artifact emission.
-    ConstIntegerEvaluation {
-        /// Stable semantic class: `arithmetic-overflow`, `division-by-zero`,
-        /// `out-of-range`, or `unresolved-reference`.
-        class: String,
-    },
-    ConstDependencyCycle {
-        name: String,
-    },
     UnresolvedSymbol {
         name: String,
     },
@@ -556,9 +546,7 @@ impl HirDiagnosticKind {
             | Self::VecSliceElementTypeUnsupported { .. }
             | Self::CloneNotYetSupported { .. } => HirDiagnosticSeverity::Fatal,
 
-            Self::ConstIntegerEvaluation { .. }
-            | Self::ConstDependencyCycle { .. }
-            | Self::UnresolvedSymbol { .. }
+            Self::UnresolvedSymbol { .. }
             | Self::ImportMissing { .. }
             | Self::UnresolvedBuiltinOverload { .. }
             | Self::UnresolvedInferenceVar
@@ -625,7 +613,7 @@ impl HirDiagnosticKind {
 
     /// Stable, user-facing string identifier for this diagnostic kind.
     ///
-    /// Returns the variant name (e.g. `ConstIntegerEvaluation`, `UnresolvedSymbol`)
+    /// Returns the variant name (e.g. `UnresolvedSymbol`)
     /// without any of the Rust `{:?}` struct payload. Used as the `code`
     /// field in JSON diagnostics and by the LSP's diagnostic rendering — the
     /// one authority both `hew-cli` and `hew-lsp` call.
@@ -706,10 +694,6 @@ mod tests {
     )]
     fn non_fatal_diagnostic_kinds_report_non_fatal_severity() {
         let non_fatal_kinds = [
-            HirDiagnosticKind::ConstIntegerEvaluation {
-                class: "arithmetic-overflow".into(),
-            },
-            HirDiagnosticKind::ConstDependencyCycle { name: "A".into() },
             HirDiagnosticKind::UnresolvedSymbol { name: "x".into() },
             HirDiagnosticKind::ImportMissing {
                 module: "m".into(),

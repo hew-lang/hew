@@ -1138,15 +1138,14 @@ impl Checker {
                     return Ty::Error;
                 }
                 self.check_against(&count.0, &count.1, &Ty::I64);
-                let count_value = crate::check::const_eval::eval_integer_const_expr_with_values(
-                    count,
-                    crate::check::const_eval::ConstIntegerTarget::machine_usize_compat(),
-                    |expr| self.constant_integer_value(&expr.0),
-                );
-                match count_value.and_then(|value| {
-                    u64::try_from(value)
-                        .map_err(|_| crate::check::const_eval::ConstEvalError::Overflow)
-                }) {
+                let count_value = self
+                    .eval_checked_scalar_const_expr(count, &ResolvedTy::I64)
+                    .and_then(|value| match value {
+                        crate::compile_time::ConstantValue::Integer(value) => u64::try_from(value)
+                            .map_err(|_| crate::check::const_eval::ConstEvalError::Overflow),
+                        _ => Err(crate::check::const_eval::ConstEvalError::NotConstant),
+                    });
+                match count_value {
                     Ok(actual_count) if actual_count != *size => {
                         self.report_error(
                             TypeErrorKind::ArityMismatch,

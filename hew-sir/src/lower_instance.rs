@@ -1149,7 +1149,7 @@ impl<'a> InstanceService<'a> {
             let GeneratorSendObligation {
                 ty,
                 site,
-                tuple_fields,
+                projection,
                 values,
             } = obligation;
             let mut pending = vec![ty];
@@ -1175,8 +1175,38 @@ impl<'a> InstanceService<'a> {
                     }
                     ResolvedTy::Closure { captures, .. } => pending.extend(captures),
                     ResolvedTy::GenericCallable { callable, .. } => pending.push(*callable),
-                    ResolvedTy::Function { .. } => {}
-                    _ => hew_types::type_facts::push_type_components(&ty, &mut pending),
+                    ResolvedTy::Tuple(_)
+                    | ResolvedTy::Array(_, _)
+                    | ResolvedTy::Slice(_)
+                    | ResolvedTy::Task(_) => {
+                        hew_types::type_facts::push_type_components(&ty, &mut pending);
+                    }
+                    ResolvedTy::Named {
+                        head: hew_types::TypeHead::Builtin(kind),
+                        args,
+                        ..
+                    } if kind.is_collection()
+                        || matches!(
+                            kind,
+                            hew_types::BuiltinType::Option | hew_types::BuiltinType::Result
+                        ) =>
+                    {
+                        pending.extend(args);
+                    }
+                    _ => match self.checked_facts.require(&ty).map(|facts| facts.send) {
+                        Ok(hew_types::SendFact::Known(true)) => {}
+                        Ok(
+                            hew_types::SendFact::DeferredToGeneratorFacts
+                            | hew_types::SendFact::DeferredToClosureFacts,
+                        ) => {
+                            if let Ok((_, fields)) = self.checked_facts.record_fields(&ty) {
+                                pending.extend(fields.into_iter().map(|(_, ty)| ty));
+                            } else {
+                                missing_frame = true;
+                            }
+                        }
+                        _ => missing_frame = true,
+                    },
                 }
             }
             self.generator_send_demands
@@ -1184,7 +1214,7 @@ impl<'a> InstanceService<'a> {
                     owner,
                     site,
                     values,
-                    tuple_fields,
+                    projection,
                     producers: producers_list,
                     missing_frame,
                 });

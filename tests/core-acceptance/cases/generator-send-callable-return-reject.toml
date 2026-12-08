@@ -1,0 +1,32 @@
+[[case]]
+id = "generator-send-callable-return-reject"
+intent = "Non-Send participants are rejected through direct and tupled callable returns, a move closure's tuple field, opaque callable values, and erased option payloads."
+source = "cases/generator-send-callable-return-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "InvalidSend"
+line = 13
+column = 5
+
+[[case.expected.diagnostics]]
+code = "InvalidSend"
+line = 19
+column = 5
+
+[[case.expected.diagnostics]]
+code = "InvalidSend"
+line = 20
+column = 5
+
+[[case.expected.diagnostics]]
+code = "InvalidSend"
+line = 26
+column = 5
+
+[[case.expected.diagnostics]]
+code = "InvalidSend"
+line = 30
+column = 5

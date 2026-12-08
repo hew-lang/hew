@@ -1,4 +1,4 @@
-use super::effects::SendOperand;
+use super::effects::{SendOperand, SendProjection};
 #[allow(
     clippy::wildcard_imports,
     reason = "submodules mirror the legacy check namespace during the split"
@@ -36,20 +36,37 @@ fn collect_send_operands(
     formal: &Ty,
     param: crate::ParamHead,
     index: usize,
-    tuple_fields: &mut Vec<usize>,
+    projection: &mut Vec<SendProjection>,
     operands: &mut Vec<SendOperand>,
 ) {
-    if let Ty::Tuple(fields) = formal {
-        for (field, ty) in fields.iter().enumerate() {
-            tuple_fields.push(field);
-            collect_send_operands(ty, param, index, tuple_fields, operands);
-            tuple_fields.pop();
+    match formal {
+        Ty::Named {
+            head: crate::TypeHead::Param(id),
+            args,
+        } if *id == param && args.is_empty() => {
+            operands.push(SendOperand::ParameterFromEnd {
+                index,
+                projection: projection.clone(),
+            });
         }
-    } else if formal.mentions_type_param(param) {
-        operands.push(SendOperand::ParameterFromEnd {
-            index,
-            tuple_fields: tuple_fields.clone(),
-        });
+        Ty::Tuple(fields) => {
+            for (field, ty) in fields.iter().enumerate() {
+                projection.push(SendProjection::TupleField(field));
+                collect_send_operands(ty, param, index, projection, operands);
+                projection.pop();
+            }
+        }
+        Ty::Function { ret, .. } | Ty::Closure { ret, .. } => {
+            projection.push(SendProjection::CallableReturn);
+            collect_send_operands(ret, param, index, projection, operands);
+            projection.pop();
+        }
+        // No value projection is known for this constructor. Its Send status
+        // cannot establish the bound on the type argument.
+        _ if formal.mentions_type_param(param) && !operands.contains(&SendOperand::Type) => {
+            operands.push(SendOperand::Type);
+        }
+        _ => {}
     }
 }
 
@@ -1778,6 +1795,45 @@ impl Checker {
                 ));
                 None
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod send_operand_tests {
+    use super::{collect_send_operands, SendOperand, SendProjection, Ty};
+    use crate::{BuiltinType, ParamHead};
+
+    #[test]
+    fn a_wrapper_cannot_supply_operand_evidence_for_its_type_argument() {
+        let parameter = ParamHead::for_test("T");
+        let binder = Ty::param(parameter);
+        for wrapper in [
+            Ty::builtin_named(BuiltinType::Option, vec![binder.clone()]),
+            Ty::builtin_named(BuiltinType::Result, vec![Ty::I64, binder.clone()]),
+            Ty::builtin_named(BuiltinType::Vec, vec![binder.clone()]),
+            Ty::user_for_test("Wrapper", vec![binder.clone()]),
+            Ty::Array(Box::new(binder.clone()), 2),
+            Ty::Slice(Box::new(binder.clone())),
+        ] {
+            let mut operands = Vec::new();
+            collect_send_operands(
+                &Ty::Tuple(vec![wrapper, binder.clone()]),
+                parameter,
+                0,
+                &mut Vec::new(),
+                &mut operands,
+            );
+            assert_eq!(
+                operands,
+                [
+                    SendOperand::Type,
+                    SendOperand::ParameterFromEnd {
+                        index: 0,
+                        projection: vec![SendProjection::TupleField(1)],
+                    },
+                ],
+            );
         }
     }
 }

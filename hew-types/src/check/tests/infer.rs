@@ -113,9 +113,9 @@ fn generator_send_obligation_keeps_the_settled_producer_argument() {
         matches!(requirements.as_slice(),
             [crate::check::effects::SendObligation {
                 ty: Ty::Generator { yields, producers, .. },
-                operand: crate::check::effects::SendOperand::ParameterFromEnd { index: 0, tuple_fields },
+                operand: crate::check::effects::SendOperand::ParameterFromEnd { index: 0, projection },
             }] if **yields == Ty::I64
-                && tuple_fields.is_empty()
+                && projection.is_empty()
                 && matches!(producers.as_slice(), [producer] if matches!(producer.arguments.as_slice(), [(_, Ty::I64)]))
         ),
         "{requirements:?}"

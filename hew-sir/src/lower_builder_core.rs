@@ -316,12 +316,11 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             if !ty.contains_generator() {
                 continue;
             }
-            let (operand, tuple_fields) = match requirement.operand {
+            let (operand, projection) = match requirement.operand {
                 SendOperand::Transfer => (Some(None), Vec::new()),
-                SendOperand::ParameterFromEnd {
-                    index,
-                    tuple_fields,
-                } => (Some(Some(index)), tuple_fields),
+                SendOperand::ParameterFromEnd { index, projection } => {
+                    (Some(Some(index)), projection)
+                }
                 SendOperand::Type => (None, Vec::new()),
             };
             if let Some(operand) = operand {
@@ -336,7 +335,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                     span: site.start..site.end,
                     source: self.callable.source_origin.clone(),
                 },
-                tuple_fields,
+                projection,
                 values: Vec::new(),
             });
         }

@@ -1,0 +1,32 @@
+fn require_send<T: Send>(consume _value: T) {}
+
+fn bounded<T: Send>(consume p: (fn() -> T, i64)) -> T {
+    let (f, _) = p;
+    require_send(f());
+    f()
+}
+
+fn bounded_fn<T: Send>(f: fn() -> T) -> T {
+    require_send(f());
+    f()
+}
+
+fn make_good() -> Generator<i64, ()> {
+    gen { yield 7; }
+}
+
+fn main() {
+    let from_tuple = bounded((make_good, 0));
+    assert(from_tuple.next() == .Some(7));
+
+    let from_fn = bounded_fn<Generator<i64, ()>>(make_good);
+    assert(from_fn.next() == .Some(7));
+
+    let good_generator = make_good();
+    let wrap = move || (good_generator, Rc.new(2));
+    let pair = wrap();
+    let g = pair.0;
+    assert(g.next() == .Some(7));
+    assert(pair.1.get() == 2);
+    require_send(g);
+}

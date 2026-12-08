@@ -2275,7 +2275,7 @@ struct Builder<'hir, 'service> {
 struct GeneratorSendObligation {
     ty: ResolvedTy,
     site: crate::SourceSite,
-    tuple_fields: Vec<usize>,
+    projection: Vec<hew_types::check::effects::SendProjection>,
     values: Vec<ValueId>,
 }
 

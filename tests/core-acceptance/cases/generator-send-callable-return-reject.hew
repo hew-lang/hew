@@ -1,0 +1,31 @@
+fn require_send<T: Send>(consume _value: T) {}
+
+fn bounded<T: Send>(consume _p: (fn() -> T, i64)) {}
+
+fn bounded_fn<T: Send>(_f: fn() -> T) {}
+
+fn make_bad() -> Generator<i64, ()> {
+    let local = Rc.new(7);
+    gen { yield local.get(); }
+}
+
+fn check_opaque(f: fn() -> Generator<i64, ()>) {
+    bounded_fn(f);
+}
+
+fn bounded_option<T: Send>(consume _p: Option<T>) {}
+
+fn main() {
+    bounded((make_bad, 0));
+    bounded_fn<Generator<i64, ()>>(make_bad);
+
+    let bad_generator = make_bad();
+    let wrap = move || (bad_generator, Rc.new(2));
+    let pair = wrap();
+    let g = pair.0;
+    require_send(g);
+
+    check_opaque(make_bad);
+    let wrapped: Option<Generator<i64, ()>> = .Some(make_bad());
+    bounded_option(wrapped);
+}

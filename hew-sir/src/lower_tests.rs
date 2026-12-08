@@ -362,6 +362,48 @@ fn generator_send_follows_bounded_operands_and_factory_captures() {
 }
 
 #[test]
+fn generator_send_checks_callable_returns_and_move_closure_fields() {
+    let accepted = lower_source_for_send_test(include_str!(
+        "../../tests/core-acceptance/cases/generator-send-callable-return.hew"
+    ));
+    assert!(accepted.generator_send_refusals.is_empty(), "{accepted:?}");
+    assert!(accepted.unreached_refusals.is_empty(), "{accepted:?}");
+
+    let source =
+        include_str!("../../tests/core-acceptance/cases/generator-send-callable-return-reject.hew");
+    let refused = lower_source_for_send_test(source);
+    let mut calls = refused
+        .generator_send_refusals
+        .iter()
+        .map(|refusal| {
+            assert_eq!(refusal.kind, crate::SirOwnershipError::InvalidGeneratorSend);
+            let span = refusal
+                .span
+                .clone()
+                .expect("Send refusal points to the call");
+            let call = source[span].trim_end_matches(';');
+            let expected = match call {
+                "bounded_fn(f)" | "bounded_option(wrapped)" => "no checked concrete frame",
+                _ => "captured `Rc<i64>`",
+            };
+            assert!(refusal.message.contains(expected), "{call}: {refusal:?}");
+            call
+        })
+        .collect::<Vec<_>>();
+    calls.sort_unstable();
+    assert_eq!(
+        calls,
+        [
+            "bounded((make_bad, 0))",
+            "bounded_fn(f)",
+            "bounded_fn<Generator<i64, ()>>(make_bad)",
+            "bounded_option(wrapped)",
+            "require_send(g)",
+        ]
+    );
+}
+
+#[test]
 fn generator_send_rejects_non_send_fields_in_joined_tuple_returns() {
     let source =
         include_str!("../../tests/core-acceptance/cases/generator-send-joined-return-reject.hew");

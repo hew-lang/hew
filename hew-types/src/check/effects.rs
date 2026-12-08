@@ -138,13 +138,20 @@ pub enum SendOperand {
     Transfer,
     /// A formal parameter of a generic call, indexed from the end so an
     /// implicit receiver or environment does not shift authored arguments.
-    /// The tuple field path selects the part constrained by the bound.
+    /// The projection selects the value constrained by the bound.
     ParameterFromEnd {
         index: usize,
-        tuple_fields: Vec<usize>,
+        projection: Vec<SendProjection>,
     },
     /// A type application with no corresponding value operand.
     Type,
+}
+
+/// A step from a call argument to the value constrained by a Send bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SendProjection {
+    TupleField(usize),
+    CallableReturn,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

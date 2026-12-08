@@ -15,3 +15,8 @@ column = 5
 code = "BoundsNotSatisfied"
 line = 19
 column = 5
+
+[[case.expected.diagnostics]]
+code = "BoundsNotSatisfied"
+line = 24
+column = 5

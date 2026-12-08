@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
+use hew_types::check::effects::SendProjection;
 use hew_types::{ResolvedTy, SendFact, TypeInstanceKey};
 
 use crate::{
@@ -16,7 +17,7 @@ pub(crate) struct GeneratorSendDemand {
     pub(crate) owner: CallableId,
     pub(crate) site: SourceSite,
     pub(crate) values: Vec<ValueId>,
-    pub(crate) tuple_fields: Vec<usize>,
+    pub(crate) projection: Vec<SendProjection>,
     pub(crate) producers: Vec<hew_types::ty::GeneratorProducer<ResolvedTy>>,
     pub(crate) missing_frame: bool,
 }
@@ -37,6 +38,15 @@ struct Capability {
     forwards_inputs: bool,
     /// `None` is unexpanded. An empty vector also represents collapsed, incompatible shapes.
     members: Option<Vec<Self>>,
+    /// Invocation evidence is independent of whether the callable itself is Send.
+    callable: Option<CallableCapability>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CallableCapability {
+    Targets(BTreeSet<CallableId>),
+    /// The caller's generic Send obligation proves these returned values.
+    BoundedReturn(Box<Capability>),
 }
 
 impl Capability {
@@ -68,6 +78,7 @@ impl Capability {
                 .collect(),
             forwards_inputs: false,
             members: Some(members),
+            callable: None,
         }
     }
 
@@ -109,6 +120,7 @@ impl Capability {
 
     fn join(&mut self, other: &Self) -> bool {
         let mut changed = self.join_members(other);
+        changed |= self.join_callable(other);
         let next_safe = self.safe & other.safe;
         if next_safe != self.safe {
             self.safe = next_safe;
@@ -127,6 +139,25 @@ impl Capability {
             changed = true;
         }
         changed
+    }
+
+    fn join_callable(&mut self, other: &Self) -> bool {
+        match (&mut self.callable, &other.callable) {
+            (Some(CallableCapability::Targets(left)), Some(CallableCapability::Targets(right))) => {
+                let len = left.len();
+                left.extend(right);
+                left.len() != len
+            }
+            (
+                Some(CallableCapability::BoundedReturn(left)),
+                Some(CallableCapability::BoundedReturn(right)),
+            ) => left.join(right),
+            (None, _) => false,
+            (Some(_), _) => {
+                self.callable = None;
+                true
+            }
+        }
     }
 
     fn join_members(&mut self, other: &Self) -> bool {
@@ -192,6 +223,7 @@ impl Capability {
         }
         let mut projected = self.clone();
         projected.members = None;
+        projected.callable = None;
         // Only forwarded inputs describe the value being projected. Other
         // input dependencies can describe values it captures.
         if projected.forwards_inputs {
@@ -207,19 +239,45 @@ impl Capability {
         projected
     }
 
-    fn without_members(mut self) -> Self {
+    fn without_structure(mut self) -> Self {
         self.members = None;
         self.forwards_inputs = false;
+        self.callable = None;
         self
     }
 
-    fn tuple_projection(&self, fields: &[usize]) -> Option<&Self> {
-        fields.iter().try_fold(self, |cap, &field| {
-            let members = cap.members.as_deref().unwrap_or_default();
-            members.get(field).or_else(|| {
-                (members.is_empty() && cap.safe && cap.inputs.is_empty()).then_some(cap)
-            })
-        })
+    fn project(
+        mut self,
+        projection: &[SendProjection],
+        module: &SemModule,
+        factory_returns: &HashMap<CallableId, Self>,
+    ) -> Self {
+        for &step in projection {
+            self = match step {
+                SendProjection::TupleField(field) => self.field(member_index(field)),
+                SendProjection::CallableReturn => self.call_return(module, factory_returns, &[]),
+            };
+        }
+        self
+    }
+
+    fn call_return(
+        &self,
+        module: &SemModule,
+        factory_returns: &HashMap<CallableId, Self>,
+        args: &[Self],
+    ) -> Self {
+        match &self.callable {
+            Some(CallableCapability::Targets(targets)) => join_call_returns(
+                module,
+                factory_returns,
+                targets.iter().copied(),
+                Some(self),
+                args,
+            ),
+            Some(CallableCapability::BoundedReturn(cap)) => (**cap).clone(),
+            None => Self::default(),
+        }
     }
 }
 
@@ -307,6 +365,21 @@ fn typed_param_capability(
                     .collect(),
             );
         }
+        (
+            ResolvedTy::Function { ret, .. },
+            Some((
+                ResolvedTy::Function {
+                    ret: formal_ret, ..
+                },
+                bounded,
+            )),
+        ) => {
+            let mut cap = static_capability(module, ty);
+            cap.callable = Some(CallableCapability::BoundedReturn(Box::new(
+                typed_param_capability(module, ret, Some((formal_ret, bounded))),
+            )));
+            return cap;
+        }
         _ => {}
     }
     if let ResolvedTy::Generator { producers, .. } = ty {
@@ -328,18 +401,19 @@ fn refine(module: &SemModule, ty: &ResolvedTy, mut value: Capability) -> Capabil
         .type_facts
         .get(&TypeInstanceKey(ty.clone()))
         .map(|facts| facts.send);
-    if fact == Some(SendFact::Known(true)) {
-        return Capability::known();
-    }
     if let ResolvedTy::Tuple(fields) = ty {
         // Project symbolic inputs while the whole tuple's provenance is available.
-        value.members = Some(
-            fields
-                .iter()
-                .enumerate()
-                .map(|(index, field)| refine(module, field, value.field(member_index(index))))
-                .collect(),
-        );
+        let members = fields
+            .iter()
+            .enumerate()
+            .map(|(index, field)| refine(module, field, value.field(member_index(index))))
+            .collect();
+        if fact == Some(SendFact::Known(true)) {
+            return Capability::aggregate(members);
+        }
+        value.members = Some(members);
+    } else if fact == Some(SendFact::Known(true)) {
+        return Capability::known();
     }
     match fact {
         Some(SendFact::DeferredToClosureFacts | SendFact::DeferredToGeneratorFacts) => value,
@@ -562,11 +636,12 @@ pub(crate) fn check_module(
         for value in &demand.values {
             let Some(cap) = owner_caps
                 .and_then(|caps| caps.value_caps.get(value))
-                .and_then(|cap| cap.tuple_projection(&demand.tuple_fields))
+                .cloned()
             else {
                 needs_producers = true;
                 continue;
             };
+            let cap = cap.project(&demand.projection, module, &factory_returns);
             saw_value = true;
             let unproven = !cap.safe || !cap.inputs.is_empty();
             needs_producers |= unproven || !cap.generators.is_empty();
@@ -589,7 +664,9 @@ pub(crate) fn check_module(
                 pending.extend(closures.into_iter().map(|id| (id, site.clone())));
             }
         }
-        if missing_frame || (demand.missing_frame && !saw_value) {
+        let missing_return =
+            !saw_value && demand.projection.contains(&SendProjection::CallableReturn);
+        if missing_frame || missing_return || (demand.missing_frame && !saw_value) {
             emit_refusal(
                 None,
                 site,
@@ -789,7 +866,7 @@ pub(crate) fn verify(
                 owner,
                 site: site.clone(),
                 values: Vec::new(),
-                tuple_fields: Vec::new(),
+                projection: Vec::new(),
                 producers: producers.clone(),
                 missing_frame: false,
             });
@@ -1067,9 +1144,29 @@ fn capability_states(
         .filter(|place| matches!(place.origin, PlaceOrigin::ActorState { .. }))
         .map(|place| place.id)
         .collect();
-    let capture_caps = closure_by_body
-        .get(&function.callable)
-        .and_then(|closure_id| closure_capture_caps.get(closure_id))
+    let closure_id = closure_by_body.get(&function.callable);
+    // Closure summaries use the same environment argument as calls to the
+    // closure body. Captured fields can then be substituted at each call site.
+    let symbolic_captures = closure_id
+        .and_then(|id| closures_by_id.get(id))
+        .filter(|_| matches!(param_mode, ParamMode::Symbolic(_)))
+        .map(|closure| {
+            closure
+                .fields
+                .iter()
+                .enumerate()
+                .map(|(field, capture)| {
+                    refine(
+                        module,
+                        &capture.ty,
+                        Capability::input(function.callable, 0, vec![member_index(field)]),
+                    )
+                })
+                .collect::<Vec<_>>()
+        });
+    let capture_caps = symbolic_captures
+        .as_ref()
+        .or_else(|| closure_id.and_then(|id| closure_capture_caps.get(id)))
         .map_or(&[][..], Vec::as_slice);
     let residency_blocks: HashSet<BlockId> = if collect_outgoing {
         analysis
@@ -1111,16 +1208,12 @@ fn capability_states(
     let mut outgoing = HashMap::new();
     let mut return_caps = BTreeMap::new();
     let mut closure_makes: BTreeMap<ClosureId, Vec<Capability>> = BTreeMap::new();
-    let mut value_closures: HashMap<ValueId, ClosureId> = HashMap::new();
     let mut pending = BTreeSet::from([function.entry]);
     while let Some(id) = pending.pop_first() {
         let block = blocks[&id];
         let mut state = incoming[&id].clone();
         for operation in block.operations() {
             if let SemOpKind::ClosureMake { closure, fields } = &operation.kind {
-                if let Some(result) = operation.results.first() {
-                    value_closures.insert(result.id, *closure);
-                }
                 let field_caps: Vec<_> = fields
                     .iter()
                     .map(|field| {
@@ -1152,7 +1245,6 @@ fn capability_states(
                 operation,
                 &mut state,
                 &mut value_caps,
-                &mut value_closures,
                 factory_returns,
             );
         }
@@ -1238,9 +1330,6 @@ fn capability_states(
                                 &value,
                             );
                         }
-                        if let Some(&closure_id) = value_closures.get(&op_res.id) {
-                            value_closures.insert(target_arg.value, closure_id);
-                        }
                     }
                 }
             }
@@ -1266,9 +1355,6 @@ fn capability_states(
                         OwnerRoot::Value(target.value),
                         &value,
                     );
-                }
-                if let Some(&closure_id) = value_closures.get(&source.value) {
-                    value_closures.insert(target.value, closure_id);
                 }
                 if let Ok(leaves) = analysis.place_plan().transfer(source.value, target.value) {
                     let next = next_places.get_or_insert_with(|| state.clone());
@@ -1315,22 +1401,28 @@ fn call_result_capability(
     factory_returns: &HashMap<CallableId, Capability>,
     terminator: &SemTerminator,
 ) -> Option<(ValueId, Capability)> {
+    let unknown_environment = Capability::default();
     let (targets, environment, args, result) = match terminator {
         SemTerminator::Call {
             callee,
             args,
             result: CallResult::Value(result),
             ..
-        } => (std::slice::from_ref(callee), None, args, result),
+        } => (Some(std::slice::from_ref(callee)), None, args, result),
         SemTerminator::IndirectCall {
             targets,
             callee,
             args,
             result: CallResult::Value(result),
             ..
-        } if !targets.may_be_unknown && !targets.known.is_empty() => (
-            targets.known.as_slice(),
-            Some(callee.operand.value),
+        } => (
+            (!targets.may_be_unknown && !targets.known.is_empty())
+                .then_some(targets.known.as_slice()),
+            Some(
+                value_caps
+                    .get(&callee.operand.value)
+                    .unwrap_or(&unknown_environment),
+            ),
             args,
             result,
         ),
@@ -1339,7 +1431,37 @@ fn call_result_capability(
     if !result.ty.contains_generator() {
         return None;
     }
-    let capability = targets.iter().map(|&target| {
+    let arguments: Vec<_> = args
+        .iter()
+        .map(|arg| {
+            value_caps
+                .get(&arg.operand.value)
+                .cloned()
+                .unwrap_or_default()
+        })
+        .collect();
+    let cap = if let Some(targets) = targets {
+        join_call_returns(
+            module,
+            factory_returns,
+            targets.iter().copied(),
+            environment,
+            &arguments,
+        )
+    } else {
+        environment?.call_return(module, factory_returns, &arguments)
+    };
+    Some((result.id, refine(module, &result.ty, cap)))
+}
+
+fn join_call_returns(
+    module: &SemModule,
+    factory_returns: &HashMap<CallableId, Capability>,
+    targets: impl Iterator<Item = CallableId>,
+    environment: Option<&Capability>,
+    arguments: &[Capability],
+) -> Capability {
+    let capability = targets.map(|target| {
         let Some(summary) = factory_returns.get(&target) else {
             return Capability::default();
         };
@@ -1348,37 +1470,35 @@ fn call_result_capability(
                 matches!(callable.instance, crate::CallableInstance::Closure(_))
             })
         });
-        let arguments: Vec<_> = receiver
-            .into_iter()
-            .chain(args.iter().map(|arg| arg.operand.value))
-            .map(|value| value_caps.get(&value).cloned().unwrap_or_default())
-            .collect();
-        summary.instantiate(target, &arguments)
+        if let Some(receiver) = receiver {
+            let with_receiver = std::iter::once(receiver)
+                .chain(arguments)
+                .cloned()
+                .collect::<Vec<_>>();
+            summary.instantiate(target, &with_receiver)
+        } else {
+            summary.instantiate(target, arguments)
+        }
     });
-    let combined = capability.reduce(|mut combined, next| {
-        combined.join(&next);
-        combined
-    })?;
-    Some((result.id, combined))
+    capability
+        .reduce(|mut combined, next| {
+            combined.join(&next);
+            combined
+        })
+        .unwrap_or_default()
 }
 
 fn task_spawn_capability(
-    closures_by_id: &HashMap<ClosureId, &SemClosure>,
-    callable: ValueId,
+    module: &SemModule,
     mut cap: Capability,
-    value_closures: &HashMap<ValueId, ClosureId>,
     factory_returns: &HashMap<CallableId, Capability>,
 ) -> Capability {
-    if let Some(closure_id) = value_closures.get(&callable) {
-        if let Some(closure) = closures_by_id.get(closure_id) {
-            for entry in &closure.entries {
-                if let Some(ret) = factory_returns.get(&entry.body) {
-                    cap.join(&ret.instantiate(entry.body, std::slice::from_ref(&cap)));
-                }
-            }
-        }
+    if matches!(&cap.callable, Some(CallableCapability::Targets(targets))
+        if targets.iter().any(|target| factory_returns.contains_key(target)))
+    {
+        cap.join(&cap.call_return(module, factory_returns, &[]));
     }
-    cap.without_members()
+    cap.without_structure()
 }
 
 #[expect(
@@ -1395,7 +1515,6 @@ fn apply_operation(
     operation: &SemOp,
     state: &mut State,
     value_caps: &mut HashMap<ValueId, Capability>,
-    value_closures: &mut HashMap<ValueId, ClosureId>,
     factory_returns: &HashMap<CallableId, Capability>,
 ) {
     let operand = |source: &Operand| {
@@ -1407,41 +1526,40 @@ fn apply_operation(
             PlaceBase::Value(source.value),
         )
     };
-    if let SemOpKind::Move { source }
-    | SemOpKind::CopyValue { source }
-    | SemOpKind::CallableCoerce { source, .. } = &operation.kind
-    {
-        if let (Some(&closure_id), Some(result)) =
-            (value_closures.get(&source.value), operation.results.first())
-        {
-            value_closures.insert(result.id, closure_id);
-        }
-    }
     let derived = match &operation.kind {
-        SemOpKind::FunctionMake { .. } => Capability::known(),
+        SemOpKind::FunctionMake { callable } => Capability {
+            callable: Some(CallableCapability::Targets(BTreeSet::from([*callable]))),
+            ..Capability::known()
+        },
         SemOpKind::Move { source }
         | SemOpKind::CopyValue { source }
         | SemOpKind::Fork { source }
         | SemOpKind::CallableCoerce { source, .. }
         | SemOpKind::GeneratorCoerce { source }
         | SemOpKind::BeginBorrow { owner: source } => operand(source),
-        SemOpKind::DynMake { value: source, .. } => operand(source).without_members(),
-        SemOpKind::TaskSpawn { callable, .. } => task_spawn_capability(
-            closures_by_id,
-            callable.value,
-            operand(callable),
-            value_closures,
-            factory_returns,
-        ),
-        SemOpKind::ClosureMake { fields, .. }
-        | SemOpKind::AggregateMake { fields, .. }
+        SemOpKind::DynMake { value: source, .. } => operand(source).without_structure(),
+        SemOpKind::TaskSpawn { callable, .. } => {
+            task_spawn_capability(module, operand(callable), factory_returns)
+        }
+        SemOpKind::ClosureMake { closure, fields } => {
+            let mut cap = Capability::aggregate(fields.iter().map(operand).collect());
+            cap.callable = Some(CallableCapability::Targets(
+                closures_by_id[closure]
+                    .entries
+                    .iter()
+                    .map(|entry| entry.body)
+                    .collect(),
+            ));
+            cap
+        }
+        SemOpKind::AggregateMake { fields, .. }
         | SemOpKind::ArrayMake { fields }
         | SemOpKind::VariantMake { fields, .. }
         | SemOpKind::TupleMake { elements: fields } => {
             Capability::aggregate(fields.iter().map(operand).collect())
         }
         SemOpKind::GeneratorMake { callable, closure } => {
-            let mut value = operand(callable).without_members();
+            let mut value = operand(callable).without_structure();
             value.generators.insert(*closure);
             value
         }

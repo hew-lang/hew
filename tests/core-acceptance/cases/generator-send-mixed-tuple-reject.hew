@@ -17,4 +17,9 @@ fn main() {
     let nested_good: Generator<i64, ()> = gen { yield 1; };
     let ((_, nested_r), _) = choose(true, ((nested_good, Rc.new(2)), Rc.new(3)));
     require_send(nested_r);
+
+    let closure_good: Generator<i64, ()> = gen { yield 1; };
+    let wrap = move || (closure_good, Rc.new(2));
+    let pair = wrap();
+    require_send(pair.1);
 }

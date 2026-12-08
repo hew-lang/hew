@@ -1,0 +1,9 @@
+[[case]]
+id = "generator-send-callable-return"
+intent = "Send bounds follow the return of direct and tupled callable arguments, and a move closure's generator field keeps its own Send proof."
+source = "cases/generator-send-callable-return.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+[case.expected]
+stdout = ""
+exit = 0

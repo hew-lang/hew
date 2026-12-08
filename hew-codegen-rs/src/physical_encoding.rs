@@ -105,11 +105,11 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .llvm_ctx("initialize checked encoding status")?;
         values.push(status.into());
         let foreign_result = if allocating {
-            let storage = self.storage(destination)?;
+            let layout = self.slot_layout(destination)?;
             Some(ForeignResult {
                 destination: self.slots[destination.0 as usize],
-                storage: llvm_type(self.ctx, &storage.layout.repr)?,
-                align: storage.layout.align,
+                storage: llvm_type(self.ctx, &layout.repr)?,
+                align: layout.align,
             })
         } else {
             None
@@ -185,7 +185,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .collect::<Vec<_>>();
         let return_type = result
             .filter(|_| !in_place)
-            .map(|id| llvm_type(self.ctx, &self.storage(id)?.layout.repr))
+            .map(|id| llvm_type(self.ctx, &self.slot_layout(id)?.repr))
             .transpose()?;
         // A runtime entry that answers a question returns a C truth of its own
         // width; the row says which, and the result lands in the language's
@@ -236,8 +236,8 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     } else {
                         value.into_int_value()
                     };
-                    let bool_ty = llvm_type(self.ctx, &self.storage(destination)?.layout.repr)?
-                        .into_int_type();
+                    let bool_ty =
+                        llvm_type(self.ctx, &self.slot_layout(destination)?.repr)?.into_int_type();
                     self.builder
                         .build_int_z_extend(bit, bool_ty, "runtime.bool")
                         .llvm_ctx("store a runtime Boolean")?
@@ -337,7 +337,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
     ) -> CodegenResult<()> {
         let destination = result
             .map(|id| {
-                let layout = &self.storage(id)?.layout;
+                let layout = self.slot_layout(id)?;
                 Ok::<_, CodegenError>(ForeignResult {
                     destination: self.slots[id.0 as usize],
                     storage: llvm_type(self.ctx, &layout.repr)?,

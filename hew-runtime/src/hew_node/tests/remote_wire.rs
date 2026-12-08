@@ -1376,7 +1376,8 @@ fn swim_dead_wakes_pending_remote_ask_with_partition() {
     // verdict (or a racing socket drop) finds nothing — assert the map is
     // empty for this connection and a repeat fan-out is a no-op.
     {
-        let map = reply_table()
+        let table = reply_table();
+        let map = table
             .pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);

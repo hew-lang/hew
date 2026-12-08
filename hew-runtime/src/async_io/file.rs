@@ -62,9 +62,13 @@ impl FileRequest {
         }
     }
 
-    fn run(self, #[cfg(windows)] cancellation: &FileCancellation) -> Result<IoValue, IoFailure> {
+    fn run(
+        self,
+        #[cfg(windows)] cancellation: &FileCancellation,
+        host_source: &mut Option<crate::shutdown::HostSource>,
+    ) -> Result<IoValue, IoFailure> {
         match self {
-            Self::Open(request, caller) => request.acquire(&caller),
+            Self::Open(request, caller) => request.acquire(&caller, host_source),
             Self::ReadFile(file, caller) => {
                 // SAFETY: the producer retains the caller's resource loan.
                 let file = unsafe { file.as_ref() }
@@ -189,10 +193,12 @@ unsafe extern "C" fn run_file_job(context: *mut c_void) {
         request.discard();
         return;
     }
+    let mut host_source = None;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         request.run(
             #[cfg(windows)]
             &operation.file_cancel,
+            &mut host_source,
         )
     }))
     .unwrap_or_else(|_| {
@@ -203,6 +209,7 @@ unsafe extern "C" fn run_file_job(context: *mut c_void) {
     });
     crate::blocking_pool::job_finishing();
     operation.complete(result);
+    drop(host_source);
 }
 
 #[allow(

@@ -42,8 +42,8 @@ mod native {
         conflicts: AtomicU64,
     }
 
-    fn registry_opt() -> Option<&'static ShardedRegistry> {
-        rt_current_opt().map(|rt| &rt.registry)
+    fn registry_opt() -> Option<crate::runtime::RuntimeSubRef<ShardedRegistry>> {
+        rt_current_opt().map(|rt| rt.project(|r| &r.registry))
     }
 
     impl ShardedRegistry {
@@ -95,14 +95,12 @@ mod native {
             return -1;
         };
         let key = key.to_owned();
-        let shard = rt_current().registry.shard_for(&key);
+        let rt = rt_current();
+        let shard = rt.registry.shard_for(&key);
         let mut reg = shard.write_or_recover();
         if reg.0.contains_key(&key) {
             if crate::observe::observe_hot_tier_enabled() {
-                rt_current()
-                    .registry
-                    .conflicts
-                    .fetch_add(1, Ordering::Relaxed);
+                rt.registry.conflicts.fetch_add(1, Ordering::Relaxed);
             }
             return -1;
         }
@@ -156,7 +154,8 @@ mod native {
         else {
             return -1;
         };
-        let shard = rt_current().registry.shard_for(key);
+        let rt = rt_current();
+        let shard = rt.registry.shard_for(key);
         let mut reg = shard.write_or_recover();
         if reg.0.remove(key).is_some() {
             0

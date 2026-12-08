@@ -1137,7 +1137,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     .build_load(element_ty, output, "vector.pop.value")
                     .llvm_ctx("load transferred vector element")?;
                 let tuple_ty =
-                    llvm_type(self.ctx, &self.storage(result)?.layout.repr)?.into_struct_type();
+                    llvm_type(self.ctx, &self.slot_layout(result)?.repr)?.into_struct_type();
                 let pair = self
                     .builder
                     .build_insert_value(tuple_ty.const_zero(), vector, 0, "vector.pop.receiver")
@@ -1172,7 +1172,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         receiver: StorageId,
         value: BasicValueEnum<'ctx>,
     ) -> CodegenResult<()> {
-        let pair_ty = llvm_type(self.ctx, &self.storage(result)?.layout.repr)?.into_struct_type();
+        let pair_ty = llvm_type(self.ctx, &self.slot_layout(result)?.repr)?.into_struct_type();
         let pair = self
             .builder
             .build_insert_value(

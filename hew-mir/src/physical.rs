@@ -116,6 +116,10 @@ use hew_types::{
 mod types;
 pub use types::*;
 
+#[path = "physical_target.rs"]
+mod target;
+pub use target::*;
+
 #[path = "physical_debug_names.rs"]
 pub mod debug_names;
 

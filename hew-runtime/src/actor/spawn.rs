@@ -308,7 +308,7 @@ unsafe fn finalize_spawned_actor(raw: *mut HewActor, identity: SpawnIdentity) ->
             // The lease is fresh, so this registration is its first.
             let token = publication
                 .register_actor(
-                    actors,
+                    &actors,
                     identity.reservation,
                     identity.id,
                     (*raw).native_completion().cloned(),

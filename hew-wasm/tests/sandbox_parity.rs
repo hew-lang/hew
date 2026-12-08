@@ -2,9 +2,9 @@
 #[path = "support/parity_runner.rs"]
 mod parity_runner;
 
+#[cfg(unix)]
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-#[cfg(unix)]
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::process::Output;

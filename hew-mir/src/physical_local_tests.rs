@@ -58,8 +58,9 @@ fn unexpanded_local_and_zero_sized_storage_each_have_one_content_cell() {
         assert_eq!(partition.leaves.len(), 1);
         assert_eq!(partition.leaves[0].storage, local.id);
         if matches!(case, Case::ZeroSized) {
-            assert_eq!(local.layout.size, 0);
+            let local_ty = local.ty.clone();
             assert!(partition.leaves[0].recipe.destroy.is_none());
+            assert_eq!(module.layout(&local_ty).unwrap().size, 0);
         }
     }
 }

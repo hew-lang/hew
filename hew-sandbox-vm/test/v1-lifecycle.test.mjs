@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runBytecode } from "../dist/interpreter/index.js";
 import { admitPackage } from "../dist/interpreter/v1/validate.js";
@@ -55,7 +56,7 @@ function outputBody(id, name, stringIndex) {
 function lifecyclePackage(request) {
   return {
     schema_version: "hew.sandbox.bytecode.v1",
-    hew_version: "0.11.4",
+    hew_version: "0.12.1",
     compiler_version: "lifecycle-test",
     profile: "sandbox-vm-export",
     entry: { function: 0, exit: "unit" },
@@ -268,4 +269,71 @@ test("periodic descriptors require a positive interval and zero-argument body", 
   handler.every_ns = 1_000_000;
   handler.params = 1;
   assert.equal(admitPackage(bytecode)?.code, "sandbox.package.invalid_periodic");
+});
+
+function crashActionFixture() {
+  return JSON.parse(
+    readFileSync(
+      new URL(
+        "../fixtures/27-actor-crash-action/bytecode.json",
+        import.meta.url,
+      ),
+      "utf8",
+    ),
+  );
+}
+
+test("legacy v1 crash hooks execute without CrashAction runtime roles", async () => {
+  const pkg = crashActionFixture();
+  const actor = pkg.actors.find((actor) => actor.name === "Worker");
+  assert.ok(actor && actor.crash_action != null);
+  const shape = pkg.variants[actor.crash_action];
+  for (const tags of [{}, undefined]) {
+    if (tags === undefined) delete shape.runtime_tags;
+    else shape.runtime_tags = tags;
+    const trace = await runBytecode(pkg);
+    assert.equal(trace.result, "ok");
+    assert.deepEqual(trace.final_state.stdout, ["killed\n"]);
+    assert.deepEqual(shape.runtime_tags, tags);
+  }
+});
+
+test("CrashAction resolution follows RuntimeVariantRole across permuted tags and renamed cases", async () => {
+  const template = crashActionFixture();
+  const workerActor = template.actors.find((actor) => actor.name === "Worker");
+  assert.ok(workerActor && workerActor.crash_action != null && workerActor.crash != null);
+
+  const runWithVariant = async (selectedRole) => {
+    const pkg = structuredClone(template);
+    const shape = pkg.variants[workerActor.crash_action];
+    // Permute declaration order to [GiveUp, Escalate, Restart] with hostile
+    // decoy `.name` values so any name-based or positional lookup fails.
+    shape.cases = [
+      { fields: [], name: "Restart" },
+      { fields: [], name: "GiveUp" },
+      { fields: [], name: "Escalate" },
+    ];
+    shape.runtime_tags = {
+      CrashActionGiveUp: 0,
+      CrashActionEscalate: 1,
+      CrashActionRestart: 2,
+    };
+    const hook = pkg.functions.find((fn) => fn.id === workerActor.crash);
+    const makeOp = hook.blocks
+      .flatMap((b) => b.ops)
+      .find((op) => op.op === "variant.make" && op.shape === workerActor.crash_action);
+    assert.ok(makeOp, "Worker crash hook must construct a CrashAction variant");
+    makeOp.variant = shape.runtime_tags[selectedRole];
+    return runBytecode(pkg);
+  };
+
+  // Tag 0 with decoy case name "Restart" resolves via runtime_tags to GiveUp -> kills worker.
+  const killed = await runWithVariant("CrashActionGiveUp");
+  assert.equal(killed.result, "ok");
+  assert.deepEqual(killed.final_state.stdout, ["killed\n"]);
+
+  // Tag 2 with decoy case name "Escalate" resolves via runtime_tags to Restart -> restarts worker.
+  const restarted = await runWithVariant("CrashActionRestart");
+  assert.equal(restarted.result, "ok");
+  assert.deepEqual(restarted.final_state.stdout, ["unexpected\n"]);
 });

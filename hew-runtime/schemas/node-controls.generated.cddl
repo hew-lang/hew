@@ -44,6 +44,11 @@ monitor-down = {
     6 => (cleanup-fault) / nil, ; close_fault
 }
 
+monitor-down-with-fault = {
+    1 => monitor-down, ; down
+    2 => (-2147483648..2147483647) / nil, ; fault_code
+}
+
 registry-gossip = {
     1 => 0..255, ; op
     2 => tstr, ; name

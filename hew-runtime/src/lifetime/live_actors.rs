@@ -850,7 +850,7 @@ impl Drop for LiveActors {
 }
 
 #[inline]
-fn current() -> Option<&'static LiveActors> {
+fn current() -> Option<crate::platform::executor::RuntimeSubRef<LiveActors>> {
     crate::platform::executor::current_live_actors_opt()
 }
 
@@ -903,12 +903,12 @@ pub(crate) fn shares_identity_slot_for_test(left: HewLocalPidId, right: HewLocal
 
 #[cfg(test)]
 pub(crate) fn actor_count_for_test() -> usize {
-    current().map_or(0, LiveActors::live_count)
+    current().map_or(0, |a| a.live_count())
 }
 
 #[cfg(test)]
 pub(crate) fn identity_counts_for_test() -> (usize, usize) {
-    current().map_or((0, 0), LiveActors::counts)
+    current().map_or((0, 0), |a| a.counts())
 }
 
 /// Remove an actor from the live tracking map.
@@ -993,20 +993,26 @@ pub(crate) fn swap_slot_under_registry_lock(
     actor: &HewActor,
     slot: &AtomicPtr<c_void>,
 ) -> *mut c_void {
-    if let Some((identity, _)) = current().and_then(|actors| actors.token_slot(actor.local_pid_id))
-    {
-        if identity.acquire_writer() {
-            let prev = slot.swap(ptr::null_mut(), Ordering::AcqRel);
-            identity.release_writer_keep_live();
-            return prev;
+    if let Some(actors) = current() {
+        if let Some((identity, _)) = actors.token_slot(actor.local_pid_id) {
+            if identity.acquire_writer() {
+                let prev = slot.swap(ptr::null_mut(), Ordering::AcqRel);
+                identity.release_writer_keep_live();
+                return prev;
+            }
         }
     }
     slot.swap(ptr::null_mut(), Ordering::AcqRel)
 }
 
 #[inline]
-fn lease_live(actor_id: u64) -> Option<(*mut HewActor, SlotLeaseGuard<'static>)> {
-    current()?.id_slot(actor_id)?.lease_live(actor_id)
+fn with_leased_live<R>(
+    actor_id: u64,
+    f: impl FnOnce(*mut HewActor, SlotLeaseGuard<'_>) -> R,
+) -> Option<R> {
+    let actors = current()?;
+    let (actor, guard) = actors.id_slot(actor_id)?.lease_live(actor_id)?;
+    Some(f(actor, guard))
 }
 
 /// Check whether an actor ID still maps to the expected live actor pointer.
@@ -1015,15 +1021,16 @@ pub(crate) fn with_live_actor_by_id<R>(
     expected: *mut HewActor,
     f: impl FnOnce(&HewActor) -> R,
 ) -> Option<R> {
-    let (actor, _guard) = lease_live(actor_id)?;
-    // SAFETY: `_guard` holds the slot lease across `f`.
-    (actor == expected).then(|| f(unsafe { &*expected }))
+    with_leased_live(actor_id, |actor, _guard| {
+        // SAFETY: `_guard` holds the slot lease across `f`.
+        (actor == expected).then(|| f(unsafe { &*expected }))
+    })?
 }
 
 /// Look up an actor by ID and return a copy of its raw pointer if live.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn get_actor_ptr_by_id(actor_id: u64) -> Option<*mut HewActor> {
-    lease_live(actor_id).map(|(actor, _guard)| actor)
+    with_leased_live(actor_id, |actor, _guard| actor)
 }
 
 // ── Allocation lifetime word (`HewActor::send_pin_count`) ────────────────
@@ -1239,7 +1246,7 @@ fn pin_leased((actor, guard): (*mut HewActor, SlotLeaseGuard<'_>)) -> ActorPin {
 /// Pin the live actor `actor_id` names.
 #[inline]
 pub(crate) fn pin_actor_by_id(actor_id: u64) -> Option<ActorPin> {
-    lease_live(actor_id).map(pin_leased)
+    with_leased_live(actor_id, |actor, guard| pin_leased((actor, guard)))
 }
 
 /// Pin the live actor a direct token names.
@@ -1420,7 +1427,7 @@ pub(crate) fn wake_capacity_waits() {
 /// runtime. Spawn registers and tracks an identity under one publication
 /// lease, so an untracked registry holds no unretired route.
 pub(crate) fn assert_current_actor_routes_retired() {
-    let live = current().map_or(0, LiveActors::live_count);
+    let live = current().map_or(0, |a| a.live_count());
     assert_eq!(live, 0, "live actor routes survived actor cleanup");
 }
 
@@ -1960,7 +1967,7 @@ mod tests {
                 .collect(),
         );
         let start = Arc::new(Barrier::new(THREADS + 1));
-        let rt = std::ptr::from_ref(crate::runtime::rt_current()) as usize;
+        let rt = std::ptr::from_ref(&*crate::runtime::rt_current()) as usize;
 
         let workers: Vec<_> = (0..THREADS)
             .map(|tid| {

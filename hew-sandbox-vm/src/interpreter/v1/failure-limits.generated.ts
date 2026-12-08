@@ -25,3 +25,113 @@ export const HEW_TRAP_CODES = {
 
 export type HewTrapKindName = keyof typeof HEW_TRAP_CODES;
 export type HewTrapCode = (typeof HEW_TRAP_CODES)[HewTrapKindName];
+
+export type HewCrashKindRole =
+  | "CrashKindFault"
+  | "CrashKindHeapExceeded"
+  | "CrashKindPartitionDetected"
+  | "CrashKindHandlerFailed"
+  | "CrashKindTimerOverdue"
+  | "CrashKindStackOverflow"
+  | "CrashKindWaitCycle";
+
+export interface HewFailureKindMeta {
+  readonly name: HewTrapKindName;
+  readonly crashKind: HewCrashKindRole;
+  readonly trapTag: number;
+}
+
+export const HEW_FAILURE_KIND_BY_CODE: Readonly<
+  Record<number, HewFailureKindMeta>
+> = {
+  200: {
+    name: "HeapExceeded",
+    crashKind: "CrashKindHeapExceeded",
+    trapTag: 0,
+  },
+  201: {
+    name: "IntegerOverflow",
+    crashKind: "CrashKindFault",
+    trapTag: 1,
+  },
+  202: {
+    name: "DivideByZero",
+    crashKind: "CrashKindFault",
+    trapTag: 2,
+  },
+  203: {
+    name: "SignedMinDivNegOne",
+    crashKind: "CrashKindFault",
+    trapTag: 3,
+  },
+  204: {
+    name: "ShiftOutOfRange",
+    crashKind: "CrashKindFault",
+    trapTag: 4,
+  },
+  205: {
+    name: "IndexOutOfBounds",
+    crashKind: "CrashKindFault",
+    trapTag: 5,
+  },
+  206: {
+    name: "ActorSendFailed",
+    crashKind: "CrashKindFault",
+    trapTag: 6,
+  },
+  207: {
+    name: "MachineDispatchUnreachable",
+    crashKind: "CrashKindFault",
+    trapTag: 7,
+  },
+  208: {
+    name: "ExhaustivenessFallthrough",
+    crashKind: "CrashKindFault",
+    trapTag: 8,
+  },
+  209: {
+    name: "ModuleInitRegexFailed",
+    crashKind: "CrashKindFault",
+    trapTag: 9,
+  },
+  210: {
+    name: "WireDecodeFailed",
+    crashKind: "CrashKindFault",
+    trapTag: 10,
+  },
+  211: {
+    name: "JoinBranchFailed",
+    crashKind: "CrashKindFault",
+    trapTag: 11,
+  },
+  212: {
+    name: "UserPanic",
+    crashKind: "CrashKindFault",
+    trapTag: 12,
+  },
+  213: {
+    name: "ActorUnhandledFailure",
+    crashKind: "CrashKindHandlerFailed",
+    trapTag: 13,
+  },
+  214: {
+    name: "ActorTimerOverdue",
+    crashKind: "CrashKindTimerOverdue",
+    trapTag: 14,
+  },
+  215: {
+    name: "StackOverflow",
+    crashKind: "CrashKindStackOverflow",
+    trapTag: 15,
+  },
+  216: {
+    name: "Failed",
+    crashKind: "CrashKindFault",
+    trapTag: 16,
+  },
+  217: {
+    name: "ActorWaitCycle",
+    crashKind: "CrashKindWaitCycle",
+    trapTag: 17,
+  },
+};

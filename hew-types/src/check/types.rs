@@ -415,6 +415,12 @@ pub enum RaceOperandKind {
 /// Result of type-checking a program.
 #[derive(Debug, Clone, Default)]
 pub struct TypeCheckOutput {
+    /// Language pointer width (`isize`/`usize`) used when checking this program.
+    ///
+    /// Recorded directly by the checker so downstream stages (such as HIR
+    /// constant folding) use the exact width the checker validated rather than
+    /// re-deriving a width from a target architecture.
+    pub pointer_width: crate::PointerWidth,
     /// Explicit C entry points and declared value layouts in this compilation.
     pub c_abi: crate::c_abi::SourceCAbi,
     /// File discriminators for the exact normalized graph admitted by this check.
@@ -4596,8 +4602,13 @@ pub struct Checker {
     /// call sites where `Self` is substituted by a concrete type.
     pub(super) current_trait_for_self_projection: Option<crate::DefId>,
     pub(super) associated_schema_parameters: super::AssociatedTypeSchemas,
-    /// Whether warnings for WASM-only builds should be emitted.
+    /// Whether WASM32 capability gates (diagnostics and rejections) are enabled.
+    ///
+    /// Independent of [`Self::pointer_width`]: `wasm_target` governs only
+    /// wasm32 capability gates, not the width of `isize`/`usize`.
     pub(super) wasm_target: bool,
+    /// Language pointer width governing `isize` and `usize`.
+    pub(super) pointer_width: crate::PointerWidth,
     /// Whether the program under check is a synthetic `hew eval` REPL fragment.
     ///
     /// When `true`, the whole-program completeness lints (`DeadCode`,
@@ -5129,6 +5140,7 @@ impl Checker {
             current_trait_for_self_projection: None,
             associated_schema_parameters: super::AssociatedTypeSchemas::default(),
             wasm_target: false,
+            pointer_width: crate::PointerWidth::Bits64,
             repl_fragment: false,
             is_stdlib_source: false,
             in_stdlib_registration: false,
@@ -5170,9 +5182,22 @@ impl Checker {
         }
     }
 
-    /// Enable WASM32-specific validation and warnings.
+    /// Enable WASM32 capability gates (validation errors and warnings).
+    ///
+    /// This controls capability gates only; call [`Self::set_pointer_width`]
+    /// to select the width of `isize` and `usize`.
     pub fn enable_wasm_target(&mut self) {
         self.wasm_target = true;
+    }
+
+    /// Set the language pointer width governing `isize` and `usize`.
+    ///
+    /// Controls integer range checks, literal fitting, constant evaluation,
+    /// and numeric width casts for `isize`/`usize`. Independent of
+    /// [`Self::enable_wasm_target`], which governs only wasm32 capability
+    /// gates.
+    pub fn set_pointer_width(&mut self, width: crate::PointerWidth) {
+        self.pointer_width = width;
     }
 
     /// Override the per-lint reporting levels for the semantic lint sweep.
@@ -5197,24 +5222,16 @@ impl Checker {
         self.lint_sources = sources;
     }
 
-    /// Target pointer width in bits: 32 on `wasm32`, 64 on every native target.
+    /// Language pointer width in bits (`32` or `64`), as configured via
+    /// [`Self::set_pointer_width`].
     ///
-    /// Derived from the target the compile was invoked with (`wasm_target` is
-    /// set from `FrontendOptions::enable_wasm_target` = `--target wasm32`), NOT
-    /// from a host `cfg!(target_pointer_width)` — so `isize`/`usize`
-    /// classification and literal-fit ranges stay correct when cross-compiling.
-    /// `TargetArch` has only one 32-bit variant (`Wasm32`); the remaining native
-    /// variants are all 64-bit, so the wasm flag is a faithful pointer-width
-    /// proxy for the checker. Used by the integer-classification helpers
-    /// (`integer_type_info` / `integer_type_range` / `integer_fits_type` /
-    /// `common_integer_type`).
+    /// Derived from the compilation session's target rather than host
+    /// `cfg!(target_pointer_width)` or `wasm_target`, keeping `isize`/`usize`
+    /// classification, literal-fit ranges, and constant evaluation consistent
+    /// across cross-compilation and the 64-bit browser VM.
     #[must_use]
     pub(super) fn pointer_width(&self) -> u8 {
-        if self.wasm_target {
-            32
-        } else {
-            64
-        }
+        self.pointer_width.bits()
     }
 
     /// Mark the program under check as a synthetic `hew eval` REPL fragment,

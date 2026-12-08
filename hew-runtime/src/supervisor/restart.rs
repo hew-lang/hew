@@ -798,7 +798,7 @@ unsafe fn decide_child_failure(
     match native_action {
         // The hook chose termination over recovery. Deliberate, but not a
         // recovery: nothing restarts this child, so the slot is spent.
-        Some(CRASH_ACTION_KILL) => {
+        Some(CRASH_ACTION_GIVE_UP) => {
             mark_child_spec_spent(sup, spec_identity);
             return FaultRuling::Unrecovered;
         }

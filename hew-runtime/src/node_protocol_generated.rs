@@ -442,6 +442,68 @@ impl MonitorDown {
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MonitorDownWithFault {
+    pub(crate) down: MonitorDown,
+    pub(crate) fault_code: Option<i32>,
+}
+impl MonitorDownWithFault {
+    pub(crate) fn encode(&self, format: Format) -> Vec<u8> {
+        let mut sink = Sink::new(format);
+        self.write(&mut sink);
+        sink.finish()
+    }
+    pub(crate) fn decode(format: Format, bytes: &[u8]) -> Result<Self, DecodeError> {
+        let mut source = Source::new(format, bytes)?.reject_unknown_fields();
+        Self::read(&mut source)
+    }
+    const MEMBERS: &'static [Member<'static>] =
+        &[Member::new("down", 1, 0), Member::new("fault_code", 2, 0)];
+    fn write(&self, sink: &mut Sink<'_>) {
+        sink.record_begin(Table::new(Self::MEMBERS, true));
+        sink.field(0);
+        let value = &self.down;
+        (value).write(sink);
+        sink.field(1);
+        let value = &self.fault_code;
+        match value {
+            Some(value) => {
+                sink.i64(i64::from(*value));
+            }
+            None => sink.null(),
+        }
+        sink.record_end();
+    }
+    fn read(source: &mut Source<'_>) -> Result<Self, DecodeError> {
+        source.record_begin(Table::new(Self::MEMBERS, true))?;
+        let mut down = None;
+        let mut fault_code = None;
+        while let Some(index) = source.record_next()? {
+            match index {
+                0 => {
+                    down = Some(MonitorDown::read(source)?);
+                }
+                1 => {
+                    fault_code = Some(if source.is_null()? {
+                        None
+                    } else {
+                        Some(
+                            i32::try_from(
+                                source.read_i64(i64::from(i32::MIN), i64::from(i32::MAX))?,
+                            )
+                            .expect("checked integer width"),
+                        )
+                    });
+                }
+                _ => unreachable!("checked record index"),
+            }
+        }
+        Ok(Self {
+            down: down.expect("checked required field"),
+            fault_code: fault_code.expect("checked required field"),
+        })
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RegistryGossip {
     pub(crate) op: u8,
     pub(crate) name: String,

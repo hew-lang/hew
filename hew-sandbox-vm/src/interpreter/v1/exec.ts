@@ -61,7 +61,12 @@ import type {
   VariantShape,
   RuntimeVariantRole,
 } from "./package.js";
-import { runtimeTag, staticOperations } from "./package.js";
+import {
+  CRASH_ACTION_ROLE_BY_LEGACY_NAME,
+  runtimeTag,
+  staticOperations,
+  type CrashActionRole,
+} from "./package.js";
 import { StructuralRenderer } from "./structural.js";
 import { timestampBinary } from "./timestamp.js";
 import {
@@ -78,6 +83,10 @@ import { Mt19937 } from "./mt19937.js";
 import {
   FAILURE_TEXT_LIMIT,
   FAILURE_TRUNCATED_SUFFIX,
+  HEW_FAILURE_KIND_BY_CODE,
+  HEW_TRAP_CODES,
+  type HewCrashKindRole as CrashKindRole,
+  type HewTrapCode,
 } from "./failure-limits.generated.js";
 import {
   ShimFault,
@@ -254,14 +263,7 @@ interface ActorMessage {
   ): void;
 }
 
-type CrashKindRole =
-  | "CrashKindFault"
-  | "CrashKindHeapExceeded"
-  | "CrashKindPartitionDetected"
-  | "CrashKindHandlerFailed"
-  | "CrashKindTimerOverdue"
-  | "CrashKindStackOverflow"
-  | "CrashKindWaitCycle";
+const CRASH_ACTION_ROLES = Object.values(CRASH_ACTION_ROLE_BY_LEGACY_NAME);
 
 type NotificationTargetPayload =
   | { kind: "local"; serial: bigint }
@@ -5976,9 +5978,7 @@ class ExecutorV1 {
       faultCrashKindRole(origin),
     );
     const trap = variant(someType(trapType));
-    const trapTag = this.pkg.variants[trap.shape]!.cases.findIndex(
-      (item) => item.name === reason,
-    );
+    const trapTag = HEW_FAILURE_KIND_BY_CODE[code]?.trapTag ?? -1;
     const trapValue: VmValue | undefined =
       trapTag < 0
         ? undefined
@@ -7972,13 +7972,13 @@ class ExecutorV1 {
       actor_id: actor.id,
       message: this.faultText(fault),
     });
-    const finished = (asked: string) => {
+    const finished = (asked: CrashActionRole) => {
       // A requested end keeps its ruling: a fault that follows a request its
       // restart kind does not bring back leaves the role gone (D633(1)).
       const slot = this.slotOf({ kind: "actor", id: actor.id });
-      const action =
+      const action: CrashActionRole =
         slot && declinedByRequest(slot.owner.book[slot.child]!)
-          ? "GiveUp"
+          ? "CrashActionGiveUp"
           : asked;
       if (actor.drainingMailbox) {
         actor.mailboxDrained.push(() => finished(action));
@@ -8027,7 +8027,10 @@ class ExecutorV1 {
                   kind: "vacated",
                   target: { kind: "actor", id: actor.id },
                 });
-                if (action !== "Restart" && action !== "Escalate") {
+                if (
+                  action !== "CrashActionRestart" &&
+                  action !== "CrashActionEscalate"
+                ) {
                   // Publish the terminal ruling before waking admission
                   // waiters.
                   owner.spent.add(child);
@@ -8043,9 +8046,9 @@ class ExecutorV1 {
               for (const admit of actor.admission.splice(0)) admit();
               if (supervisor) {
                 const { owner, child } = supervisor;
-                if (action === "Restart")
+                if (action === "CrashActionRestart")
                   this.restartChild(owner, child, [debt]);
-                else if (action === "Escalate")
+                else if (action === "CrashActionEscalate")
                   this.escalateSupervisor(owner, [debt]);
               }
             });
@@ -8062,7 +8065,7 @@ class ExecutorV1 {
           throw new Error("crash hook lacks its crash payload descriptor");
         const info = this.crashInfo(type, fault, actor.budget);
         let cancelTimer: (() => void) | undefined;
-        const complete = (action: string) => {
+        const complete = (action: CrashActionRole) => {
           cancelTimer?.();
           actor.terminalHook = null;
           finished(action);
@@ -8074,7 +8077,11 @@ class ExecutorV1 {
           (value) => {
             const shape = this.pkg.variants[actor.layout.crash_action!];
             const action =
-              value.kind === "enum" ? shape?.cases[value.tag]?.name : undefined;
+              value.kind === "enum" && shape
+                ? CRASH_ACTION_ROLES.find(
+                    (role) => runtimeTag(shape, role) === value.tag,
+                  )
+                : undefined;
             if (!action)
               throw new Error("crash hook returned no declared action");
             complete(action);
@@ -8084,7 +8091,7 @@ class ExecutorV1 {
             fault = combineFaults(fault, hookFault)!;
             actor.crashing = fault;
             this.reportFault(fault);
-            complete("Restart");
+            complete("CrashActionRestart");
           },
         );
         actor.terminalHook = this.beginTurn(hook);
@@ -8105,7 +8112,7 @@ class ExecutorV1 {
         };
         if (stopNs <= 0) expire();
         else cancelTimer = this.scheduler.after(BigInt(stopNs), expire);
-      } else finished("Restart");
+      } else finished("CrashActionRestart");
     };
     this.drainMailbox(actor, this.faultText(fault), (cleanupFault) => {
       actor.closingFault = combineFaults(actor.closingFault, cleanupFault);
@@ -10288,43 +10295,36 @@ function combineFaults(
 
 function faultCrashKindRole(fault: Fault): CrashKindRole {
   const [code] = faultInfo(fault.primary ?? fault);
-  return code === 200
-    ? "CrashKindHeapExceeded"
-    : code === 214
-      ? "CrashKindTimerOverdue"
-      : code === 213
-        ? "CrashKindHandlerFailed"
-        : code === 215
-          ? "CrashKindStackOverflow"
-          : code === 217
-            ? "CrashKindWaitCycle"
-            : "CrashKindFault";
+  return HEW_FAILURE_KIND_BY_CODE[code]?.crashKind ?? "CrashKindFault";
 }
 
 function faultInfo(fault: Fault): [number, string] {
+  let code: HewTrapCode;
   if (fault.kind === "panic") {
-    if (fault.handlerFailed) return [213, "ActorUnhandledFailure"];
-    if (fault.timerOverdue) return [214, "ActorTimerOverdue"];
-    if (fault.waitCycle) return [217, "ActorWaitCycle"];
-    if (fault.actorSendFailed) return [206, "ActorSendFailed"];
-    if (fault.cancelled) return [-1, "Cancelled"];
-    if (fault.deadline) return [-2, "Deadline"];
-    return [212, "UserPanic"];
+    if (fault.handlerFailed) code = HEW_TRAP_CODES.ActorUnhandledFailure;
+    else if (fault.timerOverdue) code = HEW_TRAP_CODES.ActorTimerOverdue;
+    else if (fault.waitCycle) code = HEW_TRAP_CODES.ActorWaitCycle;
+    else if (fault.actorSendFailed) code = HEW_TRAP_CODES.ActorSendFailed;
+    else if (fault.cancelled) return [-1, "Cancelled"];
+    else if (fault.deadline) return [-2, "Deadline"];
+    else code = HEW_TRAP_CODES.UserPanic;
+  } else {
+    if (fault.trap === "actor_refused") return [-4, "Refused"];
+    code = TRAP_FAULT_CODES[fault.trap];
   }
-  return TRAP_FAULTS[fault.trap];
+  return [code, HEW_FAILURE_KIND_BY_CODE[code].name];
 }
 
-/// The native exit reason each package trap reports, as code and name.
-const TRAP_FAULTS = {
-  integer_overflow: [201, "IntegerOverflow"],
-  divide_by_zero: [202, "DivideByZero"],
-  signed_min_div_neg_one: [203, "SignedMinDivNegOne"],
-  shift_out_of_range: [204, "ShiftOutOfRange"],
-  vector_bounds: [205, "IndexOutOfBounds"],
-  actor_refused: [-4, "Refused"],
-  heap_exceeded: [200, "HeapExceeded"],
-  stack_overflow: [215, "StackOverflow"],
-} satisfies Record<TrapName, [number, string]>;
+/// Map bytecode trap instructions to their generated native failure codes.
+const TRAP_FAULT_CODES = {
+  integer_overflow: HEW_TRAP_CODES.IntegerOverflow,
+  divide_by_zero: HEW_TRAP_CODES.DivideByZero,
+  signed_min_div_neg_one: HEW_TRAP_CODES.SignedMinDivNegOne,
+  shift_out_of_range: HEW_TRAP_CODES.ShiftOutOfRange,
+  vector_bounds: HEW_TRAP_CODES.IndexOutOfBounds,
+  heap_exceeded: HEW_TRAP_CODES.HeapExceeded,
+  stack_overflow: HEW_TRAP_CODES.StackOverflow,
+} satisfies Record<Exclude<TrapName, "actor_refused">, HewTrapCode>;
 
 function faultApplicationMessage(fault: Fault): string | undefined {
   return fault.kind === "panic" &&

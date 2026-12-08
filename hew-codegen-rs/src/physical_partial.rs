@@ -49,8 +49,11 @@ pub(super) fn allocate_storage<'ctx>(
                     .into_pointer_value();
                 return addressing
                     .build_struct_gep(
-                        llvm_type(module.ctx, &signature.params[index].layout.repr)?
-                            .into_struct_type(),
+                        llvm_type(
+                            module.ctx,
+                            &module.layout(&signature.params[index].ty)?.repr,
+                        )?
+                        .into_struct_type(),
                         incoming,
                         field,
                         "actor.state.field",
@@ -82,7 +85,8 @@ pub(super) fn allocate_storage<'ctx>(
                         CodegenError::FailClosed("missing exclusive parameter address".into())
                     });
             }
-            let ty = llvm_type(module.ctx, &storage.layout.repr)?;
+            let layout = module.layout(&storage.ty)?;
+            let ty = llvm_type(module.ctx, &layout.repr)?;
             let name = format!("s{}", storage.id.0);
             let slot = super::coro::entry_storage(module.ctx, entry, ty, &name)?;
             slot.as_instruction()
@@ -91,7 +95,7 @@ pub(super) fn allocate_storage<'ctx>(
                         "physical storage allocation is not an instruction".into(),
                     )
                 })?
-                .set_alignment(storage.layout.align)
+                .set_alignment(layout.align)
                 .map_err(|error| CodegenError::FailClosed(error.to_string()))?;
             Ok(Some(slot))
         })
@@ -178,7 +182,7 @@ pub(super) fn allocate_flags<'ctx>(
                     {
                         continue;
                     }
-                    let layout = &function.storage[state.0 as usize].layout;
+                    let layout = module.layout(&function.storage[state.0 as usize].ty)?;
                     entry.insert(super::actor::state_field_initialized(
                         module.ctx,
                         addressing,
@@ -217,7 +221,7 @@ pub(super) fn allocate_flags<'ctx>(
                 module.ctx,
                 addressing,
                 slots[state.0 as usize],
-                &function.storage[state.0 as usize].layout,
+                module.layout(&function.storage[state.0 as usize].ty)?,
                 field,
             )?);
         }
@@ -450,7 +454,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             };
             self.set_place_initialized(leaf.storage, false)?;
             let value = self.load(leaf.storage, "aggregate.drop.value")?;
-            self.release_loaded(value, &self.storage(leaf.storage)?.layout, action)?;
+            self.release_loaded(value, self.slot_layout(leaf.storage)?, action)?;
             if let Some(next) = next {
                 self.builder
                     .build_unconditional_branch(next)

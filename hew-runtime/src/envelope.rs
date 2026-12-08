@@ -440,9 +440,8 @@ pub struct MonitorReqPayload {
 
 /// Bounded cross-node monitor DOWN control payload.
 ///
-/// Encoded as a definite CBOR map with keys 1 through 6. Sent from the node
-/// owning the monitored actor back to the watcher node when the target reaches
-/// a terminal state.
+/// Sent from the node owning the monitored actor back to the watcher node
+/// when the target reaches a terminal state.
 ///
 /// - `ref_id` echoes the watcher's monitor-registration id from the request, so
 ///   the watcher matches the DOWN to its `MonitorRef`.
@@ -460,6 +459,8 @@ pub struct MonitorDownPayload {
     pub end_reason: u8,
     /// `CrashKind` discriminant when `reason` is crashed, otherwise zero.
     pub crash_kind: i32,
+    /// Actor fault code when available from a peer supporting the extension.
+    pub fault_code: Option<i32>,
     /// Cleanup fault code and diagnostic, distinct from the actor end reason.
     pub close_fault: Option<(i32, String)>,
 }
@@ -1481,7 +1482,7 @@ pub fn decode_monitor_req_payload(bytes: &[u8]) -> Result<MonitorReqPayload, Mon
     })
 }
 
-/// Encode a bounded cross-node monitor DOWN payload.
+/// Encode a bounded cross-node monitor DOWN payload in the original wire format.
 ///
 /// # Errors
 ///
@@ -1491,8 +1492,15 @@ pub fn decode_monitor_req_payload(bytes: &[u8]) -> Result<MonitorReqPayload, Mon
 pub fn encode_monitor_down_payload(
     payload: &MonitorDownPayload,
 ) -> Result<Vec<u8>, MonitorPayloadError> {
+    encode_terminal_payload(payload, false)
+}
+
+pub(crate) fn encode_terminal_payload(
+    payload: &MonitorDownPayload,
+    terminal_fault: bool,
+) -> Result<Vec<u8>, MonitorPayloadError> {
     validate_cleanup_fault(payload.close_fault.as_ref())?;
-    let bytes = protocol::MonitorDown {
+    let down = protocol::MonitorDown {
         ref_id: payload.ref_id,
         target: wire_location(payload.target),
         reason: protocol::DownReason {
@@ -1508,8 +1516,17 @@ pub fn encode_monitor_down_payload(
                 code: *code,
                 message: message.clone(),
             }),
-    }
-    .encode(hew_codec::Format::Cbor);
+    };
+    let bytes = if terminal_fault {
+        validate_terminal_fault(payload.end_reason, payload.fault_code)?;
+        protocol::MonitorDownWithFault {
+            down,
+            fault_code: payload.fault_code,
+        }
+        .encode(hew_codec::Format::Cbor)
+    } else {
+        down.encode(hew_codec::Format::Cbor)
+    };
     if bytes.len() > MAX_TERMINAL_PAYLOAD_BYTES {
         return Err(MonitorPayloadError::PayloadTooLarge {
             len: bytes.len(),
@@ -1519,7 +1536,7 @@ pub fn encode_monitor_down_payload(
     Ok(bytes)
 }
 
-/// Decode a bounded cross-node monitor DOWN payload.
+/// Decode a bounded cross-node monitor DOWN payload in the original wire format.
 ///
 /// # Errors
 ///
@@ -1528,14 +1545,28 @@ pub fn encode_monitor_down_payload(
 pub fn decode_monitor_down_payload(
     bytes: &[u8],
 ) -> Result<MonitorDownPayload, MonitorPayloadError> {
+    decode_terminal_payload(bytes, false)
+}
+
+pub(crate) fn decode_terminal_payload(
+    bytes: &[u8],
+    terminal_fault: bool,
+) -> Result<MonitorDownPayload, MonitorPayloadError> {
     if bytes.len() > MAX_TERMINAL_PAYLOAD_BYTES {
         return Err(MonitorPayloadError::PayloadTooLarge {
             len: bytes.len(),
             max: MAX_TERMINAL_PAYLOAD_BYTES,
         });
     }
-    let wire =
-        protocol::MonitorDown::decode(hew_codec::Format::Cbor, bytes).map_err(DecodeError::Data)?;
+    let (wire, fault_code) = if terminal_fault {
+        let extended = protocol::MonitorDownWithFault::decode(hew_codec::Format::Cbor, bytes)
+            .map_err(DecodeError::Data)?;
+        (extended.down, extended.fault_code)
+    } else {
+        let down = protocol::MonitorDown::decode(hew_codec::Format::Cbor, bytes)
+            .map_err(DecodeError::Data)?;
+        (down, None)
+    };
     if wire.end_reason > 4 {
         return Err(DecodeError::MalformedField {
             key: 5,
@@ -1552,14 +1583,28 @@ pub fn decode_monitor_down_payload(
     }
     let close_fault = wire.close_fault.map(|fault| (fault.code, fault.message));
     validate_cleanup_fault(close_fault.as_ref())?;
+    validate_terminal_fault(wire.end_reason, fault_code)?;
     Ok(MonitorDownPayload {
         ref_id: wire.ref_id,
         target: checked_location(&wire.target, 2)?,
         reason: wire.reason.code,
         crash_kind: wire.crash_kind,
         end_reason: wire.end_reason,
+        fault_code,
         close_fault,
     })
+}
+
+fn validate_terminal_fault(end_reason: u8, fault_code: Option<i32>) -> Result<(), DecodeError> {
+    if fault_code.is_some_and(|code| {
+        code == 0 || end_reason != crate::internal::types::ActorEndReason::Crashed as u8
+    }) {
+        return Err(DecodeError::MalformedField {
+            key: 2,
+            expected: "a nonzero fault code for a crashed actor",
+        });
+    }
+    Ok(())
 }
 
 /// Encode a bounded cross-node link REQUEST / UNLINK payload.

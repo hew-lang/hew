@@ -5278,7 +5278,7 @@ fn track_native_submit_actor(
     // reference.
     let token = unsafe {
         (*actor).runtime =
-            crate::platform::executor::RuntimeHandle::from_raw(std::ptr::from_ref(runtime));
+            crate::platform::executor::RuntimeHandle::from_raw(std::ptr::from_ref(&*runtime));
         assert!(live_actors::track_test_actor(actor));
         (*actor).local_pid_id
     };

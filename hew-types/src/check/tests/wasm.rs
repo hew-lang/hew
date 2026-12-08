@@ -1631,4 +1631,56 @@ fn register() {
             "generated module-name and typed-rejection projections must agree"
         );
     }
+
+    #[test]
+    fn usize_literal_range_follows_explicit_pointer_width_not_wasm_gate() {
+        let over_u32 = hew_parser::parse("fn main() { let x: usize = 4294967296; let _ = x; }");
+        assert!(over_u32.errors.is_empty(), "{:?}", over_u32.errors);
+
+        let max_u32 = hew_parser::parse("fn main() { let x: usize = 4294967295; let _ = x; }");
+        assert!(max_u32.errors.is_empty(), "{:?}", max_u32.errors);
+
+        // Default width is 64-bit: 2^32 fits in usize.
+        let mut default_checker = Checker::new(test_registry());
+        let default_out = default_checker.check_program(&over_u32.program);
+        assert_eq!(default_out.pointer_width, crate::PointerWidth::Bits64);
+        assert!(
+            default_out.errors.is_empty(),
+            "64-bit usize must accept 4294967296; got: {:?}",
+            default_out.errors
+        );
+
+        // Enabling wasm capability gates alone must NOT shrink pointer width.
+        let mut wasm_gate_only = Checker::new(test_registry());
+        wasm_gate_only.enable_wasm_target();
+        let wasm_gate_out = wasm_gate_only.check_program(&over_u32.program);
+        assert_eq!(wasm_gate_out.pointer_width, crate::PointerWidth::Bits64);
+        assert!(
+            wasm_gate_out.errors.is_empty(),
+            "enable_wasm_target must not alter pointer width; got: {:?}",
+            wasm_gate_out.errors
+        );
+
+        // Explicit 32-bit width rejects 2^32 and accepts u32::MAX.
+        let mut bits32_checker = Checker::new(test_registry());
+        bits32_checker.set_pointer_width(crate::PointerWidth::Bits32);
+        let bits32_overflow = bits32_checker.check_program(&over_u32.program);
+        assert_eq!(bits32_overflow.pointer_width, crate::PointerWidth::Bits32);
+        assert!(
+            !bits32_overflow.errors.is_empty(),
+            "32-bit usize must reject 4294967296"
+        );
+
+        let bits32_ok = bits32_checker.check_program(&max_u32.program);
+        assert_eq!(
+            bits32_ok.pointer_width,
+            crate::PointerWidth::Bits32,
+            "pointer_width must survive reset_for_program"
+        );
+        assert!(
+            bits32_ok.errors.is_empty(),
+            "32-bit usize must accept 4294967295; got: {:?}",
+            bits32_ok.errors
+        );
+    }
 }

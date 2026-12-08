@@ -51,6 +51,13 @@ pub type MonitorDown {
     close_fault: Option<CleanupFault> @6;
 }
 
+// Selected by the terminal-fault handshake capability.
+#[wire]
+pub type MonitorDownWithFault {
+    down: MonitorDown @1;
+    fault_code: Option<i32> @2;
+}
+
 #[wire]
 pub type RegistryGossip {
     op: u8 @1;

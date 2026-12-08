@@ -90,7 +90,11 @@ impl Acquisition {
     }
 
     #[cfg(unix)]
-    fn acquire_native(&self, caller: &super::library::SocketCancellation) -> std::io::Result<File> {
+    fn acquire_native(
+        &self,
+        caller: &super::library::SocketCancellation,
+        host_source: &mut Option<crate::shutdown::HostSource>,
+    ) -> std::io::Result<File> {
         if matches!(self.mode, Mode::Write) {
             // Opening the writer of a FIFO has no descriptor to poll until
             // a reader arrives. Retry ENXIO, releasing the pool slot, and
@@ -112,8 +116,9 @@ impl Acquisition {
                     )
                 };
                 // The peer may be outside the program. Keep it visible as a
-                // possible wake while this waiting worker gives up its pool slot.
-                let _peer = crate::shutdown::HostSource::register();
+                // possible wake while this waiting worker gives up its pool slot,
+                // until completion publishes the result.
+                *host_source = Some(crate::shutdown::HostSource::register());
                 if let Some(detach) = crate::blocking_pool::Detach::current() {
                     detach.detach();
                 }
@@ -156,7 +161,7 @@ impl Acquisition {
         }
         #[cfg(target_vendor = "apple")]
         {
-            self.open_reader(caller)
+            self.open_reader(caller, host_source)
         }
         #[cfg(not(target_vendor = "apple"))]
         {
@@ -165,8 +170,12 @@ impl Acquisition {
     }
 
     #[cfg(target_vendor = "apple")]
-    fn open_reader(&self, caller: &super::library::SocketCancellation) -> std::io::Result<File> {
-        let _peer = self.fifo_identity().map(|_| {
+    fn open_reader(
+        &self,
+        caller: &super::library::SocketCancellation,
+        host_source: &mut Option<crate::shutdown::HostSource>,
+    ) -> std::io::Result<File> {
+        *host_source = self.fifo_identity().map(|_| {
             let source = crate::shutdown::HostSource::register();
             if let Some(detach) = crate::blocking_pool::Detach::current() {
                 detach.detach();
@@ -207,14 +216,18 @@ impl Acquisition {
     pub(super) fn acquire(
         self,
         caller: &super::library::SocketCancellation,
+        host_source: &mut Option<crate::shutdown::HostSource>,
     ) -> Result<IoValue, IoFailure> {
         #[cfg(unix)]
-        let result = self.acquire_native(caller);
+        let result = self.acquire_native(caller, host_source);
         #[cfg(not(unix))]
-        let result = if caller.is_cancelled() {
-            Err(std::io::ErrorKind::Interrupted.into())
-        } else {
-            self.open(false)
+        let result = {
+            let _ = host_source;
+            if caller.is_cancelled() {
+                Err(std::io::ErrorKind::Interrupted.into())
+            } else {
+                self.open(false)
+            }
         };
         result
             .map(IoValue::OpenedFile)

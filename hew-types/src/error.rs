@@ -700,11 +700,19 @@ pub enum SupervisorErrorKind {
     /// `E_SUPERVISOR_POOL_COUNT_NON_POSITIVE`: a pool child's compile-time
     /// `count:` is zero or negative.
     PoolCountNonPositive,
-    /// `E_SUPERVISOR_INTENSITY_RESTARTS`: a negative `intensity:` restart budget.
+    /// `E_SUPERVISOR_INTENSITY_RESTARTS`: a negative or out-of-range
+    /// `intensity:` restart budget.
     IntensityRestarts,
-    /// `E_SUPERVISOR_INTENSITY_WINDOW`: the `intensity:` window is zero-length or
-    /// not a valid duration literal.
+    /// `E_SUPERVISOR_INTENSITY_WINDOW`: the `intensity:` window is not a
+    /// positive whole number of seconds or exceeds the `u32` seconds range.
     IntensityWindow,
+    /// `E_SUPERVISOR_SELF_SUPERVISION`: a supervisor declares itself as a child.
+    SelfSupervision,
+    /// `E_SUPERVISOR_CYCLE`: the supervisor child graph contains a cycle.
+    SupervisionCycle,
+    /// `E_SUPERVISOR_POOL_OF_SUPERVISORS`: a `pool` child names a supervisor
+    /// rather than an actor.
+    PoolOfSupervisors,
     /// A restart delay configuration must use the ordinary stdlib policy value.
     BackoffType,
     /// A `restart: temporary` child declares `backoff:`, which it never uses.
@@ -741,6 +749,9 @@ impl SupervisorErrorKind {
             Self::PoolCountNonPositive => "SupervisorPoolCountNonPositive",
             Self::IntensityRestarts => "SupervisorIntensityRestarts",
             Self::IntensityWindow => "SupervisorIntensityWindow",
+            Self::SelfSupervision => "SupervisorSelfSupervision",
+            Self::SupervisionCycle => "SupervisorCycle",
+            Self::PoolOfSupervisors => "SupervisorPoolOfSupervisors",
             Self::BackoffType => "SupervisorBackoffType",
             Self::TemporaryBackoff => "SupervisorTemporaryBackoff",
             Self::DuplicateChild => "SupervisorDuplicateChild",
@@ -2124,11 +2135,16 @@ mod tests {
         use std::collections::HashSet;
 
         const ALL: &[SupervisorErrorKind] = &[
+            SupervisorErrorKind::UnknownChildActor,
+            SupervisorErrorKind::ChildNotSupervisable,
             SupervisorErrorKind::PoolCountMissing,
             SupervisorErrorKind::PoolCountType,
             SupervisorErrorKind::PoolCountNonPositive,
             SupervisorErrorKind::IntensityRestarts,
             SupervisorErrorKind::IntensityWindow,
+            SupervisorErrorKind::SelfSupervision,
+            SupervisorErrorKind::SupervisionCycle,
+            SupervisorErrorKind::PoolOfSupervisors,
             SupervisorErrorKind::BackoffType,
             SupervisorErrorKind::TemporaryBackoff,
             SupervisorErrorKind::DuplicateChild,

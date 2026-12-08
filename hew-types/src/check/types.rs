@@ -457,6 +457,10 @@ pub struct TypeCheckOutput {
     pub supervisor_wiring: HashMap<SpanKey, Vec<(String, usize)>>,
     /// Dependency-first declaration indices, with declaration-order ties.
     pub supervisor_startup_order: HashMap<SpanKey, Vec<usize>>,
+    /// Checked supervisor restart budgets keyed by supervisor declaration
+    /// [`DefId`]. The checker parses the duration literal once and owns the
+    /// default (`10 within 5s`); `window_secs` is whole seconds (`u32`, `>= 1`).
+    pub supervisor_restart_budgets: HashMap<crate::DefId, SupervisorRestartBudget>,
     pub expr_types: HashMap<SpanKey, Ty>,
     /// Final checked types of authored lexical bindings, including unused
     /// declarations and destructured components. Keys are the same identities
@@ -1518,6 +1522,44 @@ pub enum PoolAccessorKind {
     Get,
     /// `sup.pool.len()` — `i64` member count.
     Len,
+}
+
+/// Checked supervisor restart budget (`intensity: <max_restarts> within <window>`).
+///
+/// The checker owns the default (`10 within 5s`) and parses the duration literal
+/// once. Downstream stages (HIR, SIR, native codegen and the sandbox VM) read
+/// these numbers directly without re-parsing the window string.
+///
+/// # Units
+/// - `max_restarts`: maximum restart count allowed inside one window (`u32`).
+/// - `window_secs`: restart window length in **whole seconds** (`u32`, strictly
+///   positive: `>= 1`). Sub-second or fractional-second durations and values
+///   exceeding `u32::MAX` seconds are rejected by the checker with
+///   `E_SUPERVISOR_INTENSITY_WINDOW`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SupervisorRestartBudget {
+    /// Maximum number of restarts permitted inside `window_secs`.
+    pub max_restarts: u32,
+    /// Restart window length in whole seconds (`u32`, strictly positive).
+    pub window_secs: u32,
+}
+
+impl SupervisorRestartBudget {
+    /// Default restart budget when a supervisor omits `intensity:`: `10 within 5s`.
+    pub const DEFAULT: Self = Self {
+        max_restarts: 10,
+        window_secs: 5,
+    };
+}
+
+/// One directed edge in the whole-program supervisor child graph, recorded
+/// during `check_supervisor` and verified for cycles after all modules and root
+/// supervisor declarations have been checked.
+#[derive(Debug, Clone)]
+pub(super) struct SupervisorChildEdge {
+    pub(super) target: crate::DefId,
+    pub(super) span: Span,
+    pub(super) source_module: Option<String>,
 }
 
 /// Partitioned child lists for a supervisor declaration.
@@ -3895,6 +3937,13 @@ pub struct Checker {
     pub(super) spawn_argument_slots: HashMap<SpanKey, Vec<SpawnSlot>>,
     pub(super) supervisor_wiring: HashMap<SpanKey, Vec<(String, usize)>>,
     pub(super) supervisor_startup_order: HashMap<SpanKey, Vec<usize>>,
+    /// Checker-side accumulator for [`TypeCheckOutput::supervisor_restart_budgets`].
+    pub(super) supervisor_restart_budgets: HashMap<crate::DefId, SupervisorRestartBudget>,
+    /// Directed supervisor-to-supervisor child edges keyed by parent supervisor
+    /// declaration [`DefId`], checked for cycles once all supervisor declarations
+    /// have resolved their children.
+    pub(super) supervisor_child_edges:
+        std::collections::BTreeMap<crate::DefId, Vec<SupervisorChildEdge>>,
     /// Calls whose named arguments a callee rule has bound or refused. A
     /// call with named arguments outside this set reached a callee that
     /// takes positional arguments only.
@@ -4895,6 +4944,8 @@ impl Checker {
             spawn_argument_slots: HashMap::new(),
             supervisor_wiring: HashMap::new(),
             supervisor_startup_order: HashMap::new(),
+            supervisor_restart_budgets: HashMap::new(),
+            supervisor_child_edges: std::collections::BTreeMap::new(),
             named_argument_calls: HashSet::new(),
             effect_graph: super::effects::EffectGraph::default(),
             direct_call_targets: HashMap::new(),

@@ -127,9 +127,9 @@ pub use self::types::{
     PatternPlan, PayloadBinding, PayloadLiteralPattern, PayloadVariantPattern, PlanField, PlanSub,
     PoolAccessor, PoolAccessorKind, RaceOperandKind, RcIntrinsicOp, ReceiverObligation,
     ReceiverUpdate, RecoveryKind, ResolvedTraitDefault, ResultReturnKind, ScrutineeRead, SpanKey,
-    SpawnSlot, StackHint, StructuralWitness, TestEntryPlan, TraitRef, TryConversionKind,
-    TryWidthCastLowering, TypeAliasDef, TypeCheckOutput, TypeDef, TypeDefKind, TypeDefView,
-    UserComparisonDispatch, VariantConstructorField, VariantConstructorPlan,
+    SpawnSlot, StackHint, StructuralWitness, SupervisorRestartBudget, TestEntryPlan, TraitRef,
+    TryConversionKind, TryWidthCastLowering, TypeAliasDef, TypeCheckOutput, TypeDef, TypeDefKind,
+    TypeDefView, UserComparisonDispatch, VariantConstructorField, VariantConstructorPlan,
     VariantConstructorValue, VariantDef, VariantMatch, VecHigherOrderOp, WidthCastKind,
     WidthCastLowering,
 };
@@ -3180,6 +3180,8 @@ impl Checker {
             spawn_argument_slots: self.spawn_argument_slots.clone(),
             supervisor_wiring: self.supervisor_wiring.clone(),
             supervisor_startup_order: self.supervisor_startup_order.clone(),
+            supervisor_restart_budgets: self.supervisor_restart_budgets.clone(),
+            supervisor_child_edges: self.supervisor_child_edges.clone(),
             named_argument_calls: self.named_argument_calls.clone(),
             effect_graph: self.effect_graph.clone(),
             direct_call_targets: self.direct_call_targets.clone(),
@@ -3719,6 +3721,7 @@ impl Checker {
 
         self.prepare_associated_schema_parameters();
         self.finish_literal_conversions();
+        self.check_supervisor_child_cycles();
 
         // Apply final substitutions to all recorded types
         let expr_types: HashMap<SpanKey, Ty> = self
@@ -4282,6 +4285,7 @@ impl Checker {
             spawn_argument_slots: std::mem::take(&mut self.spawn_argument_slots),
             supervisor_wiring: std::mem::take(&mut self.supervisor_wiring),
             supervisor_startup_order: std::mem::take(&mut self.supervisor_startup_order),
+            supervisor_restart_budgets: std::mem::take(&mut self.supervisor_restart_budgets),
             expr_types: resolved_expr_types,
             // An alias that owns a `Display` impl keeps its authored head.
             interpolation_display_types: std::mem::take(&mut self.interpolation_display_types)

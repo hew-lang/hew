@@ -791,6 +791,7 @@ struct LowerCtx<'checked> {
     spawn_argument_slots: HashMap<SpanKey, Vec<hew_types::check::SpawnSlot>>,
     supervisor_wiring: HashMap<SpanKey, Vec<(String, usize)>>,
     supervisor_startup_order: HashMap<SpanKey, Vec<usize>>,
+    supervisor_restart_budgets: HashMap<hew_types::DefId, hew_types::SupervisorRestartBudget>,
     checked_call_effects: HashMap<SpanKey, hew_types::check::effects::SuspensionEffect>,
     select_sources: HashMap<SpanKey, Vec<hew_types::check::CheckedSelectSource>>,
     race_operands: HashMap<SpanKey, Vec<hew_types::check::RaceOperandKind>>,

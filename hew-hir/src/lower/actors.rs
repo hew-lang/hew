@@ -301,6 +301,25 @@ impl LowerCtx<'_> {
                 Some(member),
             )
         });
+        let restart_budget = self
+            .supervisor_restart_budgets
+            .get(&declaration)
+            .copied()
+            .unwrap_or_else(|| {
+                self.diagnostics.push(
+                    HirDiagnostic::new(
+                        HirDiagnosticKind::CheckerBoundaryViolation {
+                            name: decl.name.to_string(),
+                            reason: "supervisor declaration has no checked restart budget"
+                                .to_string(),
+                        },
+                        span.clone(),
+                        "supervisor restart budgets must survive checker resolution",
+                    )
+                    .with_source_module(self.current_module_name.clone()),
+                );
+                hew_types::SupervisorRestartBudget::DEFAULT
+            });
         Some(HirSupervisorDecl {
             owner,
             startup_order,
@@ -316,12 +335,8 @@ impl LowerCtx<'_> {
                 .map_or_else(Vec::new, |(_, _, parameters)| parameters.clone()),
             params,
             strategy,
-            // Decompose the fused `intensity` AST field into the two HIR fields
-            // (max_restarts + window) the MIR/codegen/runtime path already uses.
-            // The window duration string flows through verbatim; codegen
-            // interprets the unit so duration parsing stays centralised there.
-            max_restarts: decl.intensity.as_ref().map(|i| i.restarts),
-            window: decl.intensity.as_ref().map(|i| i.window.clone()),
+            max_restarts: restart_budget.max_restarts,
+            window_secs: restart_budget.window_secs,
             backoff,
             children,
             span,

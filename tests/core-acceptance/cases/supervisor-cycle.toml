@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-cycle"
+intent = "The checker refuses a multi-supervisor child cycle with SupervisorCycle."
+source = "cases/supervisor-cycle.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "SupervisorCycle"
+line = 13
+column = 5

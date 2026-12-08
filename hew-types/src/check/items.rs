@@ -309,9 +309,14 @@ impl Checker {
     /// Validate a `supervisor` declaration at the structural level.
     ///
     /// Checks:
-    /// - Every child type resolves lexically to an actor
+    /// - Every child type resolves lexically to an actor or supervisor
     ///   (`E_SUPERVISOR_UNKNOWN_CHILD_ACTOR` /
     ///   `E_SUPERVISOR_CHILD_NOT_SUPERVISABLE`).
+    /// - A supervisor cannot supervise itself (`E_SUPERVISOR_SELF_SUPERVISION`),
+    ///   and the whole-program supervisor child graph must be acyclic
+    ///   (`E_SUPERVISOR_CYCLE`).
+    /// - A `pool` child cannot supervise a supervisor
+    ///   (`E_SUPERVISOR_POOL_OF_SUPERVISORS`).
     /// - Duplicate child names (`E_SUPERVISOR_DUPLICATE_CHILD`).
     /// - `wired_to` keys each reference a declared sibling (`E_SUPERVISOR_WIRED_TO_UNKNOWN_SIBLING`).
     /// - `wired_to` sibling ref type matches the dependent actor's init param type
@@ -320,6 +325,8 @@ impl Checker {
     /// - `simple_one_for_one` strategy requires exactly one `pool` child and no `child` decls
     ///   (`E_SUPERVISOR_STRATEGY_POOL_MISMATCH`).
     /// - Any other strategy rejects `pool` decls (`E_SUPERVISOR_STRATEGY_POOL_MISMATCH`).
+    /// - `intensity:` restart budget and whole-second window
+    ///   (`E_SUPERVISOR_INTENSITY_RESTARTS` / `E_SUPERVISOR_INTENSITY_WINDOW`).
     pub(super) fn check_supervisor(&mut self, sd: &SupervisorDecl, span: &Span) {
         let scope = self.enter_primary_sig_scope(&[(Some(&sd.type_params), None)]);
         let bounds = self
@@ -366,6 +373,7 @@ impl Checker {
     fn resolve_checked_supervisor_child(
         &mut self,
         supervisor: &SupervisorDecl,
+        owner: Option<crate::DefId>,
         child: &hew_parser::ast::ChildSpec,
         span: &Span,
     ) -> Option<String> {
@@ -377,15 +385,61 @@ impl Checker {
         let declaration = self.resolve_supervisor_child_type(&child.actor_type);
         let identity = declaration.map(|id| self.defs.path(id.declaration()).to_string());
         let definition = declaration.and_then(|id| self.type_defs.get(&id));
-        if definition.is_some_and(|definition| {
-            matches!(
-                definition.kind,
-                TypeDefKind::Actor | TypeDefKind::Supervisor
-            )
-        }) || identity
-            .as_ref()
-            .is_some_and(|name| definition.is_none() && self.supervisor_children.contains_key(name))
-        {
+        let is_actor = definition.is_some_and(|definition| definition.kind == TypeDefKind::Actor);
+        let is_supervisor = definition
+            .is_some_and(|definition| definition.kind == TypeDefKind::Supervisor)
+            || identity.as_ref().is_some_and(|name| {
+                definition.is_none() && self.supervisor_children.contains_key(name)
+            });
+        if is_actor || is_supervisor {
+            if is_supervisor {
+                let mut rejected = false;
+                if child.is_pool {
+                    self.errors.push(TypeError::new(
+                        TypeErrorKind::SupervisorError {
+                            subkind: SupervisorErrorKind::PoolOfSupervisors,
+                        },
+                        child_span.clone(),
+                        format!(
+                            "E_SUPERVISOR_POOL_OF_SUPERVISORS: supervisor `{}` pool child `{}` \
+                             cannot supervise supervisor `{}`; a `pool` may only contain actors",
+                            supervisor.name, child.name, child.actor_type,
+                        ),
+                    ));
+                    rejected = true;
+                }
+                if let Some(child_def) = declaration.map(crate::NominalId::declaration) {
+                    if owner == Some(child_def) {
+                        self.errors.push(TypeError::new(
+                            TypeErrorKind::SupervisorError {
+                                subkind: SupervisorErrorKind::SelfSupervision,
+                            },
+                            child_span.clone(),
+                            format!(
+                                "E_SUPERVISOR_SELF_SUPERVISION: supervisor `{}` cannot supervise \
+                                 itself through child `{}`",
+                                supervisor.name, child.name,
+                            ),
+                        ));
+                        rejected = true;
+                    } else if !rejected {
+                        if let Some(owner_def) = owner {
+                            let source_module = self.current_diagnostic_source_module();
+                            self.supervisor_child_edges
+                                .entry(owner_def)
+                                .or_default()
+                                .push(super::types::SupervisorChildEdge {
+                                    target: child_def,
+                                    span: child_span,
+                                    source_module,
+                                });
+                        }
+                    }
+                }
+                if rejected {
+                    return None;
+                }
+            }
             return identity;
         }
         let (subkind, message) = if let Some(identity) = identity.filter(|_| definition.is_some()) {
@@ -411,6 +465,89 @@ impl Checker {
             message,
         ));
         None
+    }
+
+    /// Whole-program cycle check over the supervisor child graph keyed by
+    /// supervisor declaration [`DefId`]. Runs once all dependency and root
+    /// supervisor declarations have resolved their children.
+    pub(super) fn check_supervisor_child_cycles(&mut self) {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum VisitState {
+            Visiting,
+            Done,
+        }
+        if self.supervisor_child_edges.is_empty() {
+            return;
+        }
+        let roots: Vec<crate::DefId> = self.supervisor_child_edges.keys().copied().collect();
+        let mut state: std::collections::HashMap<crate::DefId, VisitState> =
+            std::collections::HashMap::new();
+        let mut stack: Vec<(crate::DefId, usize, std::collections::HashSet<crate::DefId>)> =
+            Vec::new();
+        let mut diagnostics: Vec<(Span, Option<String>, String)> = Vec::new();
+
+        for start in roots {
+            if state.contains_key(&start) {
+                continue;
+            }
+            state.insert(start, VisitState::Visiting);
+            stack.push((start, 0, std::collections::HashSet::new()));
+            while let Some((node, edge_idx, seen_targets)) = stack.last_mut() {
+                let node = *node;
+                let next_edge = self
+                    .supervisor_child_edges
+                    .get(&node)
+                    .and_then(|edges| edges.get(*edge_idx))
+                    .cloned();
+                let Some(edge) = next_edge else {
+                    state.insert(node, VisitState::Done);
+                    stack.pop();
+                    continue;
+                };
+                *edge_idx += 1;
+                if !seen_targets.insert(edge.target) {
+                    continue;
+                }
+                match state.get(&edge.target).copied() {
+                    Some(VisitState::Visiting) => {
+                        if let Some(pos) = stack.iter().position(|(id, _, _)| *id == edge.target) {
+                            let cycle_path: Vec<&str> = stack[pos..]
+                                .iter()
+                                .map(|(id, _, _)| self.defs.path(*id))
+                                .chain(std::iter::once(self.defs.path(edge.target)))
+                                .collect();
+                            diagnostics.push((
+                                edge.span,
+                                edge.source_module,
+                                format!(
+                                    "E_SUPERVISOR_CYCLE: supervisor `{}` participates in a \
+                                     supervision cycle ({})",
+                                    self.defs.path(node),
+                                    cycle_path.join(" -> "),
+                                ),
+                            ));
+                        }
+                    }
+                    Some(VisitState::Done) => {}
+                    None => {
+                        state.insert(edge.target, VisitState::Visiting);
+                        stack.push((edge.target, 0, std::collections::HashSet::new()));
+                    }
+                }
+            }
+        }
+
+        for (span, source_module, message) in diagnostics {
+            let mut error = TypeError::new(
+                TypeErrorKind::SupervisorError {
+                    subkind: SupervisorErrorKind::SupervisionCycle,
+                },
+                span,
+                message,
+            );
+            error.source_module = source_module;
+            self.errors.push(error);
+        }
     }
 
     /// Check child construction with the supervisor's retained config in scope.
@@ -450,6 +587,15 @@ impl Checker {
             );
             self.record_type(span, &handle);
         }
+        // Resolve every child's target declaration first so child legality
+        // (unknown actor, non-supervisable type, pool of supervisors,
+        // self-supervision, and child-graph edge recording) runs even if a
+        // `wired_to` cycle truncated `order`.
+        let resolved_children: Vec<Option<String>> = sd
+            .children
+            .iter()
+            .map(|child| self.resolve_checked_supervisor_child(sd, owner, child, span))
+            .collect();
         let order = self
             .supervisor_startup_order
             .get(&SpanKey::in_module(span, self.current_module_idx))
@@ -457,10 +603,10 @@ impl Checker {
             .unwrap_or_default();
         for index in order {
             let child = &sd.children[index];
-            let Some(identity) = self.resolve_checked_supervisor_child(sd, child, span) else {
+            let Some(identity) = resolved_children[index].as_deref() else {
                 continue;
             };
-            let handle = self.check_supervisor_child_init_args(sd, child, &identity);
+            let handle = self.check_supervisor_child_init_args(sd, child, identity);
             self.record_type(&child.span, &handle);
             if let Some(child_ty) = handle.as_actor_handle() {
                 // Keyed by the declaration identity, as registration writes it:
@@ -738,16 +884,51 @@ impl Checker {
         }
     }
 
-    /// Validate the `intensity: N within <duration>` restart budget: the
-    /// restart count must be non-negative and the window must parse to a
-    /// positive duration. The parser already guarantees the window is a real
-    /// duration literal (not a bare integer), so this catches the remaining
-    /// semantically-empty cases (e.g. `intensity: -1 within 0s`).
+    /// Parse a supervisor `intensity:` duration literal into positive whole
+    /// seconds (`u32`). Returns `Err(message)` on any invalid, non-positive,
+    /// fractional-second, or out-of-range duration.
+    fn parse_supervisor_window_secs(supervisor_name: Ident, window: &str) -> Result<u32, String> {
+        const SECOND_NS: i64 = 1_000_000_000;
+        match hew_parser::parse_duration_ns(window) {
+            Some(ns) if ns <= 0 => Err(format!(
+                "E_SUPERVISOR_INTENSITY_WINDOW: supervisor `{supervisor_name}` has a non-positive \
+                 restart window `{window}`; the window must be a positive whole number of seconds"
+            )),
+            Some(ns) if ns % SECOND_NS != 0 => Err(format!(
+                "E_SUPERVISOR_INTENSITY_WINDOW: supervisor `{supervisor_name}` restart window \
+                 `{window}` must be a positive whole number of seconds"
+            )),
+            Some(ns) => u32::try_from(ns / SECOND_NS).map_err(|_| {
+                format!(
+                    "E_SUPERVISOR_INTENSITY_WINDOW: supervisor `{supervisor_name}` restart window \
+                     `{window}` exceeds the maximum supported range of {} seconds",
+                    u32::MAX
+                )
+            }),
+            None => Err(format!(
+                "E_SUPERVISOR_INTENSITY_WINDOW: supervisor `{supervisor_name}` window `{window}` \
+                 is not a valid duration literal or exceeds the supported range"
+            )),
+        }
+    }
+
+    /// Validate the `intensity: N within <duration>` restart budget and publish
+    /// the parsed `(max_restarts, window_secs)` fact keyed by supervisor
+    /// declaration `DefId`.
+    ///
+    /// The runtime window unit is whole seconds (`u32`, `>= 1`), and the
+    /// checker owns the default (`10 within 5s`) so downstream stages never
+    /// re-parse duration strings.
     fn check_supervisor_intensity(&mut self, sd: &SupervisorDecl, span: &Span) {
+        let owner = self.named_item_declaration(sd.name);
         let Some(intensity) = &sd.intensity else {
+            if let Some(owner) = owner {
+                self.supervisor_restart_budgets
+                    .insert(owner, SupervisorRestartBudget::DEFAULT);
+            }
             return;
         };
-        if intensity.restarts < 0 {
+        let max_restarts = if intensity.restarts < 0 {
             self.errors.push(TypeError::new(
                 TypeErrorKind::SupervisorError {
                     subkind: SupervisorErrorKind::IntensityRestarts,
@@ -759,31 +940,46 @@ impl Checker {
                     sd.name, intensity.restarts
                 ),
             ));
-        }
-        match hew_parser::parse_duration_ns(&intensity.window) {
-            Some(ns) if ns > 0 => {}
-            Some(_) => self.errors.push(TypeError::new(
+            SupervisorRestartBudget::DEFAULT.max_restarts
+        } else if let Ok(count) = u32::try_from(intensity.restarts) {
+            count
+        } else {
+            self.errors.push(TypeError::new(
                 TypeErrorKind::SupervisorError {
-                    subkind: SupervisorErrorKind::IntensityWindow,
+                    subkind: SupervisorErrorKind::IntensityRestarts,
                 },
                 span.clone(),
                 format!(
-                    "E_SUPERVISOR_INTENSITY_WINDOW: supervisor `{}` has a zero-length restart \
-                     window `{}`; the window must be a positive duration",
-                    sd.name, intensity.window
+                    "E_SUPERVISOR_INTENSITY_RESTARTS: supervisor `{}` restart budget `{}` \
+                     exceeds the maximum supported count of {}",
+                    sd.name,
+                    intensity.restarts,
+                    u32::MAX
                 ),
-            )),
-            None => self.errors.push(TypeError::new(
-                TypeErrorKind::SupervisorError {
-                    subkind: SupervisorErrorKind::IntensityWindow,
+            ));
+            SupervisorRestartBudget::DEFAULT.max_restarts
+        };
+        let window_secs = match Self::parse_supervisor_window_secs(sd.name, &intensity.window) {
+            Ok(secs) => secs,
+            Err(message) => {
+                self.errors.push(TypeError::new(
+                    TypeErrorKind::SupervisorError {
+                        subkind: SupervisorErrorKind::IntensityWindow,
+                    },
+                    span.clone(),
+                    message,
+                ));
+                SupervisorRestartBudget::DEFAULT.window_secs
+            }
+        };
+        if let Some(owner) = owner {
+            self.supervisor_restart_budgets.insert(
+                owner,
+                SupervisorRestartBudget {
+                    max_restarts,
+                    window_secs,
                 },
-                span.clone(),
-                format!(
-                    "E_SUPERVISOR_INTENSITY_WINDOW: supervisor `{}` window `{}` is not a valid \
-                     duration literal",
-                    sd.name, intensity.window
-                ),
-            )),
+            );
         }
     }
 

@@ -304,6 +304,37 @@ impl SemSupervisor {
         Ok(())
     }
 
+    /// Structural invariant of SIR's supervisor table: the nested supervisor
+    /// descriptor graph reachable from `self` must be acyclic so codegen and
+    /// bootstrap traversal terminate.
+    fn validate_acyclic_descriptors(&self, module: &SemModule) -> Result<(), String> {
+        let mut visited = std::collections::BTreeSet::new();
+        let mut stack: Vec<SupervisorId> = self
+            .children
+            .iter()
+            .filter_map(|child| match child.role {
+                SemSupervisedRole::Supervisor(id) => Some(id),
+                SemSupervisedRole::Actor(_) => None,
+            })
+            .collect();
+        while let Some(id) = stack.pop() {
+            if id == self.id {
+                return Err("supervisor descriptor graph contains a cycle".into());
+            }
+            if !visited.insert(id) {
+                continue;
+            }
+            if let Some(nested) = module.supervisor(id) {
+                for child in &nested.children {
+                    if let SemSupervisedRole::Supervisor(next) = child.role {
+                        stack.push(next);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn validate(&self, module: &SemModule) -> Result<(), String> {
         if module.supervisor(self.id) != Some(self) {
             return Err("supervisor descriptor is not at its canonical index".into());
@@ -324,6 +355,7 @@ impl SemSupervisor {
             return Err("simple_one_for_one requires exactly one pool".into());
         }
         self.validate_startup_order()?;
+        self.validate_acyclic_descriptors(module)?;
         let mut names = std::collections::BTreeSet::new();
         for (index, child) in self.children.iter().enumerate() {
             if !names.insert(child.name.as_str()) {
@@ -339,14 +371,9 @@ impl SemSupervisor {
             self.child_handle_ty(index, &module.actors, &module.supervisors)?;
             let spawned = match child.role {
                 SemSupervisedRole::Actor(id) => module.actor(id).map(|actor| &actor.handle_ty),
-                SemSupervisedRole::Supervisor(id) => {
-                    if id == self.id {
-                        return Err("a supervisor cannot supervise itself".into());
-                    }
-                    module
-                        .supervisor(id)
-                        .map(|supervisor| &supervisor.handle_ty)
-                }
+                SemSupervisedRole::Supervisor(id) => module
+                    .supervisor(id)
+                    .map(|supervisor| &supervisor.handle_ty),
             }
             .ok_or("supervised role has no descriptor")?;
             if let Some(count) = child.pool_count {

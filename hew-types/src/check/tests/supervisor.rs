@@ -763,3 +763,403 @@ fn supervisor_rejects_private_child_actor_across_module_boundary() {
         output.errors
     );
 }
+
+#[test]
+fn supervisor_intensity_window_requires_positive_whole_u32_seconds() {
+    for bad_window in ["1500ms", "500ms", "0s", "5000000000s", "1000000000000s"] {
+        let output = check_source(&format!(
+            "actor Worker {{ receive fn ping() -> i64 {{ 1 }} }}\n\
+             supervisor Pool {{\n\
+                 strategy: one_for_one;\n\
+                 intensity: 3 within {bad_window};\n\
+                 child w: Worker;\n\
+             }}\n\
+             fn main() {{ let _s = spawn Pool; }}\n"
+        ));
+        assert!(
+            output.errors.iter().any(|e| matches!(
+                e.kind,
+                TypeErrorKind::SupervisorError {
+                    subkind: SupervisorErrorKind::IntensityWindow
+                }
+            )),
+            "window `{bad_window}` must emit SupervisorIntensityWindow: {:#?}",
+            output.errors
+        );
+    }
+
+    let overflow_restarts = check_source(
+        "actor Worker {}\n\
+         supervisor Pool {\n\
+             intensity: 5000000000 within 5s;\n\
+             child w: Worker;\n\
+         }\n",
+    );
+    assert!(
+        overflow_restarts.errors.iter().any(|e| matches!(
+            e.kind,
+            TypeErrorKind::SupervisorError {
+                subkind: SupervisorErrorKind::IntensityRestarts
+            }
+        )),
+        "out-of-range restarts must emit SupervisorIntensityRestarts: {:#?}",
+        overflow_restarts.errors
+    );
+}
+
+#[test]
+fn supervisor_restart_budget_publishes_defaults_and_parsed_whole_seconds() {
+    let output = check_source(
+        "actor Worker {}\n\
+         supervisor Defaulted { child w: Worker; }\n\
+         supervisor Explicit { intensity: 3 within 2s; child w: Worker; }\n\
+         supervisor MillisWhole { intensity: 4 within 1000ms; child w: Worker; }\n\
+         supervisor Hours { intensity: 7 within 1h; child w: Worker; }\n",
+    );
+    assert!(output.errors.is_empty(), "{:#?}", output.errors);
+    for (name, expected) in [
+        ("Defaulted", SupervisorRestartBudget::DEFAULT),
+        (
+            "Explicit",
+            SupervisorRestartBudget {
+                max_restarts: 3,
+                window_secs: 2,
+            },
+        ),
+        (
+            "MillisWhole",
+            SupervisorRestartBudget {
+                max_restarts: 4,
+                window_secs: 1,
+            },
+        ),
+        (
+            "Hours",
+            SupervisorRestartBudget {
+                max_restarts: 7,
+                window_secs: 3600,
+            },
+        ),
+    ] {
+        let def = output
+            .defs
+            .lookup_path(name)
+            .unwrap_or_else(|| panic!("expected declaration for `{name}`"));
+        assert_eq!(
+            output.supervisor_restart_budgets.get(&def),
+            Some(&expected),
+            "budget mismatch for `{name}`"
+        );
+    }
+}
+
+#[test]
+fn supervisor_pool_of_supervisors_rejected() {
+    let output = check_source(
+        "actor Worker { receive fn ping() -> i64 { 1 } }\n\
+         supervisor Inner {\n\
+             child w: Worker;\n\
+         }\n\
+         supervisor Outer {\n\
+             strategy: simple_one_for_one;\n\
+             pool p: Inner count: 2;\n\
+         }\n\
+         fn main() { let _s = spawn Outer; }\n",
+    );
+    assert!(
+        output.errors.iter().any(|e| matches!(
+            e.kind,
+            TypeErrorKind::SupervisorError {
+                subkind: SupervisorErrorKind::PoolOfSupervisors
+            }
+        ) && e.kind.as_kind_str() == "SupervisorPoolOfSupervisors"),
+        "pool of supervisors must emit SupervisorPoolOfSupervisors: {:#?}",
+        output.errors
+    );
+}
+
+#[test]
+fn supervisor_self_supervision_rejected_without_duplicate_cycle() {
+    for source in [
+        "actor Worker { receive fn ping() -> i64 { 1 } }\n\
+         supervisor Loop {\n\
+             child w: Worker;\n\
+             child me: Loop;\n\
+         }\n\
+         fn main() { let _s = spawn Loop; }\n",
+        "actor Worker {}\n\
+         supervisor Box<T> {\n\
+             child w: Worker;\n\
+             child inner: Box<i64>;\n\
+         }\n",
+    ] {
+        let output = check_source(source);
+        assert!(
+            output.errors.iter().any(|e| matches!(
+                e.kind,
+                TypeErrorKind::SupervisorError {
+                    subkind: SupervisorErrorKind::SelfSupervision
+                }
+            ) && e.kind.as_kind_str() == "SupervisorSelfSupervision"),
+            "self-supervision must emit SupervisorSelfSupervision: {:#?}",
+            output.errors
+        );
+        assert!(
+            !output.errors.iter().any(|e| matches!(
+                e.kind,
+                TypeErrorKind::SupervisorError {
+                    subkind: SupervisorErrorKind::SupervisionCycle
+                }
+            )),
+            "self-supervision must not also emit SupervisionCycle: {:#?}",
+            output.errors
+        );
+    }
+}
+
+#[test]
+fn supervisor_mutual_and_generic_cycles_rejected_while_diamond_dag_accepted() {
+    for cyclic in [
+        "actor Worker { receive fn ping() -> i64 { 1 } }\n\
+         supervisor A { child w: Worker; child b: B; }\n\
+         supervisor B { child a: A; }\n\
+         fn main() { let _s = spawn A; }\n",
+        "actor Worker {}\n\
+         supervisor A { child b: B; }\n\
+         supervisor B { child c: C; }\n\
+         supervisor C { child a: A; }\n",
+        "actor Worker {}\n\
+         supervisor A<T> { child b: B<T>; }\n\
+         supervisor B<T> { child a: A<i64>; }\n",
+    ] {
+        let output = check_source(cyclic);
+        assert!(
+            output.errors.iter().any(|e| matches!(
+                e.kind,
+                TypeErrorKind::SupervisorError {
+                    subkind: SupervisorErrorKind::SupervisionCycle
+                }
+            ) && e.kind.as_kind_str() == "SupervisorCycle"),
+            "cyclic supervisors must emit SupervisorCycle: {:#?}",
+            output.errors
+        );
+    }
+
+    let diamond = check_source(
+        "actor Worker {}\n\
+         supervisor Leaf { child w: Worker; }\n\
+         supervisor Left { child leaf: Leaf; }\n\
+         supervisor Right { child leaf: Leaf; }\n\
+         supervisor Root { child left: Left; child right: Right; }\n",
+    );
+    assert!(
+        diamond.errors.is_empty(),
+        "acyclic diamond supervisor graph must be accepted: {:#?}",
+        diamond.errors
+    );
+}
+
+#[test]
+fn supervisor_cross_module_cycle_rejected_by_declaration_identity() {
+    let mut mod_a =
+        hew_parser::parse("import mod_b;\npub supervisor Alpha {\n    child b: mod_b.Beta;\n}\n");
+    assert!(mod_a.errors.is_empty(), "{:#?}", mod_a.errors);
+    let mut mod_b =
+        hew_parser::parse("import mod_a;\npub supervisor Beta {\n    child a: mod_a.Alpha;\n}\n");
+    assert!(mod_b.errors.is_empty(), "{:#?}", mod_b.errors);
+    let mut root = hew_parser::parse("import mod_a;\nfn main() { let _s = spawn mod_a.Alpha; }\n");
+    assert!(root.errors.is_empty(), "{:#?}", root.errors);
+
+    let alpha_items_snapshot = mod_a.program.items.clone();
+    let beta_items_snapshot = mod_b.program.items.clone();
+    for (item, _) in &mut mod_a.program.items {
+        if let Item::Import(import) = item {
+            if import.path.to_string() == "mod_b" {
+                import.resolved_items = Some(beta_items_snapshot.clone().into());
+            }
+        }
+    }
+    for (item, _) in &mut mod_b.program.items {
+        if let Item::Import(import) = item {
+            if import.path.to_string() == "mod_a" {
+                import.resolved_items = Some(alpha_items_snapshot.clone().into());
+            }
+        }
+    }
+    for (item, _) in &mut root.program.items {
+        if let Item::Import(import) = item {
+            if import.path.to_string() == "mod_a" {
+                import.resolved_items = Some(mod_a.program.items.clone().into());
+            }
+        }
+    }
+
+    let root_id = ModulePath::root();
+    let a_id = ModulePath::new(["mod_a"]);
+    let b_id = ModulePath::new(["mod_b"]);
+    let mut graph = ModuleGraph::new(root_id.clone());
+    graph
+        .add_module(Module {
+            id: a_id.clone(),
+            items: mod_a.program.items,
+            imports: vec![hew_parser::module::ModuleImport {
+                target: b_id.clone(),
+                spec: None,
+                span: 0..13,
+            }],
+            source_paths: vec![],
+            doc: None,
+        })
+        .expect("mod_a");
+    graph
+        .add_module(Module {
+            id: b_id.clone(),
+            items: mod_b.program.items,
+            imports: vec![hew_parser::module::ModuleImport {
+                target: a_id.clone(),
+                spec: None,
+                span: 0..13,
+            }],
+            source_paths: vec![],
+            doc: None,
+        })
+        .expect("mod_b");
+    graph
+        .add_module(Module {
+            id: root_id.clone(),
+            items: root.program.items.clone(),
+            imports: vec![hew_parser::module::ModuleImport {
+                target: a_id.clone(),
+                spec: None,
+                span: 0..13,
+            }],
+            source_paths: vec![],
+            doc: None,
+        })
+        .expect("root");
+    graph.topo_order = vec![a_id, b_id, root_id];
+
+    let mut checker = Checker::new(ModuleRegistry::new(vec![]));
+    let output = checker.check_program(&Program {
+        expansions: hew_parser::macro_syntax::ExpansionMap::default(),
+        items: root.program.items,
+        module_graph: Some(graph),
+        module_doc: None,
+    });
+    assert!(
+        output.errors.iter().any(|e| matches!(
+            e.kind,
+            TypeErrorKind::SupervisorError {
+                subkind: SupervisorErrorKind::SupervisionCycle
+            }
+        )),
+        "cross-module supervision cycle must emit SupervisorCycle: {:#?}",
+        output.errors
+    );
+}
+
+mod supervisor_cycle_proptests {
+    use std::fmt::Write as _;
+
+    use super::*;
+    use proptest::prelude::*;
+
+    fn random_supervisor_graph() -> impl Strategy<Value = (usize, Vec<(usize, usize)>)> {
+        (1usize..=7).prop_flat_map(|n| {
+            let edge = (0..n, 0..n);
+            (Just(n), prop::collection::vec(edge, 0..=(n * 2)))
+        })
+    }
+
+    fn graph_has_cycle(n: usize, edges: &[(usize, usize)]) -> bool {
+        let mut reach = vec![vec![false; n]; n];
+        for &(u, v) in edges {
+            reach[u][v] = true;
+        }
+        for k in 0..n {
+            let pivot_row = reach[k].clone();
+            for row in &mut reach {
+                if !row[k] {
+                    continue;
+                }
+                for (dst, &via_k) in row.iter_mut().zip(&pivot_row) {
+                    if via_k {
+                        *dst = true;
+                    }
+                }
+            }
+        }
+        (0..n).any(|i| reach[i][i])
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn supervisor_graph_cycle_refusal_matches_reference(
+            (n, edges) in random_supervisor_graph()
+        ) {
+            let mut per_node: Vec<Vec<usize>> = vec![Vec::new(); n];
+            for &(u, v) in &edges {
+                per_node[u].push(v);
+            }
+            let mut source = String::from("actor Worker {}\n");
+            for (u, targets) in per_node.iter().enumerate() {
+                let _ = writeln!(source, "supervisor S{u} {{\n    child w: Worker;");
+                for (idx, &v) in targets.iter().enumerate() {
+                    let _ = writeln!(source, "    child c{idx}: S{v};");
+                }
+                source.push_str("}\n");
+            }
+            let output = check_source(&source);
+            let has_self_loop = edges.iter().any(|&(u, v)| u == v);
+            let non_self_edges: Vec<(usize, usize)> =
+                edges.iter().copied().filter(|&(u, v)| u != v).collect();
+            let has_multi_cycle = graph_has_cycle(n, &non_self_edges);
+            let has_any_cycle = graph_has_cycle(n, &edges);
+
+            let emitted_self = output.errors.iter().any(|e| matches!(
+                e.kind,
+                TypeErrorKind::SupervisorError {
+                    subkind: SupervisorErrorKind::SelfSupervision
+                }
+            ));
+            let emitted_cycle = output.errors.iter().any(|e| matches!(
+                e.kind,
+                TypeErrorKind::SupervisorError {
+                    subkind: SupervisorErrorKind::SupervisionCycle
+                }
+            ));
+
+            prop_assert_eq!(
+                emitted_self,
+                has_self_loop,
+                "self-supervision mismatch:\n{}\n{:#?}",
+                source,
+                output.errors
+            );
+            prop_assert_eq!(
+                emitted_cycle,
+                has_multi_cycle,
+                "multi-node cycle mismatch:\n{}\n{:#?}",
+                source,
+                output.errors
+            );
+            prop_assert_eq!(
+                emitted_self || emitted_cycle,
+                has_any_cycle,
+                "overall cycle mismatch:\n{}\n{:#?}",
+                source,
+                output.errors
+            );
+            if !has_any_cycle {
+                prop_assert!(
+                    output.errors.is_empty(),
+                    "acyclic graph must pass cleanly:\n{}\n{:#?}",
+                    source,
+                    output.errors
+                );
+            }
+        }
+    }
+}

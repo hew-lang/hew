@@ -1,0 +1,12 @@
+[[case]]
+id = "generator-send-captured-factory-input-reject"
+intent = "A factory result keeps the Send requirement of the input it captures."
+source = "cases/generator-send-captured-factory-input-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "InvalidSend"
+line = 8
+column = 5

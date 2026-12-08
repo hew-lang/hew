@@ -222,33 +222,8 @@ fn render_session_error(
             }
         }
         hew_compile::SessionError::Refusals(refusals) => {
-            // A refusal renders like the checker's ownership errors with its
-            // code, in the file that declares the refused function.
-            for refusal in &refusals {
-                let located = refusal
-                    .span
-                    .as_ref()
-                    .zip(sources.unit_source(&refusal.source));
-                let (span, source, filename) = match &located {
-                    Some((span, (source, filename))) => (Some(*span), &**source, filename.as_str()),
-                    None => (None, sources.root().0, sources.root().1),
-                };
-                let step = refusal
-                    .step
-                    .as_ref()
-                    .filter(|_| located.is_some())
-                    .map(|note| (&note.span, note.message.as_str()));
-                diagnostic::render_coded_error(
-                    DiagChannel::User,
-                    refusal.kind.code(),
-                    &refusal.message,
-                    span,
-                    step,
-                    source,
-                    filename,
-                );
-            }
-            DiagChannel::User
+            let diagnostics = hew_compile::refusals_to_frontend(refusals, sources);
+            compile::render_frontend_diagnostics(&diagnostics).unwrap_or(DiagChannel::User)
         }
         hew_compile::SessionError::Selection(message) => {
             emit_semantic_error("E_SOURCE_SELECTION", &message, DiagChannel::User)

@@ -838,7 +838,8 @@ impl Checker {
     /// its value across all six constructs (`closure`, `move` closure, `fork`
     /// operand, `select` source, actor send, and `gen` generator).
     ///
-    /// Generic `T` is conservative: it moves unless `T: Copy`.
+    /// Generic captures move unless their construct can prove a snapshot.
+    /// An actor message snapshots ordinary values and transfers affine owners.
     pub(super) fn capture_acquisition(
         &self,
         construct: CaptureConstruct,
@@ -878,14 +879,10 @@ impl Checker {
                 }
             }
             CaptureConstruct::ActorSend => {
-                if !self.ty_contains_affine_actor_transfer(&ty)
-                    && !matches!(ty, Ty::Borrow { .. })
-                    && (self.type_has_marker(&ty, MarkerTrait::Copy)
-                        || self.parameter_has_independent_clone(&ty))
-                {
-                    ClosureCaptureAcquisition::Snapshot
-                } else {
+                if self.ty_contains_affine_actor_transfer(&ty) {
                     ClosureCaptureAcquisition::Move
+                } else {
+                    ClosureCaptureAcquisition::Snapshot
                 }
             }
             CaptureConstruct::Generator => {

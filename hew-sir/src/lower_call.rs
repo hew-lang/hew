@@ -987,6 +987,7 @@ impl Builder<'_, '_> {
                 )
                 .map(Some);
         }
+        self.record_send_arguments_at(&expr.span, &lowered_args);
         self.finish_user_call(
             PreparedCallee::Dyn {
                 receiver: crate::BoundaryOperand {
@@ -1263,6 +1264,7 @@ impl Builder<'_, '_> {
             &mut loans,
             prelowered_receiver,
         )?;
+        self.record_send_arguments_at(&expr.span, &lowered_args);
         if let Some(actor) = actor {
             if self.callable.kind != SemCallableKind::HewActor(actor) {
                 return Err("actor method is entered only from its own actor's bodies".into());
@@ -1417,6 +1419,7 @@ impl Builder<'_, '_> {
                 self.owned_live.remove(&receiver.operand.value);
             }
         }
+        self.record_send_arguments_at(&expr.span, &lowered_args);
         let task = self.emit_typed(
             Provenance::Site(expr.site),
             &task_ty,
@@ -1526,6 +1529,7 @@ impl Builder<'_, '_> {
                 )
                 .map(Some);
         }
+        self.record_send_arguments_at(&expr.span, &lowered_args);
         self.finish_user_call(
             PreparedCallee::Direct {
                 target: callee.id,
@@ -2751,6 +2755,7 @@ impl Builder<'_, '_> {
             }
         }
 
+        self.record_send_arguments_at(&expr.span, &lowered_args);
         if semantic_result_ty == Some(ResolvedTy::Never) {
             if !contract.failures.is_empty() {
                 return Err(format!(
@@ -3227,6 +3232,7 @@ impl Builder<'_, '_> {
         let id = OpId(self.ops);
         self.ops += 1;
         let normal_target = normal.target;
+        self.record_send_arguments_at(&expr.span, &lowered_args);
         self.set_terminator(SemTerminator::ExternCall {
             id,
             signature: Box::new(signature),

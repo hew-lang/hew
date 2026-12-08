@@ -1721,10 +1721,14 @@ mod capture_acquisition_properties {
                     ClosureCaptureAcquisition::Move
                 }
             }
-            PropConstruct::ForkOperand
-            | PropConstruct::SelectSource
-            | PropConstruct::ActorSend
-            | PropConstruct::Generator => {
+            PropConstruct::ActorSend => {
+                if matches!(binding, PropBinding::AffineTok) {
+                    ClosureCaptureAcquisition::Move
+                } else {
+                    ClosureCaptureAcquisition::Snapshot
+                }
+            }
+            PropConstruct::ForkOperand | PropConstruct::SelectSource | PropConstruct::Generator => {
                 if is_copy || is_independent_clone {
                     ClosureCaptureAcquisition::Snapshot
                 } else {
@@ -1861,17 +1865,15 @@ mod capture_acquisition_properties {
             let is_pre_move = matches!(binding, PropBinding::AffineTok);
             let can_snapshot_in_plain_closure =
                 is_copy || matches!(binding, PropBinding::CloneString | PropBinding::GenericClone);
-            // Ordinary calls (`drop_before`) and `select`/`actor send` defer
-            // uninstantiated generic `T` move tracking to SIR instantiation,
-            // while `MoveClosure`, `ForkOperand`, and `Generator` mark `Move`
-            // directly in the checker even for generic `T`.
+            // Ordinary calls (`drop_before`) and select defer uninstantiated
+            // generic moves. The other owning boundaries mark a checked move
+            // immediately, including for generic T.
             let marks_move_in_checker = match construct {
                 PropConstruct::MoveClosure
                 | PropConstruct::ForkOperand
-                | PropConstruct::Generator => true,
-                PropConstruct::Closure
-                | PropConstruct::SelectSource
-                | PropConstruct::ActorSend => is_concrete_move,
+                | PropConstruct::Generator
+                | PropConstruct::ActorSend => true,
+                PropConstruct::Closure | PropConstruct::SelectSource => is_concrete_move,
             };
             let pre_moves = pre_consume && is_pre_move;
             let acq = expected_acquisition(construct, binding);
@@ -1988,17 +1990,15 @@ mod capture_acquisition_properties {
                             .fork_transfers
                             .values()
                             .collect();
-                        // Statically-Send arguments satisfy `type_is_send` eagerly;
-                        // any deferred actor-send transfer fact must match `acq`.
-                        if !transfers.is_empty() {
-                            prop_assert!(
-                                transfers.iter().any(|fact| fact.acquisition == acq),
-                                "expected acquisition {:?} in {:?}\nsource:\n{}",
-                                acq,
-                                transfers,
-                                source
-                            );
-                        }
+                        prop_assert_eq!(
+                            transfers.len(),
+                            1,
+                            "expected one actor send transfer fact, got {:?}\nsource:\n{}",
+                            transfers,
+                            source
+                        );
+                        prop_assert!(transfers[0].is_send);
+                        prop_assert_eq!(transfers[0].acquisition, acq);
                     }
                 }
             }

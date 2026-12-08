@@ -111,7 +111,10 @@ fn generator_send_obligation_keeps_the_settled_producer_argument() {
     let requirements = &output.suspension_effects.send_obligations[&site];
     assert!(
         matches!(requirements.as_slice(),
-            [Ty::Generator { yields, producers, .. }] if **yields == Ty::I64
+            [crate::check::effects::SendObligation {
+                ty: Ty::Generator { yields, producers, .. },
+                operand: crate::check::effects::SendOperand::ParameterFromEnd(0),
+            }] if **yields == Ty::I64
                 && matches!(producers.as_slice(), [producer] if matches!(producer.arguments.as_slice(), [(_, Ty::I64)]))
         ),
         "{requirements:?}"

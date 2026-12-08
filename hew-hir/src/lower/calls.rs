@@ -147,37 +147,13 @@ impl LowerCtx<'_> {
             })
     }
 
-    /// Whether `ty` transitively carries a value whose SOLE ownership crosses
-    /// an actor message boundary: a substrate handle (the builtin list owned by
-    /// [`BuiltinType::transfers_ownership_across_actor_boundary`], shared with
-    /// the env checker), or a user `#[resource]` / `#[linear]` declaration.
-    ///
-    /// The nominal arm reads `type_classes`, which the item passes populate
-    /// before any function body is lowered, so a `Resource` / `Linear` marker
-    /// is always available here.
-    ///
-    /// Actor references (`ActorHandle`, `BoxedActor`, `ActorFn`, `MonitorRef`)
-    /// carry the `Resource` MARKER for drop elaboration but are shareable
-    /// addresses, so they are excluded on both sides — sending a pid must not
-    /// consume the sender's own handle.
-    pub(super) fn resolved_ty_transfers_ownership_to_mailbox(&self, ty: &ResolvedTy) -> bool {
-        resolved_ty_transfers_ownership_to_mailbox(ty, &self.type_classes, &self.type_member_tys)
-    }
-
-    /// The [`IntentKind`] an actor message argument at `span` must carry.
-    ///
-    /// `Consume` when the mailbox hand-off takes sole ownership (see
-    /// [`Self::resolved_ty_transfers_ownership_to_mailbox`]), `Read` otherwise.
-    /// MIR lowers EVERY message argument through `lower_value_for_move`, so
-    /// this intent is what lets the MIR dataflow checker see the consume and
-    /// refuse a second transfer — the ask/tell/select-arm paths all route
-    /// through here so no argument position is left unowned.
+    /// Lower the acquisition the checker published for the message operand.
     pub(super) fn actor_message_arg_intent(&self, span: &Span) -> IntentKind {
-        let transfers = self
-            .checked_expr_type(&self.mk_key(span))
-            .and_then(|ty| ResolvedTy::from_ty(&ty).ok())
-            .is_some_and(|resolved| self.resolved_ty_transfers_ownership_to_mailbox(&resolved));
-        if transfers {
+        let moves = self
+            .checked_fork_transfers
+            .get(&self.mk_key(span))
+            .is_some_and(|fact| fact.acquisition == hew_types::ClosureCaptureAcquisition::Move);
+        if moves {
             IntentKind::Consume
         } else {
             IntentKind::Read

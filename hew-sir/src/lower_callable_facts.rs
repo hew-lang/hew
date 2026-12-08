@@ -23,7 +23,10 @@ impl<'a> CallableFacts<'a> {
             })
     }
 
-    pub(super) fn send_obligations(&self, owner: &EffectBody) -> Vec<(SpanKey, hew_types::Ty)> {
+    pub(super) fn send_obligations(
+        &self,
+        owner: &EffectBody,
+    ) -> Vec<(SpanKey, hew_types::check::effects::SendObligation)> {
         self.checked
             .suspension_effects
             .send_obligations

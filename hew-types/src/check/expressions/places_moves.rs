@@ -773,27 +773,9 @@ impl Checker {
     /// message boundary — a substrate handle, or a user `#[resource]` /
     /// `#[linear]` declaration.
     ///
-    /// The builtin half delegates to
-    /// [`BuiltinType::transfers_ownership_across_actor_boundary`], the single
-    /// authority HIR's intent stamping also reads. The nominal half is this
-    /// checker's own: `#[resource]` and `#[linear]` types have exactly one
-    /// ownership path, and MIR physically MOVES every message argument out of
-    /// the caller frame (`lower_value_for_move`), so a later use of the caller
-    /// binding is a genuine use-after-move. Without the nominal arm the caller
-    /// kept its binding live and both frames consumed the one value.
-    ///
-    /// Copy-on-write values (`string`, `Vec`, plain records, tuples of them)
-    /// are deliberately NOT here: the boundary copies them and both frames own
-    /// their own copy, which is the language's default value semantics. A
-    /// record that CONTAINS a resource is a different matter — see below.
-    ///
-    /// The walk is structural and total. It descends generic arguments, tuple
-    /// elements, array/slice elements, AND registered record/enum member types,
-    /// because containment is what decides ownership: `type Holder { socket:
-    /// Socket }` transfers the socket just as surely as `(Socket, i64)` does,
-    /// and sending one `Holder` twice gives the socket two drop paths. Skipping
-    /// the named-member edge left exactly that hole open while the tuple edge
-    /// was closed.
+    /// Builtin handles and nominal resources or linear values transfer their
+    /// release obligation. Walk contained types as well because sending an
+    /// aggregate transfers every affine owner it contains.
     pub(in crate::check) fn ty_contains_affine_actor_transfer(&self, ty: &Ty) -> bool {
         self.ty_contains_affine_actor_transfer_on_graph(ty, &mut StructuralTypeWalk::default())
     }
@@ -816,7 +798,7 @@ impl Checker {
         walk.active.push(ty.clone());
         let found = (|| {
             match ty {
-                Ty::CancellationToken => true,
+                Ty::CancellationToken | Ty::Generator { .. } => true,
                 Ty::Named { head, args, .. } => {
                     let builtin = head.builtin();
                     if builtin.is_some_and(BuiltinType::transfers_ownership_across_actor_boundary)
@@ -874,13 +856,15 @@ impl Checker {
         ty: &Ty,
     ) {
         self.record_task_actor_transfer(expr, move_span);
-        let ty = self.subst.resolve(ty);
-        let boundary_ty = self.normalize_for_use(&ty);
-        if !self.type_is_send(&boundary_ty) {
-            self.record_actor_marker_transfer(expr, move_span, error_span, boundary_ty);
-        }
-        if self.ty_contains_affine_actor_transfer(&ty) {
-            self.mark_affine_transfer_moved(expr, move_span);
+        let ty = self.normalize_for_use(ty);
+        let acquisition = self.capture_acquisition(
+            super::super::callables::CaptureConstruct::ActorSend,
+            &ty,
+            false,
+        );
+        self.record_actor_marker_transfer(expr, move_span, error_span, ty, acquisition);
+        if acquisition == crate::ClosureCaptureAcquisition::Move {
+            self.mark_actor_transfer_moved(expr, move_span);
         }
     }
 
@@ -891,17 +875,17 @@ impl Checker {
     /// place of its own, so the literal is transparent here: the mailbox takes
     /// the aggregate and with it each element, and the element binding is
     /// exactly what a later use must be refused against.
-    pub(super) fn mark_affine_transfer_moved(&mut self, expr: &Expr, move_span: &Span) {
+    pub(super) fn mark_actor_transfer_moved(&mut self, expr: &Expr, move_span: &Span) {
         match expr {
             Expr::Tuple(elements) => {
                 for (element, span) in elements {
-                    self.mark_affine_transfer_element(element, span);
+                    self.mark_actor_transfer_element(element, span);
                 }
             }
             Expr::Array(elements) => {
                 for element in elements {
                     let (element, span) = element.expr();
-                    self.mark_affine_transfer_element(element, span);
+                    self.mark_actor_transfer_element(element, span);
                 }
             }
             _ => self.mark_expr_moved(expr, move_span),
@@ -910,13 +894,18 @@ impl Checker {
 
     /// One element of an aggregate literal crossing the boundary: descend only
     /// where the element's own checked type carries a transferring owner.
-    pub(super) fn mark_affine_transfer_element(&mut self, expr: &Expr, span: &Span) {
+    pub(super) fn mark_actor_transfer_element(&mut self, expr: &Expr, span: &Span) {
         let key = super::SpanKey::in_module(span, self.current_module_idx);
         let Some(ty) = self.expr_types.get(&key).map(|ty| self.subst.resolve(ty)) else {
             return;
         };
-        if self.ty_contains_affine_actor_transfer(&ty) {
-            self.mark_affine_transfer_moved(expr, span);
+        if self.capture_acquisition(
+            super::super::callables::CaptureConstruct::ActorSend,
+            &ty,
+            false,
+        ) == crate::ClosureCaptureAcquisition::Move
+        {
+            self.mark_actor_transfer_moved(expr, span);
         }
     }
 

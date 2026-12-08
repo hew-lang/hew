@@ -1,0 +1,17 @@
+[[case]]
+id = "generator-send-distinct-producers-reject"
+intent = "Two generators retaining Rc at one transfer site each produce a refusal."
+source = "cases/generator-send-distinct-producers-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "InvalidSend"
+line = 14
+column = 5
+
+[[case.expected.diagnostics]]
+code = "InvalidSend"
+line = 14
+column = 5

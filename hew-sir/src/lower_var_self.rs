@@ -248,6 +248,7 @@ impl Builder<'_, '_> {
                 },
             },
         );
+        self.record_send_arguments_at(&expr.span, &arguments);
         // A failing callee hands the receiver back as last written; it goes
         // where the normal edge would publish it. A staged receiver's place
         // kept its value, so the handed-back copy is released instead.

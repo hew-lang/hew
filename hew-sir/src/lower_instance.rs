@@ -1200,6 +1200,7 @@ impl<'a> InstanceService<'a> {
                         message: "cannot prove generator Send: the producer has no checked concrete frame".into(),
                         span: Some(site.span.clone()),
                         step: None,
+                        generator: None,
                         source: site.source.clone(),
                     },
                 ));
@@ -1600,7 +1601,12 @@ impl<'a> InstanceService<'a> {
         if let Some(id) = self.closures_by_instance.get(&instance) {
             return Ok(*id);
         }
-        let HirExprKind::Closure { captures, .. } = &expression.kind else {
+        let HirExprKind::Closure {
+            captures,
+            escape_kind,
+            ..
+        } = &expression.kind
+        else {
             return Err("closure demand requires a checked literal"
                 .to_string()
                 .into());
@@ -1623,9 +1629,15 @@ impl<'a> InstanceService<'a> {
             u32::try_from(self.closures.len())
                 .map_err(|_| SirLoweringError::from("closure count exceeds u32".to_string()))?,
         );
+        let origin = self.callable(enclosing).map(|owner| crate::SourceSite {
+            span: expression.span.clone(),
+            source: owner.source_origin.clone(),
+        });
         self.closures.push(crate::SemClosure {
             generator_type: None,
             generator_send_sites: Vec::new(),
+            origin,
+            locally_invoked: *escape_kind == hew_types::ClosureEscapeKind::Local,
             id,
             instance,
             entries: Vec::new(),

@@ -315,6 +315,43 @@ fn lower_source_for_send_test(source: &str) -> crate::LoweredModule {
 }
 
 #[test]
+fn generator_send_follows_erased_closure_arguments_and_factory_captures() {
+    let accepted = lower_source_for_send_test(include_str!(
+        "../../tests/core-acceptance/cases/generator-send-operand-provenance.hew"
+    ));
+    assert!(
+        accepted.generator_send_refusals.is_empty(),
+        "{:?}",
+        accepted.generator_send_refusals
+    );
+    assert!(
+        accepted.unreached_refusals.is_empty(),
+        "{:?}",
+        accepted.unreached_refusals
+    );
+
+    for source in [
+        include_str!("../../tests/core-acceptance/cases/generator-send-erased-closure-reject.hew"),
+        include_str!("../../tests/core-acceptance/cases/generator-send-bounded-operand-reject.hew"),
+        include_str!(
+            "../../tests/core-acceptance/cases/generator-send-captured-factory-input-reject.hew"
+        ),
+    ] {
+        let refused = lower_source_for_send_test(source);
+        assert_eq!(
+            refused.generator_send_refusals.len(),
+            1,
+            "{source}\n{:?}",
+            refused.generator_send_refusals
+        );
+        assert_eq!(
+            refused.generator_send_refusals[0].kind,
+            crate::SirOwnershipError::InvalidGeneratorSend
+        );
+    }
+}
+
+#[test]
 fn generator_send_deduplicates_per_closure_and_site_and_separates_distinct_sites() {
     let multi_yield = lower_source_for_send_test(
         r"

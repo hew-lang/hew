@@ -1125,22 +1125,6 @@ pub fn lower_program(
                 ctx.type_classes
                     .insert(hir_decl.qualified_name(&ctx.defs), class_entry);
             }
-            // Structural member set for the mailbox-transfer walk: record
-            // fields plus every variant's payload types. Registered under the
-            // same keys as `type_classes` so a module-qualified message type
-            // resolves identically.
-            let member_tys: Vec<ResolvedTy> = hir_decl
-                .fields
-                .iter()
-                .map(|field| field.ty.clone())
-                .chain(hir_decl.variants.iter().flat_map(hew_hir_variant_field_tys))
-                .collect();
-            ctx.type_member_tys
-                .insert(hir_decl.name.clone(), member_tys.clone());
-            if hir_decl.defining_module.is_some() {
-                ctx.type_member_tys
-                    .insert(hir_decl.qualified_name(&ctx.defs), member_tys);
-            }
             // Snapshot the enum's variant descriptors so call/struct-init
             // lowering can resolve payload ctors to `MachineVariantCtor`
             // without re-walking the parser AST.
@@ -1518,14 +1502,6 @@ pub fn lower_program(
             };
             ctx.type_classes
                 .insert(canonical_name.clone(), (decl.marker, None));
-            ctx.type_member_tys.insert(
-                canonical_name.clone(),
-                decl.fields
-                    .iter()
-                    .map(|field| field.ty.clone())
-                    .chain(decl.variants.iter().flat_map(hew_hir_variant_field_tys))
-                    .collect(),
-            );
             if decl.kind == HirTypeDeclKind::Struct {
                 ctx.record_registry.insert(
                     canonical_name.clone(),

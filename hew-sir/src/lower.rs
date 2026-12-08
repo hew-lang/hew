@@ -203,6 +203,8 @@ pub struct SirSourceRefusal {
     pub span: Option<Span>,
     /// A second place the refusal names, in the same file.
     pub step: Option<crate::SirRefusalNote>,
+    /// The concrete generator declaration and instance that caused a Send refusal.
+    pub generator: Option<(crate::SourceSite, ResolvedTy)>,
     pub source: FunctionSourceOrigin,
 }
 
@@ -229,6 +231,7 @@ impl SirSourceRefusal {
             message: message.clone(),
             span: span.clone(),
             step: step.as_deref().cloned(),
+            generator: None,
             source: source.clone(),
         })
     }
@@ -2261,8 +2264,8 @@ struct Builder<'hir, 'service> {
     cleanup_ladder: cleanup::CleanupLadder,
     /// Checked generator `Send` obligations inside this body, flushed on success.
     pending_send_obligations: Vec<(ResolvedTy, crate::SourceSite, Vec<ValueId>)>,
-    /// Maps `(span.start, span.end)` in this body to an index in `pending_send_obligations`.
-    pending_send_sites: HashMap<(usize, usize), usize>,
+    /// All value obligations at a source site, indexed by their checked operand.
+    pending_send_sites: HashMap<(usize, usize, hew_types::check::effects::SendOperand), Vec<usize>>,
 }
 
 #[path = "lower_aggregate.rs"]

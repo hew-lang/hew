@@ -1,0 +1,7 @@
+fn first<T: Send, U>(consume _first: T, consume _second: U) {}
+
+fn main() {
+    let local = Rc.new(7);
+    let bad = gen { yield local.get(); };
+    first(bad, gen { yield 2; });
+}

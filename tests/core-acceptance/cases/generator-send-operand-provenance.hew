@@ -1,0 +1,24 @@
+fn require_send<T: Send>(_value: T) {}
+
+fn first<T: Send, U>(consume _first: T, consume second: U) -> U {
+    second
+}
+
+fn make(consume _unused: Rc<i64>) -> Generator<i64, ()> {
+    gen { yield 1; }
+}
+
+fn main() {
+    let apply = |g: Generator<i64, ()>| { require_send(g); };
+    apply(gen { yield 1; });
+
+    let local = Rc.new(7);
+    let bad = gen { yield local.get(); };
+    let remaining = first(gen { yield 2; }, bad);
+    assert(remaining.next() == .Some(7));
+
+    require_send(make(Rc.new(7)));
+    let made = make(Rc.new(8));
+    assert(made.next() == .Some(1));
+    println("generator Send proofs follow the operand");
+}

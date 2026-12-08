@@ -307,47 +307,82 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         let Some(owner) = self.service.checked_body(self.callable.id) else {
             return Ok(());
         };
-        for (site, ty) in self.service.callable_facts.send_obligations(&owner) {
+        for (site, requirement) in self.service.callable_facts.send_obligations(&owner) {
+            let ty = ResolvedTy::from_ty(&requirement.ty)
+                .map_err(|error| SirLoweringError::from(error.to_string()))?;
+            let ty = self.ty(&ty);
             if !ty.contains_generator() {
                 continue;
             }
-            let ty = ResolvedTy::from_ty(&ty)
-                .map_err(|error| SirLoweringError::from(error.to_string()))?;
-            let key = (site.start, site.end);
+            let key = (site.start, site.end, requirement.operand);
             let index = self.pending_send_obligations.len();
             self.pending_send_obligations.push((
-                self.ty(&ty),
+                ty,
                 crate::SourceSite {
                     span: site.start..site.end,
                     source: self.callable.source_origin.clone(),
                 },
                 Vec::new(),
             ));
-            self.pending_send_sites.entry(key).or_insert(index);
+            self.pending_send_sites.entry(key).or_default().push(index);
         }
         Ok(())
     }
 
-    pub(super) fn record_send_operand_at(&mut self, span: &hew_parser::ast::Span, value: ValueId) {
-        let Some(&index) = self.pending_send_sites.get(&(span.start, span.end)) else {
+    fn record_send_value(
+        &mut self,
+        span: &hew_parser::ast::Span,
+        operand: hew_types::check::effects::SendOperand,
+        value: ValueId,
+    ) {
+        let Some(indices) = self
+            .pending_send_sites
+            .get(&(span.start, span.end, operand))
+        else {
             return;
         };
         if self
             .value_ty(value)
             .is_some_and(|ty| ty.contains_generator())
         {
-            let values = &mut self.pending_send_obligations[index].2;
-            if !values.contains(&value) {
-                values.push(value);
+            for &index in indices {
+                let values = &mut self.pending_send_obligations[index].2;
+                if !values.contains(&value) {
+                    values.push(value);
+                }
             }
         }
     }
 
+    pub(super) fn record_send_operand_at(&mut self, span: &hew_parser::ast::Span, value: ValueId) {
+        self.record_send_value(
+            span,
+            hew_types::check::effects::SendOperand::Transfer,
+            value,
+        );
+    }
+
     pub(super) fn record_send_operand(&mut self, value: ValueId) {
-        let Some(span) = self.current_span.clone() else {
+        if let Some(span) = self.current_span.clone() {
+            self.record_send_operand_at(&span, value);
+        }
+    }
+
+    pub(super) fn record_send_arguments_at(
+        &mut self,
+        span: &hew_parser::ast::Span,
+        args: &[crate::BoundaryOperand],
+    ) {
+        if self.pending_send_sites.is_empty() {
             return;
-        };
-        self.record_send_operand_at(&span, value);
+        }
+        for (index, arg) in args.iter().rev().enumerate() {
+            self.record_send_value(
+                span,
+                hew_types::check::effects::SendOperand::ParameterFromEnd(index),
+                arg.operand.value,
+            );
+        }
     }
 
     fn flush_generator_send_obligations(&mut self) {

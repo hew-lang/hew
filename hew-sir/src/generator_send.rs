@@ -6,9 +6,9 @@ use hew_types::{ResolvedTy, SendFact, TypeInstanceKey};
 
 use crate::{
     BlockId, CallResult, CallableId, CheckedFunction, ClosureId, FunctionSourceOrigin, Operand,
-    OwnerRoot, PlaceBase, PlaceDecl, PlaceId, PlaceOrigin, SemCallable, SemClosure, SemFunction,
-    SemModule, SemOp, SemOpKind, SemTerminator, SirDiagnostic, SirDiagnosticKind,
-    SirOwnershipError, SirSourceRefusal, SourceSite, ValueId,
+    OwnerRoot, PlaceBase, PlaceDecl, PlaceId, PlaceOrigin, SemClosure, SemFunction, SemModule,
+    SemOp, SemOpKind, SemTerminator, SirDiagnostic, SirDiagnosticKind, SirOwnershipError,
+    SirSourceRefusal, SourceSite, ValueId,
 };
 
 #[derive(Debug, Clone)]
@@ -24,6 +24,8 @@ pub(crate) struct GeneratorSendDemand {
 struct Capability {
     safe: bool,
     generators: BTreeSet<ClosureId>,
+    /// Formal parameters on which this capability depends in a return summary.
+    inputs: BTreeSet<(CallableId, usize)>,
     members: Vec<Self>,
 }
 
@@ -42,8 +44,30 @@ impl Capability {
                 .iter()
                 .flat_map(|member| member.generators.iter().copied())
                 .collect(),
+            inputs: members
+                .iter()
+                .flat_map(|member| member.inputs.iter().copied())
+                .collect(),
             members,
         }
+    }
+
+    fn instantiate(&self, callee: CallableId, arguments: &[Self]) -> Self {
+        let mut result = self.clone();
+        result.inputs.retain(|(owner, _)| *owner != callee);
+        for &(_, index) in self.inputs.iter().filter(|(owner, _)| *owner == callee) {
+            if let Some(argument) = arguments.get(index) {
+                result.safe &= argument.safe;
+                result.generators.extend(&argument.generators);
+                result.inputs.extend(&argument.inputs);
+            } else {
+                result.safe = false;
+            }
+        }
+        for member in &mut result.members {
+            *member = member.instantiate(callee, arguments);
+        }
+        result
     }
 
     fn join(&mut self, other: &Self) -> bool {
@@ -58,6 +82,9 @@ impl Capability {
         if self.generators.len() != prev_gen_len {
             changed = true;
         }
+        let prev_input_len = self.inputs.len();
+        self.inputs.extend(&other.inputs);
+        changed |= self.inputs.len() != prev_input_len;
         if self.members.len() == other.members.len() {
             for (left, right) in self.members.iter_mut().zip(&other.members) {
                 changed |= left.join(right);
@@ -91,10 +118,12 @@ impl Capability {
 
 type State = BTreeMap<PlaceId, Capability>;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ParamMode {
-    AssumeSafe,
+#[derive(Clone, Copy)]
+enum ParamMode<'a> {
+    Symbolic(CallableId),
+    GeneratorFrame,
     FromType,
+    Incoming(&'a [Capability]),
 }
 
 #[derive(Clone, Default)]
@@ -117,33 +146,40 @@ fn static_capability(module: &SemModule, ty: &ResolvedTy) -> Capability {
     }
 }
 
-fn param_capability(module: &SemModule, ty: &ResolvedTy, mode: ParamMode) -> Capability {
-    if mode == ParamMode::AssumeSafe {
-        return Capability::known();
-    }
-    if static_capability(module, ty).safe {
-        return Capability::known();
-    }
-    if let ResolvedTy::Generator { producers, .. } = ty {
-        let mut generators = BTreeSet::new();
-        for closure in &module.closures {
-            if matches!(
-                &closure.generator_type,
-                Some(ResolvedTy::Generator { producers: known, .. })
-                if known.iter().any(|producer| producers.contains(producer))
-            ) {
-                generators.insert(closure.id);
+fn param_capability(
+    module: &SemModule,
+    ty: &ResolvedTy,
+    mode: ParamMode<'_>,
+    index: usize,
+) -> Capability {
+    match mode {
+        ParamMode::GeneratorFrame if index == 0 => Capability::known(),
+        ParamMode::Symbolic(owner) => refine(
+            module,
+            ty,
+            Capability {
+                inputs: BTreeSet::from([(owner, index)]),
+                ..Capability::known()
+            },
+        ),
+        ParamMode::Incoming(inputs) if index > 0 => {
+            inputs.get(index - 1).cloned().unwrap_or_default()
+        }
+        ParamMode::Incoming(_) | ParamMode::FromType | ParamMode::GeneratorFrame => {
+            if let ResolvedTy::Generator { producers, .. } = ty {
+                let generators: BTreeSet<_> = closures_for_producers(module, producers)
+                    .into_iter()
+                    .collect();
+                if !generators.is_empty() {
+                    return Capability {
+                        generators,
+                        ..Capability::known()
+                    };
+                }
             }
-        }
-        if !producers.is_empty() && !generators.is_empty() {
-            return Capability {
-                safe: true,
-                generators,
-                members: Vec::new(),
-            };
+            static_capability(module, ty)
         }
     }
-    Capability::default()
 }
 
 fn refine(module: &SemModule, ty: &ResolvedTy, value: Capability) -> Capability {
@@ -206,29 +242,15 @@ pub(crate) fn check_module(
                 .map(move |entry| (entry.body, closure.id))
         })
         .collect();
-    let callables_by_id: HashMap<CallableId, &SemCallable> = module
-        .callables
-        .iter()
-        .map(|callable| (callable.id, callable))
-        .collect();
     let functions_by_callable: HashMap<CallableId, &SemFunction> = module
         .functions
         .iter()
         .map(|function| (function.callable, function))
         .collect();
-
-    let forwarding: HashMap<_, _> = module
-        .callables
-        .iter()
-        .filter(|callable| checked.contains_key(&callable.id))
-        .filter_map(|callable| {
-            forwarded_inputs(module, callable).map(|inputs| (callable.id, inputs))
-        })
-        .collect();
-
     let generator_bodies: HashSet<CallableId> = module
         .closures
         .iter()
+        .filter(|closure| closure.generator_type.is_some())
         .flat_map(|closure| closure.entries.iter().map(|entry| entry.body))
         .collect();
     let demand_owners: HashSet<CallableId> = demands.iter().map(|demand| demand.owner).collect();
@@ -254,11 +276,9 @@ pub(crate) fn check_module(
                 analysis,
                 &closures_by_id,
                 &closure_by_body,
-                &callables_by_id,
-                &forwarding,
                 &factory_returns,
                 &HashMap::new(),
-                ParamMode::AssumeSafe,
+                ParamMode::Symbolic(function.callable),
                 false,
             );
             if factory_returns.get(&function.callable) != Some(&caps.return_cap) {
@@ -285,11 +305,8 @@ pub(crate) fn check_module(
         if !has_closure_make {
             continue;
         }
-        let is_factory = callables_by_id
-            .get(&function.callable)
-            .is_some_and(|c| c.signature.return_ty.contains_generator());
-        let mode = if generator_bodies.contains(&function.callable) || is_factory {
-            ParamMode::AssumeSafe
+        let mode = if factory_returns.contains_key(&function.callable) {
+            ParamMode::Symbolic(function.callable)
         } else {
             ParamMode::FromType
         };
@@ -299,10 +316,8 @@ pub(crate) fn check_module(
             analysis,
             &closures_by_id,
             &closure_by_body,
-            &callables_by_id,
-            &forwarding,
             &factory_returns,
-            &HashMap::new(),
+            &closure_capture_caps,
             mode,
             false,
         );
@@ -318,6 +333,15 @@ pub(crate) fn check_module(
         }
     }
 
+    let incoming = local_closure_inputs(
+        module,
+        checked,
+        &closures_by_id,
+        &closure_by_body,
+        &factory_returns,
+        &closure_capture_caps,
+    );
+
     // Compute per-function `value_caps` and `outgoing` only for demand owners and generator bodies.
     let mut fn_caps: HashMap<CallableId, FunctionCapabilities> = HashMap::new();
     for function in &module.functions {
@@ -329,9 +353,11 @@ pub(crate) fn check_module(
             continue;
         };
         let mode = if is_generator_body {
-            ParamMode::AssumeSafe
+            ParamMode::GeneratorFrame
         } else {
-            ParamMode::FromType
+            incoming
+                .get(&function.callable)
+                .map_or(ParamMode::FromType, |inputs| ParamMode::Incoming(inputs))
         };
         let collect_outgoing =
             is_generator_body && !analysis.place_lifetimes().generator_residency().is_empty();
@@ -341,8 +367,6 @@ pub(crate) fn check_module(
             analysis,
             &closures_by_id,
             &closure_by_body,
-            &callables_by_id,
-            &forwarding,
             &factory_returns,
             &closure_capture_caps,
             mode,
@@ -351,18 +375,26 @@ pub(crate) fn check_module(
         fn_caps.insert(function.callable, caps);
     }
 
+    let refusal = |closure: Option<ClosureId>, site: &SourceSite, message| {
+        let generator = closure.and_then(|id| {
+            let producer = closures_by_id.get(&id)?;
+            Some((producer.origin.clone()?, producer.generator_type.clone()?))
+        });
+        SirSourceRefusal {
+            kind: SirOwnershipError::InvalidGeneratorSend,
+            message,
+            span: Some(site.span.clone()),
+            step: None,
+            generator,
+            source: site.source.clone(),
+        }
+    };
     let mut refused: BTreeSet<(Option<ClosureId>, FunctionSourceOrigin, usize, usize)> =
         BTreeSet::new();
     let mut refusals = Vec::new();
     let mut emit_refusal = |closure: Option<ClosureId>, site: &SourceSite, message: String| {
         if refused.insert((closure, site.source.clone(), site.span.start, site.span.end)) {
-            refusals.push(SirSourceRefusal {
-                kind: SirOwnershipError::InvalidGeneratorSend,
-                message,
-                span: Some(site.span.clone()),
-                step: None,
-                source: site.source.clone(),
-            });
+            refusals.push(refusal(closure, site, message));
         }
     };
 
@@ -376,7 +408,7 @@ pub(crate) fn check_module(
             for &value_id in &demand.values {
                 if let Some(cap) = caps.value_caps.get(&value_id) {
                     saw_value = true;
-                    if !cap.safe {
+                    if !cap.safe || !cap.inputs.is_empty() {
                         if cap.generators.is_empty() {
                             emit_refusal(
                                 None,
@@ -562,14 +594,11 @@ pub(crate) fn check_module(
                     site.span.end,
                 );
                 if refused.insert(key) {
-                    refusals.push(SirSourceRefusal {
-                        kind: SirOwnershipError::InvalidGeneratorSend,
-                        message: "generator cannot be sent: its captures are not proven Send"
-                            .into(),
-                        span: Some(site.span.clone()),
-                        step: None,
-                        source: site.source.clone(),
-                    });
+                    refusals.push(refusal(
+                        Some(target),
+                        &site,
+                        "generator cannot be sent: its captures are not proven Send".into(),
+                    ));
                 }
             }
         }
@@ -616,34 +645,96 @@ pub(crate) fn verify(
         .collect()
 }
 
-/// A checked single-binder `T -> T` contract cannot manufacture another T.
-/// Every T-valued input remains a possible result. Nested occurrences (such
-/// as `fn() -> T`) can introduce new values and deliberately get no summary.
-fn forwarded_inputs(module: &SemModule, callable: &crate::SemCallable) -> Option<Vec<usize>> {
-    let crate::CallableInstance::Generic(instance) = &callable.instance else {
-        return None;
-    };
-    if callable.kind != crate::SemCallableKind::HewDirect
-        || callable.signature.return_ty.generator_parts().is_none()
-    {
-        return None;
-    }
-    let template = module.generic_template(&instance.template)?;
-    let ResolvedTy::TypeParam { name: parameter } = &template.signature.return_ty else {
-        return None;
-    };
-    if !template.unconstrained_parameters || template.type_params.as_slice() != [*parameter] {
-        return None;
-    }
-    let mut inputs = Vec::new();
-    for (index, input) in template.signature.params.iter().enumerate() {
-        if input.ty == template.signature.return_ty {
-            inputs.push(index);
-        } else if input.ty.to_ty().mentions_type_param(*parameter) {
-            return None;
+/// Use the checked invocation targets only for closures that cannot escape
+/// their lexical scope. An erased parameter of an open callable has no proof.
+fn local_closure_inputs(
+    module: &SemModule,
+    checked: &BTreeMap<CallableId, CheckedFunction>,
+    closures_by_id: &HashMap<ClosureId, &SemClosure>,
+    closure_by_body: &HashMap<CallableId, ClosureId>,
+    factory_returns: &HashMap<CallableId, Capability>,
+    capture_caps: &HashMap<ClosureId, Vec<Capability>>,
+) -> HashMap<CallableId, Vec<Capability>> {
+    let local: HashSet<_> = module
+        .closures
+        .iter()
+        .filter(|closure| closure.locally_invoked)
+        .flat_map(|closure| closure.entries.iter().map(|entry| entry.body))
+        .collect();
+    let calls: Vec<_> = module
+        .functions
+        .iter()
+        .filter_map(|function| {
+            let analysis = checked.get(&function.callable)?;
+            let sites: Vec<_> = function
+                .blocks
+                .iter()
+                .filter_map(|block| {
+                    let SemTerminator::IndirectCall { targets, args, .. } = &block.terminator
+                    else {
+                        return None;
+                    };
+                    if !analysis.place_lifetimes().is_reachable(block.id)
+                        || !targets.known.iter().any(|id| local.contains(id))
+                    {
+                        return None;
+                    }
+                    Some((targets, args))
+                })
+                .collect();
+            (!sites.is_empty()).then_some((function, analysis, sites))
+        })
+        .collect();
+    let mut inputs = HashMap::new();
+    for _ in 0..=local.len() {
+        let mut next = HashMap::<CallableId, Vec<Capability>>::new();
+        for (function, analysis, sites) in &calls {
+            let mode = inputs
+                .get(&function.callable)
+                .map_or(ParamMode::FromType, |inputs: &Vec<_>| {
+                    ParamMode::Incoming(inputs)
+                });
+            let caps = capability_states(
+                module,
+                function,
+                analysis,
+                closures_by_id,
+                closure_by_body,
+                factory_returns,
+                capture_caps,
+                mode,
+                false,
+            );
+            for (targets, args) in sites {
+                let arguments: Vec<_> = args
+                    .iter()
+                    .map(|arg| {
+                        caps.value_caps
+                            .get(&arg.operand.value)
+                            .cloned()
+                            .unwrap_or_default()
+                    })
+                    .collect();
+                for &target in &targets.known {
+                    if local.contains(&target) {
+                        next.entry(target)
+                            .and_modify(|existing| {
+                                for (left, right) in existing.iter_mut().zip(&arguments) {
+                                    left.join(right);
+                                }
+                            })
+                            .or_insert_with(|| arguments.clone());
+                    }
+                }
+            }
         }
+        if next == inputs {
+            return inputs;
+        }
+        inputs = next;
     }
-    (!inputs.is_empty()).then_some(inputs)
+    // No stable closed call graph yielded an incoming proof.
+    HashMap::new()
 }
 
 fn read(
@@ -666,7 +757,7 @@ fn read(
                 PlaceOrigin::Capture { field, .. } => capture_caps
                     .get(field as usize)
                     .cloned()
-                    .unwrap_or_else(Capability::known),
+                    .unwrap_or_default(),
                 PlaceOrigin::Aggregate { base, field, .. } => {
                     read(places_by_id, state, value_caps, capture_caps, base).field(field)
                 }
@@ -793,11 +884,9 @@ fn capability_states(
     analysis: &CheckedFunction,
     closures_by_id: &HashMap<ClosureId, &SemClosure>,
     closure_by_body: &HashMap<CallableId, ClosureId>,
-    callables_by_id: &HashMap<CallableId, &SemCallable>,
-    forwarding: &HashMap<CallableId, Vec<usize>>,
     factory_returns: &HashMap<CallableId, Capability>,
     closure_capture_caps: &HashMap<ClosureId, Vec<Capability>>,
-    param_mode: ParamMode,
+    param_mode: ParamMode<'_>,
     collect_outgoing: bool,
 ) -> FunctionCapabilities {
     let places_by_id: HashMap<PlaceId, &PlaceDecl> = function
@@ -828,8 +917,8 @@ fn capability_states(
 
     let mut initial = State::new();
     let mut value_caps = HashMap::new();
-    for param in &function.params {
-        let cap = param_capability(module, &param.ty, param_mode);
+    for (index, param) in function.params.iter().enumerate() {
+        let cap = param_capability(module, &param.ty, param_mode, index);
         write_value(
             analysis,
             &mut initial,
@@ -846,7 +935,7 @@ fn capability_states(
         .collect();
     let mut incoming = HashMap::from([(function.entry, initial)]);
     let mut outgoing = HashMap::new();
-    let mut return_caps = Vec::new();
+    let mut return_caps = BTreeMap::new();
     let mut closure_makes: BTreeMap<ClosureId, Vec<Capability>> = BTreeMap::new();
     let mut value_closures: HashMap<ValueId, ClosureId> = HashMap::new();
     let mut pending = BTreeSet::from([function.entry]);
@@ -896,16 +985,7 @@ fn capability_states(
         if collect_outgoing && residency_blocks.contains(&id) {
             outgoing.insert(id, state.clone());
         }
-        let call_result = call_result_capability(
-            module,
-            &places_by_id,
-            &state,
-            &value_caps,
-            callables_by_id,
-            forwarding,
-            factory_returns,
-            &block.terminator,
-        );
+        let call_result = call_result_capability(&value_caps, factory_returns, &block.terminator);
         let handled_result = call_result.as_ref().map(|(id, _)| *id);
         if !matches!(block.terminator, SemTerminator::Materialize { .. }) {
             block.terminator.visit_results(|result| {
@@ -937,13 +1017,13 @@ fn capability_states(
             value: Some(operand),
         } = &block.terminator
         {
-            return_caps.push(read(
-                &places_by_id,
-                &state,
-                &value_caps,
-                &[],
-                PlaceBase::Value(operand.operand.value),
-            ));
+            return_caps.insert(
+                id,
+                value_caps
+                    .get(&operand.operand.value)
+                    .cloned()
+                    .unwrap_or_default(),
+            );
         }
         block.terminator.visit_successors(|edge| {
             if !analysis.place_lifetimes().is_reachable(edge.target) {
@@ -1049,22 +1129,13 @@ fn capability_states(
     FunctionCapabilities {
         outgoing,
         value_caps,
-        return_cap: Capability::join_all(&return_caps),
+        return_cap: Capability::join_all(return_caps.values()),
         closure_makes: closure_makes.into_iter().collect(),
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "resolves generator-producing call return capabilities in a single helper"
-)]
 fn call_result_capability(
-    module: &SemModule,
-    places_by_id: &HashMap<PlaceId, &PlaceDecl>,
-    state: &State,
     value_caps: &HashMap<ValueId, Capability>,
-    callables_by_id: &HashMap<CallableId, &SemCallable>,
-    forwarding: &HashMap<CallableId, Vec<usize>>,
     factory_returns: &HashMap<CallableId, Capability>,
     terminator: &SemTerminator,
 ) -> Option<(ValueId, Capability)> {
@@ -1077,67 +1148,17 @@ fn call_result_capability(
     else {
         return None;
     };
-    if let Some(inputs) = forwarding.get(callee) {
-        let mut value = Capability::aggregate(
-            inputs
-                .iter()
-                .map(|index| {
-                    read(
-                        places_by_id,
-                        state,
-                        value_caps,
-                        &[],
-                        PlaceBase::Value(args[*index].operand.value),
-                    )
-                })
-                .collect(),
-        );
-        value.members.clear();
-        return Some((result.id, value));
-    }
-    let target = callables_by_id.get(callee)?;
-    let arg_cap = || {
-        Capability::aggregate(
-            args.iter()
-                .map(|argument| {
-                    read(
-                        places_by_id,
-                        state,
-                        value_caps,
-                        &[],
-                        PlaceBase::Value(argument.operand.value),
-                    )
-                })
-                .collect(),
-        )
-    };
-    if let ResolvedTy::Generator { producers, .. } = &result.ty {
-        if !producers.is_empty()
-            && producers.iter().all(|producer| {
-                producer.body == hew_types::ty::EffectBody::Generator(target.declaration)
-            })
-        {
-            let mut value = arg_cap();
-            value.members.clear();
-            for closure in &module.closures {
-                if matches!(
-                    &closure.generator_type,
-                    Some(ResolvedTy::Generator { producers: known, .. })
-                    if known.iter().any(|producer| producers.contains(producer))
-                ) {
-                    value.generators.insert(closure.id);
-                }
-            }
-            value.safe &= !value.generators.is_empty();
-            return Some((result.id, value));
-        }
-    }
     let summary = factory_returns.get(callee)?;
-    let input_cap = arg_cap();
-    let mut combined = summary.clone();
-    combined.safe &= input_cap.safe;
-    combined.generators.extend(input_cap.generators);
-    Some((result.id, combined))
+    let arguments: Vec<_> = args
+        .iter()
+        .map(|arg| {
+            value_caps
+                .get(&arg.operand.value)
+                .cloned()
+                .unwrap_or_default()
+        })
+        .collect();
+    Some((result.id, summary.instantiate(*callee, &arguments)))
 }
 
 fn task_spawn_capability(
@@ -1151,8 +1172,7 @@ fn task_spawn_capability(
         if let Some(closure) = closures_by_id.get(closure_id) {
             for entry in &closure.entries {
                 if let Some(ret) = factory_returns.get(&entry.body) {
-                    cap.safe &= ret.safe;
-                    cap.generators.extend(&ret.generators);
+                    cap.join(&ret.instantiate(entry.body, std::slice::from_ref(&cap)));
                 }
             }
         }

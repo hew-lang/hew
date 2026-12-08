@@ -393,6 +393,8 @@ fn counter_module(
         closures: vec![sir::SemClosure {
             generator_type: None,
             generator_send_sites: Vec::new(),
+            origin: None,
+            locally_invoked: false,
             id: sir::ClosureId(0),
             instance: sir::ClosureInstanceKey {
                 enclosing: CallableId(0),

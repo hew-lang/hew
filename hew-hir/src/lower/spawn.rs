@@ -360,7 +360,11 @@ impl LowerCtx<'_> {
         span: &Span,
     ) -> (HirExprKind, ResolvedTy) {
         let receiver = self.lower_expr(function, IntentKind::Read);
-        let lowered_args = self.lower_positional_call_args(args, span);
+        let lowered_args = self
+            .lower_call_args_by_slot(args, span, |this, _, arg| {
+                this.actor_message_arg_intent(&arg.1)
+            })
+            .args;
         let Ok(reply_ty) = ResolvedTy::from_ty(reply_ty) else {
             self.diagnostics.push(HirDiagnostic::new(
                 HirDiagnosticKind::CheckerBoundaryViolation {

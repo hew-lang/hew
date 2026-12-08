@@ -1,3 +1,4 @@
+use super::effects::SendOperand;
 #[allow(
     clippy::wildcard_imports,
     reason = "submodules mirror the legacy check namespace during the split"
@@ -261,7 +262,14 @@ impl Checker {
     /// signature's binders, so they are instantiated with the same arguments.
     pub(super) fn enforce_signature_bounds(&mut self, sig: &FnSig, type_args: &[Ty], span: &Span) {
         let bounds = self.instantiate_bounds(&sig.type_params, &sig.bounds, type_args);
-        self.enforce_named_type_param_bounds(&sig.type_params, &bounds, type_args, span, None);
+        self.enforce_application_bounds(
+            &sig.type_params,
+            &bounds,
+            type_args,
+            span,
+            None,
+            &sig.params,
+        );
     }
 
     /// Enforce the impl-level bounds on a method call's receiver
@@ -368,6 +376,18 @@ impl Checker {
         span: &Span,
         required_by: Option<&str>,
     ) {
+        self.enforce_application_bounds(type_params, bounds, type_args, span, required_by, &[]);
+    }
+
+    fn enforce_application_bounds(
+        &mut self,
+        type_params: &[crate::ParamHead],
+        bounds: &ParamBounds,
+        type_args: &[Ty],
+        span: &Span,
+        required_by: Option<&str>,
+        params: &[crate::CallableParameter<Ty>],
+    ) {
         for param in self.associated_schema_parameters.binders(type_params) {
             let param_bounds: Vec<TraitRef> = bounds.of(param.id).cloned().collect();
             if param_bounds.is_empty() {
@@ -390,6 +410,23 @@ impl Checker {
             let Some(type_arg) = type_arg else {
                 continue;
             };
+            let mut send_operands = Vec::new();
+            if param_bounds
+                .iter()
+                .any(|bound| self.trait_marker(bound.trait_id) == Some(MarkerTrait::Send))
+            {
+                send_operands.extend(params.iter().rev().enumerate().filter_map(
+                    |(index, formal)| {
+                        formal
+                            .ty
+                            .mentions_type_param(param)
+                            .then_some(SendOperand::ParameterFromEnd(index))
+                    },
+                ));
+                if send_operands.is_empty() {
+                    send_operands.push(SendOperand::Type);
+                }
+            }
             let resolved_arg = self.normalize_for_use(&type_arg);
             // Skip bound enforcement for unresolved inference variables: the type
             // is not yet known, so we cannot evaluate the bound.  The parallel
@@ -410,6 +447,9 @@ impl Checker {
                     bounds: param_bounds,
                     type_arg: type_arg.clone(),
                     span: span.clone(),
+                    module_idx: self.current_module_idx,
+                    source_module: self.current_module.clone(),
+                    send_operands,
                     scope_bounds: self.active_param_bounds(),
                     required_by: required_by.map(str::to_owned),
                 });
@@ -431,6 +471,9 @@ impl Checker {
                     bounds: param_bounds,
                     type_arg,
                     span: span.clone(),
+                    module_idx: self.current_module_idx,
+                    source_module: self.current_module.clone(),
+                    send_operands,
                     scope_bounds: self.active_param_bounds(),
                     required_by: required_by.map(str::to_owned),
                 });
@@ -442,6 +485,7 @@ impl Checker {
                 &resolved_arg,
                 span,
                 required_by,
+                &send_operands,
             );
             self.report_unsatisfied_assoc_type_bindings(param, &param_bounds, &resolved_arg, span);
         }
@@ -456,6 +500,8 @@ impl Checker {
             if resolved_arg.has_inference_var() {
                 continue;
             }
+            let module_idx = std::mem::replace(&mut self.current_module_idx, entry.module_idx);
+            let source_module = std::mem::replace(&mut self.current_module, entry.source_module);
             self.current_type_param_bounds.push(entry.scope_bounds);
             self.report_unsatisfied_type_param_bounds(
                 entry.type_param,
@@ -463,6 +509,7 @@ impl Checker {
                 &resolved_arg,
                 &entry.span,
                 entry.required_by.as_deref(),
+                &entry.send_operands,
             );
             self.report_unsatisfied_assoc_type_bindings(
                 entry.type_param,
@@ -471,6 +518,8 @@ impl Checker {
                 &entry.span,
             );
             self.current_type_param_bounds.pop();
+            self.current_module_idx = module_idx;
+            self.current_module = source_module;
         }
     }
 
@@ -481,6 +530,7 @@ impl Checker {
         resolved_arg: &Ty,
         span: &Span,
         required_by: Option<&str>,
+        send_operands: &[SendOperand],
     ) {
         for bound in bounds {
             let marker = self.trait_marker(bound.trait_id);
@@ -496,12 +546,12 @@ impl Checker {
                 continue;
             }
             if marker == Some(MarkerTrait::Send) && resolved_arg.contains_generator() {
-                self.record_send_obligation(resolved_arg, span);
+                self.record_send_obligation(resolved_arg, span, send_operands);
                 continue;
             }
             if self.type_satisfies_bound(resolved_arg, bound) {
                 if marker == Some(MarkerTrait::Send) {
-                    self.record_send_obligation(resolved_arg, span);
+                    self.record_send_obligation(resolved_arg, span, send_operands);
                 }
                 self.report_missing_dispatchable_supertrait_impls(
                     param,

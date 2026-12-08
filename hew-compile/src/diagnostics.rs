@@ -661,16 +661,22 @@ pub fn refusals_to_frontend(
             let code = refusal.kind.code();
             match (refusal.span, sources.unit_source(&refusal.source)) {
                 (Some(span), Some((source, filename))) => {
-                    let notes = refusal
-                        .step
-                        .map(|note| FrontendMessageNote {
-                            message: note.message,
-                            span: note.span,
-                            source: source.clone(),
-                            filename: filename.clone(),
+                    let step = refusal.step.map(|note| FrontendMessageNote {
+                        message: note.message,
+                        span: note.span,
+                        source: source.clone(),
+                        filename: filename.clone(),
+                    });
+                    let generator = refusal.generator.and_then(|(site, _)| {
+                        let (source, filename) = sources.unit_source(&site.source)?;
+                        Some(FrontendMessageNote {
+                            message: "this generator is constructed here".into(),
+                            span: site.span,
+                            source,
+                            filename,
                         })
-                        .into_iter()
-                        .collect();
+                    });
+                    let notes = step.into_iter().chain(generator).collect();
                     FrontendDiagnostic::coded_message_with_notes(
                         code,
                         refusal.message,

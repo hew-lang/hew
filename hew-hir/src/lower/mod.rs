@@ -1088,16 +1088,6 @@ struct LowerCtx<'checked> {
     /// `machine_ctor_registry`'s `(type_name, variant_idx)` indexes directly
     /// into it.
     enum_variants_by_name: HashMap<String, Vec<HirVariant>>,
-    /// Structural member types per named type, in declaration order: record
-    /// fields, plus every enum variant's payload types. Populated alongside
-    /// `type_classes` in the type-decl pre-pass, so it is complete before any
-    /// function body lowers.
-    ///
-    /// `resolved_ty_transfers_ownership_to_mailbox` walks it to see THROUGH an
-    /// aggregate: a plain record carries no ownership marker of its own, but a
-    /// `#[resource]` field inside it still transfers when the record crosses a
-    /// mailbox.
-    type_member_tys: HashMap<String, Vec<ResolvedTy>>,
     /// Checker-resolved per-arm pattern classifications. Cloned from
     /// `tc_output.pattern_resolutions` at construction. Keyed by the
     /// `SpanKey` of each match arm's pattern span. Consumed by
@@ -1218,113 +1208,6 @@ struct LowerCtx<'checked> {
     /// same scope the checker admitted it in.
     published_bare_const_owners:
         HashMap<(Option<String>, u32, String), std::collections::BTreeSet<String>>,
-}
-
-/// Whether `ty` transitively carries a value whose SOLE ownership crosses an
-/// actor message boundary: a substrate handle (the builtin list owned by
-/// [`hew_types::BuiltinType::transfers_ownership_across_actor_boundary`],
-/// which the env checker reads too, so the two ownership authorities cannot
-/// drift), or a user `#[resource]` / `#[linear]` declaration.
-///
-/// The nominal arm dispatches on `type_classes`, never on the bare source
-/// name, and only for `builtin: None` types — a user `record Sink` keeps
-/// ordinary copy treatment while the real builtin handle transfers.
-///
-/// Actor references (`ActorHandle`, `BoxedActor`, `ActorFn`, `MonitorRef`)
-/// carry the `Resource` MARKER for drop elaboration but are shareable
-/// addresses; sending a pid must not consume the sender's own handle, so they
-/// are excluded on both sides.
-///
-/// Record/enum FIELD recursion is deliberately absent: an aggregate hiding a
-/// handle still reaches the serialiser walk and fails closed there.
-/// Positional payload types of a variant, for the mailbox-transfer member set.
-fn hew_hir_variant_field_tys(variant: &HirVariant) -> Vec<ResolvedTy> {
-    variant.field_tys()
-}
-
-fn resolved_ty_transfers_ownership_to_mailbox(
-    ty: &ResolvedTy,
-    type_classes: &crate::value_class::TypeClassTable,
-    type_member_tys: &HashMap<String, Vec<ResolvedTy>>,
-) -> bool {
-    let mut visiting = HashSet::new();
-    transfers_ownership_to_mailbox_guarded(ty, type_classes, type_member_tys, &mut visiting)
-}
-
-/// Recursion body for [`resolved_ty_transfers_ownership_to_mailbox`].
-///
-/// `visiting` makes the walk total over recursive type graphs
-/// (`type Node { next: Vec<Node> }`). Re-entering a name already on the stack
-/// contributes no NEW ownership edge, so it answers `false` — the neutral
-/// element of the `any(...)` disjunction — and the verdict is decided by the
-/// non-recursive members.
-fn transfers_ownership_to_mailbox_guarded(
-    ty: &ResolvedTy,
-    type_classes: &crate::value_class::TypeClassTable,
-    type_member_tys: &HashMap<String, Vec<ResolvedTy>>,
-    visiting: &mut HashSet<String>,
-) -> bool {
-    match ty {
-        ResolvedTy::CancellationToken => true,
-        ResolvedTy::Named { head, args, .. } => {
-            let name = head.registry_key();
-            let builtin = head.builtin();
-            if builtin
-                .is_some_and(hew_types::BuiltinType::transfers_ownership_across_actor_boundary)
-            {
-                return true;
-            }
-            // A source-declared lifecycle type reaches some positions spelled
-            // by its qualified path with no `builtin` tag attached, so the tag
-            // test alone misses it. Only the DOTTED spelling resolves here: a
-            // bare user `type MonitorRef` shadow is a clone-total record and
-            // must keep ordinary value semantics.
-            if name.contains('.')
-                && hew_types::lookup_builtin_type(name)
-                    .is_some_and(hew_types::BuiltinType::transfers_ownership_across_actor_boundary)
-            {
-                return true;
-            }
-            if !head.is_actor()
-                && builtin.is_none()
-                && matches!(
-                    type_classes.get(name).map(|(marker, _)| *marker),
-                    Some(ResourceMarker::Resource | ResourceMarker::Linear)
-                )
-            {
-                return true;
-            }
-            if args.iter().any(|arg| {
-                transfers_ownership_to_mailbox_guarded(arg, type_classes, type_member_tys, visiting)
-            }) {
-                return true;
-            }
-            // A builtin carries no user member set to descend into, and its
-            // ownership verdict is already decided above.
-            if head.is_actor() || builtin.is_some() || !visiting.insert(name.to_string()) {
-                return false;
-            }
-            let carries = type_member_tys.get(name).is_some_and(|members| {
-                members.iter().any(|member| {
-                    transfers_ownership_to_mailbox_guarded(
-                        member,
-                        type_classes,
-                        type_member_tys,
-                        visiting,
-                    )
-                })
-            });
-            visiting.remove(name);
-            carries
-        }
-        ResolvedTy::Tuple(elements) => elements.iter().any(|element| {
-            transfers_ownership_to_mailbox_guarded(element, type_classes, type_member_tys, visiting)
-        }),
-        ResolvedTy::Array(inner, _) | ResolvedTy::Slice(inner) => {
-            transfers_ownership_to_mailbox_guarded(inner, type_classes, type_member_tys, visiting)
-        }
-        _ => false,
-    }
 }
 
 #[cfg(test)]

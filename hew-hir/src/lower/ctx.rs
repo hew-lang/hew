@@ -167,7 +167,6 @@ impl<'checked> LowerCtx<'checked> {
             folded_constants: HashMap::new(),
             folding_constants: HashSet::new(),
             enum_variants_by_name: HashMap::new(),
-            type_member_tys: HashMap::new(),
             pattern_resolutions: tc_output.pattern_resolutions.clone(),
             pattern_plans: tc_output.pattern_plans.clone(),
             variant_constructor_plans: tc_output.variant_constructor_plans.clone(),

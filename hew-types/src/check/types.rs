@@ -3621,6 +3621,9 @@ pub(super) struct DeferredBoundCheck {
     pub(super) bounds: Vec<TraitRef>,
     pub(super) type_arg: Ty,
     pub(super) span: Span,
+    pub(super) module_idx: u32,
+    pub(super) source_module: Option<String>,
+    pub(super) send_operands: Vec<super::effects::SendOperand>,
     /// The bounds in force at the call, so a type argument that settles to
     /// the caller's own binder is checked against the caller's bounds.
     pub(super) scope_bounds: ParamBounds,

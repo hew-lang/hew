@@ -1,0 +1,7 @@
+fn require_send<T: Send>(_value: T) {}
+
+fn main() {
+    let apply = |g: Generator<i64, ()>| { require_send(g); };
+    let local = Rc.new(7);
+    apply(gen { yield local.get(); });
+}

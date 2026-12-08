@@ -11,7 +11,7 @@ pub(super) struct DeferredProjectionCheck {
     span: Span,
 }
 
-pub(super) fn has_pending_projection(ty: &Ty) -> bool {
+fn has_pending_projection(ty: &Ty) -> bool {
     (matches!(ty, Ty::AssocType { .. }) && ty.has_inference_var())
         || ty.any_child(&has_pending_projection)
 }

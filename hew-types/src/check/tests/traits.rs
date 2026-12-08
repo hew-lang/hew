@@ -2193,6 +2193,76 @@ fn take_tag<Tag, T: Tagged<Tag>>(v: T.Item, r: T, tag: Tag) -> T.Item { v }
 }
 
 #[test]
+fn nested_contextual_variants_use_projections_inferred_from_later_arguments() {
+    let declarations = r"trait Tagged<Tag> { type Item; }
+type Reading {}
+impl Tagged<i64> for Reading { type Item = Option<bool>; }
+impl Tagged<string> for Reading { type Item = Option<string>; }
+fn take<T: Tagged<i64>>(v: T.Item, r: T) {}
+fn take_nested<Tag, T: Tagged<Tag>>(v: (bool, Option<T.Item>), r: T, tag: Tag) {}
+";
+    for call in [
+        "take(if flag { .None } else { .Some(true) }, Reading {})",
+        "take(match n { 0 => .None, _ => .Some(true) }, Reading {})",
+        "take({ .None }, Reading {})",
+        r#"take_nested((flag, .Some(if flag { .None } else { .Some("ok") })), Reading {}, tag)"#,
+    ] {
+        let output = check_source(&format!(
+            "{declarations}fn test(flag: bool, n: i64, tag: string) {{ {call}; }}"
+        ));
+        assert!(output.errors.is_empty(), "{call}: {:?}", output.errors);
+    }
+
+    let output = check_source(&format!(
+        r#"{declarations}fn test(flag: bool) {{
+            take(if flag {{ .None }} else {{ .Some("bad") }}, Reading {{}});
+        }}"#
+    ));
+    assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
+    assert!(matches!(
+        output.errors[0].kind,
+        TypeErrorKind::Mismatch { .. }
+    ));
+    assert!(
+        output.errors[0]
+            .message
+            .contains("expected `bool`, found `string`"),
+        "{:?}",
+        output.errors
+    );
+}
+
+#[test]
+fn projection_argument_inference_preserves_source_order_ownership() {
+    let declarations = r"trait Source { type Item; }
+type Reading {}
+impl Source for Reading { type Item = Option<bool>; }
+#[resource]
+type Sensor {}
+impl Sensor {
+    fn reading(self) -> Reading { Reading {} }
+    fn close(consume self) {}
+}
+fn take<T: Source>(v: T.Item, r: T) {}
+";
+    let moved = "v: { sensor.close(); .None }";
+    let borrowed = "r: sensor.reading()";
+    let output = check_source(&format!(
+        "{declarations}fn test(consume sensor: Sensor) {{ take({borrowed}, {moved}); }}"
+    ));
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+
+    let source =
+        format!("{declarations}fn test(consume sensor: Sensor) {{ take({moved}, {borrowed}); }}");
+    let output = check_source(&source);
+    assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
+    let error = &output.errors[0];
+    assert_eq!(error.kind, TypeErrorKind::UseAfterMove, "{error:?}");
+    let borrow = source.rfind("sensor.reading()").unwrap();
+    assert_eq!(error.span, borrow..borrow + "sensor".len());
+}
+
+#[test]
 fn tuple_argument_projects_an_associated_type_from_its_receiver_element() {
     let declarations = r"trait Tagged<Tag> { type Item; }
 type Reading {}

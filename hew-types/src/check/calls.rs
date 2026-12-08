@@ -708,33 +708,16 @@ impl Checker {
         }
     }
 
-    /// Find the input variables of a projection whose result must be known
-    /// before checking a contextual variant.
-    fn contextual_projection_inputs(expr: &Expr, expected: &Ty, vars: &mut HashSet<TypeVar>) {
-        match (expr, expected) {
-            (Expr::Tuple(elements), Ty::Tuple(types)) => {
-                for ((expr, _), ty) in elements.iter().zip(types) {
-                    Self::contextual_projection_inputs(expr, ty, vars);
-                }
-            }
-            (Expr::ContextVariant(_), Ty::AssocType { .. }) => {
-                collect_unresolved_inference_vars(expected, vars);
-            }
-            (Expr::Call { function, .. }, Ty::AssocType { .. })
-                if matches!(function.0, Expr::ContextVariant(_)) =>
-            {
-                collect_unresolved_inference_vars(expected, vars);
-            }
-            (Expr::Block(block), _) => {
-                if let Some((tail, _)) = block.trailing_expr.as_deref() {
-                    Self::contextual_projection_inputs(tail, expected, vars);
-                }
-            }
-            _ => {}
+    /// Find inference variables in the inputs of any remaining projection.
+    fn collect_projection_inputs(ty: &Ty, vars: &mut HashSet<TypeVar>) {
+        if matches!(ty, Ty::AssocType { .. }) {
+            collect_unresolved_inference_vars(ty, vars);
+        } else {
+            ty.for_each_child(&mut |child| Self::collect_projection_inputs(child, vars));
         }
     }
 
-    fn infer_contextual_projection_inputs(
+    fn infer_argument_projection_inputs(
         &mut self,
         args: &[CallArg],
         slots: impl Iterator<Item = Option<usize>> + Clone,
@@ -744,22 +727,19 @@ impl Checker {
             return;
         }
         let mut variables = HashSet::new();
-        for (arg, slot) in args.iter().zip(slots.clone()) {
-            if let Some(slot) = slot {
-                let param = &params[slot];
-                if !super::coerce::has_pending_projection(param) {
-                    continue;
-                }
-                let expected = self.normalize_for_use(param);
-                Self::contextual_projection_inputs(&arg.expr().0, &expected, &mut variables);
+        for slot in slots.clone().take(args.len()).flatten() {
+            let param = &params[slot];
+            if param.has_inference_var() {
+                Self::collect_projection_inputs(&self.normalize_for_use(param), &mut variables);
             }
         }
         if variables.is_empty() {
             return;
         }
 
-        // Check for type evidence in isolation. The real argument walk checks
-        // every expression and records moves, effects and call targets in source order.
+        // Later arguments can establish the expected type of an earlier one.
+        // Collect type evidence in isolation so the real argument walk can
+        // check every expression and record ownership and effects in source order.
         let mut probe = self.fork_input_state();
         probe.probing_projection_arguments = true;
         for (arg, slot) in args.iter().zip(slots) {
@@ -839,7 +819,7 @@ impl Checker {
                 } else {
                     self.check_arity(args, freshened_params.len(), &arity_context, span);
                     let slots = (0..freshened_params.len()).map(Some);
-                    self.infer_contextual_projection_inputs(args, slots, &freshened_params);
+                    self.infer_argument_projection_inputs(args, slots, &freshened_params);
                     for (i, arg) in args.iter().enumerate() {
                         if let Some(param_ty) = freshened_params.get(i) {
                             let (expr, sp) = arg.expr();
@@ -861,7 +841,7 @@ impl Checker {
                     &arity_context,
                     span,
                 );
-                self.infer_contextual_projection_inputs(
+                self.infer_argument_projection_inputs(
                     args,
                     slots.iter().copied(),
                     &freshened_params,

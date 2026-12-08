@@ -612,13 +612,20 @@ pub(crate) fn analyze_module_lifetimes(
     module: &SemModule,
 ) -> BTreeMap<CallableId, CheckedFunction> {
     let mut diagnostics = Vec::new();
-    let callables = verify_callable_table(module, &mut diagnostics);
+    let callables = verify_callable_table(module, &module.release_effects, &mut diagnostics);
+    analyze_lifetimes_with_context(module, &callables)
+}
+
+fn analyze_lifetimes_with_context(
+    module: &SemModule,
+    callables: &CallableContext<'_>,
+) -> BTreeMap<CallableId, CheckedFunction> {
     let mut functions = BTreeMap::new();
     for function in &module.functions {
         let (_, analysis) = check_function_with_context(
             &module.defs,
             function,
-            Some(&callables),
+            Some(callables),
             &module.type_facts,
             &module.aggregate_shapes,
             &module.variant_shapes,
@@ -757,14 +764,11 @@ fn verify_vtables(module: &SemModule, diagnostics: &mut Vec<SirDiagnostic>) {
 fn verify_resources(module: &SemModule, diagnostics: &mut Vec<SirDiagnostic>) {
     let bodies: BTreeSet<_> = module.functions.iter().map(|body| body.callable).collect();
     for (key, _) in module.type_facts.iter().filter(|(key, facts)| {
-        matches!(key.0, ResolvedTy::Task(_))
+        crate::resource::builtin_resource_release(&key.0).is_some()
             || module.aggregate_shapes.iter().any(|shape| {
                 shape.aggregate_ty == key.0
                     && shape.marker == hew_types::DeclarationMarker::Resource
             })
-            || crate::generator_parts(&key.0).is_some()
-            || key.0.is_builtin(hew_types::BuiltinType::Stream)
-            || key.0.is_builtin(hew_types::BuiltinType::Sink)
             || (matches!(
                 key.0,
                 ResolvedTy::Named {
@@ -828,10 +832,11 @@ fn verify_resources(module: &SemModule, diagnostics: &mut Vec<SirDiagnostic>) {
     }
 }
 
-fn verify_release_effects(
+fn verify_release_contracts(
     module: &SemModule,
     diagnostics: &mut Vec<SirDiagnostic>,
 ) -> BTreeMap<ResolvedTy, crate::TypeReleaseEffects> {
+    verify_resources(module, diagnostics);
     let expected = module.derive_release_effects();
     for (key, facts) in &module.type_facts {
         let effects = expected[&key.0];
@@ -875,8 +880,7 @@ fn verify_release_effects(
 /// Returns all diagnostics from the same checks used by [`verify_module`].
 pub fn check_module(module: &SemModule) -> Result<CheckedModule<'_>, Vec<SirDiagnostic>> {
     let mut diagnostics = Vec::new();
-    verify_resources(module, &mut diagnostics);
-    let release_effects = verify_release_effects(module, &mut diagnostics);
+    let release_effects = verify_release_contracts(module, &mut diagnostics);
     check_module_impl(module, &release_effects, diagnostics)
 }
 
@@ -886,8 +890,7 @@ fn check_module_impl<'a>(
     mut diagnostics: Vec<SirDiagnostic>,
 ) -> Result<CheckedModule<'a>, Vec<SirDiagnostic>> {
     let mut functions = BTreeMap::new();
-    let mut callables = verify_callable_table(module, &mut diagnostics);
-    callables.release_effects = release_effects;
+    let callables = verify_callable_table(module, release_effects, &mut diagnostics);
     verify_aggregate_shapes(module, &mut diagnostics);
     verify_variant_shapes(module, &mut diagnostics);
     verify_vtables(module, &mut diagnostics);
@@ -1191,41 +1194,21 @@ fn check_deferred_calls(
     );
 }
 
-/// Verify one function against the resolved callable table in `module`.
+/// Verify one function against the callable and release contracts in `module`.
 ///
 /// Use this at an inter-IR boundary that can receive direct calls.  The
 /// context-free [`verify_function`] remains useful for local CFG construction,
 /// but cannot prove a `CallableId`'s signature or ABI facts in isolation.
 #[must_use]
 pub fn verify_function_in_module(module: &SemModule, function: &SemFunction) -> Vec<SirDiagnostic> {
-    let mut diagnostics = Vec::new();
-    let callables = verify_callable_table(module, &mut diagnostics);
-    verify_required_value_capabilities(module, function, &mut diagnostics);
-    if crate::defer::has_actions(function) {
-        check_deferred_calls(
-            module,
-            function,
-            &analyze_module_lifetimes(module),
-            &mut diagnostics,
-        );
-    }
-    diagnostics.extend(verify_function_with_context(
-        &module.defs,
-        function,
-        Some(&callables),
-        &module.type_facts,
-        &module.aggregate_shapes,
-        &module.variant_shapes,
-        &module.resources,
-    ));
-    diagnostics
+    place_lifetimes(module, function).err().unwrap_or_default()
 }
 
 /// Check one function and return cleanup dispositions from its lifetime flow.
 /// No producer flag or physical fault-carrier inference may replace this query.
-/// This focused query does not validate the entire module context. Compiler
-/// stage boundaries should use [`check_module`] to retain both the checked
-/// place plan and lifetime result after all module-level checks.
+/// This query validates the module's release recipes and effects before
+/// analysing the body. Compiler stage boundaries should use [`check_module`]
+/// to retain the checked place plan and lifetime result alongside module facts.
 ///
 /// # Errors
 /// Returns the same semantic diagnostics as function verification, including
@@ -1239,13 +1222,17 @@ pub fn place_lifetimes(
     function: &SemFunction,
 ) -> Result<crate::PlaceLifetimes, Vec<SirDiagnostic>> {
     let mut diagnostics = Vec::new();
-    let callables = verify_callable_table(module, &mut diagnostics);
+    let release_effects = verify_release_contracts(module, &mut diagnostics);
+    if !diagnostics.is_empty() {
+        return Err(diagnostics);
+    }
+    let callables = verify_callable_table(module, &release_effects, &mut diagnostics);
     verify_required_value_capabilities(module, function, &mut diagnostics);
     if crate::defer::has_actions(function) {
         check_deferred_calls(
             module,
             function,
-            &analyze_module_lifetimes(module),
+            &analyze_lifetimes_with_context(module, &callables),
             &mut diagnostics,
         );
     }
@@ -1935,6 +1922,7 @@ fn check_function_with_context(
 )]
 fn verify_callable_table<'a>(
     module: &'a SemModule,
+    release_effects: &'a BTreeMap<ResolvedTy, crate::TypeReleaseEffects>,
     diagnostics: &mut Vec<SirDiagnostic>,
 ) -> CallableContext<'a> {
     let mut actor_declarations = HashSet::new();
@@ -2461,7 +2449,7 @@ fn verify_callable_table<'a>(
         supervisors: &module.supervisors,
         vtables: &module.vtables,
         offloads: &module.offloads,
-        release_effects: &module.release_effects,
+        release_effects,
     }
 }
 

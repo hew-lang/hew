@@ -173,69 +173,80 @@ impl ResourceRelease {
     }
 }
 
+/// Select the explicit release recipe required by a compiler-owned resource.
+/// Other managed values derive their effects from their shape or type.
+pub(crate) fn builtin_resource_release(ty: &ResolvedTy) -> Option<ResourceRelease> {
+    use hew_types::{BuiltinType, TypeHead};
+
+    if *ty == hew_types::runtime_call::actor_request_owner_ty() {
+        return Some(ResourceRelease::ActorRequest);
+    }
+    let builtin = match ty {
+        ResolvedTy::Task(_) => BuiltinType::Task,
+        ResolvedTy::Generator { .. } => BuiltinType::Generator,
+        ResolvedTy::Named {
+            head: TypeHead::Builtin(builtin),
+            ..
+        } => *builtin,
+        _ => return None,
+    };
+    match builtin {
+        BuiltinType::Task => Some(ResourceRelease::Task),
+        BuiltinType::ActorCall => Some(ResourceRelease::ActorCall),
+        BuiltinType::Generator => Some(ResourceRelease::Generator),
+        BuiltinType::Stream => Some(ResourceRelease::Stream),
+        BuiltinType::Sink => Some(ResourceRelease::Sink),
+        _ => None,
+    }
+}
+
 /// Preserve a HIR-admitted nominal lifecycle or the selected builtin descriptor.
 pub(crate) fn resource_release_from_hir(
     module: &hew_hir::HirModule,
     ty: &ResolvedTy,
 ) -> Option<ResourceRelease> {
-    if *ty == hew_types::runtime_call::actor_request_owner_ty() {
-        return Some(ResourceRelease::ActorRequest);
+    if let Some(release) = builtin_resource_release(ty) {
+        return Some(release);
     }
-    if ty.is_builtin(hew_types::BuiltinType::ActorCall) {
-        return Some(ResourceRelease::ActorCall);
+    if record_resource_lifecycle(module, ty).is_some()
+        || authored_opaque_lifecycle(module, ty).is_some()
+    {
+        // Authored `close` runs a semantic callable whose release authority
+        // is published once the callable table is resolved.
+        return None;
     }
-    if ty.is_builtin(hew_types::BuiltinType::Generator) {
-        return Some(ResourceRelease::Generator);
-    }
-    if matches!(ty, ResolvedTy::Task(_)) {
-        return Some(ResourceRelease::Task);
-    }
-    if ty.is_builtin(hew_types::BuiltinType::Stream) {
-        Some(ResourceRelease::Stream)
-    } else if ty.is_builtin(hew_types::BuiltinType::Sink) {
-        Some(ResourceRelease::Sink)
-    } else {
-        if record_resource_lifecycle(module, ty).is_some()
-            || authored_opaque_lifecycle(module, ty).is_some()
-        {
-            // A release that runs an authored `close` is a semantic callable,
-            // so its authority is published where the callable table is
-            // resolved rather than here, where only HIR is in hand.
-            return None;
-        }
-        let lifecycle = module
-            .type_classes
-            .lifecycle_registry()
-            .opaque_resource_for_ty(ty)?
-            .clone();
-        let find = |declaration: &hew_types::DefId| {
-            module.items.iter().find_map(|item| {
-                let hew_hir::HirItem::ExternFn(function) = item else {
-                    return None;
-                };
-                (&function.declaration == declaration).then(|| ResourceExtern {
-                    failure_domain: function.failure_domain,
-                    declaration: function.declaration,
-                    symbol: function.name.clone(),
-                    params: function.params.clone(),
-                    result: function.return_ty.clone(),
-                    runtime_capability: function.runtime_capability,
-                    offload: function.offload,
-                })
+    let lifecycle = module
+        .type_classes
+        .lifecycle_registry()
+        .opaque_resource_for_ty(ty)?
+        .clone();
+    let find = |declaration: &hew_types::DefId| {
+        module.items.iter().find_map(|item| {
+            let hew_hir::HirItem::ExternFn(function) = item else {
+                return None;
+            };
+            (&function.declaration == declaration).then(|| ResourceExtern {
+                failure_domain: function.failure_domain,
+                declaration: function.declaration,
+                symbol: function.name.clone(),
+                params: function.params.clone(),
+                result: function.return_ty.clone(),
+                runtime_capability: function.runtime_capability,
+                offload: function.offload,
             })
-        };
-        let release = find(&lifecycle.release_declaration)?;
-        let producers = lifecycle
-            .producer_declarations
-            .iter()
-            .map(find)
-            .collect::<Option<Vec<_>>>()?;
-        Some(ResourceRelease::Nominal {
-            lifecycle: Box::new(lifecycle),
-            release,
-            producers,
         })
-    }
+    };
+    let release = find(&lifecycle.release_declaration)?;
+    let producers = lifecycle
+        .producer_declarations
+        .iter()
+        .map(find)
+        .collect::<Option<Vec<_>>>()?;
+    Some(ResourceRelease::Nominal {
+        lifecycle: Box::new(lifecycle),
+        release,
+        producers,
+    })
 }
 
 /// The checked `#[resource]` record lifecycle for one exact nominal type.
@@ -489,6 +500,9 @@ pub(crate) fn verify_resource_release(
     if facts.class != ValueClass::AffineResource || facts.clone != CloneKind::None {
         return Err("resource release requires affine ownership without a copy recipe".into());
     }
+    if builtin_resource_release(ty).is_some_and(|expected| *release != expected) {
+        return Err("resource release disagrees with the required builtin recipe".into());
+    }
     if *release == ResourceRelease::ActorCall {
         return if matches!(ty, ResolvedTy::Named { head: hew_types::TypeHead::Builtin(hew_types::BuiltinType::ActorCall), args, .. }
             if matches!(args.as_slice(), [result] if result.is_builtin(hew_types::BuiltinType::Result)))
@@ -513,7 +527,9 @@ pub(crate) fn verify_resource_release(
         };
     }
     if *release == ResourceRelease::Task {
-        return if matches!(ty, ResolvedTy::Task(_)) {
+        return if matches!(ty, ResolvedTy::Task(_))
+            || matches!(ty, ResolvedTy::Named { head: hew_types::TypeHead::Builtin(hew_types::BuiltinType::Task), args, .. } if args.len() == 1)
+        {
             Ok(())
         } else {
             Err("task release requires an exact Task result type".into())

@@ -4,10 +4,15 @@
 
 use hew_hir::{lower_program_host_target, ResolutionCtx};
 use hew_sir::{
-    verify_module, BlockId, BoundaryDecision, SemBlock, SemFunction, SemModule, SemOpKind,
-    SemTerminator, SirDiagnosticKind, SirLoweringStatus, SuspendKind,
+    place_lifetimes, verify_function_in_module, verify_module, BlockId, BoundaryDecision,
+    ResourceRelease, SemBlock, SemFunction, SemModule, SemOpKind, SemTerminator, SirDiagnosticKind,
+    SirLoweringStatus, SuspendKind,
 };
-use hew_types::{module_registry::ModuleRegistry, Checker};
+use hew_types::{
+    module_registry::ModuleRegistry, BuiltinType, Checker, ResolvedTy, TypeFactContext,
+    TypeFactService,
+};
+use std::collections::BTreeMap;
 
 const PRELUDE: &str = r#"#[resource]
 type Lease {
@@ -335,6 +340,40 @@ impl R {
 "#;
 
 #[test]
+fn raw_sir_requires_the_actor_call_release_recipe() {
+    let mut module = lower_source("", "let _ = store.get(\"k\")");
+    let result = ResolvedTy::named_builtin(
+        BuiltinType::Result,
+        vec![ResolvedTy::I64, ResolvedTy::String],
+    );
+    let ty = ResolvedTy::named_builtin(BuiltinType::ActorCall, vec![result]);
+    let mut facts = TypeFactService::new(TypeFactContext::default(), BTreeMap::new());
+    facts.require(&ty).unwrap();
+    module.type_facts.extend(facts.into_rows());
+    module
+        .resources
+        .insert(ty.clone(), ResourceRelease::ActorCall);
+    module.release_effects = module.derive_release_effects();
+    let diagnostics = verify_module(&module);
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+    assert!(module.release_effects[&ty].whole.may_fault);
+
+    module.resources.remove(&ty).unwrap();
+    // Recomputing the effects must not certify the missing recipe.
+    module.release_effects = module.derive_release_effects();
+    assert!(!module.release_effects[&ty].whole.may_fault);
+    let diagnostics = verify_module(&module);
+    assert!(
+        diagnostics.iter().any(|diagnostic| matches!(
+            &diagnostic.kind,
+            SirDiagnosticKind::InvalidResourceType { ty: rejected, reason }
+                if rejected == &ty && reason == "resource type has no checked release contract"
+        )),
+        "{diagnostics:#?}"
+    );
+}
+
+#[test]
 fn raw_sir_rejects_forged_or_missing_release_effects() {
     let mut module = lower_source(
         &format!("{FAULTING_RESOURCE}\nfn finish(consume resource: R) {{}}"),
@@ -364,15 +403,27 @@ fn raw_sir_rejects_forged_or_missing_release_effects() {
     assert!(effects.whole.may_fault);
     effects.whole.may_fault = false;
     let assert_refused = |module: &SemModule, expected: &str| {
-        let diagnostics = verify_module(module);
-        assert!(
-            diagnostics.iter().any(|diagnostic| matches!(
-                &diagnostic.kind,
-                SirDiagnosticKind::InvalidResourceType { ty: rejected, reason }
-                    if rejected == &ty && reason == expected
-            )),
-            "{diagnostics:#?}"
-        );
+        let body = function(module, "finish");
+        for (query, diagnostics) in [
+            ("verify_module", verify_module(module)),
+            (
+                "verify_function_in_module",
+                verify_function_in_module(module, body),
+            ),
+            (
+                "place_lifetimes",
+                place_lifetimes(module, body).unwrap_err(),
+            ),
+        ] {
+            assert!(
+                diagnostics.iter().any(|diagnostic| matches!(
+                    &diagnostic.kind,
+                    SirDiagnosticKind::InvalidResourceType { ty: rejected, reason }
+                        if rejected == &ty && reason == expected
+                )),
+                "{query}: {diagnostics:#?}"
+            );
+        }
     };
     assert_refused(
         &module,

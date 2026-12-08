@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import process from "node:process";
-import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
 import { runBytecode } from "./index.js";
+import { loadNodeWasm } from "./node-wasm.js";
+import { processExitCode } from "./trace.js";
 import {
   bridgesFromWasmModule,
   packageNeedsWasmBridges,
@@ -71,28 +71,7 @@ try {
   ) as unknown;
   let wasmBridges: WasmBridgeOptions = {};
   if (packageNeedsWasmBridges(bytecode)) {
-    const local = path.resolve(
-      path.dirname(fileURLToPath(import.meta.url)),
-      "../../../hew-wasm/pkg/hew_wasm.js",
-    );
-    const location = process.env.HEW_WASM_MODULE ?? pathToFileURL(local).href;
-    const wasm = await import(location);
-    if (typeof wasm.default === "function") {
-      const resolved = location.startsWith("file:")
-        ? location
-        : import.meta.resolve(location);
-      await wasm.default({
-        module_or_path: fs.readFileSync(
-          new URL(resolved.replace(/\.js$/, "_bg.wasm")),
-        ),
-      });
-    }
-    wasmBridges = bridgesFromWasmModule(wasm);
-    if (typeof wasmBridges.codecBridge !== "function") {
-      throw new Error(
-        "hew-wasm executeCodec export is missing; supply a compatible HEW_WASM_MODULE",
-      );
-    }
+    wasmBridges = bridgesFromWasmModule(await loadNodeWasm());
   }
   const trace = await runBytecode(bytecode, {
     ...wasmBridges,
@@ -122,7 +101,7 @@ try {
       })}\n`,
     );
   }
-  process.exitCode = trace.final_state.exit_code ?? 1;
+  process.exitCode = processExitCode(trace);
 } catch (error) {
   const message = error instanceof Error ? error.message : String(error);
   process.stderr.write(`parity-runner: ${message}\n`);

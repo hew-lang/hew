@@ -1,13 +1,13 @@
 import { runBytecode } from "./interpreter.js";
-import { HEW_TRAP_CODES } from "./v1/failure-limits.generated.js";
+import { processExitCode } from "./trace.js";
 import type { PackageV1 } from "./v1/package.js";
 import type {
   RunOptions,
   JsonValue,
+  RuntimeFailure,
   RuntimeStatus,
   SandboxRejection,
   SandboxTrace,
-  TrapKind,
 } from "./types.js";
 
 const SANDBOX_PROFILE = "sandbox-vm-export";
@@ -25,6 +25,7 @@ export interface RunProgramResult {
   compiler_version: string | null;
   hew_version: string | null;
   sandbox_rejections: SandboxRejection[];
+  runtime_failures: RuntimeFailure[];
   stdout: string;
   stderr: string;
   exit_code: number;
@@ -69,9 +70,10 @@ export async function runProgram(
       compiler_version: compileOutput.bytecode?.compiler_version ?? null,
       hew_version: compileOutput.bytecode?.hew_version ?? null,
       sandbox_rejections: [],
+      runtime_failures: [],
       stdout: "",
       stderr: "",
-      exit_code: SandboxExitCode.CompileError,
+      exit_code: 1,
       diagnostics: compileOutput.diagnostics,
     };
   }
@@ -105,9 +107,10 @@ export async function runProgram(
     compiler_version: bytecode.compiler_version,
     hew_version: bytecode.hew_version,
     sandbox_rejections: trace.final_state.sandbox_rejections,
+    runtime_failures: trace.final_state.runtime_failures,
     stdout: trace.final_state.stdout.join(""),
     stderr: trace.final_state.stderr.join(""),
-    exit_code: exitCodeForTrace(trace),
+    exit_code: processExitCode(trace),
     diagnostics: [...compileOutput.diagnostics, ...runtimeDiagnostics(trace)],
   };
 }
@@ -131,45 +134,6 @@ function compileSource(
     throw new Error("compile_to_sandbox_bytecode returned an invalid payload");
   }
   return parsed;
-}
-
-const SandboxExitCode = {
-  CompileError: 1,
-  Panic: 101,
-  InternalError: 199,
-  ...HEW_TRAP_CODES,
-} as const;
-type SandboxExitCode = (typeof SandboxExitCode)[keyof typeof SandboxExitCode];
-
-const TRAP_EXIT_CODES: Readonly<Record<TrapKind, SandboxExitCode>> = {
-  heap_exceeded: SandboxExitCode.HeapExceeded,
-  actor_refused: SandboxExitCode.InternalError,
-  integer_overflow: SandboxExitCode.IntegerOverflow,
-  shift_out_of_range: SandboxExitCode.ShiftOutOfRange,
-  divide_by_zero: SandboxExitCode.DivideByZero,
-  signed_min_div_neg_one: SandboxExitCode.SignedMinDivNegOne,
-  stack_overflow: SandboxExitCode.StackOverflow,
-  invalid_local: SandboxExitCode.InternalError,
-  invalid_block: SandboxExitCode.InternalError,
-  invalid_call: SandboxExitCode.InternalError,
-  invalid_enum_tag: SandboxExitCode.ExhaustivenessFallthrough,
-  invalid_record_field: SandboxExitCode.InternalError,
-  vector_bounds: SandboxExitCode.IndexOutOfBounds,
-  string_bounds: SandboxExitCode.IndexOutOfBounds,
-  regex_compile: SandboxExitCode.InternalError,
-  capability_missing: SandboxExitCode.InternalError,
-  budget_exhausted: SandboxExitCode.HeapExceeded,
-  panic: SandboxExitCode.Panic,
-  unsupported_instruction: SandboxExitCode.InternalError,
-  internal_error: SandboxExitCode.InternalError,
-};
-
-function exitCodeForTrace(trace: SandboxTrace): number {
-  if (trace.final_state.exit_code !== null) {
-    return trace.final_state.exit_code;
-  }
-  const trapKind = trace.final_state.runtime_failures[0]?.trap_kind;
-  return trapKind ? TRAP_EXIT_CODES[trapKind] : SandboxExitCode.InternalError;
 }
 
 function runtimeDiagnostics(trace: SandboxTrace): Diagnostic[] {

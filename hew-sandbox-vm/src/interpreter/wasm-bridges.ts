@@ -48,7 +48,6 @@ export function packageNeedsWasmBridges(pkg: unknown): boolean {
     Array.isArray(candidate.runtime_families) &&
     candidate.runtime_families.some((entry) => {
       if (typeof entry?.family !== "string") return false;
-      if (entry.family === "Encoding") return true;
       const reg = resolveRuntime(entry as Parameters<typeof resolveRuntime>[0]);
       return reg.kind === "ordinary" && Boolean(reg.bridge);
     })

@@ -1,0 +1,41 @@
+import std.text.regex;
+
+fn main() {
+    match regex.new("a(?=b)") {
+        .Err(_) => println("invalid"),
+        .Ok(re) => {
+            re.close();
+            panic("lookahead accepted");
+        }
+    }
+    let insensitive = regex.new("(?i)hello").expect("inline flag");
+    let copy = insensitive.clone();
+    insensitive.close();
+    println(f"accepted {copy.is_match("HELLO")}");
+    copy.close();
+    let re = regex.new("(?P<letter>é)([0-9]+)?").expect("named group");
+    let input = "🦀é4 é é27";
+    println(re.find(input).expect("first match"));
+    assert(re.find("🦀").is_none());
+    println(re.capture_named(input, "letter").expect("named capture"));
+    assert(re.capture_named(input, "missing").is_none());
+    assert(re.capture(input, -1).is_none());
+    assert(re.capture(input, 4294967296).is_none());
+    assert(re.capture("é", 2).is_none());
+    println(re.replace(input, "${letter}:$2"));
+    let first = re.captures(input);
+    assert(first.len() == 1);
+    assert(first.width() == 3);
+    assert(first.group(0, 2).expect("indexed capture") == "4");
+    let all = re.find_all_submatch(input);
+    assert(all.len() == 3);
+    assert(all.group(1, 2).expect("missing group has a slot") == "");
+    assert(all.group(2, 2).expect("last indexed capture") == "27");
+    for matched in re.find_all(input) {
+        println(matched);
+    }
+    re.close();
+    let empty = regex.new("^").expect("empty match");
+    assert(empty.find("abc").expect("matches at start") == "");
+    empty.close();
+}

@@ -1,42 +1,23 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { pathToFileURL, fileURLToPath } from "node:url";
-import { runBytecode } from "../dist/interpreter/index.js";
-import { runProgram } from "../dist/interpreter/run-program.js";
+import { fileURLToPath } from "node:url";
+import {
+  bridgesFromWasmModule,
+  runBytecode,
+  runProgram,
+} from "../dist/interpreter/index.js";
+import { packageNeedsWasmBridges } from "../dist/interpreter/wasm-bridges.js";
+import { HEW_TRAP_CODES } from "../dist/interpreter/v1/failure-limits.generated.js";
 import { assertFixtureTrace } from "./support/fixture-trace.mjs";
+import { loadTestWasm } from "./support/wasm-test-module.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = path.resolve(root, "..");
-// A supplied build is an immutable test input. This lets the VM qualify
-// compatibility with an independently produced compiler without rebuilding it.
-const suppliedModule = process.env.HEW_WASM_MODULE;
-const reusedBindings = process.env.HEW_WASM_TEST_BINDINGS_DIR;
-const ownsBindings = !suppliedModule && !reusedBindings;
-const wasmDir = suppliedModule
-  ? undefined
-  : reusedBindings
-    ? path.resolve(reusedBindings)
-    : fs.mkdtempSync(path.join(os.tmpdir(), "hew-wasm-"));
-
 process.env.HEWPATH = repoRoot;
-buildSandboxWasmBridge();
-const location =
-  suppliedModule ?? pathToFileURL(path.join(wasmDir, "hew_wasm.js")).href;
-const wasmModule = await import(location);
-if (typeof wasmModule.default === "function") {
-  const resolved = location.startsWith("file:")
-    ? location
-    : import.meta.resolve(location);
-  await wasmModule.default({
-    module_or_path: fs.readFileSync(
-      new URL(resolved.replace(/\.js$/, "_bg.wasm")),
-    ),
-  });
-}
+const wasmModule = await loadTestWasm(test, { retainArtifacts: true });
+const wasmBridges = bridgesFromWasmModule(wasmModule);
 globalThis.__hewSandboxCompileToSandboxBytecode =
   wasmModule.compileToSandboxBytecode ??
   wasmModule.default?.compileToSandboxBytecode;
@@ -44,58 +25,21 @@ assert.equal(
   typeof globalThis.__hewSandboxCompileToSandboxBytecode,
   "function",
 );
-globalThis.__hewSandboxExecuteCodec =
-  wasmModule.executeCodec ?? wasmModule.default?.executeCodec;
-globalThis.__hewSandboxCompileRegex =
-  wasmModule.compileSandboxRegex ?? wasmModule.default?.compileSandboxRegex;
-globalThis.__hewSandboxExecuteCalendar =
-  wasmModule.executeCalendar ?? wasmModule.default?.executeCalendar;
-const charProperties =
-  wasmModule.charProperties ?? wasmModule.default?.charProperties;
-const charToUpper = wasmModule.charToUpper ?? wasmModule.default?.charToUpper;
-const charToLower = wasmModule.charToLower ?? wasmModule.default?.charToLower;
-const charToTitle = wasmModule.charToTitle ?? wasmModule.default?.charToTitle;
-globalThis.__hewSandboxUnicode =
-  typeof charProperties === "function" &&
-  typeof charToUpper === "function" &&
-  typeof charToLower === "function" &&
-  typeof charToTitle === "function"
-    ? { charProperties, charToUpper, charToLower, charToTitle }
-    : undefined;
-globalThis.__hewSandboxExecuteCrypto =
-  wasmModule.executeCrypto ?? wasmModule.default?.executeCrypto;
-globalThis.__hewSandboxExecuteUrl =
-  wasmModule.executeUrl ?? wasmModule.default?.executeUrl;
+globalThis.__hewSandboxExecuteCodec = wasmBridges.codecBridge;
+globalThis.__hewSandboxCompileRegex = wasmBridges.regexBridge;
+globalThis.__hewSandboxExecuteCalendar = wasmBridges.calendarBridge;
+globalThis.__hewSandboxUnicode = wasmBridges.unicodeBridge;
+globalThis.__hewSandboxExecuteCrypto = wasmBridges.cryptoBridge;
+globalThis.__hewSandboxExecuteUrl = wasmBridges.urlBridge;
 
 test.after(() => {
-  try {
-    const artifactDirectory = process.env.HEW_WASM_TEST_ARTIFACT_DIR;
-    if (artifactDirectory && ownsBindings) {
-      // Retain the tested bindings for downstream provider checks. Copy only
-      // runtime artefacts; caller-owned destinations are never cleaned up.
-      fs.mkdirSync(artifactDirectory, { recursive: true });
-      for (const filename of [
-        "hew_wasm.js",
-        "hew_wasm_bg.wasm",
-        "package.json",
-      ]) {
-        fs.copyFileSync(
-          path.join(wasmDir, filename),
-          path.join(artifactDirectory, filename),
-        );
-      }
-      console.log(`Retained VM bridge artefacts in ${artifactDirectory}`);
-    }
-  } finally {
-    if (ownsBindings) fs.rmSync(wasmDir, { recursive: true, force: true });
-    delete globalThis.__hewSandboxCompileToSandboxBytecode;
-    delete globalThis.__hewSandboxExecuteCodec;
-    delete globalThis.__hewSandboxCompileRegex;
-    delete globalThis.__hewSandboxExecuteCalendar;
-    delete globalThis.__hewSandboxUnicode;
-    delete globalThis.__hewSandboxExecuteCrypto;
-    delete globalThis.__hewSandboxExecuteUrl;
-  }
+  delete globalThis.__hewSandboxCompileToSandboxBytecode;
+  delete globalThis.__hewSandboxExecuteCodec;
+  delete globalThis.__hewSandboxCompileRegex;
+  delete globalThis.__hewSandboxExecuteCalendar;
+  delete globalThis.__hewSandboxUnicode;
+  delete globalThis.__hewSandboxExecuteCrypto;
+  delete globalThis.__hewSandboxExecuteUrl;
 });
 
 // Keep current emitter behaviour checked independently of the recorded v1
@@ -117,6 +61,7 @@ for (const dir of fs.readdirSync(path.join(root, "fixtures"))) {
     const actual = await runBytecode(compiled.bytecode, {
       fixtureId: expected.fixture_id,
       traceId: expected.trace_id,
+      ...wasmBridges,
       replay: expected.replay,
       sandboxVersion: expected.sandbox_version,
     });
@@ -126,13 +71,19 @@ for (const dir of fs.readdirSync(path.join(root, "fixtures"))) {
 
 test("runProgram returns the shutdown deadline report on stderr", async () => {
   const source = fs.readFileSync(
-    path.join(root, "../tests/core-acceptance/cases/program-end-cut-permanent-child.hew"),
+    path.join(
+      root,
+      "../tests/core-acceptance/cases/program-end-cut-permanent-child.hew",
+    ),
     "utf8",
   );
   const result = await runProgram(source, "");
   assert.equal(result.exit_code, 1);
   assert.equal(result.stdout, "started\n");
-  assert.match(result.stderr, /shutdown deadline \(10ms\) reached; cancelled 1 actor/);
+  assert.match(
+    result.stderr,
+    /shutdown deadline \(10ms\) reached; cancelled 1 actor/,
+  );
 });
 
 test("runProgram respects the host replay budget", async () => {
@@ -1002,46 +953,136 @@ test("runProgram type errors return diagnostics and do not execute", async () =>
   );
 });
 
-test("runProgram panics map to non-zero exit code and a trap diagnostic", async () => {
-  const result = await runProgram(
-    'fn main() {\n    panic("sandbox panic");\n}\n',
-    "",
+for (const [name, trapKind, kind, source] of [
+  ["panic", "panic", "UserPanic", 'fn main() { panic("sandbox panic"); }'],
+  [
+    "division by zero",
+    "divide_by_zero",
+    "DivideByZero",
+    "fn main() { let z = 0; println(1 / z); }",
+  ],
+  [
+    "integer overflow",
+    "integer_overflow",
+    "IntegerOverflow",
+    "fn main() { let x: i8 = 127; let y: i8 = 1; println(x + y); }",
+  ],
+  [
+    "an actor crash",
+    "panic",
+    "UserPanic",
+    `actor Worker { receive fn fail() { panic("unrecovered actor crash"); } }
+     fn main() { let worker = spawn Worker; let _ = worker.fail(); }`,
+  ],
+]) {
+  test(`public runProgram returns 1 and retains fault metadata for ${name}`, async () => {
+    const result = await runProgram(source, "");
+    assert.equal(result.exit_code, 1, JSON.stringify(result));
+    assert.equal(result.runtime_failures.length, 1, JSON.stringify(result));
+    assert.deepEqual(result.runtime_failures[0].hew_fault, {
+      code: HEW_TRAP_CODES[kind],
+      kind,
+    });
+    assert.equal(result.runtime_failures[0].trap_kind, trapKind);
+    assert.ok(
+      result.diagnostics.some(
+        (diagnostic) =>
+          diagnostic.phase === "run" && diagnostic.trap_kind === trapKind,
+      ),
+    );
+  });
+}
+
+test("public runProgram preserves explicit exits and normal completion", async () => {
+  for (const [source, status] of [
+    ["fn main() { exit(7); }", 7],
+    ["fn main() { exit(0); }", 0],
+    ["fn main() {}", 0],
+  ]) {
+    const result = await runProgram(source, "");
+    assert.equal(result.status, "ok", JSON.stringify(result));
+    assert.equal(result.exit_code, status);
+    assert.deepEqual(result.runtime_failures, []);
+  }
+});
+
+function runtimePolicyFixture(name) {
+  return fs.readFileSync(
+    path.join(repoRoot, "hew-wasm/tests/fixtures", name),
+    "utf8",
+  );
+}
+
+test("dynamic regex shims require the Rust bridge and use the native dialect", async () => {
+  const source = runtimePolicyFixture("regex_runtime_policy.hew");
+  const compiled = JSON.parse(
+    globalThis.__hewSandboxCompileToSandboxBytecode(
+      source,
+      "sandbox-vm-export",
+    ),
+  );
+  assert.ok(compiled.bytecode, JSON.stringify(compiled.diagnostics));
+  assert.ok(packageNeedsWasmBridges(compiled.bytecode));
+  const unsupported = await runBytecode(compiled.bytecode);
+  assert.equal(unsupported.result, "sandbox_rejected");
+  assert.equal(
+    unsupported.final_state.sandbox_rejections[0].capability,
+    "regexBridge",
   );
 
-  assert.notEqual(result.exit_code, 0);
-  assert.ok(
-    result.diagnostics.some(
-      (diagnostic) =>
-        diagnostic.phase === "run" && diagnostic.trap_kind === "panic",
-    ),
+  const result = await runProgram(source, "");
+  assert.equal(result.exit_code, 0, JSON.stringify(result));
+  assert.equal(
+    result.stdout,
+    "invalid\naccepted true\né4\né\n🦀é:4 é: é:27\né4\né\né27\n",
   );
 });
 
-function buildSandboxWasmBridge() {
-  if (!ownsBindings) {
-    console.log(
-      `Using existing VM bridge bindings from ${suppliedModule ?? wasmDir}`,
+test("literal regex handles can close independently of the compiled literal", async () => {
+  const result = await runProgram(
+    `
+    fn accepts() -> bool {
+      let re = re"(?i)hello";
+      let matched = re.is_match("HELLO");
+      re.close();
+      matched
+    }
+    fn main() { println(accepts()); println(accepts()); }
+  `,
+    "",
+  );
+  assert.equal(result.exit_code, 0, JSON.stringify(result));
+  assert.equal(result.stdout, "true\ntrue\n");
+});
+
+test("map and set histories match native slot order and roll back callback faults", async () => {
+  const result = await runProgram(
+    runtimePolicyFixture("hash_table_history.hew"),
+    "",
+  );
+  assert.equal(result.exit_code, 0, JSON.stringify(result));
+  assert.equal(
+    result.stdout,
+    "3 20 7 11\ncallback 1 failed\ncallback 2 failed\nresize committed\n1: 17037\n7: 64894\n42: 65388\n111: 53557\n",
+  );
+});
+
+test("restart budget and role admission agree at the inclusive virtual-clock boundary", async () => {
+  const source = runtimePolicyFixture("restart_window_boundary.hew");
+  for (const [stdin, status, output] of [
+    ["inside\n", 1, "1000\nspent at crash\nintensity exceeded\n"],
+    ["outside\n", 0, "1001\npending restart\nrestarted\n"],
+  ]) {
+    const result = await runProgram(source, stdin);
+    assert.equal(result.exit_code, status, JSON.stringify(result));
+    assert.equal(result.stdout, output);
+    assert.equal(
+      result.stderr.includes("restart intensity 1 in 1s exceeded"),
+      status === 1,
     );
-    return;
+    assert.equal(result.runtime_failures.length, status);
   }
-  const mode = process.env.HEW_WASM_PACK_MODE;
-  const args = [
-    "build",
-    path.join(repoRoot, "hew-wasm"),
-    "--target",
-    "nodejs",
-    "--dev",
-    "--out-dir",
-    wasmDir,
-  ];
-  if (mode) args.push("--mode", mode);
-  const result = spawnSync("wasm-pack", args, {
-    cwd: repoRoot,
-    encoding: "utf8",
-  });
-  if (result.error) throw result.error;
-  assert.equal(result.status, 0, result.stderr || result.stdout);
-}
+});
 
 for (const [name, body, expected] of [
   [

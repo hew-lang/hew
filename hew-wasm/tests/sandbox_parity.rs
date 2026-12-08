@@ -2417,6 +2417,73 @@ fn assert_inline_source_parity(test_name: &str, source: &str) {
 
 #[cfg(unix)]
 #[test]
+fn regex_and_hash_table_runtime_policy_matches_native() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    for (test_name, source_rel, expected) in [
+        (
+            "regex_runtime_policy",
+            "hew-wasm/tests/fixtures/regex_runtime_policy.hew",
+            "invalid\naccepted true\né4\né\n🦀é:4 é: é:27\né4\né\né27\n",
+        ),
+        (
+            "hash_table_history",
+            "hew-wasm/tests/fixtures/hash_table_history.hew",
+            "3 20 7 11\ncallback 1 failed\ncallback 2 failed\nresize committed\n1: 17037\n7: 64894\n42: 65388\n111: 53557\n",
+        ),
+    ] {
+        let case = ParityCase { test_name, source_rel };
+        let (native, sandbox) = case_outputs_with_inputs(
+            &case,
+            "",
+            hew_compile::SourceSet::in_memory(),
+        );
+        assert_exit_code_parity(&case, &native, &sandbox);
+        assert_stdout_parity(&case, &native, &sandbox);
+        assert_stderr_parity(&case, &native, &sandbox);
+        assert_eq!(native.status.code(), Some(0), "{}", describe_output(&native));
+        assert_eq!(native.stdout, expected.as_bytes());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn restart_window_boundary_matches_native_deterministic_clock() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    let case = ParityCase {
+        test_name: "restart_window_boundary",
+        source_rel: "hew-wasm/tests/fixtures/restart_window_boundary.hew",
+    };
+    let env = BTreeMap::from([("HEW_DETERMINISTIC".into(), "schedule=fifo".into())]);
+    for (input, status, expected) in [
+        ("inside\n", 1, "1000\nspent at crash\nintensity exceeded\n"),
+        ("outside\n", 0, "1001\npending restart\nrestarted\n"),
+    ] {
+        let (native, sandbox) =
+            case_outputs_in(&case, input, hew_compile::SourceSet::in_memory(), &env);
+        assert_exit_code_parity(&case, &native, &sandbox);
+        assert_stdout_parity(&case, &native, &sandbox);
+        assert_stderr_parity(&case, &native, &sandbox);
+        assert_eq!(
+            native.status.code(),
+            Some(status),
+            "{}",
+            describe_output(&native)
+        );
+        assert_eq!(native.stdout, expected.as_bytes());
+        for output in [&native, &sandbox] {
+            assert_eq!(
+                String::from_utf8_lossy(&output.stderr)
+                    .contains("restart intensity 1 in 1s exceeded"),
+                status == 1,
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn wasm_bridges_match_native_unicode_crypto_and_url() {
     set_test_hewpath();
     ensure_native_toolchain();

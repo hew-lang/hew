@@ -7,6 +7,7 @@ import {
   runBytecode,
   traceToDownloadJson,
 } from "../dist/interpreter/index.js";
+import { loadNodeWasm } from "../dist/interpreter/node-wasm.js";
 import {
   bridgesFromWasmModule,
   packageNeedsWasmBridges,
@@ -33,13 +34,7 @@ try {
   if (packageNeedsWasmBridges(packageValue)) {
     const local = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../hew-wasm/pkg/hew_wasm.js");
     const location = process.env.HEW_WASM_MODULE ?? (fs.existsSync(local) ? pathToFileURL(local).href : "@hew-lang/wasm");
-    const wasm = await import(location);
-    if (typeof wasm.default === "function") {
-      const resolved = location.startsWith("file:") ? location : import.meta.resolve(location);
-      await wasm.default({ module_or_path: fs.readFileSync(new URL(resolved.replace(/\.js$/, "_bg.wasm"))) });
-    }
-    wasmBridges = bridgesFromWasmModule(wasm);
-    if (typeof wasmBridges.codecBridge !== "function") throw new Error("hew-wasm executeCodec export is missing; rebuild the Wasm package");
+    wasmBridges = bridgesFromWasmModule(await loadNodeWasm(location));
   }
   const propertyPath = reportPath ? path.join(path.dirname(reportPath), "property.cbor") : null;
   const trace = await runBytecode(packageValue, {

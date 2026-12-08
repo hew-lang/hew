@@ -1,0 +1,56 @@
+import std.io;
+import std.semaphore;
+
+actor Worker {
+    let gate: semaphore.Semaphore;
+    receive fn fail() {
+        panic("worker failed");
+    }
+    receive fn ping() -> i64 {
+        1
+    }
+    #[on(crash)]
+    fn crashed(info: CrashInfo) -> CrashAction {
+        gate.acquire();
+        CrashAction.Restart
+    }
+}
+
+supervisor Tree(gate: semaphore.Semaphore) {
+    strategy: one_for_one;
+    intensity: 1 within 1s;
+    child worker: Worker { gate: gate.clone() };
+}
+
+fn main() {
+    let input = io.read_line().expect("read boundary").expect("boundary supplied");
+    let gap = if input == "inside" { 1000ms } else { 1001ms };
+    let gate = semaphore.new(0).expect("gate");
+    let tree = spawn Tree { gate: gate.clone() };
+    let role = tree.worker;
+    let first = instant.now();
+    assert(role.fail().is_err());
+    gate.release();
+    restarted(role);
+    assert(first.elapsed().millis() == 0);
+    sleep(gap);
+    assert(role.fail().is_err());
+    println(first.elapsed().millis());
+    match role.ping() {
+        .Err(ActorError.Restarting) => println("pending restart"),
+        .Err(ActorError.Dead) => println("spent at crash"),
+        _ => panic("expected a pending crash ruling"),
+    }
+    gate.release();
+    restarted(role);
+    if input == "inside" {
+        stopped(tree);
+    }
+    match role.ping() {
+        .Ok(_) => println("restarted"),
+        .Err(ActorError.Dead) => println("intensity exceeded"),
+        _ => panic("expected a settled restart ruling"),
+    }
+    stop(tree);
+    stopped(tree);
+}

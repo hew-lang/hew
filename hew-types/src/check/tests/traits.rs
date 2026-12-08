@@ -2023,6 +2023,108 @@ fn dyn_index_with_output_binding() {
 }
 
 #[test]
+fn generic_calls_project_the_selected_trait_application() {
+    let declarations = r"trait Tagged<Tag> { type Item; }
+type Reading {}
+impl Tagged<string> for Reading { type Item = string; }
+impl Tagged<i64> for Reading { type Item = bool; }
+fn take<T: Tagged<i64>>(r: T, v: T.Item) -> T.Item { v }
+fn take_str<T: Tagged<string>>(r: T, v: T.Item) -> T.Item { v }
+";
+
+    for (callee, valid, invalid, item, mismatch) in [
+        (
+            "take",
+            "true",
+            r#""wrong""#,
+            Ty::Bool,
+            "expected `bool`, found `string`",
+        ),
+        (
+            "take_str",
+            r#""ok""#,
+            "true",
+            Ty::String,
+            "expected `string`, found `bool`",
+        ),
+    ] {
+        let call = format!("{callee}(Reading {{}}, {valid})");
+        let source = format!("{declarations}fn test() -> {item} {{ {call} }}");
+        let output = check_source(&source);
+        assert!(output.errors.is_empty(), "{call}: {:?}", output.errors);
+        let site = source.find(&call).unwrap();
+        let key = SpanKey::in_module(&(site..site + call.len()), 0);
+        let type_args = &output.call_type_args[&key];
+        assert_eq!(type_args.len(), 2, "{call}: {type_args:?}");
+        assert_eq!(type_args[1], item, "{call}");
+
+        let call = format!("{callee}(Reading {{}}, {invalid})");
+        let output = check_source(&format!("{declarations}fn test() {{ {call}; }}"));
+        assert_eq!(output.errors.len(), 1, "{call}: {:?}", output.errors);
+        assert!(matches!(
+            output.errors[0].kind,
+            TypeErrorKind::Mismatch { .. }
+        ));
+        assert!(
+            output.errors[0].message.contains(mismatch),
+            "{call}: {:?}",
+            output.errors
+        );
+    }
+}
+
+#[test]
+fn generic_calls_substitute_args_of_an_inherited_trait_application() {
+    let source = r"trait Tagged<Tag> { type Item; }
+trait Child<Tag>: Tagged<Tag> {}
+type Reading {}
+impl Tagged<string> for Reading { type Item = string; }
+impl Tagged<i64> for Reading { type Item = bool; }
+impl Child<i64> for Reading {}
+fn take<Tag, T: Child<Tag>>(tag: Tag, r: T, v: T.Item) -> T.Item { v }
+fn forward<Tag, T: Child<Tag>>(tag: Tag, r: T, v: T.Item) -> T.Item { take(tag, r, v) }
+fn test(tag: i64) -> bool { forward(tag, Reading {}, true) }
+";
+    let output = check_source(source);
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+    let call = "forward(tag, Reading {}, true)";
+    let start = source.find(call).unwrap();
+    let key = SpanKey::in_module(&(start..start + call.len()), 0);
+    let type_args = &output.call_type_args[&key];
+    assert_eq!(type_args.len(), 3, "{type_args:?}");
+    assert_eq!(type_args[2], Ty::Bool);
+}
+
+#[test]
+fn generic_forwarder_keeps_distinct_applications_of_the_same_trait() {
+    let source = r"trait Tagged<Tag> { type Item; }
+type Reading {}
+impl Tagged<string> for Reading { type Item = string; }
+impl Tagged<i64> for Reading { type Item = bool; }
+fn int_slot<T: Tagged<i64>>(r: T) { let _slot: Option<T.Item> = .None; }
+fn str_slot<T: Tagged<string>>(r: T) { let _slot: Option<T.Item> = .None; }
+fn forward<T: Tagged<i64> + Tagged<string>>(r: T) {
+    int_slot(r);
+    str_slot(r);
+}
+fn test() { forward(Reading {}); }
+";
+    let output = check_source(source);
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+    let call_type_args = |call: &str| {
+        let start = source.find(call).unwrap();
+        let key = SpanKey::in_module(&(start..start + call.len()), 0);
+        &output.call_type_args[&key]
+    };
+    let int_slot = &call_type_args("int_slot(r)")[1];
+    let str_slot = &call_type_args("str_slot(r)")[1];
+    assert_ne!(int_slot, str_slot);
+    let forward = call_type_args("forward(Reading {})");
+    assert_eq!(forward.len(), 3, "{forward:?}");
+    assert!(forward.contains(&Ty::Bool) && forward.contains(&Ty::String));
+}
+
+#[test]
 fn dyn_coercion_projects_the_selected_trait_application() {
     let source = r"trait Tagged<Tag> { type Item; }
 type Reading {}

@@ -1973,11 +1973,17 @@ impl Checker {
             );
             return Some(Ty::Error);
         }
-        let mut matches: Vec<crate::DefId> = Vec::new();
+        let mut matches = Vec::new();
         for bound in &bounds {
-            for owner in self.associated_type_owners(bound.trait_id, assoc_name) {
-                if !matches.contains(&owner) {
-                    matches.push(owner);
+            // Active bounds include applied supertraits. Only the declaring
+            // application's arguments belong to the projection.
+            if self
+                .associated_type_owners(bound.trait_id, assoc_name)
+                .contains(&bound.trait_id)
+            {
+                let application = (bound.trait_id, &bound.args);
+                if !matches.contains(&application) {
+                    matches.push(application);
                 }
             }
         }
@@ -1998,16 +2004,23 @@ impl Checker {
                 );
                 Some(Ty::Error)
             }
-            [trait_id] => Some(Ty::AssocType {
+            [(trait_id, args)] => Some(Ty::AssocType {
                 base: Box::new(Ty::param(param)),
                 trait_id: *trait_id,
                 trait_name: self.defs.path(*trait_id).into(),
+                trait_args: args.as_slice().into(),
                 assoc_name: assoc_name.into(),
             }),
             _ => {
                 let cites = matches
                     .iter()
-                    .map(|trait_id| self.defs.display(*trait_id).into_owned())
+                    .map(|(trait_id, args)| {
+                        self.trait_ref_display(&TraitRef {
+                            trait_id: *trait_id,
+                            args: (*args).clone(),
+                            assoc: Vec::new(),
+                        })
+                    })
                     .collect::<Vec<_>>()
                     .join(", ");
                 self.report_error(
@@ -2034,7 +2047,7 @@ impl Checker {
     /// substitutions arrive.
     ///
     /// Lookup goes through `AssociatedTypeSchemas`, populated at impl-
-    /// registration. When no binding exists for `(base_type, trait, assoc)`,
+    /// registration. When no binding exists for the declaring application,
     /// the carrier passes through — `enforce_type_param_bounds` is the
     /// authoritative diagnostic surface for "type does not implement trait".
     pub(super) fn project_assoc_types(&self, ty: &Ty) -> Ty {
@@ -2046,23 +2059,15 @@ impl Checker {
             Ty::AssocType {
                 base,
                 trait_id,
-                trait_name,
+                trait_args,
                 assoc_name,
+                ..
             } => {
                 let projected_base = self.project_assoc_types_inner(base, expanding);
-                let carrier = || Ty::AssocType {
-                    base: Box::new(projected_base.clone()),
-                    trait_id: *trait_id,
-                    trait_name: trait_name.clone(),
-                    assoc_name: assoc_name.clone(),
-                };
-                let owners = self.associated_type_owners(*trait_id, assoc_name);
-                let [trait_id] = owners.as_slice() else {
-                    return carrier();
-                };
                 self.project_associated_type_inner(
                     &projected_base,
                     *trait_id,
+                    trait_args,
                     Symbol::intern(assoc_name),
                     expanding,
                 )
@@ -2075,70 +2080,91 @@ impl Checker {
         &self,
         base: &Ty,
         trait_id: crate::DefId,
+        trait_args: &[Ty],
         associated: Symbol,
     ) -> Ty {
-        self.project_associated_type_inner(base, trait_id, associated, &mut HashSet::new())
+        self.project_associated_type_inner(
+            base,
+            trait_id,
+            trait_args,
+            associated,
+            &mut HashSet::new(),
+        )
     }
 
     fn project_associated_type_inner(
         &self,
         base: &Ty,
         trait_id: crate::DefId,
+        trait_args: &[Ty],
         associated: Symbol,
         expanding: &mut HashSet<Ty>,
     ) -> Ty {
         let resolved_base = self.subst.resolve(base);
-        let carrier = Ty::AssocType {
+        let trait_args: Box<[_]> = trait_args
+            .iter()
+            .map(|arg| self.subst.resolve(arg))
+            .collect();
+        let projection = |trait_args| Ty::AssocType {
             base: Box::new(resolved_base.clone()),
             trait_id,
             trait_name: self.defs.path(trait_id).into(),
+            trait_args,
             assoc_name: associated.as_str().into(),
         };
         // A recursive equality remains an abstract projection until a concrete
-        // instantiation can decide it. Identity includes the complete receiver.
+        // instantiation can decide it.
+        let carrier = projection(trait_args.clone());
         if !expanding.insert(carrier.clone()) {
             return carrier;
         }
-        let erased_binding = match &resolved_base {
+        let normalize_argument = |arg: &Ty, expanding: &mut HashSet<Ty>| {
+            let projected = self.project_assoc_types_inner(&self.subst.resolve(arg), expanding);
+            self.expand_type_aliases(&projected, &mut Vec::new(), &mut HashMap::new())
+                .materialize_literal_defaults()
+        };
+        let args: Vec<_> = trait_args
+            .iter()
+            .map(|arg| normalize_argument(arg, expanding))
+            .collect();
+        let bounds = match &resolved_base {
             Ty::TraitObject { traits } => traits
                 .iter()
-                .filter(|bound| {
-                    bound
-                        .trait_id
-                        .is_some_and(|owner| self.bound_provides(owner, trait_id))
-                })
-                .find_map(|bound| {
-                    bound
-                        .assoc_bindings
-                        .iter()
-                        .find(|(name, _)| name == associated.as_str())
-                        .map(|(_, ty)| ty.clone())
-                }),
-            _ => None,
+                .filter_map(TraitRef::from_object_bound)
+                .collect(),
+            _ => self.active_bounds_for_type(&resolved_base),
         };
-        let binding = erased_binding
-            .or_else(|| {
-                self.active_bounds_for_type(&resolved_base)
+        let binding = bounds.into_iter().find_map(|bound| {
+            let (_, binding) = bound.assoc.iter().find(|(name, _)| *name == associated)?;
+            let matches = if args.is_empty() {
+                self.bound_provides(bound.trait_id, trait_id)
+            } else {
+                self.applied_trait_closure(&bound, Some(&resolved_base))
                     .into_iter()
-                    .filter(|bound| self.bound_provides(bound.trait_id, trait_id))
-                    .find_map(|bound| {
-                        bound
-                            .assoc
-                            .into_iter()
-                            .find(|(name, _)| *name == associated)
-                            .map(|(_, ty)| ty)
+                    .any(|application| {
+                        application.trait_id == trait_id
+                            && application.args.len() == args.len()
+                            && application.args.iter().zip(&args).all(|(arg, expected)| {
+                                normalize_argument(arg, expanding) == *expected
+                            })
                     })
-            })
-            .or_else(|| {
+            };
+            matches.then(|| binding.clone())
+        });
+        let binding = binding.or_else(|| {
+            if args.iter().any(Ty::has_inference_var) {
+                None
+            } else {
                 self.associated_schema_parameters.implementation(
                     &resolved_base,
                     trait_id,
-                    None,
+                    (!args.is_empty()).then_some(args.as_slice()),
                     associated,
                 )
-            });
+            }
+        });
         let result = binding.map_or_else(
-            || carrier.clone(),
+            || projection(args.into_boxed_slice()),
             |binding| self.project_assoc_types_inner(&binding, expanding),
         );
         expanding.remove(&carrier);
@@ -2339,104 +2365,20 @@ impl Checker {
     /// walker therefore visits every nested position unconditionally
     /// and relies on the helper to drop duplicates.
     fn enforce_type_def_bounds_recursive(&mut self, ty: &Ty, span: &Span) {
-        match ty {
-            Ty::Generator {
-                yields,
-                returns,
-                producers,
-            } => {
-                self.enforce_type_def_bounds_recursive(yields, span);
-                self.enforce_type_def_bounds_recursive(returns, span);
-                for (_, argument) in producers.iter().flat_map(|producer| &producer.arguments) {
-                    self.enforce_type_def_bounds_recursive(argument, span);
-                }
-            }
-            Ty::GenericCallable { callable, .. } => {
-                let signature = Self::generic_callable_signature(ty)
-                    .expect("checked quantified callable has its signature");
-                self.current_type_param_bounds.push(signature.bounds);
-                self.enforce_type_def_bounds_recursive(callable, span);
-                self.current_type_param_bounds.pop();
-            }
-            Ty::Named { head, args } => {
-                if !args.is_empty() {
-                    self.enforce_head_instantiation_bounds(*head, args, span);
-                    for arg in args {
-                        self.enforce_type_def_bounds_recursive(arg, span);
-                    }
-                }
-            }
-            Ty::Tuple(elems) => {
-                for elem in elems {
-                    self.enforce_type_def_bounds_recursive(elem, span);
-                }
-            }
-            Ty::Array(inner, _) | Ty::Slice(inner) | Ty::Task(inner) => {
-                self.enforce_type_def_bounds_recursive(inner, span);
-            }
-            Ty::Pointer { pointee, .. } | Ty::Borrow { pointee } => {
-                self.enforce_type_def_bounds_recursive(pointee, span);
-            }
-            Ty::Function { params, ret, .. } => {
-                for param in params {
-                    self.enforce_type_def_bounds_recursive(&param.ty, span);
-                }
-                self.enforce_type_def_bounds_recursive(ret, span);
-            }
-            Ty::Closure {
-                params,
-                ret,
-                captures,
-                ..
-            } => {
-                for param in params {
-                    self.enforce_type_def_bounds_recursive(&param.ty, span);
-                }
-                self.enforce_type_def_bounds_recursive(ret, span);
-                for capture in captures {
-                    self.enforce_type_def_bounds_recursive(capture, span);
-                }
-            }
-            Ty::TraitObject { traits } => {
-                for bound in traits {
-                    for arg in &bound.args {
-                        self.enforce_type_def_bounds_recursive(arg, span);
-                    }
-                    for (_, bound_ty) in &bound.assoc_bindings {
-                        self.enforce_type_def_bounds_recursive(bound_ty, span);
-                    }
-                }
-            }
-            Ty::AssocType { base, .. } => {
-                self.enforce_type_def_bounds_recursive(base, span);
-            }
-            // Leaf / non-composite variants carry no nested type
-            // structure that could embed a nominal generic instantiation.
-            Ty::I8
-            | Ty::I16
-            | Ty::I32
-            | Ty::I64
-            | Ty::U8
-            | Ty::U16
-            | Ty::U32
-            | Ty::U64
-            | Ty::Isize
-            | Ty::Usize
-            | Ty::F32
-            | Ty::F64
-            | Ty::IntLiteral { .. }
-            | Ty::FloatLiteral(_)
-            | Ty::Bool
-            | Ty::Char
-            | Ty::String
-            | Ty::Bytes
-            | Ty::CancellationToken
-            | Ty::Duration
-            | Ty::Unit
-            | Ty::Never
-            | Ty::Var(_)
-            | Ty::Error => {}
+        if let Ty::GenericCallable { callable, .. } = ty {
+            let signature = Self::generic_callable_signature(ty)
+                .expect("checked quantified callable has its signature");
+            self.current_type_param_bounds.push(signature.bounds);
+            self.enforce_type_def_bounds_recursive(callable, span);
+            self.current_type_param_bounds.pop();
+            return;
         }
+        if let Ty::Named { head, args } = ty {
+            if !args.is_empty() {
+                self.enforce_head_instantiation_bounds(*head, args, span);
+            }
+        }
+        ty.for_each_child(&mut |child| self.enforce_type_def_bounds_recursive(child, span));
     }
 
     pub(super) fn resolve_type_expr_tracking_holes(
@@ -2655,6 +2597,7 @@ impl Checker {
                     base: Box::new(base),
                     trait_id: *owner,
                     trait_name: self.defs.path(*owner).into(),
+                    trait_args: Box::default(),
                     assoc_name: assoc_name.name.as_str().into(),
                 }
             }
@@ -2781,6 +2724,7 @@ impl Checker {
                             base: Box::new(Ty::param(crate::ParamHead::receiver(trait_id))),
                             trait_id: *owner,
                             trait_name: self.defs.path(*owner).into(),
+                            trait_args: Box::default(),
                             assoc_name: alias_name.into(),
                         };
                     }

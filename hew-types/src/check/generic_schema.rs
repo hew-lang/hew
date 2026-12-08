@@ -1,18 +1,27 @@
 use super::{BTreeMap, Checker, HashMap, SpanKey, Symbol, Ty};
 
+type ProjectionKey = (crate::ParamHead, crate::DefId, Symbol);
+type CollectedProjections = BTreeMap<ProjectionKey, Vec<Box<[Ty]>>>;
+
+#[derive(Debug, Clone)]
+struct ProjectionParameter {
+    binder: crate::ParamHead,
+    trait_args: Box<[Ty]>,
+}
+
 #[derive(Debug, Clone, Default)]
 /// Implicit declaration-owned binders for associated types in generic bodies.
 pub struct AssociatedTypeSchemas {
     pub(super) implementations:
         HashMap<(super::ResolvedTy, crate::DefId, Symbol), Vec<super::types::ImplAssociatedType>>,
-    parameters: BTreeMap<(crate::ParamHead, crate::DefId, Symbol), crate::ParamHead>,
+    parameters: BTreeMap<ProjectionKey, Vec<ProjectionParameter>>,
 }
 
 impl AssociatedTypeSchemas {
     /// Follow declaration-owned projection binders back to their source type
     /// parameter, retaining dependence through chained associated projections.
     pub(crate) fn parameter_source(&self, mut parameter: crate::ParamHead) -> crate::ParamHead {
-        while let Some((base, _, _)) = self.projection_of(parameter) {
+        while let Some(((base, _, _), _)) = self.projection_for_id(parameter.id) {
             parameter = base;
         }
         parameter
@@ -63,22 +72,25 @@ impl AssociatedTypeSchemas {
                 if let Some(argument) = bindings.get(parameter) {
                     return argument.clone();
                 }
-                let Some((base, trait_id, associated)) = self.projection_of(*parameter) else {
+                let Some(((base, trait_id, associated), args)) =
+                    self.projection_for_id(parameter.id)
+                else {
                     return ty.clone();
                 };
                 let Some(base) = bindings.get(&base) else {
                     return ty.clone();
                 };
+                let trait_args = substitute_projection_arguments(args, bindings);
                 if let Ty::Named {
                     head: crate::TypeHead::Param(parameter),
                     args,
                 } = base
                 {
                     if args.is_empty() {
-                        if let Some(projected) =
-                            self.parameters.get(&(*parameter, trait_id, associated))
+                        if let Some(binder) =
+                            self.binder_for((*parameter, trait_id, associated), &trait_args)
                         {
-                            return Ty::param(*projected);
+                            return Ty::param(binder);
                         }
                     }
                 }
@@ -86,6 +98,7 @@ impl AssociatedTypeSchemas {
                     base: Box::new(base.clone()),
                     trait_id,
                     trait_name: defs.path(trait_id).into(),
+                    trait_args,
                     assoc_name: associated.as_str().into(),
                 }
             }
@@ -96,14 +109,19 @@ impl AssociatedTypeSchemas {
         let Ty::AssocType {
             base,
             trait_id,
+            trait_args,
             assoc_name,
             ..
         } = &projected
         else {
             return projected;
         };
-        let Some(binding) = self.implementation(base, *trait_id, None, Symbol::intern(assoc_name))
-        else {
+        let Some(binding) = self.implementation(
+            base,
+            *trait_id,
+            (!trait_args.is_empty()).then_some(trait_args),
+            Symbol::intern(assoc_name),
+        ) else {
             return projected;
         };
         if !expanding.insert(projected.clone()) {
@@ -131,22 +149,25 @@ impl AssociatedTypeSchemas {
         matches.next().is_none().then_some(binding)
     }
 
-    pub(super) fn projection_of(
-        &self,
-        parameter: crate::ParamHead,
-    ) -> Option<(crate::ParamHead, crate::DefId, Symbol)> {
-        self.parameters
-            .iter()
-            .find_map(|(projection, binder)| (*binder == parameter).then_some(*projection))
+    fn projections(&self) -> impl Iterator<Item = (ProjectionKey, &ProjectionParameter)> {
+        self.parameters.iter().flat_map(|(key, projections)| {
+            projections.iter().map(move |projection| (*key, projection))
+        })
+    }
+
+    fn binder_for(&self, key: ProjectionKey, args: &[Ty]) -> Option<crate::ParamHead> {
+        self.parameters.get(&key)?.iter().find_map(|projection| {
+            (projection.trait_args.as_ref() == args).then_some(projection.binder)
+        })
     }
 
     pub(super) fn projection_for_id(
         &self,
         id: crate::TypeParamId,
-    ) -> Option<(crate::ParamHead, crate::DefId, Symbol)> {
-        self.parameters
-            .iter()
-            .find_map(|(projection, binder)| (binder.id == id).then_some(*projection))
+    ) -> Option<(ProjectionKey, &[Ty])> {
+        self.projections().find_map(|(key, projection)| {
+            (projection.binder.id == id).then_some((key, projection.trait_args.as_ref()))
+        })
     }
 
     /// Project implicit associated binders through a method's checked receiver.
@@ -163,17 +184,21 @@ impl AssociatedTypeSchemas {
         } = ty
         {
             if args.is_empty() {
-                for ((base, trait_id, associated), binder) in &self.parameters {
-                    if parameter == binder {
-                        if let Some(receiver) = obligations.iter().find(|item| item.param == *base)
-                        {
-                            return Ty::AssocType {
-                                base: Box::new(receiver.arg.clone()),
-                                trait_id: *trait_id,
-                                trait_name: defs.path(*trait_id).into(),
-                                assoc_name: associated.as_str().into(),
-                            };
-                        }
+                if let Some(((base, trait_id, associated), args)) =
+                    self.projection_for_id(parameter.id)
+                {
+                    if let Some(receiver) = obligations.iter().find(|item| item.param == base) {
+                        let substitutions = obligations
+                            .iter()
+                            .map(|obligation| (obligation.param, obligation.arg.clone()))
+                            .collect();
+                        return Ty::AssocType {
+                            base: Box::new(receiver.arg.clone()),
+                            trait_id,
+                            trait_name: defs.path(trait_id).into(),
+                            trait_args: substitute_projection_arguments(args, &substitutions),
+                            assoc_name: associated.as_str().into(),
+                        };
                     }
                 }
             }
@@ -189,14 +214,23 @@ impl AssociatedTypeSchemas {
             if !expanded.contains(parameter) {
                 expanded.push(*parameter);
             }
-            for ((base, _, _), binder) in &self.parameters {
-                if base == parameter && !expanded.contains(binder) {
-                    expanded.push(*binder);
+            for ((base, _, _), projection) in self.projections() {
+                if base == *parameter && !expanded.contains(&projection.binder) {
+                    expanded.push(projection.binder);
                 }
             }
         }
         expanded
     }
+}
+
+pub(super) fn substitute_projection_arguments(
+    args: &[Ty],
+    substitutions: &HashMap<crate::ParamHead, Ty>,
+) -> Box<[Ty]> {
+    args.iter()
+        .map(|arg| arg.substitute_type_params_parallel(substitutions))
+        .collect()
 }
 
 impl Checker {
@@ -212,15 +246,20 @@ impl Checker {
         loop {
             let associated = self
                 .associated_schema_parameters
-                .parameters
-                .iter()
-                .filter_map(|((base, trait_id, associated), parameter)| {
-                    if substitutions.contains_key(parameter) {
+                .projections()
+                .filter_map(|((base, trait_id, associated), projection)| {
+                    if substitutions.contains_key(&projection.binder) {
                         return None;
                     }
-                    let actual = substitutions.get(base)?;
-                    let projected = self.project_associated_type(actual, *trait_id, *associated);
-                    Some((*parameter, self.finalize_type_for_handoff(&projected)))
+                    let actual = substitutions.get(&base)?;
+                    let args =
+                        substitute_projection_arguments(&projection.trait_args, substitutions);
+                    let projected =
+                        self.project_associated_type(actual, trait_id, &args, associated);
+                    Some((
+                        projection.binder,
+                        self.finalize_type_for_handoff(&projected),
+                    ))
                 })
                 .collect::<Vec<_>>();
             if associated.is_empty() {
@@ -231,16 +270,20 @@ impl Checker {
     }
 
     pub(super) fn prepare_associated_schema_parameters(&mut self) {
-        let mut projections = std::collections::BTreeSet::new();
+        let mut projections = CollectedProjections::new();
         let saved_module = self.current_module.clone();
-        for (ty, module) in self.annotation_types.values() {
+        // Visit sites in source order so distinct applications of one trait
+        // receive stable binder positions.
+        let annotations: BTreeMap<_, _> = self.annotation_types.iter().collect();
+        for (ty, module) in annotations.into_values() {
             self.current_module.clone_from(module);
             self.collect_associated_schema_projections(
                 &self.normalize_for_use(ty),
                 &mut projections,
             );
         }
-        for (site, ty) in &self.expr_types {
+        let expressions: BTreeMap<_, _> = self.expr_types.iter().collect();
+        for (site, ty) in expressions {
             self.current_module = self.expr_type_source_modules.get(site).cloned().flatten();
             self.collect_associated_schema_projections(
                 &self.normalize_for_use(ty),
@@ -248,9 +291,7 @@ impl Checker {
             );
         }
         self.current_module = saved_module;
-        for projection in projections {
-            self.intern_associated_schema_parameter(projection);
-        }
+        self.intern_associated_schema_projections(projections);
         self.prepare_call_associated_schema_parameters();
     }
 
@@ -259,8 +300,9 @@ impl Checker {
         // naming the projection itself. Repeat until callers of those bodies
         // also carry the required projections.
         loop {
-            let mut projections = std::collections::BTreeSet::new();
-            for (site, arguments) in &self.call_type_args {
+            let mut projections = CollectedProjections::new();
+            let calls: BTreeMap<_, _> = self.call_type_args.iter().collect();
+            for (site, arguments) in calls {
                 let arguments: Vec<_> = arguments
                     .iter()
                     .map(|ty| self.normalize_for_use(ty))
@@ -275,42 +317,50 @@ impl Checker {
                     );
                 }
             }
-            projections.retain(|projection| {
-                !self
-                    .associated_schema_parameters
-                    .parameters
-                    .contains_key(projection)
+            projections.retain(|key, applications| {
+                applications.retain(|args| {
+                    self.associated_schema_parameters
+                        .binder_for(*key, args)
+                        .is_none()
+                });
+                !applications.is_empty()
             });
             if projections.is_empty() {
                 break;
             }
-            for projection in projections {
-                self.intern_associated_schema_parameter(projection);
+            self.intern_associated_schema_projections(projections);
+        }
+    }
+
+    fn intern_associated_schema_projections(&mut self, projections: CollectedProjections) {
+        for (key, applications) in projections {
+            for args in applications {
+                self.intern_associated_schema_parameter(key, args);
             }
         }
     }
 
     fn intern_associated_schema_parameter(
         &mut self,
-        projection: (crate::ParamHead, crate::DefId, Symbol),
+        key: ProjectionKey,
+        trait_args: Box<[Ty]>,
     ) -> crate::ParamHead {
-        if let Some(parameter) = self
+        if let Some(binder) = self
             .associated_schema_parameters
-            .parameters
-            .get(&projection)
+            .binder_for(key, &trait_args)
         {
-            return *parameter;
+            return binder;
         }
-        let (base, _, associated) = projection;
+        let (base, _, associated) = key;
         let Some(declaration) = base.id.declaration_owner() else {
             return base;
         };
         let index = self
             .associated_schema_parameters
-            .parameters
-            .values()
-            .filter(|parameter| parameter.id.owner == base.id.owner)
-            .map(|parameter| usize::from(parameter.id.index) + 1)
+            .projections()
+            .map(|(_, projection)| projection.binder.id)
+            .filter(|id| id.owner == base.id.owner)
+            .map(|id| usize::from(id.index) + 1)
             .max()
             .unwrap_or_else(|| self.scopes.declaration_parameters(declaration).len());
         let parameter = crate::ParamHead::new(
@@ -319,7 +369,12 @@ impl Checker {
         );
         self.associated_schema_parameters
             .parameters
-            .insert(projection, parameter);
+            .entry(key)
+            .or_default()
+            .push(ProjectionParameter {
+                binder: parameter,
+                trait_args,
+            });
         parameter
     }
 
@@ -331,43 +386,35 @@ impl Checker {
     ) -> Option<crate::ParamHead> {
         let normalized = self.normalize_for_use(ty);
         Self::bare_param(&normalized).or_else(|| {
-            let projection = self
-                .associated_schema_key(&normalized)
-                .or_else(|| self.associated_schema_key(ty))?;
-            Some(self.intern_associated_schema_parameter(projection))
+            let (key, args) = self
+                .associated_schema_projection(&normalized)
+                .or_else(|| self.associated_schema_projection(ty))?;
+            Some(self.intern_associated_schema_parameter(key, args.into()))
         })
     }
 
     pub(super) fn bound_parameter(&self, ty: &Ty) -> Option<crate::ParamHead> {
         Self::bare_param(ty).or_else(|| {
-            self.associated_schema_key(ty)
-                .and_then(|projection| {
-                    self.associated_schema_parameters
-                        .parameters
-                        .get(&projection)
-                })
-                .copied()
+            self.associated_schema_projection(ty)
+                .and_then(|(key, args)| self.associated_schema_parameters.binder_for(key, args))
         })
     }
 
-    fn collect_associated_schema_projections(
-        &self,
-        ty: &Ty,
-        out: &mut std::collections::BTreeSet<(crate::ParamHead, crate::DefId, Symbol)>,
-    ) {
-        if let Some(key) = self.associated_schema_key(ty) {
-            out.insert(key);
+    fn collect_associated_schema_projections(&self, ty: &Ty, out: &mut CollectedProjections) {
+        if let Some((key, args)) = self.associated_schema_projection(ty) {
+            let applications = out.entry(key).or_default();
+            if !applications.iter().any(|known| known.as_ref() == args) {
+                applications.push(args.into());
+            }
         }
-        ty.map_children(&mut |child| {
-            self.collect_associated_schema_projections(child, out);
-            child.clone()
-        });
+        ty.for_each_child(&mut |child| self.collect_associated_schema_projections(child, out));
     }
 
-    fn associated_schema_key(&self, ty: &Ty) -> Option<(crate::ParamHead, crate::DefId, Symbol)> {
+    fn associated_schema_projection<'a>(&self, ty: &'a Ty) -> Option<(ProjectionKey, &'a [Ty])> {
         let Ty::AssocType {
             base,
             trait_id,
+            trait_args,
             assoc_name,
             ..
         } = ty
@@ -388,15 +435,15 @@ impl Checker {
         let [owner] = owners.as_slice() else {
             return None;
         };
-        Some((*parameter, *owner, Symbol::intern(assoc_name)))
+        Some(((*parameter, *owner, Symbol::intern(assoc_name)), trait_args))
     }
 
     pub(super) fn bind_associated_schema_type(&self, ty: &Ty) -> Ty {
-        if let Some(parameter) = self
-            .associated_schema_key(ty)
-            .and_then(|key| self.associated_schema_parameters.parameters.get(&key))
+        if let Some(binder) = self
+            .associated_schema_projection(ty)
+            .and_then(|(key, args)| self.associated_schema_parameters.binder_for(key, args))
         {
-            return Ty::param(*parameter);
+            return Ty::param(binder);
         }
         ty.map_children_pub(&|child| self.bind_associated_schema_type(child))
     }
@@ -422,13 +469,23 @@ impl Checker {
     ) -> Option<Vec<Ty>> {
         let declaration = self.selected_callable_declaration_at(site)?;
         let signature = self.fn_sigs.get(&declaration)?;
+        let substitutions = signature
+            .type_params
+            .iter()
+            .copied()
+            .zip(arguments.iter().cloned())
+            .collect();
         let mut expanded = Vec::new();
         for (parameter, argument) in signature.type_params.iter().zip(arguments) {
             expanded.push(argument.clone());
-            for (base, trait_id, associated) in self.associated_schema_parameters.parameters.keys()
+            for ((base, trait_id, associated), projection) in
+                self.associated_schema_parameters.projections()
             {
-                if base == parameter {
-                    expanded.push(self.project_associated_type(argument, *trait_id, *associated));
+                if base == *parameter {
+                    let args =
+                        substitute_projection_arguments(&projection.trait_args, &substitutions);
+                    expanded
+                        .push(self.project_associated_type(argument, trait_id, &args, associated));
                 }
             }
         }

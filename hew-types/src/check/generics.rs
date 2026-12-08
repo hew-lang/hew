@@ -399,11 +399,22 @@ impl Checker {
                     .position(|known| *known == parameter)
                     .and_then(|index| type_args.get(index))
             };
-            let type_arg = if let Some((base, trait_id, associated)) =
-                self.associated_schema_parameters.projection_of(param)
+            let type_arg = if let Some(((base, trait_id, associated), args)) = self
+                .associated_schema_parameters
+                .projection_for_id(param.id)
             {
-                argument_of(base)
-                    .map(|argument| self.project_associated_type(argument, trait_id, associated))
+                argument_of(base).map(|argument| {
+                    let substitutions = type_params
+                        .iter()
+                        .copied()
+                        .zip(type_args.iter().cloned())
+                        .collect();
+                    let args = super::generic_schema::substitute_projection_arguments(
+                        args,
+                        &substitutions,
+                    );
+                    self.project_associated_type(argument, trait_id, &args, associated)
+                })
             } else {
                 argument_of(param).cloned()
             };
@@ -1629,19 +1640,6 @@ fn substitute_trait_object_assoc_bindings(
                     },
                 )
         }
-        Ty::AssocType {
-            base,
-            trait_id: projected_trait,
-            trait_name: projected_trait_name,
-            assoc_name,
-        } => Ty::AssocType {
-            base: Box::new(substitute_trait_object_assoc_bindings(
-                base, trait_id, bound,
-            )),
-            trait_id: *projected_trait,
-            trait_name: projected_trait_name.clone(),
-            assoc_name: assoc_name.clone(),
-        },
         _ => ty.map_children_pub(&|child| {
             substitute_trait_object_assoc_bindings(child, trait_id, bound)
         }),

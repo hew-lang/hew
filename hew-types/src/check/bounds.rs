@@ -275,10 +275,12 @@ impl Checker {
                 }
             }
         }
-        if let Some((base, trait_id, associated)) =
+        if let Some(((base, trait_id, associated), args)) =
             self.associated_schema_parameters.projection_for_id(param)
         {
-            for bound in self.declared_associated_bounds(&Ty::param(base), trait_id, associated) {
+            for bound in
+                self.declared_associated_bounds(&Ty::param(base), trait_id, args, associated)
+            {
                 if !found.contains(&bound) {
                     found.push(bound);
                 }
@@ -296,10 +298,11 @@ impl Checker {
             .or_else(|| {
                 self.associated_schema_parameters
                     .projection_for_id(param)
-                    .map(|(base, trait_id, associated)| Ty::AssocType {
+                    .map(|((base, trait_id, associated), args)| Ty::AssocType {
                         base: Box::new(Ty::param(base)),
                         trait_id,
                         trait_name: self.defs.path(trait_id).into(),
+                        trait_args: args.into(),
                         assoc_name: associated.as_str().into(),
                     })
             });
@@ -323,13 +326,14 @@ impl Checker {
         let Ty::AssocType {
             base,
             trait_id,
+            trait_args,
             assoc_name,
             ..
         } = ty
         else {
             return Vec::new();
         };
-        self.declared_associated_bounds(base, *trait_id, Symbol::intern(assoc_name))
+        self.declared_associated_bounds(base, *trait_id, trait_args, Symbol::intern(assoc_name))
             .into_iter()
             .flat_map(|bound| self.applied_trait_closure(&bound, Some(ty)))
             .collect()
@@ -339,6 +343,7 @@ impl Checker {
         &self,
         base: &Ty,
         trait_id: crate::DefId,
+        trait_args: &[Ty],
         associated: Symbol,
     ) -> Vec<TraitRef> {
         let Some(info) = self.trait_info(trait_id) else {
@@ -352,13 +357,18 @@ impl Checker {
             return Vec::new();
         };
         let mut found = Vec::new();
-        for parent in self
-            .active_bounds_for_type(base)
-            .into_iter()
-            .filter(|bound| bound.trait_id == trait_id)
-        {
+        let applications = if trait_args.is_empty() {
+            self.active_bounds_for_type(base)
+                .into_iter()
+                .filter(|bound| bound.trait_id == trait_id)
+                .map(|bound| bound.args)
+                .collect()
+        } else {
+            vec![trait_args.to_vec()]
+        };
+        for args in applications {
             let mut substitutions: HashMap<_, _> =
-                info.type_params.iter().copied().zip(parent.args).collect();
+                info.type_params.iter().copied().zip(args).collect();
             substitutions.insert(crate::ParamHead::receiver(trait_id), base.clone());
             for bound in &member.bounds {
                 let applied = TraitRef {
@@ -888,20 +898,32 @@ impl Checker {
         {
             return Some(self.normalize_preserving_aliases(argument));
         }
-        let (base, trait_id, associated) = self
+        let ((base, trait_id, associated), args) = self
             .associated_schema_parameters
             .projection_for_id(subject)?;
+        let args = super::generic_schema::substitute_projection_arguments(args, substitutions);
         let receiver = self.impl_bound_subject(base.id, substitutions, bounds)?;
-        // A projection binder records the declaring trait's identity. The
-        // bounds on its base supply the application after substitution.
-        let mut applications = bounds
+        let selected = TraitRef {
+            trait_id,
+            args: args.into_vec(),
+            assoc: Vec::new(),
+        };
+        let mut applications: Vec<_> = bounds
             .of(base.id)
             .flat_map(|bound| self.applied_trait_closure(bound, Some(&receiver)))
             .filter(|bound| bound.trait_id == trait_id)
-            .collect::<Vec<_>>()
-            .into_iter();
+            .collect();
+        if !selected.args.is_empty() {
+            applications.retain(|bound| self.bound_arguments_agree(bound, &selected));
+        }
+        let mut applications = applications.into_iter();
         let Some(application) = applications.next() else {
-            return Some(self.project_associated_type(&receiver, trait_id, associated));
+            return Some(self.project_associated_type(
+                &receiver,
+                trait_id,
+                &selected.args,
+                associated,
+            ));
         };
         if applications.any(|other| {
             other.args.len() != application.args.len()
@@ -965,7 +987,6 @@ impl Checker {
                 }
             };
             let mut matching_application = false;
-            let mut other_application = false;
             for carried in carried_bounds {
                 let binding = carried.assoc.iter().find(|(assoc, _)| *assoc == name);
                 let matches = if carried.trait_id == application.trait_id {
@@ -986,18 +1007,15 @@ impl Checker {
                     if let Some((_, ty)) = binding {
                         return Some(ty.clone());
                     }
-                } else {
-                    other_application = true;
                 }
             }
-            // An unbound item still equals its own projection. The
-            // projection has no trait arguments, so use it only when
-            // the matching application is unambiguous.
-            if !abstract_receiver || !matching_application || other_application {
+            // An unbound item still equals its own projection for the
+            // matching trait application.
+            if !abstract_receiver || !matching_application {
                 return None;
             }
         }
-        Some(self.project_associated_type(&receiver, application.trait_id, name))
+        Some(self.project_associated_type(&receiver, application.trait_id, &application.args, name))
     }
 
     /// Follow supertrait arguments to the unique application that owns an item.

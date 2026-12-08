@@ -1118,20 +1118,9 @@ impl Checker {
                 }
                 ty.clone()
             }
-            Ty::AssocType {
-                base,
-                trait_id,
-                trait_name: tn,
-                assoc_name,
-            } => {
-                let new_base = self.substitute_trait_sig_for_impl(base, impl_self, trait_param_map);
-                self.project_assoc_types(&Ty::AssocType {
-                    base: Box::new(new_base),
-                    trait_id: *trait_id,
-                    trait_name: tn.clone(),
-                    assoc_name: assoc_name.clone(),
-                })
-            }
+            Ty::AssocType { .. } => self.project_assoc_types(&ty.map_children_pub(&|child| {
+                self.substitute_trait_sig_for_impl(child, impl_self, trait_param_map)
+            })),
             _ => ty.map_children_pub(&|child| {
                 self.substitute_trait_sig_for_impl(child, impl_self, trait_param_map)
             }),

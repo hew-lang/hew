@@ -754,6 +754,7 @@ impl Checker {
             }
         }
 
+        let enclosing_projections = self.deferred_argument_projections.replace(Vec::new());
         match arg_application {
             SignatureArgApplication::PositionalOnly { arity_context } => {
                 if self.refuse_named_arguments(args, &arity_context, span) {
@@ -802,6 +803,9 @@ impl Checker {
                 );
             }
         }
+
+        self.finish_argument_projection_checks();
+        self.deferred_argument_projections = enclosing_projections;
 
         self.reject_interceptor_return(&freshened_ret, span);
         self.enforce_signature_bounds(sig, &resolved_type_args, span);

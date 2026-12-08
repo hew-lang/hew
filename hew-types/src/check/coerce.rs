@@ -4,6 +4,18 @@
 )]
 use super::*;
 
+#[derive(Clone, Debug)]
+pub(super) struct DeferredProjectionCheck {
+    expected: Ty,
+    actual: Ty,
+    span: Span,
+}
+
+fn has_pending_projection(ty: &Ty) -> bool {
+    (matches!(ty, Ty::AssocType { .. }) && ty.has_inference_var())
+        || ty.any_child(&has_pending_projection)
+}
+
 pub(super) fn numeric_mismatch(actual: &Ty, expected: &Ty, span: &Span) -> TypeError {
     let from = actual.user_facing().to_string();
     let to = expected.user_facing().to_string();
@@ -543,6 +555,19 @@ impl Checker {
         if let Some(snapshot) = snapshot {
             self.subst.restore(snapshot);
         }
+        // A later argument can establish the receiver or the trait arguments
+        // of a projection. Keep the comparison while checking each expression
+        // and recording its ownership effects in source order.
+        if let Some(checks) = &mut self.deferred_argument_projections {
+            if has_pending_projection(expected) || has_pending_projection(actual) {
+                checks.push(DeferredProjectionCheck {
+                    expected: expected.clone(),
+                    actual: actual.clone(),
+                    span: span.clone(),
+                });
+                return;
+            }
+        }
         let expected_resolved = self.subst.resolve(expected);
         let actual_resolved = self.subst.resolve(actual);
         // Allow concrete type → dyn Trait coercion when the type implements all traits.
@@ -640,6 +665,33 @@ impl Checker {
         self.report_type_mismatch(&expected_resolved, &actual_resolved, span);
         self.suggest_success_value_repair(&expected_resolved, &actual_resolved);
         self.suggest_result_value_repair(&expected_resolved, &actual_resolved, span);
+    }
+
+    pub(super) fn finish_argument_projection_checks(&mut self) {
+        let mut checks = self
+            .deferred_argument_projections
+            .take()
+            .unwrap_or_default();
+        // A comparison that can now project may settle variables used in
+        // other queued comparisons. Retry those before diagnosing a mismatch.
+        loop {
+            let count = checks.len();
+            checks.retain(|check| {
+                let expected = self.normalize_for_use(&check.expected);
+                let actual = self.normalize_for_use(&check.actual);
+                if has_pending_projection(&expected) || has_pending_projection(&actual) {
+                    return true;
+                }
+                self.expect_type(&expected, &actual, &check.span);
+                false
+            });
+            if checks.is_empty() || checks.len() == count {
+                break;
+            }
+        }
+        for check in checks {
+            self.expect_type(&check.expected, &check.actual, &check.span);
+        }
     }
 
     fn suggest_result_value_repair(&mut self, expected: &Ty, actual: &Ty, span: &Span) {
@@ -1379,7 +1431,9 @@ fn type_expr_mentions_self(expr: &TypeExpr) -> bool {
                 .as_ref()
                 .is_some_and(|args| args.iter().any(|a| type_expr_mentions_self(&a.0)))
         }
-        TypeExpr::QualifiedAssocPath(path) => type_expr_mentions_self(&path.base.0),
+        TypeExpr::QualifiedAssocPath(path) => {
+            path.type_exprs().any(|(ty, _)| type_expr_mentions_self(ty))
+        }
         TypeExpr::Result { ok, err }
         | TypeExpr::Fallible {
             success: ok,

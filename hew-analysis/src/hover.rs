@@ -1239,16 +1239,7 @@ fn is_var_name_span(
 
 fn format_type_expr_hover(type_expr: &TypeExpr) -> String {
     match type_expr {
-        TypeExpr::QualifiedAssocPath(path) => format!(
-            "<{} as {}>.{}",
-            format_type_expr_hover(&path.base.0),
-            path.trait_path,
-            path.members
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(".")
-        ),
+        TypeExpr::QualifiedAssocPath(path) => path.render_with(format_type_expr_hover),
         TypeExpr::Named {
             path: named_path,
             type_args,

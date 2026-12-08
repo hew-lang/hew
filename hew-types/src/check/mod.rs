@@ -2673,7 +2673,11 @@ impl Checker {
                     }
                     annotation_regions(return_type, visit);
                 }
-                TypeExpr::QualifiedAssocPath(path) => annotation_regions(&path.base, visit),
+                TypeExpr::QualifiedAssocPath(path) => {
+                    for ty in path.type_exprs() {
+                        annotation_regions(ty, visit);
+                    }
+                }
                 TypeExpr::TraitObject(bounds) => {
                     for bound in bounds {
                         for arg in bound.type_args.iter().flatten() {
@@ -3173,6 +3177,7 @@ impl Checker {
             recovery_kinds: self.recovery_kinds.clone(),
             chain_values: self.chain_values.clone(),
             call_result_expectations: self.call_result_expectations.clone(),
+            deferred_argument_projections: self.deferred_argument_projections.clone(),
             call_argument_slots: self.call_argument_slots.clone(),
             call_default_arguments: self.call_default_arguments.clone(),
             next_default_span: self.next_default_span,

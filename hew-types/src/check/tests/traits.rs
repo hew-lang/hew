@@ -2074,6 +2074,129 @@ fn take_str<T: Tagged<string>>(r: T, v: T.Item) -> T.Item { v }
 }
 
 #[test]
+fn generic_call_projection_waits_for_later_arguments() {
+    let declarations = r"trait Tagged<Tag> { type Item; }
+type Reading {}
+impl Tagged<i64> for Reading { type Item = bool; }
+impl Tagged<string> for Reading { type Item = string; }
+fn take<T: Tagged<i64>>(v: T.Item, r: T) -> T.Item { v }
+fn take_tag<Tag, T: Tagged<Tag>>(v: T.Item, r: T, tag: Tag) -> T.Item { v }
+";
+    for (valid, invalid, result, mismatch) in [
+        (
+            "take(true, Reading {})",
+            r#"take("wrong", Reading {})"#,
+            "bool",
+            "expected `bool`, found `string`",
+        ),
+        (
+            r#"take_tag("ok", Reading {}, tag)"#,
+            "take_tag(true, Reading {}, tag)",
+            "string",
+            "expected `string`, found `bool`",
+        ),
+    ] {
+        let output = check_source(&format!(
+            "{declarations}fn test(tag: string) -> {result} {{ {valid} }}"
+        ));
+        assert!(output.errors.is_empty(), "{valid}: {:?}", output.errors);
+
+        let output = check_source(&format!(
+            "{declarations}fn test(tag: string) {{ {invalid}; }}"
+        ));
+        assert_eq!(output.errors.len(), 1, "{invalid}: {:?}", output.errors);
+        assert!(matches!(
+            output.errors[0].kind,
+            TypeErrorKind::Mismatch { .. }
+        ));
+        assert!(
+            output.errors[0].message.contains(mismatch),
+            "{invalid}: {:?}",
+            output.errors
+        );
+    }
+}
+
+#[test]
+fn qualified_projection_uses_the_written_or_bound_trait_application() {
+    for (bound, qualifier, valid, invalid, result, mismatch) in [
+        (
+            "Tagged<i64>",
+            "Tagged",
+            "true",
+            r#""wrong""#,
+            "bool",
+            "expected `bool`, found `string`",
+        ),
+        (
+            "Tagged<i64> + Tagged<string>",
+            "Tagged<string>",
+            r#""ok""#,
+            "true",
+            "string",
+            "expected `string`, found `bool`",
+        ),
+    ] {
+        let declarations = format!(
+            r"trait Tagged<Tag> {{ type Item; }}
+type Reading {{}}
+impl Tagged<i64> for Reading {{ type Item = bool; }}
+impl Tagged<string> for Reading {{ type Item = string; }}
+fn take<T: {bound}>(r: T, v: <T as {qualifier}>.Item) -> <T as {qualifier}>.Item {{ v }}
+"
+        );
+        let output = check_source(&format!(
+            "{declarations}fn test() -> {result} {{ take(Reading {{}}, {valid}) }}"
+        ));
+        assert!(output.errors.is_empty(), "{qualifier}: {:?}", output.errors);
+
+        let output = check_source(&format!(
+            "{declarations}fn test() {{ take(Reading {{}}, {invalid}); }}"
+        ));
+        assert_eq!(output.errors.len(), 1, "{qualifier}: {:?}", output.errors);
+        assert!(matches!(
+            output.errors[0].kind,
+            TypeErrorKind::Mismatch { .. }
+        ));
+        assert!(
+            output.errors[0].message.contains(mismatch),
+            "{qualifier}: {:?}",
+            output.errors
+        );
+    }
+}
+
+#[test]
+fn trait_method_self_projection_uses_each_impls_trait_arguments() {
+    let source = r#"trait Tagged<Tag> { type Item; fn get(self) -> Self.Item; }
+type Reading {}
+impl Tagged<i64> for Reading { type Item = bool; fn get(self) -> bool { true } }
+impl Tagged<string> for Reading { type Item = string; fn get(self) -> string { "ok" } }
+"#;
+    let output = check_source(source);
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+
+    for (valid, invalid, expected, actual) in [
+        ("bool { true }", r#"string { "wrong" }"#, "bool", "string"),
+        (r#"string { "ok" }"#, "bool { true }", "string", "bool"),
+    ] {
+        let output = check_source(&source.replace(valid, invalid));
+        assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
+        assert!(matches!(
+            output.errors[0].kind,
+            TypeErrorKind::TraitImplSignatureMismatch { .. }
+        ));
+        assert!(
+            output.errors[0].message.contains(&format!(
+                "returns `{actual}` but trait `Tagged` requires `{expected}`"
+            )),
+            "{:?}",
+            output.errors
+        );
+    }
+}
+
+#[test]
 fn generic_calls_substitute_args_of_an_inherited_trait_application() {
     let source = r"trait Tagged<Tag> { type Item; }
 trait Child<Tag>: Tagged<Tag> {}

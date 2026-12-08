@@ -1101,6 +1101,7 @@ impl Checker {
         ty: &Ty,
         impl_self: &Ty,
         trait_param_map: &HashMap<crate::ParamHead, Ty>,
+        index_shorthand: bool,
     ) -> Ty {
         match ty {
             Ty::Named { head, args }
@@ -1118,11 +1119,44 @@ impl Checker {
                 }
                 ty.clone()
             }
-            Ty::AssocType { .. } => self.project_assoc_types(&ty.map_children_pub(&|child| {
-                self.substitute_trait_sig_for_impl(child, impl_self, trait_param_map)
-            })),
+            Ty::AssocType {
+                base,
+                trait_id,
+                assoc_name,
+                ..
+            } => {
+                // The shorthand's method parameter supplies Idx for signature
+                // comparison. Its associated binding is registered under the
+                // omitted application on the impl header.
+                if index_shorthand
+                    && self.lang_trait(crate::LangItem::Index) == Some(*trait_id)
+                    && **base == Ty::param(crate::ParamHead::receiver(*trait_id))
+                {
+                    if let Some(binding) = self.associated_schema_parameters.implementation(
+                        impl_self,
+                        *trait_id,
+                        Some(&[]),
+                        Symbol::intern(assoc_name),
+                    ) {
+                        return self.project_assoc_types(&binding);
+                    }
+                }
+                self.project_assoc_types(&ty.map_children_pub(&|child| {
+                    self.substitute_trait_sig_for_impl(
+                        child,
+                        impl_self,
+                        trait_param_map,
+                        index_shorthand,
+                    )
+                }))
+            }
             _ => ty.map_children_pub(&|child| {
-                self.substitute_trait_sig_for_impl(child, impl_self, trait_param_map)
+                self.substitute_trait_sig_for_impl(
+                    child,
+                    impl_self,
+                    trait_param_map,
+                    index_shorthand,
+                )
             }),
         }
     }
@@ -1528,8 +1562,9 @@ impl Checker {
             .copied()
             .zip(declaring_bound.args.iter().cloned())
             .collect();
-        if declaring_bound.args.is_empty()
-            && self.lang_trait(crate::LangItem::Index) == Some(declaring)
+        let index_shorthand = declaring_bound.args.is_empty()
+            && self.lang_trait(crate::LangItem::Index) == Some(declaring);
+        if index_shorthand
             && trait_info.type_params.len() == 1
             && matches!(method.name.name.as_str(), "get" | "at")
         {
@@ -1557,8 +1592,12 @@ impl Checker {
             .iter()
             .map(|parameter| {
                 parameter.map(|p| {
-                    let projected =
-                        self.substitute_trait_sig_for_impl(p, &impl_self, &trait_param_map);
+                    let projected = self.substitute_trait_sig_for_impl(
+                        p,
+                        &impl_self,
+                        &trait_param_map,
+                        index_shorthand,
+                    );
                     Self::rename_method_type_params(
                         &projected,
                         &trait_sig.type_params,
@@ -1572,6 +1611,7 @@ impl Checker {
                 &trait_sig.return_type,
                 &impl_self,
                 &trait_param_map,
+                index_shorthand,
             );
             Self::rename_method_type_params(&projected, &trait_sig.type_params, &impl_parameters)
         };

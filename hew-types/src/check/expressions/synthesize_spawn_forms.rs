@@ -1234,12 +1234,7 @@ impl Checker {
             );
             return Ty::Error;
         };
-        let projection =
-            TypeExpr::QualifiedAssocPath(Box::new(hew_parser::ast::QualifiedAssocPath {
-                base: associated.base.clone(),
-                trait_path: associated.trait_path.clone(),
-                members: associated.members.clone(),
-            }));
+        let projection = TypeExpr::QualifiedAssocPath(associated.clone());
         let written_ty = self.resolve_type_expr(&(projection, target.1.clone()));
         let target_ty = self.normalize_for_use(&written_ty);
         if target_ty == Ty::Error {

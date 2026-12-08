@@ -99,7 +99,9 @@ pub(super) fn first_infer_span_in_type_expr(type_expr: &Spanned<TypeExpr>) -> Op
         TypeExpr::Named { type_args, .. } => type_args
             .as_ref()
             .and_then(|args| args.iter().find_map(first_infer_span_in_type_expr)),
-        TypeExpr::QualifiedAssocPath(path) => first_infer_span_in_type_expr(&path.base),
+        TypeExpr::QualifiedAssocPath(path) => {
+            path.type_exprs().find_map(first_infer_span_in_type_expr)
+        }
         TypeExpr::Result { ok, err }
         | TypeExpr::Fallible {
             success: ok,

@@ -3942,6 +3942,8 @@ pub struct Checker {
     pub(super) chain_values: Vec<ChainValueContext>,
     /// Contextual result types, scoped to the exact call being checked.
     pub(super) call_result_expectations: Vec<(SpanKey, Ty)>,
+    /// Type comparisons awaiting substitutions from this call's arguments.
+    pub(super) deferred_argument_projections: Option<Vec<super::coerce::DeferredProjectionCheck>>,
     /// See [`TypeCheckOutput::call_argument_slots`].
     pub(super) call_argument_slots: HashMap<SpanKey, Vec<usize>>,
     pub(super) call_default_arguments: HashMap<SpanKey, Vec<CheckedDefaultArgument>>,
@@ -4955,6 +4957,7 @@ impl Checker {
             recovery_kinds: HashMap::new(),
             chain_values: Vec::new(),
             call_result_expectations: Vec::new(),
+            deferred_argument_projections: None,
             call_argument_slots: HashMap::new(),
             call_default_arguments: HashMap::new(),
             next_default_span: 0,

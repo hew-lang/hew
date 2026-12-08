@@ -25,7 +25,6 @@ ignores:
   - "**/*_tests.rs"
   - "**/tests.rs"
   - "hew-types/src/builtin_type.rs"
-  - "hew-types/src/stdlib_catalog.rs"
   - "hew-types/src/stdlib_authority.rs"
   - "hew-types/src/check/scope.rs"
   - "hew-types/src/check/diagnostics.rs"

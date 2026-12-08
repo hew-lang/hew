@@ -23,7 +23,7 @@
 #      MUST be the compiled program itself — its embedded covmap is keyed by
 #      function structural hashes that do NOT match the cargo-test binaries, so
 #      e2e profraw cannot be folded into the cargo-llvm-cov report. They are
-#      separate reports by construction; see .tmp/coverage-retriage.md.
+#      separate reports by construction.
 #
 # WHAT is and isn't captured: this measures the runtime FFI surface reachable
 # from the curated example corpus (top-level self-contained examples/*.hew with
@@ -65,6 +65,9 @@ HEW_BIN="${native_debug_dir}/hew"
 # ── Locate version-matched LLVM tools ──────────────────────────────────
 # Prefer the rustc-bundled llvm-tools (exact version match to the
 # instrument-coverage producer); fall back to versioned/unversioned PATH tools.
+# shellcheck source=llvm-version.env
+# shellcheck disable=SC1091
+source "$REPO_ROOT/llvm-version.env"
 RUST_BIN_DIR="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/host: //p')/bin"
 pick_tool() {
     local name="$1"
@@ -72,7 +75,7 @@ pick_tool() {
         echo "$RUST_BIN_DIR/$name"
         return
     fi
-    for cand in "$name-22" "$name"; do
+    for cand in "$name-${LLVM_MAJOR}" "$name"; do
         if command -v "$cand" >/dev/null 2>&1; then
             echo "$cand"
             return

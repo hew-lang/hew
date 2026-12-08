@@ -335,9 +335,6 @@ fn type_error_in_imported_module_reported_identically() {
 /// successfully without rejecting the source.  Any codegen-layer rejection
 /// (e.g. `WasmUnsupportedSubstrate` when duplex symbols are involved) is
 /// post-frontend and is not part of the equivalence asserted here.
-///
-/// The duplex-specific WASM path is covered by the `#[ignore]`'d test in
-/// `compile_wasm_parity.rs` (pending E3 HIR duplex bridge landing).
 #[test]
 fn wasm_target_compile_shares_frontend_with_check() {
     let fixture = repo_root().join("tests/vertical-slice/accept/01-arith.hew");

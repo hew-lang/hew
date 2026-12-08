@@ -21,10 +21,9 @@ ffi-native-link = { max-threads = 1 }
 # timing — SIGKILL delivery to a process group, two-process loopback round-trips —
 # and therefore cannot be made deterministic via the simulated-time seam (simtime is
 # in-process).  They run ONE-AT-A-TIME (max-threads = 1) so no concurrent test steals
-# the scheduler headroom their delivery windows need, and they are excluded from the
-# smoke fast tier (see that profile's default-filter) so they never gate fast
-# iteration.  This is a quarantine, not a parking lot: a timing test that CAN be made
-# deterministic is fixed at the root by the de-flake initiative, never parked here.
+# the scheduler headroom their delivery windows need.  This is a quarantine, not a
+# parking lot: a timing test that CAN be made deterministic is fixed at the root
+# by the de-flake initiative, never parked here.
 real-timing = { max-threads = 1 }
 
 [profile.default]
@@ -276,38 +275,3 @@ slow-timeout = { period = "100s", terminate-after = 3 }
 
 [profile.ci-focused.junit]
 path = "junit.xml"
-
-[profile.smoke]
-# Smoke profile: curated deterministic in-process oracle only.  Designed to
-# give a pass/fail signal before committing to the full Rust workspace body.
-# Used by the direct local `ci-preflight-smoke` target.
-#
-# What it runs: a small deterministic oracle complement to fmt/clippy that does
-# not spawn the full `hew` compiler binary or the sandbox Node runner, does not
-# need pre-built libhew.a or wasm32 runtimes, and does not connect to network
-# services.
-# Key oracle: `fmt_roundtrip_corpus::every_hew_file_reprints_faithfully`
-# in hew-parser — a deterministic corpus scan that surfaced the S115/S119
-# formatter-AST regressions before the heavy tier ran.
-#
-# What it excludes (intentional; the ci profile covers these):
-#   eval_e2e     — spawns `hew` binary, needs pre-built runtimes, slow
-#   test_runner_e2e — same (subprocess-intensive)
-#   parity        — needs Node runner + npm install
-#   parity_ratchet — lives in the `parity_ratchet` binary (which `binary(parity)`
-#     does NOT match); its live_gate test spawns the Node VM and asserts
-#     npm-provisioned coverage, so the whole binary is excluded, same as
-#     profile.default/profile.ci (whole-binary, not per-test — see there).
-#   hew-wasm      — requires wasmtime
-#
-# Coverage contract: the smoke target is a FAST local signal, while the ci
-# profile provides full coverage and includes this selected test.
-default-filter = "test(every_hew_file_reprints_faithfully)"
-test-threads = "num-cpus"
-slow-timeout = { period = "60s", terminate-after = 2 }
-
-[[profile.smoke.overrides]]
-# Route any eval_e2e tests that slip past the default-filter into the group cap.
-# This is a safety net; the default-filter above should exclude them entirely.
-filter = "binary(eval_e2e)"
-test-group = "subprocess-intensive"

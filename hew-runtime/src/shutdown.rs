@@ -380,6 +380,7 @@ fn has_wake_source() -> bool {
         || crate::task_scope::checked::TaskExecution::has_live_tasks()
         || host_can_wake()
         || timer_armed()
+        || crate::program_end::waking_parked()
         || (scheduler::actor_progress_available()
             && (scheduler::worker_awake() || has_runnable_actor()))
 }

@@ -308,8 +308,35 @@ pub(crate) fn park_until_edge(waiter: std::sync::Arc<dyn EdgeWaiter>, edge: Edge
         });
         return;
     }
+    let _waking = WakingParkedGuard::enter();
     drop(parked);
     waiter.wake();
+}
+
+/// Waiters popped from [`PARKED`] (or rejected at park) whose `wake()` has
+/// not yet published their scheduled work. While non-zero, `stuck_while` yields
+/// and `can_progress` treats them as a live wake source so a stall check
+/// cannot miss an in-flight wakeup.
+static WAKING_PARKED: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether any thread is currently publishing wakes for parked edge waiters.
+pub(crate) fn waking_parked() -> bool {
+    WAKING_PARKED.load(Ordering::SeqCst) != 0
+}
+
+struct WakingParkedGuard;
+
+impl WakingParkedGuard {
+    fn enter() -> Self {
+        WAKING_PARKED.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for WakingParkedGuard {
+    fn drop(&mut self) {
+        WAKING_PARKED.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// Wake the parked work: all of it on an idle edge, and at an idle point only
@@ -317,12 +344,12 @@ pub(crate) fn park_until_edge(waiter: std::sync::Arc<dyn EdgeWaiter>, edge: Edge
 /// moves nothing, so an idle point that finds only its own parks goes on to
 /// decide a stall. Returns whether any was woken.
 fn wake_parked(stale_only: bool) -> bool {
-    let woken: Vec<Parked> = {
+    let (woken, _waking): (Vec<Parked>, Option<WakingParkedGuard>) = {
         let mut parked = PARKED.lock_or_recover();
         if parked.is_empty() {
             return false;
         }
-        if stale_only {
+        let woken = if stale_only {
             let now = crate::platform::executor::progress_stamp();
             if now <= LOOKED_AGAIN.load(Ordering::Acquire) {
                 // Only the waiters' own looks ran since the last wake.
@@ -341,7 +368,9 @@ fn wake_parked(stale_only: bool) -> bool {
             stale
         } else {
             std::mem::take(&mut *parked)
-        }
+        };
+        let guard = (!woken.is_empty()).then(WakingParkedGuard::enter);
+        (woken, guard)
     };
     let any = !woken.is_empty();
     for entry in woken {
@@ -1020,6 +1049,9 @@ fn recover_if_main_stuck() {
 /// `still` finds it, before and after the scan: a `main` that woke, or parked
 /// again, between the looks may have made work the scan missed.
 fn stuck_while(still: impl Fn() -> Option<u64>) -> bool {
+    while waking_parked() {
+        std::thread::yield_now();
+    }
     still().is_some_and(|before| {
         !crate::platform::executor::program_can_progress() && still() == Some(before)
     })
@@ -2149,5 +2181,32 @@ mod tests {
         assert_eq!(elapsed_duration(Duration::from_mins(58)), "58m");
         assert_eq!(elapsed_duration(Duration::from_millis(7)), "7ms");
         assert_eq!(elapsed_duration(Duration::ZERO), "0s");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn waking_parked_guard_keeps_progress_alive_and_delays_stuck_check() {
+        let _test_guard = crate::runtime_test_guard();
+        let wake_guard = WakingParkedGuard::enter();
+        assert!(waking_parked());
+        assert!(crate::shutdown::can_progress());
+
+        let released = std::sync::atomic::AtomicBool::new(false);
+        let stuck = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let _held = wake_guard;
+                std::thread::sleep(Duration::from_millis(20));
+                released.store(true, Ordering::Release);
+            });
+            stuck_while(|| {
+                assert!(
+                    released.load(Ordering::Acquire),
+                    "stuck_while evaluated while parked waiters were still being woken",
+                );
+                None
+            })
+        });
+        assert!(!stuck);
+        assert!(!waking_parked());
     }
 }

@@ -293,37 +293,9 @@ pub(crate) fn coded_message_diagnostic(
     }
 }
 
-/// Build a [`JsonDiagnostic`] from a coded, channel-classified message that
-/// carries its own span and source text (`E_SIR_UNSUPPORTED`, #3384). Falls
-/// back to [`coded_message_diagnostic`]'s zero span when the span does not
-/// index `source` — the same fail-closed rule
-/// [`crate::diagnostic::render_codegen_emit_error`] uses for text rendering,
-/// so JSON never reports a caret against the wrong file.
-pub(crate) fn coded_span_diagnostic(
-    code: &str,
-    message: &str,
-    channel: DiagChannel,
-    source: &str,
-    filename: &str,
-    span: &Range<usize>,
-) -> JsonDiagnostic {
-    if span.start >= source.len() {
-        return coded_message_diagnostic(code, message, channel);
-    }
-    let end = span.end.min(source.len());
-    JsonDiagnostic {
-        span: JsonSpan::from_range(source, &(span.start..end)),
-        file: filename.to_string(),
-        ..coded_message_diagnostic(code, message, channel)
-    }
-}
-
-/// Build a [`JsonDiagnostic`] from a coded frontend message that carries its
-/// own span and source text (today, only `E_MODULE_NOT_FOUND`, which locates
-/// the offending `import`). Falls back to [`coded_message_diagnostic`]'s zero
-/// span when either half is missing, matching every other coded-message site
-/// that never attached one. `filename` is the enclosing `FrontendDiagnostic`'s
-/// (the same field `Parse`/`Type` diagnostics use), not a new one.
+/// Build a [`JsonDiagnostic`] from a coded frontend or semantic message that
+/// carries its own channel, stage, and optional source span. Falls back to a
+/// zero span when location context is absent or out of bounds.
 pub(crate) fn from_coded_message_diagnostic(
     diagnostic: &hew_compile::FrontendMessageDiagnostic,
     filename: Option<&str>,
@@ -331,26 +303,26 @@ pub(crate) fn from_coded_message_diagnostic(
     let notes: Vec<JsonNote> = diagnostic
         .notes
         .iter()
+        .filter(|note| note.span.end <= note.source.len())
         .map(|note| JsonNote {
             message: note.message.clone(),
             file: Some(note.filename.clone()),
             span: Some(JsonSpan::from_range(&note.source, &note.span)),
         })
         .collect();
-    match (&diagnostic.span, diagnostic.source.as_deref()) {
-        (Some(span), Some(source)) => JsonDiagnostic {
-            span: JsonSpan::from_range(source, span),
-            file: filename.unwrap_or_default().to_string(),
-            notes,
-            help: diagnostic.help.clone(),
-            ..coded_message_diagnostic(&diagnostic.code, &diagnostic.message, DiagChannel::User)
-        },
-        _ => JsonDiagnostic {
-            notes,
-            help: diagnostic.help.clone(),
-            ..coded_message_diagnostic(&diagnostic.code, &diagnostic.message, DiagChannel::User)
-        },
+    let mut base =
+        coded_message_diagnostic(&diagnostic.code, &diagnostic.message, diagnostic.channel);
+    base.source = diagnostic.stage.as_source_str().to_string();
+    base.notes = notes;
+    base.help.clone_from(&diagnostic.help);
+    if let (Some(span), Some(source)) = (&diagnostic.span, diagnostic.source.as_deref()) {
+        if span.start < source.len() {
+            let end = span.end.min(source.len());
+            base.span = JsonSpan::from_range(source, &(span.start..end));
+            base.file = filename.unwrap_or_default().to_string();
+        }
     }
+    base
 }
 
 /// Build a [`JsonDiagnostic`] from a parser diagnostic.
@@ -456,7 +428,7 @@ pub(crate) fn from_hir_diagnostic(
     JsonDiagnostic {
         source_hash: None,
         reason: None,
-        code: diagnostic.kind.kind_string(),
+        code: diagnostic.kind.code().to_string(),
         severity: SEVERITY_ERROR.to_string(),
         channel: diagnostic.kind.channel().as_json_str().to_string(),
         source: "hew-hir".to_string(),
@@ -541,9 +513,6 @@ mod tests {
         let diag = from_hir_diagnostic(Some("abcd"), Some("main.hew"), &diagnostic);
         assert_eq!(diag.code, "ConstIntegerEvaluation");
         assert_eq!(diag.channel, "user");
-        assert_eq!(
-            diag.message,
-            "E_CONST_INITIALIZER: constant arithmetic overflows u8"
-        );
+        assert_eq!(diag.message, "constant arithmetic overflows u8");
     }
 }

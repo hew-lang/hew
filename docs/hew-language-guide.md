@@ -3817,8 +3817,8 @@ fn main() {
 ```
 
 `println(x)` called directly on a user type (without an f-string or a `<T:
-Display>` wrapper) does not dispatch — the checker emits
-`E_HIR: builtin call has no registered monomorphic overload`. Two correct
+Display>` wrapper) does not dispatch — the compiler emits
+`UnresolvedBuiltinOverload: builtin call has no registered monomorphic overload`. Two correct
 forms: `println(f"{val}")` (f-string interpolation) or a generic function
 that takes `T: Display` and calls `println` internally. The `fmt` method is
 also callable directly: `val.fmt()` returns the string representation.

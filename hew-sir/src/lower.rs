@@ -335,7 +335,11 @@ pub fn lower_analyzed_module_with_roots(
     service.request_roots(roots)?;
     service.request_entry();
     service.lower_pending();
-    let unreached_refusals = sweep_unreached_bodies(module, facts, &service);
+    let unreached_refusals = if service.hit_limit {
+        Vec::new()
+    } else {
+        sweep_unreached_bodies(module, facts, &service)
+    };
     let mut lowered = service.finish(crate::SemDebugFacts::project(analysis));
     lowered.unreached_refusals = unreached_refusals;
     Ok(lowered)
@@ -668,6 +672,123 @@ impl<'a> CallableTable<'a> {
 /// resource, or runtime representation policy into SIR.
 const SIR_GENERIC_INSTANCE_CAP: usize = 1024;
 
+/// Maximum nesting depth of a concrete type admitted during SIR specialization.
+/// Bounds linear polymorphic recursion (`T -> Option<T>`, `T -> Vec<T>`) before
+/// stack or verifier budgets are stressed.
+const SIR_SPECIALIZATION_TYPE_DEPTH_CAP: usize = 64;
+
+/// Maximum structural node count of a concrete type admitted during SIR
+/// specialization. Bounds branching polymorphic recursion (`T -> (T, T)`)
+/// before exponential type-tree growth reaches hashing, fact-closing, or
+/// symbol mangling.
+const SIR_SPECIALIZATION_TYPE_NODE_CAP: usize = 1024;
+
+/// Verify that a concrete type stays within SIR's specialization depth and
+/// structural node budgets, without cloning any subtrees or entering type-fact
+/// closure.
+fn check_type_specialization_bounds(
+    ty: &ResolvedTy,
+    context: &str,
+) -> Result<(), SirLoweringError> {
+    let mut stack = vec![(ty, 0usize)];
+    let mut nodes = 0usize;
+    while let Some((node, depth)) = stack.pop() {
+        if depth > SIR_SPECIALIZATION_TYPE_DEPTH_CAP {
+            return Err(SirLoweringError::Limit(format!(
+                "SIR specialization type depth cap ({SIR_SPECIALIZATION_TYPE_DEPTH_CAP}) exceeded while specializing `{context}`; refuse unbounded semantic specialization"
+            )));
+        }
+        nodes += 1;
+        if nodes > SIR_SPECIALIZATION_TYPE_NODE_CAP {
+            return Err(SirLoweringError::Limit(format!(
+                "SIR specialization type complexity cap ({SIR_SPECIALIZATION_TYPE_NODE_CAP} nodes) exceeded while specializing `{context}`; refuse unbounded semantic specialization"
+            )));
+        }
+        let next_depth = depth + 1;
+        match node {
+            ResolvedTy::I8
+            | ResolvedTy::I16
+            | ResolvedTy::I32
+            | ResolvedTy::I64
+            | ResolvedTy::U8
+            | ResolvedTy::U16
+            | ResolvedTy::U32
+            | ResolvedTy::U64
+            | ResolvedTy::Isize
+            | ResolvedTy::Usize
+            | ResolvedTy::F32
+            | ResolvedTy::F64
+            | ResolvedTy::Bool
+            | ResolvedTy::Char
+            | ResolvedTy::String
+            | ResolvedTy::Bytes
+            | ResolvedTy::CancellationToken
+            | ResolvedTy::Duration
+            | ResolvedTy::Unit
+            | ResolvedTy::Never
+            | ResolvedTy::TypeParam { .. } => {}
+            ResolvedTy::Tuple(elements) => {
+                stack.extend(elements.iter().map(|element| (element, next_depth)));
+            }
+            ResolvedTy::Array(element, _)
+            | ResolvedTy::Slice(element)
+            | ResolvedTy::Task(element) => {
+                stack.push((element, next_depth));
+            }
+            ResolvedTy::Pointer { pointee, .. } | ResolvedTy::Borrow { pointee } => {
+                stack.push((pointee, next_depth));
+            }
+            ResolvedTy::Named { args, .. } => {
+                stack.extend(args.iter().map(|arg| (arg, next_depth)));
+            }
+            ResolvedTy::Generator {
+                yields,
+                returns,
+                producers,
+            } => {
+                stack.push((yields, next_depth));
+                stack.push((returns, next_depth));
+                for producer in producers {
+                    stack.extend(producer.arguments.iter().map(|(_, ty)| (ty, next_depth)));
+                }
+            }
+            ResolvedTy::GenericCallable {
+                parameters,
+                callable,
+            } => {
+                for parameter in parameters {
+                    for bound in &parameter.bounds {
+                        stack.extend(bound.args.iter().map(|arg| (arg, next_depth)));
+                        stack.extend(bound.assoc_bindings.iter().map(|(_, ty)| (ty, next_depth)));
+                    }
+                }
+                stack.push((callable, next_depth));
+            }
+            ResolvedTy::Function { params, ret, .. } => {
+                stack.extend(params.iter().map(|param| (&param.ty, next_depth)));
+                stack.push((ret, next_depth));
+            }
+            ResolvedTy::Closure {
+                params,
+                ret,
+                captures,
+                ..
+            } => {
+                stack.extend(params.iter().map(|param| (&param.ty, next_depth)));
+                stack.push((ret, next_depth));
+                stack.extend(captures.iter().map(|capture| (capture, next_depth)));
+            }
+            ResolvedTy::TraitObject { traits } => {
+                for bound in traits {
+                    stack.extend(bound.args.iter().map(|arg| (arg, next_depth)));
+                    stack.extend(bound.assoc_bindings.iter().map(|(_, ty)| (ty, next_depth)));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CallableState {
     /// A header exists but the entry closure has not asked for its body.
@@ -750,6 +871,9 @@ struct InstanceService<'a> {
     value_capabilities:
         BTreeMap<(ResolvedTy, hew_types::ValueCapability), crate::SemValueMethodPlan>,
     structural_display: BTreeMap<crate::StructuralType, crate::SemStructuralRender>,
+    /// Set once a callable trips [`SirLoweringError::Limit`] so the worklist
+    /// and unreached-body sweep stop immediately in bounded time and memory.
+    hit_limit: bool,
 }
 
 /// The declared type parameter a receiver-pattern position names, if any.

@@ -114,9 +114,17 @@ pub struct DiagnosticNote {
     pub source_module: Option<String>,
 }
 
+fn default_diagnostic_channel() -> String {
+    hew_types::error::DiagChannel::User
+        .as_json_str()
+        .to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Diagnostic {
     pub severity: String,
+    #[serde(default = "default_diagnostic_channel")]
+    pub channel: String,
     pub phase: String,
     pub message: String,
     pub span: DiagnosticSpan,
@@ -134,6 +142,7 @@ impl Diagnostic {
         let diag_span = DiagnosticSpan::from_span(&span);
         Self {
             severity: "error".to_string(),
+            channel: default_diagnostic_channel(),
             phase: "profile".to_string(),
             message: message.into(),
             span: diag_span.clone(),
@@ -564,19 +573,11 @@ fn compile_from_semantics(
                 .as_ref()
                 .expect("checked frontend")
                 .sources;
-            match error {
-                hew_compile::SessionError::Ownership(findings) => diagnostics.extend(
-                    hew_compile::ownership_diagnostics_to_frontend(findings, sources)
-                        .iter()
-                        .map(frontend_diagnostic),
-                ),
-                hew_compile::SessionError::Refusals(refusals) => diagnostics.extend(
-                    hew_compile::refusals_to_frontend(refusals, sources)
-                        .iter()
-                        .map(frontend_diagnostic),
-                ),
-                error => diagnostics.push(semantic_diagnostic(&error)),
-            }
+            diagnostics.extend(
+                hew_compile::session_error_to_frontend(error, sources)
+                    .iter()
+                    .map(frontend_diagnostic),
+            );
             return Ok((
                 CompileOutput {
                     diagnostics,
@@ -639,23 +640,6 @@ fn compile_from_semantics(
     ))
 }
 
-/// Render a semantic boundary failure the way the browser analysis surface
-/// does, so an editor and a run report the same thing.
-fn semantic_diagnostic(error: &hew_compile::SessionError) -> Diagnostic {
-    Diagnostic {
-        severity: "error".to_string(),
-        phase: "sir".to_string(),
-        message: error.to_string(),
-        span: DiagnosticSpan::from_span(&(0..0)),
-        start_offset: 0,
-        end_offset: 0,
-        kind: "E_SIR_VERIFY".to_string(),
-        notes: Vec::new(),
-        suggestions: Vec::new(),
-        source_module: None,
-    }
-}
-
 fn convert_parse_diagnostics(parse_errors: &[hew_parser::ParseError]) -> Vec<Diagnostic> {
     parse_errors.iter().map(parse_error_to_diagnostic).collect()
 }
@@ -668,6 +652,9 @@ fn parse_error_to_diagnostic(err: &hew_parser::ParseError) -> Diagnostic {
     let span = DiagnosticSpan::from_span(&err.span);
     Diagnostic {
         severity: severity.to_string(),
+        channel: hew_types::error::DiagChannel::User
+            .as_json_str()
+            .to_string(),
         phase: "parse".to_string(),
         message: err.message.clone(),
         span: span.clone(),
@@ -680,39 +667,67 @@ fn parse_error_to_diagnostic(err: &hew_parser::ParseError) -> Diagnostic {
     }
 }
 
-fn frontend_diagnostic(diagnostic: &hew_compile::FrontendDiagnostic) -> Diagnostic {
+pub(crate) fn frontend_diagnostic(diagnostic: &hew_compile::FrontendDiagnostic) -> Diagnostic {
     use hew_compile::FrontendDiagnosticKind as Kind;
     let mut converted = match &diagnostic.kind {
         Kind::Parse(error) => parse_error_to_diagnostic(error),
         Kind::Type(error) => type_error_to_diagnostic(error),
-        Kind::Hir(error) => Diagnostic::profile_error(
-            error.span.clone(),
-            super::hir_kind_str(&error.kind),
-            &error.note,
-        ),
+        Kind::Hir(error) => {
+            let span = DiagnosticSpan::from_span(&error.span);
+            Diagnostic {
+                severity: "error".to_string(),
+                channel: error.kind.channel().as_json_str().to_string(),
+                phase: "hir".to_string(),
+                message: error.note.clone(),
+                span: span.clone(),
+                start_offset: span.start,
+                end_offset: span.end,
+                kind: error.kind.code().to_string(),
+                notes: error
+                    .secondary_spans
+                    .iter()
+                    .map(|(note_span, message)| DiagnosticNote {
+                        span: DiagnosticSpan::from_span(note_span),
+                        start_offset: note_span.start,
+                        end_offset: note_span.end,
+                        message: message.clone(),
+                        source_module: None,
+                    })
+                    .collect(),
+                suggestions: Vec::new(),
+                source_module: error.source_module.clone(),
+            }
+        }
         Kind::Message(message) => {
-            let mut converted = Diagnostic::profile_error(
-                message.span.clone().unwrap_or(0..0),
-                &message.code,
-                &message.message,
-            );
-            converted.phase = "frontend".into();
-            converted.suggestions.clone_from(&message.help);
-            converted.notes = message
-                .notes
-                .iter()
-                .map(|note| DiagnosticNote {
-                    span: DiagnosticSpan::from_span(&note.span),
-                    start_offset: note.span.start,
-                    end_offset: note.span.end,
-                    message: note.message.clone(),
-                    source_module: Some(note.filename.clone()),
-                })
-                .collect();
-            converted
+            let span = DiagnosticSpan::from_span(&message.span.clone().unwrap_or(0..0));
+            Diagnostic {
+                severity: "error".to_string(),
+                channel: message.channel.as_json_str().to_string(),
+                phase: message.stage.as_wasm_phase().to_string(),
+                message: message.message.clone(),
+                span: span.clone(),
+                start_offset: span.start,
+                end_offset: span.end,
+                kind: message.code.clone(),
+                notes: message
+                    .notes
+                    .iter()
+                    .map(|note| DiagnosticNote {
+                        span: DiagnosticSpan::from_span(&note.span),
+                        start_offset: note.span.start,
+                        end_offset: note.span.end,
+                        message: note.message.clone(),
+                        source_module: Some(note.filename.clone()),
+                    })
+                    .collect(),
+                suggestions: message.help.clone(),
+                source_module: None,
+            }
         }
     };
-    converted.source_module.clone_from(&diagnostic.filename);
+    if diagnostic.filename.is_some() {
+        converted.source_module.clone_from(&diagnostic.filename);
+    }
     converted
 }
 
@@ -724,6 +739,7 @@ fn type_error_to_diagnostic(err: &hew_types::error::TypeError) -> Diagnostic {
     let span = DiagnosticSpan::from_span(&err.span);
     Diagnostic {
         severity: severity.to_string(),
+        channel: err.kind.channel().as_json_str().to_string(),
         phase: "typecheck".to_string(),
         message: err.message.clone(),
         span: span.clone(),

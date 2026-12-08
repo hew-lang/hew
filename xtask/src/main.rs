@@ -6,6 +6,7 @@ use serde_json::Value;
 
 mod command;
 mod core_acceptance;
+mod diagnostics_docs;
 mod ir_size;
 mod node_protocol;
 mod ratchet;
@@ -58,6 +59,7 @@ fn run() -> Result<()> {
         Some("sandbox-bytecode") => sandbox_bytecode(&args[1..]),
         Some("node-protocol") => node_protocol::run(&args[1..]),
         Some("syntax-data") => syntax_data::run(&args[1..]),
+        Some("diagnostics-docs") => diagnostics_docs::run(&args[1..]),
         Some("runtime-declarations") => runtime_declarations(&args[1..]),
         Some("--help" | "-h") => {
             print_usage();
@@ -107,6 +109,7 @@ fn usage() -> String {
         "  ir-size           compare O2 LLVM instruction counts with ir-budget.tsv",
         "  runtime-declarations  write or check declaration-owned FFI metadata",
         "  syntax-data       write or check checker-owned primitive syntax metadata",
+        "  diagnostics-docs  write or check generated docs/diagnostics/README.md tables",
         "  node-protocol     write or check checked internal node data bindings",
     ]
     .join("\n")

@@ -82,6 +82,35 @@ pub enum DiagChannel {
 }
 
 impl DiagChannel {
+    /// Every diagnostic channel, in severity order (`User < Limitation < Internal`).
+    pub const ALL: &'static [Self] = &[Self::User, Self::Limitation, Self::Internal];
+
+    /// Display name used in diagnostic reference tables.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::User => "User",
+            Self::Limitation => "Limitation",
+            Self::Internal => "Internal",
+        }
+    }
+
+    /// Reference meaning rendered in generated diagnostic documentation.
+    #[must_use]
+    pub const fn doc_meaning(self) -> &'static str {
+        match self {
+            Self::User => {
+                "The source violates a language rule; the diagnostic gives the location and available fix."
+            }
+            Self::Limitation => {
+                "The source uses a specified form that this compiler build cannot lower or specialize within its finite budget."
+            }
+            Self::Internal => {
+                "Compiler stages disagree; the diagnostic includes a bug-report line."
+            }
+        }
+    }
+
     /// The process exit code a compile failure on this channel reports,
     /// before the program has started running. Usage/configuration errors
     /// stay exit 2 and never construct a `DiagChannel` (there is nothing to
@@ -729,6 +758,25 @@ pub enum SupervisorErrorKind {
 }
 
 impl SupervisorErrorKind {
+    /// Every supervisor error variant, in declaration order.
+    pub const ALL: &'static [Self] = &[
+        Self::UnknownChildActor,
+        Self::ChildNotSupervisable,
+        Self::PoolCountMissing,
+        Self::PoolCountType,
+        Self::PoolCountNonPositive,
+        Self::IntensityRestarts,
+        Self::IntensityWindow,
+        Self::BackoffType,
+        Self::TemporaryBackoff,
+        Self::DuplicateChild,
+        Self::StrategyPoolMismatch,
+        Self::WiredToUnknownSibling,
+        Self::WiredToTypeMismatch,
+        Self::WiredCycle,
+        Self::StopNoneNamesNoValue,
+    ];
+
     /// The distinct machine-readable kind string for this supervisor
     /// diagnostic, surfaced through `TypeErrorKind::as_kind_str()`.
     #[must_use]
@@ -749,6 +797,48 @@ impl SupervisorErrorKind {
             Self::WiredToTypeMismatch => "SupervisorWiredToTypeMismatch",
             Self::WiredCycle => "SupervisorWiredCycle",
             Self::StopNoneNamesNoValue => "SupervisorStopNoneNamesNoValue",
+        }
+    }
+
+    /// One-line reference description for generated diagnostic documentation.
+    #[must_use]
+    pub const fn doc_summary(self) -> &'static str {
+        match self {
+            Self::UnknownChildActor => {
+                "Supervisor child type does not resolve to a declaration in scope."
+            }
+            Self::ChildNotSupervisable => {
+                "Supervisor child type is neither an actor nor a nested supervisor."
+            }
+            Self::PoolCountMissing => "Supervisor `pool` child omits the required `count:` argument.",
+            Self::PoolCountType => "Supervisor `pool` child `count:` expression is not an integer.",
+            Self::PoolCountNonPositive => {
+                "Supervisor `pool` child compile-time `count:` is zero or negative."
+            }
+            Self::IntensityRestarts => "Supervisor `intensity:` restart budget is negative.",
+            Self::IntensityWindow => {
+                "Supervisor `intensity:` window is zero-length or not a valid duration literal."
+            }
+            Self::BackoffType => {
+                "Supervisor restart `backoff:` value does not have the standard-library backoff policy type."
+            }
+            Self::TemporaryBackoff => {
+                "Supervisor `restart: temporary` child declares `backoff:`, which is never used."
+            }
+            Self::DuplicateChild => "Two supervisor children declare the same name.",
+            Self::StrategyPoolMismatch => {
+                "Supervisor `pool` children are incompatible with the chosen restart strategy."
+            }
+            Self::WiredToUnknownSibling => {
+                "Supervisor `wired_to` clause names a sibling child not declared in this supervisor."
+            }
+            Self::WiredToTypeMismatch => {
+                "Supervisor `wired_to` key does not match an init parameter or disagrees with the sibling actor type."
+            }
+            Self::WiredCycle => "Supervisor `wired_to` sibling dependency graph contains a cycle.",
+            Self::StopNoneNamesNoValue => {
+                "Supervisor `stop: none` refers to a declaration that is not a value."
+            }
         }
     }
 }
@@ -1033,6 +1123,9 @@ pub enum TypeErrorKind {
     /// §1.1's member walk has no finite fixpoint and the type has no class.
     /// The refusal is stated rather than left as a missing `type_facts` row.
     ClassRecursion,
+    /// Polymorphic recursion or a generic instantiation chain exceeded the
+    /// finite specialization hop, instance, or type-complexity budget.
+    SpecializationLimit,
     /// Machine state × event exhaustiveness violation
     MachineExhaustivenessError,
     /// Import cannot be resolved: module not found or failed to parse
@@ -1677,6 +1770,7 @@ impl TypeErrorKind {
             Self::OrphanImpl => "OrphanImpl",
             Self::PlatformLimitation => "PlatformLimitation",
             Self::ClassRecursion => "E_LIMIT_CLASS_RECURSION",
+            Self::SpecializationLimit => "E_LIMIT_SPECIALIZATION",
             Self::MachineExhaustivenessError => "MachineExhaustivenessError",
             Self::UnresolvedImport => "UnresolvedImport",
             Self::BorrowedParamReturn => "BorrowedParamReturn",
@@ -1731,10 +1825,577 @@ impl TypeErrorKind {
         }
     }
 
-    /// Checker errors describe source violations; stage limitations use HIR/MIR diagnostics.
+    /// Checker errors describe source violations, except specialization-budget
+    /// refusals which report on the [`DiagChannel::Limitation`] channel.
     #[must_use]
     pub const fn channel(&self) -> DiagChannel {
-        DiagChannel::User
+        match self {
+            Self::SpecializationLimit => DiagChannel::Limitation,
+            _ => DiagChannel::User,
+        }
+    }
+
+    /// One-line reference description for generated diagnostic documentation.
+    #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exhaustive per-variant documentation keeps generated tables single-sourced"
+    )]
+    pub fn doc_summary(&self) -> &'static str {
+        match self {
+            Self::Mismatch { .. } => "Expression type does not match the expected type.",
+            Self::UndefinedVariable => "Variable name is not defined in the current lexical scope.",
+            Self::UndefinedType => "Type name is not defined in scope.",
+            Self::UndefinedFunction => "Function name is not defined in scope.",
+            Self::UndefinedField => "Named field does not exist on the receiver type.",
+            Self::UndefinedMethod => "Named method does not exist on the receiver type.",
+            Self::AmbiguousTraitMethod => {
+                "Trait-bounded method call matches multiple declaring traits without qualification."
+            }
+            Self::AmbiguousType => {
+                "Unqualified type name is exported by more than one imported module."
+            }
+            Self::BareVariantExpr => {
+                "Bare enum variant in expression position; use `.Variant` or `Enum.Variant`."
+            }
+            Self::BareVariantPattern => {
+                "Bare enum variant in pattern position; use `.Variant` or `Enum.Variant`."
+            }
+            Self::ContextVariantNoType => {
+                "Leading-dot `.Variant` expression or pattern has no expected enum type."
+            }
+            Self::ContextVariantAmbiguous => {
+                "Leading-dot `.Variant` expected type resolves to multiple imported owners."
+            }
+            Self::ImportBindingCollision => {
+                "Import declaration binds a name already claimed by another import in this file."
+            }
+            Self::ImportPreludeCollision => {
+                "Explicit import attempts to shadow an always-in-scope prelude name."
+            }
+            Self::PreludeDeclCollision => {
+                "Source declaration attempts to shadow an always-in-scope prelude name."
+            }
+            Self::MalformedStdSource => {
+                "Selected standard-library source lacks a declaration required by the prelude."
+            }
+            Self::ModuleUsedAsValue => {
+                "Module path appeared where a runtime value expression was required."
+            }
+            Self::TypeUsedAsValue => {
+                "Type path appeared where a runtime value expression was required."
+            }
+            Self::PathMemberNotFound => "Requested member does not exist on the resolved path root.",
+            Self::AssocItemAmbiguous => {
+                "Qualified associated item resolves to more than one candidate."
+            }
+            Self::PathKindMismatch => {
+                "Resolved path member belongs to a different syntactic namespace than required."
+            }
+            Self::InvalidSend => {
+                "Non-`Send` value cannot cross an actor, task, or generator transfer boundary."
+            }
+            Self::InvalidOperation => "Operation or construct is not supported for this type.",
+            Self::TimerTarget => "One-shot timer can target only the current actor.",
+            Self::TimerWait => "Timer admission cannot wait for mailbox capacity.",
+            Self::StringIndexAssign => "`string` values do not support scalar or range index assignment.",
+            Self::ClosureShapeMismatch => {
+                "Distinct closures cannot share the required callable signature or capability shape."
+            }
+            Self::BinaryOperandTypes => {
+                "Binary operator received operand types without a valid overload."
+            }
+            Self::RangeBoundTypes => "Range bounds do not share a common integer type.",
+            Self::ActorWaitsOnSelf => "Actor attempted to wait for its own terminal release.",
+            Self::ShutdownArgument => {
+                "`shutdown` accepts only `within:` and `code:` named arguments, each at most once."
+            }
+            Self::TestSignature => "Selected `#[test]` function does not match the test entry contract.",
+            Self::MissingActorSpawnArgument => {
+                "`spawn` omitted a required actor state field or `init` parameter."
+            }
+            Self::SpawnArgUnknown => {
+                "`spawn` named a key that is neither an actor field nor an `init` parameter."
+            }
+            Self::SpawnArgDuplicate => "`spawn` supplied the same key more than once.",
+            Self::ConstInitializer => {
+                "Module `const` initializer failed target-typed integer evaluation or range checks."
+            }
+            Self::WireOptionalFieldRequiresOption => {
+                "`#[wire]` field marked `optional` must have type `Option<T>`."
+            }
+            Self::SupervisorError { subkind } => subkind.doc_summary(),
+            Self::ContextReaderOutsideHandler => {
+                "Execution-context reader was called outside an actor receive handler."
+            }
+            Self::ActorMethodOutsideActor { .. } => {
+                "Actor method was called outside its actor turn or from a callback that cannot read actor state."
+            }
+            Self::ArityMismatch => "Call supplied the wrong number of arguments.",
+            Self::BoundsNotSatisfied => "Type argument does not satisfy the required trait bounds.",
+            Self::InferenceFailed => "Type could not be inferred; add an explicit type annotation.",
+            Self::NonExhaustiveMatch => "`match` expression does not cover all possible values.",
+            Self::DuplicateDefinition => "Declaration name is defined more than once in this scope.",
+            Self::ReservedTypeName => {
+                "Declaration reuses a compiler-reserved primitive or structural type name."
+            }
+            Self::MutabilityError => "Attempted to mutate an immutable binding or place.",
+            Self::LocalUninitialized => "Local binding was read before initialization.",
+            Self::LocalConditionalInit => {
+                "Local binding is initialized on only some control-flow paths before use."
+            }
+            Self::ReturnTypeMismatch => {
+                "Returned value type does not match the enclosing function's return type."
+            }
+            Self::UseAfterMove => "Owned value was used after being moved.",
+            Self::UseAfterConsume => "Linear value was used after being consumed.",
+            Self::OwnConsumeBorrowed => {
+                "Consuming operation requires ownership of a borrowed parameter or element."
+            }
+            Self::InterceptEscape => "Actor interceptor `Call` or `Outcome` token escaped its protocol.",
+            Self::OwnMutateBorrowed => {
+                "Mutating a borrowed place requires an owned or mutable binding."
+            }
+            Self::OwnPartialConsume => {
+                "Partial move out of an owned aggregate is refused when the parent cannot split ownership."
+            }
+            Self::ResourceCloseMustConsume => {
+                "`#[resource]` or `#[opaque]` `close` method must take `consume self`."
+            }
+            Self::BoundaryResourceMustConsume => {
+                "`#[resource]` or `#[linear]` value parameter on an `extern` fn or bodyless trait method must say `consume`."
+            }
+            Self::YieldOutsideGenerator => "`yield` appeared outside a generator body.",
+            Self::GenReturnSpelling => {
+                "`gen fn` return type spelled `Generator<Y, R>` instead of the yield type `Y`."
+            }
+            Self::ResultDropped => {
+                "Statement-position `Result` error was discarded implicitly; handle it or bind `let _ =`."
+            }
+            Self::ErrorNoConversion => {
+                "Failure-edge error type cannot convert into the enclosing `fails` error type."
+            }
+            Self::NoFailureEdge => {
+                "`return error` or `?` appeared in a body without a declared `fails` clause."
+            }
+            Self::FromInvalid => {
+                "`impl From<S> for T` violates failure-conversion rules (identity, `dyn` target, or bare type parameter)."
+            }
+            Self::BlockStatementValue => {
+                "Value-producing block expression was used as a statement without `let _ =` or parentheses."
+            }
+            Self::ActorRefCycle => "Actor declarations form a strong actor-handle reference cycle.",
+            Self::StrongRcCycle => "Type declaration can reach itself through strong `Rc<T>` storage.",
+            Self::RecursiveValueType { .. } => {
+                "Inline value type contains itself directly or indirectly, giving an infinite layout."
+            }
+            Self::UnusedVariable => "Declared binding is never read.",
+            Self::UnusedMut => "Mutable `var` binding is never reassigned.",
+            Self::StyleSuggestion => "Style warning suggesting a clearer idiomatic Hew construct.",
+            Self::UnusedImport => "Imported module or symbol is never referenced.",
+            Self::RedundantIs => "`is` check is statically known to be tautological.",
+            Self::UnreachableCode => "Code following a diverging expression or statement is unreachable.",
+            Self::Shadowing => "Binding shadows an existing binding in an enclosing scope.",
+            Self::OrphanImpl => "Trait `impl` violates the orphan rule: neither trait nor type is local.",
+            Self::PlatformLimitation => {
+                "Feature is unavailable or restricted on the selected compilation target."
+            }
+            Self::ClassRecursion => {
+                "Type reaches itself at a growing instantiation, so no finite value class can be decided."
+            }
+            Self::SpecializationLimit => {
+                "Polymorphic recursion or generic instantiation exceeded the finite hop, instance, or type-complexity budget."
+            }
+            Self::MachineExhaustivenessError => {
+                "State machine transition table does not handle every `(state, event)` pair."
+            }
+            Self::UnresolvedImport => "Import path could not be resolved to a module or symbol.",
+            Self::BorrowedParamReturn => {
+                "Returning a borrowed `Rc<T>` parameter without cloning would alias ownership."
+            }
+            Self::ForkBorrowCapture { .. } => {
+                "`fork` body attempted to capture a borrowed function parameter."
+            }
+            Self::BorrowTypeOutsideExternSignature => {
+                "Immutable foreign borrow view `&T` appeared outside an `extern` signature."
+            }
+            Self::OrPatternBindingMismatch => {
+                "Alternatives in an or-pattern do not bind the same set of variable names."
+            }
+            Self::UnsafeCollectionElement => {
+                "Collection element type is not admitted by the collection runtime contract."
+            }
+            Self::TaskNotNameable => "`Task<T>` is compiler-internal and cannot be written in source.",
+            Self::ActorHandleTypeNotNameable => {
+                "Retired actor-handle wrapper (`LocalPid`, `Pid`, `LambdaPid`) used in type position; name the actor directly."
+            }
+            Self::UnsafeOperationRequiresBlock { .. } => {
+                "Operation requires an enclosing `unsafe { ... }` block."
+            }
+            Self::RawPointerOpNotLowered { .. } => {
+                "Raw-pointer operation inside `unsafe` is not lowered by this compiler."
+            }
+            Self::TraitNotObjectSafe { .. } => {
+                "Trait violates object-safety rules for `dyn Trait` coercion."
+            }
+            Self::MissingAssocTypeBinding { .. } => {
+                "`dyn Trait` object type omits a required associated-type binding."
+            }
+            Self::ClosureExplicitMoveRequired { .. } => {
+                "Closure capturing a non-`Copy` binding by value requires an explicit `move` closure."
+            }
+            Self::RecursiveClosureUnsupported { .. } => {
+                "Closure attempted to capture its own binding recursively."
+            }
+            Self::ClosureCapturesDuplexHandle { .. } => {
+                "Closure attempted to capture a lambda-actor handle across its environment."
+            }
+            Self::AssocTypeProjectionFailed { .. } => {
+                "Associated type could not be projected from the concrete trait implementation."
+            }
+            Self::ExternRtSymbolUnclassified { .. } => {
+                "`extern \"rt\"` declaration names a runtime symbol outside the stable allowlist."
+            }
+            Self::ConflictingExternDeclaration { .. } => {
+                "Two `extern` declarations bind the same C symbol with incompatible signatures."
+            }
+            Self::EmptyGenerator => "`gen { ... }` block contains no `yield` expression.",
+            Self::ClosureRecursive { .. } => {
+                "Closure referenced its own `let` binding inside its body; use a named function."
+            }
+            Self::SinkPayloadNotWire { .. } => {
+                "`Sink<T>` or `Stream<T>` payload does not implement wire `Encode` and `Decode`."
+            }
+            Self::UnsupportedPayloadSubpattern { .. } => {
+                "Variant payload subpattern uses a nested form not admitted in this position."
+            }
+            Self::InvalidRegexLiteral { .. } => "`re\"...\"` literal contains an invalid regular expression.",
+            Self::RegexPatternNotString { .. } => {
+                "Regex pattern matched against a non-`string` scrutinee."
+            }
+            Self::UnknownTraitBoundShape { .. } => {
+                "Trait bound uses unrecognized positional type arguments."
+            }
+            Self::InvalidExternSymbolTemplate { .. } => {
+                "`#[extern_symbol(\"...\")]` template failed grammar validation."
+            }
+            Self::MissingActorTypeArgs { .. } => {
+                "Generic actor `spawn` omitted required explicit type arguments."
+            }
+            Self::AmbiguousActorReference { .. } => {
+                "Unqualified actor name matches actors exported by multiple imported modules."
+            }
+            Self::ActorTypeArgArityMismatch { .. } => {
+                "Generic actor `spawn` supplied the wrong number of type arguments."
+            }
+            Self::TraitImplSignatureMismatch { .. } => {
+                "Trait `impl` method signature disagrees with the trait declaration."
+            }
+            Self::UnknownTraitInImpl { .. } => "`impl Trait for Type` names an unknown trait.",
+            Self::TraitImplMissingMethods { .. } => {
+                "Trait `impl` omits one or more required trait methods."
+            }
+            Self::TraitImplExtraMethods { .. } => {
+                "Trait `impl` declares methods not defined on the trait."
+            }
+            Self::ConflictingTraitImpl { .. } => {
+                "Distinct `impl` blocks claim the same trait and receiver head."
+            }
+            Self::IntrinsicOutsideFloor { .. } => {
+                "`#[intrinsic(\"...\")]` was declared outside an allowlisted standard-library module."
+            }
+            Self::IntrinsicOnMethod { .. } => {
+                "`#[intrinsic(\"...\")]` is permitted only on top-level free functions, not methods."
+            }
+            Self::IntrinsicSignatureMismatch { .. } => {
+                "`#[intrinsic(\"...\")]` declaration signature disagrees with the runtime contract."
+            }
+            Self::RefutableLetPattern { .. } => {
+                "Refutable pattern used in a `let` binding without `else`; use `if let`, `let ... else`, or `match`."
+            }
+            Self::LetElseDoesNotDiverge => {
+                "`let ... else { ... }` fallback block does not diverge on all paths."
+            }
+            Self::NamedArgUnknown => "Named call argument matches no parameter of the callee.",
+            Self::NamedArgDuplicate => "Call supplied the same parameter more than once.",
+            Self::NamedArgMissing => "Call using named arguments omitted a required parameter.",
+            Self::NamedArgUnnamedCallee => {
+                "Named argument passed to a positional callee whose parameters carry no names."
+            }
+            Self::ImplParamNameMismatch => {
+                "Trait `impl` method renamed a parameter declared by the trait."
+            }
+            Self::OpaqueDirectConstruct { .. } => {
+                "Attempted to construct an `#[opaque]` handle directly with record syntax."
+            }
+            Self::OpaqueMessagePayload { .. } => {
+                "`#[opaque]` handle cannot appear in an actor message payload."
+            }
+            Self::StreamAdapterNotSupported { .. } => {
+                "`Stream<T>` lazy adapter method is not supported in this compiler."
+            }
+            Self::VisibilityViolationPrivate { .. } => {
+                "Cross-module reference to a `private` item."
+            }
+            Self::VisibilityViolationPackage { .. } => {
+                "Cross-package reference to a `package`-visible item."
+            }
+            Self::Lint(id) => id.doc_summary(),
+        }
+    }
+
+    /// Construct one representative value for every [`TypeErrorKind`] variant
+    /// (including every [`SupervisorErrorKind`] and [`LintId`]) for exhaustive
+    /// property checks and generated diagnostic documentation.
+    #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exhaustively lists every TypeErrorKind variant for totality checks and doc generation"
+    )]
+    pub fn all_sample_variants() -> Vec<Self> {
+        let mut variants = vec![
+            Self::Mismatch {
+                expected: "i64".into(),
+                actual: "string".into(),
+            },
+            Self::UndefinedVariable,
+            Self::UndefinedType,
+            Self::UndefinedFunction,
+            Self::UndefinedField,
+            Self::UndefinedMethod,
+            Self::AmbiguousTraitMethod,
+            Self::AmbiguousType,
+            Self::BareVariantExpr,
+            Self::BareVariantPattern,
+            Self::ContextVariantNoType,
+            Self::ContextVariantAmbiguous,
+            Self::ImportBindingCollision,
+            Self::ImportPreludeCollision,
+            Self::PreludeDeclCollision,
+            Self::MalformedStdSource,
+            Self::ModuleUsedAsValue,
+            Self::TypeUsedAsValue,
+            Self::PathMemberNotFound,
+            Self::AssocItemAmbiguous,
+            Self::PathKindMismatch,
+            Self::InvalidSend,
+            Self::InvalidOperation,
+            Self::TimerTarget,
+            Self::TimerWait,
+            Self::StringIndexAssign,
+            Self::ClosureShapeMismatch,
+            Self::BinaryOperandTypes,
+            Self::RangeBoundTypes,
+            Self::ActorWaitsOnSelf,
+            Self::ShutdownArgument,
+            Self::TestSignature,
+            Self::MissingActorSpawnArgument,
+            Self::SpawnArgUnknown,
+            Self::SpawnArgDuplicate,
+            Self::ConstInitializer,
+            Self::WireOptionalFieldRequiresOption,
+        ];
+        variants.extend(
+            SupervisorErrorKind::ALL
+                .iter()
+                .copied()
+                .map(|subkind| Self::SupervisorError { subkind }),
+        );
+        variants.extend([
+            Self::ContextReaderOutsideHandler,
+            Self::ActorMethodOutsideActor {
+                reason: ActorMethodRefusal::OutsideActor,
+            },
+            Self::ArityMismatch,
+            Self::BoundsNotSatisfied,
+            Self::InferenceFailed,
+            Self::NonExhaustiveMatch,
+            Self::DuplicateDefinition,
+            Self::ReservedTypeName,
+            Self::MutabilityError,
+            Self::LocalUninitialized,
+            Self::LocalConditionalInit,
+            Self::ReturnTypeMismatch,
+            Self::UseAfterMove,
+            Self::UseAfterConsume,
+            Self::OwnConsumeBorrowed,
+            Self::InterceptEscape,
+            Self::OwnMutateBorrowed,
+            Self::OwnPartialConsume,
+            Self::ResourceCloseMustConsume,
+            Self::BoundaryResourceMustConsume,
+            Self::YieldOutsideGenerator,
+            Self::GenReturnSpelling,
+            Self::ResultDropped,
+            Self::ErrorNoConversion,
+            Self::NoFailureEdge,
+            Self::FromInvalid,
+            Self::BlockStatementValue,
+            Self::ActorRefCycle,
+            Self::StrongRcCycle,
+            Self::RecursiveValueType {
+                type_name: "Node".into(),
+                referenced_type: "Node".into(),
+            },
+            Self::UnusedVariable,
+            Self::UnusedMut,
+            Self::StyleSuggestion,
+            Self::UnusedImport,
+            Self::RedundantIs,
+            Self::UnreachableCode,
+            Self::Shadowing,
+            Self::OrphanImpl,
+            Self::PlatformLimitation,
+            Self::ClassRecursion,
+            Self::SpecializationLimit,
+            Self::MachineExhaustivenessError,
+            Self::UnresolvedImport,
+            Self::BorrowedParamReturn,
+            Self::ForkBorrowCapture {
+                binding: "x".into(),
+            },
+            Self::BorrowTypeOutsideExternSignature,
+            Self::OrPatternBindingMismatch,
+            Self::UnsafeCollectionElement,
+            Self::TaskNotNameable,
+            Self::ActorHandleTypeNotNameable,
+            Self::UnsafeOperationRequiresBlock {
+                operation: "extern fn call".into(),
+            },
+            Self::RawPointerOpNotLowered {
+                operation: "raw pointer dereference".into(),
+            },
+            Self::TraitNotObjectSafe {
+                trait_name: "T".into(),
+                method_name: "m".into(),
+                reason: "generic method",
+            },
+            Self::MissingAssocTypeBinding {
+                trait_name: "Iterator".into(),
+                missing: vec!["Item".into()],
+            },
+            Self::ClosureExplicitMoveRequired {
+                name: "x".into(),
+                ty: "Handle".into(),
+            },
+            Self::RecursiveClosureUnsupported { name: "f".into() },
+            Self::ClosureCapturesDuplexHandle { name: "h".into() },
+            Self::AssocTypeProjectionFailed {
+                type_name: "T".into(),
+                trait_name: "Iterator".into(),
+                assoc_name: "Item".into(),
+            },
+            Self::ExternRtSymbolUnclassified {
+                symbol_name: "hew_internal".into(),
+                hint: "not stable".into(),
+            },
+            Self::ConflictingExternDeclaration {
+                symbol_name: "foo".into(),
+            },
+            Self::EmptyGenerator,
+            Self::ClosureRecursive { name: "f".into() },
+            Self::SinkPayloadNotWire {
+                payload_ty: "Handle".into(),
+                missing_traits: vec!["Encode".into()],
+            },
+            Self::UnsupportedPayloadSubpattern {
+                variant_name: "Some".into(),
+                kind_label: "literal".into(),
+            },
+            Self::InvalidRegexLiteral {
+                pattern: "[".into(),
+                error: "unclosed".into(),
+            },
+            Self::RegexPatternNotString {
+                actual_ty: "i64".into(),
+            },
+            Self::UnknownTraitBoundShape {
+                trait_name: "Eq".into(),
+            },
+            Self::InvalidExternSymbolTemplate {
+                reason: "empty".into(),
+            },
+            Self::MissingActorTypeArgs {
+                actor_name: "Box".into(),
+                expected_arity: 1,
+            },
+            Self::AmbiguousActorReference {
+                actor_name: "Worker".into(),
+                candidate_modules: vec!["a".into(), "b".into()],
+            },
+            Self::ActorTypeArgArityMismatch {
+                actor_name: "Box".into(),
+                expected: 1,
+                got: 2,
+            },
+            Self::TraitImplSignatureMismatch {
+                trait_name: "Show".into(),
+                method_name: "show".into(),
+                detail: "arity",
+            },
+            Self::UnknownTraitInImpl {
+                trait_name: "Missing".into(),
+                type_name: "Point".into(),
+            },
+            Self::TraitImplMissingMethods {
+                trait_name: "Show".into(),
+                type_name: "Point".into(),
+                methods: vec!["show".into()],
+            },
+            Self::TraitImplExtraMethods {
+                trait_name: "Show".into(),
+                type_name: "Point".into(),
+                methods: vec!["extra".into()],
+            },
+            Self::ConflictingTraitImpl {
+                trait_name: "Show".into(),
+                type_name: "Point".into(),
+            },
+            Self::IntrinsicOutsideFloor {
+                intrinsic_key: "alloc".into(),
+                module: "(root)".into(),
+            },
+            Self::IntrinsicOnMethod {
+                intrinsic_key: "alloc".into(),
+                method_key: "T::m".into(),
+            },
+            Self::IntrinsicSignatureMismatch {
+                intrinsic_key: "alloc".into(),
+            },
+            Self::RefutableLetPattern {
+                kind_label: "literal".into(),
+            },
+            Self::LetElseDoesNotDiverge,
+            Self::NamedArgUnknown,
+            Self::NamedArgDuplicate,
+            Self::NamedArgMissing,
+            Self::NamedArgUnnamedCallee,
+            Self::ImplParamNameMismatch,
+            Self::OpaqueDirectConstruct {
+                type_name: "Handle".into(),
+            },
+            Self::OpaqueMessagePayload {
+                type_name: "Handle".into(),
+                handler: "Worker::run".into(),
+            },
+            Self::StreamAdapterNotSupported {
+                method: "map".into(),
+                element_ty: "i64".into(),
+            },
+            Self::VisibilityViolationPrivate {
+                symbol: "secret".into(),
+                decl_module: "m".into(),
+                acc_module: "root".into(),
+            },
+            Self::VisibilityViolationPackage {
+                symbol: "pkg_item".into(),
+                decl_module: "a.b".into(),
+                decl_package: "a".into(),
+                acc_module: "c".into(),
+            },
+        ]);
+        variants.extend(LintId::ALL.iter().copied().map(Self::Lint));
+        variants
     }
 }
 
@@ -2162,5 +2823,60 @@ mod tests {
                 wrapped.as_kind_str()
             );
         }
+    }
+
+    #[test]
+    fn every_type_error_kind_has_canonical_code_channel_and_doc_summary() {
+        use std::collections::HashSet;
+
+        let mut channel_names = HashSet::new();
+        let mut channel_json = HashSet::new();
+        let mut channel_exits = HashSet::new();
+        for &channel in DiagChannel::ALL {
+            assert!(channel_names.insert(channel.name()));
+            assert!(channel_json.insert(channel.as_json_str()));
+            assert!(channel_exits.insert(channel.exit_code()));
+            assert!(!channel.doc_meaning().trim().is_empty());
+        }
+
+        let variants = TypeErrorKind::all_sample_variants();
+        let mut codes = HashSet::new();
+        let mut const_initializer_count = 0usize;
+        for kind in &variants {
+            let code = kind.as_kind_str();
+            assert!(!code.is_empty(), "empty code for {kind:?}");
+            assert!(
+                !code.chars().any(char::is_whitespace) && !code.contains('{'),
+                "type error code must be a clean canonical token: {code:?}"
+            );
+            assert!(
+                codes.insert(code),
+                "duplicate TypeErrorKind code {code:?} for {kind:?}"
+            );
+            assert!(
+                DiagChannel::ALL.contains(&kind.channel()),
+                "channel for {code} must be in DiagChannel::ALL"
+            );
+            assert!(
+                !kind.doc_summary().trim().is_empty(),
+                "missing doc summary for {code}"
+            );
+            if code == "E_CONST_INITIALIZER" {
+                const_initializer_count += 1;
+                assert!(matches!(kind, TypeErrorKind::ConstInitializer));
+            }
+        }
+        assert_eq!(
+            const_initializer_count, 1,
+            "E_CONST_INITIALIZER must have exactly one checker producer"
+        );
+        assert_eq!(
+            TypeErrorKind::SpecializationLimit.as_kind_str(),
+            "E_LIMIT_SPECIALIZATION"
+        );
+        assert_eq!(
+            TypeErrorKind::SpecializationLimit.channel(),
+            DiagChannel::Limitation
+        );
     }
 }

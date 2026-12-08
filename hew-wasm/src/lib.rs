@@ -569,6 +569,7 @@ struct WasmDiagnostic {
     source_hash: Option<String>,
     fixes: Vec<hew_parser::diagnostic::DiagnosticFix>,
     severity: String,
+    channel: &'static str,
     phase: &'static str,
     message: String,
     span: WasmSpan,
@@ -638,9 +639,9 @@ struct AnalyzedSource {
     /// boundary-violation diagnostics; this gate remains for any construct the
     /// checker still leaves unresolved at the HIR boundary.
     hir_diagnostics: Vec<hew_hir::HirDiagnostic>,
-    /// Findings from the shared semantic boundary at the browser target -
-    /// today the SIR verification failure `collect_semantic_diagnostics`
-    /// reports, carrying its own severity.
+    /// Findings from the shared semantic boundary at the browser target,
+    /// converted via [`hew_compile::session_error_to_frontend`] so code,
+    /// channel, stage, and span match native compilation.
     ///
     /// Distinct from [`Self::hir_diagnostics`], which is converted with an
     /// unconditional `"error"` severity.
@@ -664,32 +665,10 @@ fn collect_semantic_diagnostics(
         .and_then(|roots| session.lower_analyzed_hir(analysis, tco, &roots));
     match result {
         Ok(_) => Vec::new(),
-        Err(hew_compile::SessionError::Ownership(diagnostics)) => {
-            hew_compile::ownership_diagnostics_to_frontend(diagnostics, sources)
-                .into_iter()
-                .map(frontend_diagnostic_to_wasm)
-                .collect()
-        }
-        Err(hew_compile::SessionError::Refusals(refusals)) => {
-            hew_compile::refusals_to_frontend(refusals, sources)
-                .into_iter()
-                .map(frontend_diagnostic_to_wasm)
-                .collect()
-        }
-        Err(error) => vec![WasmDiagnostic {
-            source_hash: None,
-            fixes: Vec::new(),
-            severity: "error".to_string(),
-            phase: "sir",
-            message: error.to_string(),
-            span: WasmSpan::from_span(&(0..0)),
-            start_offset: 0,
-            end_offset: 0,
-            kind: "E_SIR_VERIFY".to_string(),
-            notes: Vec::new(),
-            suggestions: Vec::new(),
-            source_module: None,
-        }],
+        Err(error) => hew_compile::session_error_to_frontend(error, sources)
+            .into_iter()
+            .map(frontend_diagnostic_to_wasm)
+            .collect(),
     }
 }
 
@@ -805,6 +784,7 @@ fn parse_error_to_wasm(err: hew_parser::ParseError) -> WasmDiagnostic {
         source_hash: None,
         fixes: err.fixes,
         severity: severity.to_string(),
+        channel: hew_types::error::DiagChannel::User.as_json_str(),
         phase: "parse",
         message: err.message,
         span,
@@ -817,72 +797,10 @@ fn parse_error_to_wasm(err: hew_parser::ParseError) -> WasmDiagnostic {
     }
 }
 
-fn hir_kind_str(kind: &hew_hir::HirDiagnosticKind) -> &'static str {
-    use hew_hir::HirDiagnosticKind as K;
-    match kind {
-        K::ConstIntegerEvaluation { .. } => "ConstIntegerEvaluation",
-        K::ConstDependencyCycle { .. } => "ConstDependencyCycle",
-        K::UnresolvedSymbol { .. } => "UnresolvedSymbol",
-        K::ImportMissing { .. } => "ImportMissing",
-        K::UnresolvedBuiltinOverload { .. } => "UnresolvedBuiltinOverload",
-        K::UnresolvedInferenceVar => "UnresolvedInferenceVar",
-        K::DuplicateBindingId { .. } => "DuplicateBindingId",
-        K::DuplicateSiteId { .. } => "DuplicateSiteId",
-        K::DuplicateNodeId { .. } => "DuplicateNodeId",
-        K::DanglingRef { .. } => "DanglingRef",
-        K::ReturnTypeMismatch { .. } => "ReturnTypeMismatch",
-        K::TuplePatternArityMismatch { .. } => "TuplePatternArityMismatch",
-        K::TuplePatternNonTupleValue => "TuplePatternNonTupleValue",
-        K::EnumVariantConstructorShapeMismatch { .. } => "EnumVariantConstructorShapeMismatch",
-        K::EnumVariantConstructorMissingField { .. } => "EnumVariantConstructorMissingField",
-        K::EnumVariantConstructorUnknownField { .. } => "EnumVariantConstructorUnknownField",
-        K::EnumVariantConstructorArityMismatch { .. } => "EnumVariantConstructorArityMismatch",
-        K::ResourceMissingClose { .. } => "ResourceMissingClose",
-        K::LinearNoConsumingMethods { .. } => "LinearNoConsumingMethods",
-        K::ResourceGenericUnsupported { .. } => "ResourceGenericUnsupported",
-        K::ResourceCloseMustReturnUnit { .. } => "ResourceCloseMustReturnUnit",
-        K::CloseableOpaqueMustBeResource { .. } => "CloseableOpaqueMustBeResource",
-        K::OpaqueResourceCloseMismatch { .. } => "OpaqueResourceCloseMismatch",
-        K::OpaqueResourceLifecycleConflict { .. } => "OpaqueResourceLifecycleConflict",
-        K::AwaitOutOfPosition => "AwaitOutOfPosition",
-        K::AwaitNonTask { .. } => "AwaitNonTask",
-        K::ForkChildNotACall => "ForkChildNotACall",
-        K::TaskNotNameable => "TaskNotNameable",
-        K::TaskCannotEscape => "TaskCannotEscape",
-        K::SelectArmNotSealedForm { .. } => "SelectArmNotSealedForm",
-        K::SelectArmTypeMismatch { .. } => "SelectArmTypeMismatch",
-        K::SelectMultipleAfterArms => "SelectMultipleAfterArms",
-        K::SelectStreamNextArity { .. } => "SelectStreamNextArity",
-        K::MachineEmitCycle { .. } => "MachineEmitCycle",
-        K::MachineEmitNotInManifest { .. } => "MachineEmitNotInManifest",
-        K::MethodCallNoRewrite { .. } => "MethodCallNoRewrite",
-        K::ImplBlockShapeNotLowered { .. } => "ImplBlockShapeNotLowered",
-        K::TraitObjectMethodNoSideTableEntry { .. } => "TraitObjectMethodNoSideTableEntry",
-        K::TraitObjectCoercionMissing { .. } => "TraitObjectCoercionMissing",
-        K::ActorStateGuardMissing { .. } => "ActorStateGuardMissing",
-        K::RecursiveLambdaActorHandle { .. } => "RecursiveLambdaActorHandle",
-        K::CheckerBoundaryViolation { .. } => "CheckerBoundaryViolation",
-        K::MonomorphisationCallTypeArgsViolation { .. } => "MonomorphisationCallTypeArgsViolation",
-        K::UnknownIntrinsic { .. } => "UnknownIntrinsic",
-        K::ImportedBodyMissingPrivateHelper { .. } => "ImportedBodyMissingPrivateHelper",
-        K::ImportedFreeFnBodyUnresolvedBareCall { .. } => "ImportedFreeFnBodyUnresolvedBareCall",
-        K::TargetCoroutineUnsupported { .. } => "TargetCoroutineUnsupported",
-        K::TaskSpawnSignatureUnsupported { .. } => "TaskSpawnSignatureUnsupported",
-        K::TaskSpawnCalleeUnsupported { .. } => "TaskSpawnCalleeUnsupported",
-        K::DeadlineBodyUnsupported { .. } => "DeadlineBodyUnsupported",
-        K::NestedSupervisorAccessorUnsupported { .. } => "NestedSupervisorAccessorUnsupported",
-        K::UnaryOperatorUnsupportedInMir { .. } => "UnaryOperatorUnsupportedInMir",
-        K::CallableUnsupportedInMir { .. } => "CallableUnsupportedInMir",
-        K::IndirectCallUnsupported { .. } => "IndirectCallUnsupported",
-        K::VecIndexElementTypeUnsupported { .. } => "VecIndexElementTypeUnsupported",
-        K::VecSliceElementTypeUnsupported { .. } => "VecSliceElementTypeUnsupported",
-        K::CloneNotYetSupported { .. } => "CloneNotYetSupported",
-    }
-}
-
 fn hir_diagnostic_to_wasm(diag: hew_hir::HirDiagnostic) -> WasmDiagnostic {
     let span = WasmSpan::from_span(&diag.span);
-    let kind = hir_kind_str(&diag.kind).to_string();
+    let kind = diag.kind.code().to_string();
+    let channel = diag.kind.channel().as_json_str();
     let notes = diag
         .secondary_spans
         .into_iter()
@@ -898,6 +816,7 @@ fn hir_diagnostic_to_wasm(diag: hew_hir::HirDiagnostic) -> WasmDiagnostic {
         source_hash: None,
         fixes: Vec::new(),
         severity: "error".to_string(),
+        channel,
         phase: "hir",
         message: diag.note,
         span,
@@ -916,10 +835,12 @@ fn type_error_to_wasm(err: hew_types::error::TypeError) -> WasmDiagnostic {
         hew_types::error::Severity::Error => "error",
     };
     let span = WasmSpan::from_span(&err.span);
+    let channel = err.kind.channel().as_json_str();
     WasmDiagnostic {
         source_hash: None,
         fixes: err.fixes,
         severity: severity.to_string(),
+        channel,
         phase: "typecheck",
         message: err.message,
         span,
@@ -980,7 +901,8 @@ fn frontend_diagnostic_to_wasm(diagnostic: hew_compile::FrontendDiagnostic) -> W
                 source_hash: None,
                 fixes: Vec::new(),
                 severity: "error".into(),
-                phase: "frontend",
+                channel: message.channel.as_json_str(),
+                phase: message.stage.as_wasm_phase(),
                 message: message.message,
                 span,
                 start_offset: span.start,
@@ -1002,7 +924,9 @@ fn frontend_diagnostic_to_wasm(diagnostic: hew_compile::FrontendDiagnostic) -> W
             }
         }
     };
-    converted.source_module = diagnostic.filename;
+    if diagnostic.filename.is_some() {
+        converted.source_module = diagnostic.filename;
+    }
     converted.source_hash = source_hash;
     converted
 }
@@ -1068,6 +992,7 @@ fn run_format(source: &str) -> FormatResult {
                 source_hash: None,
                 fixes: Vec::new(),
                 severity: "error".to_string(),
+                channel: hew_types::error::DiagChannel::Internal.as_json_str(),
                 phase: "format",
                 message: format!("formatter refused to rewrite the source: {error}"),
                 span: WasmSpan { start: 0, end: 0 },
@@ -2615,5 +2540,169 @@ mod tests {
                 .map_err(|error| error.to_string()),
             "the browser must run the build check set and reach the same semantics as native"
         );
+    }
+
+    #[test]
+    fn every_session_error_and_hir_kind_preserves_code_channel_phase_and_span_in_wasm_and_sandbox()
+    {
+        use hew_compile::{session_error_to_frontend, SessionError, SourceSnapshot};
+        use hew_hir::{HirDiagnostic, HirDiagnosticKind};
+        use hew_sir::{
+            FunctionSourceOrigin, SirDiagnostic, SirDiagnosticKind, SirLoweringError,
+            SirOwnershipError, SirRefusalNote, SirSourceRefusal, SourceSite,
+        };
+
+        let source = "fn main() {\n    let x = 1;\n}\n";
+        let sources = SourceSnapshot::root_only(source, "playground.hew");
+        let root_site = SourceSite {
+            span: 16..26,
+            source: FunctionSourceOrigin::RootUnit,
+        };
+        let step = SirRefusalNote {
+            span: 16..21,
+            message: "value moved here".into(),
+        };
+
+        let mut errors: Vec<SessionError> = HirDiagnosticKind::all_sample_variants()
+            .into_iter()
+            .map(|kind| SessionError::Hir(vec![HirDiagnostic::new(kind, 16..26, "hir probe")]))
+            .collect();
+        errors.push(SessionError::Ownership(vec![SirDiagnostic {
+            function: "main".into(),
+            callable: None,
+            kind: SirDiagnosticKind::UnconsumedLinear {
+                binding: Some("token".into()),
+                span: 16..26,
+                source_origin: FunctionSourceOrigin::RootUnit,
+            },
+        }]));
+        errors.push(SessionError::Ownership(vec![SirDiagnostic {
+            function: "main".into(),
+            callable: None,
+            kind: SirDiagnosticKind::InvalidGeneratorSend {
+                message: "generator captures non-Send value".into(),
+                site: root_site.clone(),
+            },
+        }]));
+        for &kind in SirOwnershipError::ALL {
+            errors.push(SessionError::Refusals(vec![SirSourceRefusal {
+                kind,
+                message: format!("refusal for {}", kind.code()),
+                source: FunctionSourceOrigin::RootUnit,
+                span: Some(16..26),
+                step: Some(step.clone()),
+            }]));
+            errors.push(SessionError::Lowering {
+                callable: None,
+                error: SirLoweringError::Ownership {
+                    kind,
+                    message: format!("lowering ownership {}", kind.code()),
+                    span: Some(16..26),
+                    step: Some(Box::new(step.clone())),
+                },
+                site: Some(root_site.clone()),
+            });
+        }
+        errors.push(SessionError::Lowering {
+            callable: None,
+            error: SirLoweringError::Limit("specialization cap exceeded".into()),
+            site: Some(root_site.clone()),
+        });
+        errors.push(SessionError::Lowering {
+            callable: None,
+            error: SirLoweringError::Internal("internal invariant".into()),
+            site: Some(root_site),
+        });
+        errors.push(SessionError::Semantic(vec![SirDiagnostic {
+            function: "main".into(),
+            callable: None,
+            kind: SirDiagnosticKind::DuplicateFunctionName("main".into()),
+        }]));
+        errors.push(SessionError::Selection("no root".into()));
+
+        for error in errors {
+            let frontend = session_error_to_frontend(error, &sources);
+            assert_eq!(frontend.len(), 1);
+            let expected_code = frontend[0].code().to_string();
+            let expected_channel = frontend[0].channel().as_json_str();
+            let expected_phase = match frontend[0].source_stage() {
+                "hew-parser" => "parse",
+                "hew-types" => "typecheck",
+                "hew-hir" => "hir",
+                "hew-sir" => "sir",
+                "hew-compile" => "frontend",
+                other => panic!("unexpected source stage {other}"),
+            };
+            let expected_span = frontend[0].span().unwrap_or(0..0);
+
+            let sb = sandbox::frontend_diagnostic(&frontend[0]);
+            let pg = frontend_diagnostic_to_wasm(frontend.into_iter().next().unwrap());
+
+            assert_eq!(pg.kind, expected_code);
+            assert_eq!(sb.kind, expected_code);
+            assert_eq!(pg.channel, expected_channel);
+            assert_eq!(sb.channel, expected_channel);
+            assert_eq!(pg.phase, expected_phase);
+            assert_eq!(sb.phase, expected_phase);
+            assert_eq!(pg.start_offset..pg.end_offset, expected_span);
+            assert_eq!(sb.start_offset..sb.end_offset, expected_span);
+        }
+    }
+
+    #[test]
+    fn f1_limit_and_sir_limit_fail_fast_in_playground_and_sandbox() {
+        let cases = [
+            (
+                "fn f<T>(x: T, n: i64) -> i64 {\n    if n == 0 { return 0; }\n    f((x, x), n - 1)\n}\nfn main() { println(f(1, 3)); }\n",
+                "typecheck",
+            ),
+            (
+                "fn f<T>(n: i64) -> i64 {\n    if n == 0 { return 0; }\n    f<(T, T)>(n - 1)\n}\nfn main() { println(f<i64>(3)); }\n",
+                "sir",
+            ),
+        ];
+
+        for (source, expected_phase) in cases {
+            let started = std::time::Instant::now();
+            let analysis_json = ok(analyze(source));
+            let sandbox_out =
+                sandbox::compile_to_sandbox_bytecode(source, None).expect("sandbox compile");
+            let elapsed = started.elapsed();
+            assert!(
+                elapsed < std::time::Duration::from_secs(10),
+                "polymorphic recursion must fail fast in WASM playground+sandbox, took {elapsed:?}"
+            );
+            assert!(sandbox_out.bytecode.is_none());
+
+            let parsed: serde_json::Value = serde_json::from_str(&analysis_json).unwrap();
+            let pg_diag = parsed["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|d| d["kind"] == "E_LIMIT_SPECIALIZATION")
+                .unwrap_or_else(|| panic!("missing E_LIMIT_SPECIALIZATION in analyze(): {parsed}"));
+            let sb_diag = sandbox_out
+                .diagnostics
+                .iter()
+                .find(|d| d.kind == "E_LIMIT_SPECIALIZATION")
+                .unwrap_or_else(|| {
+                    panic!(
+                        "missing E_LIMIT_SPECIALIZATION in sandbox: {:?}",
+                        sandbox_out.diagnostics
+                    )
+                });
+
+            assert_eq!(pg_diag["channel"], "limitation");
+            assert_eq!(sb_diag.channel, "limitation");
+            assert_eq!(pg_diag["phase"], expected_phase);
+            assert_eq!(sb_diag.phase, expected_phase);
+            let pg_start = usize::try_from(pg_diag["start_offset"].as_u64().unwrap()).unwrap();
+            let pg_end = usize::try_from(pg_diag["end_offset"].as_u64().unwrap()).unwrap();
+            assert!(
+                pg_end > pg_start,
+                "E_LIMIT_SPECIALIZATION must carry a non-empty span"
+            );
+            assert_eq!(pg_start..pg_end, sb_diag.start_offset..sb_diag.end_offset);
+        }
     }
 }

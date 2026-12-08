@@ -190,70 +190,8 @@ fn render_session_error(
     error: hew_compile::SessionError,
     sources: &hew_compile::SourceSnapshot,
 ) -> DiagChannel {
-    match error {
-        hew_compile::SessionError::Hir(diagnostics) => {
-            let diagnostics = hew_compile::hir_diagnostics_to_frontend(diagnostics, sources);
-            compile::render_frontend_diagnostics(&diagnostics).unwrap_or(DiagChannel::User)
-        }
-        hew_compile::SessionError::Ownership(diagnostics) => {
-            let diagnostics = hew_compile::ownership_diagnostics_to_frontend(diagnostics, sources);
-            compile::render_frontend_diagnostics(&diagnostics).unwrap_or(DiagChannel::User)
-        }
-        error @ hew_compile::SessionError::Semantic(_) => {
-            emit_semantic_error("E_SIR_VERIFY", &error.to_string(), DiagChannel::Internal)
-        }
-        hew_compile::SessionError::Lowering { error, site, .. } => {
-            // A refusal renders against the file its site indexes, an
-            // imported module's included.
-            let located = site.and_then(|site| {
-                let (source, filename) = sources.unit_source(&site.source)?;
-                Some((site.span, source, filename))
-            });
-            match located {
-                Some((span, source, filename)) => {
-                    diagnostic::render_lowering_error(&error, Some(&span), &source, &filename)
-                }
-                None => diagnostic::render_lowering_error(
-                    &error,
-                    None,
-                    sources.root().0,
-                    sources.root().1,
-                ),
-            }
-        }
-        hew_compile::SessionError::Refusals(refusals) => {
-            // A refusal renders like the checker's ownership errors with its
-            // code, in the file that declares the refused function.
-            for refusal in &refusals {
-                let located = refusal
-                    .span
-                    .as_ref()
-                    .zip(sources.unit_source(&refusal.source));
-                let (span, source, filename) = match &located {
-                    Some((span, (source, filename))) => (Some(*span), &**source, filename.as_str()),
-                    None => (None, sources.root().0, sources.root().1),
-                };
-                let step = refusal
-                    .step
-                    .as_ref()
-                    .filter(|_| located.is_some())
-                    .map(|note| (&note.span, note.message.as_str()));
-                diagnostic::render_coded_error(
-                    DiagChannel::User,
-                    refusal.kind.code(),
-                    &refusal.message,
-                    span,
-                    step,
-                    source,
-                    filename,
-                );
-            }
-            DiagChannel::User
-        }
-        hew_compile::SessionError::Selection(message) => {
-            emit_semantic_error("E_SOURCE_SELECTION", &message, DiagChannel::User)
-        }
-    }
+    let diagnostics = hew_compile::session_error_to_frontend(error, sources);
+    compile::render_frontend_diagnostics(&diagnostics).unwrap_or(DiagChannel::User)
 }
 
 fn emit_semantic_error(code: &str, message: &str, channel: DiagChannel) -> DiagChannel {

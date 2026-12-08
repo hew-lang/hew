@@ -10,7 +10,7 @@ use hew_parser::ast::{Item, Program, Visibility};
 use hew_types::{session::SessionContents, DefTable, ModuleId, ResolvedTy, TypeCheckOutput};
 
 use super::LiveSubmission;
-use crate::{FrontendFailure, FrontendOptions, Session, SessionError};
+use crate::{FrontendFailure, FrontendOptions, Session};
 
 mod diagnostics;
 
@@ -32,7 +32,6 @@ pub struct SourceView {
 #[derive(Debug)]
 pub enum Error {
     Frontend(FrontendFailure),
-    Lowering(SessionError),
     State(&'static str),
 }
 
@@ -40,7 +39,6 @@ impl fmt::Display for Error {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Frontend(error) => error.fmt(formatter),
-            Self::Lowering(error) => error.fmt(formatter),
             Self::State(message) => formatter.write_str(message),
         }
     }
@@ -51,12 +49,6 @@ impl std::error::Error for Error {}
 impl From<FrontendFailure> for Error {
     fn from(value: FrontendFailure) -> Self {
         Self::Frontend(value)
-    }
-}
-
-impl From<SessionError> for Error {
-    fn from(value: SessionError) -> Self {
-        Self::Lowering(value)
     }
 }
 
@@ -248,7 +240,9 @@ impl LiveFrontend {
         if let Some(declarations) = declarations {
             next.admit_declarations(declarations, &checked)?;
         }
-        let roots = Session::source_roots(&front.program, &checked)?;
+        let roots = Session::source_roots(&front.program, &checked).map_err(|error| {
+            diagnostics::lowering(error, &front.typecheck_result.sources, &next)
+        })?;
         let [entry] = roots.as_slice() else {
             return Err(Error::State("live input requires one submission entry"));
         };

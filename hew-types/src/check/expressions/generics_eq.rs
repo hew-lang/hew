@@ -624,10 +624,10 @@ impl Checker {
             .collect::<Vec<_>>()
             .join(" → ");
         let mut err = crate::error::TypeError::new(
-            TypeErrorKind::InvalidOperation,
+            TypeErrorKind::SpecializationLimit,
             pending.report_span.clone(),
             format!(
-                "type obligations for this instantiation could not be \
+                "E_LIMIT_SPECIALIZATION: type obligations for this instantiation could not be \
                  discharged: the generic instantiation chain exceeded {budget} hops \
                  ({chain}). The checker refuses rather than hand an unanalysed \
                  instantiation to codegen.",
@@ -635,6 +635,38 @@ impl Checker {
         )
         .with_suggestion(
             "break the generic call chain — give an intermediate function a concrete type \
+             argument, or move the operation to a non-generic helper"
+                .to_string(),
+        );
+        if let Some(module) = pending.report_module.clone() {
+            err = err.with_source_module(module);
+        }
+        err
+    }
+
+    /// Fail-closed diagnostic for a generic instantiation that outruns the
+    /// type-depth, type-node, or instance-count specialization budget.
+    pub(super) fn generic_specialization_limit_error(
+        &self,
+        pending: &PendingInstantiation,
+        reason: &str,
+    ) -> crate::error::TypeError {
+        let chain = pending
+            .chain
+            .iter()
+            .map(|id| self.defs.callable_diagnostic_path(*id))
+            .collect::<Vec<_>>()
+            .join(" → ");
+        let mut err = crate::error::TypeError::new(
+            TypeErrorKind::SpecializationLimit,
+            pending.report_span.clone(),
+            format!(
+                "E_LIMIT_SPECIALIZATION: generic specialization {reason} ({chain}); \
+                 refuse unbounded specialization.",
+            ),
+        )
+        .with_suggestion(
+            "break the polymorphic recursion — give an intermediate function a concrete type \
              argument, or move the operation to a non-generic helper"
                 .to_string(),
         );
@@ -859,10 +891,21 @@ impl Checker {
         }
         let mut work = vec![Visit::Enter(root.clone())];
         let mut active = HashSet::new();
+        let mut visited = 0usize;
         while let Some(visit) = work.pop() {
             match visit {
                 Visit::Enter(instance) => {
                     if relevant.contains_key(&instance) {
+                        continue;
+                    }
+                    visited += 1;
+                    if visited > MAX_INSTANTIATION_COUNT
+                        || instance
+                            .1
+                            .iter()
+                            .any(|(_, ty)| ty_specialization_bound_violation(ty).is_some())
+                    {
+                        relevant.insert(instance, true);
                         continue;
                     }
                     if active.contains(&instance.0) {
@@ -1103,6 +1146,27 @@ impl Checker {
         let mut relevant = HashMap::new();
         let mut seen: HashSet<(GenericInstantiation, usize, Option<String>)> = HashSet::new();
         while let Some(pending) = work.pop_front() {
+            if let Some(reason) = pending
+                .substitution
+                .values()
+                .find_map(ty_specialization_bound_violation)
+            {
+                if pending.depth > MAX_INSTANTIATION_DEPTH {
+                    new_errors.push(
+                        self.generic_structural_eq_depth_error(&pending, MAX_INSTANTIATION_DEPTH),
+                    );
+                } else {
+                    new_errors.push(self.generic_specialization_limit_error(&pending, &reason));
+                }
+                continue;
+            }
+            if seen.len() >= MAX_INSTANTIATION_COUNT {
+                new_errors.push(self.generic_specialization_limit_error(
+                    &pending,
+                    &format!("exceeded {MAX_INSTANTIATION_COUNT} concrete instantiations"),
+                ));
+                break;
+            }
             let instance = (
                 pending.callee,
                 pending
@@ -1162,4 +1226,116 @@ impl Checker {
             );
         }
     }
+}
+
+const MAX_INSTANTIATION_COUNT: usize = 1024;
+const MAX_INSTANTIATION_TYPE_DEPTH: usize = 64;
+const MAX_INSTANTIATION_TYPE_NODES: usize = 1024;
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "exhaustive match over every Ty variant bounds specialization depth and node count"
+)]
+fn ty_specialization_bound_violation(ty: &Ty) -> Option<String> {
+    let mut stack = vec![(ty, 0usize)];
+    let mut nodes = 0usize;
+    while let Some((node, depth)) = stack.pop() {
+        if depth > MAX_INSTANTIATION_TYPE_DEPTH {
+            return Some(format!(
+                "type depth cap ({MAX_INSTANTIATION_TYPE_DEPTH}) exceeded"
+            ));
+        }
+        nodes += 1;
+        if nodes > MAX_INSTANTIATION_TYPE_NODES {
+            return Some(format!(
+                "type complexity cap ({MAX_INSTANTIATION_TYPE_NODES} nodes) exceeded"
+            ));
+        }
+        let next_depth = depth + 1;
+        match node {
+            Ty::I8
+            | Ty::I16
+            | Ty::I32
+            | Ty::I64
+            | Ty::U8
+            | Ty::U16
+            | Ty::U32
+            | Ty::U64
+            | Ty::Isize
+            | Ty::Usize
+            | Ty::F32
+            | Ty::F64
+            | Ty::IntLiteral { .. }
+            | Ty::FloatLiteral(_)
+            | Ty::Bool
+            | Ty::Char
+            | Ty::String
+            | Ty::Bytes
+            | Ty::CancellationToken
+            | Ty::Duration
+            | Ty::Unit
+            | Ty::Never
+            | Ty::Var(_)
+            | Ty::Error => {}
+            Ty::Tuple(elements) => {
+                stack.extend(elements.iter().map(|element| (element, next_depth)));
+            }
+            Ty::Array(element, _) | Ty::Slice(element) | Ty::Task(element) => {
+                stack.push((element, next_depth));
+            }
+            Ty::Pointer { pointee, .. } | Ty::Borrow { pointee } => {
+                stack.push((pointee, next_depth));
+            }
+            Ty::Named { args, .. } => {
+                stack.extend(args.iter().map(|arg| (arg, next_depth)));
+            }
+            Ty::Generator {
+                yields,
+                returns,
+                producers,
+            } => {
+                stack.push((yields, next_depth));
+                stack.push((returns, next_depth));
+                for producer in producers {
+                    stack.extend(producer.arguments.iter().map(|(_, ty)| (ty, next_depth)));
+                }
+            }
+            Ty::Function { params, ret, .. } => {
+                stack.extend(params.iter().map(|param| (&param.ty, next_depth)));
+                stack.push((ret, next_depth));
+            }
+            Ty::GenericCallable {
+                parameters,
+                callable,
+            } => {
+                for parameter in parameters {
+                    for bound in &parameter.bounds {
+                        stack.extend(bound.args.iter().map(|arg| (arg, next_depth)));
+                        stack.extend(bound.assoc_bindings.iter().map(|(_, ty)| (ty, next_depth)));
+                    }
+                }
+                stack.push((callable, next_depth));
+            }
+            Ty::Closure {
+                params,
+                ret,
+                captures,
+                ..
+            } => {
+                stack.extend(params.iter().map(|param| (&param.ty, next_depth)));
+                stack.push((ret, next_depth));
+                stack.extend(captures.iter().map(|capture| (capture, next_depth)));
+            }
+            Ty::TraitObject { traits } => {
+                for bound in traits {
+                    stack.extend(bound.args.iter().map(|arg| (arg, next_depth)));
+                    stack.extend(bound.assoc_bindings.iter().map(|(_, ty)| (ty, next_depth)));
+                }
+            }
+            Ty::AssocType { base, .. } => {
+                stack.push((base, next_depth));
+            }
+        }
+    }
+    None
 }

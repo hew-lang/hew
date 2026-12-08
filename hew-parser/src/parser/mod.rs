@@ -1131,6 +1131,118 @@ impl ParseDiagnosticKind {
             Self::Other => "Other",
         }
     }
+
+    /// One-line reference description for generated diagnostic documentation.
+    #[must_use]
+    pub const fn doc_summary(&self) -> &'static str {
+        match self {
+            Self::TypeMethodInDecl => {
+                "Method declared directly inside a `type` or `enum` body; move it to an `impl` block."
+            }
+            Self::MemberTerminator => "Declaration member is missing a terminating semicolon.",
+            Self::SeparatorAfterBody => {
+                "Extra separator follows a block body that already ends its member or arm."
+            }
+            Self::ListSeparator => "List elements are missing a comma separator.",
+            Self::ActorFieldBinding => {
+                "Actor state field must be introduced with `let` or `var`."
+            }
+            Self::LegacyPathSeparator => {
+                "Retired `::` path separator used; write `.` instead."
+            }
+            Self::LegacyTurbofish => {
+                "Retired `::<...>` turbofish syntax used; write `<...>` instead."
+            }
+            Self::ImportGlobRemoved => {
+                "Retired glob import (`*`) used; name the imported items explicitly."
+            }
+            Self::UnitFailsArrow => {
+                "Failing function spelled `-> () fails E`; omit `-> ()` and write `fails E`."
+            }
+            Self::LegacySerialSpelling => {
+                "Retired `#[json(..)]` / `#[yaml(..)]` attribute or modifier; use `#[serial(..)]`."
+            }
+            Self::LegacyRaceBraces => "Retired braced syntax on `race`; use current `race` syntax.",
+            Self::LegacySpawnArgs => {
+                "`spawn` arguments used parentheses; write `spawn A { k: v }` with braces."
+            }
+            Self::LegacyChildArgs => {
+                "Supervisor `child` arguments used parentheses; write `child c: A { k: v }` with braces."
+            }
+            Self::LegacyEventHead => {
+                "Machine transition head bound event fields in parentheses; use braces `on E { ... }:`."
+            }
+            Self::EmptyKeyBraces => "Empty key list wrote `{}`; omit empty braces.",
+            Self::SpawnBase => "`spawn` does not accept `..base` record spread syntax.",
+            Self::UnexpectedToken { .. } => "Encountered a token different from what the grammar expected.",
+            Self::UnexpectedEof => "Input ended before the current syntactic form was complete.",
+            Self::InvalidLiteral => "Numeric, character, byte, or string literal is malformed.",
+            Self::InvalidToken => "Source text does not form a valid Hew lexical token.",
+            Self::MissingExpression { .. } => "Expected an expression at this position.",
+            Self::InvalidPattern { .. } => "Expected a valid pattern at this position.",
+            Self::LegacyPrivateCapture => {
+                "Retired explicit capture mutability prefix; capture mutability is inferred."
+            }
+            Self::ClosurePipeSyntax => "Closure parameter list `|...|` is malformed or incomplete.",
+            Self::ForAwait => "Retired `for await` syntax; `for` awaits items on its own.",
+            Self::DuplicateParameter => "Declaration defines two parameters with the same name.",
+            Self::WildcardValue => "`_` was read as a value; `_` may only discard a binding.",
+            Self::DuplicateRecordBase => "Record literal specifies more than one `..base` spread.",
+            Self::ReservedName => "Reserved keyword was used as a declaration identifier.",
+            Self::AttributeArgument => {
+                "Attribute carries an invalid literal, arity, or named argument."
+            }
+            Self::DeferredDeclType => "Deferred declaration syntax used an unsupported type form.",
+            Self::DeferredDeclPattern => {
+                "Deferred declaration syntax used an unsupported pattern form."
+            }
+            Self::Other => "General syntax error without a dedicated structured variant.",
+        }
+    }
+
+    /// Construct one representative value for every [`ParseDiagnosticKind`]
+    /// variant, in declaration order, for exhaustive checks and generated docs.
+    #[must_use]
+    pub fn all_sample_variants() -> Vec<Self> {
+        vec![
+            Self::TypeMethodInDecl,
+            Self::ReservedName,
+            Self::MemberTerminator,
+            Self::SeparatorAfterBody,
+            Self::ListSeparator,
+            Self::ActorFieldBinding,
+            Self::LegacyPathSeparator,
+            Self::LegacyTurbofish,
+            Self::ImportGlobRemoved,
+            Self::UnitFailsArrow,
+            Self::LegacySerialSpelling,
+            Self::LegacyRaceBraces,
+            Self::LegacySpawnArgs,
+            Self::LegacyChildArgs,
+            Self::LegacyEventHead,
+            Self::EmptyKeyBraces,
+            Self::SpawnBase,
+            Self::UnexpectedToken {
+                expected: ";".into(),
+                got: "}".into(),
+            },
+            Self::UnexpectedEof,
+            Self::InvalidLiteral,
+            Self::InvalidToken,
+            Self::MissingExpression { got: ";".into() },
+            Self::InvalidPattern { got: ";".into() },
+            Self::LegacyPrivateCapture,
+            Self::ClosurePipeSyntax,
+            Self::ForAwait,
+            Self::DuplicateParameter,
+            Self::WildcardValue,
+            Self::DuplicateRecordBase,
+            Self::AttributeArgument,
+            Self::DeferredDeclType,
+            Self::DeferredDeclPattern,
+            Self::Other,
+        ]
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1173,3 +1285,31 @@ pub fn parse(source: &str) -> ParseResult {
 }
 
 pub use attributes::is_builtin_attribute;
+
+#[cfg(test)]
+mod diagnostic_kind_totality_tests {
+    use std::collections::HashSet;
+
+    use super::ParseDiagnosticKind;
+
+    #[test]
+    fn every_parse_diagnostic_kind_has_unique_code_and_summary() {
+        let mut seen = HashSet::new();
+        for kind in ParseDiagnosticKind::all_sample_variants() {
+            let code = kind.as_kind_str();
+            assert!(!code.is_empty(), "empty code for {kind:?}");
+            assert!(
+                !code.chars().any(char::is_whitespace) && !code.contains('{'),
+                "parse diagnostic code must be a canonical token: {code:?}"
+            );
+            assert!(
+                seen.insert(code),
+                "duplicate parse diagnostic code {code:?}"
+            );
+            assert!(
+                !kind.doc_summary().trim().is_empty(),
+                "missing doc summary for parse code {code}"
+            );
+        }
+    }
+}

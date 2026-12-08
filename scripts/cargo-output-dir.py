@@ -10,12 +10,13 @@ just wrote — which is exactly how a month-old `libhew.a` in a shared scratch
 target directory got certified as fresh.
 
 Usage:
-  cargo-output-dir.py [--root | --triple | --native] [--profile <dir>]
+  cargo-output-dir.py [--root | --triple | --native | --vars] [--profile <dir>]
                       [--target <triple>]
 
   --root      print the target directory root (no triple, no profile)
   --triple    print the effective native target triple, empty for the host
   --native    print root[/triple] (default)
+  --vars      print percent-encoded root, native, and triple tokens on one line
   --profile   append a profile directory name (debug, release, release-lib, ...)
   --target    an explicit `--target` triple, which outranks the environment
 
@@ -171,7 +172,17 @@ def display(path: Path) -> str:
     return str(inside) if str(inside) != "." else "."
 
 
+def _encode_make_token(value: str) -> str:
+    return value.replace("%", "%25").replace(" ", "%20")
+
+
 def main(argv: list[str]) -> int:
+    if sys.version_info < (3, 12):
+        version = ".".join(map(str, sys.version_info[:3]))
+        die(
+            f"Python 3.12 or newer is required; found Python {version}. "
+            "Install Python 3.12+ and rerun with `make PYTHON=/path/to/python3.12`."
+        )
     mode = "native"
     profile = ""
     explicit_target = ""
@@ -179,7 +190,7 @@ def main(argv: list[str]) -> int:
     args = list(argv)
     while args:
         arg = args.pop(0)
-        if arg in ("--root", "--triple", "--native"):
+        if arg in ("--root", "--triple", "--native", "--vars"):
             mode = arg[2:]
         elif arg == "--profile":
             if not args:
@@ -197,6 +208,18 @@ def main(argv: list[str]) -> int:
         return 0
 
     path = target_root()
+    if mode == "vars":
+        found = triple(explicit_target)
+        native_path = path / found if found else path
+        if profile:
+            native_path = native_path / profile
+        print(
+            f"root:{_encode_make_token(display(path))} "
+            f"native:{_encode_make_token(display(native_path))} "
+            f"triple:{_encode_make_token(found)}"
+        )
+        return 0
+
     if mode == "native":
         found = triple(explicit_target)
         if found:

@@ -13,6 +13,7 @@ BOOTSTRAP=0
 # through this; the scan itself stays owned by `make structural-lint` in the
 # lint job, so it runs exactly once per commit instead of once per consumer.
 INSTALL_ONLY=0
+SELF_TEST=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
     --bootstrap)
@@ -21,6 +22,10 @@ while [[ $# -gt 0 ]]; do
         ;;
     --install-only)
         INSTALL_ONLY=1
+        shift
+        ;;
+    --self-test)
+        SELF_TEST=1
         shift
         ;;
     *) break ;;
@@ -52,18 +57,21 @@ if [[ "$INSTALL_ONLY" == 1 ]]; then
     exit 0
 fi
 cd "$REPO_ROOT"
-python3 scripts/tests/test_qualified_identity_literal_rule.py "$AST_GREP"
-python3 scripts/tests/test_no_string_keyed_semantic_map_rule.py "$AST_GREP"
-python3 scripts/tests/test_no_name_to_identity_fn_rule.py "$AST_GREP"
-python3 scripts/tests/test_no_leaf_name_join_rule.py "$AST_GREP"
-python3 scripts/tests/test_no_format_symbol_rule.py "$AST_GREP"
-python3 scripts/tests/test_no_builtin_name_literal_decision_rule.py "$AST_GREP"
-python3 scripts/tests/test_supervisor_roster_lock_rule.py "$AST_GREP"
-python3 scripts/tests/test_no_lifecycle_state_drop_suppression_rule.py "$AST_GREP"
-python3 scripts/tests/test_unwinding_c_export_rule.py "$AST_GREP"
-python3 scripts/tests/test_no_libc_allocator_rule.py "$AST_GREP"
-python3 scripts/tests/test_no_direct_env_temp_dir_rule.py "$AST_GREP"
-python3 scripts/tests/test_no_unsynchronized_env_mutation_rule.py "$AST_GREP"
+if [[ "$SELF_TEST" == 1 ]]; then
+    python3 scripts/tests/test_qualified_identity_literal_rule.py "$AST_GREP"
+    python3 scripts/tests/test_no_string_keyed_semantic_map_rule.py "$AST_GREP"
+    python3 scripts/tests/test_no_name_to_identity_fn_rule.py "$AST_GREP"
+    python3 scripts/tests/test_no_leaf_name_join_rule.py "$AST_GREP"
+    python3 scripts/tests/test_no_format_symbol_rule.py "$AST_GREP"
+    python3 scripts/tests/test_no_builtin_name_literal_decision_rule.py "$AST_GREP"
+    python3 scripts/tests/test_supervisor_roster_lock_rule.py "$AST_GREP"
+    python3 scripts/tests/test_no_lifecycle_state_drop_suppression_rule.py "$AST_GREP"
+    python3 scripts/tests/test_unwinding_c_export_rule.py "$AST_GREP"
+    python3 scripts/tests/test_no_libc_allocator_rule.py "$AST_GREP"
+    python3 scripts/tests/test_no_direct_env_temp_dir_rule.py "$AST_GREP"
+    python3 scripts/tests/test_no_unsynchronized_env_mutation_rule.py "$AST_GREP"
+    exit 0
+fi
 # CI needs every finding and the real severity-derived exit status, but rich
 # source previews turn the existing advisory backlog into thousands of log
 # lines. Keep one actionable path/severity/message line per finding; developers

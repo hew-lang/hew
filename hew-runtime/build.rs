@@ -14,12 +14,7 @@ fn main() {
     // convention. Prefer the compiler's configured LLVM installation.
     let msvc = std::env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|target| target == "msvc");
     let compiler = if msvc { "clang-cl" } else { "clang" };
-    let clang = std::env::var_os("LLVM_SYS_231_PREFIX").map_or_else(
-        || std::path::PathBuf::from(compiler),
-        |prefix| std::path::PathBuf::from(prefix).join("bin").join(compiler),
-    );
-    #[cfg(windows)]
-    let clang = clang.with_extension("exe");
+    let clang = discover_clang(compiler, msvc);
     cc::Build::new()
         .compiler(clang.clone())
         .cpp(true)
@@ -58,4 +53,47 @@ fn main() {
         println!("cargo:rustc-link-lib=ws2_32");
         println!("cargo:rustc-link-lib=userenv");
     }
+}
+
+/// Discover a clang executable matching LLVM 23 before falling back to bare `clang`.
+fn discover_clang(compiler: &str, msvc: bool) -> std::path::PathBuf {
+    let exe_name = if cfg!(windows) {
+        format!("{compiler}.exe")
+    } else {
+        compiler.to_string()
+    };
+    if let Some(prefix) = std::env::var_os("LLVM_SYS_231_PREFIX") {
+        return std::path::PathBuf::from(prefix).join("bin").join(&exe_name);
+    }
+    // Check llvm-config-23 (Debian/Ubuntu) and llvm-config23 (FreeBSD) --bindir,
+    // matching llvm-sys's own versioned tool discovery.
+    for tool in ["llvm-config-23", "llvm-config23"] {
+        if let Ok(output) = std::process::Command::new(tool).arg("--bindir").output() {
+            if output.status.success() {
+                let bindir = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                if !bindir.is_empty() {
+                    let candidate = std::path::PathBuf::from(bindir).join(&exe_name);
+                    if candidate.is_file() {
+                        return candidate;
+                    }
+                }
+            }
+        }
+    }
+    if !msvc {
+        let versioned = if cfg!(windows) {
+            "clang-23.exe"
+        } else {
+            "clang-23"
+        };
+        if let Some(path_var) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                let candidate = dir.join(versioned);
+                if candidate.is_file() {
+                    return candidate;
+                }
+            }
+        }
+    }
+    std::path::PathBuf::from(exe_name)
 }

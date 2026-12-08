@@ -1,6 +1,8 @@
 {
   "compilerOptions": {
     "declaration": true,
+    "incremental": true,
+    "tsBuildInfoFile": "../.tsbuildinfo",
     "lib": ["ES2022", "WebWorker"],
     "module": "NodeNext",
     "moduleResolution": "NodeNext",

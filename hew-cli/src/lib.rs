@@ -2539,42 +2539,46 @@ fn cmd_fmt(a: &args::FmtArgs) {
 
     let mut had_errors = false;
     let mut needs_formatting = false;
-    let mut formatted_files = Vec::new();
+    let formatted_files = format_files_parallel(&files);
 
-    for file_path in &files {
-        let file = file_path.display().to_string();
-        let source = match std::fs::read_to_string(file_path) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("Error: cannot read {file}: {e}");
+    for outcome in formatted_files {
+        match outcome {
+            FormatFileOutcome::Skip => {}
+            FormatFileOutcome::ReadError { file, error } => {
+                eprintln!("Error: cannot read {file}: {error}");
                 had_errors = true;
-                continue;
             }
-        };
-
-        if hew_pkg::generate::is_generated(&source) {
-            continue;
-        }
-        let Some(formatted) = format_for_display(&file, &source) else {
-            had_errors = true;
-            continue;
-        };
-
-        formatted_files.push((file_path, file, source, formatted));
-    }
-
-    for (file_path, file, source, formatted) in formatted_files {
-        if a.check {
-            if formatted != source {
-                eprintln!("{file}: needs formatting");
-                needs_formatting = true;
-            }
-        } else if formatted != source {
-            if let Err(e) = std::fs::write(file_path, &formatted) {
-                eprintln!("Error: cannot write {file}: {e}");
+            FormatFileOutcome::ParseError {
+                file,
+                source,
+                errors,
+            } => {
+                diagnostic::render_parse_diagnostics(&source, &file, &errors);
                 had_errors = true;
-            } else {
-                eprintln!("Formatted {file}");
+            }
+            FormatFileOutcome::Refused { file, error } => {
+                eprintln!("Error: {file}: formatter refused to rewrite the file: {error}");
+                had_errors = true;
+            }
+            FormatFileOutcome::Formatted {
+                path,
+                file,
+                source,
+                formatted,
+            } => {
+                if a.check {
+                    if formatted != source {
+                        eprintln!("{file}: needs formatting");
+                        needs_formatting = true;
+                    }
+                } else if formatted != source {
+                    if let Err(e) = std::fs::write(path, &formatted) {
+                        eprintln!("Error: cannot write {file}: {e}");
+                        had_errors = true;
+                    } else {
+                        eprintln!("Formatted {file}");
+                    }
+                }
             }
         }
     }
@@ -2582,6 +2586,104 @@ fn cmd_fmt(a: &args::FmtArgs) {
     if had_errors || needs_formatting {
         std::process::exit(1);
     }
+}
+
+enum FormatFileOutcome<'a> {
+    Skip,
+    ReadError {
+        file: String,
+        error: std::io::Error,
+    },
+    ParseError {
+        file: String,
+        source: String,
+        errors: Vec<hew_parser::ParseError>,
+    },
+    Refused {
+        file: String,
+        error: String,
+    },
+    Formatted {
+        path: &'a Path,
+        file: String,
+        source: String,
+        formatted: String,
+    },
+}
+
+fn check_one_format_file(file_path: &Path) -> FormatFileOutcome<'_> {
+    let file = file_path.display().to_string();
+    let source = match std::fs::read_to_string(file_path) {
+        Ok(s) => s,
+        Err(error) => return FormatFileOutcome::ReadError { file, error },
+    };
+    if hew_pkg::generate::is_generated(&source) {
+        return FormatFileOutcome::Skip;
+    }
+    let result = hew_parser::parse(&source);
+    let is_fatal = result
+        .errors
+        .iter()
+        .any(|e| matches!(e.severity, hew_parser::Severity::Error));
+    if is_fatal {
+        return FormatFileOutcome::ParseError {
+            file,
+            source,
+            errors: result.errors,
+        };
+    }
+    match hew_parser::fmt::format_checked(&source, &result.program) {
+        Ok(formatted) => FormatFileOutcome::Formatted {
+            path: file_path,
+            file,
+            source,
+            formatted,
+        },
+        Err(e) => FormatFileOutcome::Refused {
+            file,
+            error: e.to_string(),
+        },
+    }
+}
+
+fn format_files_parallel(files: &[PathBuf]) -> Vec<FormatFileOutcome<'_>> {
+    if files.len() <= 1 {
+        return files.iter().map(|p| check_one_format_file(p)).collect();
+    }
+    let workers = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(files.len());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut results: Vec<Option<FormatFileOutcome<'_>>> = (0..files.len()).map(|_| None).collect();
+    let chunks = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            handles.push(scope.spawn(|| {
+                let mut local = Vec::new();
+                loop {
+                    let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(path) = files.get(idx) else {
+                        break;
+                    };
+                    local.push((idx, check_one_format_file(path)));
+                }
+                local
+            }));
+        }
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("format worker panicked"))
+            .collect::<Vec<_>>()
+    });
+    for local in chunks {
+        for (idx, outcome) in local {
+            results[idx] = Some(outcome);
+        }
+    }
+    results
+        .into_iter()
+        .map(|o| o.expect("all slots filled"))
+        .collect()
 }
 
 fn resolve_format_files(a: &args::FmtArgs) -> Result<Vec<PathBuf>, String> {

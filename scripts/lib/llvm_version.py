@@ -83,18 +83,41 @@ def check(values: dict[str, str]) -> list[str]:
         )
 
     expected = prefix_var(values)
-    tracked = (
-        subprocess.run(
-            ["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True
-        )
-        .stdout.decode()
-        .split("\0")
-    )
     pattern = re.compile(r"LLVM_SYS_(\d+)_PREFIX")
-    for name in tracked:
-        if not name or name.startswith(HISTORICAL) or name.startswith("vendor/"):
+    grep_result = subprocess.run(
+        ["git", "grep", "-z", "-n", "-I", "-E", r"LLVM_SYS_[0-9]+_PREFIX"],
+        cwd=ROOT,
+        capture_output=True,
+        check=False,
+    )
+    if grep_result.returncode in (0, 1):
+        for record in grep_result.stdout.decode(errors="replace").splitlines():
+            parts = record.split("\0", 2)
+            if len(parts) != 3:
+                continue
+            name, number, line = parts
+            if not name or name.startswith(HISTORICAL) or name.startswith("vendor/"):
+                continue
+            for match in pattern.finditer(line):
+                if match.group(0) != expected:
+                    errors.append(
+                        f"{name}:{number}: {match.group(0)} should be {expected}"
+                    )
+        return errors
+
+    # Fallback when invoked outside a git repository (e.g. a release tarball).
+    for path in sorted(ROOT.rglob("*")):
+        if not path.is_file():
             continue
-        path = ROOT / name
+        name = path.relative_to(ROOT).as_posix()
+        if (
+            name.startswith(".git/")
+            or name.startswith("target/")
+            or name.startswith("node_modules/")
+            or name.startswith(HISTORICAL)
+            or name.startswith("vendor/")
+        ):
+            continue
         try:
             text = path.read_text()
         except (UnicodeDecodeError, FileNotFoundError, IsADirectoryError):

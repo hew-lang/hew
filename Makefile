@@ -117,13 +117,13 @@ prove-request-deadline: ## Verify full-width deadline composition, arithmetic, a
 
 prove-pipeline: hew-native wasm-runtime ## Check compiled timer, mailbox, restart and cleanup histories
 	@python3 proofs/runtime_protocols/run.py pipeline
-	cargo run --manifest-path proofs/runtime_protocols/Cargo.toml --locked --features pipeline --bin pipeline -- "$(CURDIR)/target/debug/hew"
+	cargo run --manifest-path proofs/runtime_protocols/Cargo.toml --locked --features pipeline --bin pipeline -- "$(abspath $(DEBUG_HEW))"
 
 prove-machines: ## Validate machine charts, dispatch, reaction progress and commit structure (Z3)
 	HEW_MACHINE_MUTATIONS=1 HEW_MACHINE_PROOF_DIR="$(CURDIR)/proofs/target/machines" cargo run --locked -p hew-types --example verify_machines --features verify-machines
 
 prove-machine-codegen: hew-native wasm-runtime ## Compare actual machine outcomes across native/WASI and O0/O2
-	HEW_MACHINE_PROOF_DIR="$(CURDIR)/proofs/target/machines" cargo run --locked -p hew-types --example verify_machines --features verify-machines -- --compiler "$(CURDIR)/target/debug/hew"
+	HEW_MACHINE_PROOF_DIR="$(CURDIR)/proofs/target/machines" cargo run --locked -p hew-types --example verify_machines --features verify-machines -- --compiler "$(abspath $(DEBUG_HEW))"
 
 prove-one-shot: ## Verify production one-shot custody, consuming dispatch and terminal states
 	@python3 proofs/runtime_protocols/run.py one_shot
@@ -198,19 +198,12 @@ endif
 
 # Repository scripts require Python 3.12+ (PEP 701 and stdlib tomllib).
 # Override with `make PYTHON=/path/to/python3.12 <target>` when needed.
+# Python version enforcement happens lazily inside scripts/cargo-output-dir.py
+# so lightweight queries like `make -n help` incur zero subprocess startup cost.
 ifeq ($(OS),Windows_NT)
 PYTHON ?= python
 else
 PYTHON ?= python3
-endif
-PYTHON_VERSION_CHECK := $(shell $(PYTHON) -c 'import sys; version = ".".join(map(str, sys.version_info[:3])); print(("ok" if sys.version_info >= (3, 12) else "unsupported") + " " + version)' 2>/dev/null)
-PYTHON_VERSION := $(word 2,$(PYTHON_VERSION_CHECK))
-
-ifeq ($(PYTHON_VERSION_CHECK),)
-$(error Python 3.12 or newer is required; could not run `$(PYTHON)`. Install Python 3.12+ and rerun with `make PYTHON=/path/to/python3.12`)
-endif
-ifneq ($(word 1,$(PYTHON_VERSION_CHECK)),ok)
-$(error Python 3.12 or newer is required; found Python $(PYTHON_VERSION) via `$(PYTHON)`. Install Python 3.12+ and rerun with `make PYTHON=/path/to/python3.12`)
 endif
 
 # Installation prefix (used by `make install`)
@@ -219,13 +212,17 @@ DESTDIR    ?=
 
 # Output directory — all usable artifacts land here as symlinks
 BUILD_DIR  := build
-COMMON_GIT_DIR := $(shell git rev-parse --git-common-dir 2>/dev/null)
+_COMMON_GIT_INIT = $(if $(_COMMON_GIT_DONE),,$(eval _COMMON_GIT_VAL := $(shell git rev-parse --git-common-dir 2>/dev/null))$(eval _COMMON_GIT_DONE := 1))
+COMMON_GIT_DIR = $(_COMMON_GIT_INIT)$(_COMMON_GIT_VAL)
 # Resolve helper scripts relative to the selected Makefile while package inputs
 # remain relative to the caller's source checkout.
 MAKEFILE_ROOT := $(abspath $(dir $(firstword $(MAKEFILE_LIST))))
 
 # Cargo does not track its own CARGO_MANIFEST_DIR as a build-script rerun
 # input. Keep shared targets tied to the checkout selected by this invocation.
+# Only release/packaging goals track working-tree dirty state via git status so
+# ordinary dev builds avoid dirty/clean rebuild churn between cargo and make.
+HEW_BUILD_TRACK_DIRTY ?= $(if $(filter release release-cli release-host release-smoke-artifacts assemble-release dev-dist pre-release test-release-lib-link live-release-artifacts live-sdk-release stage-release-package install,$(MAKECMDGOALS)),1,0)
 include $(dir $(firstword $(MAKEFILE_LIST)))scripts/build-source-identity.mk
 
 # Cargo profile directory names.
@@ -238,25 +235,38 @@ include $(dir $(firstword $(MAKEFILE_LIST)))scripts/build-source-identity.mk
 # an old libhew.a in a shared scratch target directory was mistaken for the
 # output Cargo had just produced.
 # scripts/cargo-output-dir.py resolves the real directory the way Cargo does,
-# and everything below is derived from it.
+# and everything below is derived lazily from one cached invocation.
 #
 # TARGET_TRIPLE passes --target through to the native cargo invocations here;
 # leave it empty to build for the host.
 TARGET_TRIPLE ?=
-CARGO_TARGET_FLAG := $(if $(TARGET_TRIPLE),--target $(TARGET_TRIPLE),)
-CARGO_TARGET_ROOT := $(shell $(PYTHON) scripts/cargo-output-dir.py --root)
-CARGO_NATIVE_OUT := $(shell $(PYTHON) scripts/cargo-output-dir.py --native $(CARGO_TARGET_FLAG))
-ifeq ($(CARGO_NATIVE_OUT),)
-$(error scripts/cargo-output-dir.py could not resolve Cargo's output directory)
+CARGO_TARGET_FLAG = $(if $(TARGET_TRIPLE),--target $(TARGET_TRIPLE),)
+_decode_make_token = $(subst %25,%,$(subst %20, ,$(1)))
+_CARGO_OUT_INIT = $(if $(_CARGO_OUT_DONE),,$(eval _CARGO_OUT_RAW := $(shell $(PYTHON) "$(MAKEFILE_ROOT)/scripts/cargo-output-dir.py" --vars $(CARGO_TARGET_FLAG)))$(if $(_CARGO_OUT_RAW),,$(error scripts/cargo-output-dir.py could not resolve Cargo's output directory))$(eval _CARGO_TARGET_ROOT := $(call _decode_make_token,$(patsubst root:%,%,$(word 1,$(_CARGO_OUT_RAW)))))$(eval _CARGO_NATIVE_OUT := $(call _decode_make_token,$(patsubst native:%,%,$(word 2,$(_CARGO_OUT_RAW)))))$(eval _EFFECTIVE_CARGO_TARGET := $(call _decode_make_token,$(patsubst triple:%,%,$(word 3,$(_CARGO_OUT_RAW)))))$(eval _CARGO_OUT_DONE := 1))
+CARGO_TARGET_ROOT = $(_CARGO_OUT_INIT)$(_CARGO_TARGET_ROOT)
+CARGO_NATIVE_OUT = $(_CARGO_OUT_INIT)$(_CARGO_NATIVE_OUT)
+EFFECTIVE_CARGO_TARGET = $(_CARGO_OUT_INIT)$(_EFFECTIVE_CARGO_TARGET)
+
+# Keep TMPDIR outside the checkout so fmt_roundtrip_corpus never races temporary
+# .hew files created under $(CURDIR). Evaluated purely in Make unless triggered.
+ifneq ($(strip $(TMPDIR)),)
+_tmpdir_resolved := $(or $(realpath $(TMPDIR)),$(abspath $(TMPDIR)))
+_curdir_resolved := $(or $(realpath $(CURDIR)),$(abspath $(CURDIR)))
+ifneq ($(filter $(_curdir_resolved) $(_curdir_resolved)/%,$(_tmpdir_resolved)),)
+export TMPDIR := $(abspath $(CARGO_TARGET_ROOT)/tmp)
+ifeq ($(findstring n,$(firstword -$(MAKEFLAGS))),)
+_ := $(shell mkdir -p "$(TMPDIR)")
+endif
+endif
 endif
 
-DEBUG_DIR  := $(CARGO_NATIVE_OUT)/debug
-RELEASE_DIR := $(CARGO_NATIVE_OUT)/release
+DEBUG_DIR  = $(CARGO_NATIVE_OUT)/debug
+RELEASE_DIR = $(CARGO_NATIVE_OUT)/release
 # The SHIPPED libhew.a builds under the non-LTO `release-lib` cargo profile:
 # a fat-LTO archive cannot dedupe its folded libstd against external Rust
 # staticlibs (`--link-lib` packages), so packaging must never ship the
 # `release` archive. See `[profile.release-lib]` in Cargo.toml.
-RELEASE_LIB_DIR := $(CARGO_NATIVE_OUT)/release-lib
+RELEASE_LIB_DIR = $(CARGO_NATIVE_OUT)/release-lib
 # Every release-lib build goes through one script: it adds frame pointers and
 # remaps the checkout and toolchain homes, then strips debug info from every
 # archive member except the runtime's line tables. Usage:
@@ -276,28 +286,22 @@ else
 EXE_SUFFIX :=
 STAGE_DROP_UNSUFFIXED =
 endif
-ifeq ($(OS),Windows_NT)
-DEBUG_HEW := $(DEBUG_DIR)/hew.exe
-RELEASE_HEW := $(RELEASE_DIR)/hew.exe
-RELEASE_LIB_HEW := $(RELEASE_LIB_DIR)/hew.exe
-else
-DEBUG_HEW := $(DEBUG_DIR)/hew
-RELEASE_HEW := $(RELEASE_DIR)/hew
-RELEASE_LIB_HEW := $(RELEASE_LIB_DIR)/hew
-endif
+DEBUG_HEW = $(DEBUG_DIR)/hew$(EXE_SUFFIX)
+RELEASE_HEW = $(RELEASE_DIR)/hew$(EXE_SUFFIX)
+RELEASE_LIB_HEW = $(RELEASE_LIB_DIR)/hew$(EXE_SUFFIX)
 # The wasm archives are always built with an explicit `--target wasm32-wasip1`,
 # which outranks the environment, so they hang off the target root rather than
 # the native output directory.
-WASM_DEBUG_DIR  := $(CARGO_TARGET_ROOT)/wasm32-wasip1/debug
-WASM_RELEASE_DIR := $(CARGO_TARGET_ROOT)/wasm32-wasip1/release
+WASM_DEBUG_DIR  = $(CARGO_TARGET_ROOT)/wasm32-wasip1/debug
+WASM_RELEASE_DIR = $(CARGO_TARGET_ROOT)/wasm32-wasip1/release
 
 # Symlinks under build/ point into the Cargo output directory. While that
 # directory is inside the repository the links stay relative, so a moved
 # checkout keeps working; an out-of-tree CARGO_TARGET_DIR resolves to an
 # absolute path, which must not have `../` hops prepended to it. Normalize
 # Windows separators here so UNC and drive-qualified paths use the same test.
-target_root_slashes := $(subst \,/,$(CARGO_TARGET_ROOT))
-CARGO_TARGET_ROOT_ABSOLUTE := $(or $(filter /%,$(target_root_slashes)),$(and $(findstring :/,$(target_root_slashes)),$(filter %:,$(firstword $(subst /, ,$(target_root_slashes))))))
+target_root_slashes = $(subst \,/,$(CARGO_TARGET_ROOT))
+CARGO_TARGET_ROOT_ABSOLUTE = $(or $(filter /%,$(target_root_slashes)),$(and $(findstring :/,$(target_root_slashes)),$(filter %:,$(firstword $(subst /, ,$(target_root_slashes))))))
 # The `../` hops assume the default build/ directory; any other BUILD_DIR
 # (out of tree, or nested) links into the checkout by absolute path. Staged
 # inputs and the source-identity checks below use the caller's checkout
@@ -307,18 +311,8 @@ STD_LINK_TARGET := ../std
 else
 STD_LINK_TARGET := $(CURDIR)/std
 endif
-ifeq ($(CARGO_TARGET_ROOT_ABSOLUTE),)
-ifeq ($(BUILD_DIR),build)
-LINK_UP2 := ../../
-LINK_UP3 := ../../../
-else
-LINK_UP2 := $(CURDIR)/
-LINK_UP3 := $(CURDIR)/
-endif
-else
-LINK_UP2 :=
-LINK_UP3 :=
-endif
+LINK_UP2 = $(if $(CARGO_TARGET_ROOT_ABSOLUTE),,$(if $(filter build,$(BUILD_DIR)),../../,$(CURDIR)/))
+LINK_UP3 = $(if $(CARGO_TARGET_ROOT_ABSOLUTE),,$(if $(filter build,$(BUILD_DIR)),../../../,$(CURDIR)/))
 
 # Every staging recipe runs STAGE_CHECK_DEST before it changes anything under
 # BUILD_DIR: staging removes bin/, lib/ and std/ there and writes through a
@@ -374,15 +368,22 @@ else
 LIBHEW_NAME := libhew.a
 CARGO_LIBHEW_NAME := libhew_native.a
 endif
-LIBHEW := $(DEBUG_DIR)/$(CARGO_LIBHEW_NAME)
-RELEASE_LIBHEW := $(RELEASE_LIB_DIR)/$(CARGO_LIBHEW_NAME)
+LIBHEW = $(DEBUG_DIR)/$(CARGO_LIBHEW_NAME)
+RELEASE_LIBHEW = $(RELEASE_LIB_DIR)/$(CARGO_LIBHEW_NAME)
 
 TEST_RUN_ENV := HEW_TEST_NO_BUILD=1
 
 # Allow CI to reuse a prebuilt xtask binary from the build job rather than
-# compiling xtask independently in every downstream shard.
+# compiling xtask independently in every downstream shard. Locally, prebuild
+# xtask once with unified features rather than running repeated `cargo run`.
 XTASK_BIN ?=
-XTASK := $(if $(strip $(XTASK_BIN)),$(XTASK_BIN),cargo run -p xtask --)
+ifeq ($(strip $(XTASK_BIN)),)
+XTASK_PREREQ := xtask-debug
+XTASK = $(DEBUG_DIR)/xtask$(EXE_SUFFIX)
+else
+XTASK_PREREQ :=
+XTASK := $(XTASK_BIN)
+endif
 
 # Ordinary development and pull-request runs keep executing known failing tests
 # while rejecting every unrecorded failure, changed outcome, missing test,
@@ -394,9 +395,9 @@ NEXTEST_PARTITION_MODE ?= hash
 NEXTEST_WORKSPACE_EXCLUDE ?=
 NEXTEST_WORKSPACE_SELECTION_ARGS := --workspace --exclude hew-cabi $(foreach package,$(NEXTEST_WORKSPACE_EXCLUDE),--exclude $(package)) --profile ci
 NEXTEST_WORKSPACE_ARGS := $(NEXTEST_WORKSPACE_SELECTION_ARGS) --no-fail-fast
-NEXTEST_FULL_INVENTORY := $(CARGO_TARGET_ROOT)/nextest-full-inventory.json
-NEXTEST_SELECTED_INVENTORY := $(CARGO_TARGET_ROOT)/nextest-selected-inventory.json
-NEXTEST_RATCHET_INVENTORY_ARGS :=
+NEXTEST_FULL_INVENTORY = $(CARGO_TARGET_ROOT)/nextest-full-inventory.json
+NEXTEST_SELECTED_INVENTORY = $(CARGO_TARGET_ROOT)/nextest-selected-inventory.json
+NEXTEST_RATCHET_INVENTORY_ARGS =
 NEXTEST_PREPARE_FULL_INVENTORY := :
 NEXTEST_PREPARE_SELECTED_INVENTORY := :
 ifneq ($(strip $(NEXTEST_WORKSPACE_FILTER)),)
@@ -405,17 +406,17 @@ ifneq ($(strip $(NEXTEST_WORKSPACE_FILTER)),)
 # and the exact active filter excludes it; a selected test missing from JUnit
 # remains a hard error.
 NEXTEST_WORKSPACE_ARGS += --filterset '$(NEXTEST_WORKSPACE_FILTER)'
-NEXTEST_RATCHET_INVENTORY_ARGS := --full-inventory "$(NEXTEST_FULL_INVENTORY)" --selected-inventory "$(NEXTEST_SELECTED_INVENTORY)"
-NEXTEST_PREPARE_FULL_INVENTORY := $(TEST_RUN_ENV) cargo nextest list $(NEXTEST_WORKSPACE_SELECTION_ARGS) --message-format json > "$(NEXTEST_FULL_INVENTORY)"
-NEXTEST_PREPARE_SELECTED_INVENTORY := $(TEST_RUN_ENV) cargo nextest list $(NEXTEST_WORKSPACE_SELECTION_ARGS) --filterset '$(NEXTEST_WORKSPACE_FILTER)' --message-format json > "$(NEXTEST_SELECTED_INVENTORY)"
+NEXTEST_RATCHET_INVENTORY_ARGS = --full-inventory "$(NEXTEST_FULL_INVENTORY)" --selected-inventory "$(NEXTEST_SELECTED_INVENTORY)"
+NEXTEST_PREPARE_FULL_INVENTORY = $(TEST_RUN_ENV) cargo nextest list $(NEXTEST_WORKSPACE_SELECTION_ARGS) --message-format json > "$(NEXTEST_FULL_INVENTORY)"
+NEXTEST_PREPARE_SELECTED_INVENTORY = $(TEST_RUN_ENV) cargo nextest list $(NEXTEST_WORKSPACE_SELECTION_ARGS) --filterset '$(NEXTEST_WORKSPACE_FILTER)' --message-format json > "$(NEXTEST_SELECTED_INVENTORY)"
 endif
 ifneq ($(strip $(NEXTEST_PARTITION)),)
 # Partitioned PR jobs still pass the full and selected inventories to the
 # ratchet, so expected tests in the other partition are not treated as lost.
 NEXTEST_WORKSPACE_ARGS += --partition '$(NEXTEST_PARTITION_MODE):$(NEXTEST_PARTITION)'
-NEXTEST_RATCHET_INVENTORY_ARGS := --full-inventory "$(NEXTEST_FULL_INVENTORY)" --selected-inventory "$(NEXTEST_SELECTED_INVENTORY)"
-NEXTEST_PREPARE_FULL_INVENTORY := $(TEST_RUN_ENV) cargo nextest list $(NEXTEST_WORKSPACE_SELECTION_ARGS) --message-format json > "$(NEXTEST_FULL_INVENTORY)"
-NEXTEST_PREPARE_SELECTED_INVENTORY := $(TEST_RUN_ENV) cargo nextest list $(NEXTEST_WORKSPACE_SELECTION_ARGS) $(if $(NEXTEST_WORKSPACE_FILTER),--filterset '$(NEXTEST_WORKSPACE_FILTER)') --partition '$(NEXTEST_PARTITION_MODE):$(NEXTEST_PARTITION)' --message-format json > "$(NEXTEST_SELECTED_INVENTORY)"
+NEXTEST_RATCHET_INVENTORY_ARGS = --full-inventory "$(NEXTEST_FULL_INVENTORY)" --selected-inventory "$(NEXTEST_SELECTED_INVENTORY)"
+NEXTEST_PREPARE_FULL_INVENTORY = $(TEST_RUN_ENV) cargo nextest list $(NEXTEST_WORKSPACE_SELECTION_ARGS) --message-format json > "$(NEXTEST_FULL_INVENTORY)"
+NEXTEST_PREPARE_SELECTED_INVENTORY = $(TEST_RUN_ENV) cargo nextest list $(NEXTEST_WORKSPACE_SELECTION_ARGS) $(if $(NEXTEST_WORKSPACE_FILTER),--filterset '$(NEXTEST_WORKSPACE_FILTER)') --partition '$(NEXTEST_PARTITION_MODE):$(NEXTEST_PARTITION)' --message-format json > "$(NEXTEST_SELECTED_INVENTORY)"
 endif
 # nextest keeps its store under the workspace's `target/nextest`, not under
 # `CARGO_TARGET_DIR`, so an out-of-tree build still reports here.
@@ -423,19 +424,16 @@ NEXTEST_STORE := target/nextest
 NEXTEST_JUNIT := $(NEXTEST_STORE)/ci/junit.xml
 NEXTEST_RATCHET_JUNIT := $(NEXTEST_STORE)/ci/ratchet.xml
 
-ifndef NEXTEST_PLATFORM
 ifeq ($(OS),Windows_NT)
-NEXTEST_PLATFORM := windows
-else ifeq ($(shell uname -s),Darwin)
-NEXTEST_PLATFORM := macos
-else ifeq ($(shell uname -s),Linux)
-NEXTEST_PLATFORM := linux
-else ifeq ($(shell uname -s),FreeBSD)
-NEXTEST_PLATFORM := freebsd
+UNAME_S = Windows_NT
+UNAME_SM = Windows_NT
 else
-NEXTEST_PLATFORM := unsupported
+_UNAME_INIT = $(if $(_UNAME_DONE),,$(eval _UNAME_SM_VAL := $(shell uname -sm 2>/dev/null))$(eval _UNAME_DONE := 1))
+UNAME_SM = $(_UNAME_INIT)$(_UNAME_SM_VAL)
+UNAME_S = $(word 1,$(UNAME_SM))
 endif
-endif
+
+NEXTEST_PLATFORM ?= $(if $(filter Windows_NT,$(OS)),windows,$(if $(filter Darwin,$(UNAME_S)),macos,$(if $(filter Linux,$(UNAME_S)),linux,$(if $(filter FreeBSD,$(UNAME_S)),freebsd,unsupported))))
 
 # wasm32-wasip1 has no profiler runtime. A Make-owned artifact build can run
 # under cargo-llvm-cov's exported environment, so scrub only its
@@ -462,9 +460,9 @@ endif
 # Host triple used to populate lib/<triple>/ for target-aware lib lookup.
 HOST_TRIPLE ?=
 ifeq ($(strip $(HOST_TRIPLE)),)
-HOST_TRIPLE := $(shell rustc -vV 2>/dev/null | awk '/^host:/ { print $$2 }')
+_HOST_TRIPLE_INIT = $(if $(_HOST_TRIPLE_DONE),,$(eval _HOST_TRIPLE_VAL := $(shell rustc -vV 2>/dev/null | awk '/^host:/ { print $$2 }'))$(eval _HOST_TRIPLE_DONE := 1))
+HOST_TRIPLE = $(_HOST_TRIPLE_INIT)$(_HOST_TRIPLE_VAL)
 endif
-EFFECTIVE_CARGO_TARGET := $(shell $(PYTHON) scripts/cargo-output-dir.py --triple $(CARGO_TARGET_FLAG))
 # Make assembles a runnable host toolchain. Cross-target native archives have
 # dedicated targets; accepting a foreign Cargo default here would mislabel that
 # archive as the host library and eventually try to execute a foreign hew.
@@ -474,24 +472,11 @@ require-host-cargo-target:
 		echo "Error: Cargo target $(EFFECTIVE_CARGO_TARGET) is not host $(HOST_TRIPLE); use a dedicated cross-library target" >&2; \
 		exit 2; \
 	fi
-ifeq ($(shell uname -s),Linux)
-ifneq ($(filter aarch64-%-linux-musl,$(HOST_TRIPLE)),)
-LINUX_CROSS_LIB_TRIPLE := x86_64-unknown-linux-musl
-LINUX_CROSS_SYSROOT := /usr/x86_64-linux-musl
-else ifneq ($(filter aarch64-%-linux-gnu,$(HOST_TRIPLE)),)
-LINUX_CROSS_LIB_TRIPLE := x86_64-unknown-linux-gnu
-LINUX_CROSS_SYSROOT := /usr/x86_64-linux-gnu
-else ifneq ($(filter x86_64-%-linux-musl,$(HOST_TRIPLE)),)
-LINUX_CROSS_LIB_TRIPLE := aarch64-unknown-linux-musl
-LINUX_CROSS_SYSROOT := /usr/aarch64-linux-musl
-else ifneq ($(filter x86_64-%-linux-gnu,$(HOST_TRIPLE)),)
-LINUX_CROSS_LIB_TRIPLE := aarch64-unknown-linux-gnu
-LINUX_CROSS_SYSROOT := /usr/aarch64-linux-gnu
-endif
-endif
-LINUX_CROSS_AVAILABLE := $(if $(wildcard $(LINUX_CROSS_SYSROOT)),$(LINUX_CROSS_LIB_TRIPLE))
-CROSS_NATIVE_LIB_TRIPLES := $(filter-out $(HOST_TRIPLE),$(LINUX_CROSS_AVAILABLE))
-NATIVE_LIB_TRIPLES := $(HOST_TRIPLE) $(CROSS_NATIVE_LIB_TRIPLES)
+LINUX_CROSS_LIB_TRIPLE = $(if $(filter Linux,$(UNAME_S)),$(if $(filter aarch64-%-linux-musl,$(HOST_TRIPLE)),x86_64-unknown-linux-musl,$(if $(filter aarch64-%-linux-gnu,$(HOST_TRIPLE)),x86_64-unknown-linux-gnu,$(if $(filter x86_64-%-linux-musl,$(HOST_TRIPLE)),aarch64-unknown-linux-musl,$(if $(filter x86_64-%-linux-gnu,$(HOST_TRIPLE)),aarch64-unknown-linux-gnu)))))
+LINUX_CROSS_SYSROOT = $(if $(filter Linux,$(UNAME_S)),$(if $(filter aarch64-%-linux-musl,$(HOST_TRIPLE)),/usr/x86_64-linux-musl,$(if $(filter aarch64-%-linux-gnu,$(HOST_TRIPLE)),/usr/x86_64-linux-gnu,$(if $(filter x86_64-%-linux-musl,$(HOST_TRIPLE)),/usr/aarch64-linux-musl,$(if $(filter x86_64-%-linux-gnu,$(HOST_TRIPLE)),/usr/aarch64-linux-gnu)))))
+LINUX_CROSS_AVAILABLE = $(if $(LINUX_CROSS_SYSROOT),$(if $(wildcard $(LINUX_CROSS_SYSROOT)),$(LINUX_CROSS_LIB_TRIPLE)))
+CROSS_NATIVE_LIB_TRIPLES = $(filter-out $(HOST_TRIPLE),$(LINUX_CROSS_AVAILABLE))
+NATIVE_LIB_TRIPLES = $(HOST_TRIPLE) $(CROSS_NATIVE_LIB_TRIPLES)
 
 # Local sanitizer targets for the Rust runtime. `make asan` also runs in
 # release and nightly CI. `make tsan` remains a local entry point; current
@@ -505,9 +490,10 @@ SANITIZER_RUST_TARGET ?= $(HOST_TRIPLE)
 # Each lane gets its own target directory under Cargo's resolved target root,
 # so an out-of-tree CARGO_TARGET_DIR carries them with it instead of leaving a
 # build tree in the checkout.
-RUNTIME_ASAN_TARGET_DIR := $(CARGO_TARGET_ROOT)/sanitizer-runtime-asan
-RUNTIME_TSAN_TARGET_DIR := $(CARGO_TARGET_ROOT)/sanitizer-runtime-tsan
-RUNTIME_MIRI_TARGET_DIR := $(CARGO_TARGET_ROOT)/miri-runtime
+RUNTIME_ASAN_TARGET_DIR = $(CARGO_TARGET_ROOT)/sanitizer-runtime-asan
+RUNTIME_TSAN_TARGET_DIR = $(CARGO_TARGET_ROOT)/sanitizer-runtime-tsan
+RUNTIME_MIRI_TARGET_DIR = $(CARGO_TARGET_ROOT)/miri-runtime
+RUNTIME_UNIT_TARGET_DIR = $(CARGO_TARGET_ROOT)/runtime-unit
 
 # ── Default target ──────────────────────────────────────────────────────────
 
@@ -554,11 +540,11 @@ test-debugger: require-host-cargo-target ## Test: run live debugger fixtures wit
 	$(TEST_RUN_ENV) cargo nextest run --profile ci --cargo-profile debugger -p hew-cli --test dwarf_debugger_locals_e2e $(DEBUGGER_TEST_ARGS)
 
 .PHONY: hew-cli-debug xtask-debug
-hew-cli-debug:
-	cargo build -p hew-cli $(CARGO_TARGET_FLAG)
+hew-cli-debug: shared-host-debug
+	@:
 
 xtask-debug:
-	cargo build -p xtask $(CARGO_TARGET_FLAG)
+	cargo build -p hew-runtime -p hew-lib -p hew-cli -p xtask $(CARGO_TARGET_FLAG)
 
 # Build the native artifacts required for `hew build` from a source checkout:
 # the driver plus hew-lib's staticlib in the same Cargo profile.
@@ -738,21 +724,20 @@ libhew-debug: shared-host-debug
 # copy of the same large staticlib in every worktree. Build only the archive:
 # the unused cdylib would require a configured target linker.
 libhew-cross-release-lib:
-ifeq ($(shell uname -s),Darwin)
-	@for triple in $(CROSS_NATIVE_LIB_TRIPLES); do \
-		$(RELEASE_LIB_BUILD) "$(CARGO_TARGET_ROOT)/$$triple/release-lib/libhew_native.a" -- \
-			cargo rustc -p hew-lib --lib --crate-type staticlib --profile release-lib --target "$$triple" || exit $$?; \
-	done
-else ifeq ($(shell uname -s),Linux)
-	@if [ -z "$(LINUX_CROSS_AVAILABLE)" ]; then \
-		echo "Skipping $(LINUX_CROSS_LIB_TRIPLE) libhew.a: install its cross sysroot at $(LINUX_CROSS_SYSROOT) to include it"; \
-	else \
-		$(RELEASE_LIB_BUILD) "$(CARGO_TARGET_ROOT)/$(LINUX_CROSS_AVAILABLE)/release-lib/libhew_native.a" -- \
-			cargo rustc -p hew-lib --lib --crate-type staticlib --profile release-lib --target "$(LINUX_CROSS_AVAILABLE)"; \
-	fi
-else
-	@:
-endif
+	@case "$(UNAME_S)" in \
+	Darwin) \
+		for triple in $(CROSS_NATIVE_LIB_TRIPLES); do \
+			$(RELEASE_LIB_BUILD) "$(CARGO_TARGET_ROOT)/$$triple/release-lib/libhew_native.a" -- \
+				cargo rustc -p hew-lib --lib --crate-type staticlib --profile release-lib --target "$$triple" || exit $$?; \
+		done ;; \
+	Linux) \
+		if [ -z "$(LINUX_CROSS_AVAILABLE)" ]; then \
+			echo "Skipping $(LINUX_CROSS_LIB_TRIPLE) libhew.a: install its cross sysroot at $(LINUX_CROSS_SYSROOT) to include it"; \
+		else \
+			$(RELEASE_LIB_BUILD) "$(CARGO_TARGET_ROOT)/$(LINUX_CROSS_AVAILABLE)/release-lib/libhew_native.a" -- \
+				cargo rustc -p hew-lib --lib --crate-type staticlib --profile release-lib --target "$(LINUX_CROSS_AVAILABLE)"; \
+		fi ;; \
+	esac
 
 # Build the WASM runtime + the consolidated stdlib archive (libhew_std.a).
 #
@@ -866,10 +851,10 @@ playground-manifest-check: wasm-capability-check
 	$(PYTHON) scripts/gen-playground-manifest.py --check
 
 .PHONY: syntax-data syntax-data-check editor-syntax
-syntax-data:
+syntax-data: $(XTASK_PREREQ)
 	$(XTASK) syntax-data --write
 
-syntax-data-check:
+syntax-data-check: $(XTASK_PREREQ)
 	$(XTASK) syntax-data --check
 
 editor-syntax: syntax-data
@@ -878,16 +863,16 @@ editor-syntax: syntax-data
 	cp dist/hew.nanorc editors/nano/hew.nanorc
 	cp dist/hew.tmLanguage.json editors/sublime/Hew.tmLanguage.json
 
-sandbox-fixtures:
+sandbox-fixtures: $(XTASK_PREREQ)
 	$(XTASK) sandbox-fixtures
 
-sandbox-fixtures-check:
+sandbox-fixtures-check: $(XTASK_PREREQ)
 	$(XTASK) sandbox-fixtures --check
 
 # Regenerate fixture bytecode and its golden trace by running the VM. Goldens
 # are never hand-edited; a review reads the trace family sequence and the final
 # state. Needs the built VM package, unlike the node-free check above.
-sandbox-fixtures-record: sandbox-vm-deps
+sandbox-fixtures-record: sandbox-vm-deps $(XTASK_PREREQ)
 	npm --prefix hew-sandbox-vm run build
 	$(XTASK) sandbox-fixtures --record
 
@@ -1162,8 +1147,8 @@ install-hooks:
 # Derive from the common git directory (already computed above) rather than
 # $(CURDIR), which points to the worktree's own filesystem location and yields
 # the wrong parent when `make -C <worktree>` is invoked from an out-of-tree path.
-HEW_SH  ?= $(shell dirname "$(COMMON_GIT_DIR)")/../hew.sh
-HEW_RUN ?= $(shell dirname "$(COMMON_GIT_DIR)")/../hew.run
+HEW_SH  ?= $(patsubst %/,%,$(dir $(COMMON_GIT_DIR)))/../hew.sh
+HEW_RUN ?= $(patsubst %/,%,$(dir $(COMMON_GIT_DIR)))/../hew.run
 
 # Build hew-wasm and distribute to downstream repos
 wasm-dist: wasm
@@ -1367,16 +1352,24 @@ assemble-release: require-host-cargo-target release-host libhew-cross-release-li
 # undefined-symbol errors on a target dir carried across commits.
 test: test-artifacts ## Test: run the ratcheted Rust workspace test suite
 	@rm -f "$(NEXTEST_JUNIT)" "$(NEXTEST_RATCHET_JUNIT)" "$(NEXTEST_FULL_INVENTORY)" "$(NEXTEST_SELECTED_INVENTORY)"
-	@$(NEXTEST_PREPARE_FULL_INVENTORY)
-	@$(NEXTEST_PREPARE_SELECTED_INVENTORY)
-	@status=0; \
+	@if grep -qE '^[[:space:]]*[^[:space:]#]' tests/expected-failures.tsv; then \
+		$(if $(XTASK_PREREQ),cargo build -p hew-runtime -p hew-lib -p hew-cli -p xtask $(CARGO_TARGET_FLAG) || exit $$?;) \
+		$(NEXTEST_PREPARE_FULL_INVENTORY) || exit $$?; \
+		$(NEXTEST_PREPARE_SELECTED_INVENTORY) || exit $$?; \
+		status=0; \
 		$(TEST_RUN_ENV) cargo nextest run $(NEXTEST_WORKSPACE_ARGS) || status=$$?; \
 		$(XTASK) ratchet check \
 			--suite nextest \
 			--junit "$(NEXTEST_JUNIT)" \
 			--output "$(NEXTEST_RATCHET_JUNIT)" \
 			--platform "$(NEXTEST_PLATFORM)" \
-			--runner-exit "$$status" $(NEXTEST_RATCHET_INVENTORY_ARGS)
+			--runner-exit "$$status" $(NEXTEST_RATCHET_INVENTORY_ARGS); \
+	else \
+		status=0; \
+		$(TEST_RUN_ENV) cargo nextest run $(NEXTEST_WORKSPACE_ARGS) || status=$$?; \
+		if [ -f "$(NEXTEST_JUNIT)" ]; then cp "$(NEXTEST_JUNIT)" "$(NEXTEST_RATCHET_JUNIT)"; fi; \
+		exit $$status; \
+	fi
 
 test-strict: test-artifacts ## Test: run the Rust workspace test suite with no known failures
 	@rm -f "$(NEXTEST_JUNIT)" "$(NEXTEST_RATCHET_JUNIT)" "$(NEXTEST_FULL_INVENTORY)" "$(NEXTEST_SELECTED_INVENTORY)"
@@ -1398,7 +1391,7 @@ ratchet-accounting-nextest: ## Check: nextest expected-failure accounting
 # runs it on issue state/title and ledger-source changes. Read-only — reports a row
 # citing a closed issue and open `ratchet:` issues no row cites; never
 # fails and never edits a ledger.
-ledger-issues: ## Check: report closed and uncited ratchet issues
+ledger-issues: $(XTASK_PREREQ) ## Check: report closed and uncited ratchet issues
 	$(XTASK) ratchet issues
 
 test-ratchet-accounting-runner: ## Test: accounting runner executes all families after failures
@@ -1471,7 +1464,7 @@ test-compiler-pipeline: test-artifacts
 # Audited native value-semantics cases.  hew-native is the sole compiler build
 # edge; xtask only drives that already-built binary for its O0 and O2 outcomes.
 CORE_ACCEPTANCE_ARGS ?=
-core-acceptance: hew-native ## Test: run audited native core acceptance cases
+core-acceptance: hew-native $(XTASK_PREREQ) ## Test: run audited native core acceptance cases
 	$(XTASK) core-acceptance --suite acceptance --hew-bin "$(DEBUG_HEW)" $(CORE_ACCEPTANCE_ARGS)
 
 HOST_CLIENT_ARGS ?=
@@ -1509,7 +1502,7 @@ core-safety-build:
 		RUSTUP_TOOLCHAIN=nightly CARGO_TARGET_DIR="$(abspath $(CORE_SAFETY_TARGET_DIR))" \
 		RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes -Cunsafe-allow-abi-mismatch=sanitizer"
 
-core-safety: core-safety-build ## Test: run native ownership cases with generated and runtime ASan/LSan
+core-safety: core-safety-build $(XTASK_PREREQ) ## Test: run native ownership cases with generated and runtime ASan/LSan
 	ASAN_SYMBOLIZER_PATH="$(ASAN_SYMBOLIZER)" $(XTASK) core-acceptance --suite safety \
 		--hew-bin "$(abspath $(CORE_SAFETY_TARGET_DIR))/$(SANITIZER_RUST_TARGET)/debug/hew" $(CORE_ACCEPTANCE_ARGS)
 
@@ -1543,7 +1536,7 @@ test-trim-paths: hew-native ## Test: compare package paths and objects across ch
 
 # Repeated-compile determinism over the LL-oracle corpus: the same input
 # compiled several times must produce the same exit status, the same
-# `ownership EdgeCarry` ordering in raw MIR, and byte-identical stderr.
+# physical MIR dump, and byte-identical stderr.
 # This gate detects a compiler that reorders hashed ownership facts or
 # accumulated diagnostics from run to run.
 # inputs: tests/ll-oracle/corpus/*.hew scripts/compile-determinism-corpus.sh
@@ -1557,7 +1550,7 @@ compile-determinism-verify: hew-native
 # ceiling fails; ceilings are lowered, never raised.
 # inputs: tests/ll-oracle/corpus/*.hew tests/ll-oracle/ir-budget.tsv xtask/src/ir_size.rs
 # inputs: hew-hir/src/*.rs hew-sir/src/*.rs hew-mir/src/*.rs hew-codegen-rs/src/*.rs
-ir-size-verify: hew-native
+ir-size-verify: hew-native $(XTASK_PREREQ)
 	$(XTASK) ir-size --hew-bin "$(DEBUG_HEW)"
 
 # inputs: scripts/tests/test_compile_determinism_corpus.py scripts/compile-determinism-corpus.sh
@@ -1594,7 +1587,7 @@ test-bench-calibration: ## Test: reject invalid calibration measurements and fai
 # Run `cargo test -p hew-runtime` for the full suite including QUIC, TLS, and profiler paths.
 RUNTIME_TEST_ARGS ?=
 test-runtime-unit:
-	$(TEST_RUN_ENV) cargo nextest run --profile ci --no-fail-fast -p hew-runtime --no-default-features $(RUNTIME_TEST_ARGS)
+	CARGO_TARGET_DIR="$(RUNTIME_UNIT_TARGET_DIR)" $(TEST_RUN_ENV) cargo nextest run --profile ci --no-fail-fast -p hew-runtime --no-default-features $(RUNTIME_TEST_ARGS)
 
 # Ratcheted wrappers for the Hew-language test suites.
 #
@@ -1721,22 +1714,22 @@ asan:
 TSAN_TEST_ARGS ?= --lib
 TSAN_TEST_FILTER ?=
 tsan:
-ifeq ($(shell uname -sm),Darwin arm64)
-	@echo "tsan: skipped on darwin-arm64 (not supported by this local target)"
-else
-	CARGO_TARGET_DIR=$(RUNTIME_TSAN_TARGET_DIR) \
-	RUSTFLAGS="-Zsanitizer=thread -Cforce-frame-pointers=yes -Cdebuginfo=1" \
-	TSAN_OPTIONS="$${TSAN_OPTIONS:-halt_on_error=1 exitcode=66}" \
-	cargo +nightly test \
-		--target $(SANITIZER_RUST_TARGET) \
-		-Zbuild-std=std,test \
-		-Zbuild-std-features=backtrace,panic-unwind \
-		--locked \
-		-p hew-runtime \
-		--no-default-features \
-		$(TSAN_TEST_ARGS) \
-		-- $(TSAN_TEST_FILTER) --test-threads=1
-endif
+	@if [ "$(UNAME_SM)" = "Darwin arm64" ]; then \
+		echo "tsan: skipped on darwin-arm64 (not supported by this local target)"; \
+	else \
+		CARGO_TARGET_DIR="$(RUNTIME_TSAN_TARGET_DIR)" \
+		RUSTFLAGS="-Zsanitizer=thread -Cforce-frame-pointers=yes -Cdebuginfo=1" \
+		TSAN_OPTIONS="$${TSAN_OPTIONS:-halt_on_error=1 exitcode=66}" \
+		cargo +nightly test \
+			--target $(SANITIZER_RUST_TARGET) \
+			-Zbuild-std=std,test \
+			-Zbuild-std-features=backtrace,panic-unwind \
+			--locked \
+			-p hew-runtime \
+			--no-default-features \
+			$(TSAN_TEST_ARGS) \
+			-- $(TSAN_TEST_FILTER) --test-threads=1; \
+	fi
 
 # Curated rust-runtime Miri command (aliasing / uninit-read / provenance axis).
 #
@@ -1790,15 +1783,19 @@ lint-rust: ## Check: check Rust formatting and run Clippy
 # below, so provisioning a consumer never re-runs the lint gate.
 LINT_GATES += structural-lint
 .NOTPARALLEL: structural-lint structural-lint-bootstrap
-structural-lint: structural-lint-bootstrap-install test-ast-grep-contract ## Check: run the pinned ast-grep rules
+structural-lint: structural-lint-bootstrap-install ## Check: run the pinned ast-grep rules
 	scripts/ast-grep-lint.sh
 
-structural-lint-bootstrap: structural-lint-bootstrap-install test-ast-grep-contract
+structural-lint-bootstrap: structural-lint-bootstrap-install
 
 structural-lint-bootstrap-install:
 	scripts/ast-grep-lint.sh --bootstrap --install-only
 
-test-ast-grep-contract:
+.PHONY: test-ast-grep-rules
+test-ast-grep-rules: structural-lint-bootstrap-install
+	scripts/ast-grep-lint.sh --self-test
+
+test-ast-grep-contract: structural-lint-bootstrap-install
 	bash scripts/tests/test_ast_grep_contract.sh
 
 LINT_GATES += architecture-contracts
@@ -1814,7 +1811,7 @@ test-commit-msg-lint: ## Test: verify commit-message style and public-hygiene li
 
 # These Hew-compiler-free behaviour tests have their own CI result. Source lint
 # still validates the real ABI/symbol inputs; these prove checker failures.
-test-tooling: test-build-harness test-build-version test-cabi-surface test-extern-string-abi test-architecture-contracts test-commit-msg-lint ## Test: verify build tooling and ABI checker behaviour
+test-tooling: test-build-harness test-build-version test-cabi-surface test-extern-string-abi test-architecture-contracts test-commit-msg-lint test-ast-grep-contract test-ast-grep-rules ## Test: verify build tooling and ABI checker behaviour
 
 # Focused behaviour tests for the Hew JUnit transaction, shell discovery,
 # and compiled-Hew report aggregation. None needs a built compiler.
@@ -1854,7 +1851,7 @@ hew-fmt-fidelity: ## Check: prove every .hew source reprints faithfully through 
 
 # Check that std/ and examples/ .hew sources are formatted.
 # Run `find std examples -type f -name "*.hew" -print0 | xargs -0 hew fmt` to fix.
-hew-fmt-check: hew-cli-debug hew-fmt-fidelity
+hew-fmt-check: hew-native hew-fmt-fidelity
 	@echo "==> hew-fmt-check: checking std/ and examples/ .hew sources"
 	@total=$$(find std examples -type f -name "*.hew" | wc -l | tr -d ' '); \
 	bash scripts/lib/corpus-nonempty.sh hew-fmt-check-files "$$total" || exit 1; \
@@ -1965,15 +1962,17 @@ stdlib-errno-gate:
 # auto-discovers version-matched llvm-profdata/llvm-cov from the rust sysroot).
 
 COV_DIR := coverage-out
-COV_TARGET_DIR := $(abspath $(or $(CARGO_LLVM_COV_TARGET_DIR),$(CARGO_TARGET_ROOT)/llvm-cov-target))
+COV_TARGET_DIR = $(abspath $(or $(CARGO_LLVM_COV_TARGET_DIR),$(CARGO_TARGET_ROOT)/llvm-cov-target))
 
 # Nextest isolates process-global runtime tests. Build the shared SDK archives
 # after llvm-cov's clean, beside the instrumented compiler that consumes them.
 # An online merge pool bounds raw-profile storage for thousands of processes.
+ifneq ($(filter coverage,$(MAKECMDGOALS)),)
 coverage: export CARGO_TARGET_DIR := $(COV_TARGET_DIR)
 coverage: export CARGO_LLVM_COV_TARGET_DIR := $(COV_TARGET_DIR)
 coverage: export CARGO_LLVM_COV_BUILD_DIR := $(COV_TARGET_DIR)
 coverage: export HEW_STD := $(CURDIR)/std
+endif
 coverage: export LLVM_PROFILE_FILE_NAME = hew-%4m.profraw
 coverage:
 	cargo llvm-cov clean --workspace
@@ -2005,7 +2004,7 @@ test-extern-string-abi:
 # Python only; no artifacts.
 
 # Generate declaration-owned metadata before projecting the complete C ABI.
-cabi-surface:
+cabi-surface: $(XTASK_PREREQ)
 	$(XTASK) runtime-declarations --write
 	$(PYTHON) scripts/generate-cabi-surface.py --write
 
@@ -2015,7 +2014,7 @@ failure-kinds-check:
 	$(PYTHON) scripts/gen-failure-kinds.py --check
 
 LINT_GATES += cabi-surface-check
-cabi-surface-check:
+cabi-surface-check: $(XTASK_PREREQ)
 	$(XTASK) runtime-declarations --check
 	$(PYTHON) scripts/generate-cabi-surface.py --check
 
@@ -2134,31 +2133,25 @@ uninstall:
 clean: ## Develop: remove generated build and test artifacts
 	rm -rf -- "$(BUILD_DIR)"
 	cargo clean
-	rm -rf -- $(COV_DIR) \
-		"$(CURDIR)/.tmp/compile-out" \
-		"$(CURDIR)/.tmp/tool-tmp"
-	rm -f -- \
-		"$(CURDIR)/.tmp/pkg-import-actual.txt" \
-		"$(CURDIR)/.tmp/scanner-test-input.txt" \
-		"$(CURDIR)/.tmp/stdlib-io-scanner-oracle-input.txt"
+	rm -rf -- "$(COV_DIR)" "$(CURDIR)/.tmp"
 
 
 .PHONY: sandbox-bytecode sandbox-bytecode-check
 LINT_GATES += sandbox-bytecode-check
-sandbox-bytecode: sandbox-vm-deps ## Generate: Rust-owned sandbox instruction types and schema
+sandbox-bytecode: sandbox-vm-deps $(XTASK_PREREQ) ## Generate: Rust-owned sandbox instruction types and schema
 	$(XTASK) sandbox-bytecode --write
 	node hew-sandbox-vm/scaffolding/scripts/generate-bytecode-validator.mjs --write
 
-sandbox-bytecode-check: sandbox-vm-deps ## Check: generated sandbox instruction types and schema
+sandbox-bytecode-check: sandbox-vm-deps $(XTASK_PREREQ) ## Check: generated sandbox instruction types and schema
 	$(XTASK) sandbox-bytecode --check
 	node hew-sandbox-vm/scaffolding/scripts/generate-bytecode-validator.mjs --check
 
 .PHONY: node-protocol node-protocol-check
-node-protocol: ## Generate: checked internal node control bindings and CDDL
+node-protocol: $(XTASK_PREREQ) ## Generate: checked internal node control bindings and CDDL
 	$(XTASK) node-protocol --write
 
 LINT_GATES += node-protocol-check
-node-protocol-check: ## Check: internal node control bindings match checked Hew plans
+node-protocol-check: $(XTASK_PREREQ) ## Check: internal node control bindings match checked Hew plans
 	$(XTASK) node-protocol --check
 
 # Timing experiments are opt-in: wall-clock performance is host dependent.

@@ -130,6 +130,9 @@ jobs:
         with:
           tool: shellcheck@${{ env.SHELLCHECK_VERSION }}
 
+      - name: Provision pinned ast-grep toolchain
+        uses: ./.github/actions/setup-ast-grep
+
       - name: Verify build tooling and checker behaviour
         # Noble ships the LLVM 18 tools in a versioned directory.
         run: >-

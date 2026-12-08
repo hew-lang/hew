@@ -16,7 +16,8 @@
     "cli/"
   ],
   "scripts": {
-    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc --project src/tsconfig.json && node scaffolding/scripts/validate-sandbox-vm.mjs",
+    "build": "tsc --project src/tsconfig.json && node scaffolding/scripts/validate-sandbox-vm.mjs",
+    "clean": "node -e \"for (const p of ['dist', '.tsbuildinfo']) require('node:fs').rmSync(p, { recursive: true, force: true })\"",
     "parity:run": "node dist/interpreter/parity-runner.js",
     "test": "npm run build && node --test test/*.test.mjs",
     "validate": "node scaffolding/scripts/validate-sandbox-vm.mjs"

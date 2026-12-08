@@ -405,6 +405,14 @@ def resolve_expected_failures_path(explicit: Path | None) -> Path:
     xtask adapter so this script keeps no ledger format of its own."""
     if explicit is not None:
         return explicit
+    generated = REPO_ROOT / "scripts" / ".hew-suite-expected-failures.generated.txt"
+    ledger = REPO_ROOT / "tests" / "expected-failures.tsv"
+    if ledger.is_file() and not any(
+        line.strip() and not line.lstrip().startswith("#")
+        for line in ledger.read_text(encoding="utf-8").splitlines()
+    ):
+        generated.write_text("", encoding="utf-8")
+        return generated
     xtask_cmd = _xtask_command()
     try:
         result = subprocess.run(

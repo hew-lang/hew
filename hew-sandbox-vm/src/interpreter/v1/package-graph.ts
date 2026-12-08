@@ -99,10 +99,18 @@ export function validatePackageGraph(pkg: PackageV1): void {
         row.fields.forEach(managedType);
         if (row.release) releaseFields(row.release, row.fields.length);
         break;
-      case "variant":
+      case "variant": {
         width(row.payload_bytes);
-        at(pkg.variants, row.shape, "managed variant shape");
-        row.cases.forEach((fields) => fields.forEach(managedType));
+        const shape = at(pkg.variants, row.shape, "managed variant shape");
+        require(row.cases.length ===
+          shape.cases
+            .length, "managed variant tag count differs from its shape");
+        row.cases.forEach((fields, tag) => {
+          require(fields.length ===
+            shape.cases[tag]!.fields
+              .length, "managed variant payload fields differ from its shape");
+          fields.forEach(managedType);
+        });
         if (row.release) {
           require(row.release.length ===
             row.cases.length, "physical release must describe each variant");
@@ -111,6 +119,7 @@ export function validatePackageGraph(pkg: PackageV1): void {
           );
         }
         break;
+      }
       case "callable":
         row.captures?.forEach(managedType);
         break;

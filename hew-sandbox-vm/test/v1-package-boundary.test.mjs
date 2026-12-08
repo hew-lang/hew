@@ -275,3 +275,41 @@ test("managed aggregate shape identities and field arity validate before executi
     "older managed descriptors can omit aggregate identities",
   );
 });
+
+test("managed variant rows must cover every declared tag and payload field", async () => {
+  const baseline = structuredClone(original);
+  const shape = baseline.variants.length;
+  baseline.variants.push({
+    id: shape,
+    name: "OwnedVariant",
+    cases: [{ name: "Child", fields: ["0"] }],
+  });
+  baseline.managed_types ??= [];
+  const child = baseline.managed_types.length;
+  baseline.managed_types.push({ id: child, kind: "string", slot_bytes: "8" });
+  const row = {
+    id: child + 1,
+    kind: "variant",
+    slot_bytes: "16",
+    shape,
+    indirect: false,
+    payload_bytes: "8",
+    cases: [[child]],
+    release: [[0]],
+  };
+  baseline.managed_types.push(row);
+  assert.equal((await runBytecode(baseline)).result, "ok");
+
+  for (const truncated of [
+    { cases: [], release: [] },
+    { cases: [[]], release: [[]] },
+  ]) {
+    const pkg = structuredClone(baseline);
+    Object.assign(pkg.managed_types[row.id], truncated);
+    const trace = await rejected(pkg);
+    assert.equal(
+      trace.final_state.sandbox_rejections[0].code,
+      "sandbox.package.invalid",
+    );
+  }
+});

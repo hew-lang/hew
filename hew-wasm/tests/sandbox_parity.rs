@@ -1312,6 +1312,31 @@ fn physical_release_order_matches_native() {
 
 #[cfg(unix)]
 #[test]
+fn suspending_aggregate_close_reports_authored_panic() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    let case = ParityCase {
+        test_name: "suspending-close-panic",
+        source_rel: "hew-wasm/tests/fixtures/suspending-close-panic.hew",
+    };
+    let (native, sandbox) =
+        case_outputs_with_inputs(&case, "", hew_compile::SourceSet::in_memory());
+    for output in [&native, &sandbox] {
+        assert_eq!(output.status.code(), Some(1), "{}", describe_output(output));
+        assert!(output.stdout.is_empty(), "{}", describe_output(output));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("UserPanic (212)"), "{stderr}");
+        assert!(stderr.contains("child close panicked"), "{stderr}");
+        assert!(
+            !stderr.contains("ownership was already transferred"),
+            "{stderr}"
+        );
+    }
+    assert_stderr_parity(&case, &native, &sandbox);
+}
+
+#[cfg(unix)]
+#[test]
 fn mailbox_coalesce_key_equality_matches_native() {
     assert_core_acceptance_trace(
         "mailbox-coalesce-key-equality",

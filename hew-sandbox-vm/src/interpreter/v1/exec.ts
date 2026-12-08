@@ -5341,7 +5341,7 @@ class ExecutorV1 {
       (fault) => {
         completed = true;
         done(fault);
-        if (!synchronous)
+        if (!synchronous && act.context.turn!.state !== "ended")
           this.scheduler.enqueue(act.context.id, () => this.runFrame(act));
       },
       act.context.actor,
@@ -10838,10 +10838,15 @@ function applyBinary(
 ): VmValue {
   switch (op) {
     case "Equal":
-      return { kind: "bool", value: scalarEqual(lhs, rhs, ty) };
-    case "NotEqual":
+    case "NotEqual": {
+      // Older v1 packages encoded actor identity as a binary comparison.
+      const equal =
+        lhs.kind === "actor" && rhs.kind === "actor"
+          ? actorIdentical(lhs, rhs)
+          : scalarEqual(lhs, rhs, ty);
       // `fcmp UNE`: unequal, or either operand is NaN.
-      return { kind: "bool", value: !scalarEqual(lhs, rhs, ty) };
+      return { kind: "bool", value: op === "Equal" ? equal : !equal };
+    }
     case "Less":
     case "LessEqual":
     case "Greater":

@@ -173,6 +173,7 @@ impl<'checked> LowerCtx<'checked> {
             variant_constructor_plans: tc_output.variant_constructor_plans.clone(),
             lang_items: tc_output.lang_items.clone(),
             target_arch,
+            pointer_width: tc_output.pointer_width,
             current_impl_self_ty: None,
             current_fn_type_params: HashSet::new(),
             trait_defaults: tc_output.trait_defaults.clone(),

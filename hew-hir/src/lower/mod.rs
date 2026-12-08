@@ -1118,6 +1118,10 @@ struct LowerCtx<'checked> {
     /// constructs that would panic at runtime on unsupported targets
     /// (P0.1-P0.4 fail-closed gates per slepp A222).
     target_arch: TargetArch,
+    /// Language pointer width (`isize`/`usize`) recorded by the type checker.
+    /// Consumed directly from `TypeCheckOutput::pointer_width` so HIR constant
+    /// folding and type-checking cannot disagree.
+    pointer_width: hew_types::PointerWidth,
     /// W3.042 Stage 2 — when lowering bodies of methods that live inside an
     /// `impl ... for <SelfType> { ... }` (or inherent `impl <SelfType>`) block,
     /// `Self` in any annotated `TypeExpr` position must resolve to the

@@ -179,23 +179,24 @@ fn numeric_conversion_bounds_follow_requested_target() {
          fn clamped(n: u64) -> isize { n.saturating_as_isize() }",
     );
     assert!(parsed.errors.is_empty());
-    for (target, signed_max, unsigned_max) in [
+    for (target, width, signed_max, unsigned_max) in [
         (
             hew_hir::TargetArch::Wasm32,
+            hew_types::PointerWidth::Bits32,
             i128::from(i32::MAX),
             i128::from(u32::MAX),
         ),
         (
             hew_hir::TargetArch::X86_64,
+            hew_types::PointerWidth::Bits64,
             i128::from(i64::MAX),
             i128::from(u64::MAX),
         ),
     ] {
         let mut checker = Checker::new(ModuleRegistry::new(vec![]));
-        if target == hew_hir::TargetArch::Wasm32 {
-            checker.enable_wasm_target();
-        }
+        checker.set_pointer_width(width);
         let facts = checker.check_program(&parsed.program);
+        assert_eq!(facts.pointer_width, width);
         assert!(facts.errors.is_empty(), "{:?}", facts.errors);
         let output = lower_program(&parsed.program, &facts, &ResolutionCtx, target);
         assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
@@ -236,4 +237,29 @@ fn numeric_conversion_methods_reject_arguments_at_source_boundary() {
             facts.errors
         );
     }
+}
+
+#[test]
+fn const_folding_uses_checker_pointer_width_not_target_arch() {
+    let parsed = hew_parser::parse("const BIG: usize = 1 << 32;\nfn main() -> usize { BIG }\n");
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let mut checker = Checker::new(ModuleRegistry::new(vec![]));
+    checker.set_pointer_width(hew_types::PointerWidth::Bits64);
+    let facts = checker.check_program(&parsed.program);
+    assert!(facts.errors.is_empty(), "{:?}", facts.errors);
+    assert_eq!(facts.pointer_width, hew_types::PointerWidth::Bits64);
+
+    // Passing TargetArch::Wasm32 must not override the checker-recorded 64-bit
+    // width when folding `const BIG: usize = 1 << 32`.
+    let output = lower_program(
+        &parsed.program,
+        &facts,
+        &ResolutionCtx,
+        hew_hir::TargetArch::Wasm32,
+    );
+    assert!(
+        output.diagnostics.is_empty(),
+        "HIR const folding must honour TypeCheckOutput::pointer_width, got: {:?}",
+        output.diagnostics
+    );
 }

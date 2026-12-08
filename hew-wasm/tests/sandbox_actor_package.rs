@@ -8,7 +8,10 @@ fn semantics(source: &str) -> hew_compile::SessionOutput {
     let state = hew_compile::run_source_frontend(
         source,
         "actor_package.hew",
-        &hew_compile::FrontendOptions::default(),
+        &hew_compile::FrontendOptions {
+            target: hew_compile::SessionTarget::browser(),
+            ..Default::default()
+        },
     );
     let tco = state
         .typecheck_result

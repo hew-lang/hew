@@ -3342,8 +3342,9 @@ impl Checker {
             impl_alias_scopes: self.impl_alias_scopes.clone(),
             current_trait_for_self_projection: self.current_trait_for_self_projection.clone(),
             associated_schema_parameters: self.associated_schema_parameters.clone(),
-            wasm_target: self.wasm_target.clone(),
-            repl_fragment: self.repl_fragment.clone(),
+            wasm_target: self.wasm_target,
+            pointer_width: self.pointer_width,
+            repl_fragment: self.repl_fragment,
             is_stdlib_source: self.is_stdlib_source.clone(),
             in_stdlib_registration: self.in_stdlib_registration.clone(),
             allow_prelude_redeclaration: self.allow_prelude_redeclaration,
@@ -4247,6 +4248,7 @@ impl Checker {
             .map(|declaration| (*declaration, self.call_target_for_callable(*declaration)))
             .collect();
         let mut output = TypeCheckOutput {
+            pointer_width: self.pointer_width,
             file_span_indices: std::sync::Arc::clone(&self.file_span_indices),
             selected_builtin_program: self.selected_builtin_program.clone(),
             canonical_std_modules: self.canonical_std_graph_modules.clone(),
@@ -4545,6 +4547,7 @@ impl Checker {
         )
         .for_new_program();
         let wasm_target = self.wasm_target;
+        let pointer_width = self.pointer_width;
         let repl_fragment = self.repl_fragment;
         let is_stdlib_source = self.is_stdlib_source;
         let consume_receiver_methods = std::mem::take(&mut self.consume_receiver_methods);
@@ -4555,6 +4558,7 @@ impl Checker {
 
         *self = Self::new(module_registry);
         self.wasm_target = wasm_target;
+        self.pointer_width = pointer_width;
         self.repl_fragment = repl_fragment;
         self.is_stdlib_source = is_stdlib_source;
         self.has_checked_program = true;

@@ -320,25 +320,26 @@ git log --oneline -5  # confirm expected HEAD
 > release record.
 
 ```bash
-# Set the intended version in the root [workspace.package], if needed.
-$EDITOR Cargo.toml
+# Bump the workspace version, every tracked Cargo lockfile, hew-sandbox-vm
+# metadata/tests, THIRD-PARTY-LICENSES, docs/syntax-data.json and generated
+# editor/baseline files together (leave CARGO_BUILD_TARGET unset so xtask-tool
+# builds for the host target).
+scripts/bump-version.sh X.Y.Z
 
 # Keep a fresh [Unreleased] heading and stamp its completed entries under the
 # dated [X.Y.Z] heading. Create docs/releases/vX.Y.Z.md at the same time.
 $EDITOR CHANGELOG.md
 $EDITOR docs/releases/vX.Y.Z.md
 
-# Update and verify every committed lockfile through Cargo.
-cargo check --workspace
-cargo check --workspace --locked
-cargo update --manifest-path hew-parser/fuzz/Cargo.toml \
-  -p hew-parser --precise X.Y.Z --offline
-
-# Confirm the identity that all later commands derive.
+# Confirm the identity and local release checks before committing.
 release_tag="$(scripts/release-identity.sh)"
+cargo check --workspace --locked
+make baselines-check
+make release-checks
+make lint
 
-git add Cargo.toml Cargo.lock hew-parser/fuzz/Cargo.lock docs/syntax-data.json \
-  CHANGELOG.md "docs/releases/${release_tag}.md"
+git status --short  # confirm only expected version, baseline and doc files changed
+git add -A          # or stage the exact updated files (never git add -f)
 git commit -m "chore(release): prepare ${release_tag}"
 ```
 
@@ -367,13 +368,15 @@ and the docs site, publishing nothing), so tag-time packaging fails here
 rather than on the tag. `.github/workflows/release-gate.yml` checks the
 release identity and `make release-checks`, then runs:
 
-| Platform       | Build scope                    | Test scope                                                   |
-| -------------- | ------------------------------ | ------------------------------------------------------------ |
-| Linux x86_64   | hew-cli, hew-lib, WASM runtime | Rust workspace, codegen E2E (native + WASM)                  |
-| Linux aarch64  | hew-cli, hew-lib, WASM runtime | Rust workspace, codegen E2E (native + WASM)                  |
-| macOS arm64    | hew-cli, hew-lib               | Rust workspace, codegen E2E (native)                         |
-| Windows x86_64 | hew-cli, hew-lib               | Rust workspace + C-ABI + executable release-library consumer |
-| FreeBSD x86_64 | hew-cli, hew-lib               | Rust workspace + C-ABI + executable release-library consumer |
+| Target / job    | Build scope                       | Test scope                                                        |
+| --------------- | --------------------------------- | ----------------------------------------------------------------- |
+| Linux x86_64    | hew-cli, hew-lib, WASM runtime    | Rust workspace, codegen E2E (native + WASM), release-lib consumer |
+| Linux aarch64   | hew-cli, hew-lib, WASM runtime    | Rust workspace, codegen E2E (native + WASM), release-lib consumer |
+| macOS arm64     | hew-cli, hew-lib                  | Rust workspace, codegen E2E (native), release-lib consumer        |
+| Windows x86_64  | hew-cli, hew-lib                  | Rust workspace + C-ABI + executable release-library consumer      |
+| FreeBSD x86_64  | hew-cli, hew-lib                  | Rust workspace + C-ABI + executable release-library consumer      |
+| FreeBSD aarch64 | hew-cli, hew-lib (`release-lib`)  | Emulated compile+run smoke test                                   |
+| Sanitizers      | Rust runtime (ASan, Linux x86_64) | `make asan` (runs under `platforms=all`)                          |
 
 Ordinary toolchains carry one executable, with language-server and Observe entry
 points at `hew lsp` and `hew observe`. The experimental Linux x86_64 live SDK

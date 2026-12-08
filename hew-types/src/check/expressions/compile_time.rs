@@ -132,7 +132,7 @@ impl Checker {
             let shape = crate::data_plan::property_shape(
                 &ty,
                 &plans.plans,
-                self.pointer_width(),
+                self.pointer_width,
                 |()| None,
                 |()| None,
             )

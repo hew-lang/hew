@@ -46,7 +46,7 @@ pub(super) fn emit(
         .tco
         .as_ref()
         .ok_or_else(|| fail("C export requires a type-checked program"))?;
-    let session = hew_compile::Session::from_frontend_options(frontend.target.clone(), &frontend);
+    let session = hew_compile::Session::from_frontend_options(&frontend);
     let (semantic, declarations) = session
         .lower_host_program(&state.program, checked, &source_names)
         .map_err(|error| fail(&error.to_string()))?;

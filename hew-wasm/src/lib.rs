@@ -648,19 +648,16 @@ struct AnalyzedSource {
     semantic_diagnostics: Vec<WasmDiagnostic>,
 }
 
-/// Run the shared semantic boundary with the browser target and render errors.
+/// Run the shared semantic boundary and render errors.
 /// Root selection matches native compilation; bytecode execution is a separate
 /// consumer and does not replace semantic verification.
 fn collect_semantic_diagnostics(
+    session: &hew_compile::Session,
     sources: &hew_compile::SourceSnapshot,
     program: &hew_parser::ast::Program,
     analysis: hew_hir::HirAnalysis<'_>,
     tco: &hew_types::TypeCheckOutput,
 ) -> Vec<WasmDiagnostic> {
-    let session = hew_compile::Session::new(
-        hew_compile::SessionTarget::browser(),
-        hew_compile::DiagnosticPolicy::default(),
-    );
     let result = hew_compile::Session::source_roots(program, tco)
         .and_then(|roots| session.lower_analyzed_hir(analysis, tco, &roots));
     match result {
@@ -728,12 +725,6 @@ fn parse_and_type_check_with_inputs(
         // Run HIR lowering after type-checking so that checker-boundary
         // violations (e.g. closure captures without materialized metadata)
         // are caught and reported rather than silently accepted.
-        //
-        // WHY X86_64: the browser checker is analysis-only and must NOT apply
-        // wasm32 target restrictions (actors and machines run fine in the
-        // sandbox VM, which has its own coroutine scheduler). Using X86_64
-        // lets actors/machines pass HIR lowering while still catching
-        // CheckerBoundaryViolation diagnostics that arise regardless of target.
         let mut semantic_diagnostics = driver_diagnostics;
         // A program the parser recovered was checked for its facts alone.
         let parse_recovered = parse_result
@@ -741,11 +732,12 @@ fn parse_and_type_check_with_inputs(
             .iter()
             .any(|error| error.severity == hew_parser::Severity::Error);
         let hir_diagnostics = if tco.errors.is_empty() && !parse_recovered {
+            let session = hew_compile::Session::from_frontend_options(&options);
             let lower_output = hew_hir::lower_program(
                 &parse_result.program,
                 &tco,
                 &hew_hir::ResolutionCtx,
-                hew_hir::TargetArch::X86_64,
+                session.target.hir_arch,
             );
             // Run the HIR verifier to catch Unsupported placeholders and other
             // structural invariant violations that lower_program may not diagnose
@@ -767,6 +759,7 @@ fn parse_and_type_check_with_inputs(
             // that is mid-edit and already erroring.
             if diags.is_empty() {
                 semantic_diagnostics.extend(collect_semantic_diagnostics(
+                    &session,
                     &sources,
                     &parse_result.program,
                     analysis,

@@ -132,8 +132,7 @@ impl Authoring {
                 ..Default::default()
             },
         );
-        let compiler =
-            hew_compile::Session::from_frontend_options(options.target.clone(), &options);
+        let compiler = hew_compile::Session::from_frontend_options(&options);
         let target = target.linker_triple();
         let timeout = crate::util::parse_timeout(&args.timeout)?;
         Ok(Self {

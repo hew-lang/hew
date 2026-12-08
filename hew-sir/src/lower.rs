@@ -688,6 +688,7 @@ enum CallableState {
 struct InstanceService<'a> {
     module: &'a HirModule,
     callable_facts: callable_facts::CallableFacts<'a>,
+    pointer_width: hew_types::PointerWidth,
     /// The checker's §6.2 rows. The lowering reads a decided class out of this
     /// rather than recomputing one, and projects the rows its own bodies
     /// mention onto the module it produces.

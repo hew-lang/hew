@@ -73,7 +73,7 @@ fn build_renderer(module_name: &str, source_path: &str, exports: &[(&str, &str)]
     // Resolve against this source tree, never an installed SDK. Cargo rebuilds
     // the compiler dependencies; the frontend records exact source inputs.
     let frontend = hew_compile::FrontendOptions {
-        target: target.clone(),
+        target,
         module_search_paths: Some(vec![root.to_path_buf()]),
         ..Default::default()
     };
@@ -87,7 +87,7 @@ fn build_renderer(module_name: &str, source_path: &str, exports: &[(&str, &str)]
         }
     }
     let checked = state.typecheck_result.tco.as_ref().unwrap();
-    let session = hew_compile::Session::from_frontend_options(target, &frontend);
+    let session = hew_compile::Session::from_frontend_options(&frontend);
     let names: Vec<_> = exports.iter().map(|(name, _)| *name).collect();
     let (semantic, declarations) = session
         .lower_host_program(&state.program, checked, &names)

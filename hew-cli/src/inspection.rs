@@ -53,7 +53,7 @@ pub(crate) fn run(args: &CompileArgs) -> i32 {
         print_dump(&hew_types::dump::dump_defs(&checked.defs), json);
         return 0;
     }
-    let session = hew_compile::Session::from_frontend_options(options.target.clone(), &options);
+    let session = hew_compile::Session::from_frontend_options(&options);
     let module = match session.lower_hir_program(&state.program, checked) {
         Ok(module) => module,
         Err(error) => {

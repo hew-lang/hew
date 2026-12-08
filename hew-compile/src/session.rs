@@ -144,9 +144,9 @@ impl Session {
     }
 
     #[must_use]
-    pub fn from_frontend_options(target: SessionTarget, options: &FrontendOptions) -> Self {
+    pub fn from_frontend_options(options: &FrontendOptions) -> Self {
         Self::new(
-            target,
+            options.target.clone(),
             DiagnosticPolicy {
                 warnings_as_errors: options.warnings_as_errors,
                 lint_levels: options.lint_levels.clone(),
@@ -821,6 +821,18 @@ mod session_completion_tests {
     }
 
     #[test]
+    fn session_from_frontend_options_keeps_the_configured_target() {
+        let options = FrontendOptions {
+            target: SessionTarget::for_codegen(hew_hir::TargetArch::Wasm32, "wasm32-wasip1"),
+            ..Default::default()
+        };
+        assert_eq!(
+            Session::from_frontend_options(&options).target,
+            options.target
+        );
+    }
+
+    #[test]
     fn frontend_usize_literal_range_follows_session_target_width() {
         let over_u32_source = "const BIG: usize = 4294967296;\nfn main() -> usize { BIG }\n";
 
@@ -841,9 +853,8 @@ mod session_completion_tests {
             .and_then(|res| res.tco.as_ref())
             .expect("browser typecheck output");
         assert_eq!(browser_tco.pointer_width, hew_types::PointerWidth::Bits64);
-        let browser_hir =
-            Session::from_frontend_options(browser_options.target.clone(), &browser_options)
-                .lower_hir_program(&browser_state.program, browser_tco);
+        let browser_hir = Session::from_frontend_options(&browser_options)
+            .lower_hir_program(&browser_state.program, browser_tco);
         assert!(
             browser_hir.is_ok(),
             "browser HIR lowering must fold 64-bit usize const cleanly: {browser_hir:?}"
@@ -880,9 +891,8 @@ mod session_completion_tests {
             .and_then(|res| res.tco.as_ref())
             .expect("wasm32 max typecheck output");
         assert_eq!(wasm32_ok_tco.pointer_width, hew_types::PointerWidth::Bits32);
-        let wasm32_hir =
-            Session::from_frontend_options(wasm32_options.target.clone(), &wasm32_options)
-                .lower_hir_program(&wasm32_ok.program, wasm32_ok_tco);
+        let wasm32_hir = Session::from_frontend_options(&wasm32_options)
+            .lower_hir_program(&wasm32_ok.program, wasm32_ok_tco);
         assert!(
             wasm32_hir.is_ok(),
             "wasm32 HIR lowering must fold 32-bit usize const cleanly: {wasm32_hir:?}"

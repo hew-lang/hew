@@ -9,7 +9,7 @@ use crate::manifest::{load_dependencies, load_lockfile, load_package_name};
 use crate::module_loader::canonical_direct_stdlib_module_for_source;
 use crate::{
     check_file, check_file_with_state, run_file_frontend_to_typecheck, FrontendDiagnosticKind,
-    FrontendOptions, Session, SessionTarget,
+    FrontendOptions, Session,
 };
 
 #[test]
@@ -767,7 +767,7 @@ fn given_std_roots_are_the_canonical_std() {
             "the given std's {module:?} is canonical"
         );
     }
-    Session::from_frontend_options(SessionTarget::native(), &options)
+    Session::from_frontend_options(&options)
         .lower_program(&state.program, tco)
         .expect("the program lowers against the given std");
 }

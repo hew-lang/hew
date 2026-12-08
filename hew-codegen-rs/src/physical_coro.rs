@@ -8,6 +8,7 @@ use inkwell::intrinsics::Intrinsic;
 use inkwell::llvm_sys::{core::LLVMBuildCall2, prelude::LLVMValueRef};
 use inkwell::types::AsTypeRef;
 use inkwell::values::{AsValueRef, BasicValue, CallSiteValue};
+use runtime_abi::{coro_invocation, managed_frame, managed_frame_operation, managed_frame_slot};
 use std::cell::Cell;
 
 /// What a turn parked at a suspension waits on, as the reports name it.
@@ -42,15 +43,10 @@ pub(super) struct Frame<'ctx> {
     managed_operation: Cell<Option<(PointerValue<'ctx>, PointerValue<'ctx>)>>,
     shared_actor_call: Cell<Option<PointerValue<'ctx>>>,
     managed_frame_type: inkwell::types::StructType<'ctx>,
+    managed_frame_slot_type: inkwell::types::StructType<'ctx>,
+    managed_frame_operation_type: inkwell::types::StructType<'ctx>,
+    invocation_type: inkwell::types::StructType<'ctx>,
 }
-
-const _: () = {
-    assert!(std::mem::offset_of!(hew_runtime::cont::CoroFramePrefix, resume) == 0);
-    assert!(
-        std::mem::offset_of!(hew_runtime::cont::CoroFramePrefix, destroy)
-            == std::mem::size_of::<*const ()>()
-    );
-};
 
 fn intrinsic<'ctx>(
     module: &Module<'ctx>,
@@ -163,36 +159,22 @@ pub(super) fn emit_lifetime_end<'ctx>(
     Ok(())
 }
 
-fn invocation_type(ctx: &Context) -> inkwell::types::StructType<'_> {
-    // The exact HewCoroInvocation fields; LLVM applies the target's C padding
-    // and alignment rather than importing the host's size.
-    ctx.struct_type(
-        &[
-            ctx.ptr_type(AddressSpace::default()).into(),
-            ctx.i32_type().into(),
-            ctx.i32_type().into(),
-            ctx.i32_type().into(),
-            ctx.i32_type().into(),
-            ctx.i8_type().into(),
-            ctx.i8_type().into(),
-            ctx.i8_type().into(),
-            ctx.ptr_type(AddressSpace::default()).into(),
-        ],
-        false,
-    )
-}
-
 /// Publish or retire an invocation's managed root view in its ABI record.
 /// The executing invocation owns this field; providers read it only while
 /// execution is frozen.
 fn bind_managed_frame<'ctx>(
-    ctx: &'ctx Context,
+    invocation: inkwell::types::StructType<'ctx>,
     builder: &Builder<'ctx>,
     state: PointerValue<'ctx>,
     view: PointerValue<'ctx>,
 ) -> CodegenResult<()> {
     let field = builder
-        .build_struct_gep(invocation_type(ctx), state, 8, "invocation.managed.frame")
+        .build_struct_gep(
+            invocation,
+            state,
+            coro_invocation::MANAGED_FRAME,
+            "invocation.managed.frame",
+        )
         .llvm_ctx("address invocation root view")?;
     builder
         .build_store(field, view)
@@ -205,18 +187,29 @@ fn bind_managed_frame<'ctx>(
 /// public status from pending to its terminal value once.
 pub(super) fn publish_outcome<'ctx>(
     ctx: &'ctx Context,
+    module: &Module<'ctx>,
     builder: &Builder<'ctx>,
     state: PointerValue<'ctx>,
     status: IntValue<'ctx>,
 ) -> CodegenResult<()> {
     use hew_runtime::coro_state::CoroStatus;
-    let record = invocation_type(ctx);
+    let record = coro_invocation::RECORD.llvm_type(ctx, &runtime_abi::module_target_data(module));
     let i32_ty = ctx.i32_type();
     let public = builder
-        .build_struct_gep(record, state, 1, "invocation.status.slot")
+        .build_struct_gep(
+            record,
+            state,
+            coro_invocation::STATUS,
+            "invocation.status.slot",
+        )
         .llvm_ctx("address invocation status")?;
     let private = builder
-        .build_struct_gep(record, state, 2, "invocation.private.slot")
+        .build_struct_gep(
+            record,
+            state,
+            coro_invocation::PRIVATE_STATUS,
+            "invocation.private.slot",
+        )
         .llvm_ctx("address invocation private status")?;
     let current = builder
         .build_load(i32_ty, public, "invocation.status")
@@ -311,12 +304,22 @@ pub(super) fn release_invocation<'ctx>(
     builder: &Builder<'ctx>,
     state: PointerValue<'ctx>,
 ) -> CodegenResult<()> {
-    let record = invocation_type(ctx);
+    let record = coro_invocation::RECORD.llvm_type(ctx, &runtime_abi::module_target_data(module));
     let depth_slot = builder
-        .build_struct_gep(record, state, 4, "invocation.depth.slot")
+        .build_struct_gep(
+            record,
+            state,
+            coro_invocation::LEXICAL_DEPTH,
+            "invocation.depth.slot",
+        )
         .llvm_ctx("address invocation scope depth")?;
     let flags_slot = builder
-        .build_struct_gep(record, state, 5, "invocation.flags.slot")
+        .build_struct_gep(
+            record,
+            state,
+            coro_invocation::FLAGS,
+            "invocation.flags.slot",
+        )
         .llvm_ctx("address invocation ownership flags")?;
     let depth = builder
         .build_load(ctx.i32_type(), depth_slot, "invocation.depth")
@@ -371,15 +374,20 @@ pub(super) fn release_invocation<'ctx>(
 /// destruction, the private result needs only a relaxed load.
 pub(super) fn invocation_outcome<'ctx>(
     ctx: &'ctx Context,
+    module: &Module<'ctx>,
     builder: &Builder<'ctx>,
     state: PointerValue<'ctx>,
     private: bool,
 ) -> CodegenResult<IntValue<'ctx>> {
     let field = builder
         .build_struct_gep(
-            invocation_type(ctx),
+            coro_invocation::RECORD.llvm_type(ctx, &runtime_abi::module_target_data(module)),
             state,
-            if private { 2 } else { 1 },
+            if private {
+                coro_invocation::PRIVATE_STATUS
+            } else {
+                coro_invocation::STATUS
+            },
             "call.outcome.slot",
         )
         .llvm_ctx("address invocation outcome")?;
@@ -614,7 +622,10 @@ pub(super) fn begin<'ctx>(
         managed_view: Cell::new(None),
         managed_operation: Cell::new(None),
         shared_actor_call: Cell::new(None),
-        managed_frame_type: managed_frame_type(ctx, target_data),
+        managed_frame_type: managed_frame::RECORD.llvm_type(ctx, target_data),
+        managed_frame_slot_type: managed_frame_slot::RECORD.llvm_type(ctx, target_data),
+        managed_frame_operation_type: managed_frame_operation::RECORD.llvm_type(ctx, target_data),
+        invocation_type: coro_invocation::RECORD.llvm_type(ctx, target_data),
     })
 }
 
@@ -677,19 +688,29 @@ impl<'ctx> Frame<'ctx> {
             .llvm_ctx("retain the authored close execution root")?;
         let view = self.storage(ctx, view_ty.into(), "close.completion.view")?;
         let row = builder
-            .build_insert_value(view_ty.const_zero(), child, 2, "close.execution.view")
+            .build_insert_value(
+                view_ty.const_zero(),
+                child,
+                managed_frame::CHILD,
+                "close.execution.view",
+            )
             .llvm_ctx("link completion to authored cleanup execution")?;
         builder
             .build_store(view, row.into_struct_value())
             .llvm_ctx("initialize the completion invocation view")?;
-        bind_managed_frame(ctx, builder, self.completion_state, view)?;
+        bind_managed_frame(self.invocation_type, builder, self.completion_state, view)?;
         let finish = ctx.create_builder();
         finish.position_before(
             &self.finish.get_terminator().ok_or_else(|| {
                 CodegenError::FailClosed("cleanup finish lacks its branch".into())
             })?,
         );
-        bind_managed_frame(ctx, &finish, self.completion_state, pointer.const_null())?;
+        bind_managed_frame(
+            self.invocation_type,
+            &finish,
+            self.completion_state,
+            pointer.const_null(),
+        )?;
         let free = get_or_declare_external(
             module,
             "hew_coro_state_free",
@@ -707,7 +728,7 @@ impl<'ctx> Frame<'ctx> {
         builder: &Builder<'ctx>,
         roots: &[(PointerValue<'ctx>, PointerValue<'ctx>, PointerValue<'ctx>)],
     ) -> CodegenResult<()> {
-        let row_ty = managed_frame_slot_type(ctx);
+        let row_ty = self.managed_frame_slot_type;
         if roots.is_empty() {
             return Ok(());
         }
@@ -729,14 +750,13 @@ impl<'ctx> Frame<'ctx> {
                 )
             }
             .llvm_ctx("address a live frame root")?;
-            for (index, entry) in [layout, slot, flag].into_iter().enumerate() {
+            for (index, entry) in [
+                (managed_frame_slot::LAYOUT, layout),
+                (managed_frame_slot::SLOT, slot),
+                (managed_frame_slot::INITIALIZED, flag),
+            ] {
                 let field = builder
-                    .build_struct_gep(
-                        row_ty,
-                        row,
-                        u32::try_from(index).expect("three root fields"),
-                        "managed.frame.field",
-                    )
+                    .build_struct_gep(row_ty, row, index, "managed.frame.field")
                     .llvm_ctx("address typed root metadata")?;
                 builder
                     .build_store(field, entry)
@@ -745,12 +765,20 @@ impl<'ctx> Frame<'ctx> {
         }
         let view = self.root_view(ctx)?;
         let view_ty = self.managed_frame_type;
-        let size = view_ty.get_field_type_at_index(1).unwrap().into_int_type();
-        let fields: [BasicValueEnum<'ctx>; 2] =
-            [table.into(), size.const_int(u64::from(count), false).into()];
-        for (index, value) in fields.into_iter().enumerate() {
+        let size = view_ty
+            .get_field_type_at_index(managed_frame::COUNT)
+            .unwrap()
+            .into_int_type();
+        let fields: [(u32, BasicValueEnum<'ctx>); 2] = [
+            (managed_frame::SLOTS, table.into()),
+            (
+                managed_frame::COUNT,
+                size.const_int(u64::from(count), false).into(),
+            ),
+        ];
+        for (index, value) in fields {
             let field = builder
-                .build_struct_gep(view_ty, view, index as u32, "managed.frame.field")
+                .build_struct_gep(view_ty, view, index, "managed.frame.field")
                 .llvm_ctx("address managed slot table")?;
             builder
                 .build_store(field, value)
@@ -776,7 +804,7 @@ impl<'ctx> Frame<'ctx> {
         builder
             .build_store(view, self.managed_frame_type.const_zero())
             .llvm_ctx("initialize managed roots")?;
-        bind_managed_frame(ctx, &builder, self.state, view)?;
+        bind_managed_frame(self.invocation_type, &builder, self.state, view)?;
         builder.position_before(
             &self
                 .finish
@@ -784,7 +812,7 @@ impl<'ctx> Frame<'ctx> {
                 .expect("nonempty coroutine finish"),
         );
         bind_managed_frame(
-            ctx,
+            self.invocation_type,
             &builder,
             self.state,
             ctx.ptr_type(AddressSpace::default()).const_null(),
@@ -823,15 +851,25 @@ impl<'ctx> Frame<'ctx> {
             return Ok(operation);
         }
         let pointer = ctx.ptr_type(AddressSpace::default());
-        let row = managed_frame_operation_type(ctx);
+        let row = self.managed_frame_operation_type;
         let metadata = self.storage(ctx, row.into(), "managed.operation")?;
         let owner = self.storage(ctx, pointer.into(), "managed.operation.owner")?;
         let builder = self.ramp_builder(ctx);
         let layout = builder
-            .build_struct_gep(row, metadata, 0, "managed.operation.layout")
+            .build_struct_gep(
+                row,
+                metadata,
+                managed_frame_operation::LAYOUT,
+                "managed.operation.layout",
+            )
             .llvm_ctx("address active operation descriptor")?;
         let slot = builder
-            .build_struct_gep(row, metadata, 1, "managed.operation.slot")
+            .build_struct_gep(
+                row,
+                metadata,
+                managed_frame_operation::SLOT,
+                "managed.operation.slot",
+            )
             .llvm_ctx("address active operation owner")?;
         builder
             .build_store(layout, pointer.const_null())
@@ -843,7 +881,7 @@ impl<'ctx> Frame<'ctx> {
             .build_store(owner, pointer.const_null())
             .llvm_ctx("initialize protocol owner")?;
         let result = (metadata, owner);
-        self.bind_protocol_root(ctx, 3, metadata)?;
+        self.bind_protocol_root(ctx, managed_frame::OPERATION, metadata)?;
         self.managed_operation.set(Some(result));
         Ok(result)
     }
@@ -856,12 +894,22 @@ impl<'ctx> Frame<'ctx> {
         owner: PointerValue<'ctx>,
     ) -> CodegenResult<()> {
         let (metadata, slot) = self.operation_storage(ctx)?;
-        let row = managed_frame_operation_type(ctx);
+        let row = self.managed_frame_operation_type;
         let field = builder
-            .build_struct_gep(row, metadata, 0, "managed.operation.layout")
+            .build_struct_gep(
+                row,
+                metadata,
+                managed_frame_operation::LAYOUT,
+                "managed.operation.layout",
+            )
             .llvm_ctx("address active protocol descriptor")?;
         let address = builder
-            .build_struct_gep(row, metadata, 1, "managed.operation.slot")
+            .build_struct_gep(
+                row,
+                metadata,
+                managed_frame_operation::SLOT,
+                "managed.operation.slot",
+            )
             .llvm_ctx("address active protocol slot")?;
         builder
             .build_store(slot, owner)
@@ -891,7 +939,7 @@ impl<'ctx> Frame<'ctx> {
         if let Some(storage) = self.child_invocation.get() {
             return Ok(storage);
         }
-        let storage = self.storage(ctx, invocation_type(ctx).into(), "call.child.invocation")?;
+        let storage = self.storage(ctx, self.invocation_type.into(), "call.child.invocation")?;
         self.child_invocation.set(Some(storage));
         Ok(storage)
     }
@@ -905,7 +953,7 @@ impl<'ctx> Frame<'ctx> {
         builder: &Builder<'ctx>,
     ) -> CodegenResult<PointerValue<'ctx>> {
         let storage = self.child_invocation_storage(ctx)?;
-        let record = invocation_type(ctx);
+        let record = self.invocation_type;
         let parent_field = |index: u32, ty: BasicTypeEnum<'ctx>, name: &str| {
             let field = builder
                 .build_struct_gep(record, self.state, index, name)
@@ -915,35 +963,46 @@ impl<'ctx> Frame<'ctx> {
                 .llvm_ctx("read parent invocation field")
         };
         let context = parent_field(
-            0,
+            coro_invocation::CONTEXT,
             ctx.ptr_type(AddressSpace::default()).into(),
             "parent.context",
         )?;
-        let suppression = parent_field(3, ctx.i32_type().into(), "parent.poll.suppression")?;
+        let suppression = parent_field(
+            coro_invocation::POLL_SUPPRESSION,
+            ctx.i32_type().into(),
+            "parent.poll.suppression",
+        )?;
         let i32_ty = ctx.i32_type();
         let i8_ty = ctx.i8_type();
-        let fields: [BasicValueEnum<'ctx>; 9] = [
-            context,
-            i32_ty
-                .const_int(hew_runtime::coro_state::CoroStatus::Pending as u64, false)
-                .into(),
+        let fields: [(u32, BasicValueEnum<'ctx>); 9] = [
+            (coro_invocation::CONTEXT, context),
+            (
+                coro_invocation::STATUS,
+                i32_ty
+                    .const_int(hew_runtime::coro_state::CoroStatus::Pending as u64, false)
+                    .into(),
+            ),
             // A private status of one is "not yet completed".
-            i32_ty.const_int(1, false).into(),
-            suppression,
-            i32_ty.const_zero().into(),
-            i8_ty.const_zero().into(),
-            i8_ty.const_zero().into(),
-            i8_ty.const_zero().into(),
-            ctx.ptr_type(AddressSpace::default()).const_null().into(),
+            (
+                coro_invocation::PRIVATE_STATUS,
+                i32_ty.const_int(1, false).into(),
+            ),
+            (coro_invocation::POLL_SUPPRESSION, suppression),
+            (coro_invocation::LEXICAL_DEPTH, i32_ty.const_zero().into()),
+            (coro_invocation::FLAGS, i8_ty.const_zero().into()),
+            (coro_invocation::CLEANUP_FAULT, i8_ty.const_zero().into()),
+            (
+                coro_invocation::CLEANUP_ABANDON_IO,
+                i8_ty.const_zero().into(),
+            ),
+            (
+                coro_invocation::MANAGED_FRAME,
+                ctx.ptr_type(AddressSpace::default()).const_null().into(),
+            ),
         ];
-        for (index, value) in fields.into_iter().enumerate() {
+        for (index, value) in fields {
             let field = builder
-                .build_struct_gep(
-                    record,
-                    storage,
-                    u32::try_from(index).expect("nine invocation fields"),
-                    "child.invocation.field",
-                )
+                .build_struct_gep(record, storage, index, "child.invocation.field")
                 .llvm_ctx("address child invocation field")?;
             builder
                 .build_store(field, value)
@@ -988,7 +1047,7 @@ impl<'ctx> Frame<'ctx> {
         builder
             .build_store(slots.0, pointer.const_null())
             .llvm_ctx("initialize child root view")?;
-        self.bind_protocol_root(ctx, 2, slots.0)?;
+        self.bind_protocol_root(ctx, managed_frame::CHILD, slots.0)?;
         self.child.set(Some(slots));
         Ok(slots)
     }
@@ -1154,34 +1213,15 @@ pub(super) fn handle_operation<'ctx>(
     Ok(())
 }
 
-fn managed_frame_slot_type(ctx: &Context) -> inkwell::types::StructType<'_> {
-    let pointer = ctx.ptr_type(AddressSpace::default());
-    ctx.struct_type(&[pointer.into(); 3], false)
-}
-
-fn managed_frame_operation_type(ctx: &Context) -> inkwell::types::StructType<'_> {
-    let pointer = ctx.ptr_type(AddressSpace::default());
-    ctx.struct_type(&[pointer.into(); 2], false)
-}
-
-fn managed_frame_type<'ctx>(
-    ctx: &'ctx Context,
-    target_data: &TargetData,
-) -> inkwell::types::StructType<'ctx> {
-    let pointer = ctx.ptr_type(AddressSpace::default());
-    let size = ctx.ptr_sized_int_type(target_data, None);
-    ctx.struct_type(
-        &[pointer.into(), size.into(), pointer.into(), pointer.into()],
-        false,
-    )
-}
-
 #[cfg(test)]
 mod abi_tests {
     use super::super::{c_mirror_mismatch, field_size, host_target_data};
     use super::*;
     use hew_cabi::coro::HewCoroInvocation;
     use hew_cabi::managed::{HewManagedFrame, HewManagedFrameOperation, HewManagedFrameSlot};
+    use runtime_abi::{
+        coro_invocation, managed_frame, managed_frame_operation, managed_frame_slot,
+    };
     use std::mem::{align_of, offset_of, size_of};
 
     #[test]
@@ -1225,7 +1265,7 @@ mod abi_tests {
             ),
         ];
         let ctx = Context::create();
-        let record = invocation_type(&ctx);
+        let record = coro_invocation::RECORD.llvm_type(&ctx, &host_target_data());
         let mismatch = |mirror| {
             c_mirror_mismatch(
                 mirror,
@@ -1244,7 +1284,7 @@ mod abi_tests {
     fn managed_frame_matches_the_cabi_layout() {
         let ctx = Context::create();
         let target = host_target_data();
-        let mirror = managed_frame_type(&ctx, &target);
+        let mirror = managed_frame::RECORD.llvm_type(&ctx, &target);
         let fields = [
             (
                 offset_of!(HewManagedFrame, slots),
@@ -1285,7 +1325,7 @@ mod abi_tests {
     #[test]
     fn managed_frame_slot_matches_the_cabi_layout() {
         let ctx = Context::create();
-        let mirror = managed_frame_slot_type(&ctx);
+        let mirror = managed_frame_slot::RECORD.llvm_type(&ctx, &host_target_data());
         let fields = [
             (
                 offset_of!(HewManagedFrameSlot, layout),
@@ -1322,7 +1362,7 @@ mod abi_tests {
     #[test]
     fn managed_frame_operation_matches_the_cabi_layout() {
         let ctx = Context::create();
-        let mirror = managed_frame_operation_type(&ctx);
+        let mirror = managed_frame_operation::RECORD.llvm_type(&ctx, &host_target_data());
         let fields = [
             (
                 offset_of!(HewManagedFrameOperation, layout),

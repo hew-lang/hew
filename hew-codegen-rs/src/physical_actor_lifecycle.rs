@@ -2,19 +2,9 @@
 
 use super::*;
 
-fn native_crash_context_type(ctx: &Context) -> StructType<'_> {
-    let ptr = ctx.ptr_type(AddressSpace::default());
-    ctx.struct_type(
-        &[
-            ptr.into(),
-            ctx.i32_type().into(),
-            ctx.i64_type().into(),
-            ctx.i32_type().into(),
-            ptr.into(),
-        ],
-        false,
-    )
-}
+use super::runtime_abi::{
+    down_message, exit_message, location, native_crash_context, node_id, notification_target,
+};
 
 pub(super) const CRASH_KIND_ROLE_MAPPING: &[(i32, hew_mir::RuntimeVariantRole)] = &[
     (
@@ -141,41 +131,6 @@ pub(super) fn map_runtime_enum_tag<'ctx>(
 }
 
 impl<'ctx> ModuleEmitter<'ctx, '_> {
-    fn lifecycle_word(
-        &self,
-        builder: &Builder<'ctx>,
-        data: PointerValue<'ctx>,
-        offset: usize,
-        bits: u32,
-    ) -> CodegenResult<IntValue<'ctx>> {
-        // SAFETY: the caller validates the complete fixed-width runtime payload.
-        let field = unsafe {
-            builder.build_gep(
-                self.ctx.i8_type(),
-                data,
-                &[self.ctx.i64_type().const_int(offset as u64, false)],
-                "note.runtime.field",
-            )
-        }
-        .llvm_ctx("address runtime notification field")?;
-        Ok(builder
-            .build_load(
-                match bits {
-                    32 => self.ctx.i32_type(),
-                    64 => self.ctx.i64_type(),
-                    _ => {
-                        return Err(CodegenError::FailClosed(
-                            "invalid notification word width".into(),
-                        ))
-                    }
-                },
-                field,
-                "note.runtime.value",
-            )
-            .llvm_ctx("load runtime notification field")?
-            .into_int_value())
-    }
-
     fn lifecycle_variant_layout(
         &self,
         builtin: hew_types::BuiltinType,
@@ -284,12 +239,10 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         function: FunctionValue<'ctx>,
         data: PointerValue<'ctx>,
         target: PointerValue<'ctx>,
-        base: usize,
     ) -> CodegenResult<()> {
         use hew_mir::RuntimeVariantRole as Role;
         use hew_runtime::monitor::{
-            HewNotificationTarget, DOWN_TARGET_LOCAL, DOWN_TARGET_REMOTE, DOWN_TARGET_REMOTE_ROLE,
-            DOWN_TARGET_ROLE,
+            DOWN_TARGET_LOCAL, DOWN_TARGET_REMOTE, DOWN_TARGET_REMOTE_ROLE, DOWN_TARGET_ROLE,
         };
         use hew_types::BuiltinType;
         let local_tag =
@@ -297,8 +250,10 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         let remote_tag =
             self.lifecycle_variant_tag(BuiltinType::DownTarget, Role::DownTargetRemote)?;
         let role_tag = self.lifecycle_variant_tag(BuiltinType::DownTarget, Role::DownTargetRole)?;
-        let word = |offset, bits| self.lifecycle_word(builder, data, base + offset, bits);
-        let target_tag = word(std::mem::offset_of!(HewNotificationTarget, kind), 32)?;
+        let schema = notification_target::RECORD;
+        let record = schema.llvm_type(self.ctx, self.target_data);
+        let word = |field| schema.load_integer(record, builder, data, field);
+        let target_tag = word(notification_target::KIND)?;
         let remote_role = builder
             .build_int_compare(
                 inkwell::IntPredicate::EQ,
@@ -361,7 +316,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             BuiltinType::DownTarget,
             self.ctx.i32_type().const_int(u64::from(local_tag), false),
         )?;
-        let slot = word(std::mem::offset_of!(HewNotificationTarget, slot), 64)?;
+        let slot = word(notification_target::SLOT)?;
         self.lifecycle_variant_payload(
             builder,
             target,
@@ -386,26 +341,35 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             .get_field_type_at_index(0)
             .ok_or_else(|| CodegenError::FailClosed("remote DOWN lacks location".into()))?
             .into_struct_type();
-        let mut location = location_ty.const_zero();
-        for (index, (offset, bits)) in [
-            (std::mem::offset_of!(HewNotificationTarget, node_hi), 64),
-            (std::mem::offset_of!(HewNotificationTarget, node_lo), 64),
-            (std::mem::offset_of!(HewNotificationTarget, slot), 64),
+        let node_ty = node_id::RECORD.llvm_type(self.ctx, self.target_data);
+        let mut node = node_ty.const_zero();
+        for (field, source) in [
+            (node_id::HI, notification_target::NODE_HI),
+            (node_id::LO, notification_target::NODE_LO),
+        ] {
+            node = builder
+                .build_insert_value(node, word(source)?, field, "down.node")
+                .llvm_ctx("construct remote DOWN node")?
+                .into_struct_value();
+        }
+        let mut location = builder
+            .build_insert_value(
+                location_ty.const_zero(),
+                node,
+                location::NODE,
+                "down.location.node",
+            )
+            .llvm_ctx("store remote DOWN node")?
+            .into_struct_value();
+        for (field, source) in [
+            (location::TARGET_ID, notification_target::SLOT),
             (
-                std::mem::offset_of!(HewNotificationTarget, session_incarnation),
-                32,
+                location::INCARNATION,
+                notification_target::SESSION_INCARNATION,
             ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        ] {
             location = builder
-                .build_insert_value(
-                    location,
-                    word(offset, bits)?,
-                    index as u32,
-                    "down.location.field",
-                )
+                .build_insert_value(location, word(source)?, field, "down.location.field")
                 .llvm_ctx("construct remote DOWN location")?
                 .into_struct_value();
         }
@@ -413,7 +377,12 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             .build_int_z_extend(remote_role, self.ctx.i32_type(), "down.location.kind")
             .llvm_ctx("construct remote DOWN target kind")?;
         location = builder
-            .build_insert_value(location, target_kind, 4, "down.location.target.kind")
+            .build_insert_value(
+                location,
+                target_kind,
+                location::TARGET_KIND,
+                "down.location.target.kind",
+            )
             .llvm_ctx("insert remote DOWN target kind")?
             .into_struct_value();
         self.lifecycle_variant_payload(
@@ -433,7 +402,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             BuiltinType::DownTarget,
             self.ctx.i32_type().const_int(u64::from(role_tag), false),
         )?;
-        let role_token = word(std::mem::offset_of!(HewNotificationTarget, slot), 64)?;
+        let role_token = word(notification_target::SLOT)?;
         self.lifecycle_variant_payload(
             builder,
             target,
@@ -457,10 +426,11 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         object: inkwell::types::StructType<'ctx>,
     ) -> CodegenResult<()> {
         use hew_mir::RuntimeVariantRole as Role;
-        use hew_runtime::monitor::HewDownMessage;
         use hew_types::BuiltinType;
-        let word = |offset, bits| self.lifecycle_word(builder, data, offset, bits);
-        let monitor_id = word(std::mem::offset_of!(HewDownMessage, monitor_id), 64)?;
+        let schema = down_message::RECORD;
+        let record = schema.llvm_type(self.ctx, self.target_data);
+        let word = |field| schema.load_integer(record, builder, data, field);
+        let monitor_id = word(down_message::MONITOR_ID)?;
         let monitor = builder
             .build_struct_gep(object, destination, 0, "down.monitor")
             .llvm_ctx("address monitor identity")?;
@@ -480,9 +450,8 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         self.emit_notification_target(
             builder,
             function,
-            data,
+            schema.field_ptr(record, builder, data, down_message::TARGET)?,
             target,
-            std::mem::offset_of!(HewDownMessage, target),
         )?;
         let invalid = self.ctx.append_basic_block(function, "down.invalid.reason");
         let reason_start = builder
@@ -500,7 +469,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             .llvm_ctx("address DOWN reason")?;
         let crashed_tag =
             self.lifecycle_variant_tag(BuiltinType::DownReason, Role::DownReasonCrashed)?;
-        let raw_reason = word(std::mem::offset_of!(HewDownMessage, reason_kind), 32)?;
+        let raw_reason = word(down_message::REASON_KIND)?;
         let down_reason_ty = ResolvedTy::named_builtin(BuiltinType::DownReason, Vec::new());
         let reason_tag = map_runtime_enum_tag(
             self.ctx,
@@ -532,7 +501,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             .build_alloca(kind_ty, "down.crash.kind")
             .llvm_ctx("allocate DOWN crash kind")?;
         let crash_kind_ty = ResolvedTy::named_builtin(BuiltinType::CrashKind, Vec::new());
-        let raw_kind = word(std::mem::offset_of!(HewDownMessage, crash_kind), 32)?;
+        let raw_kind = word(down_message::CRASH_KIND)?;
         let kind_tag = map_runtime_enum_tag(
             self.ctx,
             builder,
@@ -573,7 +542,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         let ptr = self.ctx.ptr_type(AddressSpace::default());
         let i64_ty = self.ctx.i64_type();
         let i32_ty = self.ctx.i32_type();
-        let context_ty = native_crash_context_type(self.ctx);
+        let context_ty = native_crash_context::RECORD.llvm_type(self.ctx, self.target_data);
         release::custom(
             self.ctx,
             self.target_data,
@@ -608,7 +577,11 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 )?;
                 let scope = call_value(builder, scope_new, &[token.into()], "crash.scope")?;
                 let duration = builder
-                    .build_load(i64_ty, field(2, "crash.budget")?, "crash.budget.ns")
+                    .build_load(
+                        i64_ty,
+                        field(native_crash_context::STOP_NS, "crash.budget")?,
+                        "crash.budget.ns",
+                    )
                     .llvm_ctx("read child stop budget")?
                     .into_int_value();
                 // A child with no `stop:` bound runs its crash hook until it
@@ -697,14 +670,26 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                     .llvm_ctx("skip expired crash hook")?;
                 builder.position_at_end(run);
                 let state = builder
-                    .build_load(ptr, field(0, "crash.state")?, "crash.actor.state")
+                    .build_load(
+                        ptr,
+                        field(native_crash_context::STATE, "crash.state")?,
+                        "crash.actor.state",
+                    )
                     .llvm_ctx("borrow initialized crash state")?;
                 let kind = builder
-                    .build_load(i32_ty, field(1, "crash.kind")?, "crash.kind.value")
+                    .build_load(
+                        i32_ty,
+                        field(native_crash_context::KIND, "crash.kind")?,
+                        "crash.kind.value",
+                    )
                     .llvm_ctx("read crash kind")?
                     .into_int_value();
                 let failure = builder
-                    .build_load(ptr, field(4, "crash.failure")?, "crash.failure.value")
+                    .build_load(
+                        ptr,
+                        field(native_crash_context::FAILURE, "crash.failure")?,
+                        "crash.failure.value",
+                    )
                     .llvm_ctx("borrow retained failure")?
                     .into_pointer_value();
                 let parameter = callable.params.get(1).ok_or_else(|| {
@@ -800,7 +785,10 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                         .into_int_value();
                 }
                 builder
-                    .build_store(field(3, "crash.action.out")?, native_action)
+                    .build_store(
+                        field(native_crash_context::ACTION, "crash.action.out")?,
+                        native_action,
+                    )
                     .llvm_ctx("publish crash ruling to its owner")?;
                 builder
                     .build_unconditional_branch(done)
@@ -926,7 +914,10 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 IntPredicate::EQ,
                 data_size,
                 data_size.get_type().const_int(
-                    std::mem::size_of::<hew_runtime::link::ExitMessage>() as u64,
+                    exit_message::RECORD
+                        .target_layout(self.ctx, self.target_data)?
+                        .layout
+                        .size,
                     false,
                 ),
                 "exit.sized",
@@ -982,11 +973,15 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         let ctx = function.get_nth_param(0).unwrap().into_pointer_value();
         let state = function.get_nth_param(1).unwrap().into_pointer_value();
         let ptr = self.ctx.ptr_type(AddressSpace::default());
-        let required = if exit {
-            std::mem::size_of::<hew_runtime::link::ExitMessage>()
+        let schema = if exit {
+            exit_message::RECORD
         } else {
-            std::mem::size_of::<hew_runtime::monitor::HewDownMessage>()
+            down_message::RECORD
         };
+        let required = schema
+            .target_layout(self.ctx, self.target_data)?
+            .layout
+            .size;
         let present = builder
             .build_is_not_null(data, "note.present")
             .llvm_ctx("check notification pointer")?;
@@ -994,7 +989,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             .build_int_compare(
                 IntPredicate::EQ,
                 data_size,
-                data_size.get_type().const_int(required as u64, false),
+                data_size.get_type().const_int(required, false),
                 "note.sized",
             )
             .llvm_ctx("check notification size")?;
@@ -1193,19 +1188,11 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             let field = builder
                 .build_struct_gep(object_ty, payload, 0, "note.target")
                 .llvm_ctx("address notification target")?;
-            self.emit_notification_target(
-                builder,
-                function,
-                data,
-                field,
-                std::mem::offset_of!(hew_runtime::link::ExitMessage, target),
-            )?;
-            let raw_kind = self.lifecycle_word(
-                builder,
-                data,
-                std::mem::offset_of!(hew_runtime::link::ExitMessage, crash_kind),
-                32,
-            )?;
+            let schema = exit_message::RECORD;
+            let record = schema.llvm_type(self.ctx, self.target_data);
+            let target = schema.field_ptr(record, builder, data, exit_message::TARGET)?;
+            self.emit_notification_target(builder, function, target, field)?;
+            let raw_kind = schema.load_integer(record, builder, data, exit_message::CRASH_KIND)?;
             let invalid = self.ctx.append_basic_block(function, "exit.kind.invalid");
             let current = builder.get_insert_block().ok_or_else(|| {
                 CodegenError::FailClosed("exit notification decoder lacks block".into())
@@ -1316,6 +1303,7 @@ mod abi_tests {
 
     #[test]
     fn native_crash_context_matches_the_runtime_c_abi() {
+        let target = crate::physical::host_target_data();
         let ctx = Context::create();
         let fields = [
             (
@@ -1347,7 +1335,10 @@ mod abi_tests {
                 align_of::<HewNativeCrashContext>(),
             )
         };
-        assert_eq!(mismatch(native_crash_context_type(&ctx)), None);
+        assert_eq!(
+            mismatch(native_crash_context::RECORD.llvm_type(&ctx, &target)),
+            None
+        );
         // A misplaced narrow action must be rejected.
         let ptr = ctx.ptr_type(AddressSpace::default());
         let reordered = ctx.struct_type(

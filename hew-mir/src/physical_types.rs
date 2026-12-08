@@ -569,7 +569,7 @@ pub struct PhysicalVtableSlot {
 /// release descriptor (`hew-runtime/src/trait_object.rs::HewVtable`).
 /// Physical MIR is the one compiler stage that places a layout slot past
 /// them; the compiler builds for wasm32, where `hew-cabi` does not.
-pub const VTABLE_PREFIX_WORDS: u32 = 4;
+pub const VTABLE_PREFIX_WORDS: u32 = super::c_records::vtable::RECORD.field_count();
 
 /// Realized dispatch table for one erasure of a concrete type.
 #[derive(Debug, Clone, PartialEq, Eq)]

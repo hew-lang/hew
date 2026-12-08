@@ -2,22 +2,14 @@
 
 use super::*;
 use inkwell::values::BasicValue;
+use runtime_abi::vector_header;
 
 /// The C-ABI `HewVec` prefix used by checked element access.
 pub(super) fn vector_header_type<'ctx>(
     ctx: &'ctx Context,
     target: &TargetData,
 ) -> inkwell::types::StructType<'ctx> {
-    ctx.struct_type(
-        &[
-            ctx.ptr_type(AddressSpace::default()).into(),
-            ctx.ptr_sized_int_type(target, None).into(),
-            ctx.ptr_sized_int_type(target, None).into(),
-            ctx.ptr_sized_int_type(target, None).into(),
-            ctx.ptr_sized_int_type(target, None).into(),
-        ],
-        false,
-    )
+    runtime_abi::vector_header::RECORD.llvm_type(ctx, target)
 }
 
 impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
@@ -89,11 +81,16 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         let header = vector_header_type(self.ctx, target);
         let front_slot = self
             .builder
-            .build_struct_gep(header, vector, 2, "vector.front.slot")
+            .build_struct_gep(header, vector, vector_header::FRONT, "vector.front.slot")
             .llvm_ctx("address consumed vector prefix")?;
         let width_slot = self
             .builder
-            .build_struct_gep(header, vector, 4, "vector.width.slot")
+            .build_struct_gep(
+                header,
+                vector,
+                vector_header::ELEM_SIZE,
+                "vector.width.slot",
+            )
             .llvm_ctx("address vector element width")?;
         let front = self
             .builder
@@ -177,9 +174,9 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 .llvm_ctx("load vector header field")?
                 .into_int_value())
         };
-        let len = field(1, "vector.push.len")?;
-        let front = field(2, "vector.push.front")?;
-        let cap = field(3, "vector.push.cap")?;
+        let len = field(vector_header::LEN, "vector.push.len")?;
+        let front = field(vector_header::FRONT, "vector.push.front")?;
+        let cap = field(vector_header::CAP, "vector.push.cap")?;
         // A null buffer has zero capacity, so the uniqueness read below only
         // runs for an allocated buffer.
         let used = self
@@ -236,7 +233,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             .llvm_ctx("extend vector length")?;
         let len_slot = self
             .builder
-            .build_struct_gep(header, vector, 1, "vector.push.len.out")
+            .build_struct_gep(header, vector, vector_header::LEN, "vector.push.len.out")
             .llvm_ctx("address vector length")?;
         self.builder
             .build_store(len_slot, next)
@@ -255,7 +252,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             .build_struct_gep(
                 vector_header_type(self.ctx, target),
                 vector,
-                1,
+                vector_header::LEN,
                 "vector.len.slot",
             )
             .llvm_ctx("address vector length")?;

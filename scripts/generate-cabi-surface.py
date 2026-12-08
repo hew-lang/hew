@@ -20,10 +20,13 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 from runtime_classification import load_document  # noqa: E402
+from codegen_cabi import codegen_abi_text  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "scripts" / "cabi-surface.json"
 HEADER = ROOT / "hew-cabi" / "include" / "hew_cabi_surface.h"
+C_RECORDS = ROOT / "hew-mir" / "src" / "generated_c_records.rs"
+CODEGEN_ABI = ROOT / "hew-codegen-rs" / "src" / "physical" / "generated_c_abi.rs"
 RUNTIME_EXPORT_CLASSIFICATION = ROOT / "scripts" / "runtime-export-classification.toml"
 GENERATED_RUNTIME_DECLARATIONS = (
     ROOT / "scripts" / "generated-runtime-declarations.toml"
@@ -80,7 +83,7 @@ def split_arguments(value: str) -> list[str]:
     for index, char in enumerate(value):
         if char in "(<[":
             depth += 1
-        elif char in ")>]":
+        elif char in ")]" or (char == ">" and (index == 0 or value[index - 1] != "-")):
             depth -= 1
         elif char == "," and depth == 0:
             arguments.append(value[start:index].strip())
@@ -288,10 +291,10 @@ def source_files() -> tuple[tuple[Path, str], ...]:
 
 def macro_signatures(
     sources: list[tuple[Path, str]] | tuple[tuple[Path, str], ...],
-) -> list[tuple[Path, str, int, str, str]]:
-    recovered: list[tuple[Path, str, int, str, str]] = []
+) -> list[tuple[Path, str, int, str, str, bool]]:
+    recovered: list[tuple[Path, str, int, str, str, bool]] = []
     for path, source in sources:
-        templates: dict[str, str | None] = {}
+        templates: dict[str, tuple[str, bool] | None] = {}
         for macro_match in re.finditer(r"\bmacro_rules!\s+(\w+)\s*\{", source):
             macro_end = balanced_end(source, macro_match.end() - 1, "{", "}")
             macro_text = source[macro_match.start() : macro_end]
@@ -301,10 +304,11 @@ def macro_signatures(
             if fn_match is None:
                 templates[macro_match.group(1)] = None
             else:
-                template, _ = normalized_signature(
-                    macro_text, macro_match.start() + fn_match.start()
+                template, _ = normalized_signature(macro_text, fn_match.start())
+                templates[macro_match.group(1)] = (
+                    template,
+                    'extern "C-unwind"' in macro_text[: fn_match.start()],
                 )
-                templates[macro_match.group(1)] = template
         for macro_name, template in templates.items():
             invocation = re.compile(re.escape(macro_name) + r"!\s*(?P<opener>[\(\{])")
             for match in invocation.finditer(source):
@@ -319,7 +323,14 @@ def macro_signatures(
                     fn_offset = match.end() + fn_match.start()
                     signature, _ = normalized_signature(source, fn_offset)
                     recovered.append(
-                        (path, source, match.start(), fn_match.group(1), signature)
+                        (
+                            path,
+                            source,
+                            match.start(),
+                            fn_match.group(1),
+                            signature,
+                            'extern "C-unwind"' in arguments[: fn_match.start()],
+                        )
                     )
                     continue
                 concrete = re.search(
@@ -330,15 +341,17 @@ def macro_signatures(
                 if concrete is None:
                     continue
                 symbol, concrete_type = concrete.groups()
+                signature, unwind = template
                 recovered.append(
                     (
                         path,
                         source,
                         match.start(),
                         symbol,
-                        template.replace("$name", symbol).replace(
+                        signature.replace("$name", symbol).replace(
                             "$ty", concrete_type.strip()
                         ),
+                        unwind,
                     )
                 )
     return recovered
@@ -379,17 +392,18 @@ def classification() -> dict[str, str]:
     return result
 
 
-def function_source() -> dict[str, dict[str, dict[str, str]]]:
+@functools.lru_cache(maxsize=1)
+def function_source() -> dict[str, dict[str, dict[str, Any]]]:
     functions = {target: {} for target in TARGETS}
     sources = source_files()
     direct_pattern = re.compile(
         r"#\[(?:no_mangle|cfg_attr\((?P<export_cfg>[^,]+),\s*no_mangle\))\]"
         r"(?:\s*(?:#\[[^\]]*(?:\([^)]*\))?[^\]]*\]|//[^\n]*))*"
-        r'\s*(?:pub\s+)?(?:const\s+)?(?:unsafe\s+)?extern\s+"C(?:-unwind)?"\s+fn\s+'
+        r'\s*(?:pub\s+)?(?:const\s+)?(?:unsafe\s+)?extern\s+"(?P<abi>C(?:-unwind)?)"\s+fn\s+'
         r"(?P<symbol>hew_\w+)",
         re.DOTALL,
     )
-    candidates: list[tuple[Path, str, int, str, str, str, str | None]] = []
+    candidates: list[tuple[Path, str, int, str, str, str, str | None, bool]] = []
     for path, source in sources:
         for match in direct_pattern.finditer(source):
             signature, raw_signature = normalized_signature(
@@ -404,10 +418,13 @@ def function_source() -> dict[str, dict[str, dict[str, str]]]:
                     signature,
                     raw_signature,
                     match.group("export_cfg"),
+                    match.group("abi") == "C-unwind",
                 )
             )
-    for path, source, offset, symbol, signature in macro_signatures(sources):
-        candidates.append((path, source, offset, symbol, signature, signature, None))
+    for path, source, offset, symbol, signature, unwind in macro_signatures(sources):
+        candidates.append(
+            (path, source, offset, symbol, signature, signature, None, unwind)
+        )
 
     for (
         path,
@@ -417,6 +434,7 @@ def function_source() -> dict[str, dict[str, dict[str, str]]]:
         signature,
         raw_signature,
         export_cfg,
+        unwind,
     ) in candidates:
         source_location = f"{path.relative_to(ROOT)}:{line_at(source, offset)}"
         nul, extent = nul_and_extent(raw_signature)
@@ -430,11 +448,12 @@ def function_source() -> dict[str, dict[str, dict[str, str]]]:
                 "source": source_location,
                 "nul": nul,
                 "extent": extent,
+                "unwind": unwind,
             }
             existing = functions[target].get(symbol)
             if existing is not None and any(
                 existing[field] != row[field]
-                for field in ("signature", "nul", "extent")
+                for field in ("signature", "nul", "extent", "unwind")
             ):
                 raise ValueError(
                     f"{symbol} has conflicting {target} source declarations: "
@@ -773,6 +792,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
         expected = expected_manifest()
+        codegen_abi, c_records = codegen_abi_text(
+            ROOT, function_source(), split_arguments, balanced_end
+        )
     except (OSError, RuntimeError, ValueError) as error:
         print(f"ERROR: cannot generate source census: {error}", file=sys.stderr)
         return 1
@@ -781,6 +803,9 @@ def main(argv: list[str] | None = None) -> int:
         args.header.parent.mkdir(parents=True, exist_ok=True)
         args.manifest.write_text(canonical_json(expected), encoding=SOURCE_ENCODING)
         args.header.write_text(header_text(expected), encoding=SOURCE_ENCODING)
+        if args.manifest == MANIFEST:
+            CODEGEN_ABI.write_text(codegen_abi, encoding=SOURCE_ENCODING)
+            C_RECORDS.write_text(c_records, encoding=SOURCE_ENCODING)
         return 0
     try:
         document = json.loads(args.manifest.read_text(encoding=SOURCE_ENCODING))
@@ -789,6 +814,15 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     errors = validate_manifest(document, expected)
     if args.check:
+        if args.manifest == MANIFEST:
+            for path, contents in ((CODEGEN_ABI, codegen_abi), (C_RECORDS, c_records)):
+                if (
+                    not path.is_file()
+                    or path.read_text(encoding=SOURCE_ENCODING) != contents
+                ):
+                    errors.append(
+                        f"{path.relative_to(ROOT)} is stale; run scripts/generate-cabi-surface.py --write"
+                    )
         if canonical_json(document) != canonical_json(expected):
             errors.append(
                 "manifest is stale; run scripts/generate-cabi-surface.py --write"

@@ -11,14 +11,7 @@
 
 use super::*;
 use hew_mir::physical::{PhysicalVtable, PhysicalVtableId, PhysicalVtableSlot};
-
-const _: () = {
-    assert!(
-        (hew_mir::physical::VTABLE_PREFIX_WORDS as usize)
-            * std::mem::size_of::<*const std::ffi::c_void>()
-            == std::mem::size_of::<hew_runtime::trait_object::HewVtable>()
-    );
-};
+use runtime_abi::{trait_object, vtable};
 
 pub(super) fn vtable_symbol(id: PhysicalVtableId) -> String {
     format!("__hew_vtable_{}", id.0)
@@ -112,18 +105,18 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             .transpose()?;
         let object = builder
             .build_load(
-                self.ctx.struct_type(&[pointer.into(); 2], false),
+                trait_object::RECORD.llvm_type(self.ctx, self.target_data),
                 object_slot,
                 "dyn.object",
             )
             .llvm_ctx("read prepared trait object")?
             .into_struct_value();
         let data = builder
-            .build_extract_value(object, 0, "dyn.data")
+            .build_extract_value(object, trait_object::DATA, "dyn.data")
             .llvm_ctx("read erased receiver")?
             .into_pointer_value();
         let table = builder
-            .build_extract_value(object, 1, "dyn.table")
+            .build_extract_value(object, trait_object::VTABLE, "dyn.table")
             .llvm_ctx("read checked vtable")?
             .into_pointer_value();
         let word = hew_mir::physical::VTABLE_PREFIX_WORDS + *slot;
@@ -237,19 +230,37 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 .build_return(Some(&pointer.const_null()))
                 .llvm_ctx("finish prepared synchronous dispatch")?;
         }
-        let descriptor_ty = super::callable::callable_descriptor_type(self.ctx);
+        let descriptor_ty = super::callable::callable_descriptor_type(self.ctx, self.target_data);
         let descriptor = self.llvm.add_global(descriptor_ty, None, name);
         descriptor.set_linkage(Linkage::Internal);
         descriptor.set_constant(true);
         let invoke = function.as_global_value().as_pointer_value();
-        descriptor.set_initializer(&descriptor_ty.const_named_struct(&[
-            environment.into(),
-            invoke.into(),
-            invoke.into(),
-            pointer.const_null().into(),
-            pointer.const_null().into(),
-            pointer.const_null().into(),
-        ]));
+        descriptor.set_initializer(&runtime_abi::callable_descriptor::RECORD.constant(
+            descriptor_ty,
+            &[
+                (
+                    runtime_abi::callable_descriptor::ENVIRONMENT,
+                    environment.into(),
+                ),
+                (
+                    runtime_abi::callable_descriptor::INVOKE_BORROW,
+                    invoke.into(),
+                ),
+                (runtime_abi::callable_descriptor::INVOKE_ONCE, invoke.into()),
+                (
+                    runtime_abi::callable_descriptor::INVOKE_BORROW_SYNC,
+                    pointer.const_null().into(),
+                ),
+                (
+                    runtime_abi::callable_descriptor::INVOKE_ONCE_SYNC,
+                    pointer.const_null().into(),
+                ),
+                (
+                    runtime_abi::callable_descriptor::SPECIALIZATIONS,
+                    pointer.const_null().into(),
+                ),
+            ],
+        ));
         Ok(())
     }
 
@@ -267,31 +278,48 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         let descriptor_name = format!("__hew_vtable_{}_layout", table.id.0);
         self.emit_value_descriptor(&descriptor_name, &table.concrete)?;
         let concrete_layout = self.layout(&table.concrete_ty)?;
-        let mut fields: Vec<BasicValueEnum<'ctx>> = vec![
-            drop.into(),
-            word.const_int(concrete_layout.size, false).into(),
-            word.const_int(u64::from(concrete_layout.align), false)
-                .into(),
-            self.llvm
-                .get_global(&descriptor_name)
-                .unwrap()
-                .as_pointer_value()
-                .into(),
-        ];
-        for slot in &table.slots {
-            fields.push(self.emit_vtable_slot(table, slot)?.into());
-        }
-        let field_types: Vec<BasicTypeEnum<'ctx>> = fields
+        let prefix_ty = vtable::RECORD.llvm_type(self.ctx, target);
+        let prefix = vtable::RECORD.constant(
+            prefix_ty,
+            &[
+                (vtable::DROP_IN_PLACE, drop.into()),
+                (
+                    vtable::SIZE_OF,
+                    word.const_int(concrete_layout.size, false).into(),
+                ),
+                (
+                    vtable::ALIGN_OF,
+                    word.const_int(u64::from(concrete_layout.align), false)
+                        .into(),
+                ),
+                (
+                    vtable::VALUE_LAYOUT,
+                    self.llvm
+                        .get_global(&descriptor_name)
+                        .unwrap()
+                        .as_pointer_value()
+                        .into(),
+                ),
+            ],
+        );
+        let methods = table
+            .slots
             .iter()
-            .map(inkwell::values::BasicValueEnum::get_type)
-            .collect();
-        let struct_ty = self.ctx.struct_type(&field_types, false);
+            .map(|slot| self.emit_vtable_slot(table, slot))
+            .collect::<CodegenResult<Vec<_>>>()?;
+        let methods = self
+            .ctx
+            .ptr_type(AddressSpace::default())
+            .const_array(&methods);
+        let struct_ty = self
+            .ctx
+            .struct_type(&[prefix_ty.into(), methods.get_type().into()], false);
         let global = self
             .llvm
             .add_global(struct_ty, None, &vtable_symbol(table.id));
         global.set_linkage(Linkage::Internal);
         global.set_constant(true);
-        global.set_initializer(&struct_ty.const_named_struct(&fields));
+        global.set_initializer(&struct_ty.const_named_struct(&[prefix.into(), methods.into()]));
         Ok(())
     }
 
@@ -583,14 +611,15 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .as_pointer_value();
         let pointer = self.ctx.ptr_type(AddressSpace::default());
         let target = self.target_data;
-        let word = self.ctx.ptr_sized_int_type(target, None);
-        let prefix = self.ctx.struct_type(
-            &[pointer.into(), word.into(), word.into(), pointer.into()],
-            false,
-        );
+        let prefix = vtable::RECORD.llvm_type(self.ctx, target);
         let layout_slot = self
             .builder
-            .build_struct_gep(prefix, vtable_global, 3, "dyn.layout.slot")
+            .build_struct_gep(
+                prefix,
+                vtable_global,
+                vtable::VALUE_LAYOUT,
+                "dyn.layout.slot",
+            )
             .llvm_ctx("address concrete descriptor")?;
         let layout = self
             .builder
@@ -604,16 +633,14 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             &self.builder,
             layout,
         )?;
-        let fat = self
-            .ctx
-            .struct_type(&[pointer.into(), pointer.into()], false);
+        let fat = trait_object::RECORD.llvm_type(self.ctx, target);
         let object = self
             .builder
-            .build_insert_value(fat.get_undef(), data, 0, "dyn.data")
+            .build_insert_value(fat.get_undef(), data, trait_object::DATA, "dyn.data")
             .llvm_ctx("place the erased data pointer")?;
         let object = self
             .builder
-            .build_insert_value(object, vtable_global, 1, "dyn.vtable")
+            .build_insert_value(object, vtable_global, trait_object::VTABLE, "dyn.vtable")
             .llvm_ctx("place the dispatch table pointer")?;
         self.builder
             .build_store(self.slots[dest.0 as usize], object)
@@ -657,12 +684,12 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let object = self.load(source, "dyn.receiver")?.into_struct_value();
         let data = self
             .builder
-            .build_extract_value(object, 0, "dyn.data")
+            .build_extract_value(object, trait_object::DATA, "dyn.data")
             .llvm_ctx("read the erased data pointer")?
             .into_pointer_value();
         let table = self
             .builder
-            .build_extract_value(object, 1, "dyn.vtable")
+            .build_extract_value(object, trait_object::VTABLE, "dyn.vtable")
             .llvm_ctx("read the dispatch table pointer")?
             .into_pointer_value();
         let pointer = self.ctx.ptr_type(AddressSpace::default());
@@ -788,12 +815,12 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
         let object = value.into_struct_value();
         let data = self
             .builder
-            .build_extract_value(object, 0, "dyn.drop.data")
+            .build_extract_value(object, trait_object::DATA, "dyn.drop.data")
             .llvm_ctx("read the erased data pointer")?
             .into_pointer_value();
         let table = self
             .builder
-            .build_extract_value(object, 1, "dyn.drop.vtable")
+            .build_extract_value(object, trait_object::VTABLE, "dyn.drop.vtable")
             .llvm_ctx("read the dispatch table pointer")?
             .into_pointer_value();
         let pointer = self.ctx.ptr_type(AddressSpace::default());

@@ -1,0 +1,507 @@
+//! Runtime imports and records generated from the shipped Rust C ABI.
+
+use hew_mir::physical::{CRecordLayout, PhysicalExternResultAbi};
+use inkwell::attributes::{Attribute, AttributeLoc};
+use inkwell::{types::StructType, values::StructValue};
+
+use super::*;
+
+#[path = "generated_c_abi.rs"]
+mod generated;
+
+use generated::FUNCTIONS;
+pub(super) use hew_mir::physical::c_records::*;
+use hew_mir::physical::CRecord;
+
+#[derive(Clone, Copy)]
+enum Abi {
+    // Parameter carriers followed by the return carrier. Lower-case c/s
+    // are signed, upper-case C/S unsigned, and w is a target-sized word.
+    Scalar(&'static str, &'static str),
+    RecordResult(&'static str, &'static str, &'static CRecord),
+}
+
+struct Signature<'ctx> {
+    ty: FunctionType<'ctx>,
+    widen: Vec<Option<Widen>>,
+    nounwind: bool,
+    noreturn: bool,
+    sret: Option<(BasicTypeEnum<'ctx>, u32)>,
+}
+
+fn signature<'ctx>(
+    ctx: &'ctx Context,
+    module: &Module<'ctx>,
+    symbol: &str,
+) -> CodegenResult<Option<Signature<'ctx>>> {
+    let Ok(index) = FUNCTIONS.binary_search_by_key(&symbol, |row| row.0) else {
+        return Ok(None);
+    };
+    let (_, native, wasi) = FUNCTIONS[index];
+    let triple = module.get_triple();
+    let triple = triple.as_str().to_string_lossy();
+    // Freestanding Wasm imports are supplied by its embedding host.
+    // WASI links the shipped archives and requires a WASI export.
+    let abi = if triple == "wasm32-unknown-unknown" {
+        wasi.or(native)
+    } else if triple.starts_with("wasm32-") {
+        wasi
+    } else {
+        native
+    };
+    let Some(abi) = abi else {
+        return Err(CodegenError::FailClosed(format!(
+            "runtime does not export `{symbol}` for {triple}"
+        )));
+    };
+    let pointer = ctx.ptr_type(AddressSpace::default());
+    let target = module_target_data(module);
+    let scalar = |carrier| -> BasicTypeEnum<'ctx> {
+        match carrier {
+            b'b' => ctx.bool_type().into(),
+            b'c' | b'C' => ctx.i8_type().into(),
+            b's' | b'S' => ctx.i16_type().into(),
+            b'i' => ctx.i32_type().into(),
+            b'l' => ctx.i64_type().into(),
+            b'w' => ctx.ptr_sized_int_type(&target, None).into(),
+            b'f' => ctx.f32_type().into(),
+            b'd' => ctx.f64_type().into(),
+            b'p' => pointer.into(),
+            _ => unreachable!("generated C ABI carrier {carrier}"),
+        }
+    };
+    let mut sret = None;
+    let (args, flags, ret) = match abi {
+        Abi::Scalar(shape, flags) => {
+            let (&ret, args) = shape
+                .as_bytes()
+                .split_last()
+                .expect("generated return carrier");
+            (args, flags, (ret != b'v').then(|| scalar(ret)))
+        }
+        Abi::RecordResult(args, flags, record) => {
+            let scalars = target_scalars_from_data(ctx, &target, &triple)?;
+            let layout = record.layout(&scalars).map_err(physical_error)?.layout;
+            let physical =
+                hew_mir::physical::realize_target_for_triple(&scalars).map_err(physical_error)?;
+            let carrier = match physical
+                .c_result_layout_abi(&layout)
+                .map_err(physical_error)?
+            {
+                PhysicalExternResultAbi::Direct => Some(llvm_type(ctx, &layout.repr)?),
+                PhysicalExternResultAbi::Coerce(repr) => Some(llvm_type(ctx, &repr)?),
+                PhysicalExternResultAbi::Indirect => {
+                    sret = Some((llvm_type(ctx, &layout.repr)?, layout.align));
+                    None
+                }
+            };
+            (args.as_bytes(), flags, carrier)
+        }
+    };
+    let mut params: Vec<_> = args.iter().map(|&arg| scalar(arg).into()).collect();
+    let mut widen: Vec<_> = args
+        .iter()
+        .map(|arg| match arg {
+            b'b' | b'C' | b'S' => Some(Widen::Zero),
+            b'c' | b's' => Some(Widen::Sign),
+            _ => None,
+        })
+        .collect();
+    if sret.is_some() {
+        params.insert(0, pointer.into());
+        widen.insert(0, None);
+    }
+    let ty = ret.map_or_else(
+        || ctx.void_type().fn_type(&params, false),
+        |ret| ret.fn_type(&params, false),
+    );
+    Ok(Some(Signature {
+        ty,
+        widen,
+        nounwind: !flags.contains('u'),
+        noreturn: flags.contains('n'),
+        sret,
+    }))
+}
+
+fn physical_error(error: hew_mir::physical::PhysicalError) -> CodegenError {
+    CodegenError::FailClosed(error.to_string())
+}
+
+impl Signature<'_> {
+    fn flags(&self) -> [(&'static str, bool); 2] {
+        [("nounwind", self.nounwind), ("noreturn", self.noreturn)]
+    }
+
+    fn check(&self, function: FunctionValue<'_>, widen: &[Option<Widen>]) -> CodegenResult<()> {
+        if function.get_type() != self.ty
+            || widen != self.widen
+            || function.get_call_conventions() != 0
+        {
+            let name = function.get_name().to_string_lossy();
+            return Err(CodegenError::FailClosed(format!(
+                "runtime import `{name}` has LLVM type {} and widening {widen:?}; target C ABI requires {} and {:?}",
+                function.get_type(), self.ty, self.widen,
+            )));
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn is_runtime_export(symbol: &str) -> bool {
+    FUNCTIONS.binary_search_by_key(&symbol, |row| row.0).is_ok()
+}
+
+pub(super) fn declare<'ctx>(
+    ctx: &'ctx Context,
+    module: &Module<'ctx>,
+    symbol: &str,
+) -> CodegenResult<FunctionValue<'ctx>> {
+    let signature = signature(ctx, module, symbol)?.ok_or_else(|| {
+        CodegenError::FailClosed(format!(
+            "compiler runtime call `{symbol}` has no C ABI declaration"
+        ))
+    })?;
+    let widen: Vec<_> = (0_u32..)
+        .zip(signature.widen)
+        .filter_map(|(index, kind)| kind.map(|kind| (index, kind)))
+        .collect();
+    let function = c_abi::declare_c_import(module, symbol, signature.ty, &widen)?;
+    if let Some((ty, align)) = signature.sret {
+        for (index, attr) in c_export::memory_attributes(0, ctx, ty, "sret", align) {
+            function.add_attribute(AttributeLoc::Param(index), attr);
+        }
+    }
+    Ok(function)
+}
+
+/// Check the emitted LLVM imports even if a declaration bypassed the builder.
+pub(super) fn verify_imports<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) -> CodegenResult<()> {
+    for function in module.get_functions() {
+        let name = function.get_name().to_string_lossy();
+        let Some(signature) = signature(ctx, module, &name)? else {
+            continue;
+        };
+        let widen: Vec<_> = (0..function.count_params())
+            .map(|index| c_abi::param_widening(function, index))
+            .collect();
+        signature.check(function, &widen)?;
+        for (attribute, expected) in signature.flags() {
+            let kind = Attribute::get_named_enum_kind_id(attribute);
+            match (
+                expected,
+                function.get_enum_attribute(AttributeLoc::Function, kind),
+            ) {
+                (true, None) => function
+                    .add_attribute(AttributeLoc::Function, ctx.create_enum_attribute(kind, 0)),
+                (false, Some(_)) => {
+                    return Err(CodegenError::FailClosed(format!(
+                        "runtime import `{name}` disagrees with target C ABI attribute {attribute}"
+                    )))
+                }
+                _ => {}
+            }
+        }
+        let boolean = signature
+            .ty
+            .get_return_type()
+            .is_some_and(|ret| ret.is_int_type() && ret.into_int_type().get_bit_width() == 1);
+        if c_abi::return_widening(function) != boolean.then_some(Widen::Zero) {
+            return Err(CodegenError::FailClosed(format!(
+                "runtime import `{name}` disagrees with target C return widening"
+            )));
+        }
+        if let Some((ty, align)) = signature.sret {
+            let attributes = c_export::memory_attributes(0, ctx, ty, "sret", align);
+            if attributes.iter().any(|(_, attribute)| {
+                !function
+                    .attributes(AttributeLoc::Param(0))
+                    .contains(attribute)
+            }) {
+                return Err(CodegenError::FailClosed(format!(
+                    "runtime import `{name}` disagrees with target C indirect result layout"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn module_target_data(module: &Module<'_>) -> TargetData {
+    TargetData::create(&module.get_data_layout().as_str().to_string_lossy())
+}
+
+pub(super) trait RecordLlvm {
+    fn target_layout(self, ctx: &Context, data: &TargetData) -> CodegenResult<CRecordLayout>;
+    fn llvm_type<'ctx>(self, ctx: &'ctx Context, data: &TargetData) -> StructType<'ctx>;
+    fn constant<'ctx>(
+        self,
+        ty: StructType<'ctx>,
+        fields: &[(u32, BasicValueEnum<'ctx>)],
+    ) -> StructValue<'ctx>;
+    fn field_ptr<'ctx>(
+        self,
+        ty: StructType<'ctx>,
+        builder: &Builder<'ctx>,
+        record: PointerValue<'ctx>,
+        field: u32,
+    ) -> CodegenResult<PointerValue<'ctx>>;
+    fn load_integer<'ctx>(
+        self,
+        ty: StructType<'ctx>,
+        builder: &Builder<'ctx>,
+        record: PointerValue<'ctx>,
+        field: u32,
+    ) -> CodegenResult<IntValue<'ctx>>;
+}
+
+impl RecordLlvm for CRecord {
+    fn target_layout(self, ctx: &Context, data: &TargetData) -> CodegenResult<CRecordLayout> {
+        self.layout(&target_scalars_from_data(ctx, data, "<runtime C ABI>")?)
+            .map_err(|error| CodegenError::FailClosed(error.to_string()))
+    }
+
+    fn llvm_type<'ctx>(self, ctx: &'ctx Context, data: &TargetData) -> StructType<'ctx> {
+        self.target_layout(ctx, data)
+            .and_then(|record| llvm_type(ctx, &record.layout.repr))
+            .unwrap_or_else(|error| {
+                panic!("LLVM layout of runtime C record {}: {error}", self.name())
+            })
+            .into_struct_type()
+    }
+
+    fn constant<'ctx>(
+        self,
+        ty: StructType<'ctx>,
+        fields: &[(u32, BasicValueEnum<'ctx>)],
+    ) -> StructValue<'ctx> {
+        let mut ordered = vec![None; self.field_count() as usize];
+        for &(index, value) in fields {
+            assert_eq!(
+                ty.get_field_type_at_index(index),
+                Some(value.get_type()),
+                "{}.{} has the wrong initializer type",
+                self.name(),
+                self.field_name(index),
+            );
+            assert!(ordered[index as usize].replace(value).is_none());
+        }
+        let values: Vec<_> = ordered
+            .into_iter()
+            .map(|value| value.expect("every runtime C field needs an initializer"))
+            .collect();
+        ty.const_named_struct(&values)
+    }
+
+    fn field_ptr<'ctx>(
+        self,
+        ty: StructType<'ctx>,
+        builder: &Builder<'ctx>,
+        record: PointerValue<'ctx>,
+        field: u32,
+    ) -> CodegenResult<PointerValue<'ctx>> {
+        builder
+            .build_struct_gep(ty, record, field, self.field_name(field))
+            .llvm_ctx("address runtime C record field")
+    }
+
+    fn load_integer<'ctx>(
+        self,
+        ty: StructType<'ctx>,
+        builder: &Builder<'ctx>,
+        record: PointerValue<'ctx>,
+        field: u32,
+    ) -> CodegenResult<IntValue<'ctx>> {
+        let ptr = self.field_ptr(ty, builder, record, field)?;
+        let field_ty = ty
+            .get_field_type_at_index(field)
+            .filter(|ty| ty.is_int_type())
+            .ok_or_else(|| {
+                CodegenError::FailClosed(format!("{} field {field} is not an integer", self.name()))
+            })?;
+        Ok(builder
+            .build_load(field_ty, ptr, self.field_name(field))
+            .llvm_ctx("read runtime C record field")?
+            .into_int_value())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::mem::{align_of, offset_of, size_of};
+
+    use super::*;
+    use hew_cabi::callable::HewCallableDescriptor;
+    use hew_runtime::actor_caller::HewCallerStamp;
+    use hew_runtime::actor_native::HewNativeCrashContext;
+    use hew_runtime::link::ExitMessage;
+    use hew_runtime::monitor::{HewDownMessage, HewNotificationTarget};
+
+    #[test]
+    fn runtime_records_match_rust_layout_on_the_host() {
+        let scalars = target_scalars_for_triple(&native_emission_triple()).unwrap();
+        macro_rules! record {
+            ($schema:ident, $rust:ty, $($field:ident),+ $(,)?) => {{
+                let realized = $schema::RECORD.layout(&scalars).unwrap();
+                assert_eq!(realized.layout.size, size_of::<$rust>() as u64);
+                assert_eq!(realized.layout.align as usize, align_of::<$rust>());
+                assert_eq!(realized.field_offsets, [$(offset_of!($rust, $field) as u64),+]);
+            }};
+        }
+        record!(caller_stamp, HewCallerStamp, kind, identity);
+        record!(
+            callable_descriptor,
+            HewCallableDescriptor,
+            environment,
+            invoke_borrow,
+            invoke_once,
+            invoke_borrow_sync,
+            invoke_once_sync,
+            specializations
+        );
+        record!(
+            native_crash_context,
+            HewNativeCrashContext,
+            state,
+            kind,
+            stop_ns,
+            action,
+            failure
+        );
+        record!(
+            notification_target,
+            HewNotificationTarget,
+            kind,
+            session_incarnation,
+            node_hi,
+            node_lo,
+            slot
+        );
+        record!(
+            down_message,
+            HewDownMessage,
+            monitor_id,
+            target,
+            reason_kind,
+            crash_kind
+        );
+        record!(
+            exit_message,
+            ExitMessage,
+            target,
+            reason,
+            end_reason,
+            crash_kind
+        );
+    }
+
+    #[test]
+    fn runtime_records_match_native_and_wasi_target_layouts() {
+        let ctx = Context::create();
+        for (triple, word, crash_offsets, crash_size) in [
+            ("wasm32-wasip1", 4, [0, 4, 8, 16, 20], 24),
+            ("x86_64-unknown-linux-gnu", 8, [0, 8, 16, 24, 32], 40),
+            ("x86_64-pc-windows-msvc", 8, [0, 8, 16, 24, 32], 40),
+            ("aarch64-unknown-linux-gnu", 8, [0, 8, 16, 24, 32], 40),
+            ("aarch64-apple-darwin", 8, [0, 8, 16, 24, 32], 40),
+        ] {
+            let scalars = target_scalars_for_triple(triple).unwrap();
+            assert_eq!(scalars.pointer.size, word);
+            assert_eq!(scalars.i64.align, 8);
+            let crash = native_crash_context::RECORD.layout(&scalars).unwrap();
+            assert_eq!(crash.field_offsets, crash_offsets, "{triple}");
+            assert_eq!(crash.layout.size, crash_size, "{triple}");
+            assert_eq!(crash.layout.align, 8);
+            let callable = callable_descriptor::RECORD.layout(&scalars).unwrap();
+            assert_eq!(
+                callable.field_offsets,
+                [0, word, 2 * word, 3 * word, 4 * word, 5 * word]
+            );
+            assert_eq!(callable.layout.size, 6 * word);
+            let notification = notification_target::RECORD.layout(&scalars).unwrap();
+            assert_eq!(notification.field_offsets, [0, 4, 8, 16, 24]);
+            assert_eq!(notification.layout.size, 32);
+
+            let data = TargetData::create(&scalars.data_layout);
+            for &record in RECORDS {
+                let layout = record.layout(&scalars).unwrap();
+                let ty = record.llvm_type(&ctx, &data);
+                assert_eq!(
+                    data.get_abi_size(&ty),
+                    layout.layout.size,
+                    "{triple} {}",
+                    record.name()
+                );
+                assert_eq!(
+                    data.get_abi_alignment(&ty),
+                    layout.layout.align,
+                    "{triple} {}",
+                    record.name()
+                );
+                for index in 0..record.field_count() {
+                    assert_eq!(
+                        data.offset_of_element(&ty, index),
+                        Some(layout.field_offsets[index as usize]),
+                        "{triple} {}.{}",
+                        record.name(),
+                        record.field_name(index)
+                    );
+                }
+            }
+        }
+    }
+
+    fn target_module<'ctx>(ctx: &'ctx Context, triple: &str) -> Module<'ctx> {
+        let machine =
+            crate::llvm::target_machine_for_triple_with_opt_level(triple, OptLevel::O0).unwrap();
+        let module = ctx.create_module("abi");
+        module.set_triple(&machine.get_triple());
+        module.set_data_layout(&machine.get_target_data().get_data_layout());
+        module
+    }
+
+    #[test]
+    fn imports_are_checked_against_the_runtime_source_on_each_target() {
+        let ctx = Context::create();
+        let ptr = ctx.ptr_type(AddressSpace::default());
+        for (triple, word) in [
+            ("x86_64-unknown-linux-gnu", ctx.i64_type()),
+            ("wasm32-wasip1", ctx.i32_type()),
+        ] {
+            let module = target_module(&ctx, triple);
+            let sig = signature(&ctx, &module, "hew_actor_ask_submit_native")
+                .unwrap()
+                .unwrap();
+            assert_eq!(sig.ty.get_param_types()[0], word.into());
+            assert_eq!(sig.ty.get_param_types()[3], word.into());
+            assert_eq!(sig.ty.get_return_type(), Some(ctx.i32_type().into()));
+            assert!(!sig.nounwind);
+            let timestamp = signature(&ctx, &module, "hew_timestamp_now")
+                .unwrap()
+                .unwrap();
+            assert_eq!(timestamp.sret.is_some(), triple == "wasm32-wasip1");
+            let vector_get = signature(&ctx, &module, "hew_vec_get_bool")
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                vector_get.ty,
+                ctx.bool_type()
+                    .fn_type(&[ptr.into(), ctx.i64_type().into()], false)
+            );
+            assert!(!vector_get.nounwind);
+
+            module.add_function("hew_actor_ask_submit_native", ptr.fn_type(&[], false), None);
+            assert!(verify_imports(&ctx, &module)
+                .unwrap_err()
+                .to_string()
+                .contains("requires"));
+        }
+
+        let wasi = target_module(&ctx, "wasm32-wasip1");
+        assert!(signature(&ctx, &wasi, "hew_actor_ask")
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("does not export"));
+    }
+}

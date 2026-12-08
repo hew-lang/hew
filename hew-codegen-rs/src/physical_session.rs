@@ -71,17 +71,7 @@ fn live_leaf_type<'ctx>(
     ctx: &'ctx Context,
     target_data: &TargetData,
 ) -> inkwell::types::StructType<'ctx> {
-    let pointer = ctx.ptr_type(AddressSpace::default());
-    let usize_ty = ctx.ptr_sized_int_type(target_data, None);
-    ctx.struct_type(
-        &[
-            pointer.into(),
-            pointer.into(),
-            pointer.into(),
-            usize_ty.into(),
-        ],
-        false,
-    )
+    runtime_abi::live_leaf::RECORD.llvm_type(ctx, target_data)
 }
 
 /// Register MIR's exact content partition and borrow its persistent leaf bits.
@@ -146,21 +136,32 @@ pub(super) fn register_leaves<'ctx>(
             )
         }
         .llvm_ctx("address session leaf descriptor")?;
-        let fields: [BasicValueEnum<'ctx>; 4] = [
-            slots[leaf.storage.0 as usize].into(),
-            module
-                .llvm
-                .get_global(&descriptor)
-                .unwrap()
-                .as_pointer_value()
-                .into(),
-            path_global.as_pointer_value().into(),
-            usize_ty.const_int(path.len() as u64, false).into(),
+        let fields: [(u32, BasicValueEnum<'ctx>); 4] = [
+            (
+                runtime_abi::live_leaf::STORAGE,
+                slots[leaf.storage.0 as usize].into(),
+            ),
+            (
+                runtime_abi::live_leaf::LAYOUT,
+                module
+                    .llvm
+                    .get_global(&descriptor)
+                    .unwrap()
+                    .as_pointer_value()
+                    .into(),
+            ),
+            (
+                runtime_abi::live_leaf::PATH,
+                path_global.as_pointer_value().into(),
+            ),
+            (
+                runtime_abi::live_leaf::PATH_LEN,
+                usize_ty.const_int(path.len() as u64, false).into(),
+            ),
         ];
-        for (field, field_value) in fields.into_iter().enumerate() {
-            let field_slot = builder
-                .build_struct_gep(leaf_ty, entry, field as u32, "session.leaf.field")
-                .llvm_ctx("address session leaf field")?;
+        for (field, field_value) in fields {
+            let field_slot =
+                runtime_abi::live_leaf::RECORD.field_ptr(leaf_ty, builder, entry, field)?;
             builder
                 .build_store(field_slot, field_value)
                 .llvm_ctx("initialize session leaf descriptor")?;

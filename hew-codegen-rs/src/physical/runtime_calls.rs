@@ -35,7 +35,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
 
     #[allow(
         clippy::too_many_lines,
-        reason = "the closed match is the physical runtime ABI authority"
+        reason = "the closed match dispatches physical runtime operations"
     )]
     pub(super) fn emit_runtime_call(
         &self,
@@ -1071,7 +1071,12 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     .const_zero();
                 let bytes = self
                     .builder
-                    .build_insert_value(empty, value, 0, "bytes.new.value")
+                    .build_insert_value(
+                        empty,
+                        value,
+                        runtime_abi::bytes_triple::PTR,
+                        "bytes.new.value",
+                    )
                     .llvm_ctx("initialize empty bytes value")?
                     .into_struct_value();
                 self.store(result, bytes.into())?;
@@ -2184,7 +2189,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 CodegenError::FailClosed("caller identity lacks its variant shape".into())
             })?;
         let word = self.ctx.i64_type();
-        let stamp_ty = super::actor::caller_stamp_type(self.ctx);
+        let stamp_ty = super::actor::caller_stamp_type(self.ctx, self.target_data);
         let stamp = self
             .value_emitter()
             .entry_scratch(stamp_ty.into(), "caller.stamp")?;
@@ -2203,16 +2208,25 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             .into_struct_value();
         let kind = self
             .builder
-            .build_extract_value(stamp, 0, "caller.kind")
+            .build_extract_value(stamp, runtime_abi::caller_stamp::KIND, "caller.kind")
             .llvm_ctx("read the caller kind")?
             .into_int_value();
+        let identity = self
+            .builder
+            .build_extract_value(
+                stamp,
+                runtime_abi::caller_stamp::IDENTITY,
+                "caller.identity",
+            )
+            .llvm_ctx("read the caller identity")?
+            .into_struct_value();
         let hi = self
             .builder
-            .build_extract_value(stamp, 1, "caller.hi")
+            .build_extract_value(identity, runtime_abi::node_id::HI, "caller.hi")
             .llvm_ctx("read the caller identity high word")?;
         let lo = self
             .builder
-            .build_extract_value(stamp, 2, "caller.lo")
+            .build_extract_value(identity, runtime_abi::node_id::LO, "caller.lo")
             .llvm_ctx("read the caller identity low word")?;
         let complete = self.ctx.append_basic_block(self.value, "caller.complete");
         let invalid = self.ctx.append_basic_block(self.value, "caller.invalid");

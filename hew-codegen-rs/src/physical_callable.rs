@@ -1,50 +1,8 @@
 //! Compiler-owned environment masks and capture copy/drop callbacks.
 
 use super::*;
-use hew_cabi::callable::{HewCallableDescriptor, HewCallableValue};
 use hew_mir::physical::PhysicalEnvironmentGlue;
-
-const VALUE_LAYOUT_CODE_OWNER_FIELD: u32 = 6;
-const CALLABLE_VALUE_ENVIRONMENT_FIELD: u32 = 0;
-const CALLABLE_VALUE_DESCRIPTOR_FIELD: u32 = 1;
-const CALLABLE_DESCRIPTOR_INVOKE_BORROW_FIELD: u32 = 1;
-const CALLABLE_DESCRIPTOR_INVOKE_ONCE_FIELD: u32 = 2;
-const CALLABLE_DESCRIPTOR_INVOKE_BORROW_SYNC_FIELD: u32 = 3;
-const CALLABLE_DESCRIPTOR_INVOKE_ONCE_SYNC_FIELD: u32 = 4;
-const CALLABLE_DESCRIPTOR_SPECIALIZATIONS_FIELD: u32 = 5;
-
-const _: () = {
-    let ptr_bytes = std::mem::size_of::<*const std::ffi::c_void>();
-    assert!(
-        std::mem::offset_of!(HewCallableValue, environment)
-            == CALLABLE_VALUE_ENVIRONMENT_FIELD as usize * ptr_bytes
-    );
-    assert!(
-        std::mem::offset_of!(HewCallableValue, descriptor)
-            == CALLABLE_VALUE_DESCRIPTOR_FIELD as usize * ptr_bytes
-    );
-    assert!(std::mem::offset_of!(HewCallableDescriptor, environment) == 0);
-    assert!(
-        std::mem::offset_of!(HewCallableDescriptor, invoke_borrow)
-            == CALLABLE_DESCRIPTOR_INVOKE_BORROW_FIELD as usize * ptr_bytes
-    );
-    assert!(
-        std::mem::offset_of!(HewCallableDescriptor, invoke_once)
-            == CALLABLE_DESCRIPTOR_INVOKE_ONCE_FIELD as usize * ptr_bytes
-    );
-    assert!(
-        std::mem::offset_of!(HewCallableDescriptor, invoke_borrow_sync)
-            == CALLABLE_DESCRIPTOR_INVOKE_BORROW_SYNC_FIELD as usize * ptr_bytes
-    );
-    assert!(
-        std::mem::offset_of!(HewCallableDescriptor, invoke_once_sync)
-            == CALLABLE_DESCRIPTOR_INVOKE_ONCE_SYNC_FIELD as usize * ptr_bytes
-    );
-    assert!(
-        std::mem::offset_of!(HewCallableDescriptor, specializations)
-            == CALLABLE_DESCRIPTOR_SPECIALIZATIONS_FIELD as usize * ptr_bytes
-    );
-};
+use runtime_abi::{callable_descriptor, callable_value, value_layout};
 
 pub(super) fn environment_descriptor_symbol(index: usize) -> String {
     format!("__hew_callable_environment_{index}")
@@ -63,7 +21,7 @@ pub(super) fn acquire_value_code<'ctx>(
         .build_struct_gep(
             value_descriptor_type(ctx, target_data),
             layout,
-            VALUE_LAYOUT_CODE_OWNER_FIELD,
+            value_layout::CODE_OWNER,
             "code.owner.slot",
         )
         .llvm_ctx("address defining-code owner")?;
@@ -95,7 +53,12 @@ fn acquire_callable_code<'ctx>(
     let layout = builder
         .build_load(
             ctx.ptr_type(AddressSpace::default()),
-            descriptor,
+            callable_descriptor::RECORD.field_ptr(
+                callable_descriptor_type(ctx, target_data),
+                builder,
+                descriptor,
+                callable_descriptor::ENVIRONMENT,
+            )?,
             "callable.environment.layout",
         )
         .llvm_ctx("read callable code provenance")?
@@ -180,77 +143,106 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             )
         };
         let descriptor_ty = value_descriptor_type(self.ctx, target);
-        let descriptor = descriptor_ty.const_named_struct(&[
-            size.const_int(layout.size, false).into(),
-            size.const_int(u64::from(layout.align), false).into(),
-            self.ctx.i8_type().const_int(ownership as u64, false).into(),
-            clone.into(),
-            drop.into(),
-            if glue.fields.iter().any(|field| {
-                field
-                    .destroy
-                    .is_some_and(|action| self.module.releases.suspends(action))
-            }) {
-                release::custom(
-                    self.ctx,
-                    self.target_data,
-                    &self.llvm,
-                    self.module,
-                    &format!("{name}_release"),
-                    |values, frame, environment| {
-                        for (index, field) in glue.fields.iter().enumerate().rev() {
-                            let index = index as u32;
-                            let live =
-                                environment_mask_bit(self.ctx, values.builder, environment, index)?;
-                            let destroy =
-                                self.ctx.append_basic_block(values.value, "capture.release");
-                            let next = self.ctx.append_basic_block(values.value, "capture.next");
-                            values
-                                .builder
-                                .build_conditional_branch(live, destroy, next)
-                                .llvm_ctx("select retained capture")?;
-                            values.builder.position_at_end(destroy);
-                            set_environment_mask_bit(
-                                self.ctx,
-                                values.builder,
-                                environment,
-                                index,
-                                false,
-                            )?;
-                            if let Some(action) = field.destroy {
-                                let slot = environment_field(
-                                    self.ctx,
-                                    values.builder,
-                                    layout,
-                                    environment,
-                                    index,
-                                )?;
-                                let field_layout =
-                                    self.module.target.layout(&field.ty).ok_or_else(|| {
-                                        CodegenError::FailClosed(
-                                            "capture release lacks layout".into(),
-                                        )
-                                    })?;
-                                release::slot(values, frame, slot, field_layout, action)?;
-                            }
-                            values
-                                .builder
-                                .build_unconditional_branch(next)
-                                .llvm_ctx("continue capture cleanup")?;
-                            values.builder.position_at_end(next);
-                        }
-                        Ok(())
-                    },
-                )?
-                .as_global_value()
-                .as_pointer_value()
-            } else {
-                pointer.const_null()
-            }
-            .into(),
-            self.code_owner().into(),
-            self.emit_environment_managed(name, glue, layout)?.into(),
-        ]);
+        let descriptor = runtime_abi::value_layout::RECORD.constant(
+            descriptor_ty,
+            &[
+                (
+                    runtime_abi::value_layout::SIZE,
+                    size.const_int(layout.size, false).into(),
+                ),
+                (
+                    runtime_abi::value_layout::ALIGN,
+                    size.const_int(u64::from(layout.align), false).into(),
+                ),
+                (
+                    runtime_abi::value_layout::OWNERSHIP_KIND,
+                    self.ctx.i8_type().const_int(ownership as u64, false).into(),
+                ),
+                (runtime_abi::value_layout::CLONE_FN, clone.into()),
+                (runtime_abi::value_layout::DROP_FN, drop.into()),
+                (
+                    runtime_abi::value_layout::RELEASE_START,
+                    if glue.fields.iter().any(|field| {
+                        field
+                            .destroy
+                            .is_some_and(|action| self.module.releases.suspends(action))
+                    }) {
+                        release::custom(
+                            self.ctx,
+                            self.target_data,
+                            &self.llvm,
+                            self.module,
+                            &format!("{name}_release"),
+                            |values, frame, environment| {
+                                for (index, field) in glue.fields.iter().enumerate().rev() {
+                                    let index = index as u32;
+                                    let live = environment_mask_bit(
+                                        self.ctx,
+                                        values.builder,
+                                        environment,
+                                        index,
+                                    )?;
+                                    let destroy = self
+                                        .ctx
+                                        .append_basic_block(values.value, "capture.release");
+                                    let next =
+                                        self.ctx.append_basic_block(values.value, "capture.next");
+                                    values
+                                        .builder
+                                        .build_conditional_branch(live, destroy, next)
+                                        .llvm_ctx("select retained capture")?;
+                                    values.builder.position_at_end(destroy);
+                                    set_environment_mask_bit(
+                                        self.ctx,
+                                        values.builder,
+                                        environment,
+                                        index,
+                                        false,
+                                    )?;
+                                    if let Some(action) = field.destroy {
+                                        let slot = environment_field(
+                                            self.ctx,
+                                            values.builder,
+                                            layout,
+                                            environment,
+                                            index,
+                                        )?;
+                                        let field_layout =
+                                            self.module.target.layout(&field.ty).ok_or_else(
+                                                || {
+                                                    CodegenError::FailClosed(
+                                                        "capture release lacks layout".into(),
+                                                    )
+                                                },
+                                            )?;
+                                        release::slot(values, frame, slot, field_layout, action)?;
+                                    }
+                                    values
+                                        .builder
+                                        .build_unconditional_branch(next)
+                                        .llvm_ctx("continue capture cleanup")?;
+                                    values.builder.position_at_end(next);
+                                }
+                                Ok(())
+                            },
+                        )?
+                        .as_global_value()
+                        .as_pointer_value()
+                    } else {
+                        pointer.const_null()
+                    }
+                    .into(),
+                ),
+                (
+                    runtime_abi::value_layout::CODE_OWNER,
+                    self.code_owner().into(),
+                ),
+                (
+                    runtime_abi::value_layout::MANAGED,
+                    self.emit_environment_managed(name, glue, layout)?.into(),
+                ),
+            ],
+        );
         let global = self.llvm.add_global(descriptor_ty, None, name);
         global.set_linkage(Linkage::Internal);
         global.set_constant(true);
@@ -599,28 +591,33 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
 
 use hew_mir::physical::{ClosureId, PhysicalClosure, StorageOrigin};
 
-pub(super) fn callable_descriptor_type(ctx: &Context) -> inkwell::types::StructType<'_> {
-    let pointer = ctx.ptr_type(AddressSpace::default());
-    ctx.struct_type(&[pointer.into(); 6], false)
+pub(super) fn callable_descriptor_type<'ctx>(
+    ctx: &'ctx Context,
+    target_data: &TargetData,
+) -> inkwell::types::StructType<'ctx> {
+    runtime_abi::callable_descriptor::RECORD.llvm_type(ctx, target_data)
 }
 
-fn callable_carrier_type(ctx: &Context) -> inkwell::types::StructType<'_> {
-    let pointer = ctx.ptr_type(AddressSpace::default());
-    ctx.struct_type(&[pointer.into(), pointer.into()], false)
+fn callable_carrier_type<'ctx>(
+    ctx: &'ctx Context,
+    target_data: &TargetData,
+) -> inkwell::types::StructType<'ctx> {
+    runtime_abi::callable_value::RECORD.llvm_type(ctx, target_data)
 }
 
 pub(super) fn callable_carrier<'ctx>(
     ctx: &'ctx Context,
+    target_data: &TargetData,
     builder: &Builder<'ctx>,
     environment: PointerValue<'ctx>,
     descriptor: PointerValue<'ctx>,
 ) -> CodegenResult<BasicValueEnum<'ctx>> {
-    let ty = callable_carrier_type(ctx);
+    let ty = callable_carrier_type(ctx, target_data);
     let value = builder
         .build_insert_value(
             ty.get_undef(),
             environment,
-            CALLABLE_VALUE_ENVIRONMENT_FIELD,
+            callable_value::ENVIRONMENT,
             "callable.environment",
         )
         .llvm_ctx("initialize callable environment pointer")?
@@ -629,7 +626,7 @@ pub(super) fn callable_carrier<'ctx>(
         .build_insert_value(
             value,
             descriptor,
-            CALLABLE_VALUE_DESCRIPTOR_FIELD,
+            callable_value::DESCRIPTOR,
             "callable.descriptor",
         )
         .llvm_ctx("initialize callable descriptor pointer")?
@@ -792,19 +789,43 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             environment.set_linkage(Linkage::Internal);
             environment.set_constant(true);
             environment.set_initializer(
-                &ty.const_named_struct(&[
-                    size.const_zero().into(),
-                    size.const_int(1, false).into(),
-                    self.ctx
-                        .i8_type()
-                        .const_int(HewTypeOwnershipKind::Plain as u64, false)
-                        .into(),
-                    pointer.const_null().into(),
-                    pointer.const_null().into(),
-                    pointer.const_null().into(),
-                    self.code_owner().into(),
-                    pointer.const_null().into(),
-                ]),
+                &runtime_abi::value_layout::RECORD.constant(
+                    ty,
+                    &[
+                        (runtime_abi::value_layout::SIZE, size.const_zero().into()),
+                        (
+                            runtime_abi::value_layout::ALIGN,
+                            size.const_int(1, false).into(),
+                        ),
+                        (
+                            runtime_abi::value_layout::OWNERSHIP_KIND,
+                            self.ctx
+                                .i8_type()
+                                .const_int(HewTypeOwnershipKind::Plain as u64, false)
+                                .into(),
+                        ),
+                        (
+                            runtime_abi::value_layout::CLONE_FN,
+                            pointer.const_null().into(),
+                        ),
+                        (
+                            runtime_abi::value_layout::DROP_FN,
+                            pointer.const_null().into(),
+                        ),
+                        (
+                            runtime_abi::value_layout::RELEASE_START,
+                            pointer.const_null().into(),
+                        ),
+                        (
+                            runtime_abi::value_layout::CODE_OWNER,
+                            self.code_owner().into(),
+                        ),
+                        (
+                            runtime_abi::value_layout::MANAGED,
+                            pointer.const_null().into(),
+                        ),
+                    ],
+                ),
             );
             for (name, callee) in dynamic {
                 self.emit_prepared_dyn_descriptor(&name, environment.as_pointer_value(), callee)?;
@@ -876,20 +897,41 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             table.set_initializer(&values);
             table.as_pointer_value()
         };
-        let descriptor_ty = callable_descriptor_type(self.ctx);
+        let descriptor_ty = callable_descriptor_type(self.ctx, self.target_data);
         let descriptor =
             self.llvm
                 .add_global(descriptor_ty, None, &closure_descriptor_symbol(closure.id));
         descriptor.set_linkage(Linkage::Internal);
         descriptor.set_constant(true);
-        descriptor.set_initializer(&descriptor_ty.const_named_struct(&[
-            environment.as_pointer_value().into(),
-            pointer.const_null().into(),
-            pointer.const_null().into(),
-            pointer.const_null().into(),
-            pointer.const_null().into(),
-            table_pointer.into(),
-        ]));
+        descriptor.set_initializer(&runtime_abi::callable_descriptor::RECORD.constant(
+            descriptor_ty,
+            &[
+                (
+                    runtime_abi::callable_descriptor::ENVIRONMENT,
+                    environment.as_pointer_value().into(),
+                ),
+                (
+                    runtime_abi::callable_descriptor::INVOKE_BORROW,
+                    pointer.const_null().into(),
+                ),
+                (
+                    runtime_abi::callable_descriptor::INVOKE_ONCE,
+                    pointer.const_null().into(),
+                ),
+                (
+                    runtime_abi::callable_descriptor::INVOKE_BORROW_SYNC,
+                    pointer.const_null().into(),
+                ),
+                (
+                    runtime_abi::callable_descriptor::INVOKE_ONCE_SYNC,
+                    pointer.const_null().into(),
+                ),
+                (
+                    runtime_abi::callable_descriptor::SPECIALIZATIONS,
+                    table_pointer.into(),
+                ),
+            ],
+        ));
         Ok(())
     }
 
@@ -939,7 +981,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             Option<&hew_mir::physical::PhysicalValueRecipe>,
         )>,
     ) -> CodegenResult<()> {
-        let descriptor_ty = callable_descriptor_type(self.ctx);
+        let descriptor_ty = callable_descriptor_type(self.ctx, self.target_data);
         let descriptor = self.llvm.add_global(descriptor_ty, None, name);
         descriptor.set_linkage(Linkage::Internal);
         descriptor.set_constant(true);
@@ -1004,14 +1046,35 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             } else {
                 pointer.const_null()
             };
-        descriptor.set_initializer(&descriptor_ty.const_named_struct(&[
-            environment.into(),
-            borrow.into(),
-            once.as_global_value().as_pointer_value().into(),
-            synchronous_borrow.into(),
-            synchronous_once.into(),
-            pointer.const_null().into(),
-        ]));
+        descriptor.set_initializer(&runtime_abi::callable_descriptor::RECORD.constant(
+            descriptor_ty,
+            &[
+                (
+                    runtime_abi::callable_descriptor::ENVIRONMENT,
+                    environment.into(),
+                ),
+                (
+                    runtime_abi::callable_descriptor::INVOKE_BORROW,
+                    borrow.into(),
+                ),
+                (
+                    runtime_abi::callable_descriptor::INVOKE_ONCE,
+                    once.as_global_value().as_pointer_value().into(),
+                ),
+                (
+                    runtime_abi::callable_descriptor::INVOKE_BORROW_SYNC,
+                    synchronous_borrow.into(),
+                ),
+                (
+                    runtime_abi::callable_descriptor::INVOKE_ONCE_SYNC,
+                    synchronous_once.into(),
+                ),
+                (
+                    runtime_abi::callable_descriptor::SPECIALIZATIONS,
+                    pointer.const_null().into(),
+                ),
+            ],
+        ));
         Ok(())
     }
 
@@ -1252,7 +1315,13 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         };
         let mut arguments = Vec::<BasicMetadataValueEnum<'ctx>>::new();
         let receiver = if has_receiver {
-            let carrier = callable_carrier(self.ctx, &builder, environment, descriptor)?;
+            let carrier = callable_carrier(
+                self.ctx,
+                self.target_data,
+                &builder,
+                environment,
+                descriptor,
+            )?;
             let slot = builder
                 .build_alloca(carrier.get_type(), "receiver.slot")
                 .llvm_ctx("allocate adapter receiver")?;
@@ -1557,7 +1626,13 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             status
         };
         if consuming && !has_receiver && mutable.is_none() {
-            let carrier = callable_carrier(self.ctx, &builder, environment, descriptor)?;
+            let carrier = callable_carrier(
+                self.ctx,
+                self.target_data,
+                &builder,
+                environment,
+                descriptor,
+            )?;
             let slot = builder
                 .build_alloca(carrier.get_type(), "function.consumed")
                 .llvm_ctx("stage consumed function carrier")?;
@@ -1633,11 +1708,7 @@ pub(super) fn capture_parameter_slot<'ctx>(
         .llvm_ctx("load capture receiver carrier")?
         .into_struct_value();
     let environment = builder
-        .build_extract_value(
-            carrier,
-            CALLABLE_VALUE_ENVIRONMENT_FIELD,
-            "capture.environment",
-        )
+        .build_extract_value(carrier, callable_value::ENVIRONMENT, "capture.environment")
         .llvm_ctx("load environment allocation")?
         .into_pointer_value();
     let layout = module
@@ -1706,9 +1777,9 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let table_slot = self
             .builder
             .build_struct_gep(
-                callable_descriptor_type(self.ctx),
+                callable_descriptor_type(self.ctx, self.target_data),
                 descriptor,
-                CALLABLE_DESCRIPTOR_SPECIALIZATIONS_FIELD,
+                callable_descriptor::SPECIALIZATIONS,
                 "callable.specializations",
             )
             .llvm_ctx("select callable specialization table")?;
@@ -1744,7 +1815,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         if specialization.is_some() {
             let descriptor = self
                 .builder
-                .build_extract_value(carrier, CALLABLE_VALUE_DESCRIPTOR_FIELD, "callable.family")
+                .build_extract_value(carrier, callable_value::DESCRIPTOR, "callable.family")
                 .llvm_ctx("load generic callable descriptor")?
                 .into_pointer_value();
             let selected = self.select_callable_descriptor(descriptor, specialization)?;
@@ -1753,7 +1824,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 .build_insert_value(
                     carrier,
                     selected,
-                    CALLABLE_VALUE_DESCRIPTOR_FIELD,
+                    callable_value::DESCRIPTOR,
                     "callable.specialized",
                 )
                 .llvm_ctx("select invocation while preserving environment")?
@@ -1774,11 +1845,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 .into_struct_value();
             let allocation = self
                 .builder
-                .build_extract_value(
-                    carrier,
-                    CALLABLE_VALUE_ENVIRONMENT_FIELD,
-                    "capture.environment",
-                )
+                .build_extract_value(carrier, callable_value::ENVIRONMENT, "capture.environment")
                 .llvm_ctx("load capture allocation")?
                 .into_pointer_value();
             set_environment_mask_bit(self.ctx, &self.builder, allocation, field, initialized)?;
@@ -1795,6 +1862,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             })?;
         let carrier = callable_carrier(
             self.ctx,
+            self.target_data,
             &self.builder,
             self.ctx.ptr_type(AddressSpace::default()).const_null(),
             descriptor.as_pointer_value(),
@@ -1866,6 +1934,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             dest,
             callable_carrier(
                 self.ctx,
+                self.target_data,
                 &self.builder,
                 environment,
                 descriptor.as_pointer_value(),
@@ -1951,20 +2020,12 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let carrier = self.load(source, "callable.receiver")?.into_struct_value();
         let environment = self
             .builder
-            .build_extract_value(
-                carrier,
-                CALLABLE_VALUE_ENVIRONMENT_FIELD,
-                "callable.environment",
-            )
+            .build_extract_value(carrier, callable_value::ENVIRONMENT, "callable.environment")
             .llvm_ctx("load callable environment")?
             .into_pointer_value();
         let loaded_descriptor = self
             .builder
-            .build_extract_value(
-                carrier,
-                CALLABLE_VALUE_DESCRIPTOR_FIELD,
-                "callable.descriptor",
-            )
+            .build_extract_value(carrier, callable_value::DESCRIPTOR, "callable.descriptor")
             .llvm_ctx("load callable descriptor")?
             .into_pointer_value();
         let consuming = matches!(callee, ArgumentTransfer::Move(_));
@@ -1996,12 +2057,12 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let entry_slot = self
             .builder
             .build_struct_gep(
-                callable_descriptor_type(self.ctx),
+                callable_descriptor_type(self.ctx, self.target_data),
                 descriptor,
                 if consuming {
-                    CALLABLE_DESCRIPTOR_INVOKE_ONCE_FIELD
+                    callable_descriptor::INVOKE_ONCE
                 } else {
-                    CALLABLE_DESCRIPTOR_INVOKE_BORROW_FIELD
+                    callable_descriptor::INVOKE_BORROW
                 },
                 "callable.entry.slot",
             )
@@ -2040,12 +2101,12 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let sync_slot = self
             .builder
             .build_struct_gep(
-                callable_descriptor_type(self.ctx),
+                callable_descriptor_type(self.ctx, self.target_data),
                 descriptor,
                 if consuming {
-                    CALLABLE_DESCRIPTOR_INVOKE_ONCE_SYNC_FIELD
+                    callable_descriptor::INVOKE_ONCE_SYNC
                 } else {
-                    CALLABLE_DESCRIPTOR_INVOKE_BORROW_SYNC_FIELD
+                    callable_descriptor::INVOKE_BORROW_SYNC
                 },
                 "callable.sync.slot",
             )
@@ -2182,13 +2243,14 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
 mod abi_tests {
     use super::super::{c_mirror_mismatch, field_size, host_target_data};
     use super::*;
+    use hew_cabi::callable::{HewCallableDescriptor, HewCallableValue};
     use hew_cabi::value::HewValueLayout;
     use std::mem::{align_of, offset_of, size_of};
 
     #[test]
     fn callable_descriptor_matches_the_cabi_layout() {
         let ctx = Context::create();
-        let mirror = callable_descriptor_type(&ctx);
+        let mirror = callable_descriptor_type(&ctx, &host_target_data());
         let fields = [
             (
                 offset_of!(HewCallableDescriptor, environment),
@@ -2238,7 +2300,7 @@ mod abi_tests {
     fn callable_carrier_and_code_owner_gep_match_cabi_offsets() {
         let ctx = Context::create();
         let target = host_target_data();
-        let carrier = callable_carrier_type(&ctx);
+        let carrier = callable_carrier_type(&ctx, &host_target_data());
         let carrier_fields = [
             (
                 offset_of!(HewCallableValue, environment),
@@ -2260,7 +2322,7 @@ mod abi_tests {
         );
         let layout_mirror = value_descriptor_type(&ctx, &target);
         assert_eq!(
-            target.offset_of_element(&layout_mirror, VALUE_LAYOUT_CODE_OWNER_FIELD),
+            target.offset_of_element(&layout_mirror, value_layout::CODE_OWNER),
             Some(offset_of!(HewValueLayout, code_owner) as u64)
         );
     }

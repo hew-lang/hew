@@ -99,6 +99,7 @@ pub(super) fn build_module_with_host<'ctx>(
         debug.finalize();
     }
     c_abi::seal_c_scalar_widening(&emitter.llvm)?;
+    runtime_abi::verify_imports(ctx, &emitter.llvm)?;
     keep_frames_walkable(&emitter.llvm);
     verify_bounded(&emitter.llvm)?;
     Ok(emitter.llvm)
@@ -615,29 +616,50 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         } else {
             HewTypeOwnershipKind::LayoutManaged
         };
-        Ok(descriptor_ty.const_named_struct(&[
-            size_ty.const_int(layout.size, false).into(),
-            size_ty.const_int(u64::from(layout.align), false).into(),
-            self.ctx.i8_type().const_int(ownership as u64, false).into(),
-            clone.into(),
-            drop.into(),
-            match recipe.destroy {
-                Some(action) if self.module.releases.suspends(action) => release::callback(
-                    self.ctx,
-                    self.target_data,
-                    &self.llvm,
-                    self.module,
-                    layout,
-                    action,
-                )?
-                .as_global_value()
-                .as_pointer_value(),
-                _ => pointer.const_null(),
-            }
-            .into(),
-            self.code_owner().into(),
-            self.managed_descriptor(&recipe.ty)?.into(),
-        ]))
+        Ok(runtime_abi::value_layout::RECORD.constant(
+            descriptor_ty,
+            &[
+                (
+                    runtime_abi::value_layout::SIZE,
+                    size_ty.const_int(layout.size, false).into(),
+                ),
+                (
+                    runtime_abi::value_layout::ALIGN,
+                    size_ty.const_int(u64::from(layout.align), false).into(),
+                ),
+                (
+                    runtime_abi::value_layout::OWNERSHIP_KIND,
+                    self.ctx.i8_type().const_int(ownership as u64, false).into(),
+                ),
+                (runtime_abi::value_layout::CLONE_FN, clone.into()),
+                (runtime_abi::value_layout::DROP_FN, drop.into()),
+                (
+                    runtime_abi::value_layout::RELEASE_START,
+                    match recipe.destroy {
+                        Some(action) if self.module.releases.suspends(action) => release::callback(
+                            self.ctx,
+                            self.target_data,
+                            &self.llvm,
+                            self.module,
+                            layout,
+                            action,
+                        )?
+                        .as_global_value()
+                        .as_pointer_value(),
+                        _ => pointer.const_null(),
+                    }
+                    .into(),
+                ),
+                (
+                    runtime_abi::value_layout::CODE_OWNER,
+                    self.code_owner().into(),
+                ),
+                (
+                    runtime_abi::value_layout::MANAGED,
+                    self.managed_descriptor(&recipe.ty)?.into(),
+                ),
+            ],
+        ))
     }
 
     pub(super) fn emit_value_clone_callback(

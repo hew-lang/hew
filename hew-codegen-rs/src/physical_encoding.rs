@@ -165,7 +165,9 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .iter()
             .zip(arguments.carriers())
             .map(|(transfer, carrier)| {
-                self.emit_physical_argument(transfer, *carrier, "runtime.argument")
+                let value = self.emit_physical_argument(transfer, *carrier, "runtime.argument")?;
+                self.value_emitter()
+                    .c_scalar_argument(value, &self.storage(argument_source(transfer))?.ty)
             })
             .collect::<CodegenResult<Vec<_>>>()?;
         if let (RuntimeCReturn::Storage, false, Some(result)) = (row.c_return, in_place, result) {
@@ -432,7 +434,7 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
             || self.ctx.void_type().fn_type(&parameters, false),
             |ty| ty.fn_type(&parameters, false),
         );
-        let function = get_or_declare_external_widened(self.llvm, symbol, signature, &widen)?;
+        let function = c_abi::declare_c_import(self.llvm, symbol, signature, &widen)?;
         let mut arguments: Vec<BasicMetadataValueEnum> =
             values.iter().copied().map(Into::into).collect();
         if matches!(result_abi, PhysicalExternResultAbi::Indirect) {

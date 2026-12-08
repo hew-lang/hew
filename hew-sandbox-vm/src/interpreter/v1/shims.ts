@@ -1679,7 +1679,7 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
   hew_semaphore_new: (host, args) => host.semaphores!.create(integer(args, 0)),
   hew_semaphore_clone: (host, args) => host.semaphores!.clone(arg(args, 0)),
   hew_semaphore_try_acquire: (host, args) =>
-    bool(host.semaphores!.tryAcquire(arg(args, 0))),
+    int(host.semaphores!.tryAcquire(arg(args, 0)) ? 1n : 0n),
   hew_semaphore_count: (host, args) =>
     int(host.semaphores!.count(arg(args, 0))),
   hew_semaphore_release: (host, args) => {

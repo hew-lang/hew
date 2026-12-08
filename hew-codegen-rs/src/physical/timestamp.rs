@@ -21,12 +21,20 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         let pair = value.into_struct_value();
         let seconds = self
             .builder
-            .build_extract_value(pair, 0, "timestamp.seconds")
+            .build_extract_value(
+                pair,
+                hew_mir::physical::c_records::timestamp::SECONDS,
+                "timestamp.seconds",
+            )
             .llvm_ctx("read timestamp seconds")?
             .into_int_value();
         let nanos = self
             .builder
-            .build_extract_value(pair, 1, "timestamp.nanoseconds")
+            .build_extract_value(
+                pair,
+                hew_mir::physical::c_records::timestamp::NANOSECONDS,
+                "timestamp.nanoseconds",
+            )
             .llvm_ctx("read timestamp nanoseconds")?
             .into_int_value();
         let seconds = self
@@ -200,12 +208,22 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             .const_zero();
         let pair = self
             .builder
-            .build_insert_value(pair, seconds, 0, "timestamp.with.seconds")
+            .build_insert_value(
+                pair,
+                seconds,
+                hew_mir::physical::c_records::timestamp::SECONDS,
+                "timestamp.with.seconds",
+            )
             .llvm_ctx("store timestamp seconds")?
             .into_struct_value();
         let pair = self
             .builder
-            .build_insert_value(pair, nanos, 1, "timestamp.result")
+            .build_insert_value(
+                pair,
+                nanos,
+                hew_mir::physical::c_records::timestamp::NANOSECONDS,
+                "timestamp.result",
+            )
             .llvm_ctx("store timestamp fraction")?
             .into_struct_value();
         Ok(pair)

@@ -493,17 +493,19 @@ fn monitor_downs() -> Vec<MonitorDownPayload> {
         MonitorDownPayload {
             ref_id: 19,
             target: location(2, 4),
-            reason: 1,
+            reason: 5,
             end_reason: 2,
             crash_kind: 2,
+            fault_code: None,
             close_fault: Some((-7, "cleanup café".into())),
         },
         MonitorDownPayload {
             ref_id: 20,
             target: location(2, 5),
-            reason: 0,
+            reason: 6,
             end_reason: 0,
             crash_kind: 0,
+            fault_code: None,
             close_fault: None,
         },
     ]

@@ -17,6 +17,33 @@ pub(super) fn failure_edge(
         })
 }
 
+pub(super) fn target_layout<'a>(
+    target: &'a PhysicalTarget,
+    ty: &ResolvedTy,
+) -> CodegenResult<&'a PhysicalLayout> {
+    target
+        .row(ty)
+        .map_err(|error| CodegenError::FailClosed(error.to_string()))
+}
+
+pub(super) fn callable_return_layout<'a>(
+    target: &'a PhysicalTarget,
+    callable: &PhysicalCallable,
+) -> CodegenResult<Option<&'a PhysicalLayout>> {
+    callable
+        .return_layout(target)
+        .map_err(|error| CodegenError::FailClosed(error.to_string()))
+}
+
+pub(super) fn signature_return_layout<'a>(
+    target: &'a PhysicalTarget,
+    signature: &hew_mir::physical::PhysicalCallSignature,
+) -> CodegenResult<Option<&'a PhysicalLayout>> {
+    signature
+        .return_layout(target)
+        .map_err(|error| CodegenError::FailClosed(error.to_string()))
+}
+
 pub(super) fn callable(
     module: &PhysicalModule,
     id: CallableId,
@@ -164,6 +191,7 @@ pub(super) fn emit_float_binary<'ctx>(
 pub(super) fn emit_entry_success<'ctx>(
     ctx: &'ctx Context,
     builder: &Builder<'ctx>,
+    target: &PhysicalTarget,
     result: Option<PointerValue<'ctx>>,
     action: EntryExitAction,
     callable: &PhysicalCallable,
@@ -174,7 +202,7 @@ pub(super) fn emit_entry_success<'ctx>(
             let slot = result.ok_or_else(|| {
                 CodegenError::FailClosed("integer entry has no result-out storage".into())
             })?;
-            let layout = callable.return_layout.as_ref().ok_or_else(|| {
+            let layout = callable_return_layout(target, callable)?.ok_or_else(|| {
                 CodegenError::FailClosed("integer entry has no return layout".into())
             })?;
             let value = builder

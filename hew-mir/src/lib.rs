@@ -13,11 +13,3 @@ pub use physical::{
     PhysicalVectorId, PhysicalVectorOp, ReturnTransfer, StorageId, StorageOrigin,
     VerifiedPhysicalModule,
 };
-
-/// Pointer width selected by a compilation host.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum PointerWidth {
-    Bits32,
-    #[default]
-    Bits64,
-}

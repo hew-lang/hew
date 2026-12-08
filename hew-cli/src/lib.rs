@@ -174,10 +174,7 @@ fn lower_program_to_semantics(
     checks: hew_compile::CheckSet,
 ) -> Result<hew_compile::SessionOutput, DiagChannel> {
     let mut session = hew_compile::Session::new(
-        hew_compile::SessionTarget {
-            hir_arch: hir_target_arch(target),
-            ..hew_compile::SessionTarget::native()
-        },
+        session_target(target),
         hew_compile::DiagnosticPolicy::default(),
     );
     session.checks = checks;
@@ -331,7 +328,7 @@ fn lower_file_to_physical_for_target(
     DiagChannel,
 > {
     let (output, inputs, sources) = lower_file_to_semantics(input_path, target, options)?;
-    Ok((lower_session_to_physical(&output, target)?, inputs, sources))
+    Ok((lower_session_to_physical(&output)?, inputs, sources))
 }
 
 /// Lower a file that is built into an executable. An executable starts at
@@ -361,12 +358,11 @@ fn lower_program_to_physical(
             DiagChannel::User,
         ));
     }
-    Ok((lower_session_to_physical(&output, target)?, inputs, sources))
+    Ok((lower_session_to_physical(&output)?, inputs, sources))
 }
 
 fn lower_session_to_physical(
     output: &hew_compile::SessionOutput,
-    target: &target::TargetSpec,
 ) -> Result<hew_mir::VerifiedPhysicalModule, DiagChannel> {
     if output.compiled_roots().is_empty() {
         return Err(emit_semantic_error(
@@ -375,16 +371,30 @@ fn lower_session_to_physical(
             DiagChannel::User,
         ));
     }
+    let triple = output.target().codegen_triple().ok_or_else(|| {
+        emit_semantic_error(
+            "E_MISSING_CODEGEN_TRIPLE",
+            "native emission requires a session target with a codegen triple",
+            DiagChannel::Internal,
+        )
+    })?;
     let plan = output.physical_plan();
-    let physical_target = hew_codegen_rs::physical::physical_target_for_inventory(
-        &target.linker_triple(),
-        plan.inventory(),
-    )
-    .map_err(|error| {
+    let scalars = hew_codegen_rs::physical::target_scalars_for_triple(triple).map_err(|error| {
         diagnostic::render_codegen_emit_error(&error, None);
         diagnostic::codegen_channel(&error)
     })?;
-    plan.lower(physical_target).map_err(|error| {
+    if scalars.pointer_width != output.target().pointer_width() {
+        return Err(emit_semantic_error(
+            "E_TARGET_POINTER_WIDTH_MISMATCH",
+            &format!(
+                "LLVM target `{triple}` has {}-bit pointers, but session target expects {}-bit",
+                scalars.pointer_width.bits(),
+                output.target().pointer_width().bits(),
+            ),
+            DiagChannel::Internal,
+        ));
+    }
+    plan.lower_for_target(&scalars).map_err(|error| {
         emit_semantic_error(
             "E_PHYSICAL_LOWERING",
             &error.to_string(),
@@ -393,12 +403,13 @@ fn lower_session_to_physical(
     })
 }
 
-fn hir_target_arch(target: &target::TargetSpec) -> hew_hir::TargetArch {
-    match target.arch() {
+pub(crate) fn session_target(target: &target::TargetSpec) -> hew_compile::SessionTarget {
+    let hir_arch = match target.arch() {
         target::TargetArch::Aarch64 => hew_hir::TargetArch::Aarch64,
         target::TargetArch::X86_64 => hew_hir::TargetArch::X86_64,
         target::TargetArch::Wasm32 => hew_hir::TargetArch::Wasm32,
-    }
+    };
+    hew_compile::SessionTarget::for_codegen(hir_arch, target.linker_triple())
 }
 
 /// `true` when `input` is a compiler-owned, import-only stdlib substrate in a
@@ -770,7 +781,7 @@ pub(crate) fn compile_native_from_program_with_paths(
         &target,
         hew_compile::CheckSet::Build,
     )?;
-    let pipeline = lower_session_to_physical(&output, &target)?;
+    let pipeline = lower_session_to_physical(&output)?;
     let emit_dir = output_path.parent().unwrap_or_else(|| Path::new("."));
     let module_name = output_path
         .file_stem()

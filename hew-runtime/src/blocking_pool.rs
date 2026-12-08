@@ -516,7 +516,7 @@ impl Detach {
 /// owning runtime's lifetime — it is stopped (queue drained, workers joined)
 /// only when this field drops, by which point cleanup has already joined every
 /// dispatch/reactor/worker thread that could submit to it.
-pub(crate) struct OwnedBlockingPool(*mut HewBlockingPool);
+pub(crate) struct OwnedBlockingPool(std::sync::atomic::AtomicPtr<HewBlockingPool>);
 
 // SAFETY: `HewBlockingPool` is heap-allocated by `hew_blocking_pool_new` and
 // internally synchronized via Mutex+Condvar. The handle is owned by exactly one
@@ -531,28 +531,41 @@ impl OwnedBlockingPool {
     pub(crate) fn new() -> Self {
         // SAFETY: `hew_blocking_pool_new` is safe to call (no preconditions); it
         // returns a heap-allocated pool this handle now owns and stops on drop.
-        Self(unsafe { hew_blocking_pool_new() })
+        Self(std::sync::atomic::AtomicPtr::new(unsafe {
+            hew_blocking_pool_new()
+        }))
     }
 
-    /// The raw pool pointer, valid for the owning runtime's lifetime.
+    /// The raw pool pointer, valid until [`Self::stop`] runs.
     pub(crate) fn as_ptr(&self) -> *mut HewBlockingPool {
-        self.0
+        self.0.load(Ordering::Acquire)
+    }
+
+    /// Stop and free the pool once (idempotent).
+    pub(crate) fn stop(&self) {
+        let pool = self.0.swap(std::ptr::null_mut(), Ordering::AcqRel);
+        if !pool.is_null() {
+            // SAFETY: `pool` came from `hew_blocking_pool_new` and `swap`
+            // ensures `hew_blocking_pool_stop` runs exactly once.
+            unsafe { hew_blocking_pool_stop(pool) };
+        }
     }
 }
 
 impl Drop for OwnedBlockingPool {
     fn drop(&mut self) {
-        if self.0.is_null() {
-            return;
-        }
-        // SAFETY: `self.0` came from `hew_blocking_pool_new` and is owned solely
-        // by this field, so it is stopped exactly once — when the runtime that
-        // owns it drops. `hew_runtime_cleanup` joins the reactor, ticker, and
-        // scheduler workers (the only submitters) BEFORE dropping `RuntimeInner`
-        // (`cleanup-all-exits`), so no submitting thread is parked on a pool slot
-        // here; `hew_blocking_pool_stop` drains the queue and joins the pool's
-        // own worker threads.
-        unsafe { hew_blocking_pool_stop(self.0) };
+        self.stop();
+    }
+}
+
+/// Stop `rt`'s blocking pool if it was created (idempotent).
+///
+/// Called by `hew_runtime_cleanup` before freeing actors and before
+/// `RuntimeInner` drops `scheduler` / `live_actors`, and at the head of
+/// `RuntimeInner::drop` as a belt-and-suspenders guard.
+pub(crate) fn stop_for_runtime(rt: &crate::runtime::RuntimeInner) {
+    if let Some(pool) = rt.blocking_pool.get() {
+        pool.stop();
     }
 }
 
@@ -592,19 +605,28 @@ pub fn shared_blocking_pool() -> *mut HewBlockingPool {
 /// error, but it must surface as a clean error return, never a SIGABRT.
 #[must_use]
 pub fn shared_blocking_pool_opt() -> Option<*mut HewBlockingPool> {
-    crate::runtime::rt_current_opt().map(crate::runtime::RuntimeInner::blocking_pool)
+    crate::runtime::rt_current_opt().and_then(|rt| {
+        let pool = rt.blocking_pool();
+        (!pool.is_null()).then_some(pool)
+    })
 }
 
 /// Whether the installed runtime's pool has a job queued, or running for a
 /// caller that still waits on it. Such a job can still wake its caller.
 pub(crate) fn runtime_has_jobs() -> bool {
-    crate::runtime::rt_default()
-        .and_then(|runtime| runtime.blocking_pool.get())
-        .is_some_and(|pool| {
-            // SAFETY: the owning runtime keeps its pool live.
-            let queue = unsafe { &*pool.as_ptr() }.inner.queue.lock_or_recover();
+    crate::runtime::rt_default().is_some_and(|runtime| {
+        runtime.blocking_pool.get().is_some_and(|pool| {
+            let ptr = pool.as_ptr();
+            if ptr.is_null() {
+                return false;
+            }
+            // SAFETY: the runtime borrow prevents `RuntimeInner` drop while we
+            // inspect the pool; `stop()` swaps the pointer to null only after
+            // cleanup joins workers/reactor.
+            let queue = unsafe { &*ptr }.inner.queue.lock_or_recover();
             !queue.tasks.is_empty() || queue.threads - queue.detached > queue.idle
         })
+    })
 }
 
 /// Stop the pool: reject new work, run the queue, and join every thread except
@@ -1340,7 +1362,7 @@ mod tests {
             // Resolve `rt_current()` there and report the address it selected
             // (a raw pointer is not `Send`; the address is what we compare).
             let got = run_job(pool, || {
-                std::ptr::from_ref(crate::runtime::rt_current()) as usize
+                std::ptr::from_ref(&*crate::runtime::rt_current()) as usize
             });
 
             assert_eq!(

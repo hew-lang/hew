@@ -800,6 +800,10 @@ struct LowerCtx<'checked> {
     task_result_lifetimes: HashSet<SpanKey>,
     checked_fork_transfers: HashMap<SpanKey, hew_types::check::effects::ForkTransferFact>,
     fork_call_inputs: Option<fork::ForkCallInputs>,
+    /// Index operands of a re-read place source, evaluated once into temps by
+    /// `hoist_place_operands`. Keyed by the operand's span while the place's
+    /// reads are lowered, so every read uses the one evaluated value.
+    hoisted_place_operands: HashMap<SpanKey, HirBinding>,
     /// Checker-owned method-call receiver classifications. These facts prevent
     /// HIR from reclassifying a lexical spelling as a module and fail closed
     /// when a classified module or actor call lacks its dispatch fact.
@@ -1108,6 +1112,10 @@ struct LowerCtx<'checked> {
     /// constructs that would panic at runtime on unsupported targets
     /// (P0.1-P0.4 fail-closed gates per slepp A222).
     target_arch: TargetArch,
+    /// Language pointer width (`isize`/`usize`) recorded by the type checker.
+    /// Consumed directly from `TypeCheckOutput::pointer_width` so HIR constant
+    /// folding and type-checking cannot disagree.
+    pointer_width: hew_types::PointerWidth,
     /// W3.042 Stage 2 — when lowering bodies of methods that live inside an
     /// `impl ... for <SelfType> { ... }` (or inherent `impl <SelfType>`) block,
     /// `Self` in any annotated `TypeExpr` position must resolve to the

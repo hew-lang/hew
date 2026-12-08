@@ -2557,7 +2557,7 @@ fn assert_wake_routes_to_owning_runtime(actor_runtime_id: crate::runtime_id::Run
         actor_runtime_id.as_u64(),
     );
     #[cfg(not(target_arch = "wasm32"))]
-    let resolved = crate::runtime::rt_default().map(crate::runtime::RuntimeInner::runtime_id);
+    let resolved = crate::runtime::rt_default().map(|rt| rt.runtime_id());
     #[cfg(not(target_arch = "wasm32"))]
     assert_eq!(
         resolved,

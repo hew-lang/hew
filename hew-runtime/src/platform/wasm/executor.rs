@@ -34,6 +34,8 @@ impl RuntimeHandle {
     }
 }
 
+pub(crate) type RuntimeSubRef<T> = &'static T;
+
 pub(crate) struct ExternalIngressPermit;
 
 #[inline]

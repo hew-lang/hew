@@ -420,7 +420,10 @@ impl<'ctx> StructuralEmitter<'_, '_, 'ctx> {
             ParamCarrier::Direct => self
                 .builder
                 .build_load(
-                    llvm_type(self.ctx, &parameter.layout.repr)?,
+                    llvm_type(
+                        self.ctx,
+                        &target_layout(&self.module.target, &parameter.ty)?.repr,
+                    )?,
                     value,
                     "structural.display.receiver",
                 )

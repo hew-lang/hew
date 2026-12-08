@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use crate::def_table::DeclarationOccurrence;
-use crate::ResolvedTy;
+use crate::{PointerWidth, ResolvedTy};
 
 /// Largest fractional nanosecond in a normalized timestamp data value.
 pub const TIMESTAMP_NANOSECONDS_MAX: u64 = 999_999_999;
@@ -491,7 +491,7 @@ impl<A, V> DataPlan<A, V> {
 pub fn property_shape<A, V>(
     root: &ResolvedTy,
     plans: &BTreeMap<ResolvedTy, DataPlan<A, V>>,
-    pointer_width: u8,
+    pointer_width: PointerWidth,
     aggregate: impl Fn(&A) -> Option<u32>,
     variant: impl Fn(&V) -> Option<u32>,
 ) -> Result<hew_codec::property::Shape, String> {
@@ -555,7 +555,7 @@ pub fn property_shape<A, V>(
                     min: i64::from(i32::MIN),
                     max: i64::from(i32::MAX),
                 },
-                ResolvedTy::Isize if pointer_width == 32 => Node::Signed {
+                ResolvedTy::Isize if pointer_width == PointerWidth::Bits32 => Node::Signed {
                     min: i64::from(i32::MIN),
                     max: i64::from(i32::MAX),
                 },
@@ -572,7 +572,7 @@ pub fn property_shape<A, V>(
                 ResolvedTy::U32 => Node::Unsigned {
                     max: u64::from(u32::MAX),
                 },
-                ResolvedTy::Usize if pointer_width == 32 => Node::Unsigned {
+                ResolvedTy::Usize if pointer_width == PointerWidth::Bits32 => Node::Unsigned {
                     max: u64::from(u32::MAX),
                 },
                 ResolvedTy::U64 | ResolvedTy::Usize => Node::Unsigned { max: u64::MAX },

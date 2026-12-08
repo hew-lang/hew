@@ -736,6 +736,7 @@ enum CallableState {
 struct InstanceService<'a> {
     module: &'a HirModule,
     callable_facts: callable_facts::CallableFacts<'a>,
+    pointer_width: hew_types::PointerWidth,
     /// The checker's §6.2 rows. The lowering reads a decided class out of this
     /// rather than recomputing one, and projects the rows its own bodies
     /// mention onto the module it produces.
@@ -1159,17 +1160,13 @@ fn require_variant_shape(
 /// Freeze the runtime's closed variant roles at the same boundary that admits
 /// the exact SIR shape. No sandbox or native consumer needs to search cases by
 /// their display names after this point.
-pub(crate) fn runtime_variant_tags(
-    enum_ty: &ResolvedTy,
-    variants: &[SemVariant],
-) -> Result<Vec<(RuntimeVariantRole, u32)>, SirLoweringError> {
+fn expected_runtime_roles(
+    head: &hew_types::TypeHead,
+) -> &'static [(RuntimeVariantRole, &'static str)] {
     use hew_types::{BuiltinType, KnownDecl, TypeHead};
     use RuntimeVariantRole as Role;
 
-    let ResolvedTy::Named { head, .. } = enum_ty else {
-        return Ok(Vec::new());
-    };
-    let roles: &[(Role, &str)] = match head {
+    match head {
         TypeHead::Builtin(BuiltinType::Option) => {
             &[(Role::OptionSome, "Some"), (Role::OptionNone, "None")]
         }
@@ -1236,12 +1233,30 @@ pub(crate) fn runtime_variant_tags(
             (Role::CrashKindStackOverflow, "StackOverflow"),
             (Role::CrashKindWaitCycle, "WaitCycle"),
         ],
+        TypeHead::Builtin(BuiltinType::CrashAction) => &[
+            (Role::CrashActionRestart, "Restart"),
+            (Role::CrashActionEscalate, "Escalate"),
+            (Role::CrashActionGiveUp, "GiveUp"),
+        ],
         head if *head == KnownDecl::Delivery.head() => &[
             (Role::DeliveryAccepted, "Accepted"),
             (Role::DeliveryDiscarded, "Discarded"),
         ],
-        _ => return Ok(Vec::new()),
+        _ => &[],
+    }
+}
+
+pub(crate) fn runtime_variant_tags(
+    enum_ty: &ResolvedTy,
+    variants: &[SemVariant],
+) -> Result<Vec<(RuntimeVariantRole, u32)>, SirLoweringError> {
+    let ResolvedTy::Named { head, .. } = enum_ty else {
+        return Ok(Vec::new());
     };
+    let roles = expected_runtime_roles(head);
+    if roles.is_empty() {
+        return Ok(Vec::new());
+    }
     roles
         .iter()
         .map(|(role, name)| {

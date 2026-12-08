@@ -22,6 +22,7 @@ impl<'a> InstanceService<'a> {
         Self {
             module,
             callable_facts: super::callable_facts::CallableFacts::new(facts),
+            pointer_width: facts.pointer_width,
             checked_facts,
             table: CallableTable::from_hir(module),
             states: Vec::new(),

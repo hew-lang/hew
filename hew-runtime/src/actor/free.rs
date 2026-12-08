@@ -915,7 +915,13 @@ unsafe fn run_terminate_fn(actor: *mut HewActor) {
     // this guard and every `rt_current()` deref taken through it during the
     // terminate body, satisfying `enter`'s lifetime obligation.
     #[cfg(not(target_arch = "wasm32"))]
-    let _rt_guard = crate::runtime::rt_default().map(|rt| unsafe { crate::runtime::enter(rt) });
+    let rt_owner = crate::runtime::rt_default();
+    #[cfg(not(target_arch = "wasm32"))]
+    let _rt_guard = rt_owner.as_deref().map(|rt| {
+        // SAFETY: `rt_owner` pins the installed default runtime until after
+        // `_rt_guard` drops at the end of this function.
+        unsafe { crate::runtime::enter(rt) }
+    });
 
     // The emitted terminate callback acquires the actor-state lock. Structured
     // unwinding runs generated lexical cleanups; this boundary releases the
@@ -3411,10 +3417,11 @@ pub extern "C" fn hew_actor_self() -> *mut HewActor {
 #[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 pub extern "C-unwind" fn hew_actor_exit_unhandled(reason: i32) {
-    // Coerce a zero (clean) reason to a non-zero crash sentinel: an unhandled
-    // EXIT always crashes the non-trapping linked actor (Crashed, not Stopped).
+    // Coerce a zero (clean) reason to a logical fault code: an unhandled
+    // EXIT always crashes the non-trapping linked actor without ever stuffing
+    // `HewActorState` into a fault-code slot.
     let crash_code = if reason == 0 {
-        HewActorState::Crashed as i32
+        crate::internal::types::HEW_TRAP_USER_PANIC
     } else {
         reason
     };

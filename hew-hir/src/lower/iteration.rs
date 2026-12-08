@@ -187,22 +187,136 @@ impl LowerCtx<'_> {
         Some(result)
     }
 
-    /// Whether a for-in iterable expression is a *place* — an lvalue that can be
-    /// read more than once with no observable side effect and no extra
-    /// evaluation cost (an identifier, or a field/index projection rooted in a
-    /// place).
-    pub(super) fn for_in_iterable_is_place(expr: &Expr) -> bool {
-        hew_parser::stack::ensure_sufficient_stack(|| Self::for_in_iterable_is_place_inner(expr))
+    /// Whether an expression is a re-readable *place* — an identifier, or a
+    /// field/sequence-index projection rooted in a place.
+    ///
+    /// Slices (`xs[a..b]`), `HashMap` indexing (`m[k]`), supervisor pool
+    /// indexing and `Index::at` trait/dyn rewrites produce fresh values rather
+    /// than borrowing a slot, so they are excluded and evaluated once into a
+    /// temp by callers instead.
+    pub(super) fn for_in_iterable_is_place(&self, expr: &Spanned<Expr>) -> bool {
+        hew_parser::stack::ensure_sufficient_stack(|| self.for_in_iterable_is_place_inner(expr))
     }
 
-    fn for_in_iterable_is_place_inner(expr: &Expr) -> bool {
-        match expr {
+    fn for_in_iterable_is_place_inner(&self, expr: &Spanned<Expr>) -> bool {
+        match &expr.0 {
             Expr::Ident(_) => true,
-            Expr::FieldAccess { object, .. } | Expr::Index { object, .. } => {
-                Self::for_in_iterable_is_place(&object.0)
+            Expr::FieldAccess { object, .. } => self.for_in_iterable_is_place(object),
+            Expr::Index { object, index } => {
+                if matches!(index.0, Expr::Range { .. }) {
+                    return false;
+                }
+                let key = self.mk_key(&expr.1);
+                if self.method_call_rewrites.contains_key(&key)
+                    || self.dyn_trait_method_calls.contains_key(&key)
+                    || self.pool_accessor_sites_checker.contains_key(&key)
+                {
+                    return false;
+                }
+                let obj_key = self.mk_key(&object.1);
+                let is_hashmap = self.checked_resolved_type(&obj_key).is_some_and(|ty| {
+                    matches!(
+                        ty.as_ref(),
+                        ResolvedTy::Named {
+                            head: hew_types::TypeHead::Builtin(BuiltinType::HashMap),
+                            ..
+                        }
+                    )
+                }) || self.checked_expr_type(&obj_key).is_some_and(|ty| {
+                    matches!(
+                        ty.as_ref(),
+                        hew_types::Ty::Named {
+                            head: hew_types::TypeHead::Builtin(BuiltinType::HashMap),
+                            ..
+                        }
+                    )
+                });
+                !is_hashmap && self.for_in_iterable_is_place(object)
             }
             _ => false,
         }
+    }
+
+    /// Evaluate a place's index operands once, ahead of the place's reads.
+    ///
+    /// A place source is re-read at each use (length, walk, element) rather
+    /// than bound to a temp, because a `Read`-load of an owned place would give
+    /// the temp a second owner of the same heap. Only the projection chain is
+    /// re-readable, though: an index such as `xs[idx()]` is an arbitrary
+    /// expression and must run exactly once. Because place indexing is limited
+    /// to sequences whose index is a `BitCopy` integer, each non-literal index
+    /// operand is lowered here into an eval-once temp, and every later
+    /// lowering of that operand's span reads the temp instead.
+    ///
+    /// Returns the keys to pass to [`Self::release_place_operands`] once every
+    /// read of the place has been lowered.
+    pub(super) fn hoist_place_operands(
+        &mut self,
+        place: &Spanned<Expr>,
+        statements: &mut Vec<HirStmt>,
+    ) -> Vec<SpanKey> {
+        let mut keys = Vec::new();
+        self.hoist_place_operands_into(place, statements, &mut keys);
+        keys
+    }
+
+    fn hoist_place_operands_into(
+        &mut self,
+        place: &Spanned<Expr>,
+        statements: &mut Vec<HirStmt>,
+        keys: &mut Vec<SpanKey>,
+    ) {
+        hew_parser::stack::ensure_sufficient_stack(|| match &place.0 {
+            Expr::FieldAccess { object, .. } => {
+                self.hoist_place_operands_into(object, statements, keys);
+            }
+            Expr::Index { object, index } => {
+                self.hoist_place_operands_into(object, statements, keys);
+                self.hoist_place_operand(index, statements, keys);
+            }
+            _ => {}
+        });
+    }
+
+    fn hoist_place_operand(
+        &mut self,
+        operand: &Spanned<Expr>,
+        statements: &mut Vec<HirStmt>,
+        keys: &mut Vec<SpanKey>,
+    ) {
+        if matches!(operand.0, Expr::Literal(_)) {
+            return;
+        }
+        let value = self.lower_expr(operand, IntentKind::Read);
+        let name = format!("__hew_place_operand_{}", self.ids.binding().0);
+        let binding = self.bind(name, value.ty.clone(), false, operand.1.clone());
+        statements.push(HirStmt {
+            node: self.ids.node(),
+            kind: HirStmtKind::Let(binding.clone(), Some(value)),
+            span: operand.1.clone(),
+        });
+        let key = self.mk_key(&operand.1);
+        self.hoisted_place_operands.insert(key.clone(), binding);
+        keys.push(key);
+    }
+
+    /// End the substitution [`Self::hoist_place_operands`] began.
+    pub(super) fn release_place_operands(&mut self, keys: Vec<SpanKey>) {
+        for key in keys {
+            self.hoisted_place_operands.remove(&key);
+        }
+    }
+
+    /// The eval-once temp standing in for a hoisted place operand, if any.
+    pub(super) fn hoisted_place_operand(&mut self, span: &Span) -> Option<HirExpr> {
+        let binding = self.hoisted_place_operands.get(&self.mk_key(span))?.clone();
+        Some(self.make_binding_ref(
+            binding.name.clone(),
+            binding.id,
+            binding.ty.clone(),
+            IntentKind::Read,
+            span.clone(),
+        ))
     }
 
     /// Advance the private byte offset before user code, including a labelled
@@ -302,6 +416,11 @@ impl LowerCtx<'_> {
 
         let mut statements = Vec::new();
         let mut sequence_ref: Option<(String, BindingId)> = None;
+        // A re-read place still evaluates its index operands only once.
+        let hoisted = match place_source {
+            Some(place) => self.hoist_place_operands(place, &mut statements),
+            None => Vec::new(),
+        };
         let length_receiver = if let Some(place) = place_source {
             self.lower_expr(place, IntentKind::Read)
         } else {
@@ -384,6 +503,7 @@ impl LowerCtx<'_> {
             (None, Some(place)) => self.lower_expr(place, IntentKind::Read),
             (None, None) => unreachable!("a sequence walk has a temp or a place source"),
         };
+        self.release_place_operands(hoisted);
         let mut loop_body = self.lower_block(body, &ResolvedTy::Unit);
         if string {
             let step =
@@ -555,8 +675,7 @@ impl LowerCtx<'_> {
             let borrowed = self
                 .borrowed_element_for_loops
                 .contains(&SpanKey::in_module(&iterable.1, self.current_module_idx));
-            let source =
-                (borrowed && Self::for_in_iterable_is_place(&iterable.0)).then_some(iterable);
+            let source = (borrowed && self.for_in_iterable_is_place(iterable)).then_some(iterable);
             return self.lower_for_sequence_index_desugar(
                 lowered_iterable,
                 (
@@ -589,7 +708,7 @@ impl LowerCtx<'_> {
                 // A place source is re-read per use: binding it to a temp would
                 // TRANSFER the vector (its element has no clone), leaving the
                 // source uninitialized for the rest of the body.
-                let source = Self::for_in_iterable_is_place(&iterable.0).then_some(iterable);
+                let source = self.for_in_iterable_is_place(iterable).then_some(iterable);
                 return self.lower_for_sequence_index_desugar(
                     lowered_iterable,
                     (

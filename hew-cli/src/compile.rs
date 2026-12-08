@@ -104,7 +104,7 @@ pub(crate) fn frontend_options(target: &TargetSpec, options: &CompileOptions) ->
         session_type_seed: None,
         no_typecheck: options.no_typecheck,
         warnings_as_errors: options.werror,
-        enable_wasm_target: target.is_wasm(),
+        target: crate::session_target(target),
         pkg_path: options.pkg_path.clone(),
         project_dir: options.project_dir.clone(),
         module_search_paths: options.module_search_paths.clone(),
@@ -122,16 +122,16 @@ pub(crate) fn frontend_options(target: &TargetSpec, options: &CompileOptions) ->
 
 /// Build frontend options for a check-only invocation that does not need to
 /// resolve a `TargetSpec`. The check pipeline never reaches codegen, so it
-/// does not care about the target — pass `false` for `enable_wasm_target` to
-/// match the default check-mode behaviour. Exposed for the
-/// `--show-stack-hints` path in `cmd_check` which calls `hew_compile::check_file`
-/// directly to retain access to the source string and stack-hint side table.
+/// uses [`hew_compile::SessionTarget::native`] to match the default
+/// check-mode behaviour. Exposed for the `--show-stack-hints` path in
+/// `cmd_check` which calls `hew_compile::check_file` directly to retain
+/// access to the source string and stack-hint side table.
 pub(crate) fn frontend_options_for_check(options: &CompileOptions) -> FrontendOptions {
     FrontendOptions {
         session_type_seed: None,
         no_typecheck: options.no_typecheck,
         warnings_as_errors: options.werror,
-        enable_wasm_target: false,
+        target: hew_compile::SessionTarget::native(),
         pkg_path: options.pkg_path.clone(),
         project_dir: options.project_dir.clone(),
         module_search_paths: options.module_search_paths.clone(),

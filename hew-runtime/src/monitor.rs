@@ -127,9 +127,6 @@ pub(crate) struct MonitorState {
     ref_exhausted: AtomicBool,
 }
 
-/// Reason sentinel used when a remote target becomes unreachable.
-pub const MONITOR_REASON_LOST: i32 = -1;
-
 /// What one watcher-side observation does when its target terminates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WatcherAction {
@@ -220,12 +217,8 @@ mod remote {
         AtomicU64, DownReason, HashMap, HewActor, HewDownMessage, HewNotificationTarget, Location,
         MonitorState, Mutex, NodeId, ObservationEntry, ObservationTarget, Ordering, PoisonError,
         TerminalMonitorReason, WatcherAction, DOWN_REASON_LOCAL_SHUTDOWN, DOWN_REASON_MONITOR_LOST,
-        MONITOR_REASON_LOST,
+        DOWN_TARGET_REMOTE, DOWN_TARGET_REMOTE_ROLE,
     };
-
-    pub(super) const DOWN_TARGET_REMOTE: u32 = 1;
-    /// Native notification tag for a remote stable-role Location.
-    pub const DOWN_TARGET_REMOTE_ROLE: u32 = 3;
 
     pub(super) struct RemoteMonitorState {
         remote_targets: Mutex<HashMap<u64, Vec<RemoteWatcher>>>,
@@ -276,6 +269,7 @@ mod remote {
         pub local_actor_id: u64,
         pub target: Location,
         pub reason: i32,
+        pub end_reason: u32,
         pub crash_kind: i32,
         pub policy_tag: u8,
     }
@@ -588,6 +582,7 @@ mod remote {
             monitor_id: u64,
             target: Location,
             reason: i32,
+            end_reason: u32,
             crash_kind: i32,
         ) -> Option<LinkDown> {
             let mut observations = self
@@ -608,6 +603,7 @@ mod remote {
                         local_actor_id,
                         target,
                         reason,
+                        end_reason,
                         crash_kind,
                         policy_tag,
                     })
@@ -633,11 +629,12 @@ mod remote {
             for down in self.take_monitor_downs_matching(|_, _| true) {
                 self.enqueue_shutdown(down);
             }
-            for down in self.take_link_downs_matching(|_, _| true) {
+            for down in self.take_link_downs_matching(DownReason::LocalShutdown, |_, _| true) {
                 crate::link::deliver_cross_node_link_exit(
                     down.local_actor_id,
                     down.target,
                     down.reason,
+                    down.end_reason,
                     down.policy_tag,
                     down.crash_kind,
                 );
@@ -688,7 +685,7 @@ mod remote {
             session_incarnation: u32,
             publication: u64,
         ) -> Vec<LinkDown> {
-            self.take_link_downs_matching(|target, authority| {
+            self.take_link_downs_matching(DownReason::MonitorLost, |target, authority| {
                 target.node() == remote_node
                     && target.incarnation() == session_incarnation
                     && authority.is_some_and(|authority| authority.publication == publication)
@@ -697,6 +694,7 @@ mod remote {
 
         fn take_link_downs_matching(
             &self,
+            end_reason: DownReason,
             matches: impl Fn(Location, Option<ObservationAuthority>) -> bool,
         ) -> Vec<LinkDown> {
             let mut observations = self
@@ -717,7 +715,8 @@ mod remote {
                         LinkDown {
                             local_actor_id,
                             target,
-                            reason: MONITOR_REASON_LOST,
+                            reason: 0,
+                            end_reason: end_reason as u32,
                             crash_kind: crate::internal::types::CrashKind::PartitionDetected.tag(),
                             policy_tag,
                         },
@@ -1190,14 +1189,12 @@ mod remote {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use remote::DOWN_TARGET_REMOTE_ROLE;
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use remote::{
     MonitorDown, ObservationAuthority, RemoteTerminal, RemoteWatcherSetup, RemoteWatcherTarget,
 };
 
 #[inline]
-fn monitor_state() -> &'static MonitorState {
+fn monitor_state() -> crate::platform::executor::RuntimeSubRef<MonitorState> {
     crate::platform::executor::current_monitors()
 }
 
@@ -1220,14 +1217,22 @@ fn monitor_state() -> &'static MonitorState {
 /// (mirroring the metrics register/mutate vs read split on
 /// [`crate::runtime::rt_current_opt`]).
 #[inline]
-fn monitor_state_opt() -> Option<&'static MonitorState> {
+fn monitor_state_opt() -> Option<crate::platform::executor::RuntimeSubRef<MonitorState>> {
     crate::platform::executor::current_monitors_opt()
 }
 
 #[cfg(test)]
 #[inline]
-fn monitor_table_for_test() -> &'static [PoisonSafeRw<MonitorShard>; MONITOR_SHARDS] {
-    &monitor_state().table
+fn monitor_table_for_test(
+) -> crate::platform::executor::RuntimeSubRef<[PoisonSafeRw<MonitorShard>; MONITOR_SHARDS]> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        monitor_state().map(|s| &s.table)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        &monitor_state().table
+    }
 }
 
 #[cfg(test)]
@@ -1258,14 +1263,16 @@ fn terminal_monitor_reason(actor_state: i32) -> Option<i32> {
     }
 }
 
-const DOWN_TARGET_LOCAL: u32 = 0;
-pub(crate) const DOWN_TARGET_ROLE: u32 = 2;
+pub const DOWN_TARGET_LOCAL: u32 = 0;
+pub const DOWN_TARGET_REMOTE: u32 = 1;
+pub const DOWN_TARGET_ROLE: u32 = 2;
+pub const DOWN_TARGET_REMOTE_ROLE: u32 = 3;
 
 /// Canonical monitor `DOWN` reason discriminants shared by local ends
 /// ([`crate::internal::types::ActorEndReason`]) and remote wire `end_reason` bytes.
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DownReason {
+pub enum DownReason {
     Stopped = crate::internal::types::ActorEndReason::Stopped as u32,
     Terminated = crate::internal::types::ActorEndReason::Terminated as u32,
     Crashed = crate::internal::types::ActorEndReason::Crashed as u32,
@@ -1292,6 +1299,26 @@ impl TryFrom<u8> for DownReason {
         const CRASHED: u8 = DownReason::Crashed as u8;
         const MONITOR_LOST: u8 = DownReason::MonitorLost as u8;
         const LOCAL_SHUTDOWN: u8 = DownReason::LocalShutdown as u8;
+        match value {
+            STOPPED => Ok(Self::Stopped),
+            TERMINATED => Ok(Self::Terminated),
+            CRASHED => Ok(Self::Crashed),
+            MONITOR_LOST => Ok(Self::MonitorLost),
+            LOCAL_SHUTDOWN => Ok(Self::LocalShutdown),
+            other => Err(other),
+        }
+    }
+}
+
+impl TryFrom<u32> for DownReason {
+    type Error = u32;
+
+    fn try_from(value: u32) -> Result<Self, Self::Error> {
+        const STOPPED: u32 = DownReason::Stopped as u32;
+        const TERMINATED: u32 = DownReason::Terminated as u32;
+        const CRASHED: u32 = DownReason::Crashed as u32;
+        const MONITOR_LOST: u32 = DownReason::MonitorLost as u32;
+        const LOCAL_SHUTDOWN: u32 = DownReason::LocalShutdown as u32;
         match value {
             STOPPED => Ok(Self::Stopped),
             TERMINATED => Ok(Self::Terminated),
@@ -1867,7 +1894,7 @@ pub(crate) fn notify_monitors_on_end(
         }
 
         let remote_watchers =
-            crate::platform::host_io::take_remote_watchers_for_actor(state, actor_id);
+            crate::platform::host_io::take_remote_watchers_for_actor(&state, actor_id);
         (monitors, remote_watchers)
     });
 
@@ -1903,13 +1930,7 @@ pub(crate) fn notify_monitors_on_end(
     // terminal reason. The distributed table keys on the actor's serial; the
     // fan-out is fail-closed and no-ops when no remote watcher exists or no
     // node/conn-mgr is installed (R7), so the local sweep above is unaffected.
-    crate::platform::host_io::fan_out_remote_monitor_down(
-        remote_watchers,
-        reason.state,
-        reason.crash_kind,
-        reason.end,
-        close_fault,
-    );
+    crate::platform::host_io::fan_out_remote_monitor_down(remote_watchers, reason, close_fault);
 }
 
 #[cfg(test)]
@@ -2048,15 +2069,14 @@ pub(crate) fn remove_all_monitors_for_actor(actor_id: u64, _actor_addr: *mut Hew
 #[cfg(test)]
 pub(crate) fn has_monitors_for_actor(actor_id: u64, _actor_addr: *mut HewActor) -> bool {
     let state = monitor_state();
-    state
+    let observations = state
         .observations
         .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .values()
-        .any(|entry| {
-            matches!(entry.target, ObservationTarget::Local(target) if target == actor_id)
-                || entry.action.belongs_to(actor_id)
-        })
+        .unwrap_or_else(PoisonError::into_inner);
+    observations.values().any(|entry| {
+        matches!(entry.target, ObservationTarget::Local(target) if target == actor_id)
+            || entry.action.belongs_to(actor_id)
+    })
 }
 
 /// Returns true if any monitor index still contains `ref_id`.
@@ -3050,6 +3070,7 @@ mod tests {
             reason: HewActorState::Stopped as i32,
             end_reason: crate::internal::types::ActorEndReason::Terminated as u8,
             crash_kind: 0,
+            fault_code: None,
             close_fault: None,
         };
         let bytes = crate::envelope::encode_monitor_down_payload(&payload).unwrap();
@@ -3088,7 +3109,8 @@ mod tests {
             DownReason::try_from(DownReason::LocalShutdown as u8),
             Ok(DownReason::LocalShutdown)
         );
-        assert_eq!(DownReason::try_from(5), Err(5));
+        assert_eq!(DownReason::try_from(5u8), Err(5u8));
+        assert_eq!(DownReason::try_from(5u32), Err(5u32));
         assert_eq!(DownReason::try_from(u8::MAX), Err(u8::MAX));
 
         let target = remote_location(9, 4, 1);
@@ -3211,14 +3233,16 @@ mod tests {
             .expect("link observation id");
 
         let down = state
-            .deliver_link_down_to_ref(link_id, target, HewActorState::Crashed as i32, 1)
+            .deliver_link_down_to_ref(link_id, target, 200, DownReason::Crashed as u32, 1)
             .expect("link terminal claim");
         assert_eq!(down.local_actor_id, 24);
         assert_eq!(down.target, target);
+        assert_eq!(down.reason, 200);
+        assert_eq!(down.end_reason, DownReason::Crashed as u32);
         assert_eq!(down.crash_kind, 1);
         assert_eq!(down.policy_tag, 3);
         assert_eq!(
-            state.deliver_link_down_to_ref(link_id, target, HewActorState::Crashed as i32, 1),
+            state.deliver_link_down_to_ref(link_id, target, 200, DownReason::Crashed as u32, 1),
             None
         );
     }
@@ -3245,15 +3269,17 @@ mod tests {
                 reason: HewActorState::Crashed as i32,
                 end_reason: crate::internal::types::ActorEndReason::Crashed as u8,
                 crash_kind: crate::internal::types::CrashKind::HeapExceeded.tag(),
+                fault_code: Some(crate::internal::types::HEW_TRAP_HEAP_EXCEEDED),
                 close_fault: None,
             };
-            let bytes = crate::envelope::encode_monitor_down_payload(&payload).unwrap();
-            let decoded = crate::envelope::decode_monitor_down_payload(&bytes).unwrap();
+            let bytes = crate::envelope::encode_terminal_payload(&payload, true).unwrap();
+            let decoded = crate::envelope::decode_terminal_payload(&bytes, true).unwrap();
             let mailbox = (*watcher).mailbox.cast::<mailbox::HewMailbox>();
             crate::hew_node::handle_inbound_link_down(
                 id,
                 remote_location(9, 73, 5),
-                decoded.reason,
+                decoded.fault_code.unwrap(),
+                u32::from(decoded.end_reason),
                 decoded.crash_kind,
             );
             assert!(mailbox::hew_mailbox_try_recv_sys(mailbox).is_null());
@@ -3261,7 +3287,8 @@ mod tests {
                 crate::hew_node::handle_inbound_link_down(
                     decoded.ref_id,
                     decoded.target,
-                    decoded.reason,
+                    decoded.fault_code.unwrap(),
+                    u32::from(decoded.end_reason),
                     decoded.crash_kind,
                 );
             }
@@ -3270,6 +3297,8 @@ mod tests {
             assert_eq!((*node).msg_type, HewSysMsg::Exit.as_i32());
             let exit = &*((*node).data.cast::<crate::link::ExitMessage>());
             assert_eq!(exit.target, HewNotificationTarget::remote(target));
+            assert_eq!(exit.reason, crate::internal::types::HEW_TRAP_HEAP_EXCEEDED);
+            assert_eq!(exit.end_reason, DownReason::Crashed as u32);
             assert_eq!(
                 exit.crash_kind,
                 crate::internal::types::CrashKind::HeapExceeded.tag()

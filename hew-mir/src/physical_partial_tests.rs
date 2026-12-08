@@ -37,7 +37,13 @@ fn aggregate_alias_paths_preserve_zero_sized_leaf_identity() {
         .iter()
         .find(|leaf| function.storage[leaf.storage.0 as usize].ty == ResolvedTy::Unit)
         .unwrap();
-    assert_eq!(function.storage[zero.storage.0 as usize].layout.size, 0);
+    assert_eq!(
+        physical
+            .layout(&function.storage[zero.storage.0 as usize].ty)
+            .unwrap()
+            .size,
+        0
+    );
     assert!(zero.recipe.destroy.is_none());
     let alias = &function.place_storage[&zero.storage];
     assert_eq!(alias.root, function.parameters[0]);

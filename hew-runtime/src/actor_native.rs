@@ -1478,7 +1478,7 @@ mod tests {
         // SAFETY: release that owner after the read.
         unsafe { hew_cabi::string::string_release(message) };
         state.calls += 1;
-        context.action = crate::supervisor::CRASH_ACTION_KILL;
+        context.action = crate::supervisor::CRASH_ACTION_GIVE_UP;
         // SAFETY: this synchronous callback owns its supplied invocation.
         unsafe { crate::coro_state::hew_coro_state_finish(invocation.cast(), 0) };
         ptr::null_mut()
@@ -1589,7 +1589,7 @@ mod tests {
                     .native
                     .as_ref()
                     .and_then(super::NativeActor::crash_action),
-                Some(crate::supervisor::CRASH_ACTION_KILL)
+                Some(crate::supervisor::CRASH_ACTION_GIVE_UP)
             );
             super::finish_native_terminal(&actor);
             assert_eq!((hooks.calls, hooks.drops), (1, 1));

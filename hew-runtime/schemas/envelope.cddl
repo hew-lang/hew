@@ -65,7 +65,8 @@ registry-gossip-op = 5 / 6         ; add / remove
 ; by both CTRL_MONITOR_REQ (register) and CTRL_DEMONITOR (retract).
 ;
 ; monitor-down-payload carries the terminal signal back to the watcher: the
-; echoed ref_id and the terminal reason code.
+; echoed ref_id and the terminal reason. When both handshakes advertise
+; terminal-fault (feature bit 6), both DOWN controls carry the extended payload.
 
 monitor-req-payload = {
     1 => location, ; watcher
@@ -76,9 +77,12 @@ monitor-req-payload = {
 }
 
 monitor-down-payload = monitor-down
-; monitor-down, cleanup-fault and down-reason are generated from checked Hew.
-; Runtime terminal policy: end_reason <= 4, reason.tag = 1, nonzero fault code,
-; fault.message <= 4096 UTF-8 bytes; complete payload <= 8192 bytes.
+monitor-down-extended-payload = monitor-down-with-fault
+; Both payloads carry reason.tag = 1 with the terminal actor state code
+; (Crashed = 5 or Stopped = 6). A crashed actor may carry a separate nonzero
+; fault code in the extended payload. A cleanup fault is independent of the
+; actor fault and has a nonzero code and a message of at most 4096 UTF-8 bytes.
+; Complete payloads are bounded to 8192 bytes.
 
 ; ── Cross-node link payloads ──────────────────────────────────────────────────
 ;

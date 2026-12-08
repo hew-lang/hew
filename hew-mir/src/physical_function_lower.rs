@@ -2,16 +2,16 @@
 
 use super::{
     clone_action_for_type, destroy_action_for_type, extern_param_carrier, integer_bit_range,
-    integer_width_bits, mask_to_width, physical_value_recipe, required_layout,
-    runtime_param_carrier, ArgumentTransfer, ArrayValueOp, BTreeSet, BlockId, BoundaryDecision,
-    BuiltinType, CallResult, CallUnwind, CloneAction, DestroyAction, Edge, FunctionLowerer,
-    MapValueOp, OwnKind, PhysicalAggregateId, PhysicalArguments, PhysicalCheckedFailure,
-    PhysicalConst, PhysicalEdge, PhysicalError, PhysicalMapOp, PhysicalOp, PhysicalRuntimeAction,
-    PhysicalRuntimeCarrier, PhysicalSelectSource, PhysicalSetOp, PhysicalStorage,
-    PhysicalTerminator, PhysicalVariantArm, PhysicalVariantId, PhysicalVectorOp, PhysicalVtableId,
-    PhysicalWireDecodeResult, ResolvedTy, ReturnTransfer, RuntimeCallFamily, RuntimePhysicalForm,
-    SemOp, SemOpKind, SemTerminator, SetValueOp, SnapshotDecision, StorageId, StorageOrigin,
-    TypeInstanceKey, UnaryOp, ValueId, VecValueOp,
+    integer_width_bits, mask_to_width, physical_value_recipe, runtime_param_carrier,
+    ArgumentTransfer, ArrayValueOp, BTreeSet, BlockId, BoundaryDecision, BuiltinType, CallResult,
+    CallUnwind, CloneAction, DestroyAction, Edge, FunctionLowerer, MapValueOp, OwnKind,
+    PhysicalAggregateId, PhysicalArguments, PhysicalCheckedFailure, PhysicalConst, PhysicalEdge,
+    PhysicalError, PhysicalMapOp, PhysicalOp, PhysicalRuntimeAction, PhysicalRuntimeCarrier,
+    PhysicalSelectSource, PhysicalSetOp, PhysicalStorage, PhysicalTerminator, PhysicalVariantArm,
+    PhysicalVariantId, PhysicalVectorOp, PhysicalVtableId, PhysicalWireDecodeResult, ResolvedTy,
+    ReturnTransfer, RuntimeCallFamily, RuntimePhysicalForm, SemOp, SemOpKind, SemTerminator,
+    SetValueOp, SnapshotDecision, StorageId, StorageOrigin, TypeInstanceKey, UnaryOp, ValueId,
+    VecValueOp,
 };
 
 impl FunctionLowerer<'_> {
@@ -35,10 +35,10 @@ impl FunctionLowerer<'_> {
                 value.0
             )));
         }
+        self.target.row(ty)?;
         self.storage.push(PhysicalStorage {
             id,
             ty: ty.clone(),
-            layout: required_layout(self.target, ty)?.clone(),
             own,
             origin,
             borrow_parent: None,
@@ -81,7 +81,8 @@ impl FunctionLowerer<'_> {
             .storage
             .get(dest.0 as usize)
             .ok_or_else(|| PhysicalError::new("integer constant has no destination storage"))?;
-        let width = integer_width_bits(&storage.layout).ok_or_else(|| {
+        let layout = self.target.row(&storage.ty)?;
+        let width = integer_width_bits(layout).ok_or_else(|| {
             PhysicalError::new("integer constant requires an integer destination layout")
         })?;
         let (low, high) = integer_bit_range(width, storage.ty.is_signed_integer());
@@ -435,18 +436,14 @@ impl FunctionLowerer<'_> {
                             slot: *slot,
                             method: *method,
                             is_resumable: self.resumable_methods.contains(method),
-                            signature: super::PhysicalCallSignature {
-                                failure_domain: signature.failure_domain,
-                                params: self.call_params(signature)?,
-                                return_ty: signature.return_ty.clone(),
-                                return_layout: (!matches!(
-                                    signature.return_ty,
-                                    ResolvedTy::Unit | ResolvedTy::Never
-                                ))
-                                .then(|| {
-                                    required_layout(self.target, &signature.return_ty).cloned()
-                                })
-                                .transpose()?,
+                            signature: {
+                                let sig = super::PhysicalCallSignature {
+                                    failure_domain: signature.failure_domain,
+                                    params: self.call_params(signature)?,
+                                    return_ty: signature.return_ty.clone(),
+                                };
+                                sig.return_layout(self.target)?;
+                                sig
                             },
                         },
                         hew_sir::InvocationCallee::Indirect {
@@ -1246,7 +1243,7 @@ impl FunctionLowerer<'_> {
                         &self.storage[self.value(inputs[0].operand.value)?.0 as usize].ty,
                     )?,
                     value: transfers[1],
-                    element: physical_value_recipe(self.module, self.glue_ids, element)?,
+                    element: Box::new(physical_value_recipe(self.module, self.glue_ids, element)?),
                     normal: self.lower_edge(normal)?,
                     closed: self.lower_edge(closed)?,
                     refused: self.lower_edge(refused)?,

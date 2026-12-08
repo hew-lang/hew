@@ -96,11 +96,11 @@ const INGRESS_COUNT: usize = !INGRESS_CLOSED;
 #[derive(Default)]
 pub(crate) struct ExternalIngress(AtomicUsize);
 
-pub(crate) struct IngressPermit<'a>(Option<&'a ExternalIngress>);
+pub(crate) struct IngressPermit(Option<crate::runtime::RuntimeSubRef<ExternalIngress>>);
 
-impl Drop for IngressPermit<'_> {
+impl Drop for IngressPermit {
     fn drop(&mut self) {
-        if let Some(ingress) = self.0 {
+        if let Some(ingress) = &self.0 {
             ingress.0.fetch_sub(1, Ordering::Release);
             crate::program_end::idle_edge_if_parked();
         }
@@ -108,19 +108,20 @@ impl Drop for IngressPermit<'_> {
 }
 
 impl ExternalIngress {
-    fn enter(&self) -> Result<IngressPermit<'_>, ()> {
-        let mut state = self.0.load(Ordering::Acquire);
+    fn enter(rt: crate::runtime::RuntimeRef) -> Result<IngressPermit, ()> {
+        let ingress = rt.project(|r| &r.shutdown_ingress);
+        let mut state = ingress.0.load(Ordering::Acquire);
         loop {
             if state & INGRESS_CLOSED != 0 || state & INGRESS_COUNT == INGRESS_COUNT {
                 return Err(());
             }
-            match self.0.compare_exchange_weak(
+            match ingress.0.compare_exchange_weak(
                 state,
                 state + 1,
                 Ordering::AcqRel,
                 Ordering::Acquire,
             ) {
-                Ok(_) => return Ok(IngressPermit(Some(self))),
+                Ok(_) => return Ok(IngressPermit(Some(ingress))),
                 Err(observed) => state = observed,
             }
         }
@@ -138,13 +139,11 @@ impl ExternalIngress {
 /// Accepted work keeps calling peers and starting actors after a shutdown
 /// request. A process root or an external producer must acquire admission
 /// through its complete publication.
-pub(crate) fn admit_external_work() -> Result<IngressPermit<'static>, ()> {
+pub(crate) fn admit_external_work() -> Result<IngressPermit, ()> {
     if crate::execution_context::current_work_is_accepted() {
         return Ok(IngressPermit(None));
     }
-    crate::runtime::rt_current_opt().map_or(Ok(IngressPermit(None)), |runtime| {
-        runtime.shutdown_ingress.enter()
-    })
+    crate::runtime::rt_current_opt().map_or(Ok(IngressPermit(None)), ExternalIngress::enter)
 }
 
 /// Whether a termination request has closed admission for new root work: a

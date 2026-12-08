@@ -1,0 +1,12 @@
+[[case]]
+id = "indexed-place-operand-single-eval"
+intent = "Indexed place sources in array repeat, spread and for-in evaluate their index operands once (even when repeat count is 0) while preserving non-aliasing re-reads and operand liveness."
+source = "cases/indexed-place-operand-single-eval.hew"
+suites = ["acceptance"]
+timeout_seconds = 60
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "idx\nrepeat2=2:14\nidx\nrepeat0=0:0\nidx\nspread=2:3\nidx\nspread-mid=4:33\nidx\nidx\nnested=3:3\nidx\nindirect=2:18\nidx\nfor=3\nclose 2\nclose 1\nspread-tmp=3\nclose 3\nclose 2\nclose 1\nrep-place=5\nclose 3\nclose 2\nclose 1\nrep-value=5\nkept-xs=2:16\nkept-row=3:12\nidx\nborrowed=2\n"
+exit = 0
+reports = ""

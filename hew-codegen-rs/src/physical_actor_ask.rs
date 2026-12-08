@@ -217,7 +217,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     .llvm_ctx("address request field")?;
                 self.value_emitter().store_value(
                     field,
-                    &self.storage(*source)?.layout,
+                    self.slot_layout(*source)?,
                     self.load(*source, "ask.argument")?,
                 )?;
             }
@@ -278,7 +278,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     .llvm_ctx("address request field")?;
                 self.value_emitter().store_value(
                     field,
-                    &self.storage(*source)?.layout,
+                    self.slot_layout(*source)?,
                     self.load(*source, "ask.argument")?,
                 )?;
             }
@@ -300,10 +300,11 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .map_or(ptr.const_null(), |function| {
                 function.as_global_value().as_pointer_value()
             });
-        let reply_size = callable(self.module, handler.callable)?
-            .return_layout
-            .as_ref()
-            .map_or(0, |layout| layout.size);
+        let reply_size = callable_return_layout(
+            &self.module.target,
+            callable(self.module, handler.callable)?,
+        )?
+        .map_or(0, |layout| layout.size);
         let mut types: Vec<inkwell::types::BasicMetadataTypeEnum<'ctx>> = vec![
             ptr.into(),
             size_ty.into(),
@@ -497,15 +498,16 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         } else {
             entry.position_at_end(block);
         }
-        let reply = callable(self.module, handler.callable)?
-            .return_layout
-            .as_ref()
-            .map(|layout| {
-                entry
-                    .build_alloca(llvm_type(self.ctx, &layout.repr)?, "ask.reply")
-                    .llvm_ctx("allocate selected reply slot")
-            })
-            .transpose()?;
+        let reply = callable_return_layout(
+            &self.module.target,
+            callable(self.module, handler.callable)?,
+        )?
+        .map(|layout| {
+            entry
+                .build_alloca(llvm_type(self.ctx, &layout.repr)?, "ask.reply")
+                .llvm_ctx("allocate selected reply slot")
+        })
+        .transpose()?;
         let request = entry
             .build_alloca(ptr, "ask.rejected.request")
             .llvm_ctx("allocate rejected request slot")?;

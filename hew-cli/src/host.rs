@@ -5,9 +5,7 @@ use std::path::Path;
 use hew_codegen_rs::physical::{emit_host_object, HostExport, PhysicalEmitOptions};
 use hew_types::error::DiagChannel;
 
-use crate::{
-    compile, diagnostic, emit_semantic_error, hir_target_arch, lower_session_to_physical, target,
-};
+use crate::{compile, diagnostic, emit_semantic_error, lower_session_to_physical, target};
 
 pub(super) fn emit(
     input: &Path,
@@ -48,17 +46,11 @@ pub(super) fn emit(
         .tco
         .as_ref()
         .ok_or_else(|| fail("C export requires a type-checked program"))?;
-    let session = hew_compile::Session::from_frontend_options(
-        hew_compile::SessionTarget {
-            hir_arch: hir_target_arch(target),
-            ..hew_compile::SessionTarget::native()
-        },
-        &frontend,
-    );
+    let session = hew_compile::Session::from_frontend_options(&frontend);
     let (semantic, declarations) = session
         .lower_host_program(&state.program, checked, &source_names)
         .map_err(|error| fail(&error.to_string()))?;
-    let physical = lower_session_to_physical(&semantic, target)?;
+    let physical = lower_session_to_physical(&semantic)?;
     let selected = declarations
         .iter()
         .zip(&selections)

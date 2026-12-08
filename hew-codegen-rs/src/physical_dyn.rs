@@ -40,6 +40,7 @@ pub(super) fn prepared_dyn_symbol(callable: CallableId, result: StorageId) -> St
 /// pointer, the rest of the ABI is the private call convention.
 fn dispatch_type<'ctx>(
     ctx: &'ctx Context,
+    target: &hew_mir::physical::PhysicalTarget,
     signature: &hew_mir::physical::PhysicalCallSignature,
     is_resumable: bool,
 ) -> CodegenResult<inkwell::types::FunctionType<'ctx>> {
@@ -47,11 +48,11 @@ fn dispatch_type<'ctx>(
     let mut params: Vec<BasicMetadataTypeEnum<'ctx>> = vec![pointer.into()];
     for param in &signature.params {
         params.push(match param.carrier {
-            ParamCarrier::Direct => llvm_type(ctx, &param.layout.repr)?.into(),
+            ParamCarrier::Direct => llvm_type(ctx, &target_layout(target, &param.ty)?.repr)?.into(),
             ParamCarrier::Indirect => pointer.into(),
         });
     }
-    if signature.return_layout.is_some() {
+    if signature.has_return_slot() {
         params.push(pointer.into());
     }
     params.push(pointer.into());
@@ -160,7 +161,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 ParamCarrier::Indirect => address.into(),
                 ParamCarrier::Direct => builder
                     .build_load(
-                        llvm_type(self.ctx, &parameter.layout.repr)?,
+                        llvm_type(self.ctx, &self.layout(&parameter.ty)?.repr)?,
                         address,
                         "dyn.argument",
                     )
@@ -168,7 +169,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                     .into(),
             });
         }
-        if signature.return_layout.is_some() {
+        if signature.has_return_slot() {
             args.push(result.into());
         }
         args.push(fault.into());
@@ -181,7 +182,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         }
         let outcome = builder
             .build_indirect_call(
-                dispatch_type(self.ctx, signature, *is_resumable)?,
+                dispatch_type(self.ctx, &self.module.target, signature, *is_resumable)?,
                 target,
                 &args,
                 "dyn.outcome",
@@ -265,10 +266,11 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         let drop = self.emit_vtable_drop(table)?;
         let descriptor_name = format!("__hew_vtable_{}_layout", table.id.0);
         self.emit_value_descriptor(&descriptor_name, &table.concrete)?;
+        let concrete_layout = self.layout(&table.concrete_ty)?;
         let mut fields: Vec<BasicValueEnum<'ctx>> = vec![
             drop.into(),
-            word.const_int(table.concrete_layout.size, false).into(),
-            word.const_int(u64::from(table.concrete_layout.align), false)
+            word.const_int(concrete_layout.size, false).into(),
+            word.const_int(u64::from(concrete_layout.align), false)
                 .into(),
             self.llvm
                 .get_global(&descriptor_name)
@@ -314,7 +316,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 .llvm_ctx("finish empty trait-object drop")?;
             return Ok(function.as_global_value().as_pointer_value());
         };
-        self.emit_value_drop_callback(&name, &table.concrete_layout, action)
+        self.emit_value_drop_callback(&name, self.layout(&table.concrete_ty)?, action)
     }
 
     #[allow(
@@ -340,7 +342,12 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         })?;
         let function = self.llvm.add_function(
             &vtable_slot_symbol(table.id, slot.slot),
-            dispatch_type(self.ctx, &slot.signature, slot.is_resumable)?,
+            dispatch_type(
+                self.ctx,
+                &self.module.target,
+                &slot.signature,
+                slot.is_resumable,
+            )?,
             Some(Linkage::Internal),
         );
         let builder = self.ctx.create_builder();
@@ -369,11 +376,12 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             .get_nth_param(0)
             .ok_or_else(|| CodegenError::FailClosed("trait-object slot lacks its receiver".into()))?
             .into_pointer_value();
+        let receiver_layout = self.layout(&receiver.ty)?;
         let mut arguments: Vec<BasicMetadataValueEnum<'ctx>> = vec![match receiver.carrier {
             ParamCarrier::Indirect => data.into(),
             ParamCarrier::Direct => builder
                 .build_load(
-                    llvm_type(self.ctx, &receiver.layout.repr)?,
+                    llvm_type(self.ctx, &receiver_layout.repr)?,
                     data,
                     "dyn.receiver",
                 )
@@ -381,7 +389,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 .into(),
         }];
         let handback = if callee.receiver_handback {
-            let layout = callee.return_layout.as_ref().ok_or_else(|| {
+            let layout = self.callable_return_layout(callee)?.ok_or_else(|| {
                 CodegenError::FailClosed("receiver handback lacks a dual result layout".into())
             })?;
             let PhysicalRepr::Struct(fields) = &layout.repr else {
@@ -389,7 +397,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                     "receiver handback result is not an aggregate".into(),
                 ));
             };
-            if fields.len() != 2 || fields[1] != receiver.layout {
+            if fields.len() != 2 || fields[1] != *receiver_layout {
                 return Err(CodegenError::FailClosed(
                     "receiver handback result differs from its receiver layout".into(),
                 ));
@@ -403,7 +411,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             None
         };
         let fault_index = function.count_params() - 1 - u32::from(slot.is_resumable);
-        let result_out = slot.signature.return_layout.as_ref().map(|_| {
+        let result_out = slot.signature.has_return_slot().then(|| {
             function
                 .get_nth_param(fault_index - 1)
                 .unwrap()
@@ -449,7 +457,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 .llvm_ctx("address erased receiver handback")?;
             let value = builder
                 .build_load(
-                    llvm_type(self.ctx, &receiver.layout.repr)?,
+                    llvm_type(self.ctx, &receiver_layout.repr)?,
                     returned_receiver,
                     "dyn.handback",
                 )
@@ -457,7 +465,9 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             builder
                 .build_store(data, value)
                 .llvm_ctx("restore erased receiver on success or fault")?;
-            if let (Some(layout), Some(result_out)) = (&slot.signature.return_layout, result_out) {
+            if let (Some(layout), Some(result_out)) =
+                (self.signature_return_layout(&slot.signature)?, result_out)
+            {
                 let success = self.ctx.append_basic_block(function, "success");
                 let finish = self.ctx.append_basic_block(function, "finish");
                 let ok = builder
@@ -542,13 +552,14 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 .ptr_type(AddressSpace::default())
                 .fn_type(&[word.into(), word.into()], false),
         )?;
+        let concrete_layout = self.layout(&table.concrete_ty)?;
         let data = self
             .builder
             .build_call(
                 alloc,
                 &[
-                    word.const_int(table.concrete_layout.size, false).into(),
-                    word.const_int(u64::from(table.concrete_layout.align), false)
+                    word.const_int(concrete_layout.size, false).into(),
+                    word.const_int(u64::from(concrete_layout.align), false)
                         .into(),
                 ],
                 "dyn.box",
@@ -698,7 +709,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 ParamCarrier::Indirect => {
                     if let Some(value) = value {
                         let temp = self.value_emitter().entry_scratch(
-                            llvm_type(self.ctx, &parameter.layout.repr)?,
+                            llvm_type(self.ctx, &self.layout(&parameter.ty)?.repr)?,
                             "dyn.clone.argument",
                         )?;
                         self.builder
@@ -730,7 +741,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let outcome = self
             .builder
             .build_indirect_call(
-                dispatch_type(self.ctx, signature, is_resumable)?,
+                dispatch_type(self.ctx, &self.module.target, signature, is_resumable)?,
                 callee,
                 &arguments,
                 "dyn.outcome",

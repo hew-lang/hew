@@ -4,7 +4,7 @@ use crate::{AggregateShapeId, VariantShapeId};
 pub use hew_types::data_plan::{
     DataMember as SemWireMember, DataPayload as SemWirePayload, DataTable as SemWireTable,
 };
-use hew_types::ResolvedTy;
+use hew_types::{PointerWidth, ResolvedTy};
 use std::collections::BTreeMap;
 pub type SemWirePlan = hew_types::data_plan::DataPlan<AggregateShapeId, VariantShapeId>;
 pub type SemWireKind = hew_types::data_plan::DataKind<AggregateShapeId, VariantShapeId>;
@@ -12,6 +12,7 @@ pub type SemWireKind = hew_types::data_plan::DataKind<AggregateShapeId, VariantS
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SemWirePlans {
     pub property_input: bool,
+    pub(crate) pointer_width: PointerWidth,
     pub root: ResolvedTy,
     pub plans: BTreeMap<ResolvedTy, SemWirePlan>,
 }
@@ -25,7 +26,7 @@ impl SemWirePlans {
         hew_types::data_plan::property_shape(
             &self.root,
             &self.plans,
-            64,
+            self.pointer_width,
             |shape| Some(shape.0),
             |shape| Some(shape.0),
         )

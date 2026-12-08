@@ -3,15 +3,37 @@
 use crate::frontend_options::FrontendOptions;
 use crate::source_paths::{display_source_path, table_source_path};
 
-/// Target facts that must stay coupled while a source is lowered.
+/// Target facts that must stay coupled across type-checking, HIR lowering,
+/// and code generation.
 ///
-/// This deliberately contains only facts passed by existing hosts: the HIR
-/// architecture, MIR pointer width, and optional backend target triple.
+/// Three distinct inputs govern layout and width across the compiler, and this
+/// type keeps them separate:
+///
+/// 1. **Host memory layout**: the architecture of the machine running the
+///    compiler itself (`cfg!(target_pointer_width)`). Hew language semantics
+///    never consult this.
+/// 2. **Language pointer width** ([`Self::pointer_width`]): the width of Hew
+///    `isize` and `usize` for type-checking, literal range validation, and HIR
+///    constant folding. Derived solely from `hir_arch` (`Wasm32` -> 32-bit;
+///    every other architecture, including the browser VM's pinned `X86_64`,
+///    -> 64-bit).
+/// 3. **Target ABI layout** (`codegen_triple`): the LLVM target triple from
+///    which backend `TargetData` and physical layouts are chosen. `None` for
+///    non-codegen hosts such as the browser sandbox VM ([`Self::browser`]),
+///    which interprets verified semantics with no machine ABI at all.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionTarget {
     pub hir_arch: hew_hir::TargetArch,
-    pub pointer_width: hew_mir::PointerWidth,
+    /// Optional LLVM target triple from which backend `TargetData` is chosen.
+    /// `None` for non-codegen hosts (such as [`Self::browser`]) and check-only
+    /// sessions that never enter code generation.
     pub codegen_triple: Option<String>,
+}
+
+impl Default for SessionTarget {
+    fn default() -> Self {
+        Self::native()
+    }
 }
 
 impl SessionTarget {
@@ -19,7 +41,6 @@ impl SessionTarget {
     pub fn native() -> Self {
         Self {
             hir_arch: hew_hir::TargetArch::host(),
-            pointer_width: hew_mir::PointerWidth::Bits64,
             codegen_triple: None,
         }
     }
@@ -37,19 +58,50 @@ impl SessionTarget {
     pub fn browser() -> Self {
         Self {
             hir_arch: hew_hir::TargetArch::X86_64,
-            pointer_width: hew_mir::PointerWidth::Bits64,
             codegen_triple: None,
         }
     }
 
-    /// The `wasm32-wasi` codegen target.
+    /// Construct a codegen target with its HIR architecture and LLVM triple.
     #[must_use]
-    pub fn wasi() -> Self {
+    pub fn for_codegen(hir_arch: hew_hir::TargetArch, codegen_triple: impl Into<String>) -> Self {
         Self {
-            hir_arch: hew_hir::TargetArch::Wasm32,
-            pointer_width: hew_mir::PointerWidth::Bits32,
-            codegen_triple: None,
+            hir_arch,
+            codegen_triple: Some(codegen_triple.into()),
         }
+    }
+
+    /// The single authority mapping a session target to its language pointer
+    /// width (`isize` and `usize`).
+    ///
+    /// `wasm32` codegen targets use 32-bit pointers; every other target,
+    /// including the browser sandbox VM ([`Self::browser`], whose `hir_arch`
+    /// is pinned to `X86_64`), uses 64-bit pointers.
+    #[must_use]
+    pub const fn pointer_width(&self) -> hew_types::PointerWidth {
+        match self.hir_arch {
+            hew_hir::TargetArch::Wasm32 => hew_types::PointerWidth::Bits32,
+            hew_hir::TargetArch::X86_64
+            | hew_hir::TargetArch::Aarch64
+            | hew_hir::TargetArch::Other => hew_types::PointerWidth::Bits64,
+        }
+    }
+
+    /// Whether wasm32 capability gates apply to this compilation target.
+    ///
+    /// Distinct from [`Self::pointer_width`]: the browser sandbox VM
+    /// ([`Self::browser`]) runs inside a wasm32 host but executes 64-bit Hew
+    /// semantics without wasm32 codegen gates.
+    #[must_use]
+    pub const fn is_wasm_target(&self) -> bool {
+        matches!(self.hir_arch, hew_hir::TargetArch::Wasm32)
+    }
+
+    /// The LLVM target triple from which backend `TargetData` is chosen, if
+    /// this session targets code generation.
+    #[must_use]
+    pub fn codegen_triple(&self) -> Option<&str> {
+        self.codegen_triple.as_deref()
     }
 }
 
@@ -92,9 +144,9 @@ impl Session {
     }
 
     #[must_use]
-    pub fn from_frontend_options(target: SessionTarget, options: &FrontendOptions) -> Self {
+    pub fn from_frontend_options(options: &FrontendOptions) -> Self {
         Self::new(
-            target,
+            options.target.clone(),
             DiagnosticPolicy {
                 warnings_as_errors: options.warnings_as_errors,
                 lint_levels: options.lint_levels.clone(),
@@ -321,6 +373,7 @@ impl Session {
         }
         let sources = source_files(&tco.file_span_indices, &sir.lowered().module);
         Ok(SessionOutput {
+            target: self.target.clone(),
             sir,
             compiled_roots,
             sources,
@@ -358,6 +411,7 @@ fn source_files(
 /// Verified semantic compilation result, independent of the execution host.
 #[derive(Debug)]
 pub struct SessionOutput {
+    target: SessionTarget,
     pub(crate) sir: hew_sir::VerifiedModule,
     compiled_roots: Vec<hew_sir::CallableId>,
     /// Source files the lowered bodies index, for the image's file table.
@@ -365,6 +419,12 @@ pub struct SessionOutput {
 }
 
 impl SessionOutput {
+    /// Target facts under which this semantic module was lowered.
+    #[must_use]
+    pub fn target(&self) -> &SessionTarget {
+        &self.target
+    }
+
     /// Resolved entry and export roots whose complete call closures were lowered.
     #[must_use]
     pub fn compiled_roots(&self) -> &[hew_sir::CallableId] {
@@ -775,5 +835,103 @@ mod session_completion_tests {
         for root in output.compiled_roots() {
             assert!(module.function_index().function(*root).is_some());
         }
+    }
+
+    #[test]
+    fn browser_and_wasm32_targets_preserve_distinct_pointer_widths_and_triples() {
+        let browser = SessionTarget::browser();
+        assert_eq!(browser.hir_arch, hew_hir::TargetArch::X86_64);
+        assert_eq!(browser.pointer_width(), hew_types::PointerWidth::Bits64);
+        assert_eq!(browser.pointer_width().bits(), 64);
+        assert_eq!(browser.pointer_width().bytes(), 8);
+        assert!(!browser.is_wasm_target());
+        assert_eq!(browser.codegen_triple(), None);
+
+        let wasm32 = SessionTarget::for_codegen(hew_hir::TargetArch::Wasm32, "wasm32-wasip1");
+        assert_eq!(wasm32.hir_arch, hew_hir::TargetArch::Wasm32);
+        assert_eq!(wasm32.pointer_width(), hew_types::PointerWidth::Bits32);
+        assert_eq!(wasm32.pointer_width().bits(), 32);
+        assert_eq!(wasm32.pointer_width().bytes(), 4);
+        assert!(wasm32.is_wasm_target());
+        assert_eq!(wasm32.codegen_triple(), Some("wasm32-wasip1"));
+    }
+
+    #[test]
+    fn session_from_frontend_options_keeps_the_configured_target() {
+        let options = FrontendOptions {
+            target: SessionTarget::for_codegen(hew_hir::TargetArch::Wasm32, "wasm32-wasip1"),
+            ..Default::default()
+        };
+        assert_eq!(
+            Session::from_frontend_options(&options).target,
+            options.target
+        );
+    }
+
+    #[test]
+    fn frontend_usize_literal_range_follows_session_target_width() {
+        let over_u32_source = "const BIG: usize = 4294967296;\nfn main() -> usize { BIG }\n";
+
+        let browser_options = FrontendOptions {
+            target: SessionTarget::browser(),
+            ..Default::default()
+        };
+        let browser_state =
+            crate::run_source_frontend(over_u32_source, "browser_width.hew", &browser_options);
+        assert!(
+            browser_state.stopped.is_none(),
+            "browser target (64-bit) must accept 4294967296 as usize: {:?}",
+            browser_state.diagnostics
+        );
+        let browser_tco = browser_state
+            .typecheck_result
+            .as_ref()
+            .and_then(|res| res.tco.as_ref())
+            .expect("browser typecheck output");
+        assert_eq!(browser_tco.pointer_width, hew_types::PointerWidth::Bits64);
+        let browser_hir = Session::from_frontend_options(&browser_options)
+            .lower_hir_program(&browser_state.program, browser_tco);
+        assert!(
+            browser_hir.is_ok(),
+            "browser HIR lowering must fold 64-bit usize const cleanly: {browser_hir:?}"
+        );
+
+        let wasm32_options = FrontendOptions {
+            target: SessionTarget::for_codegen(hew_hir::TargetArch::Wasm32, "wasm32-wasip1"),
+            ..Default::default()
+        };
+        let wasm32_state =
+            crate::run_source_frontend(over_u32_source, "wasm32_width.hew", &wasm32_options);
+        assert!(
+            wasm32_state.stopped.is_some(),
+            "wasm32 target (32-bit) must reject 4294967296 as usize"
+        );
+        let wasm32_tco = wasm32_state
+            .typecheck_result
+            .as_ref()
+            .and_then(|res| res.tco.as_ref())
+            .expect("wasm32 typecheck output");
+        assert_eq!(wasm32_tco.pointer_width, hew_types::PointerWidth::Bits32);
+
+        let max_u32_source = "const MAX32: usize = 4294967295;\nfn main() -> usize { MAX32 }\n";
+        let wasm32_ok =
+            crate::run_source_frontend(max_u32_source, "wasm32_max.hew", &wasm32_options);
+        assert!(
+            wasm32_ok.stopped.is_none(),
+            "wasm32 target (32-bit) must accept 4294967295 as usize: {:?}",
+            wasm32_ok.diagnostics
+        );
+        let wasm32_ok_tco = wasm32_ok
+            .typecheck_result
+            .as_ref()
+            .and_then(|res| res.tco.as_ref())
+            .expect("wasm32 max typecheck output");
+        assert_eq!(wasm32_ok_tco.pointer_width, hew_types::PointerWidth::Bits32);
+        let wasm32_hir = Session::from_frontend_options(&wasm32_options)
+            .lower_hir_program(&wasm32_ok.program, wasm32_ok_tco);
+        assert!(
+            wasm32_hir.is_ok(),
+            "wasm32 HIR lowering must fold 32-bit usize const cleanly: {wasm32_hir:?}"
+        );
     }
 }

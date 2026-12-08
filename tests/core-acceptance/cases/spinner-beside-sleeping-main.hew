@@ -1,0 +1,22 @@
+// Control: a foreground self-sender that stops itself after main's sleep.
+actor Spinner {
+    var turns: i64;
+    var done: bool;
+    receive fn spin() {
+        turns = turns + 1;
+        if !done {
+            let _ = mailbox(self).spin();
+        }
+    }
+    receive fn halt() {
+        done = true;
+    }
+}
+
+fn main() {
+    let spinner = spawn Spinner { turns: 0, done: false };
+    let _ = mailbox(spinner).spin();
+    sleep(50ms);
+    println("main woke");
+    let _ = mailbox(spinner).halt();
+}

@@ -387,7 +387,7 @@ impl AskError {
     /// each folds to the variant with the same consequence for the caller.
     /// Every fold that is not an exact rename lands on a non-retryable variant:
     /// only `Rejected` (built at the call site) and `Restarting` guarantee
-    /// nothing was accepted.
+    /// the handler did not run.
     #[must_use]
     pub const fn public_role(self) -> Option<ActorErrorRole> {
         Some(match self {
@@ -444,9 +444,9 @@ mod ask_error_role_tests {
 // `hew-codegen-rs` imports them so a renumber fails its build closed.
 pub use crate::failure_kinds::{
     HEW_TRAP_ACTOR_SEND_FAILED, HEW_TRAP_ACTOR_TIMER_OVERDUE, HEW_TRAP_ACTOR_UNHANDLED_FAILURE,
-    HEW_TRAP_DIVIDE_BY_ZERO, HEW_TRAP_EXHAUSTIVENESS_FALLTHROUGH, HEW_TRAP_FAILED,
-    HEW_TRAP_HEAP_EXCEEDED, HEW_TRAP_INDEX_OUT_OF_BOUNDS, HEW_TRAP_INTEGER_OVERFLOW,
-    HEW_TRAP_JOIN_BRANCH_FAILED, HEW_TRAP_MACHINE_DISPATCH_UNREACHABLE,
+    HEW_TRAP_ACTOR_WAIT_CYCLE, HEW_TRAP_DIVIDE_BY_ZERO, HEW_TRAP_EXHAUSTIVENESS_FALLTHROUGH,
+    HEW_TRAP_FAILED, HEW_TRAP_HEAP_EXCEEDED, HEW_TRAP_INDEX_OUT_OF_BOUNDS,
+    HEW_TRAP_INTEGER_OVERFLOW, HEW_TRAP_JOIN_BRANCH_FAILED, HEW_TRAP_MACHINE_DISPATCH_UNREACHABLE,
     HEW_TRAP_MODULE_INIT_REGEX_FAILED, HEW_TRAP_SHIFT_OUT_OF_RANGE,
     HEW_TRAP_SIGNED_MIN_DIV_NEG_ONE, HEW_TRAP_STACK_OVERFLOW, HEW_TRAP_USER_PANIC,
     HEW_TRAP_WIRE_DECODE_FAILED,
@@ -566,6 +566,8 @@ pub enum ExitReason {
     StackOverflow,
     /// A `fails` error escaped the program entry (error code 216).
     Failed,
+    /// A turn's wait closed a cycle of actor waits (error code 217).
+    ActorWaitCycle,
     /// Actor crashed with a hardware signal or via `hew_panic`. The raw
     /// signal number is preserved.
     Signal(i32),
@@ -601,6 +603,7 @@ impl ExitReason {
             ExitReason::ActorTimerOverdue => "ActorTimerOverdue",
             ExitReason::StackOverflow => "StackOverflow",
             ExitReason::Failed => "Failed",
+            ExitReason::ActorWaitCycle => "ActorWaitCycle",
             ExitReason::Signal(_) => "Signal",
             ExitReason::Normal => "Normal",
         }
@@ -629,6 +632,7 @@ impl ExitReason {
             HEW_TRAP_ACTOR_TIMER_OVERDUE => ExitReason::ActorTimerOverdue,
             HEW_TRAP_STACK_OVERFLOW => ExitReason::StackOverflow,
             HEW_TRAP_FAILED => ExitReason::Failed,
+            HEW_TRAP_ACTOR_WAIT_CYCLE => ExitReason::ActorWaitCycle,
             sig => ExitReason::Signal(sig),
         }
     }
@@ -652,6 +656,7 @@ impl ExitReason {
     /// - `ActorTimerOverdue` → `CrashKind::TimerOverdue`.
     /// - `StackOverflow` → `CrashKind::StackOverflow` (a resource limit, like
     ///   the `#[max_heap]` budget).
+    /// - `ActorWaitCycle` → `CrashKind::WaitCycle`.
     /// - every other fault class (traps, signals, send failures, internal
     ///   compiler-invariant traps, wire-decode failures) → `CrashKind::Crashed`.
     /// - `Normal` is not a crash; it projects to `Crashed` defensively but a
@@ -667,6 +672,7 @@ impl ExitReason {
             ExitReason::ActorUnhandledFailure => CrashKind::HandlerFailed,
             ExitReason::ActorTimerOverdue => CrashKind::TimerOverdue,
             ExitReason::StackOverflow => CrashKind::StackOverflow,
+            ExitReason::ActorWaitCycle => CrashKind::WaitCycle,
             ExitReason::IntegerOverflow
             | ExitReason::DivideByZero
             | ExitReason::SignedMinDivNegOne
@@ -692,7 +698,7 @@ impl ExitReason {
 /// The discriminants match the std enum's DECLARATION ORDER (the tagged-union
 /// tag a Hew `CrashKind` value carries): `Fault = 0`, `HeapExceeded = 1`,
 /// `PartitionDetected = 2`, `HandlerFailed = 3`, `TimerOverdue = 4`,
-/// `StackOverflow = 5`. M-7 delivers this tag in a typed
+/// `StackOverflow = 5`, `WaitCycle = 6`. M-7 delivers this tag in a typed
 /// `CrashNotification { target, kind }` to a linked actor's exit hook; the
 /// `as i32` tag is the wire value.
 ///
@@ -714,6 +720,8 @@ pub enum CrashKind {
     TimerOverdue = 4,
     /// A call exhausted the actor's stack.
     StackOverflow = 5,
+    /// A turn's wait closed a cycle of actor waits.
+    WaitCycle = 6,
 }
 
 impl CrashKind {
@@ -768,6 +776,10 @@ mod crash_kind_projection_tests {
         assert_eq!(
             CrashKind::tag_from_error_code(HEW_TRAP_STACK_OVERFLOW),
             CrashKind::StackOverflow.tag()
+        );
+        assert_eq!(
+            CrashKind::tag_from_error_code(HEW_TRAP_ACTOR_WAIT_CYCLE),
+            CrashKind::WaitCycle.tag()
         );
     }
 
@@ -829,6 +841,7 @@ mod crash_kind_projection_tests {
             ExitReason::JoinBranchFailed,
             ExitReason::UserPanic,
             ExitReason::StackOverflow,
+            ExitReason::ActorWaitCycle,
             ExitReason::Signal(-1),
             ExitReason::Normal,
         ];

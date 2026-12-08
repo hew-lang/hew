@@ -4,9 +4,8 @@ intent = "Same-key coalescing accepts the incoming submission, while the drop_ne
 source = "cases/mailbox_declared_loss_visible.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-
-[case.env]
-HEW_WORKERS = "1"
+engines = ["threads", "vm"]
+workers = [1]
 
 [case.expected]
 stdout = "accepted\nsuperseded\ndropped\n"

@@ -1,0 +1,76 @@
+// A stop that interrupts a group restart takes over the sibling the restart
+// was still stopping. When that sibling's resource close waits on something
+// that cannot arrive, the stall is reported once and the sibling is left
+// behind, while the supervisor still stops the children the restart had not
+// reached.
+import std.stream;
+
+#[resource]
+type Lease {
+    input: Stream<i64>;
+    out: Sink<i64>;
+}
+
+impl Lease {
+    fn close(consume self) {
+        println("lease close begins");
+        if let .Some(value) = self.input.recv() {
+            println(f"late {value}");
+        }
+        println("lease closed");
+    }
+}
+
+fn lease() -> Lease {
+    let (tx, rx): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    Lease { input: rx, out: tx }
+}
+
+actor Hooked {
+    let name: string;
+
+    receive fn fail() {
+        panic(f"{name} failed");
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println(f"{name}: stop hook");
+    }
+}
+
+actor Holder {
+    var lease: Lease;
+
+    receive fn hold(started: stream.Sink<i64>, span: duration) {
+        started.send(1).expect("the started signal is read");
+        sleep(span);
+        println("holder: the held turn finishes");
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println("holder: stop hook");
+    }
+}
+
+supervisor Tree {
+    strategy: one_for_all;
+    intensity: 5 within 60s;
+
+    child first: Hooked { name: "first" };
+    child trigger: Hooked { name: "trigger" };
+    child holder: Holder { lease: lease() };
+}
+
+fn main() {
+    let tree = spawn Tree;
+    let (started, signal): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("signal");
+    let _ = mailbox(tree.holder).hold(started, 50ms);
+    let _ = signal.recv();
+    let _ = mailbox(tree.trigger).fail();
+    sleep(10ms);
+    stop(tree);
+    stopped(tree);
+    println("stopped");
+}

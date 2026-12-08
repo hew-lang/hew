@@ -112,6 +112,7 @@ impl<'checked> LowerCtx<'checked> {
             ),
             interpolation_display_types: tc_output.interpolation_display_types.clone(),
             unrendered_assertion_operands: tc_output.unrendered_assertion_operands.clone(),
+            unbounded_stops: tc_output.unbounded_stops.clone(),
             defer_body_depth: 0,
             user_comparison_dispatch: tc_output.user_comparison_dispatch.clone(),
             numeric_operand_coercions: tc_output.numeric_operand_coercions.clone(),

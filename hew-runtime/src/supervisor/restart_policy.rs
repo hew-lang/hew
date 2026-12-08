@@ -42,6 +42,19 @@ pub(crate) fn choose_roles(
         Vec::new()
     }
 }
+/// Order `items` the way a supervisor stops them: the last started first.
+/// `startup_order` lists stable identities in start order, the compiler's
+/// declaration order adjusted by `wired_to`. A role it does not list, one
+/// attached through the C ABI, counts as started before every listed one, in
+/// identity order.
+pub(crate) fn stop_order<T>(items: &mut [T], startup_order: &[u64], identity: impl Fn(&T) -> u64) {
+    items.sort_by_cached_key(|item| {
+        let identity = identity(item);
+        let rank = startup_order.iter().position(|listed| *listed == identity);
+        std::cmp::Reverse((rank, identity))
+    });
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "../../../proofs/runtime_protocols/src/restart_policy_properties.rs"]
 mod failure_properties;

@@ -24,3 +24,33 @@ proptest! {
         prop_assert_eq!(choose_roles(roster.into_iter(),strategy,failed),expected);
     }
 }
+
+proptest! {
+    #![proptest_config(ProptestConfig{cases:1024,..ProptestConfig::default()})]
+    #[test]
+    fn generated_stop_order_reverses_start_order(
+        (identities, started) in prop::collection::btree_set(any::<u16>(), 1..20)
+            .prop_flat_map(|set| {
+                let identities: Vec<u64> = set.into_iter().map(u64::from).collect();
+                let count = identities.len();
+                (Just(identities.clone()).prop_shuffle(), prop::collection::vec(any::<bool>(), count))
+                    .prop_map(move |(order, listed)| (identities.clone(), (order, listed)))
+            }),
+        reverse in any::<bool>()
+    ){
+        let (order, listed) = started;
+        // Roles attached without a declaration are missing from the start order.
+        let startup: Vec<u64> = order.iter().zip(&listed).filter_map(|(id, listed)| listed.then_some(*id)).collect();
+        let mut unlisted: Vec<u64> = identities.iter().copied().filter(|id| !startup.contains(id)).collect();
+        unlisted.sort_unstable();
+        // They started first, so they stop last; the listed stop latest started first.
+        let mut expected: Vec<u64> = startup.iter().rev().copied().collect();
+        expected.extend(unlisted.iter().rev());
+        let mut roles: Vec<RestartChildRole> = identities.iter().enumerate().map(|(index, &identity)| {
+            if index % 2 == 0 { RestartChildRole::Actor(identity) } else { RestartChildRole::Supervisor { index, identity } }
+        }).collect();
+        if reverse { roles.reverse(); }
+        stop_order(&mut roles, &startup, |role| role.identity());
+        prop_assert_eq!(roles.iter().map(|role| role.identity()).collect::<Vec<_>>(), expected);
+    }
+}

@@ -1,0 +1,43 @@
+// With only idle actors left, one of them periodic, the program is done when
+// main returns: no tick runs, and the stop sequence asks the unsupervised
+// actors to stop in reverse spawn order, then awaits them together. The hooks
+// do not suspend, so each finishes before the next stop is requested and the
+// printed order is the request order.
+//
+// Negative controls: a build where periodic timers count as work never
+// finishes (program-end-idle-periodic-exits-at-once); the unordered wave stop
+// prints the hooks in spawn or arbitrary order.
+actor Ticker {
+    var ticks: i64 = 0;
+
+    #[every(1s)]
+    receive fn tick() {
+        ticks += 1;
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println(f"ticker stop after {ticks} ticks");
+    }
+}
+
+actor Cache {
+    #[on(stop)]
+    fn finish() {
+        println("cache stop");
+    }
+}
+
+actor Session {
+    #[on(stop)]
+    fn finish() {
+        println("session stop");
+    }
+}
+
+fn main() {
+    let _ticker = spawn Ticker;
+    let _cache = spawn Cache;
+    let _session = spawn Session;
+    println("main done");
+}

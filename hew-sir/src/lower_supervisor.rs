@@ -19,41 +19,6 @@ use crate::{
     SemSupervisor, SemSupervisorChild, SupervisorId,
 };
 
-fn stop_deadline(
-    child: &hew_hir::HirSupervisorChild,
-    source: &hew_hir::HirSupervisorDecl,
-    role: SemSupervisedRole,
-) -> Result<SemStopDeadline, SirLoweringError> {
-    let Some(stop) = &child.stop else {
-        return Ok(if matches!(role, SemSupervisedRole::Actor(_)) {
-            SemStopDeadline::DefaultActor
-        } else {
-            SemStopDeadline::Literal(-1)
-        });
-    };
-    match &stop.kind {
-        HirExprKind::Literal(hew_hir::HirLiteral::Duration(ns)) if *ns >= 0 => {
-            Ok(SemStopDeadline::Literal(*ns))
-        }
-        HirExprKind::BindingRef {
-            resolved: hew_hir::ResolvedRef::Binding(binding),
-            ..
-        } => source
-            .params
-            .iter()
-            .position(|param| param.id == *binding)
-            .map(SemStopDeadline::Config)
-            .ok_or_else(|| {
-                SirLoweringError::from(
-                    "child stop deadline does not name a supervisor config parameter",
-                )
-            }),
-        _ => Err(
-            "child stop deadline requires a duration literal or supervisor config parameter".into(),
-        ),
-    }
-}
-
 pub(super) fn declaration<'a>(
     module: &'a HirModule,
     ty: &ResolvedTy,
@@ -224,6 +189,28 @@ impl InstanceService<'_> {
             };
             let spawn =
                 self.register_child_spawn(id, index, &source, child, handle, &substitution)?;
+            // Any other bound is evaluated once at construction, like a pool
+            // count or a delay policy.
+            let stop_deadline = match &child.stop {
+                None => SemStopDeadline::Unbounded,
+                Some(HirExpr {
+                    kind: HirExprKind::Literal(hew_hir::HirLiteral::Duration(ns)),
+                    ..
+                }) if *ns >= 0 => SemStopDeadline::Literal(*ns),
+                Some(bound) => SemStopDeadline::Evaluated(self.register_supervisor_expression(
+                    id,
+                    &source,
+                    bound.clone(),
+                    CallableInstance::SupervisorStopBound {
+                        supervisor: id,
+                        child: u32::try_from(index).map_err(|_| {
+                            SirLoweringError::from("supervisor child count exceeds u32")
+                        })?,
+                    },
+                    &format!("child_{index}_stop"),
+                    &substitution,
+                )?),
+            };
             children.push(SemSupervisorChild {
                 name: child.name.clone(),
                 dependencies: child
@@ -235,7 +222,7 @@ impl InstanceService<'_> {
                     .collect(),
                 role,
                 restart,
-                stop_deadline: stop_deadline(child, &source, role)?,
+                stop_deadline,
                 pool_count: if child.is_pool {
                     let count = child.pool_count.as_ref().ok_or_else(|| {
                         SirLoweringError::from(format!("pool `{}` declares no count", child.name))

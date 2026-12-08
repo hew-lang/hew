@@ -247,6 +247,7 @@ pub(crate) fn unsubscribe(core: &Arc<ChannelCore>) {
     if let Some(index) = subscribers.iter().position(|live| Arc::ptr_eq(live, core)) {
         subscribers.swap_remove(index);
         SUBSCRIBED.fetch_sub(1, Ordering::AcqRel);
+        crate::program_end::idle_edge();
     }
 }
 
@@ -282,8 +283,13 @@ fn install() {
 #[cfg(unix)]
 fn install_report_handlers() {
     INSTALL_REPORT.call_once(|| {
-        // SAFETY: the handler performs only async-signal-safe operations.
-        unsafe { unix::install_handlers(&unix::SNAPSHOT_SIGNALS) };
+        // SAFETY: the handler performs only async-signal-safe operations, and
+        // unblocking snapshot signals afterwards delivers any request that
+        // arrived while the runner masked SIGQUIT across exec.
+        unsafe {
+            unix::install_handlers(&unix::SNAPSHOT_SIGNALS);
+            unix::unblock_signals(&unix::SNAPSHOT_SIGNALS);
+        }
     });
 }
 
@@ -351,6 +357,21 @@ mod unix {
             for &signal in signals {
                 libc::sigaction(signal, &raw const action, std::ptr::null_mut());
             }
+        }
+    }
+
+    /// Unblock `signals` on the calling thread after a runner masked them
+    /// across `exec`.
+    pub(super) unsafe fn unblock_signals(signals: &[c_int]) {
+        // SAFETY: `sigset_t` is initialized via `sigemptyset` and populated
+        // with valid signal numbers before `pthread_sigmask`.
+        unsafe {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&raw mut set);
+            for &signal in signals {
+                libc::sigaddset(&raw mut set, signal);
+            }
+            libc::pthread_sigmask(libc::SIG_UNBLOCK, &raw const set, std::ptr::null_mut());
         }
     }
 

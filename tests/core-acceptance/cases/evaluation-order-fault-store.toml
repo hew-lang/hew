@@ -4,6 +4,7 @@ intent = "An indexed store evaluates its index and value before the bounds check
 source = "cases/evaluation-order-fault-store.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "eval index\neval value\n"

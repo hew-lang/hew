@@ -1,0 +1,63 @@
+// A closure whose parameter reaches `monitor`, `link`, `unlink` or a lifecycle
+// builtin stays generic, and each call is judged with the value it passes. An
+// uncalled one is never judged; a call that passes no actor is refused once at
+// that call, also inside a generic function and inside a defer body checked
+// again at each exit; a direct operand whose type settles after the `defer` is
+// refused once at the operand.
+actor Peer {
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+fn each<T>(items: Vec<T>) -> i64 {
+    let watch = |target| monitor(target);
+    var watched = 0;
+    for item in items {
+        if watch(item).is_ok() {
+            watched += 1;
+        }
+    }
+    watched
+}
+
+actor Watcher {
+    receive fn idle() {
+        let _follow = |target| monitor(target);
+        let _halt = |target| stop(target);
+    }
+
+    receive fn misuse(peer: Peer) {
+        let halt = |target| stop(target);
+        halt(peer);
+        halt("peer");
+        let _ = each([1, 2]);
+    }
+
+    receive fn cleanup(early: bool) {
+        defer {
+            let tie = |target| link(target);
+            let _ = tie(5);
+        }
+        if early {
+            return;
+        }
+        println("late");
+    }
+
+    receive fn release() {
+        var targets = Vec.new();
+        defer {
+            unlink(targets[0]);
+        }
+        targets.push(5);
+    }
+}
+
+fn main() {
+    let watcher = spawn Watcher;
+    let _ = watcher.idle();
+    let _ = watcher.misuse(spawn Peer);
+    let _ = watcher.cleanup(true);
+    let _ = watcher.release();
+}

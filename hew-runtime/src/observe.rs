@@ -453,8 +453,16 @@ fn heap_counter_sum(field: impl Fn(&HeapCounters) -> &AtomicU64) -> u64 {
         .sum()
 }
 
+/// Read one scalar series, or `None` when the name is unknown or the series is
+/// not being collected.
 #[must_use]
 pub fn read_u64(name: &str) -> Option<u64> {
+    let uncollected = observe_series()
+        .iter()
+        .any(|&(series, _, collection)| series == name && !collection.collected());
+    if uncollected {
+        return None;
+    }
     match name {
         "observe.hot_enabled" => Some(u64::from(observe_hot_tier_enabled())),
         "heap.allocated_total" => Some(heap_counter_sum(|counters| &counters.allocated)),
@@ -488,54 +496,93 @@ pub fn read_u64(name: &str) -> Option<u64> {
     }
 }
 
-fn observe_series() -> &'static [(&'static str, &'static str)] {
+/// Whether a series is recorded at all times or only while the hot tier is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Collection {
+    Always,
+    HotTier,
+}
+
+impl Collection {
+    /// Whether series of this collection are being recorded now. An
+    /// uncollected series is absent: `read` answers `None` and the scrape
+    /// leaves it out, rather than reporting a count nothing recorded.
+    fn collected(self) -> bool {
+        self == Self::Always || observe_hot_tier_enabled()
+    }
+}
+
+/// A labelled series family: its renderer and when it is collected.
+type LabelledFamily = (fn(&mut String), Collection);
+
+/// The labelled series families the scrape renders after the scalar series.
+const LABELLED_FAMILIES: [LabelledFamily; 3] = [
+    (push_attributed_turn_series, Collection::HotTier),
+    (push_restarts_by_child_series, Collection::Always),
+    (push_mailbox_loss_series, Collection::HotTier),
+];
+
+/// The canonical scalar series: name, scrape kind and when it is collected.
+fn observe_series() -> &'static [(&'static str, &'static str, Collection)] {
     &[
-        ("observe.hot_enabled", "gauge"),
-        ("heap.live_bytes", "gauge"),
-        ("heap.allocated_total", "counter"),
-        ("heap.freed_total", "counter"),
-        ("heap.allocations_total", "counter"),
-        ("heap.frees_total", "counter"),
-        ("scheduler.workers", "gauge"),
-        ("scheduler.runnable_actors", "gauge"),
-        ("scheduler.runnable_coroutines", "gauge"),
-        ("scheduler.queue_depth", "gauge"),
-        ("scheduler.steals_total", "counter"),
-        ("scheduler.parks_total", "counter"),
-        ("scheduler.unparks_total", "counter"),
-        ("actors.live", "gauge"),
-        ("actors.turns_total", "counter"),
-        ("actors.turn_duration_ns_total", "counter"),
-        ("actors.attributed_turns_total", "counter"),
-        ("actors.attributed_turn_duration_ns_total", "counter"),
-        ("actors.crashes_total", "counter"),
-        ("actors.restarts_total", "counter"),
-        ("supervisor.giveups_total", "counter"),
-        ("mailbox.depth", "gauge"),
-        ("mailbox.depth_max", "gauge"),
-        ("mailbox.depth_p99", "gauge"),
-        ("coroutines.live", "gauge"),
-        ("coroutines.suspended", "gauge"),
-        ("coroutines.resumes_total", "counter"),
-        ("coroutines.suspends_total", "counter"),
-        ("coroutines.frame_bytes_live", "gauge"),
-        ("threads.blocking_count", "gauge"),
-        ("reactor.registrations_live", "gauge"),
-        ("reactor.ready_events_total", "counter"),
-        ("io.handles_live", "gauge"),
-        ("pool.threads", "gauge"),
-        ("pool.saturations_total", "counter"),
-        ("node.peers", "gauge"),
-        ("node.routes", "gauge"),
-        ("node.gossip_in_total", "counter"),
-        ("node.gossip_out_total", "counter"),
-        ("node.pending_asks", "gauge"),
-        ("swim.alive", "gauge"),
-        ("swim.suspect", "gauge"),
-        ("swim.dead", "gauge"),
-        ("swim.quarantined", "gauge"),
-        ("registry.names", "gauge"),
-        ("registry.conflicts_total", "counter"),
+        ("observe.hot_enabled", "gauge", Collection::Always),
+        ("heap.live_bytes", "gauge", Collection::Always),
+        ("heap.allocated_total", "counter", Collection::HotTier),
+        ("heap.freed_total", "counter", Collection::HotTier),
+        ("heap.allocations_total", "counter", Collection::HotTier),
+        ("heap.frees_total", "counter", Collection::HotTier),
+        ("scheduler.workers", "gauge", Collection::Always),
+        ("scheduler.runnable_actors", "gauge", Collection::Always),
+        ("scheduler.runnable_coroutines", "gauge", Collection::Always),
+        ("scheduler.queue_depth", "gauge", Collection::Always),
+        ("scheduler.steals_total", "counter", Collection::Always),
+        ("scheduler.parks_total", "counter", Collection::Always),
+        ("scheduler.unparks_total", "counter", Collection::Always),
+        ("actors.live", "gauge", Collection::Always),
+        ("actors.turns_total", "counter", Collection::HotTier),
+        (
+            "actors.turn_duration_ns_total",
+            "counter",
+            Collection::HotTier,
+        ),
+        (
+            "actors.attributed_turns_total",
+            "counter",
+            Collection::HotTier,
+        ),
+        (
+            "actors.attributed_turn_duration_ns_total",
+            "counter",
+            Collection::HotTier,
+        ),
+        ("actors.crashes_total", "counter", Collection::Always),
+        ("actors.restarts_total", "counter", Collection::Always),
+        ("supervisor.giveups_total", "counter", Collection::Always),
+        ("mailbox.depth", "gauge", Collection::Always),
+        ("mailbox.depth_max", "gauge", Collection::Always),
+        ("mailbox.depth_p99", "gauge", Collection::Always),
+        ("coroutines.live", "gauge", Collection::Always),
+        ("coroutines.suspended", "gauge", Collection::Always),
+        ("coroutines.resumes_total", "counter", Collection::Always),
+        ("coroutines.suspends_total", "counter", Collection::Always),
+        ("coroutines.frame_bytes_live", "gauge", Collection::Always),
+        ("threads.blocking_count", "gauge", Collection::Always),
+        ("reactor.registrations_live", "gauge", Collection::Always),
+        ("reactor.ready_events_total", "counter", Collection::Always),
+        ("io.handles_live", "gauge", Collection::Always),
+        ("pool.threads", "gauge", Collection::Always),
+        ("pool.saturations_total", "counter", Collection::Always),
+        ("node.peers", "gauge", Collection::Always),
+        ("node.routes", "gauge", Collection::Always),
+        ("node.gossip_in_total", "counter", Collection::HotTier),
+        ("node.gossip_out_total", "counter", Collection::HotTier),
+        ("node.pending_asks", "gauge", Collection::Always),
+        ("swim.alive", "gauge", Collection::Always),
+        ("swim.suspect", "gauge", Collection::Always),
+        ("swim.dead", "gauge", Collection::Always),
+        ("swim.quarantined", "gauge", Collection::Always),
+        ("registry.names", "gauge", Collection::Always),
+        ("registry.conflicts_total", "counter", Collection::HotTier),
     ]
 }
 
@@ -614,7 +661,7 @@ pub fn render_prometheus_name(name: &str) -> String {
 fn reserved_rendered_names() -> impl Iterator<Item = String> {
     observe_series()
         .iter()
-        .map(|(builtin, _)| render_prometheus_name(builtin))
+        .map(|(builtin, _, _)| render_prometheus_name(builtin))
         .chain(
             ATTRIBUTED_TURN_SERIES_NAMES
                 .iter()
@@ -847,8 +894,7 @@ fn push_mailbox_loss_series(out: &mut String) {
     counts.sort_unstable();
     let _ = writeln!(out, "# TYPE {name} counter");
     for (dispatch, retired) in counts {
-        let actor_type =
-            crate::profiler::actor_registry::lookup_dispatch_type_by_ptr_owned(dispatch);
+        let actor_type = crate::actor_names::type_name(dispatch);
         let _ = writeln!(
             out,
             "{name}{{dispatch=\"0x{dispatch:x}\",actor_type=\"{}\"}} {retired}",
@@ -860,7 +906,7 @@ fn push_mailbox_loss_series(out: &mut String) {
 #[must_use]
 pub fn scrape_text() -> String {
     let mut out = String::new();
-    for (name, kind) in observe_series() {
+    for (name, kind, _) in observe_series() {
         if let Some(value) = read_u64(name) {
             let prometheus_name = render_prometheus_name(name);
             if prometheus_name == crate::failure_kinds::CRASH_SERIES {
@@ -878,9 +924,11 @@ pub fn scrape_text() -> String {
             out.push('\n');
         }
     }
-    push_attributed_turn_series(&mut out);
-    push_restarts_by_child_series(&mut out);
-    push_mailbox_loss_series(&mut out);
+    for (push, collection) in LABELLED_FAMILIES {
+        if collection.collected() {
+            push(&mut out);
+        }
+    }
     push_user_metric_series(&mut out);
     out
 }
@@ -888,7 +936,7 @@ pub fn scrape_text() -> String {
 #[must_use]
 pub fn series_text() -> String {
     let mut out = String::new();
-    for (name, _) in observe_series() {
+    for (name, _, _) in observe_series() {
         out.push_str(name);
         out.push('\n');
     }
@@ -924,7 +972,8 @@ fn u64_to_i64_saturating(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
-/// Read one metric by canonical name. Returns -1 when the metric is unknown.
+/// Read one metric by canonical name. Returns -1 when the metric is unknown or
+/// not collected.
 ///
 /// # Safety
 ///
@@ -1077,7 +1126,7 @@ mod native {
         pub(crate) fn runtime_series_snapshot() -> Vec<hew_observe_protocol::RuntimeSeries> {
             observe_series()
                 .iter()
-                .filter_map(|(name, kind)| {
+                .filter_map(|(name, kind, _)| {
                     read_u64(name).map(|value| hew_observe_protocol::RuntimeSeries {
                         name: (*name).to_owned(),
                         kind: (*kind).to_owned(),
@@ -1097,7 +1146,9 @@ mod native {
     /// Configure the hot observe tier from `HEW_OBSERVE`.
     ///
     /// Accepted true values are `1`, `true`, `yes`, `on`, and `hot`. Empty/unset
-    /// leaves the tier disabled. This is called during scheduler initialization.
+    /// leaves the tier disabled. A program reads it as its image registers,
+    /// before any Hew code runs, whether or not it starts a scheduler; an
+    /// embedder reads it as it creates its runtime.
     pub(crate) fn configure_from_env() {
         let enabled = match std::env::var("HEW_OBSERVE") {
             Ok(value) => matches!(value.as_str(), "1" | "true" | "yes" | "on" | "hot"),
@@ -1327,6 +1378,34 @@ mod tests {
             assert!(hew_observe_read_u64(known.as_ptr()) >= 0);
             assert_eq!(hew_observe_read_u64(unknown.as_ptr()), -1);
         }
+    }
+
+    #[test]
+    fn a_hot_series_reads_none_and_leaves_the_scrape_while_uncollected() {
+        let _guard = crate::runtime_test_guard();
+        set_hot_tier_enabled(false);
+        assert_eq!(read_u64("heap.allocated_total"), None);
+        assert_eq!(read_u64("actors.turns_total"), None);
+        assert_eq!(read_u64("observe.hot_enabled"), Some(0));
+        assert!(read_u64("heap.live_bytes").is_some());
+        let hot_families = [
+            "heap_allocated_total",
+            ATTRIBUTED_TURN_SERIES_NAMES[0],
+            "mailbox_dropped_on_stop_by_type_total",
+        ];
+        let scrape = scrape_text();
+        for family in hot_families {
+            assert!(!scrape.contains(family), "{family} is not collected");
+        }
+        set_hot_tier_enabled(true);
+        hew_observe_probe_turn(fake_dispatch as *const c_void, 7, 11);
+        assert!(read_u64("heap.allocated_total").is_some());
+        let scrape = scrape_text();
+        for family in hot_families {
+            assert!(scrape.contains(family), "{family} is collected");
+        }
+        set_hot_tier_enabled(false);
+        reset_all();
     }
 
     #[test]

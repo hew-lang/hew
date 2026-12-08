@@ -4,6 +4,7 @@ intent = "Actor-returned monitor owners survive a peer crash and graceful stop; 
 source = "cases/actor-typed-notifications.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "typed LINK and DOWN retain actor and monitor identities\n"

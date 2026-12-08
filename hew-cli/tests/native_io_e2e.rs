@@ -170,7 +170,13 @@ fn main() {
                 std::thread::sleep(Duration::from_millis(5));
             }
             let cancelled_first = marker.exists();
-            output.write_all(b"late completion").unwrap();
+            if let Err(err) = output.write_all(b"late completion") {
+                assert_eq!(
+                    err.kind(),
+                    std::io::ErrorKind::BrokenPipe,
+                    "unexpected pipe write error: {err}"
+                );
+            }
             cancelled_first
         });
         run(&binary, directory.path(), "deadline recovered\n");

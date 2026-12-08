@@ -4,6 +4,7 @@ intent = "Direct and supervised periodic turns run and rearm after a child resta
 source = "cases/actor-periodic-handlers.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "periodic direct and restarted child\n"

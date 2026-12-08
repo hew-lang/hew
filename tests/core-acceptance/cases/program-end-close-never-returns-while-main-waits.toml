@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-close-never-returns-while-main-waits"
+intent = "A stop main waits for whose child's resource close never returns cancels main, leaves the child behind and stops everything else; the run exits 1."
+source = "cases/program-end-close-never-returns-while-main-waits.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "c stop\nholder stop\nlease close begins\na stop\nloose stop\nfirst stop\n"
+exit = 1
+reports = "hew: program cannot finish: 1 actor waits on work that cannot arrive\nhew:   main: suspended\nhew:   Holder#4: waiting on a stream\n"

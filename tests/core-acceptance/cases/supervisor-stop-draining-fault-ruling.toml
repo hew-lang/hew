@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-stop-draining-fault-ruling"
+intent = "A transient role asked to stop stays Dead when a turn queued before the stop faults while it drains: the ruling follows the request, and the crash is still reported."
+source = "cases/supervisor-stop-draining-fault-ruling.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2, 8]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "draining: Dead\nslow done\nboom\nafter stopped: Dead\nafter restarted: Dead\ndone\n"
+exit = 1

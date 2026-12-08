@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-role-after-tree-gives-up"
+intent = "Once a supervisor or one above it gives up, `restarted` on a role below it returns at once and a call from outside the tree answers Dead, whether or not the role's child has stopped yet."
+source = "cases/supervisor-role-after-tree-gives-up.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2, 8]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "flat store after restarted: Dead\nnested store after restarted: Dead\n"
+exit = 1

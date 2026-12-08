@@ -1,5 +1,6 @@
 //! Runs the production reactor loop and wheel. Only kernel waiting and time
 //! are supplied by this host. No elapsed-time or latency assertions.
+use crate::models::{model, run};
 use crate::reactor_wait::{self, Driver, AWAKE};
 use crate::timer_deadline::Deadline;
 use crate::timer_wheel::{self, HewTimerHandle, HewTimerWheel};
@@ -19,6 +20,8 @@ fn inserted_hook(wheel: *mut HewTimerWheel, deadline_ns: u64) {
                 wheel, shared.wheel.0,
                 "reactor: hook must target the published wheel"
             );
+            // The woken reactor reads the wheel, so its lock is free here.
+            let _ = shared.wheel.next();
             reactor_wait::inserted(&shared.sleep_until, deadline_ns, || shared.wake());
         }
     });
@@ -360,6 +363,89 @@ fn scripted(scenario: Scenario) {
     );
 }
 
+/// Records the first timeout the reactor selects, then stops it.
+struct FirstSleep {
+    shared: Arc<Shared>,
+    now: Deadline,
+    slept: Option<Duration>,
+}
+impl Driver for FirstSleep {
+    fn stopping(&self) -> bool {
+        self.slept.is_some()
+    }
+    fn next_deadline(&mut self) -> Option<Deadline> {
+        self.shared.wheel.next()
+    }
+    fn now(&self) -> Deadline {
+        self.now
+    }
+    fn wait(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        self.slept = timeout;
+        Ok(())
+    }
+    fn dispatch(&mut self) {}
+    fn tick(&mut self) {
+        panic!("reactor: shutdown must not claim timers");
+    }
+}
+
+/// Over every pair of timers at the edges of each wheel level, in both orders
+/// and with the second made at once or as the cursor nears the first, the
+/// reactor sleeps until the earlier of the two.
+fn earliest_timer() {
+    const MS: u64 = 1_000_000;
+    // Two in one millisecond, two in one second-level bucket, and the first
+    // and last of each level.
+    const AFTER: [u64; 9] = [
+        MS + 37,
+        MS + 38,
+        255 * MS,
+        256 * MS,
+        256 * MS + 1,
+        300 * MS,
+        16_383 * MS,
+        16_384 * MS,
+        20_000 * MS,
+    ];
+    // How far the cursor moves between the two, within a level and into the
+    // next.
+    const MOVED: [u64; 5] = [0, MS, 255 * MS, 299 * MS + 1, 16_100 * MS];
+    // Cursors in even and odd slots and buckets.
+    for start in [0, 300 * MS + 5, 301 * MS, 601 * MS + 5] {
+        for first in AFTER {
+            for moved in MOVED.into_iter().filter(|moved| *moved < first) {
+                for second in AFTER {
+                    loom::model(move || earlier_of_two(start, first, moved, second));
+                }
+            }
+        }
+    }
+}
+
+/// A timer due `first` after `start`, then one due `second` after the cursor
+/// has `moved` on.
+fn earlier_of_two(start: u64, first: u64, moved: u64, second: u64) {
+    let shared = Arc::new(Shared::new());
+    let tick =
+        |ns| unsafe { timer_wheel::timer_wheel_tick_at(shared.wheel.0, Deadline::from_nanos(ns)) };
+    tick(start);
+    shared.wheel.add(Deadline::from_nanos(start + first));
+    let now = start + moved;
+    assert_eq!(tick(now), 0, "reactor: a timer fired early");
+    shared.wheel.add(Deadline::from_nanos(now + second));
+    let mut driver = FirstSleep {
+        shared: shared.clone(),
+        now: Deadline::from_nanos(now),
+        slept: None,
+    };
+    reactor_wait::run(&shared.sleep_until, &mut driver).unwrap();
+    assert_eq!(
+        driver.slept,
+        Some(Duration::from_nanos((first - moved).min(second))),
+        "reactor: slept past its earliest timer, or short of it"
+    );
+}
+
 fn later_insert_is_quiet() {
     let sleep = AtomicU64::new(1_000_038);
     for deadline in [1_000_038, 1_000_039, u64::MAX - 1] {
@@ -384,11 +470,20 @@ pub fn verify(selection: Option<&str>) {
                 Deadline::from_nanos(1_000_038),
             )
         }),
+        ("same_millisecond_insert", || {
+            insertion_race(
+                Some(Deadline::from_nanos(1_000_039)),
+                Deadline::from_nanos(1_000_038),
+            )
+        }),
         ("saturated_insert", || {
             insertion_race(
                 Some(Deadline::from_millis(u64::MAX - 1)),
                 Deadline::from_millis(u64::MAX / 2),
             )
+        }),
+        ("empty_saturated_insert", || {
+            insertion_race(None, Deadline::from_millis(u64::MAX / 2))
         }),
         ("idle_block", || scripted(Scenario::Drain)),
         ("interrupt", || scripted(Scenario::Interrupted)),
@@ -398,16 +493,9 @@ pub fn verify(selection: Option<&str>) {
         ("cancel_idle", || scripted(Scenario::Cancel)),
         ("later_quiet", later_insert_is_quiet),
     ];
-    if let Some(name) = selection {
-        assert!(
-            checks.iter().any(|(candidate, _)| *candidate == name),
-            "unknown reactor model: {name}"
-        );
-    }
-    for &(name, check) in checks {
-        if selection.is_none() || selection == Some(name) {
-            loom::model(check);
-            println!("Verified reactor {name} (no preemption bound)");
-        }
-    }
+    let models = checks
+        .iter()
+        .map(|&(name, check)| model(name, move || loom::model(check)))
+        .chain([model("earliest_timer", earliest_timer)]);
+    run("reactor", selection, models.collect());
 }

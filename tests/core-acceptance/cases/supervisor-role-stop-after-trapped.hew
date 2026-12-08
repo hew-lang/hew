@@ -1,0 +1,96 @@
+// `stop(role)` right after a call to the role came back Trapped is addressed to
+// the role, not to whichever incarnation the slot holds at that moment. The
+// fault rules the role Returning before the reply is released, so the stop is
+// held for the incarnation that returns: it starts, then stops. A transient
+// role is then gone; a permanent one comes back once more. Whether the
+// supervisor has already replaced the child when the stop arrives does not
+// change the outcome.
+actor Cache {
+    receive fn boom() { panic("fault"); }
+    receive fn get() -> i64 { 1 }
+
+    #[on(start)]
+    fn started() { println("cache start"); }
+
+    #[on(stop)]
+    fn wind() { println("cache stop hook"); }
+}
+
+actor Steady {
+    receive fn boom() { panic("fault"); }
+    receive fn get() -> i64 { 1 }
+
+    #[on(start)]
+    fn started() { println("cache start"); }
+
+    #[on(stop)]
+    fn wind() { println("cache stop hook"); }
+}
+
+actor Trigger {
+    receive fn boom() { panic("trigger"); }
+}
+
+actor Peer {
+    receive fn get() -> i64 { 1 }
+
+    #[on(start)]
+    fn started() { println("peer start"); }
+
+    #[on(stop)]
+    fn wind() { println("peer stop hook"); }
+}
+
+supervisor Transient { child cache: Cache restart: transient; }
+
+supervisor Permanent { child cache: Steady restart: permanent; }
+
+supervisor Group {
+    strategy: one_for_all;
+    child trigger: Trigger restart: permanent;
+    child peer: Peer restart: transient;
+}
+
+fn answer<E, Req>(result: Result<i64, ActorError<E, Req>>) -> string {
+    match result {
+        .Ok(n) => f"Ok({n})",
+        .Err(ActorError.Dead) => "Dead",
+        .Err(ActorError.Restarting) => "Restarting",
+        .Err(_) => "another error",
+    }
+}
+
+fn main() {
+    // A: a transient role.
+    let app = spawn Transient;
+    let cache = app.cache;
+    let _ = cache.boom();
+    stop(cache);
+    stopped(cache);
+    restarted(cache);
+    println(f"after restarted: {answer(cache.get())}");
+    stop(app);
+    stopped(app);
+
+    // B: a permanent role comes back after the held stop.
+    let kept = spawn Permanent;
+    let steady = kept.cache;
+    let _ = steady.boom();
+    stop(steady);
+    stopped(steady);
+    restarted(steady);
+    println(f"after restarted: {answer(steady.get())}");
+    stop(kept);
+    stopped(kept);
+
+    // D: a sibling's fault takes the role under one_for_all.
+    let g = spawn Group;
+    let peer = g.peer;
+    let _ = g.trigger.boom();
+    stop(peer);
+    stopped(peer);
+    restarted(peer);
+    println(f"after restarted: {answer(peer.get())}");
+    stop(g);
+    stopped(g);
+}

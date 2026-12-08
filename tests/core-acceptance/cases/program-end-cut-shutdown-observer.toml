@@ -1,13 +1,13 @@
 [[case]]
 id = "program-end-cut-shutdown-observer"
-intent = "A due shutdown cut cancels main at a sticky observation and runs its deferred cleanup."
+intent = "A due shutdown cut cancels main at a sticky observation and runs its deferred cleanup, and the report names main as the deadline found it."
 source = "cases/program-end-cut-shutdown-observer.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "wasi", "vm"]
+deterministic = ""
 
 [case.expected]
 stdout = "released\n"
 exit = 1
+reports = "hew: shutdown deadline (0s) reached; cancelled 0 actors\nhew:   main: running\n"

@@ -1,0 +1,13 @@
+// A refusal in an imported supervisor's stop bound points at that module's
+// source, as one in the root file points at the root.
+//
+// Negative control: rendered against the root alone, the refusal carried no
+// file or line.
+import supervisor_refusal_support.bounded;
+
+fn main() {
+    let job = bounded.Job { name: "made", run: || -> string {
+        "answer"
+    } };
+    let _crew = spawn bounded.Bounded { job: job };
+}

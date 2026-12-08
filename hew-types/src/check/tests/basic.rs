@@ -1915,6 +1915,7 @@ fn typecheck_actor_receive_fn_registered() {
         mailbox_span: None,
         is_isolated: false,
         is_confined: false,
+        is_background: false,
         doc_comment: None,
         max_heap_bytes: None,
     };

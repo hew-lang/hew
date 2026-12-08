@@ -194,6 +194,167 @@ take(c), .None => -1 }` compiles where it was refused, and an arm that
 - A range pattern whose bound is a float, string, name or constant, or that
   is written `1...5` or `1..=5..=9`, gets a diagnostic naming that mistake.
 
+### Program lifetime and shutdown
+
+- Add `#[background]` for actors that should never hold a program open: such
+  an actor's turns, waits, timers and restart backoffs are not work, and once
+  everything else is done it is cancelled without its stop hooks, without a
+  report and without changing the exit status. A busy background actor does
+  not hold the clock either: sleeps and timers beside it still come due under
+  the deterministic driver, on WASI and in the sandbox.
+- A child's graceful stop no longer has a five-second default: it has no limit
+  unless its `stop:` clause sets one, and `stop: none` says so explicitly.
+  Unsupervised actors have no stop limit either.
+- Stop now runs in the documented order on every engine: unsupervised actors
+  in reverse spawn order, closed to new messages together and then stopped
+  together, then top-level supervisors, latest first. A supervisor stop
+  already under way, such as one `main` requested, is work: it finishes, hooks
+  included, before `#[background]` actors end and before the stop order
+  begins, so its hooks can still call any actor.
+- A stall is reported once and recovered the same way on every engine. It
+  cancels `main`, when `main` waits, and every handler turn that nothing can
+  wake: each caller is answered as by a stopped actor, the messages queued
+  behind the turn are discarded, and the actor keeps serving and stops in
+  order with its hooks, so a stop hook can still call it. Only when nothing
+  more can be cancelled is a stuck stop hook terminated, and an actor whose
+  cleanup still waits after that is left behind while the rest of the
+  program, its siblings included, stops.
+- Close refuses a root call parked on a full mailbox, as it already refused one
+  that had not yet parked.
+- The held-open, stall and cut reports name actor types without the profiler,
+  so WASI and release builds no longer print every actor as `Actor`. A parked
+  turn's line names its handler and what it waits on: `sleeping, wakes in 58m`,
+  `waiting for a reply`, `waiting on a stream`, `waiting on I/O` or
+  `waiting for a task`, and `suspended` for any other wait.
+- The threaded runtime decides a program's end when its last wake source goes,
+  its last worker parks or `main` parks, instead of polling every 10ms. A
+  `main` parked on work that nothing can wake is reported as a stall and the
+  program exits 1, as under the deterministic driver, instead of running until
+  it is killed.
+
+### Supervision
+
+- A child that stops itself gracefully no longer fails the run when its
+  supervisor stops before restarting it: a graceful stop carries no fault.
+- `stopped(role)` waits for the role's latest ending incarnation (by any
+  cause), or the incarnation its latest held request selects, so
+  `stop(role); stopped(role);` on a permanent child returns once that
+  incarnation's cleanup is done instead of waiting on its replacement; once a
+  role has ended before, `stopped(role)` returns at once (use `monitor` to
+  observe a live replacement's future end).
+- Supervised children stop serially in reverse start order — at `stop(sup)`,
+  during a group restart and at program end — so a child stops before the
+  dependency it is `wired_to`.
+- A child's `stop:` bound may be a constant, a call or arithmetic over the
+  supervisor's parameters, evaluated once at construction; such a bound
+  previously stopped the build with an internal error.
+- A closure in a supervisor's child argument, pool count, backoff policy or
+  `stop:` bound may capture the supervisor's parameters; such a closure
+  previously stopped the build with an internal error.
+- `stop: none` beside a function named `none` still sets no limit, and the
+  compiler now warns that the function is not the bound; `stop: none()` calls
+  it.
+- A supervisor that gives up because a child's graceful stop spent its restart
+  budget leaves no fault, nested or not: a nested give-up of that kind no
+  longer makes the program exit 1.
+- On WASI, a call queued behind a message that crashes its actor is answered
+  as the call to a stopped actor, as on native targets, instead of waiting
+  forever.
+- A supervisor that begins to stop closes its tree to the outside at once: a
+  call from outside the tree answers `Dead`, `restarted` on a role under it
+  returns at once, and members of the tree keep serving one another until
+  each one's own stop begins. Before, an outside call answered by how far the
+  teardown had come.
+- `stop(role)` and `terminate(role)` are addressed to the role. A request made
+  while a crash is still being ruled on is held for the incarnation the
+  restart installs, and `stopped(role)` waits for that incarnation's end; a
+  request during a restart delay settles at once, ending a transient or
+  temporary role for good. Before, the request reached whichever incarnation
+  the schedule left in the slot.
+- A requested end that the restart budget refuses reports that the
+  supervisor gives up, as any other refused restart does.
+- Delayed restarts are armed on the runtime's timer wheel instead of a thread
+  per supervisor, and runtime cleanup waits for C ABI calls in flight on other
+  threads to return instead of leaking a tree after a deadline.
+- A wait cycle crashes the turn that closes it as `CrashKind.WaitCycle`,
+  instead of as an ordinary panic.
+
+### Diagnostics
+
+- An ownership refusal in a function or supervisor declared in an imported
+  module names that module's file, line and column; it previously printed no
+  location. It names the declaration as written, such as `lib.rename`, rather
+  than an internal symbol.
+
+### Actors and runtime
+
+- A periodic handler that runs exactly one interval late no longer runs twice
+  at once: the slot the clock has reached is skipped, as the sandbox already
+  did.
+- `observe.read` returns `None` for a hot-tier counter while `HEW_OBSERVE`
+  leaves that tier off, and the scrape leaves the counter out, including the
+  labelled mailbox loss and per-handler turn series, instead of reporting a
+  zero that was never counted.
+- A link reports a crash and nothing else, whether it is made before or after
+  the end: a clean stop or terminate no longer reaches an `#[on(link)]` hook as
+  a fault when the link comes later, and a link made after a role's child
+  crashed, or after its supervisor gave up, delivers that crash.
+- A call to a role whose child just ended reports `Restarting` only when its
+  supervisor will bring the child back: a terminated `transient` child does,
+  and a crashed `temporary` child no longer reports `Restarting` on a
+  multi-worker runtime.
+- A wait cycle is reported even when a task that a generator moved to ends the
+  generator's wait while its actor waits again; before, that end could hide
+  the actor's new wait and leave the cycle hanging.
+- A call to a crashed `transient` child's role reports `Restarting`, not
+  `Dead`, while its `#[on(crash)]` hook has yet to answer, as the sandbox
+  already did.
+- A `monitor` or `link` on a role made after its tree ends, or while a group
+  restart stops the child it held, hears how that child ended, as one made
+  before does: a terminated child reports `Terminated`, not `Stopped`.
+- A call to a pool member after its pool or tree has ended answers `Dead`
+  instead of faulting because the pool is gone.
+- `HEW_OBSERVE=hot` takes effect in a program that starts no actor.
+- `link`, `unlink` and `monitor` on a supervisor handle are refused at compile
+  time; before, they compiled and faulted when they ran. A closure that passes
+  its parameter to one of them, or to `stop`, `terminate`, `stopped` or
+  `restarted`, stays generic and each call is judged with the value it passes:
+  `watch(db); watch(cache);` still runs, while a call passing a supervisor or
+  a non-actor is refused at that call instead of faulting or stopping the
+  compiler.
+- A `defer` body's warnings are reported once, not once per exit.
+- `restarted(role)` after a sibling's crash under `one_for_all`, or an earlier
+  sibling's under `rest_for_one`, waits for the group restart; before, it
+  could return with the incarnation the restart was about to replace.
+- A group restart stops its siblings one at a time, the last declared first,
+  as the sandbox already did; before, their stop hooks ran at the same time.
+- A crash report names the incarnation it was restarted from only within its
+  own supervisor; a new supervisor's first crash no longer names a child of an
+  ended one. The sandbox reports the same line.
+- The sandbox reports a supervisor giving up on a child with the line native
+  writes, and native names a `simple_one_for_one` supervisor's strategy instead
+  of `unknown` in that line.
+- A call queued on a child that crashes, or that another actor terminates,
+  reports `Restarting` when the child will come back, so the caller can await
+  `restarted` and repeat it; before, it reported `Dead`. The sandbox reports
+  the same.
+- A group restart stops each sibling as its supervisor's own stop does: the
+  running turn and the calls queued behind it finish first, within the child's
+  `stop:` bound, and `stop: 0s` terminates at once; before, the running turn
+  was cancelled and the queued calls dropped. A stop of the supervisor, or the
+  program's end, lets a sibling still stopping finish within its bound. A
+  sibling whose turn, or a task the turn started, waits with `restarted` for a
+  role the same restart takes is terminated at once rather than holding the
+  restart until its bound passes. The sandbox applies a `stop:` bound the same
+  way.
+- A call to a role below a nested supervisor answers `Dead` once a supervisor
+  above it gives up, as a call to its own child does; before, it could still
+  reach the child while the nested supervisor had yet to stop it.
+- The sandbox joins a crash that arrives while a group restart still stops its
+  siblings into that restart, as native does; before, it restarted the group a
+  second time. A crash under a restart delay joins once its delay passes, as
+  native does; before, the sandbox held it until the group restart finished.
+
 ## [0.11.3] - 2026-12-02
 
 ### Program lifetime and shutdown
@@ -202,9 +363,7 @@ take(c), .None => -1 }` compiles where it was refused, and an arm that
   starts a five-second drain that abandons accepted work and skips stop hooks.
   Queued turns, sleeps, pending `mailbox(self, after: d)` timers and restart
   backoffs finish, `#[every]` handlers keep ticking meanwhile, and the actors
-  then stop in order: unsupervised actors in reverse spawn order, then
-  supervisors. Nothing has a default time limit, including a child's `stop:`;
-  `stop: none` says so explicitly.
+  then stop. Finishing that work has no default time limit.
 - Add the `shutdown` builtin beside `exit`: `shutdown()`,
   `shutdown(within: 25s)`, `shutdown(code: 2)` and
   `shutdown(within: 10s, code: 2)` request an orderly stop and return at once.
@@ -221,9 +380,8 @@ take(c), .None => -1 }` compiles where it was refused, and an arm that
   handling. Both `exit` and `shutdown(code:)` accept an `i64` status.
 - A fault in a fork cancels its scope's parked body and drains cleanup before
   delivering the fault.
-- Add `#[background]` for actors that should never hold a program open, and
-  `hew: ... held open by` reports (SIGQUIT, SIGINFO, Ctrl-Break, stalls, cuts
-  and `hew test` timeouts) that name what keeps a program running. An actor
+- Add `hew: ... held open by` reports (SIGQUIT, SIGINFO, Ctrl-Break, stalls,
+  cuts and `hew test` timeouts) that name what keeps a program running. An actor
   with only an `#[every]` handler no longer keeps a program alive.
 - `HEW_SHUTDOWN_WITHIN=<duration>` bounds the finishing of work after a
   signal-requested shutdown. It does not bound stop hooks, which `stop:` on

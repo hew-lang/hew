@@ -425,6 +425,9 @@ pub struct HirActorDecl {
     /// `Some(0)` admits no managed payload. Codegen passes it to the spawn
     /// options.
     pub max_heap_bytes: Option<u64>,
+    /// `#[background]`: the actor's turns, waits and timers are not work
+    /// (HEW-SPEC-2026 §5.9.1).
+    pub is_background: bool,
     /// `actor isolated <name> { ... }` — true when this actor is isolated
     /// (no shared-heap captures admitted at spawn sites). Pass-through from
     /// the parser AST; codegen consumes it.

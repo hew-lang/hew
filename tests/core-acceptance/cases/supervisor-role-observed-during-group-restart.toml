@@ -1,0 +1,11 @@
+[[case]]
+id = "supervisor-role-observed-during-group-restart"
+intent = "A monitor on a role made while a group restart stops the sibling it took out of that role hears nothing until the sibling stops, then Stopped, as a monitor made before the restart does."
+source = "cases/supervisor-role-observed-during-group-restart.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "while the sibling winds down: nothing\nonce it stops: Stopped\nonce it stops: Stopped\nreplacement: Ok(1)\n"
+exit = 0

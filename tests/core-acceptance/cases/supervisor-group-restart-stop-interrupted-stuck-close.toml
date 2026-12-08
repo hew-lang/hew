@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-group-restart-stop-interrupted-stuck-close"
+intent = "A stop that interrupts a group restart leaves behind a taken-over sibling whose resource close never returns, reports the stall once and still stops the remaining children."
+source = "cases/supervisor-group-restart-stop-interrupted-stuck-close.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2, 8]
+
+[case.expected]
+stdout = "holder: the held turn finishes\nholder: stop hook\nlease close begins\nfirst: stop hook\n"
+exit = 1
+reports = "hew: program cannot finish: 1 actor waits on work that cannot arrive\nhew:   main: suspended\nhew:   Holder#3: waiting on a stream\n"

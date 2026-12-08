@@ -848,8 +848,8 @@ pub(crate) unsafe fn retire_orphaned_ask_sender_ref(reply_channel: *mut c_void) 
         return;
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    // SAFETY: native mailboxes own one sender-side reply reference per ask they still own.
+    // SAFETY: a mailbox owns one sender-side reply reference per ask it still
+    // owns.
     unsafe {
         crate::reply_channel::hew_reply_channel_retire_orphaned_ask_sender_ref(
             reply_channel.cast(),
@@ -927,7 +927,6 @@ impl DetachedTerminalNodes {
 /// single-consumer contract documented on [`mailbox_reclaim_queued_terminal`].
 unsafe fn detach_queued_terminal_locked(mailbox: &HewMailbox) -> DetachedTerminalNodes {
     let mut detached = DetachedTerminalNodes::new();
-    let mut retired = 0;
 
     // Do not route terminal detachment through mailbox_try_recv_with_origin:
     // its corruption fallback destroys an undecodable system node inline.
@@ -946,6 +945,19 @@ unsafe fn detach_queued_terminal_locked(mailbox: &HewMailbox) -> DetachedTermina
         unsafe { detached.push(node) };
     }
 
+    // SAFETY: the caller holds terminal serialization.
+    unsafe { detach_user_locked(mailbox, &mut detached) };
+
+    detached
+}
+
+/// Detach every queued user message while terminal serialization is held.
+///
+/// # Safety
+///
+/// As [`detach_queued_terminal_locked`].
+unsafe fn detach_user_locked(mailbox: &HewMailbox, detached: &mut DetachedTerminalNodes) {
+    let mut retired = 0;
     if mailbox.use_slow_path {
         let mut queue = mailbox.slow_path.lock_or_recover();
         while let Some(index) = queue
@@ -983,8 +995,6 @@ unsafe fn detach_queued_terminal_locked(mailbox: &HewMailbox) -> DetachedTermina
         }
     }
     mailbox.record_terminal_losses(retired);
-
-    detached
 }
 
 /// Reclaim every message still queued when an actor becomes terminal.
@@ -1602,6 +1612,10 @@ pub struct HewMailbox {
     /// Closed bit and number of producers inside admission. A single atomic
     /// makes close and the last accepted publication one ordering decision.
     admission: AtomicUsize,
+    /// The token of the outermost supervisor whose end began above this
+    /// mailbox's actor, or zero. Once set, only a sender inside that tree, or
+    /// a timer, is admitted: the tree is closed to the outside (spec 5.10.3).
+    closed_outside: AtomicUsize,
     /// Whether a stop has been requested on this mailbox.
     ///
     /// This flag IS the stop signal — there is no queued node. See
@@ -1609,6 +1623,10 @@ pub struct HewMailbox {
     stop_requested: std::sync::atomic::AtomicBool,
     /// Forceful lifecycle request; unlike legacy stop, authored hooks are skipped.
     terminate_requested: std::sync::atomic::AtomicBool,
+    /// Where a stall's cancellation of the parked handler turn stands: none,
+    /// requested or taken. The actor goes on. See
+    /// [`mailbox_request_turn_cancel`].
+    turn_cancel: AtomicU8,
     /// Serialises terminal drains across the terminal publisher, an active
     /// scheduler owner, and a producer helping after its wake CAS loses.
     terminal_reclaiming: Mutex<()>,
@@ -1736,6 +1754,25 @@ impl HewMailbox {
                 Err(current) => state = current,
             }
         }
+    }
+
+    /// Close this mailbox to every sender outside the tree of the ending
+    /// supervisor `owner`.
+    pub(crate) fn close_outside(&self, owner: crate::lifetime::local_handles::HewLocalPidId) {
+        self.closed_outside
+            .store(owner.as_usize(), Ordering::Release);
+    }
+
+    /// Whether `caller` may send here: always, unless the tree is closed to
+    /// the outside, and then only a timer or an actor inside that tree.
+    fn admits(&self, caller: crate::actor_caller::HewCallerStamp) -> bool {
+        let owner = self.closed_outside.load(Ordering::Acquire);
+        owner == 0
+            || caller.is_timer()
+            || crate::supervisor::sender_inside(
+                caller,
+                crate::lifetime::local_handles::HewLocalPidId::from_usize(owner),
+            )
     }
 
     fn is_closed(&self) -> bool {
@@ -1906,8 +1943,10 @@ pub unsafe extern "C" fn hew_mailbox_new() -> *mut HewMailbox {
         has_message_drop_fn: std::sync::atomic::AtomicBool::new(false),
         message_drop_fn: Mutex::new(None),
         admission: AtomicUsize::new(0),
+        closed_outside: AtomicUsize::new(0),
         stop_requested: std::sync::atomic::AtomicBool::new(false),
         terminate_requested: std::sync::atomic::AtomicBool::new(false),
+        turn_cancel: AtomicU8::new(TURN_CANCEL_NONE),
         terminal_reclaiming: Mutex::new(()),
         block_wait: Mutex::new(()),
         not_full: Condvar::new(),
@@ -1955,8 +1994,10 @@ pub unsafe extern "C" fn hew_mailbox_new_bounded(capacity: i32) -> *mut HewMailb
         has_message_drop_fn: std::sync::atomic::AtomicBool::new(false),
         message_drop_fn: Mutex::new(None),
         admission: AtomicUsize::new(0),
+        closed_outside: AtomicUsize::new(0),
         stop_requested: std::sync::atomic::AtomicBool::new(false),
         terminate_requested: std::sync::atomic::AtomicBool::new(false),
+        turn_cancel: AtomicU8::new(TURN_CANCEL_NONE),
         terminal_reclaiming: Mutex::new(()),
         block_wait: Mutex::new(()),
         not_full: Condvar::new(),
@@ -2013,8 +2054,10 @@ pub unsafe extern "C" fn hew_mailbox_new_with_policy(
         has_message_drop_fn: std::sync::atomic::AtomicBool::new(false),
         message_drop_fn: Mutex::new(None),
         admission: AtomicUsize::new(0),
+        closed_outside: AtomicUsize::new(0),
         stop_requested: std::sync::atomic::AtomicBool::new(false),
         terminate_requested: std::sync::atomic::AtomicBool::new(false),
+        turn_cancel: AtomicU8::new(TURN_CANCEL_NONE),
         terminal_reclaiming: Mutex::new(()),
         block_wait: Mutex::new(()),
         not_full: Condvar::new(),
@@ -2166,6 +2209,9 @@ unsafe fn send_with_overflow(
     let Some(_admission) = mb.enter_admission() else {
         return SendOutcome::Closed;
     };
+    if !mb.admits(caller) {
+        return SendOutcome::Closed;
+    }
 
     // Lock-free bounded mailboxes must claim capacity before allocating or
     // publishing a node so concurrent producers cannot all pass the same
@@ -2698,6 +2744,9 @@ pub(crate) unsafe fn reserve_native_request(
     caller: crate::actor_caller::HewCallerStamp,
 ) -> Result<NativeReservation<'_>, SendOutcome> {
     let admission = mb.enter_admission().ok_or(SendOutcome::Closed)?;
+    if !mb.admits(caller) {
+        return Err(SendOutcome::Closed);
+    }
     // SAFETY: the producer exclusively owns this unpublished envelope.
     unsafe {
         (*envelope).admission_pending = false;
@@ -3471,7 +3520,9 @@ pub(crate) unsafe fn mailbox_request_stop(mb: *mut HewMailbox) {
     std::sync::atomic::fence(Ordering::SeqCst);
 }
 
-/// Record the forceful terminal cause before latching cancellation.
+/// Record the forceful terminal cause before latching cancellation, and
+/// before closing admission: a turn that finds the mailbox closed acquires
+/// this store through the close and ends the actor without its stop hooks.
 ///
 /// # Safety
 /// `mb` must be a valid mailbox pointer or null.
@@ -3506,6 +3557,125 @@ pub(crate) unsafe fn mailbox_stop_requested(mb: *mut HewMailbox) -> bool {
     }
     // SAFETY: Caller guarantees `mb` is valid when non-null.
     unsafe { &*mb }.stop_requested.load(Ordering::Acquire)
+}
+
+/// No stall has cancelled the current turn.
+const TURN_CANCEL_NONE: u8 = 0;
+/// A stall asked to cancel the parked turn; its next activation does.
+const TURN_CANCEL_REQUESTED: u8 = 1;
+/// The turn was cancelled and unwinds; it ends as no fault.
+const TURN_CANCEL_TAKEN: u8 = 2;
+
+/// Latch a cancellation of the parked handler turn, out of band. A stall asks
+/// it of every turn that nothing can wake (HEW-SPEC-2026 §5.9.5). Unlike a
+/// stop, admission stays open and the actor serves later messages. Returns
+/// false when this turn's cancellation was already asked for.
+///
+/// # Safety
+///
+/// `mb` must be a valid mailbox pointer or null.
+pub(crate) unsafe fn mailbox_request_turn_cancel(mb: *mut HewMailbox) -> bool {
+    if mb.is_null() {
+        return false;
+    }
+    // SAFETY: Caller guarantees `mb` is valid when non-null.
+    let requested = unsafe { &*mb }
+        .turn_cancel
+        .compare_exchange(
+            TURN_CANCEL_NONE,
+            TURN_CANCEL_REQUESTED,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .is_ok();
+    // Pairs with the fence in `park_suspended_activation`, as for a stop.
+    std::sync::atomic::fence(Ordering::SeqCst);
+    requested
+}
+
+/// Whether a turn cancellation is asked for and not yet taken.
+///
+/// # Safety
+///
+/// `mb` must be a valid mailbox pointer or null.
+pub(crate) unsafe fn mailbox_turn_cancel_pending(mb: *mut HewMailbox) -> bool {
+    !mb.is_null()
+        // SAFETY: Caller guarantees `mb` is valid when non-null.
+        && unsafe { &*mb }.turn_cancel.load(Ordering::Acquire) == TURN_CANCEL_REQUESTED
+}
+
+/// Take an asked-for turn cancellation, once. The caller owns the activation
+/// and cancels the turn.
+///
+/// # Safety
+///
+/// `mb` must be a valid mailbox pointer or null.
+pub(crate) unsafe fn mailbox_take_turn_cancel(mb: *mut HewMailbox) -> bool {
+    !mb.is_null()
+        // SAFETY: Caller guarantees `mb` is valid when non-null.
+        && unsafe { &*mb }
+            .turn_cancel
+            .compare_exchange(
+                TURN_CANCEL_REQUESTED,
+                TURN_CANCEL_TAKEN,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+}
+
+/// Whether a stall cancelled the turn now ending: its cancellation is no
+/// fault.
+///
+/// # Safety
+///
+/// `mb` must be a valid mailbox pointer or null.
+pub(crate) unsafe fn mailbox_turn_cancelled(mb: *mut HewMailbox) -> bool {
+    !mb.is_null()
+        // SAFETY: Caller guarantees `mb` is valid when non-null.
+        && unsafe { &*mb }.turn_cancel.load(Ordering::Acquire) == TURN_CANCEL_TAKEN
+}
+
+/// A new turn begins: a cancellation a stall made belongs to an earlier one.
+///
+/// # Safety
+///
+/// `mb` must be a valid mailbox pointer or null, and the caller must own the
+/// actor's activation.
+pub(crate) unsafe fn mailbox_begin_turn(mb: *mut HewMailbox) {
+    // SAFETY: Caller guarantees `mb` is valid when non-null.
+    if let Some(mailbox) = unsafe { mb.as_ref() } {
+        if mailbox.turn_cancel.load(Ordering::Relaxed) != TURN_CANCEL_NONE {
+            mailbox
+                .turn_cancel
+                .store(TURN_CANCEL_NONE, Ordering::Release);
+        }
+    }
+}
+
+/// Discard the user messages queued behind a turn that a stall cancelled.
+/// Each ask's caller is answered as by an actor that stopped; admission stays
+/// open, so later messages are served.
+///
+/// # Safety
+///
+/// `mb` must be null or a valid mailbox pointer, and the caller must own the
+/// actor's activation, which is the queue's only consumer.
+pub(crate) unsafe fn mailbox_discard_queued(mb: *mut HewMailbox) {
+    if mb.is_null() {
+        return;
+    }
+    // SAFETY: caller guarantees `mb` is valid.
+    let mailbox = unsafe { &*mb };
+    let mut detached = DetachedTerminalNodes::new();
+    {
+        let _reclaim_guard = mailbox.terminal_reclaiming.lock_or_recover();
+        // SAFETY: the guard and the caller's activation make this the single
+        // consumer.
+        unsafe { detach_user_locked(mailbox, &mut detached) };
+    }
+    // SAFETY: detachment owns every node; the mailbox outlives this call.
+    unsafe { detached.retire(mailbox) };
 }
 
 // ── Close ───────────────────────────────────────────────────────────────

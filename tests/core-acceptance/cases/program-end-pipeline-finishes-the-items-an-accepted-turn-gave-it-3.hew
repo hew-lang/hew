@@ -1,0 +1,32 @@
+import std.pipeline;
+
+fn step(i: i64) {
+    if i == 10 {
+        shutdown();
+    }
+}
+
+gen fn upto(n: i64, requests: bool) -> i64 {
+    for i in 0..n {
+        if requests {
+            step(i);
+        }
+        yield i;
+    }
+}
+
+actor Batch {
+    receive fn run() {
+        var count: i64 = 0;
+        for v in pipeline.map(upto(20, false), |v: i64| -> i64 { step(v); v }, concurrency: 3) {
+            assert(v == count);
+            count += 1;
+        }
+        println(count);
+    }
+}
+
+fn main() {
+    let batch = spawn Batch;
+    let _ = mailbox(batch).run();
+}

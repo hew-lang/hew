@@ -444,30 +444,17 @@ fn reconnect_after_retirement_is_admitted_end_to_end() {
 /// (an invalid read under valgrind in `retire_member_quarantine`).
 #[test]
 fn freeing_a_runtime_joins_its_running_nodes_ticker() {
-    const CHILD: &str = "HEW_SWIM_RUNTIME_FREED_CHILD";
+    // The node is leaked running, so isolate it from other cases.
+    crate::run_in_isolated_test_process(
+        "hew_node::tests::swim::freeing_a_runtime_joins_its_running_nodes_ticker",
+        "HEW_SWIM_RUNTIME_FREED_CHILD",
+        free_a_runtime_under_its_running_node,
+    );
+}
+
+fn free_a_runtime_under_its_running_node() {
     const NODE: u16 = 380;
     const RETIRED: u16 = 381;
-    if std::env::var_os(CHILD).is_none() {
-        // The node is leaked running, so isolate it from other cases.
-        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
-            .args([
-                "hew_node::tests::swim::freeing_a_runtime_joins_its_running_nodes_ticker",
-                "--exact",
-                "--nocapture",
-                "--test-threads=1",
-            ])
-            .env(CHILD, "1")
-            .output()
-            .expect("isolated runtime-free case");
-        assert!(
-            output.status.success(),
-            "runtime-free case failed:\n{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        return;
-    }
-
     let _guard = crate::runtime_test_guard();
     let _swim_env = SwimTimingEnv::fast();
     let runtime = Box::new(crate::runtime::RuntimeInner::new(
@@ -501,7 +488,7 @@ fn freeing_a_runtime_joins_its_running_nodes_ticker() {
         "no ticker runs against the freed runtime"
     );
     // Stopping the node would consult a runtime's node slot; it is leaked.
-    std::process::exit(0);
+    std::process::exit(crate::ISOLATED_TEST_PASSED);
 }
 
 /// A peer this node buried while it was still alive reconnects at the same

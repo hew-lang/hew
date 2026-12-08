@@ -62,7 +62,13 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_conditional_branch(waiting, pending, completed)
             .llvm_ctx("select remote readiness")?;
         self.builder.position_at_end(pending);
-        frame.suspend(self.ctx, &self.builder, poll, destroyed)?;
+        frame.suspend(
+            self.ctx,
+            &self.builder,
+            TurnWait::Named(HewTurnWait::Reply),
+            poll,
+            destroyed,
+        )?;
         self.builder.position_at_end(destroyed);
         self.builder
             .build_unconditional_branch(cancelled)

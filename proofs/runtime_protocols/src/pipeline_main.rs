@@ -120,11 +120,16 @@ fn reject_defects(events: &[Event]) -> Result<usize> {
     let mut trace = events.to_vec();
     trace.remove(0);
     defects.push(("missing allocation identity", trace));
+    let mut accepted = Vec::new();
     for (name, trace) in &defects {
         if certificate(trace).is_ok() {
-            return Err(format!("validator accepted {name}").into());
+            accepted.push(*name);
+        } else {
+            println!("Rejected pipeline trace defect: {name}");
         }
-        println!("Rejected pipeline trace defect: {name}");
+    }
+    if !accepted.is_empty() {
+        return Err(format!("validator accepted {}", accepted.join(", ")).into());
     }
     Ok(defects.len())
 }
@@ -174,6 +179,15 @@ fn run(command: &mut Command, logs: &Path, name: &str) -> Result<String> {
     }
 }
 
+/// Run one execution and certify the history it printed.
+fn trace(command: &mut Command, logs: &Path, label: &str) -> Result<Vec<Event>> {
+    let output = run(command, logs, label)?;
+    let events = output.lines().map(parse).collect::<Result<Vec<_>>>()?;
+    certificate(&events)
+        .map_err(|error| format!("pipeline {label}: {error}; trace in {}", logs.display()))?;
+    Ok(events)
+}
+
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let first = args
@@ -210,6 +224,11 @@ fn main() -> Result<()> {
     fs::create_dir_all(&logs)?;
     let mut checked = 0;
     let mut controls = 0;
+    let mut failures = Vec::new();
+    let mut failed = |error: Box<dyn std::error::Error>| {
+        println!("FAILED {error}");
+        failures.push(error.to_string());
+    };
     let asan = std::env::var_os("HEW_PIPELINE_ASAN").as_deref() == Some(std::ffi::OsStr::new("1"));
     if asan && !cfg!(target_os = "linux") {
         return Err("generated-code ASan campaign currently requires Linux".into());
@@ -247,7 +266,10 @@ fn main() -> Result<()> {
             if wasm {
                 build.args(["--target", "wasm32-wasip1"]);
             }
-            run(&mut build, &logs, &format!("{name}-build"))?;
+            if let Err(error) = run(&mut build, &logs, &format!("{name}-build")) {
+                failed(error);
+                continue;
+            }
             let mut schedules =
                 vec![("fifo".into(), Some("schedule=fifo,budget=100000".into()), 1)];
             let seed_count = if sanitized { seeds.min(2) } else { seeds };
@@ -279,18 +301,29 @@ fn main() -> Result<()> {
                 if let Some(config) = config {
                     command.env("HEW_DETERMINISTIC", config);
                 }
-                let output = run(&mut command, &logs, &label)?;
-                let events = output.lines().map(parse).collect::<Result<Vec<_>>>()?;
-                certificate(&events).map_err(|error| {
-                    format!("pipeline {label}: {error}; trace in {}", logs.display())
-                })?;
+                let events = match trace(&mut command, &logs, &label) {
+                    Ok(events) => events,
+                    Err(error) => {
+                        failed(error);
+                        continue;
+                    }
+                };
                 if controls == 0 {
-                    controls = reject_defects(&events)?;
+                    match reject_defects(&events) {
+                        Ok(rejected) => controls = rejected,
+                        Err(error) => {
+                            failed(error);
+                            continue;
+                        }
+                    }
                 }
                 checked += 1;
                 println!("Verified pipeline {label} (32 histories, 80 owned identities)");
             }
         }
+    }
+    if !failures.is_empty() {
+        return Err(format!("pipeline executions failed:\n{}", failures.join("\n")).into());
     }
     let expected =
         (seeds + 4) * 2 + (seeds + 2) * 2 + if asan { (seeds.min(2) + 4) * 2 } else { 0 };

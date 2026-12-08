@@ -4,6 +4,7 @@ intent = "Owning parameters, inherent and bound consuming receivers, borrowed fi
 source = "cases/owning-call-value-semantics.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "owning calls preserve values\n"

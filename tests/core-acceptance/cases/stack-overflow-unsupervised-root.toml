@@ -4,6 +4,7 @@ intent = "Stack exhaustion in main unwinds through cleanup and exits 1 with Stac
 source = "cases/stack-overflow-unsupervised-root.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "descending\nmain cleanup ran\n"

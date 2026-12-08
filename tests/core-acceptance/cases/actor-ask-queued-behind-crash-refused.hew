@@ -1,0 +1,28 @@
+// An ask queued behind the message that crashes its actor is answered as
+// refused on every engine, rather than left waiting for a reply that the
+// crashed actor can no longer give.
+//
+// Negative control: keeping the queued ask's reply reference after the crash
+// leaves `main` waiting for good.
+actor Worker {
+    let label: string;
+
+    receive fn show(suffix: string) -> string {
+        label + suffix
+    }
+
+    receive fn fail() {
+        panic("worker fails");
+    }
+}
+
+fn main() {
+    let worker = spawn Worker { label: "x-" };
+    println(worker.show("first").expect("show"));
+    let _ = mailbox(worker).fail();
+    match worker.show("second") {
+        .Ok(text) => println(text),
+        .Err(_) => println("show refused"),
+    }
+    println("done");
+}

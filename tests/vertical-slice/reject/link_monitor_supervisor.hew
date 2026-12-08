@@ -1,0 +1,47 @@
+// Reject fixture: `link`, `unlink` and `monitor` observe an actor; a
+// supervisor handle, whether a root tree or a nested supervisor role, is
+// refused at compile time, directly, through a function value, or at a call
+// of a closure that passes it on. Its actor child roles remain valid targets,
+// and a closure call that passes no actor is refused.
+supervisor Inner {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+
+    child peer: Peer;
+}
+
+supervisor Outer {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+
+    child inner: Inner;
+}
+
+actor Peer {
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+actor Watcher {
+    receive fn observe(tree: Outer) {
+        let _ = monitor(tree);
+        let _ = link(tree.inner);
+        unlink(tree);
+        let _ = monitor(tree.inner.peer);
+        let watch = monitor;
+        let _ = watch(tree.inner);
+        let follow = |target| monitor(target);
+        let _ = follow(tree);
+        let follow_peer = |target| monitor(target);
+        let _ = follow_peer(tree.inner.peer);
+        let tie = |target| link(target);
+        let _ = tie(5);
+    }
+}
+
+fn main() {
+    let tree = spawn Outer;
+    let watcher = spawn Watcher;
+    let _ = watcher.observe(tree);
+}

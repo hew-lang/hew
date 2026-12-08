@@ -1,0 +1,258 @@
+// Every reply crossing actors is charged to its receiver and released when
+// the receiver lets go of it, whichever side is budgeted and whether the
+// reply is stored inline (16 bytes or less from an unbudgeted replier) or
+// out of line. Round trips of every size fit a budget that holds the
+// receiver's state and its largest reply; one byte short refuses the reply,
+// at each size and from either replier. A budgeted replier pays for a reply
+// of each size, and has room for the next once the receiver has it.
+type One {
+    a: i64;
+}
+
+type Two {
+    a: i64;
+    b: i64;
+}
+
+type Three {
+    a: i64;
+    b: i64;
+    c: i64;
+}
+
+actor Source {
+    receive fn one() -> One {
+        One { a: 1 }
+    }
+
+    receive fn two() -> Two {
+        Two { a: 1, b: 2 }
+    }
+
+    receive fn three() -> Three {
+        Three { a: 1, b: 2, c: 3 }
+    }
+}
+
+// One 24-byte reply at a time.
+#[max_heap(24)]
+actor MeteredSource {
+    receive fn one() -> One {
+        One { a: 1 }
+    }
+
+    receive fn two() -> Two {
+        Two { a: 1, b: 2 }
+    }
+
+    receive fn three() -> Three {
+        Three { a: 1, b: 2, c: 3 }
+    }
+}
+
+#[max_heap(7)]
+actor ShortSourceOne {
+    receive fn one() -> One {
+        One { a: 1 }
+    }
+}
+
+#[max_heap(15)]
+actor ShortSourceTwo {
+    receive fn two() -> Two {
+        Two { a: 1, b: 2 }
+    }
+}
+
+#[max_heap(23)]
+actor ShortSourceThree {
+    receive fn three() -> Three {
+        Three { a: 1, b: 2, c: 3 }
+    }
+}
+
+// Eight bytes of state plus one reply at a time: 8 + 24 = 32.
+#[max_heap(32)]
+actor Sink {
+    let source: Source;
+
+    receive fn round_trips(count: i64) -> i64 {
+        var total = 0;
+        for _ in 0..count {
+            let one = source.one().expect("8-byte reply");
+            let two = source.two().expect("16-byte reply");
+            let three = source.three().expect("24-byte reply");
+            total += one.a + two.b + three.c;
+        }
+        total
+    }
+}
+
+#[max_heap(15)]
+actor ShortOne {
+    let source: Source;
+
+    receive fn run() -> i64 {
+        source.one().expect("the shortfall ends this actor").a
+    }
+}
+
+#[max_heap(23)]
+actor ShortTwo {
+    let source: Source;
+
+    receive fn run() -> i64 {
+        source.two().expect("the shortfall ends this actor").b
+    }
+}
+
+#[max_heap(31)]
+actor ShortThree {
+    let source: Source;
+
+    receive fn run() -> i64 {
+        source.three().expect("the shortfall ends this actor").c
+    }
+}
+
+actor OpenSink {
+    let source: MeteredSource;
+
+    receive fn round_trips(count: i64) -> i64 {
+        var total = 0;
+        for _ in 0..count {
+            let one = source.one().expect("8-byte reply");
+            let two = source.two().expect("16-byte reply");
+            let three = source.three().expect("24-byte reply");
+            total += one.a + two.b + three.c;
+        }
+        total
+    }
+}
+
+// Both sides are budgeted.
+#[max_heap(32)]
+actor MeteredSink {
+    let source: MeteredSource;
+
+    receive fn round_trips(count: i64) -> i64 {
+        var total = 0;
+        for _ in 0..count {
+            let one = source.one().expect("8-byte reply");
+            let two = source.two().expect("16-byte reply");
+            let three = source.three().expect("24-byte reply");
+            total += one.a + two.b + three.c;
+        }
+        total
+    }
+}
+
+#[max_heap(15)]
+actor ShortMeteredOne {
+    let source: MeteredSource;
+
+    receive fn run() -> i64 {
+        source.one().expect("the shortfall ends this actor").a
+    }
+}
+
+#[max_heap(23)]
+actor ShortMeteredTwo {
+    let source: MeteredSource;
+
+    receive fn run() -> i64 {
+        source.two().expect("the shortfall ends this actor").b
+    }
+}
+
+#[max_heap(31)]
+actor ShortMeteredThree {
+    let source: MeteredSource;
+
+    receive fn run() -> i64 {
+        source.three().expect("the shortfall ends this actor").c
+    }
+}
+
+fn heap_exceeded(result: Result<i64, ActorError>) -> bool {
+    match result {
+        .Err(.Trapped(info)) => match info.kind {
+            .HeapExceeded => true,
+            _ => false,
+        }
+        _ => false,
+    }
+}
+
+fn main() -> i64 {
+    let source = spawn Source;
+    let sink = spawn Sink { source: source };
+    println(sink.round_trips(1000).expect("every reply is charged, then released"));
+    stop(sink);
+    stopped(sink);
+    let short_one = spawn ShortOne { source: source };
+    println(f"8 bytes refused: {heap_exceeded(short_one.run())}");
+    stop(short_one);
+    stopped(short_one);
+    let short_two = spawn ShortTwo { source: source };
+    println(f"16 bytes refused: {heap_exceeded(short_two.run())}");
+    stop(short_two);
+    stopped(short_two);
+    let short_three = spawn ShortThree { source: source };
+    println(f"24 bytes refused: {heap_exceeded(short_three.run())}");
+    stop(short_three);
+    stopped(short_three);
+    let metered = spawn MeteredSource;
+    let open = spawn OpenSink { source: metered };
+    println(open.round_trips(1000).expect("the replier's account is released on each reply"));
+    stop(open);
+    stopped(open);
+    let metered_sink = spawn MeteredSink { source: metered };
+    println(metered_sink.round_trips(1000).expect("both accounts are released on each reply"));
+    stop(metered_sink);
+    stopped(metered_sink);
+    let metered_one = spawn ShortMeteredOne { source: metered };
+    println(f"8 bytes between budgets refused: {heap_exceeded(metered_one.run())}");
+    stop(metered_one);
+    stopped(metered_one);
+    let metered_two = spawn ShortMeteredTwo { source: metered };
+    println(f"16 bytes between budgets refused: {heap_exceeded(metered_two.run())}");
+    stop(metered_two);
+    stopped(metered_two);
+    let metered_three = spawn ShortMeteredThree { source: metered };
+    println(f"24 bytes between budgets refused: {heap_exceeded(metered_three.run())}");
+    stop(metered_three);
+    stopped(metered_three);
+    let source_one = spawn ShortSourceOne;
+    let refused_one = match source_one.one() {
+        .Ok(_) => false,
+        .Err(error) => heap_exceeded(.Err(error)),
+    };
+    println(f"8 bytes refused to the replier: {refused_one}");
+    stop(source_one);
+    stopped(source_one);
+    let source_two = spawn ShortSourceTwo;
+    let refused_two = match source_two.two() {
+        .Ok(_) => false,
+        .Err(error) => heap_exceeded(.Err(error)),
+    };
+    println(f"16 bytes refused to the replier: {refused_two}");
+    stop(source_two);
+    stopped(source_two);
+    let source_three = spawn ShortSourceThree;
+    let refused_three = match source_three.three() {
+        .Ok(_) => false,
+        .Err(error) => heap_exceeded(.Err(error)),
+    };
+    println(f"24 bytes refused to the replier: {refused_three}");
+    stop(source_three);
+    stopped(source_three);
+
+    // Neither replier is harmed by a refusal on the receiving side.
+    println(source.one().expect("the replier survived").a + metered.one().expect("the replier survived").a);
+    stop(source);
+    stopped(source);
+    stop(metered);
+    stopped(metered);
+    0
+}

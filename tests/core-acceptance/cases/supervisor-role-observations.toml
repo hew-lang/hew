@@ -1,10 +1,11 @@
 [[case]]
 id = "supervisor-role-observations"
-intent = "A watcher that monitors or links an occupied supervised role observes that incarnation; a vacant role reports its stable identity with a clean terminal notification."
+intent = "A watcher that monitors or links an occupied supervised role observes that incarnation; a vacant role left by a clean stop reports its stable identity with a clean end to a monitor and nothing to a link."
 source = "cases/supervisor-role-observations.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
-stdout = "monitor: Ok(pong)\nmonitored role crashed\nlink: Ok(pong)\nlinked role exited\nreplacement: Ok(pong)\nvacant monitor: Ok(vacant monitor registered)\nvacant link: Ok(vacant role linked)\nvacant role down\nvacant role exit\npool monitor: Ok(pong)\nmonitored role crashed\n"
+stdout = "monitor: Ok(pong)\nmonitored role crashed\nlink: Ok(pong)\nlinked role exited\nreplacement: Ok(pong)\nvacant monitor: Ok(vacant monitor registered)\nvacant link: Ok(vacant role linked)\nafter a clean end: downs=Ok(2) exits=Ok(1)\npool monitor: Ok(pong)\nmonitored role crashed\n"
 exit = 0

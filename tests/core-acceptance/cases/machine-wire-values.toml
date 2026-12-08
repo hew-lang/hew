@@ -4,6 +4,7 @@ intent = "Generic parallel machine state, shallow history, typed events, owning 
 source = "cases/machine-wire-values.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "machine wire checkpoints passed\n"

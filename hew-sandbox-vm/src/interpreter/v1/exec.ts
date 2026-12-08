@@ -130,7 +130,9 @@ type Fault = (
       deadline?: boolean;
       handlerFailed?: boolean;
       timerOverdue?: boolean;
+      waitCycle?: boolean;
       actorSendFailed?: boolean;
+      linkedExit?: boolean;
     }
   | { kind: "trap"; trap: TrapName; message?: string }
 ) & {
@@ -239,6 +241,10 @@ interface ActorMessage {
   payload: VmValue[];
   reply: boolean;
   obligated: boolean;
+  /// Set when its receiver's mailbox drops it unrun as that incarnation ends.
+  unrun?: boolean;
+  /// Effective role answer recorded synchronously when the mailbox drained.
+  unrunRoleAnswer?: "Dead" | "Restarting";
   complete(
     value: VmValue | null,
     error: string | null,
@@ -248,11 +254,44 @@ interface ActorMessage {
   ): void;
 }
 
+type CrashKindRole =
+  | "CrashKindFault"
+  | "CrashKindHeapExceeded"
+  | "CrashKindPartitionDetected"
+  | "CrashKindHandlerFailed"
+  | "CrashKindTimerOverdue"
+  | "CrashKindStackOverflow"
+  | "CrashKindWaitCycle";
+
+type NotificationTargetPayload =
+  | { kind: "local"; serial: bigint }
+  | { kind: "role"; roleId: bigint };
+
+type SystemMessage =
+  | {
+      kind: "exit";
+      target: NotificationTargetPayload;
+      fault: Fault;
+      crashKind: CrashKindRole;
+    }
+  | {
+      kind: "down";
+      monitorId: bigint;
+      target: NotificationTargetPayload;
+      reason: "Stopped" | "Terminated" | "Crashed";
+      crashKind: CrashKindRole;
+    };
+
 /** A handler's actual reply envelope and the handler whose descriptor types it. */
 interface DeliveredReply {
   value: VmValue;
   handler: ActorShape["handlers"][number];
 }
+
+/// What a parked turn waits on, when its suspension names it.
+type TurnWait =
+  | { kind: "sleep"; wakesAtMs: number }
+  | { kind: "reply" | "stream" | "io" | "task" };
 
 interface ActorInstance {
   budget?: ManagedBudget;
@@ -265,6 +304,14 @@ interface ActorInstance {
   layout: ActorShape;
   state: VmValue;
   mailbox: ActorMessage[];
+  sysMailbox: SystemMessage[];
+  links: Set<string>;
+  monitors: Array<{ refId: bigint; watcherId: string }>;
+  endOutcome?: {
+    reason: "Stopped" | "Terminated" | "Crashed";
+    crashKind: CrashKindRole;
+    fault: Fault | null;
+  };
   timers: Set<ActorTimer>;
   disposals: VmValue[];
   disposalLeases: ManagedLease[];
@@ -282,14 +329,39 @@ interface ActorInstance {
   drainingMailbox: boolean;
   mailboxDrained: Array<() => void>;
   closingFault: Fault | null;
-  closeFaultDebt?: number;
   crashing: Fault | null;
   active: FrameContext | null;
   /// The handler whose turn `active` runs, for the end-of-program reports.
   turn: ActorShape["handlers"][number] | null;
+  /// What its turn last parked on, for the end-of-program reports. Each park
+  /// of its own turn or hook overwrites it, as the native suspension does.
+  wait: TurnWait | null;
   terminalHook: FrameContext | null;
+  /// Its hooks are done and its state is being released.
+  releasing?: boolean;
+  /// The resource close that release last parked in.
+  terminalClose?: FrameContext;
+  /// Not even termination could end it: what its cleanup waits for cannot
+  /// arrive, and the stop order goes on without it.
+  leftBehind?: boolean;
   closed: Array<() => void>;
   supervisor?: { owner: SupervisorInstance; child: number };
+  /// Why a supervisor stops this incarnation, recorded as it asks: the group
+  /// restart that stops it, or the supervisor whose stop takes it.
+  stopOrigin?: { group: GroupStop | null; supervisor: SupervisorInstance };
+  /// The outermost supervisor whose end has begun above this incarnation: it
+  /// takes calls and sends only from inside that tree (spec 5.10.3, rule 2).
+  closedOutside?: SupervisorInstance;
+}
+
+/// The roles one group restart takes. Each incarnation it stops shares it, as
+/// does each nested supervisor it stops, for the actors that one stops in
+/// turn. None of those roles returns before every one of those stops
+/// finishes, so a stopping turn that waits for one of them waits on its own
+/// stop (matching native).
+interface GroupStop {
+  owner: SupervisorInstance;
+  roles: number[];
 }
 
 interface SupervisorInstance {
@@ -302,10 +374,17 @@ interface SupervisorInstance {
   alive: boolean;
   terminating: boolean;
   teardownChild: VmValue | null;
-  teardownCancelTimer: (() => void) | null;
+  /// Leave the child its teardown waits on behind and stop the next one.
+  teardownLeave?: () => void;
+  /// A child was left behind: the tree never finishes its stop.
+  leftChild?: boolean;
+  /// Its stop went past every child and left one behind.
+  leftBehind?: boolean;
   restartTimes: number[];
   /// Effective restart delay per slot; `null` or a zero initial restarts at once.
   backoffs: Array<{ initial: bigint; maximum: bigint } | null>;
+  /// Evaluated stop bound per slot, in nanoseconds; `null` reads the spec.
+  stopBounds: Array<number | null>;
   restartDelays: Map<number, { delay: bigint; publishedAt: number | null }>;
   /// The children whose restart waits on its backoff, with the faults it
   /// would recover.
@@ -313,11 +392,16 @@ interface SupervisorInstance {
   specs: SupervisorShape["children"];
   offsets: number[];
   recovering: Set<number>;
-  /// Slots belonging to an in-flight group restart; `restarted(role)` waits
-  /// until every member of the group has finished starting (matching native).
-  groupSettling: Set<number>;
+  /// One role state per slot, written only by `rule` (spec 5.10.1).
+  book: RoleState[];
+  /// The ruling of this supervisor's own end, once it began: `Gone`, or
+  /// `Restarting` when its parent brings it back.
+  ending: Ruling | null;
   /// The faults a restart under way would recover. The first start is one too.
   restarting: number[] | null;
+  /// While a group restart is still stopping its siblings, adds another
+  /// crash's roles and faults to it, as natively.
+  joinRestart: ((child: number, debts: number[]) => void) | null;
   constructor: FrameContext | null;
   /// Crashes queued behind a busy restart, with the incarnation that crashed.
   pendingRestarts: Array<{
@@ -326,16 +410,108 @@ interface SupervisorInstance {
     incarnation: VmValue | null;
   }>;
   spent: Set<number>;
+  /// The last incarnation seen crashing in each slot, which a later crash in
+  /// that slot reports it was restarted from.
+  crashedIncarnations: Map<number, bigint>;
   completed: boolean;
   supervisor?: { owner: SupervisorInstance; child: number };
   closed: Array<() => void>;
+  /// The parent's group restart this supervisor's stop belongs to.
+  groupStop?: GroupStop;
 }
 
+/// A role token's path: the slot `child` of the supervisor `ownerId` names,
+/// which is itself a role token for a nested role.
 interface RoleSlot {
   ownerId: string;
   child: number;
+}
+
+/// How a role stands (spec 5.10.1): it holds a running incarnation, it is on
+/// its way back (restarting now, after a backoff delay or once its circuit
+/// closes), or it does not come back.
+type Ruling = "Live" | "Restarting" | "BackoffDelay" | "CircuitOpen" | "Gone";
+
+/// Why an incarnation's end began: a graceful stop, or one of the cuts.
+type EndCause = "stop" | "terminate" | "bound" | "ownStop" | "stall";
+
+/// One declared role of a supervisor incarnation, as native `RoleState`.
+interface RoleState {
+  ruling: Ruling;
+  /// Whether the restart kind brings the role back after a stopped or a
+  /// terminated end.
+  returnsAfter: readonly [boolean, boolean];
+  /// The incarnation the slot holds.
+  occupant: VmValue | null;
+  /// The incarnation that last held the slot.
+  last: VmValue | null;
+  /// The end `stopped(role)` waits for: the most recent one that began.
   latest: VmValue | null;
-  waiting: Array<() => void>;
+  /// A role request waiting for the incarnation that returns.
+  held: "stop" | "terminate" | null;
+  /// The cause of the requested end of the occupant; its ruling follows it.
+  requested: EndCause | null;
+  /// The occupant's own fault, once ruled.
+  fault: number | null;
+  /// Faults that may take the role until each settles: its own and those of
+  /// siblings its strategy takes (`taken`), or one below a nested role.
+  pending: Array<{ debt: number; taken: boolean }>;
+  /// Disarms the bound of the occupant's graceful stop, while it runs.
+  stop: (() => void) | null;
+}
+
+/// What changes a role. Each is written at one site, as natively.
+type RoleEvent =
+  | { kind: "installed"; occupant: VmValue }
+  | { kind: "endRequested"; target: VmValue; cause: EndCause; budget: boolean }
+  | { kind: "faulted"; target: VmValue; debt: number; returns: boolean }
+  | { kind: "marked"; debt: number; taken: boolean }
+  | { kind: "settled"; debt: number }
+  | {
+      kind: "ruled";
+      outcome: "restart" | "BackoffDelay" | "CircuitOpen" | "declined";
+    }
+  | { kind: "requested"; cause: "stop" | "terminate"; budget: boolean }
+  | { kind: "vacated"; target: VmValue }
+  | { kind: "bounded"; target: VmValue; cancel: () => void };
+
+const returning = (ruling: Ruling): boolean =>
+  ruling !== "Live" && ruling !== "Gone";
+
+/// The ruling a request with `cause` gives the role.
+function requestRuling(state: RoleState, cause: EndCause): Ruling {
+  return state.returnsAfter[cause === "terminate" ? 1 : 0]
+    ? "Restarting"
+    : "Gone";
+}
+
+/// The role's own ruling: a pending fault makes a running role return.
+function ownRuling(state: RoleState): Ruling {
+  return state.ruling === "Live" && state.pending.length > 0
+    ? "Restarting"
+    : state.ruling;
+}
+
+/// The ruling a nested role passes down to the roles below it: a pending
+/// fault that takes the nested role does, one below it does not.
+function passesDown(state: RoleState): Ruling | null {
+  if (state.ruling !== "Live") return state.ruling;
+  return state.pending.some((mark) => mark.taken) ? "Restarting" : null;
+}
+
+/// Whether the occupant's requested end is one its restart kind does not
+/// bring back, so the supervisor declines its restart whatever ended it.
+function declinedByRequest(state: RoleState): boolean {
+  return (
+    state.requested !== null &&
+    requestRuling(state, state.requested) !== "Restarting"
+  );
+}
+
+function sameValue(a: VmValue | null, b: VmValue | null): boolean {
+  return (
+    !!a && !!b && a.kind === b.kind && "id" in a && "id" in b && a.id === b.id
+  );
 }
 
 interface TaskEntry {
@@ -550,6 +726,15 @@ class ExecutorV1 {
   );
   private readonly supervisors = new Map<string, SupervisorInstance>();
   private readonly roles = new Map<string, RoleSlot>();
+  /// Each parked `restarted` wait's check for a wait on its own stop.
+  private readonly restartWaits: Array<() => void> = [];
+  /// Role observers, each woken once after every role book write.
+  private readonly roleWaiters = new Set<() => void>();
+  /// The roles each open supervised fault marks, until it settles.
+  private readonly faultMarks = new Map<
+    number,
+    Array<[SupervisorInstance, number]>
+  >();
   private readonly pipes = new Pipes();
   private readonly generators = new Map<string, GeneratorEntry>();
   private readonly generatorStreams = new Map<string, GeneratorStream>();
@@ -558,6 +743,10 @@ class ExecutorV1 {
   private completedTasks = 0;
   private actorIdentity = 0n;
   private arenaIdentity = 0n;
+  private nextObservationId = 0n;
+  private readonly monitorByRef = new Map<bigint, string>();
+  private readonly roleObservationIds = new Map<string, bigint>();
+  private nextRoleObservationId = 0n;
   /// The unrecovered faults, each with the supervised role that raised it.
   private readonly faultDebts = new Map<number, string | null>();
   private nextFaultDebt = 0;
@@ -586,7 +775,7 @@ class ExecutorV1 {
   private mainCode = 0n;
   /// A stall or a deadline cut ended work that was never finished.
   private workLost = false;
-  /// A stall is reported once while work finishes and once while it stops.
+  /// A program reports one stall.
   private stallReported = false;
 
   private readonly pkg: PackageV1;
@@ -607,7 +796,11 @@ class ExecutorV1 {
       this.managedRetained(value, type),
     );
     this.directories = new BrowserDirectories(options.directoryRoots);
-    this.scheduler = new FrameScheduler(trace, policy);
+    this.scheduler = new FrameScheduler(
+      trace,
+      policy,
+      (id) => this.actors.get(id)?.layout.background === true,
+    );
     this.semaphores = new Semaphores((nanos, ready) =>
       this.scheduler.after(nanos, ready),
     );
@@ -659,6 +852,7 @@ class ExecutorV1 {
       },
       pipes: this.pipes,
       semaphores: this.semaphores,
+      demonitor: (refId) => this.demonitorByRef(refId),
       generatorStream: (value) => {
         const id = this.ids.channel();
         this.generatorStreams.set(id, {
@@ -4537,6 +4731,7 @@ class ExecutorV1 {
     this.running = false;
     act.context.parked = true;
     act.context.turn!.state = "outside";
+    this.recordWait(act, null);
     const latch = act.context.cancel;
     let waiting = true;
     const claim = () => {
@@ -4634,10 +4829,66 @@ class ExecutorV1 {
         fail: (path) =>
           fail({
             kind: "panic",
+            waitCycle: true,
             message: `local actor wait cycle at ${operation}: ${path.map((actor) => actor.identity).join(" -> ")}`,
           }),
       }),
     });
+  }
+
+  /// What a suspension waits on, as the native suspension names it:
+  /// `undefined` for a yield, which leaves the last wait standing.
+  private turnWait(
+    act: Activation,
+    term: Extract<TermV1, { op: "suspend" }>,
+  ): TurnWait | null | undefined {
+    switch (term.kind) {
+      case "Sleep":
+      case "SleepUntil": {
+        const operand = term.inputs[0];
+        const value = operand ? this.read(act, operand.value) : UNIT;
+        const nanos = value.kind === "i64" ? value.value : 0n;
+        const at =
+          term.kind === "Sleep"
+            ? this.trace.virtualTimeMs + Number(nanos) / 1_000_000
+            : Number(nanos) / 1_000_000;
+        return { kind: "sleep", wakesAtMs: at };
+      }
+      case "Ask":
+      case "ServiceAcquire":
+        return { kind: "reply" };
+      case "StreamNext":
+      case "StreamSend":
+        return { kind: "stream" };
+      case "NativeIo":
+      case "Offload":
+      case "Read":
+      case "Accept":
+        return { kind: "io" };
+      case "Await":
+      case "Join":
+        return { kind: "task" };
+      case "Yield":
+      case "Safepoint":
+        return undefined;
+      default:
+        return null;
+    }
+  }
+
+  /// Only an actor's own turn or hook records, and a resource close its
+  /// state release runs; its tasks and generators park on their own
+  /// contexts, and the turn records what it awaits of them.
+  private recordWait(act: Activation, wait: TurnWait | null | undefined): void {
+    const actor = act.context.actor;
+    if (wait === undefined || !actor) return;
+    if (actor.releasing) actor.terminalClose = act.context;
+    if (
+      act.context === actor.active ||
+      act.context === actor.terminalHook ||
+      act.context === actor.terminalClose
+    )
+      actor.wait = wait;
   }
 
   private park(
@@ -4650,6 +4901,7 @@ class ExecutorV1 {
     this.running = false;
     act.context.parked = true;
     act.context.turn!.state = "outside";
+    this.recordWait(act, this.turnWait(act, term));
     let pending: { value: VmValue; fault: Fault | null; edge: number } | null =
       null;
     let pendingLease: ManagedLease | undefined;
@@ -5721,15 +5973,7 @@ class ExecutorV1 {
     const [code, reason] = faultInfo(origin);
     const kind = this.variant(
       variant(kindType).shape,
-      code === 200
-        ? "CrashKindHeapExceeded"
-        : code === 214
-          ? "CrashKindTimerOverdue"
-          : code === 213
-            ? "CrashKindHandlerFailed"
-            : code === 215
-              ? "CrashKindStackOverflow"
-              : "CrashKindFault",
+      faultCrashKindRole(origin),
     );
     const trap = variant(someType(trapType));
     const trapTag = this.pkg.variants[trap.shape]!.cases.findIndex(
@@ -5822,7 +6066,7 @@ class ExecutorV1 {
       throw new Error(`expected an actor handle, got ${value.kind}`);
     const role = this.roles.get(value.id);
     if (role) {
-      const child = this.roleValue(role) ?? role.latest;
+      const child = this.roleIncarnation(role);
       if (!child) throw new Error("supervised role is between incarnations");
       return this.actorFor(child);
     }
@@ -5869,6 +6113,9 @@ class ExecutorV1 {
             ),
           },
           mailbox: [],
+          sysMailbox: [],
+          links: new Set(),
+          monitors: [],
           timers: new Set(),
           disposals: [],
           disposalLeases: [],
@@ -5886,6 +6133,7 @@ class ExecutorV1 {
           crashing: null,
           active: null,
           turn: null,
+          wait: null,
           terminalHook: null,
           closed: [],
         };
@@ -5922,6 +6170,13 @@ class ExecutorV1 {
                 const retained = combineFaults(primary, stateFault)!;
                 this.sweepRcOwner(actor.rcOwner, actor, (sweepFault) => {
                   actor.completed = true;
+                  actor.endOutcome = {
+                    reason: "Crashed",
+                    crashKind: faultCrashKindRole(retained),
+                    fault: retained,
+                  };
+                  this.propagateExitToLinks(actor);
+                  this.notifyMonitorsOnEnd(actor);
                   actor.stateLease?.release();
                   actor.stateLease = undefined;
                   for (const closed of actor.closed.splice(0)) closed();
@@ -6218,9 +6473,28 @@ class ExecutorV1 {
             );
             return;
           }
+          // A role on its way back with its slot vacant takes the stream
+          // once its incarnation returns.
           const role = "id" in target! ? this.roles.get(target.id) : undefined;
-          if (role && this.rolePending(role)) {
-            wait(role.waiting);
+          const owner = role && this.roleOwner(role);
+          const vacantReturning = () =>
+            !!owner &&
+            !owner.book[role!.child]!.occupant &&
+            returning(this.effectiveRuling(owner, role!.child).ruling);
+          if (vacantReturning()) {
+            const waiters: Array<() => void> = [];
+            const unwatch = this.watchRoles(
+              () => !vacantReturning(),
+              () => {
+                for (const waiter of waiters.splice(0)) waiter();
+              },
+            );
+            wait(waiters);
+            const removeRoleWait = removeWait;
+            removeWait = () => {
+              removeRoleWait();
+              unwatch();
+            };
             return;
           }
           const actor = this.actorFor(target!);
@@ -6398,24 +6672,16 @@ class ExecutorV1 {
             finish(rejected("LocalShutdown"));
             return;
           }
-          const role = "id" in target! ? this.roles.get(target.id) : undefined;
-          if (role && this.roleRestarting(role)) {
-            finish(rejected("Restarting"));
+          const admitted = this.admissionTarget(target!, act.context.actor);
+          if ("refused" in admitted) {
+            finish(rejected(admitted.refused));
             return;
           }
-          if (role && !this.roleValue(role)) {
-            finish(rejected("Dead"));
-            return;
-          }
-          const actor = this.actorFor(target!);
+          const actor = admitted.actor;
           const handler = actor.layout.handlers.find(
             (handler) => handler.message_id === Number(member.value),
           );
           if (!handler) throw new Error("submission names no actor handler");
-          if (!actor.alive || actor.closing) {
-            finish(rejected("Dead"));
-            return;
-          }
           const message: ActorMessage = {
             caller,
             handler,
@@ -6515,10 +6781,16 @@ class ExecutorV1 {
         if (isPool && count?.kind !== "i64")
           throw new Error("pool construction has no count");
         const configured = isPool ? args.slice(0, -1) : args;
-        // Config, then each backoff child's `(initial, maximum)` pair in
-        // declaration order.
+        // Config, then each backoff child's `(initial, maximum)` pair and each
+        // evaluated stop bound, both in declaration order.
         const pairs = layout.children.filter((child) => child.backoff).length;
-        const config = configured.slice(0, configured.length - 2 * pairs);
+        const bounds = layout.children.filter(
+          (child) => child.stop_bound,
+        ).length;
+        const config = configured.slice(
+          0,
+          configured.length - 2 * pairs - bounds,
+        );
         let pair = config.length;
         const declared = layout.children.map((child) => {
           if (!child.backoff) return null;
@@ -6528,6 +6800,15 @@ class ExecutorV1 {
           return initial?.kind === "i64" && maximum?.kind === "i64"
             ? { initial: initial.value, maximum: maximum.value }
             : undefined;
+        });
+        let bound = pair;
+        // A bound already passed acts as `0s`.
+        const stopBounds = layout.children.map((child) => {
+          if (!child.stop_bound) return null;
+          const value = configured[bound++];
+          if (value?.kind !== "i64")
+            throw new Error("child stop bound is not a duration");
+          return value.value < 0n ? 0 : Number(value.value);
         });
         const validBackoff = declared.every(
           (backoff) =>
@@ -6578,19 +6859,26 @@ class ExecutorV1 {
           ),
           offsets: layout.children.map((_child, index) => index),
           recovering: new Set(),
-          groupSettling: new Set(),
+          book: layout.children.flatMap((child) =>
+            Array.from({ length: members }, () => newRoleState(child.restart)),
+          ),
+          ending: null,
           restarting: [],
           constructor: null,
           pendingRestarts: [],
+          joinRestart: null,
           spent: new Set(),
+          crashedIncarnations: new Map(),
           completed: false,
           alive: true,
           terminating: false,
           teardownChild: null,
-          teardownCancelTimer: null,
           restartTimes: [],
           backoffs: declared.flatMap((backoff) =>
             Array.from({ length: members }, () => backoff ?? null),
+          ),
+          stopBounds: stopBounds.flatMap((bound) =>
+            Array.from({ length: members }, () => bound),
           ),
           restartDelays: new Map(),
           restartTimers: new Map(),
@@ -6649,13 +6937,7 @@ class ExecutorV1 {
         const ownerId = (args[0] as { id: string }).id;
         const makeRole = (child: number): VmValue => {
           const id = `${ownerId}:role:${child}`;
-          if (!this.roles.has(id))
-            this.roles.set(id, {
-              ownerId,
-              child,
-              latest: owner.children[child] ?? null,
-              waiting: [],
-            });
+          if (!this.roles.has(id)) this.roles.set(id, { ownerId, child });
           return { kind: "actor" in spec.role ? "actor" : "supervisor", id };
         };
         const offset = owner.offsets[operation.child]!;
@@ -6681,86 +6963,60 @@ class ExecutorV1 {
           this.completeShim(act, term, UNIT);
           return;
         }
-        if (this.roleRestartPending(role)) {
-          const settled = () => {
-            if (this.roleRestartPending(role)) role.waiting.push(settled);
-            else wake(() => this.completeShim(act, term, UNIT));
-          };
-          const remove = this.onCallReady(role.waiting, settled);
-          const wake = this.parkCall(act, term, (done) => {
-            remove();
-            done(null);
-          });
-        } else this.completeShim(act, term, UNIT);
+        // `restarted` reads the role's effective ruling only: it returns once
+        // the role is live or gone (spec 5.10.3).
+        const settled = () => {
+          const owner = this.roleOwner(role);
+          return (
+            !owner || !returning(this.effectiveRuling(owner, role.child).ruling)
+          );
+        };
+        if (settled()) {
+          this.completeShim(act, term, UNIT);
+          return;
+        }
+        // A turn of an actor a group restart is stopping cannot wait for a
+        // role the same restart takes: it is cut at once (T6).
+        const actor = act.context.actor;
+        const check = () => {
+          if (actor && this.waitsOnOwnStop(actor, role))
+            this.beginEnd(actor, "ownStop");
+        };
+        const unwatch = this.watchRoles(settled, () => {
+          withdrawCheck();
+          wake(() => this.completeShim(act, term, UNIT));
+        });
+        const withdrawCheck = this.onCallReady(this.restartWaits, check);
+        const wake = this.parkCall(act, term, (done) => {
+          unwatch();
+          withdrawCheck();
+          done(null);
+        });
+        check();
         return;
       }
-      case "stop": {
-        const target = args[0]!;
-        if (target.kind === "actor")
-          this.requestActorStop(this.actorFor(target));
-        else if (target.kind === "supervisor")
-          this.stopSupervisor(this.supervisorFor(target));
-        else throw new Error("stop requires an actor or supervisor handle");
-        this.completeShim(act, term, UNIT);
-        return;
-      }
+      case "stop":
       case "terminate": {
         const target = args[0]!;
-        if (target.kind === "actor")
-          this.requestActorTerminate(this.actorFor(target));
+        const cause = operation.op === "terminate" ? "terminate" : "stop";
+        const role = "id" in target ? this.roles.get(target.id) : undefined;
+        if (role) this.roleRequest(role, cause);
+        else if (target.kind === "actor") this.requestEnd(target, cause);
         else if (target.kind === "supervisor")
-          this.stopSupervisor(this.supervisorFor(target), true);
+          this.stopSupervisor(
+            this.supervisorFor(target),
+            cause === "terminate",
+          );
         else
-          throw new Error("terminate requires an actor or supervisor handle");
+          throw new Error(
+            `${operation.op} requires an actor or supervisor handle`,
+          );
         this.completeShim(act, term, UNIT);
         return;
       }
-      case "await_stopped": {
-        const target = args[0]!;
-        if (target.kind === "actor") {
-          const actor = this.actorFor(target);
-          const complete = () => {
-            // A crash was reported when it happened and already counts toward
-            // the exit status; only a fault raised while the actor was being
-            // stopped passes to the caller that waits for it.
-            const fault = actor.closingFault;
-            if (actor.closeFaultDebt !== undefined)
-              this.faultDebts.delete(actor.closeFaultDebt);
-            if (fault) this.raiseFault(act, fault, term.unwind);
-            else this.completeShim(act, term, UNIT);
-          };
-          if (actor.completed) complete();
-          else {
-            const remove = this.onCallReady(actor.closed, () => wake(complete));
-            const wake = this.parkCall(act, term, (done) => {
-              remove();
-              done(null);
-            });
-            if (act.context.parked)
-              this.parkInTurn(
-                act,
-                "actor termination wait",
-                [actor],
-                [],
-                act.context.cancel,
-              );
-          }
-        } else if (target.kind === "supervisor") {
-          const owner = this.supervisorFor(target);
-          if (owner.completed) this.completeShim(act, term, UNIT);
-          else {
-            const remove = this.onCallReady(owner.closed, () =>
-              wake(() => this.completeShim(act, term, UNIT)),
-            );
-            const wake = this.parkCall(act, term, (done) => {
-              remove();
-              done(null);
-            });
-          }
-        } else
-          throw new Error("stopped requires an actor or supervisor handle");
+      case "await_stopped":
+        this.awaitStopped(act, term, args[0]!);
         return;
-      }
       case "self_handle":
         if (!act.context.actor)
           throw new Error("self handle outside an actor turn");
@@ -6769,8 +7025,16 @@ class ExecutorV1 {
           id: act.context.actor.id,
         });
         return;
-      case "local_observation":
-        throw new Error("actor observations are not admitted in the VM");
+      case "local_observation": {
+        const result = this.handleLocalObservation(
+          act,
+          term,
+          operation.kind,
+          args,
+        );
+        this.completeShim(act, term, result);
+        return;
+      }
       default: {
         const exhaustive: never = operation;
         throw new Error("unhandled actor operation: " + String(exhaustive));
@@ -6842,9 +7106,16 @@ class ExecutorV1 {
         envelope && message
           ? { value: envelope, handler: message.handler }
           : undefined;
+      const isRole = "id" in target && this.roles.has(target.id);
+      const answer =
+        error === "Dead" && message?.unrun
+          ? isRole
+            ? (message.unrunRoleAnswer ?? "Dead")
+            : "Dead"
+          : error;
       if (
         alreadySettled ||
-        complete(value, error, undefined, reply, actorFault) === false
+        complete(value, answer, undefined, reply, actorFault) === false
       ) {
         // The finishing receiver still owns a reply that its caller no
         // longer accepts. Its next turn must wait for this release.
@@ -6939,24 +7210,15 @@ class ExecutorV1 {
         reject("TimedOut");
         return;
       }
-      const role = "id" in target ? this.roles.get(target.id) : undefined;
-      if (role && this.roleRestarting(role)) {
-        if (protocol.policy === "reject") {
+      const receiving = this.admissionTarget(target, sender.context.actor);
+      if ("refused" in receiving) {
+        if (receiving.refused === "Dead") reject("Dead");
+        else if (protocol.policy === "reject")
           rejectSealed("SendErrorRestarting");
-        } else {
-          reject("Restarting");
-        }
+        else reject("Restarting");
         return;
       }
-      if (role && !this.roleValue(role)) {
-        reject("Dead");
-        return;
-      }
-      const actor = this.actorFor(target);
-      if (!actor.alive || actor.closing) {
-        reject("Dead");
-        return;
-      }
+      const actor = receiving.actor;
       const handler = actor.layout.handlers.find(
         (handler) => handler.message_id === protocol.message,
       );
@@ -7238,6 +7500,82 @@ class ExecutorV1 {
     return detach;
   }
 
+  /// Whether the end of `value` has finished, or was left behind by a stall.
+  private endFinished(value: VmValue): boolean {
+    const subject =
+      value.kind === "actor" ? this.actorFor(value) : this.supervisorFor(value);
+    return subject.completed || !!subject.leftBehind;
+  }
+
+  /// `stopped` on `asked`. A role waits for its most recent end that began or
+  /// was requested (spec 5.10.4): while a request is held there is no end
+  /// yet, so it waits on the role book. A direct handle waits for its own
+  /// end. A fault in the stop hooks is not delivered here (D633(5)).
+  private awaitStopped(
+    act: Activation,
+    term: Extract<TermV1, { op: "actor.call" }>,
+    asked: VmValue,
+  ): void {
+    if (asked.kind !== "actor" && asked.kind !== "supervisor")
+      throw new Error("stopped requires an actor or supervisor handle");
+    const role = "id" in asked ? this.roles.get(asked.id) : undefined;
+    const ready = () => {
+      if (!role) return this.endFinished(asked);
+      const state = this.roleOwner(role)?.book[role.child];
+      return (
+        !state ||
+        (!state.held && (!state.latest || this.endFinished(state.latest)))
+      );
+    };
+    if (ready()) {
+      this.completeShim(act, term, UNIT);
+      return;
+    }
+    const finish = () => wake(() => this.completeShim(act, term, UNIT));
+    let unwatch: () => void;
+    if (role) unwatch = this.watchRoles(ready, finish);
+    else {
+      const subject =
+        asked.kind === "actor"
+          ? this.actorFor(asked)
+          : this.supervisorFor(asked);
+      unwatch = this.onCallReady(subject.closed, finish);
+    }
+    const wake = this.parkCall(act, term, (done) => {
+      unwatch();
+      done(null);
+    });
+    if (role || !act.context.parked) return;
+    const actor = asked.kind === "actor" ? this.actorFor(asked) : null;
+    if (actor)
+      this.parkInTurn(
+        act,
+        "actor termination wait",
+        [actor],
+        [],
+        act.context.cancel,
+      );
+  }
+
+  /// A stop or terminate through a role is addressed to the role, not to the
+  /// incarnation holding it now (spec 5.10.3, rule 5): a running role ends
+  /// now, a returning one holds the request for the incarnation that
+  /// returns, one waiting out a restart delay settles it at once (QL2), and
+  /// a gone one, or one a supervisor above overrides, takes nothing.
+  private roleRequest(role: RoleSlot, cause: "stop" | "terminate"): void {
+    const owner = this.roleOwner(role);
+    if (!owner) return;
+    const { ruling, own } = this.effectiveRuling(owner, role.child);
+    if (ruling !== own) return;
+    const nested =
+      owner.specs[role.child] && "supervisor" in owner.specs[role.child]!.role;
+    this.rule(owner, role.child, {
+      kind: "requested",
+      cause,
+      budget: nested || this.budgetAllows(owner, role.child),
+    });
+  }
+
   private refusesRootCall(context: FrameContext, target: VmValue): boolean {
     if (context.actor || this.phase === "running") return false;
     return !(
@@ -7268,10 +7606,120 @@ class ExecutorV1 {
       );
       return;
     }
-    if (actor.terminating && actor.mailbox.length > 0) {
+    if (
+      actor.terminating &&
+      (actor.mailbox.length > 0 || actor.sysMailbox.length > 0)
+    ) {
+      actor.sysMailbox.length = 0;
       this.drainMailbox(actor, this.faultText(actor.closingFault), (fault) => {
         actor.closingFault = combineFaults(actor.closingFault, fault);
         this.dispatchActor(actor);
+      });
+      return;
+    }
+    if (actor.sysMailbox.length > 0) {
+      actor.busy = true;
+      this.scheduler.enqueue(actor.id, () => {
+        if (!actor.alive || actor.terminating) {
+          actor.busy = false;
+          if (actor.closing && actor.alive) this.dispatchActor(actor);
+          return;
+        }
+        const sys = actor.sysMailbox.shift();
+        if (!sys) {
+          actor.busy = false;
+          if (actor.closing && actor.alive) this.dispatchActor(actor);
+          return;
+        }
+        if (sys.kind === "exit") {
+          if (actor.layout.exit == null) {
+            actor.busy = false;
+            this.crashActor(actor, sys.fault);
+            return;
+          }
+          const note = this.buildCrashNotification(
+            actor,
+            sys.target,
+            sys.crashKind,
+          );
+          const frame = this.activate(
+            this.functionAt(actor.layout.exit),
+            [actor.state, note],
+            null,
+            null,
+            undefined,
+            null,
+            this.beginTurn({
+              id: actor.id,
+              actor,
+              reply: false,
+              returned: (_value, released) => {
+                released();
+                actor.active = null;
+                actor.turn = null;
+                actor.busy = false;
+                this.dispatchActor(actor);
+              },
+              failed: (fault) => {
+                actor.active = null;
+                actor.turn = null;
+                actor.busy = false;
+                if (fault.kind === "panic" && fault.cancelled) {
+                  this.dispatchActor(actor);
+                } else {
+                  this.crashActor(actor, fault);
+                }
+              },
+            }),
+          );
+          actor.active = frame.context;
+          this.runFrame(frame);
+          return;
+        }
+        if (actor.layout.down == null) {
+          actor.busy = false;
+          this.dispatchActor(actor);
+          return;
+        }
+        const note = this.buildDownNotification(
+          actor,
+          sys.monitorId,
+          sys.target,
+          sys.reason,
+          sys.crashKind,
+        );
+        const frame = this.activate(
+          this.functionAt(actor.layout.down),
+          [actor.state, note],
+          null,
+          null,
+          undefined,
+          null,
+          this.beginTurn({
+            id: actor.id,
+            actor,
+            reply: false,
+            returned: (_value, released) => {
+              released();
+              actor.active = null;
+              actor.turn = null;
+              actor.busy = false;
+              this.dispatchActor(actor);
+            },
+            failed: (fault) => {
+              actor.active = null;
+              actor.turn = null;
+              actor.busy = false;
+              if (fault.kind === "panic" && fault.cancelled) {
+                this.dispatchActor(actor);
+              } else {
+                this.crashActor(actor, fault);
+              }
+            },
+          }),
+        );
+        actor.active = frame.context;
+        this.runFrame(frame);
       });
       return;
     }
@@ -7500,7 +7948,20 @@ class ExecutorV1 {
         null,
       );
     }
+    if (actor.supervisor) {
+      const { owner, child } = actor.supervisor;
+      const previous = owner.crashedIncarnations.get(child);
+      if (previous !== undefined && previous !== actor.identity)
+        this.trace.writeStderr(
+          `hew:   restarted from actor #${previous}\n`,
+          null,
+        );
+      owner.crashedIncarnations.set(child, actor.identity);
+    }
     const debt = this.openFaultDebt(actor.supervisor);
+    // The role's ruling is published before the caller's `Trapped` or any
+    // discarded request is answered (spec 5.10.3, rule 1).
+    this.publishCrashRuling(actor, debt);
     if (actor.supervisor)
       actor.supervisor.owner.recovering.add(actor.supervisor.child);
     actor.crashing ??= fault;
@@ -7511,7 +7972,14 @@ class ExecutorV1 {
       actor_id: actor.id,
       message: this.faultText(fault),
     });
-    const finished = (action: string) => {
+    const finished = (asked: string) => {
+      // A requested end keeps its ruling: a fault that follows a request its
+      // restart kind does not bring back leaves the role gone (D633(1)).
+      const slot = this.slotOf({ kind: "actor", id: actor.id });
+      const action =
+        slot && declinedByRequest(slot.owner.book[slot.child]!)
+          ? "GiveUp"
+          : asked;
       if (actor.drainingMailbox) {
         actor.mailboxDrained.push(() => finished(action));
         return;
@@ -7543,13 +8011,33 @@ class ExecutorV1 {
                 this.reportFault(actor.closingFault);
               }
               actor.completed = true;
+              actor.endOutcome = {
+                reason: "Crashed",
+                crashKind: faultCrashKindRole(fault),
+                fault,
+              };
+              this.propagateExitToLinks(actor);
+              this.notifyMonitorsOnEnd(actor);
               actor.stateLease?.release();
               actor.stateLease = undefined;
               const supervisor = actor.supervisor;
-              if (supervisor && action !== "Restart" && action !== "Escalate") {
-                // Publish the terminal ruling before waking admission waiters.
-                supervisor.owner.spent.add(supervisor.child);
-                supervisor.owner.recovering.delete(supervisor.child);
+              if (supervisor) {
+                const { owner, child } = supervisor;
+                this.rule(owner, child, {
+                  kind: "vacated",
+                  target: { kind: "actor", id: actor.id },
+                });
+                if (action !== "Restart" && action !== "Escalate") {
+                  // Publish the terminal ruling before waking admission
+                  // waiters.
+                  owner.spent.add(child);
+                  owner.recovering.delete(child);
+                  this.rule(owner, child, {
+                    kind: "ruled",
+                    outcome: "declined",
+                  });
+                  this.settleFault(debt);
+                }
               }
               for (const wake of actor.closed.splice(0)) wake();
               for (const admit of actor.admission.splice(0)) admit();
@@ -7559,7 +8047,6 @@ class ExecutorV1 {
                   this.restartChild(owner, child, [debt]);
                 else if (action === "Escalate")
                   this.escalateSupervisor(owner, [debt]);
-                else this.wakeRoles();
               }
             });
           });
@@ -7633,7 +8120,11 @@ class ExecutorV1 {
     if (value.kind !== "supervisor")
       throw new Error("expected a supervisor handle");
     const role = this.roles.get(value.id);
-    if (role) return this.supervisorFor((this.roleValue(role) ?? role.latest)!);
+    if (role) {
+      const child = this.roleIncarnation(role);
+      if (!child) throw new Error("supervised role is between incarnations");
+      return this.supervisorFor(child);
+    }
     const owner = this.supervisors.get(value.id);
     if (!owner) throw new Error("supervisor does not exist");
     return owner;
@@ -7682,8 +8173,9 @@ class ExecutorV1 {
         owner.constructor = null;
         if (!owner.alive) {
           // The result is still owned here. Its declaration slot hands it to
-          // canonical reverse-order teardown, including the configured budget.
-          owner.children[child] = value;
+          // canonical reverse-order teardown, including the configured budget;
+          // it never takes calls from outside the ending tree.
+          this.install(owner, child, value);
           failed(
             cancellation ?? {
               kind: "panic",
@@ -7694,13 +8186,8 @@ class ExecutorV1 {
           this.finishSupervisorStop(owner);
           return;
         }
-        owner.children[child] = value;
-        if (value.kind === "actor")
-          this.actorFor(value).supervisor = { owner, child };
-        else if (value.kind === "supervisor")
-          this.supervisorFor(value).supervisor = { owner, child };
         owner.recovering.delete(child);
-        this.wakeRoles();
+        this.install(owner, child, value);
         this.trace.snapshot("supervisor.child", {
           supervisor_id: owner.id,
           child,
@@ -7718,88 +8205,899 @@ class ExecutorV1 {
     );
   }
 
+  /// Store a started incarnation in slot `child`. Below an ending supervisor
+  /// it takes calls only from inside the outermost ending tree.
+  private install(
+    owner: SupervisorInstance,
+    child: number,
+    value: VmValue,
+  ): void {
+    owner.children[child] = value;
+    if (value.kind === "actor") {
+      const actor = this.actorFor(value);
+      actor.supervisor = { owner, child };
+      if (owner.ending) {
+        let outermost = owner;
+        while (outermost.supervisor?.owner.ending)
+          outermost = outermost.supervisor.owner;
+        actor.closedOutside = outermost;
+      }
+    } else if (value.kind === "supervisor")
+      this.supervisorFor(value).supervisor = { owner, child };
+    this.rule(owner, child, { kind: "installed", occupant: value });
+  }
+
+  /// The supervisor incarnation whose slot `role` names: the root it was
+  /// made from, or the nested supervisor its parent role holds, or last held.
   private roleOwner(role: RoleSlot): SupervisorInstance | null {
     const parentRole = this.roles.get(role.ownerId);
-    const value = parentRole
-      ? this.roleValue(parentRole)
-      : ({ kind: "supervisor", id: role.ownerId } as const);
+    if (!parentRole) return this.supervisors.get(role.ownerId) ?? null;
+    const parent = this.roleOwner(parentRole);
+    const state = parent?.book[parentRole.child];
+    const value = state ? (state.occupant ?? state.last) : null;
     return value?.kind === "supervisor"
       ? (this.supervisors.get(value.id) ?? null)
       : null;
   }
 
-  private roleValue(role: RoleSlot): VmValue | null {
-    const value = this.roleOwner(role)?.children[role.child] ?? null;
-    if (value) role.latest = value;
-    return value;
+  /// The incarnation a role holds, or the one that last held it.
+  private roleIncarnation(role: RoleSlot): VmValue | null {
+    const state = this.roleOwner(role)?.book[role.child];
+    return state ? (state.occupant ?? state.last) : null;
   }
 
-  private rolePending(role: RoleSlot): boolean {
-    const parentRole = this.roles.get(role.ownerId);
-    if (parentRole && this.rolePending(parentRole)) return true;
-    const owner = this.roleOwner(role);
+  /// The slot that holds `value` now, if one does.
+  private slotOf(
+    value: VmValue,
+  ): { owner: SupervisorInstance; child: number } | null {
+    const parent =
+      value.kind === "actor"
+        ? this.actorFor(value).supervisor
+        : this.supervisorFor(value).supervisor;
+    return parent && sameValue(parent.owner.book[parent.child]!.occupant, value)
+      ? parent
+      : null;
+  }
+
+  /// The effective ruling of role `child` under `owner`: its own, unless a
+  /// supervisor above it is ending or a nested role on its path is being
+  /// replaced or does not come back. The outermost hop wins (spec 5.10.3).
+  private effectiveRuling(
+    owner: SupervisorInstance,
+    child: number,
+  ): { ruling: Ruling; own: Ruling } {
+    const own = ownRuling(owner.book[child]!);
+    let over: Ruling | null = null;
+    for (
+      let current: SupervisorInstance | undefined = owner;
+      current;
+      current = current.supervisor?.owner
+    ) {
+      over = current.ending ?? over;
+      const parent = current.supervisor;
+      if (parent) over = passesDown(parent.owner.book[parent.child]!) ?? over;
+    }
+    return { ruling: over ?? own, own };
+  }
+
+  /// The effective ruling of the role a token names; a direct handle names
+  /// no role.
+  private tokenRuling(target: VmValue): Ruling | null {
+    const role = "id" in target ? this.roles.get(target.id) : undefined;
+    const owner = role && this.roleOwner(role);
+    return owner ? this.effectiveRuling(owner, role.child).ruling : null;
+  }
+
+  /// Whether `owner`'s restart budget lets role `child` return now: a
+  /// backoff or a parent takes an exhausted budget over (matching native).
+  private budgetAllows(owner: SupervisorInstance, child: number): boolean {
+    const backoff = owner.backoffs[child];
+    if ((!!backoff && backoff.initial > 0n) || owner.supervisor) return true;
+    const now = this.trace.virtualTimeMs;
+    const recent = owner.restartTimes.filter(
+      (at) => now - at < owner.layout.window_secs * 1000,
+    ).length;
+    return owner.layout.max_restarts > 0 && recent < owner.layout.max_restarts;
+  }
+
+  /// The cause a request ends the occupant of `child` with: `stop: 0s` ends
+  /// a stop at once.
+  private endCause(
+    owner: SupervisorInstance,
+    child: number,
+    cause: EndCause,
+  ): EndCause {
+    return cause === "stop" && this.childStopBudget(owner, child) === 0
+      ? "bound"
+      : cause;
+  }
+
+  /// The only writer of a role's state. Each write is followed by exactly
+  /// one wake of the role observers; an occupant a request applies to begins
+  /// its end before that wake.
+  private rule(
+    owner: SupervisorInstance,
+    child: number,
+    event: RoleEvent,
+  ): void {
+    const state = owner.book[child];
+    if (!state) return;
+    let end: [VmValue, EndCause] | null = null;
+    let cancelRestart = false;
+    const gone = state.ruling === "Gone";
+    // A request that meets a restart delay settles at once (QL2): a role the
+    // request does not bring back is gone and its armed restart cancelled.
+    const settleAtDelay = (cause: EndCause): boolean => {
+      if (requestRuling(state, cause) === "Restarting") return false;
+      state.ruling = "Gone";
+      return true;
+    };
+    const applyHeld = () => {
+      const cause = state.held!;
+      state.held = null;
+      state.latest = state.occupant;
+      state.requested = cause;
+      state.ruling = requestRuling(state, cause);
+      end = [state.occupant!, this.endCause(owner, child, cause)];
+    };
+    switch (event.kind) {
+      case "installed":
+        state.latest ??= event.occupant;
+        state.occupant = event.occupant;
+        state.last = event.occupant;
+        state.requested = null;
+        state.fault = null;
+        if (gone) {
+          // Nothing brings a gone role back: an incarnation installed over
+          // it is stopped at once.
+          const cause = state.held ?? "stop";
+          state.held = null;
+          end = [event.occupant, this.endCause(owner, child, cause)];
+        } else {
+          state.ruling = "Live";
+          if (state.held) applyHeld();
+        }
+        break;
+      case "endRequested":
+        if (!sameValue(state.occupant, event.target)) break;
+        if (!state.latest || !state.requested) state.latest = event.target;
+        if (state.requested || state.fault !== null || state.ruling !== "Live")
+          break;
+        state.requested = event.cause;
+        state.ruling = event.budget
+          ? requestRuling(state, event.cause)
+          : "Gone";
+        break;
+      case "faulted":
+        if (!sameValue(state.occupant, event.target) || state.fault !== null)
+          break;
+        state.fault = event.debt;
+        if (state.requested) break;
+        // A requested end keeps its ruling (D633(1)); otherwise the role
+        // returns once its fault settles, after every role its strategy
+        // takes is back.
+        state.latest = state.occupant;
+        if (!state.pending.some((mark) => mark.debt === event.debt))
+          state.pending.push({ debt: event.debt, taken: true });
+        if (state.ruling === "Live")
+          state.ruling = event.returns ? "Restarting" : "Gone";
+        break;
+      case "marked":
+        if (!gone && !state.pending.some((mark) => mark.debt === event.debt))
+          state.pending.push({ debt: event.debt, taken: event.taken });
+        break;
+      case "settled":
+        state.pending = state.pending.filter(
+          (mark) => mark.debt !== event.debt,
+        );
+        if (
+          state.pending.length === 0 &&
+          state.ruling === "Live" &&
+          state.occupant &&
+          !state.requested &&
+          state.held
+        )
+          applyHeld();
+        break;
+      case "ruled":
+        if (event.outcome === "declined") {
+          if (!gone) state.ruling = "Gone";
+          state.held = null;
+        } else if (!gone) {
+          state.ruling =
+            event.outcome === "restart" ? "Restarting" : event.outcome;
+          if (event.outcome !== "restart" && state.held) {
+            const cause = state.held;
+            state.held = null;
+            cancelRestart = settleAtDelay(cause);
+          }
+        }
+        break;
+      case "requested": {
+        const own = ownRuling(state);
+        if (own === "Gone") break;
+        if (own === "Live" && state.occupant) {
+          state.latest = state.occupant;
+          state.requested = event.cause;
+          state.ruling = event.budget
+            ? requestRuling(state, event.cause)
+            : "Gone";
+          end = [state.occupant, this.endCause(owner, child, event.cause)];
+        } else if (own === "BackoffDelay" || own === "CircuitOpen") {
+          cancelRestart = settleAtDelay(event.cause);
+        } else {
+          state.held =
+            state.held === "terminate" || event.cause === "terminate"
+              ? "terminate"
+              : event.cause;
+        }
+        break;
+      }
+      case "vacated":
+        if (!sameValue(state.occupant, event.target)) break;
+        state.occupant = null;
+        state.stop?.();
+        state.stop = null;
+        state.latest = event.target;
+        break;
+      case "bounded":
+        if (!state.stop && sameValue(state.occupant, event.target))
+          state.stop = event.cancel;
+        else event.cancel();
+        break;
+    }
+    if (cancelRestart) this.cancelArmedRestart(owner, child);
+    if (end) {
+      const [value, cause] = end;
+      this.requestEnd(value, cause);
+    }
+    this.notifyRoles();
+  }
+
+  /// Wake every role observer once; each reads again.
+  private notifyRoles(): void {
+    for (const wake of [...this.roleWaiters]) wake();
+  }
+
+  /// Watch the role books until `ready` holds, then run `done` once. The
+  /// returned function withdraws the watch.
+  private watchRoles(ready: () => boolean, done: () => void): () => void {
+    const check = () => {
+      if (!ready()) return;
+      this.roleWaiters.delete(check);
+      done();
+    };
+    this.roleWaiters.add(check);
+    return () => this.roleWaiters.delete(check);
+  }
+
+  /// Cancel role `child`'s armed restart: its crash stays unrecovered.
+  private cancelArmedRestart(owner: SupervisorInstance, child: number): void {
+    const timer = owner.restartTimers.get(child);
+    if (!timer) return;
+    timer.cancel();
+    owner.restartTimers.delete(child);
+    owner.recovering.delete(child);
+    owner.spent.add(child);
+    for (const debt of timer.debts) this.settleFault(debt);
+  }
+
+  /// A supervised fault reached its ruling: every role it marked returns to
+  /// its own ruling. An unrecovered fault keeps counting toward the exit
+  /// status.
+  private settleFault(debt: number): void {
+    const marks = this.faultMarks.get(debt);
+    if (!marks) return;
+    this.faultMarks.delete(debt);
+    for (const [owner, child] of marks)
+      this.rule(owner, child, { kind: "settled", debt });
+  }
+
+  /// A supervisor recovered the fault.
+  private recoverFault(debt: number): void {
+    this.faultDebts.delete(debt);
+    this.settleFault(debt);
+  }
+
+  /// Publish the ruling of `actor`'s crash before anything it explains is
+  /// released: its own role's ruling, and a pending mark on each sibling its
+  /// supervisor's strategy takes and on each nested role above it.
+  private publishCrashRuling(actor: ActorInstance, debt: number): void {
+    const slot = this.slotOf({ kind: "actor", id: actor.id });
+    if (!slot) return;
+    const { owner, child } = slot;
+    const marks: Array<[SupervisorInstance, number]> = [[owner, child]];
+    this.rule(owner, child, {
+      kind: "faulted",
+      target: { kind: "actor", id: actor.id },
+      debt,
+      returns:
+        !owner.spent.has(child) &&
+        restartPolicyRestarts(owner.specs[child]!.restart, "Crashed") &&
+        this.budgetAllows(owner, child),
+    });
+    for (const taken of this.restartGroup(owner, child)) {
+      if (taken === child) continue;
+      this.rule(owner, taken, { kind: "marked", debt, taken: true });
+      marks.push([owner, taken]);
+    }
+    for (
+      let current = owner.supervisor;
+      current;
+      current = current.owner.supervisor
+    ) {
+      this.rule(current.owner, current.child, {
+        kind: "marked",
+        debt,
+        taken: false,
+      });
+      marks.push([current.owner, current.child]);
+    }
+    this.faultMarks.set(debt, marks);
+  }
+
+  /// Mark `owner`'s end as begun, before its stop returns or anything wakes:
+  /// its tree closes to callers outside the outermost ending tree, then its
+  /// nested role in its parent is ruled by the request, and its own ending
+  /// ruling follows that role (spec 5.10.3, rule 2).
+  private beginOwnerEnding(
+    owner: SupervisorInstance,
+    cause: "stop" | "terminate",
+  ): void {
+    if (owner.ending) return;
+    let outermost = owner;
+    while (outermost.supervisor?.owner.ending)
+      outermost = outermost.supervisor.owner;
+    this.closeToOutside(owner, outermost);
+    let ruling: Ruling = "Gone";
+    const slot = this.slotOf({ kind: "supervisor", id: owner.id });
+    if (slot) {
+      this.rule(slot.owner, slot.child, {
+        kind: "endRequested",
+        target: { kind: "supervisor", id: owner.id },
+        cause,
+        budget: true,
+      });
+      if (returning(ownRuling(slot.owner.book[slot.child]!)))
+        ruling = "Restarting";
+    }
+    owner.ending = ruling;
+    this.notifyRoles();
+  }
+
+  /// Close every incarnation below `owner`, depth first, to every sender
+  /// outside the tree of `outermost`.
+  private closeToOutside(
+    owner: SupervisorInstance,
+    outermost: SupervisorInstance,
+  ): void {
+    for (const value of owner.children) {
+      if (value?.kind === "actor") {
+        const actor = this.actors.get(value.id);
+        if (actor) actor.closedOutside ??= outermost;
+      } else if (value?.kind === "supervisor") {
+        const nested = this.supervisors.get(value.id);
+        if (nested) this.closeToOutside(nested, outermost);
+      }
+    }
+  }
+
+  /// Whether `caller` is inside the tree of `owner`: `owner` is on its
+  /// actor's supervisor chain.
+  private senderInside(
+    caller: ActorInstance | null,
+    owner: SupervisorInstance,
+  ): boolean {
+    for (
+      let current = caller?.supervisor?.owner;
+      current;
+      current = current.supervisor?.owner
+    )
+      if (current === owner) return true;
+    return false;
+  }
+
+  /// Whether `actor` refuses a call or send from `caller`: its end has begun,
+  /// or its tree is ending and `caller` is outside it.
+  private refusesSender(
+    actor: ActorInstance,
+    caller: ActorInstance | null,
+  ): boolean {
     return (
-      !!owner?.alive &&
-      !owner.spent.has(role.child) &&
-      (owner.recovering.has(role.child) || owner.children[role.child] === null)
+      !actor.alive ||
+      actor.closing ||
+      (!!actor.closedOutside && !this.senderInside(caller, actor.closedOutside))
     );
   }
 
-  private roleRestarting(role: RoleSlot): boolean {
-    const parentRole = this.roles.get(role.ownerId);
-    if (parentRole && this.roleRestarting(parentRole)) return true;
+  /// Resolve the receiver of a call or send to `target` from `caller`, or the
+  /// error that refuses it: a role's occupant serves until its own end
+  /// begins; a refusal is answered by the role's ruling (spec 5.10.3).
+  private admissionTarget(
+    target: VmValue,
+    caller: ActorInstance | null,
+  ): { actor: ActorInstance } | { refused: "Dead" | "Restarting" } {
+    const role = "id" in target ? this.roles.get(target.id) : undefined;
+    if (!role) {
+      const actor = this.actorFor(target);
+      return this.refusesSender(actor, caller)
+        ? { refused: "Dead" }
+        : { actor };
+    }
     const owner = this.roleOwner(role);
-    if (!owner) return false;
-    if (!owner.alive) {
-      return !!parentRole && this.rolePending(parentRole);
-    }
-    if (owner.spent.has(role.child)) return false;
-    const childValue = owner.children[role.child];
-    if (!owner.recovering.has(role.child) && childValue !== null) return false;
-    if (owner.restartTimers.has(role.child) || owner.restarting) return true;
-    const spec = owner.specs[role.child];
-    if (!spec || spec.restart === "temporary") return false;
-    const backoff = owner.backoffs[role.child];
-    const hasBackoff = !!backoff && backoff.initial > 0n;
-    if (!hasBackoff && !owner.supervisor) {
-      const now = this.trace.virtualTimeMs;
-      const recent = owner.restartTimes.filter(
-        (at) => now - at < owner.layout.window_secs * 1000,
-      ).length;
-      if (
-        owner.layout.max_restarts <= 0 ||
-        recent >= owner.layout.max_restarts
-      ) {
-        return false;
-      }
-    }
-    return true;
+    if (!owner) return { refused: "Dead" };
+    const { ruling } = this.effectiveRuling(owner, role.child);
+    const occupant = owner.book[role.child]!.occupant;
+    const actor = occupant?.kind === "actor" ? this.actorFor(occupant) : null;
+    if (actor && !this.refusesSender(actor, caller)) return { actor };
+    return {
+      refused: actor
+        ? returning(ruling)
+          ? "Restarting"
+          : "Dead"
+        : ruling === "Gone"
+          ? "Dead"
+          : "Restarting",
+    };
   }
 
-  private roleRestartPending(role: RoleSlot): boolean {
-    const parent = this.roles.get(role.ownerId);
-    if (parent && this.roleRestartPending(parent)) return true;
-    if (this.rolePending(role)) return true;
-    const owner = this.roleOwner(role);
-    if (owner?.alive && owner.groupSettling.has(role.child)) return true;
-    const value = this.roleValue(role) ?? role.latest;
-    if (value?.kind === "actor") {
-      const actor = this.actorFor(value);
-      return !actor.completed && (actor.closing || !actor.alive);
+  /// Effective role answer for a message discarded unrun as `actor` ends:
+  /// read synchronously when its mailbox drains, never re-derived afterwards
+  /// (spec 5.10.3).
+  private roleUnrunAnswer(actor: ActorInstance): "Dead" | "Restarting" {
+    if (!actor.closing && !actor.crashing && actor.alive) return "Dead";
+    const slot = actor.supervisor;
+    if (!slot) return "Dead";
+    const state = slot.owner.book[slot.child];
+    if (!state || !sameValue(state.occupant, { kind: "actor", id: actor.id }))
+      return "Dead";
+    return returning(this.effectiveRuling(slot.owner, slot.child).ruling)
+      ? "Restarting"
+      : "Dead";
+  }
+
+  private roleObservationId(roleId: string): bigint {
+    let id = this.roleObservationIds.get(roleId);
+    if (id === undefined) {
+      id = ++this.nextRoleObservationId;
+      this.roleObservationIds.set(roleId, id);
     }
-    if (value?.kind === "supervisor") {
-      const owner = this.supervisorFor(value);
-      return !owner.completed && !owner.alive;
+    return id;
+  }
+
+  private linkedExitFault(peerFault: Fault | null): Fault {
+    if (!peerFault) {
+      return {
+        kind: "panic",
+        message: "linked actor exited",
+        linkedExit: true,
+      };
+    }
+    const origin = peerFault.primary ?? peerFault;
+    if (origin.kind === "trap") {
+      return {
+        kind: "trap",
+        trap: origin.trap,
+        message: origin.message,
+      };
+    }
+    return {
+      kind: "panic",
+      message: origin.message,
+      handlerFailed: origin.handlerFailed,
+      timerOverdue: origin.timerOverdue,
+      waitCycle: origin.waitCycle,
+      actorSendFailed: origin.actorSendFailed,
+      linkedExit: true,
+    };
+  }
+
+  private demonitorByRef(refId: bigint): void {
+    const targetId = this.monitorByRef.get(refId);
+    if (targetId !== undefined) {
+      this.monitorByRef.delete(refId);
+      const targetActor = this.actors.get(targetId);
+      if (targetActor) {
+        targetActor.monitors = targetActor.monitors.filter(
+          (entry) => entry.refId !== refId,
+        );
+      }
+    }
+  }
+
+  private deliverSystemMessage(actor: ActorInstance, msg: SystemMessage): void {
+    if (actor.completed || actor.terminating || actor.releasing) return;
+    actor.sysMailbox.push(msg);
+    this.dispatchActor(actor);
+  }
+
+  private propagateExitToLinks(actor: ActorInstance): void {
+    const linked = [...actor.links];
+    actor.links.clear();
+    const end = actor.endOutcome;
+    for (const otherId of linked) {
+      const other = this.actors.get(otherId);
+      if (!other) continue;
+      other.links.delete(actor.id);
+      if (end?.reason === "Crashed") {
+        this.deliverSystemMessage(other, {
+          kind: "exit",
+          target: { kind: "local", serial: actor.identity },
+          fault: this.linkedExitFault(end.fault),
+          crashKind: end.crashKind,
+        });
+      }
+    }
+  }
+
+  private notifyMonitorsOnEnd(actor: ActorInstance): void {
+    const entries = actor.monitors.splice(0);
+    const end = actor.endOutcome;
+    for (const { refId, watcherId } of entries) {
+      this.monitorByRef.delete(refId);
+      if (!end) continue;
+      const watcher = this.actors.get(watcherId);
+      if (!watcher) continue;
+      this.deliverSystemMessage(watcher, {
+        kind: "down",
+        monitorId: refId,
+        target: { kind: "local", serial: actor.identity },
+        reason: end.reason,
+        crashKind: end.crashKind,
+      });
+    }
+  }
+
+  private observeTarget(target: VmValue):
+    | { kind: "actor"; actor: ActorInstance }
+    | {
+        kind: "vacant";
+        roleId: bigint;
+        end: {
+          reason: "Stopped" | "Terminated" | "Crashed";
+          crashKind: CrashKindRole;
+          fault: Fault | null;
+        };
+      } {
+    const role = "id" in target ? this.roles.get(target.id) : undefined;
+    if (!role) return { kind: "actor", actor: this.actorFor(target) };
+    const roleId = this.roleObservationId((target as { id: string }).id);
+    const stopped: {
+      reason: "Stopped" | "Terminated" | "Crashed";
+      crashKind: CrashKindRole;
+      fault: Fault | null;
+    } = { reason: "Stopped", crashKind: "CrashKindFault", fault: null };
+    const owner = this.roleOwner(role);
+    if (!owner) return { kind: "vacant", roleId, end: stopped };
+    const state = owner.book[role.child];
+    if (!state) return { kind: "vacant", roleId, end: stopped };
+    if (state.occupant?.kind === "actor") {
+      const occ = this.actors.get(state.occupant.id);
+      if (occ && !occ.completed) return { kind: "actor", actor: occ };
+      return {
+        kind: "vacant",
+        roleId,
+        end: occ?.endOutcome ?? stopped,
+      };
+    }
+    const last = state.latest ?? state.last;
+    if (last?.kind === "actor") {
+      const lastActor = this.actors.get(last.id);
+      if (lastActor && !lastActor.completed) {
+        return { kind: "actor", actor: lastActor };
+      }
+      return {
+        kind: "vacant",
+        roleId,
+        end: lastActor?.endOutcome ?? stopped,
+      };
+    }
+    return { kind: "vacant", roleId, end: stopped };
+  }
+
+  private buildDownTarget(
+    typeId: number,
+    target: NotificationTargetPayload,
+  ): VmValue {
+    const row = this.managed.row(typeId);
+    if (row.kind !== "variant")
+      throw new Error("notification target is not a variant");
+    return this.variant(
+      row.shape,
+      target.kind === "local" ? "DownTargetLocal" : "DownTargetRole",
+      [
+        {
+          kind: "i64",
+          value: target.kind === "local" ? target.serial : target.roleId,
+        },
+      ],
+    );
+  }
+
+  private buildCrashNotification(
+    actor: ActorInstance,
+    target: NotificationTargetPayload,
+    crashKind: CrashKindRole,
+  ): VmValue {
+    const type = this.functionAt(actor.layout.exit!).params[1]?.managed_type;
+    if (type == null)
+      throw new Error("exit hook lacks its CrashNotification descriptor");
+    const row = this.managed.row(type);
+    if (
+      row.kind !== "aggregate" ||
+      row.shape == null ||
+      row.fields.length !== 2
+    )
+      throw new Error("CrashNotification lacks its two-field descriptor");
+    const [targetType, kindType] = row.fields as [number, number];
+    const kindRow = this.managed.row(kindType);
+    if (kindRow.kind !== "variant")
+      throw new Error("CrashNotification kind is not a variant");
+    return {
+      kind: "record",
+      typeId: this.aggregateName(row.shape),
+      shape: row.shape,
+      fields: [
+        this.buildDownTarget(targetType, target),
+        this.variant(kindRow.shape, crashKind),
+      ],
+    };
+  }
+
+  private buildDownNotification(
+    actor: ActorInstance,
+    monitorId: bigint,
+    target: NotificationTargetPayload,
+    reason: "Stopped" | "Terminated" | "Crashed",
+    crashKind: CrashKindRole,
+  ): VmValue {
+    const type = this.functionAt(actor.layout.down!).params[1]?.managed_type;
+    if (type == null)
+      throw new Error("down hook lacks its DownNotification descriptor");
+    const row = this.managed.row(type);
+    if (
+      row.kind !== "aggregate" ||
+      row.shape == null ||
+      row.fields.length !== 3
+    )
+      throw new Error("DownNotification lacks its three-field descriptor");
+    const [monitorType, targetType, reasonType] = row.fields as [
+      number,
+      number,
+      number,
+    ];
+    const monitorRow = this.managed.row(monitorType);
+    if (monitorRow.kind !== "aggregate" || monitorRow.shape == null)
+      throw new Error("MonitorId lacks its aggregate descriptor");
+    const monitorValue: VmValue = {
+      kind: "record",
+      typeId: this.aggregateName(monitorRow.shape),
+      shape: monitorRow.shape,
+      fields: [{ kind: "i64", value: monitorId }],
+    };
+    const reasonRow = this.managed.row(reasonType);
+    if (reasonRow.kind !== "variant")
+      throw new Error("DownReason is not a variant");
+    const reasonPayload: VmValue[] = [];
+    if (reason === "Crashed") {
+      const crashedTag = runtimeTag(
+        this.pkg.variants[reasonRow.shape]!,
+        "DownReasonCrashed",
+      );
+      const kindType = reasonRow.cases[crashedTag]?.[0];
+      if (kindType == null)
+        throw new Error("DownReason.Crashed lacks its CrashKind descriptor");
+      const kindRow = this.managed.row(kindType);
+      if (kindRow.kind !== "variant")
+        throw new Error("DownReason CrashKind is not a variant");
+      reasonPayload.push(this.variant(kindRow.shape, crashKind));
+    }
+    const reasonRole =
+      reason === "Stopped"
+        ? "DownReasonStopped"
+        : reason === "Terminated"
+          ? "DownReasonTerminated"
+          : "DownReasonCrashed";
+    return {
+      kind: "record",
+      typeId: this.aggregateName(row.shape),
+      shape: row.shape,
+      fields: [
+        monitorValue,
+        this.buildDownTarget(targetType, target),
+        this.variant(reasonRow.shape, reasonRole, reasonPayload),
+      ],
+    };
+  }
+
+  private buildMonitorRef(
+    result: Extract<TermV1, { op: "actor.call" }>["result"],
+    refId: bigint,
+  ): VmValue {
+    if (!result || result === "never" || result.managed_type == null)
+      throw new Error("monitor lacks its MonitorRef managed descriptor");
+    const resultRow = this.managed.row(result.managed_type);
+    if (resultRow.kind !== "variant")
+      throw new Error("monitor result is not a variant");
+    const okTag = runtimeTag(this.pkg.variants[resultRow.shape]!, "ResultOk");
+    const refType = resultRow.cases[okTag]?.[0];
+    if (refType == null)
+      throw new Error("monitor result Ok lacks its MonitorRef descriptor");
+    const refRow = this.managed.row(refType);
+    if (refRow.kind !== "aggregate" || refRow.shape == null)
+      throw new Error("MonitorRef lacks its aggregate descriptor");
+    return {
+      kind: "record",
+      typeId: this.aggregateName(refRow.shape),
+      shape: refRow.shape,
+      fields: [{ kind: "i64", value: refId }],
+    };
+  }
+
+  private handleLocalObservation(
+    act: Activation,
+    term: Extract<TermV1, { op: "actor.call" }>,
+    kind: string,
+    args: VmValue[],
+  ): VmValue {
+    if (kind === "demonitor") {
+      const ref = args[0];
+      if (ref?.kind !== "i64")
+        throw new Error("demonitor requires a monitor reference id");
+      this.demonitorByRef(ref.value);
+      return UNIT;
+    }
+    const current = act.context.actor;
+    if (kind === "unlink") {
+      if (!current) return UNIT;
+      const observed = this.observeTarget(args[0]!);
+      if (observed.kind === "actor") {
+        current.links.delete(observed.actor.id);
+        observed.actor.links.delete(current.id);
+      }
+      return UNIT;
+    }
+    if (kind === "link") {
+      if (!current) {
+        return this.variant(term.result_shape, "ResultErr", [
+          this.variant(term.error_shape, "LinkErrorNoContext"),
+        ]);
+      }
+      const observed = this.observeTarget(args[0]!);
+      if (observed.kind === "vacant") {
+        if (observed.end.reason === "Crashed") {
+          this.deliverSystemMessage(current, {
+            kind: "exit",
+            target: { kind: "role", roleId: observed.roleId },
+            fault: this.linkedExitFault(observed.end.fault),
+            crashKind: observed.end.crashKind,
+          });
+        }
+      } else if (observed.actor.id !== current.id) {
+        const targetActor = observed.actor;
+        if (targetActor.crashing) {
+          this.deliverSystemMessage(current, {
+            kind: "exit",
+            target: { kind: "local", serial: targetActor.identity },
+            fault: this.linkedExitFault(targetActor.crashing),
+            crashKind: faultCrashKindRole(targetActor.crashing),
+          });
+        } else if (targetActor.endOutcome) {
+          if (targetActor.endOutcome.reason === "Crashed") {
+            this.deliverSystemMessage(current, {
+              kind: "exit",
+              target: { kind: "local", serial: targetActor.identity },
+              fault: this.linkedExitFault(targetActor.endOutcome.fault),
+              crashKind: targetActor.endOutcome.crashKind,
+            });
+          }
+        } else {
+          current.links.add(targetActor.id);
+          targetActor.links.add(current.id);
+        }
+      }
+      return this.variant(term.result_shape, "ResultOk", [UNIT]);
+    }
+    if (kind === "monitor") {
+      if (!current) {
+        return this.variant(term.result_shape, "ResultErr", [
+          this.variant(term.error_shape, "LinkErrorNoContext"),
+        ]);
+      }
+      const refId = ++this.nextObservationId;
+      const monitorRef = this.buildMonitorRef(term.result, refId);
+      const observed = this.observeTarget(args[0]!);
+      if (observed.kind === "vacant") {
+        this.deliverSystemMessage(current, {
+          kind: "down",
+          monitorId: refId,
+          target: { kind: "role", roleId: observed.roleId },
+          reason: observed.end.reason,
+          crashKind: observed.end.crashKind,
+        });
+      } else {
+        const targetActor = observed.actor;
+        if (targetActor.crashing) {
+          this.deliverSystemMessage(current, {
+            kind: "down",
+            monitorId: refId,
+            target: { kind: "local", serial: targetActor.identity },
+            reason: "Crashed",
+            crashKind: faultCrashKindRole(targetActor.crashing),
+          });
+        } else if (targetActor.endOutcome) {
+          this.deliverSystemMessage(current, {
+            kind: "down",
+            monitorId: refId,
+            target: { kind: "local", serial: targetActor.identity },
+            reason: targetActor.endOutcome.reason,
+            crashKind: targetActor.endOutcome.crashKind,
+          });
+        } else {
+          targetActor.monitors.push({ refId, watcherId: current.id });
+          this.monitorByRef.set(refId, targetActor.id);
+        }
+      }
+      return this.variant(term.result_shape, "ResultOk", [monitorRef]);
+    }
+    throw new Error(`unknown local observation kind: ${kind}`);
+  }
+
+  /// The roles a restart of `child` takes with it under the supervisor's
+  /// strategy: every unspent sibling under `one_for_all`, the later ones
+  /// under `rest_for_one`, and the child itself.
+  private restartGroup(owner: SupervisorInstance, child: number): number[] {
+    return owner.children
+      .map((_, index) => index)
+      .filter(
+        (index) =>
+          !owner.spent.has(index) &&
+          (owner.layout.strategy === "one_for_all" ||
+            (owner.layout.strategy === "rest_for_one" && index >= child) ||
+            index === child),
+      );
+  }
+
+  /// `roles` in the order they stop: the reverse of the start order, so a
+  /// child stops before the sibling it is wired to (D630(3)).
+  private stopOrder(owner: SupervisorInstance, roles: number[]): number[] {
+    return this.supervisorStartupOrder(owner)
+      .reverse()
+      .filter((index) => roles.includes(index));
+  }
+
+  /// Whether a group restart stopping `actor` takes `role`, at any
+  /// supervisor on the role's path.
+  private waitsOnOwnStop(actor: ActorInstance, role: RoleSlot): boolean {
+    const origin = actor.stopOrigin;
+    if (!origin) return false;
+    const groups = origin.group ? [origin.group] : [];
+    for (
+      let stopping: SupervisorInstance | undefined = origin.supervisor;
+      stopping;
+      stopping = stopping.alive ? undefined : stopping.supervisor?.owner
+    )
+      if (stopping.groupStop) groups.push(stopping.groupStop);
+    for (
+      let level: RoleSlot | undefined = role;
+      level;
+      level = this.roles.get(level.ownerId)
+    ) {
+      const owner = this.roleOwner(level);
+      const child = level.child;
+      if (
+        groups.some(
+          (group) => group.owner === owner && group.roles.includes(child),
+        )
+      )
+        return true;
     }
     return false;
   }
 
-  private wakeRoles(): void {
-    for (const role of this.roles.values()) {
-      this.roleValue(role);
-      if (!this.rolePending(role))
-        for (const wake of role.waiting.splice(0)) wake();
-    }
+  /// Let each parked `restarted` wait read why its actor stops.
+  private checkRestartWaits(): void {
+    for (const check of [...this.restartWaits]) check();
   }
 
   private restartChild(
@@ -7817,10 +9115,27 @@ class ExecutorV1 {
     ) {
       owner.spent.add(child);
       owner.recovering.delete(child);
-      this.wakeRoles();
+      this.rule(owner, child, { kind: "ruled", outcome: "declined" });
+      for (const debt of debts) this.settleFault(debt);
       return;
     }
-    if (owner.restarting) {
+    const backoff = owner.backoffs[child];
+    const delayed =
+      !!backoff && backoff.initial > 0n && debts.length > 0 && !delayElapsed;
+    if (owner.restarting && !delayed) {
+      // A crash while a group restart still stops its siblings joins it; a
+      // later one waits for it. A crash under a restart delay waits out its
+      // delay first and is ruled on when it fires (matching native).
+      if (owner.joinRestart) {
+        // A crash the group's budget cannot take gives up: the supervisor's
+        // stop takes over the sibling stop under way.
+        if (this.chargeRestart(owner)) owner.joinRestart(child, debts);
+        else {
+          this.reportGiveup(owner, child);
+          this.escalateSupervisor(owner, debts);
+        }
+        return;
+      }
       owner.pendingRestarts.push({
         child,
         debts,
@@ -7829,8 +9144,7 @@ class ExecutorV1 {
       return;
     }
     const now = this.trace.virtualTimeMs;
-    const backoff = owner.backoffs[child];
-    if (backoff && backoff.initial > 0n && debts.length > 0 && !delayElapsed) {
+    if (delayed) {
       const previous = owner.restartDelays.get(child);
       const healthy =
         previous?.publishedAt != null &&
@@ -7846,85 +9160,115 @@ class ExecutorV1 {
       owner.recovering.add(child);
       const cancel = this.scheduler.after(delay, () => {
         owner.restartTimers.delete(child);
-        // A group restart that already replaced this role recovered its
-        // fault; restarting again would tear down a healthy group and
-        // charge the budget twice.
-        if (owner.restartDelays.get(child)?.publishedAt != null) {
-          for (const debt of debts) this.faultDebts.delete(debt);
-          this.wakeRoles();
-          return;
-        }
         this.restartChild(owner, child, debts, true);
       });
       owner.restartTimers.set(child, { cancel, debts });
+      this.rule(owner, child, { kind: "ruled", outcome: "BackoffDelay" });
       return;
     }
-    owner.restartTimes = owner.restartTimes.filter(
-      (at) => now - at < owner.layout.window_secs * 1000,
-    );
-    if (owner.restartTimes.length >= owner.layout.max_restarts) {
+    if (!this.chargeRestart(owner)) {
+      this.reportGiveup(owner, child);
       this.escalateSupervisor(owner, debts);
       return;
     }
-    owner.restartTimes.push(now);
-    owner.restarting = debts;
-    const affected = owner.children
-      .map((_, index) => index)
-      .filter(
-        (index) =>
-          !owner.spent.has(index) &&
-          (owner.layout.strategy === "one_for_all" ||
-            (owner.layout.strategy === "rest_for_one" && index >= child) ||
-            index === child),
-      );
-    for (const index of affected) {
-      owner.recovering.add(index);
-      owner.groupSettling.add(index);
-    }
+    owner.restarting = [...debts];
+    const failures = [{ child, debts }];
+    const affected: number[] = [];
+    const group: GroupStop = { owner, roles: affected };
+    const include = (failed: number) => {
+      for (const index of this.restartGroup(owner, failed)) {
+        if (affected.includes(index)) continue;
+        affected.push(index);
+        owner.recovering.add(index);
+        this.rule(owner, index, { kind: "ruled", outcome: "restart" });
+      }
+    };
+    include(child);
+    owner.joinRestart = (joined, joinedDebts) => {
+      include(joined);
+      failures.push({ child: joined, debts: joinedDebts });
+      owner.restarting?.push(...joinedDebts);
+      // A wait parked before this end added its role re-checks it.
+      this.checkRestartWaits();
+    };
     this.trace.snapshot("supervisor.restart", {
       supervisor_id: owner.id,
       child,
     });
-    const stopping = [...affected].reverse();
+    // Each sibling stops as the supervisor's own stop takes it: gracefully,
+    // within its `stop:` bound, and at once under `stop: 0s`, in reverse
+    // start order, including a role a joined crash added (D630(3)).
+    const stopped = new Set<number>();
     const stop = () => {
-      const index = stopping.shift();
+      // A stop of the supervisor takes over the group's stops from here.
+      const index = owner.alive
+        ? this.stopOrder(owner, affected).find(
+            (candidate) => !stopped.has(candidate),
+          )
+        : undefined;
       if (index === undefined) {
+        owner.joinRestart = null;
+        starting = this.supervisorStartupOrder(owner).filter((candidate) =>
+          affected.includes(candidate),
+        );
         start();
         return;
       }
-      this.stopChild(owner.children[index]!, () => {
+      stopped.add(index);
+      // The group's return answers a crash waiting out its restart delay:
+      // its timer neither restarts the role nor charges the budget.
+      const armed = owner.restartTimers.get(index);
+      if (armed) {
+        armed.cancel();
+        owner.restartTimers.delete(index);
+        for (const debt of armed.debts) this.recoverFault(debt);
+      }
+      const child = owner.children[index] ?? null;
+      if (child?.kind === "actor")
+        this.actorFor(child).stopOrigin ??= { group, supervisor: owner };
+      else if (child?.kind === "supervisor")
+        this.supervisorFor(child).groupStop ??= group;
+      this.stopChild(child, () => {
+        if (child) this.rule(owner, index, { kind: "vacated", target: child });
         owner.children[index] = null;
         stop();
       });
+      this.checkRestartWaits();
     };
-    const starting = this.supervisorStartupOrder(owner).filter((index) =>
-      affected.includes(index),
-    );
+    let starting: number[] = [];
     const start = () => {
       if (!owner.alive) {
+        // The supervisor's stop interrupted the restart: its faults stay
+        // unrecovered.
         owner.restarting = null;
-        owner.groupSettling.clear();
-        this.wakeRoles();
+        for (const failure of failures)
+          for (const debt of failure.debts) this.settleFault(debt);
         return;
       }
       if (this.ended) {
         // The program's work ended under this restart: what it has not
         // started stays down, as do the crashes queued behind it.
+        const pending = owner.pendingRestarts.splice(0);
         for (const down of [
           ...starting,
-          ...owner.pendingRestarts.splice(0).map((pending) => pending.child),
+          ...pending.map((each) => each.child),
         ]) {
           owner.spent.add(down);
           owner.recovering.delete(down);
+          this.rule(owner, down, { kind: "ruled", outcome: "declined" });
         }
         owner.restarting = null;
-        owner.groupSettling.clear();
-        this.wakeRoles();
+        for (const debt of [
+          ...failures.flatMap((failure) => failure.debts),
+          ...pending.flatMap((each) => each.debts),
+        ])
+          this.settleFault(debt);
         return;
       }
       const index = starting.shift();
       if (index === undefined) {
-        for (const debt of debts) this.faultDebts.delete(debt);
+        for (const failure of failures)
+          for (const debt of failure.debts) this.recoverFault(debt);
         // This group replaced a queued crash's incarnation, which recovers it.
         // A replacement that crashed after its own publication still needs
         // its restart.
@@ -7932,14 +9276,12 @@ class ExecutorV1 {
           affected.includes(pending.child) &&
           owner.children[pending.child] !== pending.incarnation;
         for (const pending of owner.pendingRestarts.filter(replaced)) {
-          for (const debt of pending.debts) this.faultDebts.delete(debt);
+          for (const debt of pending.debts) this.recoverFault(debt);
         }
         owner.pendingRestarts = owner.pendingRestarts.filter(
           (pending) => !replaced(pending),
         );
         owner.restarting = null;
-        owner.groupSettling.clear();
-        this.wakeRoles();
         const pending = owner.pendingRestarts.shift();
         if (pending) this.restartChild(owner, pending.child, pending.debts);
         return;
@@ -7950,11 +9292,6 @@ class ExecutorV1 {
         () => {
           const delay = owner.restartDelays.get(index);
           if (delay) delay.publishedAt = this.trace.virtualTimeMs;
-          // The crashed role's replacement is the recovery that settles its
-          // fault, as natively; a later sibling's cancelled start does not
-          // reopen it.
-          if (index === child)
-            for (const debt of debts) this.faultDebts.delete(debt);
           start();
         },
         () => {
@@ -7964,8 +9301,11 @@ class ExecutorV1 {
             return;
           }
           owner.restarting = null;
-          owner.groupSettling.clear();
-          this.restartChild(owner, index, debts);
+          this.restartChild(
+            owner,
+            index,
+            failures.flatMap((failure) => failure.debts),
+          );
         },
       );
       if (owner.constructor) owner.constructor.restart = true;
@@ -7973,16 +9313,49 @@ class ExecutorV1 {
     stop();
   }
 
+  /// Charge one restart to the supervisor's budget, unless it is spent.
+  private chargeRestart(owner: SupervisorInstance): boolean {
+    const now = this.trace.virtualTimeMs;
+    owner.restartTimes = owner.restartTimes.filter(
+      (at) => now - at < owner.layout.window_secs * 1000,
+    );
+    if (owner.restartTimes.length >= owner.layout.max_restarts) return false;
+    owner.restartTimes.push(now);
+    return true;
+  }
+
+  /// Report that `owner` exhausted its restart intensity on `child`, in the
+  /// line native writes: a pool member is named by its place in the pool, and
+  /// a nested supervisor by its place among the supervisor children.
+  private reportGiveup(owner: SupervisorInstance, child: number): void {
+    const spec = owner.specs[child]!;
+    const name =
+      "supervisor" in spec.role
+        ? `supervisor[${owner.specs.slice(0, child).filter((other) => "supervisor" in other.role).length}]`
+        : spec.is_pool
+          ? `${spec.name}[${child - owner.specs.indexOf(spec)}]`
+          : spec.name;
+    const outcome = owner.supervisor ? "escalating" : "stopping";
+    const supLabel = `${owner.layout.name ?? "supervisor"}#${owner.identity}`;
+    this.trace.writeStderr(
+      `hew: supervisor ${supLabel} [${owner.layout.strategy}] giving up on child ${name}: restart intensity ${owner.restartTimes.length} in ${owner.layout.window_secs}s exceeded; ${outcome}\n`,
+      null,
+    );
+  }
+
   private escalateSupervisor(owner: SupervisorInstance, debts: number[]): void {
     const parent = owner.supervisor;
     if (parent) parent.owner.recovering.add(parent.child);
     owner.closed.push(() => {
       if (parent) this.restartChild(parent.owner, parent.child, debts);
-      else this.wakeRoles();
+      else for (const debt of debts) this.settleFault(debt);
     });
     this.stopSupervisor(owner);
   }
 
+  /// Stop `value` as its supervisor's teardown or group restart takes it, and
+  /// run `done` once it has ended. A stop already under way is taken over,
+  /// within its bound; `force` cuts it.
   private stopChild(
     value: VmValue | null,
     done: () => void,
@@ -7999,8 +9372,6 @@ class ExecutorV1 {
         return;
       }
       actor.closed.push(done);
-      if (force) this.requestActorTerminate(actor);
-      else this.requestActorStop(actor);
     } else if (value.kind === "supervisor") {
       const nested = this.supervisorFor(value);
       if (nested.completed) {
@@ -8008,65 +9379,99 @@ class ExecutorV1 {
         return;
       }
       nested.closed.push(done);
-      this.stopSupervisor(nested, force);
     } else throw new Error("supervisor child is neither actor nor supervisor");
-  }
-
-  private terminateChild(value: VmValue | null): void {
-    if (!value) return;
-    if (value.kind === "actor")
-      this.requestActorTerminate(this.actorFor(value));
-    else if (value.kind === "supervisor")
-      this.stopSupervisor(this.supervisorFor(value), true);
+    this.requestEnd(value, force ? "terminate" : "stop");
   }
 
   private childStopBudget(
     owner: SupervisorInstance,
     child: number,
   ): number | null {
-    const spec = owner.specs[child]!;
-    if (spec.stop_config != null) {
-      const duration = owner.config[spec.stop_config];
-      if (duration?.kind !== "i64" || duration.value < 0n)
-        throw new Error("child stop budget is not a non-negative duration");
-      return Number(duration.value);
-    }
+    const evaluated = owner.stopBounds[child];
+    if (evaluated != null) return evaluated;
     // A child without a `stop:` clause has no limit on its stop hooks.
-    return spec.stop_ns ?? null;
+    return owner.specs[child]!.stop_ns ?? null;
+  }
+
+  /// Request the end of `value` for `cause` (spec 5.10.2): the funnel every
+  /// stop request passes through. The graceful stop of a supervised child is
+  /// bounded by its `stop:` clause whichever verb asked for it: `stop: 0s`
+  /// ends it at once, and a longer bound, held by its role, cuts it when it
+  /// passes.
+  private requestEnd(value: VmValue, cause: EndCause): void {
+    const slot = this.slotOf(value);
+    const stopNs = slot ? this.childStopBudget(slot.owner, slot.child) : null;
+    const end = (begun: EndCause) => {
+      if (value.kind === "actor") this.beginEnd(this.actorFor(value), begun);
+      else this.stopSupervisor(this.supervisorFor(value), begun !== "stop");
+    };
+    end(cause === "stop" && stopNs === 0 ? "bound" : cause);
+    if (!slot || cause !== "stop" || stopNs === null || stopNs <= 0) return;
+    const subject =
+      value.kind === "actor" ? this.actorFor(value) : this.supervisorFor(value);
+    if (subject.completed) return;
+    const cancel = this.scheduler.after(BigInt(stopNs), () => end("bound"));
+    subject.closed.push(cancel);
+    this.rule(slot.owner, slot.child, {
+      kind: "bounded",
+      target: value,
+      cancel,
+    });
   }
 
   private stopSupervisor(owner: SupervisorInstance, force = false): void {
     if (force) {
       owner.terminating = true;
-      owner.teardownCancelTimer?.();
-      owner.teardownCancelTimer = null;
-      this.terminateChild(owner.teardownChild);
+      if (owner.teardownChild)
+        this.requestEnd(owner.teardownChild, "terminate");
     }
     if (!owner.alive) return;
+    this.beginOwnerEnding(owner, force ? "terminate" : "stop");
     owner.alive = false;
-    for (const { cancel } of owner.restartTimers.values()) cancel();
-    owner.restartTimers.clear();
+    for (const child of [...owner.restartTimers.keys()])
+      this.cancelArmedRestart(owner, child);
     if (owner.constructor) this.cancelConstruction(owner.constructor);
     else this.finishSupervisorStop(owner);
   }
 
   private finishSupervisorStop(owner: SupervisorInstance): void {
-    let childIndex = owner.children.length - 1;
+    // The children stop one at a time in reverse start order, so a child
+    // wired to a sibling stops before that sibling (D630(3)).
+    const order = this.stopOrder(
+      owner,
+      owner.children.map((_child, index) => index),
+    );
     const next = () => {
-      owner.teardownCancelTimer?.();
-      owner.teardownCancelTimer = null;
       owner.teardownChild = null;
-      if (childIndex >= 0) {
-        const index = childIndex--;
-        const child = owner.children[index]!;
+      owner.teardownLeave = undefined;
+      const index = order.shift();
+      if (index !== undefined) {
+        const child = owner.children[index] ?? null;
+        // The child's end, or the stall that leaves it behind, moves on once.
+        let moved = false;
+        const done = () => {
+          if (moved) return;
+          moved = true;
+          next();
+        };
         owner.teardownChild = child;
-        const stopNs = this.childStopBudget(owner, index);
-        if (!owner.terminating && stopNs !== null && stopNs > 0) {
-          owner.teardownCancelTimer = this.scheduler.after(BigInt(stopNs), () =>
-            this.terminateChild(child),
-          );
-        }
-        this.stopChild(child, next, owner.terminating || stopNs === 0);
+        owner.teardownLeave = () => {
+          owner.leftChild = true;
+          done();
+        };
+        if (child?.kind === "actor")
+          this.actorFor(child).stopOrigin ??= {
+            group: null,
+            supervisor: owner,
+          };
+        this.stopChild(child, done, owner.terminating);
+        this.checkRestartWaits();
+        return;
+      }
+      if (owner.leftChild) {
+        // The tree never finishes its stop; what waits on it goes on.
+        owner.leftBehind = true;
+        for (const wake of owner.closed.splice(0)) wake();
         return;
       }
       this.closeValueAsync(
@@ -8081,7 +9486,7 @@ class ExecutorV1 {
             debt === undefined ? [] : [debt],
           );
           for (const wake of owner.closed.splice(0)) wake();
-          this.wakeRoles();
+          this.notifyRoles();
         },
       );
     };
@@ -8093,6 +9498,7 @@ class ExecutorV1 {
     fault: string | null,
     done: (fault: Fault | null) => void,
   ): void {
+    const roleAnswer = this.roleUnrunAnswer(actor);
     const messages = actor.mailbox.splice(0);
     const leases = [
       ...actor.disposalLeases.splice(0),
@@ -8118,7 +9524,11 @@ class ExecutorV1 {
       (closeFault) => {
         leases.forEach((lease) => lease.release());
         actor.drainingMailbox = false;
-        for (const message of messages) message.complete(null, "Dead");
+        for (const message of messages) {
+          message.unrun = true;
+          message.unrunRoleAnswer = roleAnswer;
+          message.complete(null, "Dead");
+        }
         done(closeFault);
         for (const wake of actor.mailboxDrained.splice(0)) wake();
       },
@@ -8126,37 +9536,50 @@ class ExecutorV1 {
     );
   }
 
-  private requestActorStop(actor: ActorInstance): void {
-    if (actor.closing || actor.completed) return;
+  /// Begin `actor`'s end for `cause`, the only way an end begins. A
+  /// supervised incarnation's role is ruled by the request before admission
+  /// closes. A stop closes admission and lets the running turn and the turns
+  /// queued behind it finish before the stop hooks; every other cause cuts:
+  /// the turn or hook is cancelled at its next suspension and the queue is
+  /// discarded.
+  private beginEnd(actor: ActorInstance, cause: EndCause): void {
+    if (
+      actor.completed ||
+      (cause === "stop" ? actor.closing : actor.terminating)
+    )
+      return;
+    const slot = actor.crashing
+      ? null
+      : this.slotOf({ kind: "actor", id: actor.id });
+    if (slot)
+      this.rule(slot.owner, slot.child, {
+        kind: "endRequested",
+        target: { kind: "actor", id: actor.id },
+        cause,
+        budget: this.budgetAllows(slot.owner, slot.child),
+      });
     actor.closing = true;
     this.cancelActorTimers(actor);
-    if (actor.constructing && actor.active) {
-      actor.active.pendingCancellation ??= {
-        kind: "panic",
-        message: "actor construction stopped",
-        cancelled: true,
-      };
-      actor.active.cancel?.(actor.active.pendingCancellation);
-    }
-    // Admission closes immediately. The active turn and every accepted queued
-    // turn finish before stop hooks and state release.
-    this.dispatchActor(actor);
-    for (const admit of actor.admission.splice(0)) admit();
-  }
-
-  private requestActorTerminate(actor: ActorInstance): void {
-    if (actor.completed || actor.terminating) return;
-    actor.closing = true;
-    actor.terminating = true;
-    this.cancelActorTimers(actor);
-    for (const context of [actor.active, actor.terminalHook]) {
-      if (!context) continue;
-      context.pendingCancellation ??= {
-        kind: "panic",
-        message: "actor terminated",
-        cancelled: true,
-      };
-      context.cancel?.(context.pendingCancellation);
+    if (cause === "stop") {
+      if (actor.constructing && actor.active) {
+        actor.active.pendingCancellation ??= {
+          kind: "panic",
+          message: "actor construction stopped",
+          cancelled: true,
+        };
+        actor.active.cancel?.(actor.active.pendingCancellation);
+      }
+    } else {
+      actor.terminating = true;
+      for (const context of [actor.active, actor.terminalHook]) {
+        if (!context) continue;
+        context.pendingCancellation ??= {
+          kind: "panic",
+          message: "actor terminated",
+          cancelled: true,
+        };
+        context.cancel?.(context.pendingCancellation);
+      }
     }
     this.dispatchActor(actor);
     for (const admit of actor.admission.splice(0)) admit();
@@ -8193,6 +9616,7 @@ class ExecutorV1 {
           ),
         );
       } else {
+        actor.releasing = true;
         this.closeValueAsync(
           actor.state,
           this.faultText(actor.closingFault),
@@ -8206,12 +9630,29 @@ class ExecutorV1 {
               // Stopped cleanup belongs to the completion barrier, independently
               // of handler-crash debt and supervisor restart decisions.
               actor.crashing = null;
+              // A fault in a stop hook or a close counts toward the exit
+              // status; it is not delivered to a `stopped` waiter (D633(5)).
+              let closeDebt: number | undefined;
               if (actor.closingFault) {
                 this.reportFault(actor.closingFault);
-                actor.closeFaultDebt = this.openFaultDebt(actor.supervisor);
+                closeDebt = this.openFaultDebt(actor.supervisor);
               }
               actor.completed = true;
               actor.alive = false;
+              const endReason = actor.closingFault
+                ? "Crashed"
+                : actor.terminating
+                  ? "Terminated"
+                  : "Stopped";
+              actor.endOutcome = {
+                reason: endReason,
+                crashKind: actor.closingFault
+                  ? faultCrashKindRole(actor.closingFault)
+                  : "CrashKindFault",
+                fault: actor.closingFault,
+              };
+              this.propagateExitToLinks(actor);
+              this.notifyMonitorsOnEnd(actor);
               actor.stateLease?.release();
               actor.stateLease = undefined;
               actor.busy = false;
@@ -8221,14 +9662,8 @@ class ExecutorV1 {
               );
               this.settleSupervisedEnd(
                 actor,
-                actor.closingFault
-                  ? "Crashed"
-                  : actor.terminating
-                    ? "Terminated"
-                    : "Stopped",
-                actor.closeFaultDebt === undefined
-                  ? []
-                  : [actor.closeFaultDebt],
+                endReason,
+                closeDebt === undefined ? [] : [closeDebt],
               );
               for (const wake of actor.closed.splice(0)) wake();
             });
@@ -8245,24 +9680,26 @@ class ExecutorV1 {
     reason: "Stopped" | "Terminated" | "Crashed",
     debts: number[],
   ): void {
-    const parent = subject.supervisor;
-    if (
-      !parent ||
-      !parent.owner.alive ||
-      parent.owner.recovering.has(parent.child)
-    )
+    const value: VmValue =
+      this.actors.get(subject.id) === subject
+        ? { kind: "actor", id: subject.id }
+        : { kind: "supervisor", id: subject.id };
+    const slot = subject.supervisor;
+    if (!slot || !sameValue(slot.owner.book[slot.child]!.occupant, value))
       return;
-    const { owner, child } = parent;
-    const policy = owner.specs[child]!.restart;
-    if (
-      policy === "permanent" ||
-      (policy === "transient" && reason !== "Stopped")
-    ) {
-      this.restartChild(owner, child, debts);
-    } else {
+    const { owner, child } = slot;
+    // A requested end is ruled by its request, not by the bound that cut it
+    // or a fault that followed it.
+    const state = owner.book[child]!;
+    const declined = state.requested
+      ? declinedByRequest(state)
+      : !restartPolicyRestarts(owner.specs[child]!.restart, reason);
+    this.rule(owner, child, { kind: "vacated", target: value });
+    if (!owner.alive || owner.recovering.has(child)) return;
+    if (declined) {
       owner.spent.add(child);
-      this.wakeRoles();
-    }
+      this.rule(owner, child, { kind: "ruled", outcome: "declined" });
+    } else this.restartChild(owner, child, debts);
   }
 
   // ── program end ──────────────────────────────────────────────────────────
@@ -8306,10 +9743,12 @@ class ExecutorV1 {
 
   /// Work holds the program open (HEW-SPEC-2026 §5.9.1): a turn queued,
   /// running or suspended, a stop in progress, or a pending one-shot delivery.
-  /// An idle actor and a periodic handler between ticks are not. A `spawn` in
-  /// progress is the work of the turn that runs it; a restart has no such turn.
+  /// An idle actor, a periodic handler between ticks and everything a
+  /// `#[background]` actor does are not. A `spawn` in progress is the work of
+  /// the turn that runs it; a restart has no such turn.
   private actorHasWork(actor: ActorInstance): boolean {
     return (
+      !actor.layout.background &&
       !actor.completed &&
       (!actor.constructing || actor.restarting) &&
       ((actor.busy &&
@@ -8321,13 +9760,15 @@ class ExecutorV1 {
         actor.closing ||
         !actor.alive ||
         actor.mailbox.length > 0 ||
+        actor.sysMailbox.length > 0 ||
         actor.disposals.length > 0 ||
         [...actor.timers].some((timer) => timer.dueAt !== undefined))
     );
   }
 
   /// `main` still running, an actor with work, or a supervisor stopping,
-  /// restarting or waiting on an armed restart backoff.
+  /// restarting or waiting on an armed restart backoff. A `#[background]`
+  /// child's backoff is not work.
   private workRemains(): boolean {
     if (!this.rootComplete) return true;
     for (const actor of this.actors.values())
@@ -8337,11 +9778,22 @@ class ExecutorV1 {
         !owner.completed &&
         (!owner.alive ||
           owner.restarting !== null ||
-          owner.restartTimers.size > 0 ||
+          [...owner.restartTimers.keys()].some(
+            (child) => !this.backgroundChild(owner, child),
+          ) ||
           owner.constructor !== null)
       )
         return true;
     return false;
+  }
+
+  /// Whether the actor type a supervisor's child slot declares is
+  /// `#[background]`.
+  private backgroundChild(owner: SupervisorInstance, child: number): boolean {
+    const role = owner.specs[child]?.role;
+    if (!role || !("actor" in role)) return false;
+    return !!this.pkg.actors?.find((actor) => actor.id === role.actor)
+      ?.background;
   }
 
   private actorsWithWork(): ActorInstance[] {
@@ -8380,14 +9832,8 @@ class ExecutorV1 {
 
   /// A cancelled backoff leaves its fault unrecovered (HEW-SPEC-2026 §5.8).
   private cancelBackoffs(owner: SupervisorInstance): void {
-    if (owner.restartTimers.size === 0) return;
-    for (const [child, { cancel }] of owner.restartTimers) {
-      cancel();
-      owner.spent.add(child);
-      owner.recovering.delete(child);
-    }
-    owner.restartTimers.clear();
-    this.wakeRoles();
+    for (const child of [...owner.restartTimers.keys()])
+      this.cancelArmedRestart(owner, child);
   }
 
   /// The request's deadline arrived. The work that remains is cancelled and
@@ -8407,7 +9853,7 @@ class ExecutorV1 {
       !this.rootComplete,
     );
     this.cancelMain();
-    for (const actor of cut) this.requestActorTerminate(actor);
+    for (const actor of cut) this.beginEnd(actor, "terminate");
     for (const owner of this.supervisors.values()) {
       this.cancelBackoffs(owner);
       if (owner.constructor) this.cancelConstruction(owner.constructor);
@@ -8428,7 +9874,8 @@ class ExecutorV1 {
   /// nor be cancelled. A stall, work that remains with nothing to wake it, is
   /// reported once and cancelled so the program can still stop in order.
   private async settle(pending: () => boolean): Promise<void> {
-    while ((await this.scheduler.run(pending)) === "stalled") {
+    const stepwise = !!this.pkg.actors?.some((actor) => actor.background);
+    while ((await this.scheduler.run(pending, stepwise)) === "stalled") {
       if (!this.stallReported) this.reportStall();
       if (!this.cancelStalledWork()) return;
     }
@@ -8438,34 +9885,38 @@ class ExecutorV1 {
     this.stallReported = true;
     this.ended = true;
     this.workLost = true;
+    // When only `main` is stuck, the heading names it rather than no actors.
     this.writeReport(
       (count) =>
-        `program cannot finish: ${actorCount(count, "waits", "wait")} on work that cannot arrive`,
+        `program cannot finish: ${
+          count === 0 && !this.rootComplete
+            ? "main waits"
+            : actorCount(count, "waits", "wait")
+        } on work that cannot arrive`,
       !this.rootComplete,
     );
   }
 
-  /// Cancel what can never wake. `main` unwinds. A stuck turn is cancelled and
-  /// its actor's queue discarded; the actor itself still stops in order with
-  /// its hooks. An actor stuck in its own stop, or whose turn already ignored
-  /// its cancellation, is terminated. False when nothing is left to cancel.
+  /// Cancel what can never wake (HEW-SPEC-2026 §5.9.5). `main` unwinds, and
+  /// every parked handler turn is cancelled and its actor's queue discarded;
+  /// the actor itself still stops in order with its hooks. When nothing more
+  /// can be cancelled, an actor stuck in its stop is terminated, and one whose
+  /// cleanup still waits after that is left behind. False when nothing is
+  /// left to do.
   private cancelStalledWork(): boolean {
     let cancelled = this.cancelMain();
     const stuck = this.actorsWithWork().reverse();
     const emptied: ActorInstance[] = [];
     for (const actor of stuck) {
       const turn = actor.turn ? actor.active : null;
-      const stopping = this.phase === "stopping" && actor.closing;
-      if (turn && !turn.pendingCancellation && !stopping) {
-        turn.pendingCancellation = {
-          kind: "panic",
-          message: "task cancelled",
-          cancelled: true,
-        };
-        turn.cancel?.(turn.pendingCancellation);
-        emptied.push(actor);
-      } else if (!actor.terminating) this.requestActorTerminate(actor);
-      else continue;
+      if (!turn || turn.pendingCancellation) continue;
+      turn.pendingCancellation = {
+        kind: "panic",
+        message: "task cancelled",
+        cancelled: true,
+      };
+      turn.cancel?.(turn.pendingCancellation);
+      emptied.push(actor);
       cancelled = true;
     }
     for (const actor of emptied)
@@ -8478,7 +9929,49 @@ class ExecutorV1 {
         this.cancelConstruction(owner.constructor);
         cancelled = true;
       }
+    if (cancelled) return true;
+    for (const actor of stuck)
+      if (!actor.terminating) {
+        this.beginEnd(actor, "stall");
+        cancelled = true;
+      }
+    if (cancelled) return true;
+    for (const actor of stuck) cancelled = this.leaveBehind(actor) || cancelled;
+    // A supervisor stop that reached a nested tree left behind by a stop
+    // another owner requested goes on to its next child.
+    for (const owner of this.supervisors.values()) {
+      const child = owner.teardownChild;
+      if (
+        child?.kind === "supervisor" &&
+        this.supervisorFor(child).leftBehind
+      ) {
+        owner.teardownLeave?.();
+        cancelled = true;
+      }
+    }
     return cancelled;
+  }
+
+  /// Not even termination ended `actor`: what its cleanup waits for cannot
+  /// arrive. A supervisor stop waiting on it goes on to the next child. True
+  /// when one did.
+  private leaveBehind(actor: ActorInstance): boolean {
+    if (actor.leftBehind) return false;
+    actor.leftBehind = true;
+    actor.endOutcome ??= {
+      reason: "Terminated",
+      crashKind: "CrashKindFault",
+      fault: null,
+    };
+    this.propagateExitToLinks(actor);
+    this.notifyMonitorsOnEnd(actor);
+    // `stopped` returns for an end left behind.
+    this.notifyRoles();
+    const owner = actor.supervisor?.owner;
+    const child = owner?.teardownChild;
+    if (child?.kind !== "actor" || this.actorFor(child) !== actor) return false;
+    owner!.teardownLeave?.();
+    return true;
   }
 
   private cancelConstruction(constructor: FrameContext): void {
@@ -8531,19 +10024,22 @@ class ExecutorV1 {
     return debt;
   }
 
-  /// The role path of each crash whose restart waits on its backoff or is
-  /// under way and has yet to recover it.
+  /// The role path of each crash whose restart is armed: behind its backoff,
+  /// or in a group restart still stopping its siblings; except a
+  /// `#[background]` child's (matching native).
   private pendingRestartRoles(): string[] {
     return [...this.supervisors.values()]
       .flatMap((owner) => [
-        ...[...owner.restartTimers.values()].flatMap(({ debts }) => debts),
-        ...(owner.restarting ?? []),
+        ...[...owner.restartTimers]
+          .filter(([child]) => !this.backgroundChild(owner, child))
+          .flatMap(([, { debts }]) => debts),
+        ...(owner.alive ? (owner.restarting ?? []) : []),
       ])
       .flatMap((debt) => this.faultDebts.get(debt) ?? [])
       .sort();
   }
 
-  /// `supervisor#4/supervisor#3/worker`, the outermost supervisor first.
+  /// `Cache#4/cache`, the outermost supervisor first.
   private rolePath(owner: SupervisorInstance, child: number): string {
     let path = owner.specs[child]!.name;
     for (
@@ -8551,22 +10047,29 @@ class ExecutorV1 {
       current;
       current = current.supervisor?.owner
     )
-      path = `supervisor#${current.identity}/${path}`;
+      path = `${current.layout.name ?? "supervisor"}#${current.identity}/${path}`;
     return path;
   }
 
-  /// `Type#id[ handler name]: activity[, N queued][, timer pending]`. Only a
-  /// running turn names its handler; phase 2 adds the handler and what it
-  /// waits on for a suspended turn. The VM runs every turn on one thread,
-  /// where the native runtime names the process thread.
+  /// `Type#id[ handler name]: activity[, N queued][, timer pending]`. A
+  /// running or parked turn names its handler, and a parked one what it
+  /// waits on. The VM runs every turn on one thread, where the native
+  /// runtime names the process thread.
   private workLine(actor: ActorInstance): string {
     const running = this.running && this.current.context.actor === actor;
+    const parked = Boolean(
+      actor.active?.parked ||
+      actor.terminalHook?.parked ||
+      actor.terminalClose?.parked,
+    );
     const activity = running
       ? "running on the main thread"
       : this.scheduler.isReady(actor.id)
         ? "runnable"
         : actor.busy || !actor.alive || actor.closing
-          ? "suspended"
+          ? parked && actor.wait
+            ? waitText(actor.wait, this.trace.virtualTimeMs)
+            : "suspended"
           : null;
     const parts = [
       ...(activity ? [activity] : []),
@@ -8575,19 +10078,21 @@ class ExecutorV1 {
         ? ["timer pending"]
         : []),
     ];
-    const handler = running && actor.turn ? ` handler ${actor.turn.name}` : "";
+    const handler =
+      (running || parked) && actor.turn ? ` handler ${actor.turn.name}` : "";
     return `${actor.layout.name}#${actor.identity}${handler}: ${parts.join(", ")}`;
   }
 
   /// The stop order (HEW-SPEC-2026 §5.9.4), once no work remains or what
-  /// remained was cancelled. Unsupervised actors stop first, in reverse spawn
-  /// order and awaited together, so their stop hooks can still call supervised
-  /// services; then each top-level supervisor, in reverse spawn order. Stop
-  /// hooks may spawn, so the order repeats until nothing is left.
+  /// remained was cancelled. A supervisor stop under way finishes first, then
+  /// `#[background]` actors end quietly. Unsupervised actors stop next, in
+  /// reverse spawn order and awaited together, so their stop hooks can still
+  /// call supervised services; then each top-level supervisor, in reverse
+  /// spawn order. Stop hooks may spawn, so the order repeats until nothing is
+  /// left.
   private async stopProgram(): Promise<void> {
     this.phase = "stopping";
     this.ended = true;
-    this.stallReported = false;
     this.scheduler.clearDeadline();
     for (const actor of this.actors.values()) this.cancelActorTimers(actor);
     const seen = new Set<ActorInstance | SupervisorInstance>();
@@ -8600,12 +10105,36 @@ class ExecutorV1 {
         )
         .reverse();
     for (;;) {
+      // A supervisor stop under way, such as one a stop hook requested,
+      // finishes first, hooks included: they may still call any actor the
+      // order ends next, a `#[background]` one included.
+      const underWay = [...this.supervisors.values()].filter(
+        (owner) => !owner.alive && !owner.completed,
+      );
+      if (underWay.length > 0) {
+        await this.settle(() => underWay.some((owner) => !owner.completed));
+        // One that nothing could end stays behind; the order goes on.
+        if (underWay.every((owner) => owner.completed)) continue;
+      }
+      // `#[background]` actors go next, quietly, and so do any that a stop
+      // hook starts (HEW-SPEC-2026 §5.9.1).
+      const background = [...this.actors.values()]
+        .filter((actor) => actor.layout.background && !actor.completed)
+        .reverse();
+      if (background.length > 0) {
+        for (const actor of background) {
+          seen.add(actor);
+          this.beginEnd(actor, "terminate");
+        }
+        await this.settle(() => background.some((actor) => !actor.completed));
+        continue;
+      }
       const actors = next(this.actors);
       const roots = next(this.supervisors);
       if (actors.length === 0 && roots.length === 0) return;
       for (const actor of actors) {
         seen.add(actor);
-        this.requestActorStop(actor);
+        this.beginEnd(actor, "stop");
       }
       await this.settle(() => actors.some((actor) => !actor.completed));
       for (const owner of roots) {
@@ -8696,6 +10225,37 @@ function boundedFailureMessage(message: string): string {
   );
 }
 
+/// Whether a child's restart policy restarts an incarnation that ends for
+/// `reason`: `permanent` always, `transient` unless it stopped.
+function newRoleState(
+  policy: SupervisorShape["children"][number]["restart"],
+): RoleState {
+  return {
+    ruling: "Live",
+    returnsAfter: [
+      restartPolicyRestarts(policy, "Stopped"),
+      restartPolicyRestarts(policy, "Terminated"),
+    ],
+    occupant: null,
+    last: null,
+    latest: null,
+    held: null,
+    requested: null,
+    fault: null,
+    pending: [],
+    stop: null,
+  };
+}
+
+function restartPolicyRestarts(
+  policy: SupervisorShape["children"][number]["restart"],
+  reason: "Stopped" | "Terminated" | "Crashed",
+): boolean {
+  return (
+    policy === "permanent" || (policy === "transient" && reason !== "Stopped")
+  );
+}
+
 function combineFaults(
   primary: Fault | null,
   secondary: Fault | null,
@@ -8726,10 +10286,26 @@ function combineFaults(
   return { ...first!, primary: first!, secondary: rest };
 }
 
+function faultCrashKindRole(fault: Fault): CrashKindRole {
+  const [code] = faultInfo(fault.primary ?? fault);
+  return code === 200
+    ? "CrashKindHeapExceeded"
+    : code === 214
+      ? "CrashKindTimerOverdue"
+      : code === 213
+        ? "CrashKindHandlerFailed"
+        : code === 215
+          ? "CrashKindStackOverflow"
+          : code === 217
+            ? "CrashKindWaitCycle"
+            : "CrashKindFault";
+}
+
 function faultInfo(fault: Fault): [number, string] {
   if (fault.kind === "panic") {
     if (fault.handlerFailed) return [213, "ActorUnhandledFailure"];
     if (fault.timerOverdue) return [214, "ActorTimerOverdue"];
+    if (fault.waitCycle) return [217, "ActorWaitCycle"];
     if (fault.actorSendFailed) return [206, "ActorSendFailed"];
     if (fault.cancelled) return [-1, "Cancelled"];
     if (fault.deadline) return [-2, "Deadline"];
@@ -8755,7 +10331,8 @@ function faultApplicationMessage(fault: Fault): string | undefined {
     (fault.cancelled ||
       fault.deadline ||
       fault.timerOverdue ||
-      fault.actorSendFailed)
+      fault.actorSendFailed ||
+      fault.linkedExit)
     ? undefined
     : fault.message;
 }
@@ -8891,6 +10468,22 @@ function elapsedDuration(millis: number): string {
     1_000_000_000n,
   ];
   return `${nanos / size}${unit}`;
+}
+
+/// A parked turn's wait as its report line names it.
+function waitText(wait: TurnWait, nowMs: number): string {
+  switch (wait.kind) {
+    case "sleep":
+      return `sleeping, wakes in ${elapsedDuration(Math.max(0, wait.wakesAtMs - nowMs))}`;
+    case "reply":
+      return "waiting for a reply";
+    case "stream":
+      return "waiting on a stream";
+    case "io":
+      return "waiting on I/O";
+    case "task":
+      return "waiting for a task";
+  }
 }
 
 function actorCount(count: number, singular = "", plural = ""): string {

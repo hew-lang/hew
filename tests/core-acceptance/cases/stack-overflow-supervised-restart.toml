@@ -4,9 +4,8 @@ intent = "Stack exhaustion fails only the recursing actor with StackOverflow; cl
 source = "cases/stack-overflow-supervised-restart.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-
-[case.env]
-HEW_WORKERS = "2"
+engines = ["threads", "vm"]
+workers = [2]
 
 [case.expected]
 stdout = "10000\n10000\nunbounded cleanup ran\nwalker overflowed\n0\n10000\n10000\nprocess continued\n"

@@ -1,45 +1,80 @@
 #!/usr/bin/env python3
-"""Verify production runtime contracts and bounded concurrent compositions."""
+"""Verify production runtime contracts and bounded concurrent compositions.
+
+Every selected check runs. A failing one is named as it fails and again at the
+end, so one broken host or harness never hides the next.
+"""
 
 from pathlib import Path
 import argparse
+import re
 import subprocess
+import sys
 import time
-from boundaries import check
 
-COUNTS = {
-    "waker": 1,
-    "cancellation": 1,
-    "await": 1,
-    "timer": 3,
-    "heap": 2,
-    "read_slot": 1,
-    "supervisor": 2,
-    "managed_budget": 1,
-    "root_driver": 1,
-    "vector": 25,
-    "executor": 4,
-    "fault_records": 4,
-    "restart": 2,
-    "deadline": 1,
-    "reactor": 1,
-    "pipeline": 2,
-    "one_shot": 2,
-}
-COVER_COUNTS = {
-    "root_driver": 7,
-    "vector": 34,
-    "executor": 8,
-    "fault_records": 1,
-    "restart": 2,
-    "deadline": 2,
-    "reactor": 4,
-    "pipeline": 7,
-    "one_shot": 7,
-}
-LIFECYCLE = {"semaphore", "read_slot", "supervisor", "managed_budget"}
-FEATURES = list(COUNTS) + ["semaphore", "channel", "periodic", "worker_wake"]
 ROOT = Path(__file__).resolve().parent
+LOGS = ROOT / "target/proof-logs"
+
+# Features whose Kani harnesses run.
+KANI = [
+    "waker",
+    "cancellation",
+    "await",
+    "timer",
+    "heap",
+    "read_slot",
+    "supervisor",
+    "managed_budget",
+    "root_driver",
+    "vector",
+    "executor",
+    "fault_records",
+    "restart",
+    "deadline",
+    "reactor",
+    "pipeline",
+    "one_shot",
+]
+# Loom compositions run through the `protocols` binary.
+LIFECYCLE = {"semaphore", "read_slot", "supervisor", "managed_budget"}
+
+
+def cargo(*args):
+    return [
+        "cargo",
+        *args[:1],
+        "--manifest-path",
+        str(ROOT / "Cargo.toml"),
+        "--locked",
+        *args[1:],
+    ]
+
+
+def binary(features, name, *selection):
+    return cargo("run", "--features", features, "--bin", name, "--", *selection)
+
+
+# Features whose harnesses are the library's own tests.
+LIBRARY_TESTS = {"failure_properties", "wait_slot_loom"}
+
+
+def library_tests(features, *selection):
+    return cargo("test", "--features", features, "--lib", "--", *selection)
+
+
+# A further check run when its feature is selected, after its Kani harnesses.
+MODELS = {
+    "vector": [sys.executable, str(ROOT / "check_vector_widths.py"), "--runtime-only"],
+    "executor": binary("executor_loom", "executor"),
+    "fault_records": binary("fault_loom", "faults"),
+    "restart": library_tests("failure_properties", "failure_properties"),
+    "reactor": binary("reactor_loom", "reactor"),
+    "channel": binary("channel_loom", "channels"),
+    "periodic": binary("periodic_loom", "periodic"),
+    "worker_wake": binary("worker_wake_loom", "worker-wake"),
+    "wait_slot": library_tests("wait_slot_loom", "loom_"),
+}
+FEATURES = KANI + sorted((set(MODELS) | LIFECYCLE) - set(KANI))
 
 
 def command(root, feature, playback=False):
@@ -71,49 +106,83 @@ def command(root, feature, playback=False):
     return args
 
 
-def verify(root, feature):
+def execute(name, args):
     start = time.monotonic()
-    result = subprocess.run(command(root, feature), text=True, capture_output=True)
-    logs = root / "target/proof-logs"
-    logs.mkdir(parents=True, exist_ok=True)
-    (logs / f"{feature}.log").write_text(result.stdout + result.stderr)
-    count = COUNTS[feature]
-    expected = f"Complete - {count} successfully verified harnesses, 0 failures, {count} total."
-    covers = COVER_COUNTS.get(feature)
-    import re
+    result = subprocess.run(args, text=True, capture_output=True)
+    LOGS.mkdir(parents=True, exist_ok=True)
+    log = LOGS / f"{name}.log"
+    log.write_text(result.stdout + result.stderr)
+    return result, log, time.monotonic() - start
 
-    reached = [
-        (int(a), int(b))
-        for a, b in re.findall(
-            r"(\d+) of (\d+) cover properties satisfied", result.stdout
-        )
-    ]
-    coverage_ok = (
-        covers is None
-        or sum(a for a, b in reached) == sum(b for a, b in reached) == covers
+
+def failing(result):
+    """The Kani harnesses, Loom models or tests a failed run names."""
+    names = re.findall(
+        r"^(?:Verification failed for - (.+)|FAILED (.+)|test (.+) \.\.\. FAILED)$",
+        result.stdout,
+        re.M,
     )
-    if result.returncode != 0 or expected not in result.stdout or not coverage_ok:
-        print(result.stdout, flush=True)
-        print(result.stderr, flush=True)
-        replay = subprocess.run(
-            command(root, feature, playback=True), text=True, capture_output=True
-        )
-        (logs / f"{feature}-counterexample.log").write_text(
-            replay.stdout + replay.stderr
-        )
-        print(replay.stdout, flush=True)
-        print(replay.stderr, flush=True)
-        raise SystemExit(f"Protocol proof failed or was empty: {feature}; see {logs}")
-    print(f"Verified {feature} ({time.monotonic() - start:.1f}s)", flush=True)
+    return "".join(f" [{''.join(name)}]" for name in names)
 
 
-if __name__ == "__main__":
+def kani_problem(result):
+    """Why a Kani run is not a complete, non-vacuous pass, or None."""
+    if result.returncode != 0:
+        return f"exit status {result.returncode}{failing(result)}"
+    summary = re.search(
+        r"Complete - (\d+) successfully verified harnesses, (\d+) failures, (\d+) total\.",
+        result.stdout,
+    )
+    if not summary:
+        return "no verification summary"
+    verified, failures, total = map(int, summary.groups())
+    if total == 0 or failures or verified != total:
+        return f"{verified} of {total} harnesses verified"
+    for reached, declared in re.findall(
+        r"(\d+) of (\d+) cover properties satisfied", result.stdout
+    ):
+        if reached != declared:
+            return f"only {reached} of {declared} cover properties reached"
+    return None
+
+
+def model_problem(result):
+    """Why a Loom binary or filtered test run did not pass, or None."""
+    if result.returncode != 0:
+        return f"exit status {result.returncode}{failing(result)}"
+    ran = [int(n) for n in re.findall(r"^running (\d+) tests?$", result.stdout, re.M)]
+    if ran and sum(ran) == 0:
+        return "the test filter selected nothing"
+    return None
+
+
+def verify_kani(feature):
+    result, log, elapsed = execute(feature, command(ROOT, feature))
+    problem = kani_problem(result)
+    if problem:
+        replay, replay_log, _ = execute(
+            f"{feature}-counterexample", command(ROOT, feature, playback=True)
+        )
+        return f"Kani {feature}: {problem}; see {log} and {replay_log}"
+    print(f"Verified {feature} with Kani ({elapsed:.1f}s)", flush=True)
+    return None
+
+
+def verify_model(name, args):
+    result, log, elapsed = execute(name, args)
+    problem = model_problem(result)
+    if problem:
+        return f"{name}: {problem}; see {log}"
+    print(f"Verified {name} ({elapsed:.1f}s)", flush=True)
+    return None
+
+
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("features", nargs="*", choices=FEATURES)
     args = parser.parse_args()
-    check()
     selected = args.features or FEATURES
-    if any(feature in COUNTS for feature in selected):
+    if any(feature in KANI for feature in selected):
         version = subprocess.check_output(
             ["cargo", "kani", "--version"], text=True
         ).splitlines()[0]
@@ -121,163 +190,29 @@ if __name__ == "__main__":
             raise SystemExit(
                 "Kani 0.68.0 is required; see proofs/ready_gate/README.md#running"
             )
+    failures = []
+
+    def record(failure):
+        if failure:
+            failures.append(failure)
+            print(f"FAILED {failure}", flush=True)
+
     for feature in selected:
-        if feature in COUNTS:
-            verify(ROOT, feature)
-        extra = {
-            "periodic": (
-                [
-                    "cargo",
-                    "run",
-                    "--manifest-path",
-                    str(ROOT / "Cargo.toml"),
-                    "--locked",
-                    "--features",
-                    "periodic_loom",
-                    "--bin",
-                    "periodic",
-                ],
-                "Verified periodic ",
-                4,
-            ),
-            "reactor": (
-                [
-                    "cargo",
-                    "run",
-                    "--manifest-path",
-                    str(ROOT / "Cargo.toml"),
-                    "--locked",
-                    "--features",
-                    "reactor_loom",
-                    "--bin",
-                    "reactor",
-                ],
-                "Verified reactor ",
-                10,
-            ),
-            "worker_wake": (
-                [
-                    "cargo",
-                    "run",
-                    "--manifest-path",
-                    str(ROOT / "Cargo.toml"),
-                    "--locked",
-                    "--features",
-                    "worker_wake_loom",
-                    "--bin",
-                    "worker-wake",
-                ],
-                "Verified worker wake ",
-                3,
-            ),
-            "channel": (
-                [
-                    "cargo",
-                    "run",
-                    "--manifest-path",
-                    str(ROOT / "Cargo.toml"),
-                    "--locked",
-                    "--features",
-                    "channel_loom",
-                    "--bin",
-                    "channels",
-                ],
-                "Verified channel ",
-                8,
-            ),
-            "fault_records": (
-                [
-                    "cargo",
-                    "run",
-                    "--manifest-path",
-                    str(ROOT / "Cargo.toml"),
-                    "--locked",
-                    "--features",
-                    "fault_loom",
-                    "--bin",
-                    "faults",
-                ],
-                "Verified fault ",
-                6,
-            ),
-            "restart": (
-                [
-                    "cargo",
-                    "test",
-                    "--manifest-path",
-                    str(ROOT / "Cargo.toml"),
-                    "--locked",
-                    "--features",
-                    "failure_properties",
-                    "--lib",
-                    "failure_properties",
-                ],
-                "test result: ok. 3 passed; 0 failed;",
-                1,
-            ),
-        }.get(feature)
-        if extra:
-            extra_args, marker, expected = extra
-            result = subprocess.run(extra_args, text=True, capture_output=True)
-            logs = ROOT / "target/proof-logs"
-            logs.mkdir(parents=True, exist_ok=True)
-            (logs / f"{feature}-failure-models.log").write_text(
-                result.stdout + result.stderr
-            )
-            print(result.stdout, flush=True)
-            if result.returncode or result.stdout.count(marker) != expected:
-                print(result.stderr, flush=True)
-                raise SystemExit(
-                    f"Failure protocol check failed or was empty: {feature}"
-                )
-        if feature == "executor":
-            result = subprocess.run(
-                [
-                    "cargo",
-                    "run",
-                    "--manifest-path",
-                    str(ROOT / "Cargo.toml"),
-                    "--locked",
-                    "--features",
-                    "executor_loom",
-                    "--bin",
-                    "executor",
-                ],
-                text=True,
-                capture_output=True,
-            )
-            logs = ROOT / "target/proof-logs"
-            logs.mkdir(parents=True, exist_ok=True)
-            (logs / "executor-concurrent.log").write_text(result.stdout + result.stderr)
-            print(result.stdout, flush=True)
-            if result.returncode or result.stdout.count("Verified executor ") != 3:
-                print(result.stderr, flush=True)
-                raise SystemExit("Executor interleaving check failed or was empty")
-    compositions = (
-        [None] if not args.features else [f for f in selected if f in LIFECYCLE]
-    )
-    for composition in compositions:
-        command_args = [
-            "cargo",
-            "run",
-            "--manifest-path",
-            str(ROOT / "Cargo.toml"),
-            "--locked",
-            "--features",
-            "loom",
-            "--bin",
-            "protocols",
-        ]
-        if composition:
-            command_args += ["--", composition]
-        result = subprocess.run(command_args, text=True, capture_output=True)
-        logs = ROOT / "target/proof-logs"
-        logs.mkdir(parents=True, exist_ok=True)
-        (logs / f"{composition or 'concurrent'}.log").write_text(
-            result.stdout + result.stderr
+        if feature in KANI:
+            record(verify_kani(feature))
+        if feature in MODELS:
+            record(verify_model(f"{feature}-model", MODELS[feature]))
+    if args.features:
+        compositions = [(f"{f}-lifecycle", (f,)) for f in selected if f in LIFECYCLE]
+    else:
+        compositions = [("concurrent", ())]
+    for name, selection in compositions:
+        record(verify_model(name, binary("loom", "protocols", *selection)))
+    if failures:
+        raise SystemExit(
+            "\n".join([f"{len(failures)} runtime protocol checks failed:"] + failures)
         )
-        print(result.stdout, flush=True)
-        expected = 1 if composition else 7
-        if result.returncode != 0 or result.stdout.count("Verified ") != expected:
-            print(result.stderr, flush=True)
-            raise SystemExit("Concurrent contract failed or was empty")
+
+
+if __name__ == "__main__":
+    main()

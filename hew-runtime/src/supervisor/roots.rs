@@ -30,15 +30,27 @@ pub(crate) fn with_supervisor_roots<R>(f: impl FnOnce(&mut Vec<SupervisorPtr>) -
 /// without consuming its registration or cancelling its restart policy.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn has_pending_guest_work() -> bool {
+    guest_supervisor_work(true)
+}
+
+/// A restart or retirement under way in the guest's supervisor tree, apart
+/// from restart backoffs, which the armed-restart records classify.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn has_pending_guest_transition() -> bool {
+    guest_supervisor_work(false)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn guest_supervisor_work(backoffs: bool) -> bool {
     use crate::util::MutexExt;
 
-    unsafe fn pending(supervisor: *mut HewSupervisor) -> bool {
+    unsafe fn pending(supervisor: *mut HewSupervisor, backoffs: bool) -> bool {
         // SAFETY: the caller retains either the roots lock or the parent's
         // roster. The guest runs no user code during this tree observation.
         let Some(supervisor) = (unsafe { supervisor.as_ref() }) else {
             return false;
         };
-        if supervisor.restart_timers.state.lock_or_recover().pending != 0 {
+        if backoffs && supervisor.restart_timers.has_armed() {
             return true;
         }
         let roster = supervisor.roster.lock_or_recover();
@@ -50,14 +62,14 @@ pub(crate) fn has_pending_guest_work() -> bool {
                 .any(|child| !child.is_finished())
             || roster.child_supervisors.iter().any(|child| {
                 // SAFETY: this roster retains the nested supervisor.
-                unsafe { pending(*child) }
+                unsafe { pending(*child, backoffs) }
             })
     }
 
     with_supervisor_roots(|roots| {
         roots.iter().any(|root| {
             // SAFETY: the roots lock retains the registered supervisor.
-            unsafe { pending(root.0) }
+            unsafe { pending(root.0, backoffs) }
         })
     })
 }
@@ -106,13 +118,24 @@ pub(crate) struct TakenSupervisorRoot {
 }
 
 impl TakenSupervisorRoot {
+    /// The taken allocation, as an identity only.
+    pub(crate) fn supervisor(&self) -> *mut HewSupervisor {
+        self.supervisor
+    }
+
+    /// Whether the taken root holds a teardown lease of its own.
+    pub(crate) fn holds_lease(&self) -> bool {
+        self.teardown.is_some()
+    }
+
     /// Stop the taken root. Once the roots lock is released, a token stop
     /// that already claimed teardown may free the allocation at any moment,
     /// so the claim is taken through the control read under the lock and the
-    /// allocation is touched only when that claim is won.
-    pub(crate) fn stop(self) {
+    /// allocation is touched only when that claim is won. False when the
+    /// tree was already handed back to runtime cleanup, which keeps it.
+    pub(crate) fn stop(self) -> bool {
         let Some(teardown) = self.teardown else {
-            return;
+            return true;
         };
         let claim = self.control.as_deref().map_or(
             crate::lifetime::local_handles::TeardownClaim::Held,
@@ -122,7 +145,7 @@ impl TakenSupervisorRoot {
         drop(self.control);
         // SAFETY: the root was live when taken; the claim outcome decides
         // whether this stop may touch it.
-        unsafe { super::stop_supervisor_with_teardown_authority(self.supervisor, teardown, claim) };
+        unsafe { super::stop_supervisor_with_teardown_authority(self.supervisor, teardown, claim) }
     }
 }
 
@@ -153,14 +176,4 @@ pub(crate) fn take_supervisor_roots() -> Vec<TakenSupervisorRoot> {
             })
             .collect()
     })
-}
-
-/// Stop roots in reverse registration order while the process driver can
-/// still resume suspended child construction and terminal hooks.
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn stop_registered_supervisors() -> bool {
-    for root in take_supervisor_roots().into_iter().rev() {
-        root.stop();
-    }
-    with_supervisor_roots(|roots| roots.is_empty())
 }

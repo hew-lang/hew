@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-hook-stuck-twice"
+intent = "An actor stuck in both a turn and its stop hook does not starve the remaining idle actors or supervised children: their stop hooks run, the stuck actor is reported, and the run exits 1."
+source = "cases/program-end-hook-stuck-twice.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "main done\nconsumer stop begins\nidle stop\nsupervised stop\n"
+exit = 1
+reports = "hew: program cannot finish: 1 actor waits on work that cannot arrive\nhew:   Consumer#4 handler drain: waiting on a stream\n"

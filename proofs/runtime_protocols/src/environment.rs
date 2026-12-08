@@ -47,8 +47,9 @@ pub mod platform {
     }
     #[cfg(feature = "channel")]
     pub mod executor {
+        // No model shuts the runtime down.
         pub fn send_abandoned_by_shutdown() -> bool {
-            panic!("channel: blocking shutdown path outside model")
+            false
         }
     }
 }
@@ -85,11 +86,56 @@ pub mod actor {
 
 pub mod lifetime {
     pub mod live_actors {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub struct ActorIncarnation(pub usize);
+        use super::local_handles::HewLocalPidId;
+
+        /// An actor's id and the token that locates it; equal only when both
+        /// are, as in the runtime.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub struct ActorIncarnation {
+            actor_id: u64,
+            token: HewLocalPidId,
+        }
         impl ActorIncarnation {
+            pub const NONE: Self = Self::from_parts(0, HewLocalPidId::INVALID);
+            /// A model actor's token is derived from its id.
             pub unsafe fn of(actor: *mut crate::actor::HewActor) -> Self {
-                Self(if actor.is_null() { 0 } else { (*actor).id })
+                if actor.is_null() {
+                    return Self::NONE;
+                }
+                let id = (*actor).id as u64;
+                Self::from_parts(id, HewLocalPidId::for_actor_address(id))
+            }
+            pub const fn from_parts(actor_id: u64, token: HewLocalPidId) -> Self {
+                Self { actor_id, token }
+            }
+            pub const fn is_none(self) -> bool {
+                self.actor_id == 0
+            }
+            pub const fn actor_id(self) -> u64 {
+                self.actor_id
+            }
+            pub const fn token(self) -> HewLocalPidId {
+                self.token
+            }
+        }
+    }
+
+    pub mod local_handles {
+        /// The word an actor handle carries; a direct actor token is the
+        /// address of its identity slot under the high bit.
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+        pub struct HewLocalPidId(usize);
+        impl HewLocalPidId {
+            pub const INVALID: Self = Self(0);
+            const ACTOR_TAG: usize = 1 << (usize::BITS - 1);
+            pub fn for_actor_address(address: u64) -> Self {
+                Self(Self::ACTOR_TAG | address as usize)
+            }
+            pub const fn as_usize(self) -> usize {
+                self.0
+            }
+            pub const fn from_usize(word: usize) -> Self {
+                Self(word)
             }
         }
     }
@@ -153,7 +199,7 @@ pub mod resume {
     use super::*;
     pub static WAKES: AtomicUsize = AtomicUsize::new(0);
     pub fn enqueue_resume_by_incarnation(actor: crate::lifetime::live_actors::ActorIncarnation) {
-        if actor.0 != 0 {
+        if !actor.is_none() {
             WAKES.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -174,8 +220,7 @@ pub mod fault {
         panic!("vector: asynchronous finalizer outside proof")
     }
 
-    pub const HEW_FAULT_DEADLINE: i32 = -2;
-    pub const HEW_FAULT_RACE_LOST: i32 = -3;
+    pub use crate::fault_codes::*;
 }
 
 pub mod coro_state {
@@ -194,18 +239,11 @@ pub mod coro_state {
     pub unsafe fn hew_coro_state_free(_: *mut HewCoroState) {
         panic!("vector: asynchronous finalizer outside proof")
     }
-    #[cfg(all(kani, feature = "root_driver"))]
+    pub use crate::coro_status::CoroStatus;
+    #[cfg(feature = "root_driver")]
     pub use crate::root_driver::{
         hew_coro_state_private_status, hew_coro_state_status, HewCoroState,
     };
-    #[repr(i32)]
-    pub enum CoroStatus {
-        Pending = 0,
-        Complete = 1,
-        Fault = 2,
-        Cancelled = 3,
-        Yielded = 4,
-    }
 }
 
 #[cfg(any(
@@ -228,9 +266,7 @@ pub mod timer_periodic {
 #[cfg(any(feature = "semaphore", feature = "vector"))]
 pub mod internal {
     pub mod types {
-        pub const HEW_TRAP_INDEX_OUT_OF_BOUNDS: i32 = 205;
-        pub const HEW_TRAP_HEAP_EXCEEDED: i32 = 200;
-        pub const HEW_TRAP_USER_PANIC: i32 = 1;
+        pub use crate::failure_kinds::*;
     }
 }
 #[cfg(feature = "vector")]
@@ -266,4 +302,10 @@ pub mod tracing {
     }
 
     pub fn record_substrate_event(_: u64, _: i32, _: i32) {}
+}
+
+// Reading the observe tier is outside the runtime-handle ownership contract.
+#[cfg(feature = "runtime_loom")]
+pub mod observe {
+    pub fn configure_from_env() {}
 }

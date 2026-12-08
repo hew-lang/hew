@@ -128,16 +128,13 @@ unsafe extern "C" fn periodic_timer_cb(data: *mut c_void) {
         unregister_timer(ctx.actor, ctx_addr);
         return;
     }
-    let mut next_fire_ns = ctx
-        .next_fire_ns
-        .load(Ordering::SeqCst)
-        .saturating_add(ctx.interval_ns);
+    // The first slot after the cursor. A slot the cursor has reached is missed,
+    // even one exactly at it.
+    let fired_ns = ctx.next_fire_ns.load(Ordering::SeqCst);
     // SAFETY: ctx owns a live wheel for the lifetime of the periodic timer.
     let cursor_ns = unsafe { crate::timer_wheel::timer_wheel_cursor(ctx.wheel) }.saturated_nanos();
-    if next_fire_ns < cursor_ns {
-        let skipped_slots = cursor_ns.saturating_sub(next_fire_ns) / ctx.interval_ns + 1;
-        next_fire_ns = next_fire_ns.saturating_add(ctx.interval_ns.saturating_mul(skipped_slots));
-    }
+    let slots = cursor_ns.saturating_sub(fired_ns) / ctx.interval_ns + 1;
+    let next_fire_ns = fired_ns.saturating_add(ctx.interval_ns.saturating_mul(slots));
     ctx.next_fire_ns.store(next_fire_ns, Ordering::SeqCst);
 
     // Hand a fresh strong reference to the wheel for the next one-shot.

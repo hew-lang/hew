@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-ending-closed-to-outside"
+intent = "A stopping supervisor's tree refuses calls from outside it at once, while a member's stop hook still reaches a sibling that stops later."
+source = "cases/supervisor-ending-closed-to-outside.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2, 8]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "front hook: store answers 7\nstop store\nmain, outside the tree: Dead\n"
+exit = 0

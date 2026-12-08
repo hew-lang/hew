@@ -4,6 +4,7 @@ intent = "A comment or nested f-string inside an interpolation keeps its own bra
 source = "cases/interpolation-comments.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "1\n1 2\n} [1]\na } b 1 }} }\n"

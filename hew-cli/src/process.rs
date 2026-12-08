@@ -130,11 +130,15 @@ impl BoundedChild {
     /// platform and return it together with any cleanup resources.
     #[cfg(all(unix, test))]
     pub(crate) fn spawn(command: &mut Command) -> Result<Self, String> {
-        Self::spawn_with_group(command, true)
+        Self::spawn_with_group(command, true, false)
     }
 
     #[cfg(unix)]
-    fn spawn_with_group(command: &mut Command, isolated_group: bool) -> Result<Self, String> {
+    fn spawn_with_group(
+        command: &mut Command,
+        isolated_group: bool,
+        block_sigquit_across_exec: bool,
+    ) -> Result<Self, String> {
         use std::os::unix::process::CommandExt;
 
         // The child dies with this process where the platform can arrange it,
@@ -160,6 +164,23 @@ impl BoundedChild {
                     } else {
                         Err(std::io::Error::last_os_error())
                     }
+                });
+            }
+        }
+
+        if block_sigquit_across_exec {
+            // SAFETY: `pre_exec` runs in the forked child before `exec` and
+            // calls only async-signal-safe functions. Blocking `SIGQUIT` across
+            // `exec` keeps a short-timeout report request pending until
+            // `hew-runtime` installs its handler and unblocks it, rather than
+            // terminating the child with `SIG_DFL` during startup.
+            unsafe {
+                command.pre_exec(|| {
+                    let mut set: libc::sigset_t = std::mem::zeroed();
+                    libc::sigemptyset(&raw mut set);
+                    libc::sigaddset(&raw mut set, libc::SIGQUIT);
+                    libc::sigprocmask(libc::SIG_BLOCK, &raw const set, std::ptr::null_mut());
+                    Ok(())
                 });
             }
         }
@@ -863,7 +884,7 @@ fn run_interactive(
         // other group would hear no request this runner does not pass on.
         let inherit_group = inherit_group && in_terminal_foreground();
         let signals = crate::signal::RunSignals::install()?;
-        let mut child = spawn_test_child(command, inherit_group, false)?;
+        let mut child = spawn_test_child(command, inherit_group, report.is_some())?;
         child.wait_for_run(timeout, report, &signals)
     }
     #[cfg(windows)]
@@ -1238,8 +1259,7 @@ fn spawn_test_child(
 ) -> Result<BoundedChild, String> {
     #[cfg(unix)]
     {
-        let _ = reportable;
-        BoundedChild::spawn_with_group(command, !inherit_group)
+        BoundedChild::spawn_with_group(command, !inherit_group, reportable)
     }
     #[cfg(windows)]
     {
@@ -2006,6 +2026,38 @@ mod tests {
         .expect("captured run");
         let BinaryRunOutcome::Timeout { stderr, .. } = outcome else {
             panic!("an exit after the report request is still a timeout: {outcome:?}");
+        };
+        assert!(
+            stderr.contains("hew: held open by 1 actor\n"),
+            "report missing from {stderr:?}"
+        );
+    }
+
+    #[test]
+    fn a_reportable_spawn_blocks_sigquit_across_exec_until_the_child_answers() {
+        const TEST: &str = "process::tests::\
+            a_reportable_spawn_blocks_sigquit_across_exec_until_the_child_answers";
+        if std::env::var_os("HEW_REPORT_FIXTURE").is_some() {
+            report_fixture();
+        }
+        // Unlike `report_fixture_command`, do not mask SIGQUIT in the test
+        // command itself; `capture_command` with a report grace must mask it
+        // across `exec` so an immediate timeout stays pending for `report_fixture`.
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", TEST, "--nocapture"])
+            .env("HEW_REPORT_FIXTURE", "1")
+            .env("HEW_REPORT_FIXTURE_EXIT", "1");
+        let outcome = capture_command(
+            &mut command,
+            Duration::ZERO,
+            false,
+            false,
+            Some(Duration::from_mins(1)),
+        )
+        .expect("captured run");
+        let BinaryRunOutcome::Timeout { stderr, .. } = outcome else {
+            panic!("expected timeout carrying report: {outcome:?}");
         };
         assert!(
             stderr.contains("hew: held open by 1 actor\n"),

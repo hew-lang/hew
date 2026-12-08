@@ -1,0 +1,14 @@
+import std.concurrency.lifecycle.{Lifecycle};
+import std.machine.watch;
+
+fn main() {
+    let initial: Lifecycle<i64> = .Created;
+    let (owner, feed) = watch.observe(initial, capacity: 4, subscribers: 1).expect("observe");
+    var lifecycle = owner;
+    let updates = feed.subscribe().expect("subscribe");
+    shutdown();
+    let _ = lifecycle.step(.Initialise);
+    println(updates.recv().expect("transition").expect("open feed").state.state_name());
+    lifecycle.close();
+    assert(updates.recv().expect("closed feed").is_none());
+}

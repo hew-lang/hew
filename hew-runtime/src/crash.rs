@@ -188,44 +188,48 @@ pub(crate) fn describe_current_actor(record: &mut FailureRecord) {
     describe_actor(record, id, msg_type, dispatch);
     record.actor.spawn_serial = serial;
     record.worker_id = crate::observe::current_worker_id();
-    #[cfg(not(target_arch = "wasm32"))]
     if !supervisor.is_null() {
         copy_name(
             &mut record.supervisor,
             &crate::supervisor::role_path(supervisor.cast(), child_index),
         );
-        note_incarnation(record, supervisor as usize, child_index);
+        note_incarnation(
+            record,
+            crate::supervisor::supervisor_identity(supervisor.cast()),
+            child_index,
+        );
     }
-    #[cfg(target_arch = "wasm32")]
-    let _ = (supervisor, child_index);
 }
 
 /// Fill the actor identity of `record` from its id and dispatch registration.
 fn describe_actor(record: &mut FailureRecord, id: u64, msg_type: i32, dispatch: usize) {
-    use crate::profiler::actor_registry;
-
     record.actor.id = id;
     record.actor.msg_type = msg_type;
     copy_name(
         &mut record.actor.actor_type,
-        &actor_registry::lookup_dispatch_type_by_ptr_owned(dispatch),
+        &crate::actor_names::type_name(dispatch),
     );
-    if let Some(handler) = actor_registry::handler_name_by_ptr(dispatch, msg_type) {
+    if let Some(handler) = crate::actor_names::handler_name(dispatch, msg_type) {
         copy_name(&mut record.actor.handler, &handler);
     }
 }
 
-/// The last incarnation seen failing in each supervisor child slot.
-/// `(supervisor, child index)` to `(actor id, spawn serial)`.
-#[cfg(not(target_arch = "wasm32"))]
-type Incarnations = Vec<((usize, i32), (u64, u64))>;
-#[cfg(not(target_arch = "wasm32"))]
+/// The last incarnation seen failing in each supervisor child slot, keyed by
+/// the supervisor's identity, which a later supervisor at the same address
+/// does not take. `(supervisor, child index)` to `(actor id, spawn serial)`.
+type Incarnations = Vec<(
+    (crate::lifetime::local_handles::HewLocalPidId, i32),
+    (u64, u64),
+)>;
 static INCARNATIONS: PoisonSafe<Incarnations> = PoisonSafe::new(Vec::new());
 
 /// Link a failing actor to the incarnation its supervisor slot held before,
 /// then remember it as that slot's latest.
-#[cfg(not(target_arch = "wasm32"))]
-fn note_incarnation(record: &mut FailureRecord, supervisor: usize, child_index: i32) {
+fn note_incarnation(
+    record: &mut FailureRecord,
+    supervisor: crate::lifetime::local_handles::HewLocalPidId,
+    child_index: i32,
+) {
     let slot = (supervisor, child_index);
     let current = (record.actor.id, record.actor.spawn_serial);
     INCARNATIONS.access(|incarnations| {
@@ -597,7 +601,10 @@ mod tests {
 
     #[test]
     fn a_restarted_slot_links_its_successor_to_the_crashed_incarnation() {
-        let slot = (0x5000_usize, 3);
+        let slot = (
+            crate::lifetime::local_handles::HewLocalPidId::from_usize(0x5000),
+            3,
+        );
         let mut first = crash(10, 202);
         first.actor.spawn_serial = 100;
         note_incarnation(&mut first, slot.0, slot.1);
@@ -618,6 +625,13 @@ mod tests {
             ),
             (10, 100)
         );
+
+        // The same slot of another supervisor starts its own lineage.
+        let mut stranger = crash(12, 202);
+        stranger.actor.spawn_serial = 102;
+        let other = crate::lifetime::local_handles::HewLocalPidId::from_usize(0x5001);
+        note_incarnation(&mut stranger, other, slot.1);
+        assert_eq!(stranger.actor.previous_id, 0);
 
         // The ring still holds the predecessor's record after the restart.
         let log = PoisonSafe::new(VecDeque::new());

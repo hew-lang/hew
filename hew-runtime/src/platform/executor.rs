@@ -2,7 +2,7 @@
 
 use super::imp;
 use crate::activation::SchedulerQueueEntry;
-use crate::lifetime::local_handles::{LocalHandles, SupervisorTeardownLease};
+use crate::lifetime::local_handles::LocalHandles;
 use crate::metrics::MetricsState;
 use crate::monitor::MonitorState;
 use crate::runtime_id::RuntimeId;
@@ -14,9 +14,6 @@ use std::sync::MutexGuard;
 /// On native targets this wraps `*const RuntimeInner` (`#[repr(transparent)]`);
 /// on `wasm32` it is zero-sized because only a single cooperative runtime exists.
 pub(crate) type RuntimeHandle = imp::executor::RuntimeHandle;
-
-/// Guard keeping a borrowed runtime entered on the current thread on native targets.
-pub(crate) type RuntimeContextGuard = imp::executor::RuntimeContextGuard;
 
 /// Guard keeping external work from racing teardown publication fences.
 pub(crate) type ExternalIngressPermit = imp::executor::ExternalIngressPermit;
@@ -119,12 +116,6 @@ pub(crate) fn send_abandoned_by_shutdown() -> bool {
     imp::executor::send_abandoned_by_shutdown()
 }
 
-/// Return whether supervisor teardown observed an external shutdown request.
-#[inline]
-pub(crate) fn shutdown_requested() -> bool {
-    imp::executor::shutdown_requested()
-}
-
 /// Return whether actor progress remains possible during teardown quiescence.
 #[inline]
 pub(crate) fn actor_progress_available() -> bool {
@@ -149,40 +140,25 @@ pub(crate) fn local_route_slot() -> u16 {
     imp::executor::local_route_slot()
 }
 
-/// Free a batch of retired actors via a tracked background teardown thread on
-/// native targets or the cooperative driver on `wasm32`.
+/// Close admission of outside work at the start of the program's stop
+/// order (D625).
 #[inline]
-pub(crate) fn defer_actor_free(actors: Vec<*mut crate::actor::HewActor>) {
-    imp::executor::defer_actor_free(actors);
+pub(crate) fn close_stop_admission() {
+    imp::executor::close_stop_admission();
 }
 
-/// Defer freeing a single self-stopping actor to a background teardown thread on
-/// native targets or the cooperative driver on `wasm32`.
+/// Whether nothing in the runtime can still run, so the stop order may
+/// confirm that it is over.
 #[inline]
-pub(crate) fn defer_single_actor_free(actor: *mut crate::actor::HewActor) -> std::ffi::c_int {
-    imp::executor::defer_single_actor_free(actor)
+pub(crate) fn program_quiet() -> bool {
+    imp::executor::program_quiet()
 }
 
-/// Enter a handle's runtime on the current thread on native targets.
-///
-/// # Safety
-/// On native targets, `runtime` must name a live runtime for the lifetime of the
-/// returned guard.
+/// A count that moves whenever the program does: parked work whose stamp is
+/// current has already looked since the last move.
 #[inline]
-pub(crate) unsafe fn enter_runtime(runtime: RuntimeHandle) -> RuntimeContextGuard {
-    // SAFETY: forwarded from caller contract.
-    unsafe { runtime.enter() }
-}
-
-/// Forward a supervisor stop request either onto the cooperative driver or a
-/// tracked teardown thread.
-#[inline]
-pub(crate) fn schedule_deferred_supervisor_stop(
-    sup: *mut crate::supervisor::HewSupervisor,
-    teardown: SupervisorTeardownLease,
-    work: impl FnOnce(*mut crate::supervisor::HewSupervisor, SupervisorTeardownLease) + Send + 'static,
-) -> bool {
-    imp::executor::schedule_deferred_supervisor_stop(sup, teardown, work)
+pub(crate) fn progress_stamp() -> u64 {
+    imp::executor::progress_stamp()
 }
 
 /// Ensure the background output drainer thread is started when under a native runtime.

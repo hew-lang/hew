@@ -1509,6 +1509,13 @@ impl HewActor {
         self.native.as_ref().map(|native| &native.completion)
     }
 
+    /// Whether this is a `#[background]` actor: its turns, waits and timers
+    /// are not the program's work (HEW-SPEC-2026 §5.9.1).
+    #[inline]
+    pub(crate) fn is_background(&self) -> bool {
+        self.native.as_ref().is_some_and(|native| native.background)
+    }
+
     /// The place this incarnation's spawn took in the process: the serial half
     /// of `id`, never issued twice.
     #[inline]

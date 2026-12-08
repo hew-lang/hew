@@ -175,7 +175,7 @@ grep -q "#define LANGUAGE_VERSION $TREE_SITTER_HEW_LANGUAGE_ABI" "$GRAMMAR_DIR/s
 mkdir -p "$ARTIFACT_DIR"
 case "$(uname -s)" in
 Darwin) cc -dynamiclib -fPIC "$GRAMMAR_DIR/src/parser.c" -o "$OUT" ;;
-Linux) cc -shared -fPIC "$GRAMMAR_DIR/src/parser.c" -o "$OUT" ;;
+Linux | FreeBSD) cc -shared -fPIC "$GRAMMAR_DIR/src/parser.c" -o "$OUT" ;;
 *)
     echo "error: unsupported platform for custom ast-grep grammar: $(uname -s)" >&2
     exit 1

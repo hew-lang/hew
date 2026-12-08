@@ -1,12 +1,12 @@
 [[case]]
 id = "wait-cycle-reply-chain-driver"
-intent = "On the deterministic driver a reply chain whose tail calls back into the waiting head runs to its end without a wait-cycle fault."
+intent = "On the deterministic driver, a reply chain whose tail calls back into the waiting head runs to its end without a wait-cycle fault, in a schedule that runs some call back before the middle resumes."
 source = "cases/wait-cycle-reply-chain.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-
-[case.env]
-HEW_DETERMINISTIC = "schedule=fifo"
+argv = ["require-overtake"]
+engines = ["driver", "vm"]
+deterministic = "schedule=random,seed=1"
 
 [case.expected]
 stdout = "1400 from the chain, 200 call backs\n"

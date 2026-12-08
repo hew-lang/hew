@@ -1,0 +1,18 @@
+actor Spin {
+    receive fn turn() {
+        var count = 0;
+        loop {
+            count = (count + 1) % 1000003;
+            if count < 0 { break; }
+        }
+        println("never");
+    }
+    #[on(stop)]
+    fn stopped() { println("hook"); }
+}
+
+fn main() {
+    let spin = spawn Spin;
+    let _ = mailbox(spin).turn();
+    shutdown(within: 20ms);
+}

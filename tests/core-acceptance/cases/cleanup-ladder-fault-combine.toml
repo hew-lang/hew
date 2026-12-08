@@ -4,6 +4,7 @@ intent = "A faulting ask releases two owners newest first and reports the failin
 source = "cases/cleanup-ladder-fault-combine.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "closed right\nclosed left\n"

@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-feed-delivers-its-next-transition-after-close"
+intent = "An observed machine feed stays open until its owner closes it."
+source = "cases/program-end-feed-delivers-its-next-transition-after-close.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "Initialising\n"
+exit = 0
+reports = ""

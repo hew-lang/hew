@@ -4,6 +4,7 @@ intent = "A helper that takes a `ScopeFailure` by its written type matches both 
 source = "cases/scope-failure-helper-match.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "deadline\nfault boom\n"

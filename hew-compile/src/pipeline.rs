@@ -690,10 +690,10 @@ fn run_admitted_document_frontend(
     if let Some(companion) = companion {
         // First, as an import written at the top of the file: the test file's
         // own declarations (a trait impl) resolve against it.
-        state
-            .program
-            .items
-            .insert(0, file_import(companion.display().to_string()));
+        state.program.items.insert(
+            0,
+            file_import(companion_import_path(Path::new(input), companion)),
+        );
     }
 
     let parse_diagnostics = parse_failed.then(|| state.diagnostics.clone());
@@ -914,4 +914,41 @@ pub fn check_file_with_state(
         source: state.source.to_string(),
     };
     Ok((output, state))
+}
+
+/// Normalize a synthetic companion import path into a POSIX-style relative or
+/// non-verbatim path so canonicalized Windows paths (`\\?\P:\...`) never
+/// trigger `E_IMPORT_PATH_SEPARATOR` during file-import resolution.
+pub(crate) fn companion_import_path(source_file: &Path, companion: &Path) -> String {
+    let normalize = |path: &Path| crate::diagnostics::display_path(path).replace('\\', "/");
+    let companion_norm = normalize(companion);
+
+    let strip_dir_prefix = |dir: &Path| -> Option<String> {
+        let mut prefix = normalize(dir);
+        if prefix.is_empty() || prefix == "." {
+            return None;
+        }
+        if !prefix.ends_with('/') {
+            prefix.push('/');
+        }
+        companion_norm.strip_prefix(&prefix).map(str::to_string)
+    };
+
+    if let Some(source_dir) = source_file.parent() {
+        let source_dir = if source_dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            source_dir
+        };
+        if let Some(relative) = strip_dir_prefix(source_dir) {
+            return relative;
+        }
+        if let Ok(canonical_dir) = source_dir.canonicalize() {
+            if let Some(relative) = strip_dir_prefix(&canonical_dir) {
+                return relative;
+            }
+        }
+    }
+
+    companion_norm
 }

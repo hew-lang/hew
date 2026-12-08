@@ -4036,30 +4036,16 @@ mod tests {
 
     #[test]
     fn reconnect_refreshes_warm_failure_detector() {
-        const CHILD: &str = "HEW_CLUSTER_WARM_RECONNECT_CHILD";
-        if std::env::var_os(CHILD).is_none() {
-            // Simulated time is process-wide. Isolate it from other libtest
-            // cases instead of changing their clocks during this regression.
-            let output =
-                std::process::Command::new(std::env::current_exe().expect("runtime test binary"))
-                    .args([
-                        "cluster::tests::reconnect_refreshes_warm_failure_detector",
-                        "--exact",
-                        "--nocapture",
-                        "--test-threads=1",
-                    ])
-                    .env(CHILD, "1")
-                    .output()
-                    .expect("isolated warm reconnect test");
-            assert!(
-                output.status.success(),
-                "warm reconnect failed:\n{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            return;
-        }
+        // Simulated time is process-wide. Isolate it from other libtest cases
+        // instead of changing their clocks during this regression.
+        crate::run_in_isolated_test_process(
+            "cluster::tests::reconnect_refreshes_warm_failure_detector",
+            "HEW_CLUSTER_WARM_RECONNECT_CHILD",
+            reconnect_after_a_warm_detector,
+        );
+    }
 
+    fn reconnect_after_a_warm_detector() {
         crate::deterministic::hew_simtime_enable(1_000);
         let cluster = HewCluster::new(make_config(1));
         cluster.upsert_member(2, MEMBER_ALIVE, 1, b"10.0.0.1:9000");

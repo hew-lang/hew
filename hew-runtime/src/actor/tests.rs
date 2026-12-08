@@ -412,9 +412,9 @@ unsafe extern "C-unwind" fn stop_probe_dispatch(
 /// `hew_actor_stop` discarded that `bool` (`let _ = ...`). Under memory
 /// pressure a Running actor therefore never observed its own stop. Latching
 /// an atomic bool has no such window, and this test proves it by poisoning
-/// the mailbox allocator across the whole `hew_actor_stop` call.
+/// the mailbox allocator across the whole `hew_actor_terminate` call.
 #[test]
-fn stop_of_running_actor_is_observed_even_when_node_allocation_fails() {
+fn terminate_of_running_actor_is_observed_even_when_node_allocation_fails() {
     let _guard = crate::runtime_test_guard();
     let _scheduler = NativeSchedulerGuard::new();
 
@@ -452,15 +452,15 @@ fn stop_of_running_actor_is_observed_even_when_node_allocation_fails() {
 
     // Poison the allocator for the whole stop. `fail_mailbox_alloc_on_nth`
     // is thread-local and arms the NEXT allocation on THIS thread, which is
-    // the thread `hew_actor_stop` runs on.
+    // the thread `hew_actor_terminate` runs on.
     let alloc_trap = mailbox::fail_mailbox_alloc_on_nth(0);
     // SAFETY: actor is live and Running.
-    unsafe { hew_actor_stop(actor) };
-    // Still armed => `hew_actor_stop` allocated nothing at all. The old
+    unsafe { hew_actor_terminate(actor) };
+    // Still armed => `hew_actor_terminate` allocated nothing at all. The old
     // sentinel path would have consumed this and then dropped the request.
     assert!(
         mailbox::mailbox_alloc_failure_still_armed(),
-        "hew_actor_stop must not allocate; the injected failure must survive it"
+        "hew_actor_terminate must not allocate; the injected failure must survive it"
     );
     drop(alloc_trap);
 
@@ -1229,8 +1229,7 @@ unsafe extern "C-unwind" fn drain_trap_on_stop_dispatch(
 ) -> *mut c_void {
     DRAIN_TRAP_ON_STOP_STARTED.store(true, Ordering::Release);
     // Hold in Running until the test's release thread observes that
-    // drain_actors has called hew_actor_stop (the shutdown system message is
-    // queued). This prevents the dispatch from finishing before the stop is
+    // drain_actors has requested the stop. This prevents the dispatch from finishing before the stop is
     // requested, which would let the actor transition Running→Idle→Stopped
     // instead of crashing mid-drain and yield Drained rather than
     // Incomplete{crashed}.
@@ -5234,7 +5233,7 @@ fn logical_fault_allocation_does_not_publish_an_actor_crash() {
 }
 
 #[test]
-fn stop_queued_continuation_latches_cancellation() {
+fn terminate_queued_continuation_latches_cancellation() {
     let (actor, mailbox) = make_stop_test_actor(HewActorState::Runnable);
     // SAFETY: this fixture owns both allocations. The parked pointer is
     // only a presence marker; no scheduler runs or dereferences it.
@@ -5246,7 +5245,7 @@ fn stop_queued_continuation_latches_cancellation() {
             crate::internal::types::ContTag::Parked as i32,
             Ordering::Release,
         );
-        hew_actor_stop(actor);
+        hew_actor_terminate(actor);
         assert!(mailbox::mailbox_stop_requested(mailbox));
         assert_eq!(
             (*actor).actor_state.load(Ordering::Acquire),
@@ -5798,17 +5797,17 @@ fn close_then_stop_runnable_actor_requests_no_shutdown() {
 }
 
 #[test]
-fn stop_running_actor_latches_the_stop_flag_without_enqueueing() {
+fn terminate_running_actor_latches_the_stop_flag_without_enqueueing() {
     let (actor, mailbox) = make_stop_test_actor(HewActorState::Running);
 
     // SAFETY: actor/mailbox pointers are valid for the duration of the test.
     unsafe {
-        hew_actor_stop(actor);
+        hew_actor_terminate(actor);
         assert!(
             mailbox::mailbox_stop_requested(mailbox),
             "stopping a Running actor must latch the out-of-band stop flag"
         );
-        hew_actor_stop(actor);
+        hew_actor_terminate(actor);
         assert!(
             mailbox::mailbox_stop_requested(mailbox),
             "the latch is idempotent — a repeated stop leaves it set"
@@ -5824,7 +5823,7 @@ fn stop_running_actor_latches_the_stop_flag_without_enqueueing() {
 }
 
 #[test]
-fn close_then_stop_running_actor_latches_the_stop_flag() {
+fn close_then_terminate_running_actor_latches_the_stop_flag() {
     let (actor, mailbox) = make_stop_test_actor(HewActorState::Running);
 
     // SAFETY: actor/mailbox pointers are valid for the duration of the test.
@@ -5840,13 +5839,13 @@ fn close_then_stop_running_actor_latches_the_stop_flag() {
             "close must mark the mailbox closed before stop is requested"
         );
 
-        hew_actor_stop(actor);
+        hew_actor_terminate(actor);
         assert!(
             mailbox::mailbox_stop_requested(mailbox),
             "stop after close must still latch the stop for a running actor"
         );
 
-        hew_actor_stop(actor);
+        hew_actor_terminate(actor);
         assert!(
             mailbox::mailbox_stop_requested(mailbox),
             "repeated stop after close is idempotent"
@@ -5937,10 +5936,11 @@ fn terminate_long_does_not_spin() {
 }
 
 #[test]
-fn free_current_actor_from_dispatch_is_deferred() {
+fn free_current_actor_from_dispatch_hands_it_to_its_end() {
     let _guard = crate::runtime_test_guard();
-    // SAFETY: this test fully owns the spawned actor and only mutates its
-    // fields while no other runtime threads can access it.
+    let _scheduler = NativeSchedulerGuard::new();
+    // SAFETY: this test fully owns the spawned actor and drives its end on
+    // this thread.
     unsafe {
         let actor = hew_actor_spawn(ptr::null_mut(), 0, Some(noop_dispatch));
         let actor_id = actor_id_of(actor);
@@ -5949,86 +5949,76 @@ fn free_current_actor_from_dispatch_is_deferred() {
             .actor_state
             .store(HewActorState::Stopping as i32, Ordering::Release);
 
-        let _ctx = TestExecutionContext::install(HewExecutionContext {
+        let ctx = TestExecutionContext::install(HewExecutionContext {
             actor,
             actor_id: (*actor).id,
             ..HewExecutionContext::default()
         });
-        let rc = hew_actor_free(actor);
-        // Logical proof that the current-thread free DEFERRED instead of
-        // tearing the actor down synchronously: the actor must still be live
-        // the instant free returns. The real teardown runs on a background
-        // thread that waits for the actor to reach a terminal state, which
-        // this test publishes only after reading liveness.
-        let live_immediately_after = live_actors::is_actor_live_with_id(actor_id, actor);
+        // The actor cannot wait for its own end: the free returns at once and
+        // leaves the actor live for the turn still running.
+        assert_eq!(hew_actor_free(actor), 0);
+        assert!(live_actors::is_actor_live_with_id(actor_id, actor));
+        drop(ctx);
+
+        // Its end retires it, and the runtime frees it.
         (*actor)
             .actor_state
             .store(HewActorState::Stopped as i32, Ordering::Release);
-
-        assert_eq!(
-            rc, 0,
-            "current-thread frees should defer instead of timing out"
-        );
-        assert!(
-            live_immediately_after,
-            "current-thread free should defer: the actor must still be live the instant free returns, with teardown deferred to a background thread"
-        );
-        // The actor is freed asynchronously after dispatch unwinds.
-        wait_until(|| !live_actors::is_actor_live_with_id(actor_id, actor));
+        crate::actor::call_terminate_fn(actor);
+        assert!(!live_actors::is_actor_live_with_id(actor_id, actor));
     }
 }
 
 #[test]
-fn cleanup_all_actors_waits_for_deferred_free_threads() {
+fn released_raw_actor_that_crashes_is_freed_by_its_crash() {
     let _guard = crate::runtime_test_guard();
     let _scheduler = NativeSchedulerGuard::new();
-
-    // SAFETY: this test owns the actor and coordinates all concurrent access.
+    // SAFETY: this test fully owns the spawned actor until it hands it back.
     unsafe {
         let actor = hew_actor_spawn(ptr::null_mut(), 0, Some(noop_dispatch));
         let actor_id = actor_id_of(actor);
         assert!(!actor.is_null());
+        // Handed back while its stop runs; the stop ends in a crash instead.
+        crate::actor::release_after_end(actor);
+        assert!(live_actors::is_actor_live_with_id(actor_id, actor));
+        hew_actor_trap(actor, 9);
+        assert!(!live_actors::is_actor_live_with_id(actor_id, actor));
+    }
+}
 
+static SELF_FREE_FROM_TERMINATE_RC: AtomicI32 = AtomicI32::new(i32::MIN);
+
+unsafe extern "C-unwind" fn terminate_frees_itself(_state: *mut c_void) {
+    // SAFETY: the terminate callback runs as its own actor.
+    let rc = unsafe { hew_actor_free(hew_actor_self()) };
+    SELF_FREE_FROM_TERMINATE_RC.store(rc, Ordering::SeqCst);
+}
+
+#[test]
+fn free_current_actor_from_terminate_frees_it_when_terminate_returns() {
+    let _guard = crate::runtime_test_guard();
+    let _scheduler = NativeSchedulerGuard::new();
+    // SAFETY: this test fully owns the spawned actor and runs its terminate
+    // on this thread.
+    unsafe {
+        let mut state = 0_u64;
+        let actor = hew_actor_spawn(
+            (&raw mut state).cast(),
+            std::mem::size_of::<u64>(),
+            Some(noop_dispatch),
+        );
+        let actor_id = actor_id_of(actor);
+        assert!(!actor.is_null());
+        (*actor).terminate_fn = Some(terminate_frees_itself);
         (*actor)
             .actor_state
             .store(HewActorState::Stopped as i32, Ordering::Release);
-        (*actor).terminate_called.store(true, Ordering::Release);
-        (*actor).terminate_finished.store(false, Ordering::Release);
 
-        let _ctx = TestExecutionContext::install(HewExecutionContext {
-            actor,
-            actor_id: (*actor).id,
-            ..HewExecutionContext::default()
-        });
-        assert_eq!(hew_actor_free(actor), 0, "self-free should defer");
-
-        let cleanup_started = std::sync::Arc::new(std::sync::Barrier::new(2));
-        let cleanup_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let started = cleanup_started.clone();
-        let done = cleanup_done.clone();
-
-        let cleanup = std::thread::spawn(move || {
-            started.wait();
-            // SAFETY: the test synchronizes access and no scheduler work is active.
-            cleanup_all_actors();
-            done.store(true, Ordering::Release);
-        });
-
-        cleanup_started.wait();
-        // Cleanup takes the deferred handle before joining it, and the join
-        // cannot finish while terminate is still running.
-        wait_until(|| live_actors::deferred_teardown_thread_count() == 0);
-        assert!(
-            !cleanup_done.load(Ordering::Acquire),
-            "cleanup_all_actors must wait for deferred self-free threads"
-        );
-
-        (*actor).terminate_finished.store(true, Ordering::Release);
-        cleanup.join().unwrap();
-        assert!(
-            !live_actors::is_actor_live_with_id(actor_id, actor),
-            "deferred free should finish before cleanup returns"
-        );
+        // Terminate frees its own actor: that free cannot wait for terminate,
+        // so the runtime frees the actor once terminate returns.
+        crate::actor::call_terminate_fn(actor);
+        assert_eq!(SELF_FREE_FROM_TERMINATE_RC.load(Ordering::SeqCst), 0);
+        assert!(!live_actors::is_actor_live_with_id(actor_id, actor));
     }
 }
 
@@ -6192,15 +6182,11 @@ fn drain_actors_crashed_during_drain_reports_crashed() {
     // Trap-on-stop actor should begin running before drain starts.
     wait_until(|| DRAIN_TRAP_ON_STOP_STARTED.load(Ordering::Acquire));
 
-    // Release the dispatch spin only once drain_actors has actually called
-    // hew_actor_stop AND the out-of-band stop has been latched on the
-    // mailbox. `hew_actor_stop` stores that flag with Release ordering as
-    // its last act on the Running branch, so observing it means the next
-    // loop-top check will take the stop and the actor goes Running→Crashed
-    // (the trap fires on stop) rather than Running→Idle→Stopped. Waiting on
-    // this real condition removes the timing bet: under load a fixed sleep
-    // could elapse before drain reached stop, releasing the dispatch while
-    // the actor was still Idle-bound and yielding Drained.
+    // Release the dispatch spin only once drain_actors has requested the
+    // stop, which closes the actor's admission first. The actor then faults
+    // inside its still-running turn rather than finishing it, so the drain
+    // finds it Crashed. Waiting on this real condition removes the timing bet
+    // a fixed sleep would make.
     //
     // SAFETY: the actor and its mailbox outlive the joined release thread.
     let mailbox_addr = unsafe { (*actor).mailbox } as usize;
@@ -6208,7 +6194,7 @@ fn drain_actors_crashed_during_drain_reports_crashed() {
         let mb = mailbox_addr as *mut HewMailbox;
         // SAFETY: `mb` is the live actor's mailbox; it stays valid until
         // the test joins this thread and frees the actor below.
-        while !unsafe { mailbox::mailbox_stop_requested(mb) } {
+        while !unsafe { mailbox::mailbox_is_closed(mb) } {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         DRAIN_TRAP_ON_STOP_RELEASE.store(true, Ordering::Release);
@@ -6849,6 +6835,47 @@ fn terminate_fires_on_normal_stop_and_not_on_crash() {
 }
 
 #[test]
+fn a_turn_that_ends_as_termination_closes_admission_runs_no_stop_hook() {
+    let _guard = crate::runtime_test_guard();
+    TERMINATE_CALL_COUNT.store(0, Ordering::SeqCst);
+    let src = crate::mem::buf_try_alloc(8);
+    assert!(!src.is_null());
+    // SAFETY: spawn deep-copies the 8 bytes.
+    let actor = unsafe { hew_actor_spawn(src, 8, Some(noop_dispatch)) };
+    assert!(!actor.is_null());
+    // SAFETY: spawn copied the bytes; release the source.
+    unsafe { crate::mem::buf_free(src) };
+    // SAFETY: the actor is live and idle.
+    unsafe { hew_actor_set_terminate(actor, counting_terminate_callback) };
+    let raw = actor as usize;
+    // A worker's turn ends inside the request: it finds admission closed and
+    // nothing queued, and ends the actor itself.
+    super::send::TERMINATE_ADMISSION_CLOSED_HOOK.set(Some(Box::new(move || {
+        let actor = raw as *mut HewActor;
+        // SAFETY: the test keeps the actor live through the request.
+        unsafe { &*actor }
+            .actor_state
+            .store(HewActorState::Runnable as i32, Ordering::Release);
+        crate::activation::activate_actor_for_test(actor);
+    })));
+    // SAFETY: the actor is live for the request.
+    unsafe { hew_actor_terminate(actor) };
+    assert_eq!(
+        // SAFETY: the actor stays live until the free below.
+        unsafe { &*actor }.actor_state.load(Ordering::Acquire),
+        HewActorState::Stopped as i32,
+        "the turn ended the actor"
+    );
+    assert_eq!(
+        TERMINATE_CALL_COUNT.load(Ordering::SeqCst),
+        0,
+        "termination never runs the stop hook, whichever thread ends the actor"
+    );
+    // SAFETY: the actor is stopped and owned here.
+    assert_eq!(unsafe { hew_actor_free(actor) }, 0);
+}
+
+#[test]
 fn free_actor_resources_times_out_on_hanging_terminate() {
     let _guard = crate::runtime_test_guard();
     // Simulate an actor whose terminate_called is true but
@@ -6902,54 +6929,6 @@ fn free_actor_resources_times_out_on_hanging_terminate() {
         free_actor_resources(actor);
     }
     assert_eq!(STATE_DROP_AUTHORITY_COUNT.load(Ordering::SeqCst), 1);
-}
-
-#[test]
-fn free_current_actor_from_terminate_is_deferred() {
-    let _guard = crate::runtime_test_guard();
-    // SAFETY: this test fully owns the spawned actor and simulates the
-    // terminate callback state on the current thread.
-    unsafe {
-        let actor = hew_actor_spawn(ptr::null_mut(), 0, Some(noop_dispatch));
-        let actor_id = actor_id_of(actor);
-        assert!(!actor.is_null());
-        let a = &*actor;
-        a.actor_state
-            .store(HewActorState::Stopped as i32, Ordering::Release);
-        a.terminate_called.store(true, Ordering::Release);
-        a.terminate_finished.store(false, Ordering::Release);
-
-        let _ctx = TestExecutionContext::install(HewExecutionContext {
-            actor,
-            actor_id: (*actor).id,
-            ..HewExecutionContext::default()
-        });
-
-        // Terminate is still running on this thread, so a free that waited
-        // for it here could never return. A deferred free hands the actor to
-        // a background teardown thread and returns. That thread may untrack
-        // the actor at once, so liveness says nothing about deferral; the
-        // registered handle does, and only a drain removes it. The handles
-        // live on the runtime the guard installed for this test, under the
-        // scheduler test lock, so no other test's teardown can move the count.
-        let pending_before = live_actors::deferred_teardown_thread_count();
-        let rc = hew_actor_free(actor);
-        let pending_after = live_actors::deferred_teardown_thread_count();
-
-        a.terminate_finished.store(true, Ordering::Release);
-        live_actors::drain_deferred_teardown_threads();
-
-        assert_eq!(rc, 0, "reentrant terminate frees should still succeed");
-        assert_eq!(
-            pending_after,
-            pending_before + 1,
-            "reentrant free should defer to a teardown thread instead of waiting in terminate"
-        );
-        assert!(
-            !live_actors::is_actor_live_with_id(actor_id, actor),
-            "the deferred free must retire the actor once terminate finishes"
-        );
-    }
 }
 
 #[test]
@@ -7462,10 +7441,7 @@ fn a_terminated_pool_keeps_its_retired_count_after_the_free() {
     let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
     let _hot = HotTier;
     crate::observe::set_hot_tier_enabled(true);
-    crate::profiler::actor_registry::register_dispatch_type(
-        Some(pool_dispatch),
-        "RetiringPool".to_owned(),
-    );
+    crate::actor_names::register_dispatch_type(Some(pool_dispatch), "RetiringPool".to_owned());
     let pool: Vec<_> = (0..3)
         .map(|_| {
             publish_native_test_actor_with(
@@ -7539,9 +7515,10 @@ fn stale_token_after_slot_recycle_fails_closed() {
 }
 
 /// `stopped` issued after the allocation is freed still observes the
-/// incarnation's own terminal result, including a cleanup fault.
+/// incarnation's own terminal result: it returns over a cleanup fault, which
+/// counts toward the exit status on its own.
 #[test]
-fn stopped_after_reclamation_reads_the_retained_close_fault() {
+fn stopped_after_reclamation_returns_over_a_close_fault() {
     let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
     crate::exit_status::reset_process_exit_status();
     let token = publish_native_test_actor();
@@ -7563,12 +7540,10 @@ fn stopped_after_reclamation_reads_the_retained_close_fault() {
     // SAFETY: the waker and the owned token remain live for the observer.
     unsafe {
         let wait = crate::actor_native::hew_actor_wait_new(token, waker.descriptor());
-        assert_eq!(crate::actor_native::hew_actor_wait_poll(wait), 2);
-        let fault = crate::actor_native::hew_actor_wait_take_fault(wait);
-        assert_eq!(crate::fault::hew_fault_code(fault), 212);
-        crate::fault::hew_fault_drop(fault);
+        assert_eq!(crate::actor_native::hew_actor_wait_poll(wait), 1);
         crate::actor_native::hew_actor_wait_free(wait);
     }
+    assert_eq!(crate::exit_status::hew_runtime_exit_status(), 1);
     crate::lifetime::local_handles::hew_actor_handle_release(token);
     crate::exit_status::reset_process_exit_status();
 }

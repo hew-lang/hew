@@ -4,6 +4,7 @@ intent = "Implicit iterator calls propagate suspension through concrete and gene
 source = "cases/iterator-implicit-suspension.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = ""

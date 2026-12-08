@@ -17,59 +17,31 @@ use super::*;
 /// `sup` must be a valid, non-null pointer to a `HewSupervisor`.
 /// Worker threads must have been joined before calling.
 ///
-/// Returns `false` when a delayed-restart timer still borrows this tree. The
-/// incomplete tree remains registered and its runtime/actors must stay alive
-/// rather than being freed unsafely. There is no automatic retry; an embedder
-/// may explicitly invoke cleanup again after the borrower drains.
+/// Returns `false` when the supervisor has no access control to close; the
+/// tree then stays registered rather than being freed unsafely.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) unsafe fn free_supervisor_resources(sup: *mut HewSupervisor) -> bool {
     // Workers have joined, so canonical cleanup exclusively owns any pending
     // constructor. Its cancellation cleanup must release retained role pins
     // before access closure can wait for those pins.
     publish_supervisor_cancellation(sup);
-    #[cfg(not(target_arch = "wasm32"))]
-    // SAFETY: Canonical post-worker cleanup owns this live parent and retains it if the constructor cannot drain.
-    if !unsafe {
-        teardown::drain_cancelled_native_group(
-            sup,
-            Instant::now() + SUPERVISOR_CLEANUP_TIMER_DRAIN_TIMEOUT,
-        )
-    } {
-        set_last_error("runtime cleanup retained an unfinished supervisor constructor");
-        // SAFETY: Canonical post-worker cleanup owns this live parent and retains it if the constructor cannot drain.
-        unsafe { roots::hew_shutdown_register_supervisor(sup) };
-        return false;
-    }
+    // SAFETY: canonical post-worker cleanup owns this live parent and its
+    // constructor.
+    unsafe { teardown::drain_cancelled_native_group(sup) };
     // ROSTER-EXCLUSIVE: runtime cleanup runs after workers join and closes
     // supervisor access before traversing or dropping roster storage.
     // SAFETY: canonical cleanup still owns a live raw supervisor allocation.
-    let Some(access) = (unsafe { close_supervisor_access(sup, SUPERVISOR_PIN_DRAIN_TIMEOUT) })
-    else {
-        set_last_error("runtime cleanup left a pinned supervisor allocated");
+    let Some(access) = (unsafe { close_supervisor_access(sup) }) else {
+        set_last_error("runtime cleanup found no access control for a supervisor");
         // SAFETY: canonical cleanup still owns this live top-level root.
         unsafe { roots::hew_shutdown_register_supervisor(sup) };
         return false;
     };
-    // Clone the Arc before cancellation without creating an exclusive borrow:
-    // a timer that already reached its deadline may still hold a shared raw
-    // access until cancellation acquires the control mutex.
-    // SAFETY: caller guarantees sup is valid.
-    let restart_timers = Arc::clone(unsafe { &(*sup).restart_timers });
-    // SAFETY: the allocation remains live through the bounded drain below.
+    // A delayed-restart timer carries the token, not the address, so a
+    // cancelled one never reaches this allocation.
     publish_supervisor_cancellation(sup);
-    let deadline = Instant::now() + SUPERVISOR_CLEANUP_TIMER_DRAIN_TIMEOUT;
-    if !wait_for_pending_restart_timers(&restart_timers, deadline) {
-        set_last_error("runtime cleanup retained supervisor with pending restart timers");
-        // The timer thread still owns a raw borrow. Retain this root; an
-        // explicit later cleanup may reclaim it after the borrow drains, while
-        // a one-shot teardown leaks it fail-closed. Freeing now would be a
-        // use-after-free in the delayed-restart thread.
-        // SAFETY: canonical cleanup still owns the live top-level allocation.
-        unsafe { roots::hew_shutdown_register_supervisor(sup) };
-        return false;
-    }
-    // SAFETY: every timer raw borrow drained above; canonical cleanup now has
-    // exclusive access to the supervisor allocation.
+    // SAFETY: every pin drained above; canonical cleanup now has exclusive
+    // access to the supervisor allocation.
     let self_actor = unsafe { (*sup).self_actor };
     if !self_actor.is_null() {
         // Null out state so cleanup_all_actors won't buf_free it
@@ -156,14 +128,15 @@ pub unsafe extern "C" fn hew_supervisor_handle_crash(
     // must be an equal citizen of the exit-status authority: a crash reported
     // here without a record would be a fault the process exits `0` over.
     let record = if exit_state == HewActorState::Crashed as c_int {
-        let record = crate::exit_status::open_supervised_fault();
-        // Attribute it exactly as the trap path does, so a restart barrier on
-        // this role - or on any ancestor role - sees the fault as pending.
-        // SAFETY: the caller keeps `sup` live through this notification.
-        crate::exit_status::attribute_supervised_fault(record, unsafe {
-            child_role_chain(sup, child_index)
-        });
-        record
+        // Publish the ruling with the record, exactly as the trap path does.
+        // SAFETY: the caller keeps `sup` and `child` live through this call.
+        unsafe {
+            publish_crash_ruling(
+                sup,
+                child_index,
+                crate::lifetime::live_actors::ActorIncarnation::of(child),
+            )
+        }
     } else {
         FaultRecord::NONE
     };

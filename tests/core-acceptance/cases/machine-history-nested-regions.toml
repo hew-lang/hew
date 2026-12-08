@@ -4,6 +4,7 @@ intent = "Shallow history restores compound child payload while reinitializing d
 source = "cases/machine-history-nested-regions.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "nested and parallel shallow history passed\n"

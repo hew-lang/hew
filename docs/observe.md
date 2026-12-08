@@ -39,8 +39,10 @@ match observe.read("does.not.exist") {
 }
 ```
 
-Unknown names return `None`. Runtime `u64` values are converted to `i64`; values
-larger than `i64::MAX` saturate at `i64::MAX`.
+Unknown names return `None`, and so does a hot-tier counter while that tier is
+off: an uncollected counter has no value, never a misleading zero. Runtime
+`u64` values are converted to `i64`; values larger than `i64::MAX` saturate at
+`i64::MAX`.
 
 `read` only addresses scalar metrics. Labelled actor-attribution series are
 visible in `scrape()` output, not by a labelled `read` call.
@@ -141,12 +143,13 @@ attribution probe path.
 
 ## Metrics surface
 
-`Kind` is the scrape type; `Hot?` means the
-value only increments when `HEW_OBSERVE` enables the hot tier.
+`Kind` is the scrape type; `Hot?` means the series is collected only while
+`HEW_OBSERVE` enables the hot tier. Otherwise `read` returns `None` for it and
+the scrape leaves it out.
 
 | Metric | Kind | Hot? | What it measures |
 | --- | --- | --- | --- |
-| `observe.hot_enabled` | gauge | no | `1` when hot counters are enabled, otherwise `0`; zero hot counters alone do not establish that no events occurred. |
+| `observe.hot_enabled` | gauge | no | `1` when hot counters are enabled, otherwise `0`. |
 | `heap.live_bytes` | gauge | no | Live bytes held by every allocation Hew owns. On WASM this currently reads `0`. |
 | `heap.allocated_total` | counter | yes | Total bytes recorded by hot-tier heap allocation probes. |
 | `heap.freed_total` | counter | yes | Total bytes recorded by hot-tier heap free probes. |
@@ -231,7 +234,8 @@ exists:
 | `mailbox_dropped_on_stop_total` | counter | `actor` | Queued user messages retired at terminal stop, termination or fault. |
 | `mailbox_dropped_on_stop_by_type_total` | counter | `dispatch`, `actor_type` | The same retired messages, summed over every incarnation of an actor type. |
 
-Mailbox loss counters require the hot tier. The per-incarnation series belong
+Mailbox loss counters require the hot tier; without it the scrape leaves their
+series out. The per-incarnation series belong
 to one actor and disappear when its allocation is freed, which for an
 unreferenced actor follows its terminal cleanup at once. The by-type series
 lasts the whole run, so the requests a terminated pool discarded stay readable
@@ -290,8 +294,8 @@ println(observe.scrape());
 ```
 
 Then look for handler-labelled lines in the scrape text. Without
-`HEW_OBSERVE=hot`, attribution counters remain zero and labelled series may be
-absent.
+`HEW_OBSERVE=hot`, the attribution counters read `None` and their labelled
+series are absent from the scrape.
 
 ## `HEW_OBSERVE=hot`
 
@@ -308,8 +312,9 @@ Use `HEW_OBSERVE=hot` when you need:
 - Actor turn totals and duration totals.
 - Per-handler actor attribution in scrape output.
 
-Cheap gauges and many runtime-hook counters are readable without the hot tier,
-but hot-tier counters stay at zero until enabled. Hew code cannot enable the hot
+Cheap gauges and many runtime-hook counters are readable without the hot tier.
+A hot-tier counter reads `None` and is absent from the scrape until the tier is
+enabled, so a missing series never reads as a zero count. Hew code cannot enable the hot
 tier at runtime today; set the environment before launching the program.
 
 ## Profiler HTTP endpoints and `hew-observe`

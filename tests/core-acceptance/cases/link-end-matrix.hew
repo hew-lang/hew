@@ -1,0 +1,186 @@
+// A link reports a crash and nothing else, whichever comes first, the link or
+// the end (spec 5.7.1). A linker without a link hook fails with a linked
+// crash and keeps running after a clean stop or terminate; a linker with a
+// hook hears each crash once and nothing else. A monitor reports every end.
+// A supervised role answers the same way for the child that left it,
+// including after its whole tree stopped or gave up its restart budget, and
+// through a nested supervisor that gave up before its own parent did.
+import std.failure.{CrashNotification};
+import std.link_monitor.{DownNotification, DownReason, MonitorRef};
+
+actor Peer {
+    receive fn ping() -> i64 {
+        1
+    }
+
+    receive fn fail() {
+        panic("peer failed");
+    }
+}
+
+supervisor Tree {
+    strategy: one_for_one;
+    intensity: 50 within 60s;
+    child stop_before: Peer restart: temporary;
+    child stop_after: Peer restart: temporary;
+    child terminate_before: Peer restart: temporary;
+    child terminate_after: Peer restart: temporary;
+    child panic_before: Peer restart: temporary;
+    child panic_after: Peer restart: temporary;
+}
+
+supervisor Kept {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+    child peer: Peer;
+}
+
+supervisor Fragile {
+    strategy: one_for_one;
+    intensity: 1 within 60s;
+    child peer: Peer;
+}
+
+supervisor Cascade {
+    strategy: one_for_one;
+    intensity: 1 within 60s;
+    child inner: Fragile;
+}
+
+actor Plain {
+    receive fn arm(peer: Peer) {
+        link(peer).expect("link peer");
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+actor Hooked {
+    var heard: i64 = 0;
+
+    receive fn arm(peer: Peer) {
+        link(peer).expect("link peer");
+    }
+
+    receive fn heard() -> i64 {
+        heard
+    }
+
+    #[on(link)]
+    fn on_peer_exit(note: CrashNotification) {
+        heard += 1;
+    }
+}
+
+actor Watcher {
+    var watch: Option<MonitorRef> = .None;
+    var seen: string = "nothing";
+
+    receive fn arm(peer: Peer) {
+        watch = .Some(monitor(peer).expect("monitor peer"));
+    }
+
+    receive fn seen() -> string {
+        seen
+    }
+
+    #[on(down)]
+    fn down(note: DownNotification) {
+        seen = match note.reason {
+            DownReason.Stopped => "Stopped",
+            DownReason.Terminated => "Terminated",
+            DownReason.Crashed(_) => "Crashed",
+            _ => "another end",
+        };
+    }
+}
+
+type Linkers {
+    plain: Plain;
+    hooked: Hooked;
+    watcher: Watcher;
+}
+
+fn arm(peer: Peer) -> Linkers {
+    let linkers = Linkers { plain: spawn Plain, hooked: spawn Hooked, watcher: spawn Watcher };
+    // A notice a link or monitor sends arrives inside `arm`; a later call
+    // queues behind it.
+    linkers.plain.arm(peer).expect("arm plain");
+    linkers.hooked.arm(peer).expect("arm hooked");
+    linkers.watcher.arm(peer).expect("arm watcher");
+    linkers
+}
+
+fn report(label: string, linkers: Linkers) {
+    let plain = match linkers.plain.ping() {
+        .Ok(_) => "runs",
+        .Err(_) => "failed",
+    };
+    let hooked = match linkers.hooked.heard() {
+        .Ok(n) => f"heard {n}",
+        .Err(_) => "failed",
+    };
+    let watched = linkers.watcher.seen().expect("watcher runs");
+    println(f"{label}: plain {plain}, hooked {hooked}, monitor {watched}");
+}
+
+fn end(peer: Peer, how: string) {
+    if how == "stop" {
+        stop(peer);
+    } else if how == "terminate" {
+        terminate(peer);
+    } else {
+        assert(peer.fail().is_err());
+    }
+    stopped(peer);
+}
+
+fn main() {
+    let hows = ["stop", "terminate", "panic"];
+    for how in hows {
+        let first = spawn Peer;
+        let linkers = arm(first);
+        end(first, how);
+        report(f"{how}, linked before", linkers);
+        let second = spawn Peer;
+        end(second, how);
+        report(f"{how}, linked after", arm(second));
+    }
+    let tree = spawn Tree;
+    let befores = [tree.stop_before, tree.terminate_before, tree.panic_before];
+    let afters = [tree.stop_after, tree.terminate_after, tree.panic_after];
+    for i in 0..3 {
+        let linkers = arm(befores[i]);
+        end(befores[i], hows[i]);
+        // The temporary child stays away; this waits for that ruling.
+        restarted(befores[i]);
+        report(f"role {hows[i]}, linked before", linkers);
+        end(afters[i], hows[i]);
+        restarted(afters[i]);
+        report(f"role {hows[i]}, linked after", arm(afters[i]));
+    }
+    let kept = spawn Kept;
+    assert(kept.peer.ping().expect("live peer") == 1);
+    stop(kept);
+    stopped(kept);
+    report("role after its tree stopped", arm(kept.peer));
+    let fragile = spawn Fragile;
+    for _ in 0..2 {
+        assert(fragile.peer.fail().is_err());
+        restarted(fragile.peer);
+    }
+    report("role after its tree gave up", arm(fragile.peer));
+    let cascade = spawn Cascade;
+    // The peer crashes until its owner gives up; the root restarts that owner
+    // once, then gives up on it too.
+    for _ in 0..2 {
+        for _ in 0..2 {
+            assert(cascade.inner.peer.fail().is_err());
+            restarted(cascade.inner.peer);
+        }
+        restarted(cascade.inner);
+    }
+    report("nested role after its tree gave up", arm(cascade.inner.peer));
+}

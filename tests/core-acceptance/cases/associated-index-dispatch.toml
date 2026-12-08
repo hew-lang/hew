@@ -4,6 +4,7 @@ intent = "Projected fields and trait indexing preserve checked arguments, output
 source = "cases/associated-index-dispatch.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "indexed\n"

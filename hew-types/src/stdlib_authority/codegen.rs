@@ -78,8 +78,8 @@ const BUILTIN_ENUM_ABI: &[BuiltinEnumAbi] = &[
     BuiltinEnumAbi {
         module: "std.failure",
         name: "CrashKind",
-        variant_count: 6,
-        order_fingerprint: 0x5164_cfce_196b_20f6,
+        variant_count: 7,
+        order_fingerprint: 0xe5e3_7c6a_4886_ff84,
         suppress_from_sandbox_emit: true,
     },
 ];

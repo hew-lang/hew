@@ -1,0 +1,28 @@
+// Spawn, ask, stop and wait, many times over. Every wait for an actor's end
+// returns: two waiters registered while it is stopping, main's own wait
+// during the finish, and a wait made after its cleanup has completed. The
+// rounds sample the instant at which a wait registers as the finish is
+// published; no program can force it.
+actor Worker {
+    let n: i64;
+
+    receive fn ping() -> i64 {
+        n
+    }
+}
+
+fn main() {
+    var sum = 0;
+    for i in 0..20000 {
+        let worker = spawn Worker { n: i };
+        sum += worker.ping().expect("worker answers");
+        let first = fork stopped(worker);
+        let second = fork stopped(worker);
+        stop(worker);
+        stopped(worker);
+        await first;
+        await second;
+        stopped(worker);
+    }
+    println(f"sum={sum}");
+}

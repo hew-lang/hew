@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-deadline-cuts-replacement-start"
+intent = "A shutdown deadline that cuts a replacement actor mid-start drains its native construction safely, reports Tree#2/flaky: restart pending, and exits 1."
+source = "cases/program-end-deadline-cuts-replacement-start.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["driver", "vm"]
+deterministic = ""
+
+[case.expected]
+stdout = "flaky started\nflaky ready\nflaky started\n"
+exit = 1
+reports = "hew: shutdown deadline (1s) reached; cancelled 1 actor\nhew:   Tree#2/flaky: restart pending\n"

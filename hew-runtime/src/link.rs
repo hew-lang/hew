@@ -2,7 +2,9 @@
 //!
 //! In Erlang-style actor systems, links are bidirectional: when one linked
 //! actor crashes, all linked actors also crash (unless they are trapping exits).
-//! This module implements the link table and crash propagation logic.
+//! This module implements the link table and crash propagation logic. A link
+//! reports crashes only: a clean stop or termination sends nothing, whether it
+//! happens before or after the link is made (spec 5.7.1).
 
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -34,8 +36,6 @@ struct LinkedActorEntry {
 struct LinkShard {
     /// Maps `actor_id` to Vec of actors linked to that actor.
     links: HashMap<u64, Vec<LinkedActorEntry>>,
-    /// Tracks actors whose terminal EXIT propagation has already completed.
-    terminal_exits: HashMap<u64, i32>,
 }
 
 /// Global sharded link table.
@@ -48,7 +48,6 @@ static LINK_TABLE: LazyLock<[PoisonSafeRw<LinkShard>; LINK_SHARDS]> = LazyLock::
     std::array::from_fn(|_| {
         PoisonSafeRw::new(LinkShard {
             links: HashMap::new(),
-            terminal_exits: HashMap::new(),
         })
     })
 });
@@ -82,18 +81,30 @@ pub unsafe extern "C" fn hew_actor_link(a: *mut HewActor, b: *mut HewActor) {
 
     let id_a = actor_a.id;
     let id_b = actor_b.id;
-    let (a_terminal_reason, b_terminal_reason, _) = register_link(actor_a, actor_b);
-
-    if let (Some(reason), None) = (a_terminal_reason, b_terminal_reason) {
-        send_exit_signal(id_b, id_a, reason);
-    } else if let (None, Some(reason)) = (a_terminal_reason, b_terminal_reason) {
-        send_exit_signal(id_a, id_b, reason);
+    match register_link(actor_a, actor_b) {
+        (LinkedEnd::Crashed(reason), LinkedEnd::Running, _) => {
+            send_exit_signal(id_b, id_a, reason);
+        }
+        (LinkedEnd::Running, LinkedEnd::Crashed(reason), _) => {
+            send_exit_signal(id_a, id_b, reason);
+        }
+        _ => {}
     }
 }
 
+/// What a link observes of one side: still running, ended cleanly (which a
+/// link does not report), or crashed with its code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LinkedEnd {
+    Running,
+    Clean,
+    Crashed(i32),
+}
+
 /// The single registration authority orders both shard locks and samples
-/// terminal state under those locks before publishing either direction.
-fn register_link(actor_a: &HewActor, actor_b: &HewActor) -> (Option<i32>, Option<i32>, bool) {
+/// terminal state under those locks before publishing either direction. A
+/// link is installed only while both sides run.
+fn register_link(actor_a: &HewActor, actor_b: &HewActor) -> (LinkedEnd, LinkedEnd, bool) {
     let id_a = actor_a.id;
     let id_b = actor_b.id;
     let shard_index_a = get_shard_index(id_a);
@@ -101,49 +112,34 @@ fn register_link(actor_a: &HewActor, actor_b: &HewActor) -> (Option<i32>, Option
 
     let result = match shard_index_a.cmp(&shard_index_b) {
         std::cmp::Ordering::Equal => LINK_TABLE[shard_index_a].access(|shard| {
-            let a_terminal_reason = terminal_exit_reason(shard, id_a, actor_a);
-            let b_terminal_reason = terminal_exit_reason(shard, id_b, actor_b);
-
-            let inserted = if a_terminal_reason.is_none() && b_terminal_reason.is_none() {
+            let (a_end, b_end) = (linked_end(actor_a), linked_end(actor_b));
+            let inserted = a_end == LinkedEnd::Running && b_end == LinkedEnd::Running && {
                 let inserted = add_link_locked(shard, id_a, id_b);
                 add_link_locked(shard, id_b, id_a);
                 inserted
-            } else {
-                false
             };
-
-            (a_terminal_reason, b_terminal_reason, inserted)
+            (a_end, b_end, inserted)
         }),
         std::cmp::Ordering::Less => LINK_TABLE[shard_index_a].access(|shard_a| {
             LINK_TABLE[shard_index_b].access(|shard_b| {
-                let a_terminal_reason = terminal_exit_reason(shard_a, id_a, actor_a);
-                let b_terminal_reason = terminal_exit_reason(shard_b, id_b, actor_b);
-
-                let inserted = if a_terminal_reason.is_none() && b_terminal_reason.is_none() {
+                let (a_end, b_end) = (linked_end(actor_a), linked_end(actor_b));
+                let inserted = a_end == LinkedEnd::Running && b_end == LinkedEnd::Running && {
                     let inserted = add_link_locked(shard_a, id_a, id_b);
                     add_link_locked(shard_b, id_b, id_a);
                     inserted
-                } else {
-                    false
                 };
-
-                (a_terminal_reason, b_terminal_reason, inserted)
+                (a_end, b_end, inserted)
             })
         }),
         std::cmp::Ordering::Greater => LINK_TABLE[shard_index_b].access(|shard_b| {
             LINK_TABLE[shard_index_a].access(|shard_a| {
-                let a_terminal_reason = terminal_exit_reason(shard_a, id_a, actor_a);
-                let b_terminal_reason = terminal_exit_reason(shard_b, id_b, actor_b);
-
-                let inserted = if a_terminal_reason.is_none() && b_terminal_reason.is_none() {
+                let (a_end, b_end) = (linked_end(actor_a), linked_end(actor_b));
+                let inserted = a_end == LinkedEnd::Running && b_end == LinkedEnd::Running && {
                     let inserted = add_link_locked(shard_a, id_a, id_b);
                     add_link_locked(shard_b, id_b, id_a);
                     inserted
-                } else {
-                    false
                 };
-
-                (a_terminal_reason, b_terminal_reason, inserted)
+                (a_end, b_end, inserted)
             })
         }),
     };
@@ -154,9 +150,11 @@ fn register_link(actor_a: &HewActor, actor_b: &HewActor) -> (Option<i32>, Option
 }
 
 /// Link the current actor to a local target. Status zero is `Ok`; a target
-/// that already exited, including a retired incarnation, answers with its exit
-/// signal at once. [`crate::monitor::HEW_OBSERVATION_NO_CONTEXT`] means no
-/// current actor; a negative status is a logical fault code.
+/// that already crashed, including a retired incarnation or the last occupant
+/// of a vacant role, answers with its crash at once, and one that ended
+/// cleanly answers with nothing, as if it had ended after the call.
+/// [`crate::monitor::HEW_OBSERVATION_NO_CONTEXT`] means no current actor; a
+/// negative status is a logical fault code.
 #[no_mangle]
 pub extern "C" fn hew_native_actor_link(target: HewLocalPidId) -> i32 {
     link_actor_for_observation(target).0
@@ -182,40 +180,42 @@ pub(crate) fn link_actor_for_observation(target: HewLocalPidId) -> (i32, Option<
                 return (0, None);
             }
             let Some(target) = pin_incarnation(target) else {
-                // A clean free retires an incarnation without a terminal
-                // sweep; its identity still answers with a normal exit.
-                send_exit_signal(current.id, target_id, 0);
+                // A retired incarnation answers with the end its identity
+                // recorded; a clean free records nothing to report.
+                if let Some(reason) = crate::monitor::recorded_end(target_id)
+                    .and_then(crate::monitor::TerminalMonitorReason::link_crash)
+                {
+                    send_exit_signal(current.id, target_id, reason);
+                }
                 return (0, None);
             };
-            let (_, terminal, inserted) = register_link(current, target.actor());
-            if let Some(reason) = terminal {
-                send_exit_signal(current.id, target_id, reason);
-            }
-            (0, inserted.then_some(target_id))
+            (0, link_current_to(current, target.actor()))
         }
         crate::lifetime::local_handles::ObservedActorTarget::Role { token, .. } => {
             for _ in 0..2 {
-                let Some(target) = crate::supervisor::current_actor_role_identity(token) else {
-                    // An empty role reports its stable identity immediately.
-                    // It does not subscribe the caller to a future occupant.
-                    send_exit_notification(
-                        current.id,
-                        crate::monitor::HewNotificationTarget::role(token),
-                        0,
-                        crate::internal::types::CrashKind::tag_from_error_code(0),
-                    );
-                    return (0, None);
+                let target = match crate::supervisor::current_actor_role(token) {
+                    crate::supervisor::RoleOccupant::Occupied(target) => target,
+                    crate::supervisor::RoleOccupant::Vacant(last) => {
+                        // An empty role reports its stable identity with the
+                        // crash its last occupant ended in. It does not
+                        // subscribe the caller to a future occupant.
+                        if last.link_crash().is_some() {
+                            send_exit_notification(
+                                current.id,
+                                crate::monitor::HewNotificationTarget::role(token),
+                                last.code,
+                                last.crash_kind.cast_signed(),
+                            );
+                        }
+                        return (0, None);
+                    }
                 };
                 let target_id = target.actor_id();
                 let linked = crate::lifetime::live_actors::with_live_incarnation(target, |pin| {
                     if current.id == target_id {
                         return (0, None);
                     }
-                    let (_, terminal, inserted) = register_link(current, pin.actor());
-                    if let Some(reason) = terminal {
-                        send_exit_signal(current.id, target_id, reason);
-                    }
-                    (0, inserted.then_some(target_id))
+                    (0, link_current_to(current, pin.actor()))
                 });
                 if let Some(linked) = linked {
                     return linked;
@@ -224,6 +224,17 @@ pub(crate) fn link_actor_for_observation(target: HewLocalPidId) -> (i32, Option<
             (-crate::internal::types::HEW_TRAP_ACTOR_SEND_FAILED, None)
         }
     }
+}
+
+/// Link the running `current` actor to a pinned `target`: install the link
+/// while the target runs, or report the crash it already ended in. Returns the
+/// target id when this call installed the link.
+fn link_current_to(current: &HewActor, target: &HewActor) -> Option<u64> {
+    let (_, end, inserted) = register_link(current, target);
+    if let LinkedEnd::Crashed(reason) = end {
+        send_exit_signal(current.id, target.id, reason);
+    }
+    inserted.then_some(target.id)
 }
 
 /// Remove the current actor's local subscription; repeated removal is harmless.
@@ -392,17 +403,27 @@ fn add_link_locked(shard: &mut LinkShard, from_id: u64, to_actor_id: u64) -> boo
     true
 }
 
-fn terminal_exit_reason(shard: &LinkShard, actor_id: u64, actor: &HewActor) -> Option<i32> {
-    if let Some(&reason) = shard.terminal_exits.get(&actor_id) {
-        return Some(reason);
-    }
-
+/// Read a pinned actor's end. The crash code is published before the
+/// terminal state, so a crashed state always carries its code. A stopped
+/// actor's end is the one its terminal cleanup publishes, which is a crash
+/// when cleanup faulted: until then it is still ending, and the link is
+/// installed for that publication to answer, under this shard lock.
+fn linked_end(actor: &HewActor) -> LinkedEnd {
     let actor_state = actor.actor_state.load(std::sync::atomic::Ordering::Acquire);
-    if actor_state == HewActorState::Stopped as i32 || actor_state == HewActorState::Crashed as i32
-    {
-        Some(actor.error_code.load(std::sync::atomic::Ordering::Acquire))
-    } else {
-        None
+    if actor_state == HewActorState::Crashed as i32 {
+        return LinkedEnd::Crashed(actor.error_code.load(std::sync::atomic::Ordering::Acquire));
+    }
+    if actor_state != HewActorState::Stopped as i32 {
+        return LinkedEnd::Running;
+    }
+    match actor.native_completion() {
+        None => LinkedEnd::Clean,
+        Some(completion) => match completion.end() {
+            None => LinkedEnd::Running,
+            Some(end) => end
+                .link_crash()
+                .map_or(LinkedEnd::Clean, LinkedEnd::Crashed),
+        },
     }
 }
 
@@ -470,29 +491,27 @@ fn remove_link_locked(shard: &mut LinkShard, from_id: u64, to_actor_id: u64) {
     }
 }
 
-/// Propagate exit signal to all linked actors when an actor crashes.
+/// Retire an ended actor's links, sending its crash to every linked actor.
 ///
-/// This function is called from `hew_actor_trap` after the actor has
-/// transitioned to a terminal state. It removes all links for the
-/// crashing actor to prevent infinite propagation loops, then sends
-/// EXIT messages to all linked actors.
-pub(crate) fn propagate_exit_to_links(actor_id: u64, reason: i32) {
+/// This function is called from the terminal publication after the actor has
+/// transitioned to a terminal state. It removes all links for the actor to
+/// prevent infinite propagation loops, then sends EXIT messages when `crash`
+/// carries the code it crashed with. A clean end sends nothing.
+pub(crate) fn propagate_exit_to_links(actor_id: u64, crash: Option<i32>) {
     let shard_index = get_shard_index(actor_id);
 
     // Take all linked actors for this actor ID to prevent re-entrancy.
-    let linked_actors = LINK_TABLE[shard_index].access(|shard| {
-        let linked_actors = shard.links.remove(&actor_id).unwrap_or_default();
-        shard.terminal_exits.insert(actor_id, reason);
-        linked_actors
-    });
+    let linked_actors =
+        LINK_TABLE[shard_index].access(|shard| shard.links.remove(&actor_id).unwrap_or_default());
 
-    // Send EXIT messages to all linked actors.
     for linked_actor_entry in linked_actors {
         let linked_id = linked_actor_entry.linked_actor_id;
 
-        // Remove the reverse link: linked_actor -/-> crashing_actor
+        // Remove the reverse link: linked_actor -/-> ended actor
         remove_link_by_target(linked_id, actor_id);
-        send_exit_signal(linked_id, actor_id, reason);
+        if let Some(reason) = crash {
+            send_exit_signal(linked_id, actor_id, reason);
+        }
     }
 }
 
@@ -624,7 +643,6 @@ pub(crate) fn remove_all_links_for_actor(actor_id: u64, _actor_addr: *mut HewAct
     // Remove the actor's own link-list entry from its shard.
     let own_shard = get_shard_index(actor_id);
     LINK_TABLE[own_shard].access(|shard| {
-        shard.terminal_exits.remove(&actor_id);
         shard.links.remove(&actor_id);
     });
 
@@ -1076,49 +1094,118 @@ mod tests {
     }
 
     #[test]
-    fn late_link_to_terminal_actor_skips_stale_entries_and_cleans_tombstone() {
-        // `propagate_exit_to_links` probes the runtime-owned live-actor registry.
-        let _rt = crate::runtime_test_guard();
+    fn late_link_to_terminal_actor_installs_no_entries() {
         let mut survivor = create_test_actor(30_400);
         let mut terminal = create_test_actor(30_401);
         let (survivor_id, terminal_id) = (survivor.id, terminal.id);
         let survivor_ptr = &raw mut survivor;
         let terminal_ptr = &raw mut terminal;
 
-        terminal.actor_state.store(
-            HewActorState::Crashed as i32,
-            std::sync::atomic::Ordering::Release,
-        );
-        terminal
-            .error_code
-            .store(77, std::sync::atomic::Ordering::Release);
-        propagate_exit_to_links(terminal_id, 77);
+        for state in [HewActorState::Crashed, HewActorState::Stopped] {
+            terminal
+                .actor_state
+                .store(state as i32, std::sync::atomic::Ordering::Release);
+            // SAFETY: Both are valid stack-allocated test actors.
+            unsafe { hew_actor_link(survivor_ptr, terminal_ptr) };
 
-        // SAFETY: Both are valid stack-allocated test actors.
-        unsafe { hew_actor_link(survivor_ptr, terminal_ptr) };
-
-        assert!(
-            !has_links_for_actor(survivor_id, survivor_ptr),
-            "late link should not create survivor-side stale entries"
-        );
-        assert!(
-            !has_links_for_actor(terminal_id, terminal_ptr),
-            "late link should not recreate terminal-side stale entries"
-        );
-
-        let terminal_shard = get_shard_index(terminal_id);
-        LINK_TABLE[terminal_shard].read_access(|shard| {
-            assert_eq!(shard.terminal_exits.get(&terminal_id), Some(&77));
-        });
-
-        remove_all_links_for_actor(terminal_id, terminal_ptr);
-
-        LINK_TABLE[terminal_shard].read_access(|shard| {
             assert!(
-                !shard.terminal_exits.contains_key(&terminal_id),
-                "actor cleanup must clear terminal EXIT tombstones"
+                !has_links_for_actor(survivor_id, survivor_ptr),
+                "late link should not create survivor-side stale entries"
             );
-        });
+            assert!(
+                !has_links_for_actor(terminal_id, terminal_ptr),
+                "late link should not recreate terminal-side stale entries"
+            );
+        }
+    }
+
+    /// Take the one system message `actor` holds, if any, as an EXIT payload.
+    ///
+    /// # Safety
+    /// `actor` is a live spawned actor with no concurrent consumer.
+    unsafe fn take_exit(actor: *mut HewActor) -> Option<ExitMessage> {
+        // SAFETY: the caller owns the mailbox consumer.
+        let mailbox = unsafe { (*actor).mailbox }.cast::<mailbox::HewMailbox>();
+        // SAFETY: as above.
+        let node = unsafe { mailbox::hew_mailbox_try_recv_sys(mailbox) };
+        if node.is_null() {
+            return None;
+        }
+        // SAFETY: a dequeued node owns its payload until it is freed.
+        let exit = unsafe {
+            assert_eq!((*node).msg_type, HewSysMsg::Exit.as_i32());
+            *((*node).data.cast::<ExitMessage>())
+        };
+        // SAFETY: the node was dequeued above and is freed once.
+        unsafe { mailbox::hew_msg_node_free(node) };
+        Some(exit)
+    }
+
+    #[test]
+    fn links_report_a_crash_in_either_order_and_a_clean_end_in_neither() {
+        let _guard = crate::runtime_test_guard();
+        // SAFETY: spawned actors are owned by this test, never scheduled, and
+        // freed before return.
+        unsafe {
+            let spawn = || {
+                let actor =
+                    crate::actor::hew_actor_spawn(std::ptr::null_mut(), 0, Some(noop_dispatch));
+                assert!(!actor.is_null());
+                actor
+            };
+            let (linker, crashed, stopped) = (spawn(), spawn(), spawn());
+            // A runnable linker takes each EXIT without a wake.
+            (*linker).actor_state.store(
+                HewActorState::Runnable as i32,
+                std::sync::atomic::Ordering::Release,
+            );
+            (*crashed)
+                .error_code
+                .store(77, std::sync::atomic::Ordering::Release);
+            (*crashed).actor_state.store(
+                HewActorState::Crashed as i32,
+                std::sync::atomic::Ordering::Release,
+            );
+            (*stopped).actor_state.store(
+                HewActorState::Stopped as i32,
+                std::sync::atomic::Ordering::Release,
+            );
+
+            // Linked after the end: the crash arrives at once, the clean end
+            // never does.
+            hew_actor_link(linker, crashed);
+            let exit = take_exit(linker).expect("a late link to a crash reports it");
+            assert_eq!(
+                exit.target,
+                crate::monitor::HewNotificationTarget::local((*crashed).id)
+            );
+            assert_eq!(exit.reason, 77);
+            assert_eq!(
+                exit.crash_kind,
+                crate::internal::types::CrashKind::tag_from_error_code(77)
+            );
+            hew_actor_link(linker, stopped);
+            assert!(take_exit(linker).is_none(), "a clean end is not reported");
+
+            // Linked before the end: the same two answers.
+            let (running, other) = (spawn(), spawn());
+            hew_actor_link(linker, running);
+            hew_actor_link(linker, other);
+            propagate_exit_to_links((*running).id, None);
+            assert!(take_exit(linker).is_none(), "a clean end is not reported");
+            assert!(!has_links_for_actor((*running).id, running));
+            propagate_exit_to_links((*other).id, Some(77));
+            assert_eq!(take_exit(linker).map(|exit| exit.reason), Some(77));
+            assert!(!has_links_for_actor((*linker).id, linker));
+
+            (*linker).actor_state.store(
+                HewActorState::Idle as i32,
+                std::sync::atomic::Ordering::Release,
+            );
+            for actor in [linker, crashed, stopped, running, other] {
+                assert_eq!(crate::actor::hew_actor_free(actor), 0);
+            }
+        }
     }
 
     #[test]
@@ -1149,7 +1236,8 @@ mod tests {
                 Arc::clone(&release),
             );
 
-            let propagate = std::thread::spawn(move || propagate_exit_to_links(target_id, 91));
+            let propagate =
+                std::thread::spawn(move || propagate_exit_to_links(target_id, Some(91)));
             entered.wait();
 
             // The EXIT message has now been delivered: `propagate` is parked

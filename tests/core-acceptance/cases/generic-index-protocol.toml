@@ -4,6 +4,7 @@ intent = "Abstract Index get and at select real owned forwarding bodies for vect
 source = "cases/generic-index-protocol.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = ""

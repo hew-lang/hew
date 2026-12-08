@@ -4,6 +4,7 @@ intent = "Invalid UTF-8 in a completed line or a partial character at EOF traps 
 source = "cases/stream-adapter-invalid-utf8.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "invalid UTF-8 trapped\ninvalid UTF-8 trapped\n"

@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-pipeline-finishes-the-items-an-accepted-turn-gave-it-3"
+intent = "The waits inside std.pipeline lose nothing."
+source = "cases/program-end-pipeline-finishes-the-items-an-accepted-turn-gave-it-3.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "20\n"
+exit = 0
+reports = ""

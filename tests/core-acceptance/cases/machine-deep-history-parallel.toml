@@ -4,6 +4,7 @@ intent = "Plain and observed steps agree on reports and rollback, while departur
 source = "cases/machine-deep-history-parallel.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "parallel and intermediate deep history passed\n"

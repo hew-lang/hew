@@ -1,12 +1,12 @@
 [[case]]
 id = "wait-cycle-construction-answered"
-intent = "On one worker, a call back into an actor whose construction already holds its reply is not a wait cycle and never faults."
+intent = "A call back into an actor whose construction already holds its reply is not a wait cycle and never faults."
 source = "cases/wait-cycle-construction-answered.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-
-[case.env]
-HEW_WORKERS = "1"
+engines = ["threads", "driver", "vm"]
+workers = [1]
+deterministic = "schedule=fifo"
 
 [case.expected]
 stdout = "1400 from construction, 200 call backs\n"

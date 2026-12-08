@@ -42,6 +42,7 @@ fn bound(deadline: RequestDeadline) -> i128 {
     }
 }
 
+#[cfg(kani)]
 #[kani::proof]
 fn merging_never_extends_deadlines() {
     let a = RequestDeadline::from_raw(kani::any());
@@ -89,6 +90,7 @@ fn merging_never_extends_deadlines() {
     );
 }
 
+#[cfg(kani)]
 #[kani::proof]
 fn durations_cannot_overflow_into_unlimited_time() {
     let now: i64 = kani::any();
@@ -117,6 +119,7 @@ fn durations_cannot_overflow_into_unlimited_time() {
     }
 }
 
+#[cfg(kani)]
 #[kani::proof]
 fn expiry_is_exact_and_cannot_reverse_as_time_advances() {
     let raw: i64 = kani::any();

@@ -604,13 +604,14 @@ fn main() { let app = spawn Shop; stop(app); stopped(app); }
 }
 
 #[test]
-fn nested_stop_deadlines_preserve_declared_spawn_identities() {
+fn nested_stop_bounds_preserve_declared_spawn_identities() {
     let mut module = lower_source(
         r"
         actor Worker { receive fn ping() -> i64 { 1 } }
         supervisor Inner { child worker: Worker; }
+        fn slack() -> duration { 50ms }
         supervisor Outer(grace: duration) {
-            child configured: Inner stop: grace;
+            child configured: Inner stop: grace + slack();
             child literal: Inner stop: 1s;
         }
         fn main() {
@@ -626,15 +627,34 @@ fn nested_stop_deadlines_preserve_declared_spawn_identities() {
         .iter()
         .find(|supervisor| module.defs.path(supervisor.declaration) == "Outer")
         .unwrap();
+    let hew_sir::SemStopDeadline::Evaluated(bound) = outer.children[0].stop_deadline else {
+        panic!("a computed bound is evaluated at construction");
+    };
+    let callable = module.callable(bound).unwrap();
     assert_eq!(
-        outer.children[0].stop_deadline,
-        hew_sir::SemStopDeadline::Config(0)
+        callable.instance,
+        hew_sir::CallableInstance::SupervisorStopBound {
+            supervisor: outer.id,
+            child: 0,
+        }
+    );
+    assert_eq!(
+        callable.signature.return_ty,
+        hew_types::ResolvedTy::Duration
     );
     assert_eq!(
         outer.children[1].stop_deadline,
         hew_sir::SemStopDeadline::Literal(1_000_000_000)
     );
     let outer_index = outer.id.0 as usize;
+    let mut detached = module.clone();
+    detached.supervisors[outer_index].children[0].stop_deadline =
+        hew_sir::SemStopDeadline::Literal(0);
+    let errors = verify_module(&detached);
+    assert!(
+        format!("{errors:?}").contains("declaration's checked bound"),
+        "{errors:#?}"
+    );
     module.supervisors[outer_index].children.swap(0, 1);
     let errors = verify_module(&module);
     assert!(

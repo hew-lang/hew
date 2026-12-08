@@ -1,0 +1,27 @@
+// A child declared `stop: none` may take as long as its stop hook needs; a
+// sibling with `stop: 1s` and the same 30s hook is terminated when its bound
+// passes. Children stop in reverse declaration order: hasty is terminated at
+// 1 000 ms, then patient's hook completes at 31 000 ms.
+//
+// Negative control: with any finite default in place of `stop: none`, the
+// patient child is terminated too and nothing prints after "main done".
+actor Flusher {
+    let name: string;
+    var started: instant = instant.now();
+
+    #[on(stop)]
+    fn finish() {
+        sleep(30s);
+        println(f"{name} flushed at {instant.now().duration_since(started).millis()}ms");
+    }
+}
+
+supervisor Store {
+    child patient: Flusher { name: "patient" } stop: none;
+    child hasty: Flusher { name: "hasty" } stop: 1s;
+}
+
+fn main() {
+    let _store = spawn Store;
+    println("main done");
+}

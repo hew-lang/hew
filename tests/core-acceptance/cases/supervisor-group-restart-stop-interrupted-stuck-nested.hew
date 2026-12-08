@@ -1,0 +1,61 @@
+// A stop that interrupts a group restart waits for a nested supervisor the
+// restart was still stopping. When a child of that nested supervisor has a
+// stop hook that waits on something that cannot arrive, the stall is
+// reported once, the hook is cut, and the outer supervisor goes on to stop
+// the children the restart had not reached.
+import std.stream;
+
+actor Hooked {
+    let name: string;
+
+    receive fn fail() {
+        panic(f"{name} failed");
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println(f"{name}: stop hook");
+    }
+}
+
+actor Stuck {
+    receive fn hold(started: stream.Sink<i64>, span: duration) {
+        started.send(1).expect("the started signal is read");
+        sleep(span);
+        println("stuck: the held turn finishes");
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println("stuck: stop hook waits");
+        let (keep, never): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
+        let _ = never.recv();
+        let _ = keep;
+        println("stuck: stop hook returns");
+    }
+}
+
+supervisor Branch {
+    child stuck: Stuck;
+}
+
+supervisor Tree {
+    strategy: one_for_all;
+    intensity: 5 within 60s;
+
+    child first: Hooked { name: "first" };
+    child trigger: Hooked { name: "trigger" };
+    child branch: Branch;
+}
+
+fn main() {
+    let tree = spawn Tree;
+    let (started, signal): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("signal");
+    let _ = mailbox(tree.branch.stuck).hold(started, 50ms);
+    let _ = signal.recv();
+    let _ = mailbox(tree.trigger).fail();
+    sleep(10ms);
+    stop(tree);
+    stopped(tree);
+    println("stopped");
+}

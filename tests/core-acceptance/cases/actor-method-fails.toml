@@ -4,6 +4,7 @@ intent = "An actor method that declares a failure and no value returns Ok at the
 source = "cases/actor-method-fails.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "2\nerr\n"

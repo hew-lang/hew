@@ -4,6 +4,7 @@ intent = "The pure-Hew float merge sort preserves input snapshots and exact IEEE
 timeout_seconds = 30
 suites = ["acceptance", "safety"]
 source = "cases/float-sort-values.hew"
+engines = ["threads", "vm"]
 
 [case.expected]
 exit = 0

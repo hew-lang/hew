@@ -21,6 +21,7 @@ supervisor Pool {
 
 fn main() {
     var sum = 0;
+    var earlier: Vec<Worker> = [];
     for _ in 0..200 {
         let tree = spawn Tree;
         let a = tree.a;
@@ -45,7 +46,18 @@ fn main() {
         stop(pool);
         stopped(pool);
         assert(views[0][0] is views[1][0]);
-        assert(!(views[0][0] is views[0][1]));
+        // No two roles of any kind share an identity, in this round or with the
+        // round before.
+        let roles = [a, leaf, views[0][0], views[0][1]];
+        for i in 0..4 {
+            for j in 0..4 {
+                assert(i == j || !(roles[i] is roles[j]));
+            }
+            for role in earlier {
+                assert(!(roles[i] is role));
+            }
+        }
+        earlier = roles;
     }
     println(f"sum={sum}");
 }

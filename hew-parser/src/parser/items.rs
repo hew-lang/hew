@@ -455,6 +455,7 @@ impl Parser<'_> {
         // value (if present) is captured here as an owned clone.
         let max_heap_attr = attrs.iter().find(|a| a.name == "max_heap").cloned();
         let is_confined = attrs.iter().any(|a| a.name == "confined");
+        let is_background = attrs.iter().any(|a| a.name == "background");
 
         let item = match self.peek() {
             Some(Token::Macro) => Item::Macro(self.parse_macro_decl(Visibility::Private)?),
@@ -638,6 +639,7 @@ impl Parser<'_> {
         let item = match item {
             Item::Actor(mut actor) => {
                 actor.is_confined = is_confined;
+                actor.is_background = is_background;
                 if let Some(attr) = max_heap_attr {
                     match resolve_max_heap_args(&attr.args) {
                         Ok(bytes) => actor.max_heap_bytes = Some(bytes),

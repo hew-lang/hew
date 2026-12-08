@@ -1,0 +1,28 @@
+// The supervisor's own stop of a child with no `stop:` clause whose stop hook
+// takes seven seconds. Without a clause the child has no default bound.
+actor Slow {
+    receive fn ping() -> i64 {
+        1
+    }
+
+    #[on(stop)]
+    fn wind() {
+        sleep(7s);
+        println("the stop hook finished");
+    }
+}
+
+supervisor Tree {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+
+    child slow: Slow;
+}
+
+fn main() {
+    let tree = spawn Tree;
+    let _ = tree.slow.ping();
+    stop(tree);
+    stopped(tree);
+    println("the tree stopped");
+}

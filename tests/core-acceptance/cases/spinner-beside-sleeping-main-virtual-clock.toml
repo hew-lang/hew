@@ -1,0 +1,13 @@
+[[case]]
+id = "spinner-beside-sleeping-main-virtual-clock"
+intent = "On the virtual clock time stays frozen while a foreground self-sender remains runnable, so sleeping main never wakes, the step budget expires with a held-open report, and the run exits 1."
+source = "cases/spinner-beside-sleeping-main.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["driver", "wasi"]
+deterministic = "schedule=fifo,budget=20000"
+
+[case.expected]
+stdout = ""
+exit = 1
+reports = "hew: main is running; 1 actor holds work\nhew:   Spinner#1: runnable, 1 queued\n"

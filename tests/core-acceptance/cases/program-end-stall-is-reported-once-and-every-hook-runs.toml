@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-stall-is-reported-once-and-every-hook-runs"
+intent = "The stuck turn is cancelled, and its actor stops in order with its hooks."
+source = "cases/program-end-stall-is-reported-once-and-every-hook-runs.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "consumer stopped\nproducer stopped\n"
+exit = 1
+reports = "hew: program cannot finish: 1 actor waits on work that cannot arrive\nhew:   Consumer#2 handler drain: waiting on a stream\n"

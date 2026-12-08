@@ -1,0 +1,85 @@
+// A closure whose parameter reaches `monitor`, `link`, `unlink` or `stop`
+// stays generic: one closure observes, links and stops actors of different
+// types, whether called where it is bound, passed inline to a generic
+// function, or bound inside a generic function called with actor roles.
+import std.link_monitor.{DownNotification, MonitorRef};
+
+actor Peer {
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+actor Store {
+    receive fn ping() -> i64 {
+        2
+    }
+}
+
+supervisor Tree {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+
+    child left: Peer;
+    child right: Peer;
+}
+
+fn relay<T, R>(value: T, through: fn[suspends](T) -> R) -> R {
+    through(value)
+}
+
+fn watch_all<T>(targets: Vec<T>) -> Vec<MonitorRef> {
+    let watch = |target| monitor(target);
+    var refs: Vec<MonitorRef> = Vec.new();
+    for target in targets {
+        refs.push(watch(target).expect("an actor role can be monitored"));
+    }
+    refs
+}
+
+actor Watcher {
+    var refs: Vec<MonitorRef> = Vec.new();
+    var role_refs: Vec<MonitorRef> = Vec.new();
+    var downs: i64 = 0;
+
+    receive fn observe(peer: Peer, store: Store, tree: Tree) {
+        let follow = |target| monitor(target);
+        let tie = |target| link(target);
+        let loosen = |target| unlink(target);
+        refs.push(follow(peer).expect("a peer can be monitored"));
+        refs.push(follow(store).expect("a store can be monitored"));
+        refs.push(relay(peer, |target| monitor(target)).expect("a relayed closure can monitor"));
+        tie(peer).expect("a peer can be linked");
+        tie(store).expect("a store can be linked");
+        loosen(store);
+        role_refs = watch_all([tree.left, tree.right]);
+    }
+
+    receive fn downs() -> i64 {
+        downs
+    }
+
+    #[on(down)]
+    fn down(note: DownNotification) {
+        downs += 1;
+    }
+}
+
+fn main() {
+    let peer = spawn Peer;
+    let store = spawn Store;
+    let tree = spawn Tree;
+    let watcher = spawn Watcher;
+    watcher.observe(peer, store, tree).expect("the watcher runs");
+    let halt = |target| stop(target);
+    halt(peer);
+    halt(store);
+    halt(tree);
+    stopped(peer);
+    stopped(store);
+    stopped(tree);
+    while watcher.downs().expect("the watcher runs") < 5 {
+        sleep(1ms);
+    }
+    println("five monitors heard the stops, and the links stayed quiet");
+}

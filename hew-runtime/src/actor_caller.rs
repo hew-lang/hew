@@ -31,6 +31,19 @@ impl HewCallerStamp {
         }
     }
 
+    pub(crate) const fn is_timer(self) -> bool {
+        self.kind == 2
+    }
+
+    /// The serial of the sending actor, when an actor sent.
+    pub(crate) const fn actor_serial(self) -> Option<u64> {
+        if self.kind == 1 {
+            Some(self.identity.lo)
+        } else {
+            None
+        }
+    }
+
     #[cfg(any(test, not(target_arch = "wasm32")))]
     pub(crate) const fn peer(identity: HewNodeId) -> Self {
         Self { kind: 3, identity }

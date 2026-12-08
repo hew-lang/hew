@@ -2278,8 +2278,9 @@ that sleeps forever, is marked `#[background]`. When everything else is done it
 is cancelled quietly and the exit status is unaffected.
 
 If a program seems not to end, send it SIGQUIT (Ctrl-\ at a terminal): it
-prints what is holding it open, for example `hew:   Refresher#3: suspended, 2
-queued`. Ctrl-C starts an orderly stop and, while work remains,
+prints what is holding it open, one line per actor with its handler and what
+it waits on, for example `hew:   Refresher#3 handler refresh: sleeping, wakes
+in 58m, 2 queued`. Ctrl-C starts an orderly stop and, while work remains,
 prints `hew: stopping; finishing 2 actors (no deadline). Signal again to end
 now.` Press it a second time to end the program at once.
 
@@ -2491,6 +2492,63 @@ fn main() {
 `upstream` waits one second after its first crash and doubles to a minute;
 `cache` restarts at once. A child without a clause uses the supervisor's
 policy, and every child still draws on the supervisor's one restart budget.
+
+### Stopping a supervised tree
+
+A supervisor stops its children in reverse start order, one at a time. The
+start order is declaration order adjusted by `wired_to`, so a child stops
+before the sibling it is wired to, and its stop hook can still call that
+sibling. The same order applies to `stop(sup)`, to a group restart and to the
+program's end:
+
+```hew
+actor Store {
+    receive fn get() -> i64 { 7 }
+
+    #[on(stop)]
+    fn finish() { println("stop store"); }
+}
+
+actor Front {
+    let store: Store;
+
+    init(upstream: Store) { self.store = upstream; }
+
+    #[on(stop)]
+    fn wind() {
+        match store.get() {
+            .Ok(n) => println(f"stop front: its store still answers {n}"),
+            .Err(_) => println("stop front: its store is already gone"),
+        }
+    }
+}
+
+supervisor Service {
+    child front: Front wired_to: { upstream: store };
+    child store: Store;
+}
+
+fn main() {
+    let service = spawn Service;
+    stop(service);
+    stopped(service);
+}
+// Output:
+// stop front: its store still answers 7
+// stop store
+```
+
+`front` is declared first but starts after `store`, so it stops first. A
+child with a `stop:` clause is terminated when its bound passes; a child
+without one may take as long as its hook needs.
+
+`stopped(role)` waits for the most recent incarnation of the role that began
+to end, whether it was stopped, crashed or quit by itself, and returns once
+that incarnation's hooks have finished. It never waits for the replacement, so
+`stop(worker); restarted(worker); stopped(worker);` returns at once. To wait
+for a live incarnation's future end, monitor it. The full table of what calls,
+waiters, monitors and links see while an actor ends is §5.10 of
+HEW-SPEC-2026.
 
 ### Free functions callable from receive fns
 
@@ -2915,9 +2973,9 @@ outside the actor. `stopped(worker)` waits for terminal cleanup, while
 handler finishes and queued messages drain before `#[on(stop)]` runs.
 `stopped(worker)` does not raise an actor's original crash again: the crash
 was reported when it happened and still counts toward the exit status. The
-wait finishes after terminal cleanup. A distinct fault from a stop or crash
-hook, or from releasing actor state, passes to the waiting caller, including
-when cleanup follows a crash.
+wait finishes after terminal cleanup. A fault from a stop or crash hook, or
+from releasing actor state, does not pass to the waiting caller either:
+`stopped` returns, and monitors and links see the actor end as a crash.
 
 ### Accepting connections and reading in a handler
 

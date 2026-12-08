@@ -4,6 +4,7 @@ intent = "A losing line-readiness observation preserves its partial buffer, then
 source = "cases/stream-adapter-select.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "partial line retained across selection\n"

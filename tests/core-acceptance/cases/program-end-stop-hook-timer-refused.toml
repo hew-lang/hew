@@ -4,9 +4,8 @@ intent = "A stop hook that arms a timer faults at the end of the program as it d
 source = "cases/program-end-stop-hook-timer-refused.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "vm"]
+deterministic = ""
 
 [case.expected]
 stdout = "plain turn\nholder hook\nlease 1 closed\nmain done\nplain hook\n"

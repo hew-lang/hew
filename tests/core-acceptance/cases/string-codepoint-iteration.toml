@@ -4,6 +4,7 @@ intent = "`for` over a string yields codepoints and over bytes yields bytes, thr
 source = "cases/string-codepoint-iteration.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "A\né\n中\n🙂\nnul\n3\n294\n3\n2\n2\nH\nO\nL\nD\nHOLD\né\n中\n🙂\nnew\n中\né\n"

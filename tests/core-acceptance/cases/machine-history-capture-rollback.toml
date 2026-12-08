@@ -4,6 +4,7 @@ intent = "A body fault rolls back captured history, exit-mutated payload and emi
 source = "cases/machine-history-capture-rollback.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "true\ncapture rollback:ORIGINAL\n"

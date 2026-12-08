@@ -4,10 +4,10 @@ intent = "shutdown(code:) from a handler closes root admission, so main's next c
 source = "cases/program-end-shutdown-code-status.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "vm"]
+deterministic = ""
 
 [case.expected]
 stdout = "call rejected: LocalShutdown\nmain done\n"
 exit = 3
+reports = ""

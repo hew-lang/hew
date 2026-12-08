@@ -1,0 +1,51 @@
+// A child's `stop:` clause bounds every stop of that child: `stop(self)`, a
+// stop through its role and its supervisor's stop. Each hook would sleep 10s,
+// so a bound that did not apply would print `hook finished`. `stop: 0s` ends
+// the child at once, and the transient role is not restarted.
+actor W {
+    let tag: string;
+
+    receive fn ping() -> i64 { 1 }
+
+    receive fn quit() { stop(self); }
+
+    #[on(stop)]
+    fn finish() {
+        sleep(10s);
+        println(f"{tag}: hook finished");
+    }
+}
+
+supervisor A { child w: W { tag: "stop(self)" } restart: transient stop: 50ms; }
+supervisor B { child w: W { tag: "stop(role)" } restart: transient stop: 50ms; }
+supervisor Z { child w: W { tag: "stop(role) with stop: 0s" } restart: transient stop: 0s; }
+supervisor C { child w: W { tag: "stop(supervisor)" } restart: transient stop: 50ms; }
+
+fn main() {
+    let a = spawn A;
+    a.w.quit().expect("quit");
+    stopped(a.w);
+    println("a done");
+    let b = spawn B;
+    let _ = b.w.ping();
+    stop(b.w);
+    stopped(b.w);
+    println("b done");
+    let z = spawn Z;
+    let _ = z.w.ping();
+    stop(z.w);
+    stopped(z.w);
+    restarted(z.w);
+    println(f"z done, after restarted: {z.w.ping().is_err()}");
+    let c = spawn C;
+    let _ = c.w.ping();
+    stop(c);
+    stopped(c);
+    println("c done");
+    stop(a);
+    stopped(a);
+    stop(b);
+    stopped(b);
+    stop(z);
+    stopped(z);
+}

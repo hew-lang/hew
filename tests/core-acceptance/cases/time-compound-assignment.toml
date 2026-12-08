@@ -4,6 +4,7 @@ intent = "A compound assignment on a duration, instant or timestamp stores `x op
 source = "cases/time-compound-assignment.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "30\n7500\n1500\n750\n1500\n3\n101\n"

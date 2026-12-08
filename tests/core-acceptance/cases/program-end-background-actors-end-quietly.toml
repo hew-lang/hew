@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-background-actors-end-quietly"
+intent = "Supervised and unsupervised #[background] actors, sleeping or busy, never hold the program open; the foreground turn finishes, and they end without their stop hooks before the foreground actors stop in order."
+source = "cases/program-end-background-actors-end-quietly.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "worked 499500\nworker stop\nstore stop\n"
+exit = 0
+reports = ""

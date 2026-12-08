@@ -4,17 +4,18 @@ The corpus gives strong evidence for named rules. Whole-subsystem coverage is
 still partial. `make proof-status` gives a short subsystem overview and
 shows whether the latest proof run matches the current source tree.
 
-| Area                  | Rules in everyday terms                                                                                 | Confidence and largest gap                                                                                                                      |
-| --------------------- | ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| Readiness             | One poll owner; wakes survive a poll; frozen/completed work stays stopped                               | Strong local gate proof. Queue/frame integration and scheduling fairness remain open                                                            |
-| Time                  | Deadlines tighten and cannot wrap; timer payloads have one terminal owner                               | Strong full-width arithmetic. Arbitrary wheel cascades and real-time delivery remain open                                                       |
-| Allocation            | Invalid layouts are refused; realloc preserves or releases its owner                                    | Strong arithmetic with bounded API lifecycle checks. Arbitrary histories and OS behavior remain open                                            |
-| Managed ownership     | Waker references balance; aliases charge once; abandoned reservations refund quota                      | Bounded production protocol checks. Descriptor walks, provider transfers and all generated drops remain open                                    |
-| Runtime lifecycle     | Await settlement happens once; permits reach waiters; in-flight slots stay live; closure drains pins    | Bounded concurrent compositions plus full-width gate arithmetic. Complete shutdown/destructor coverage remains open                             |
-| Root/host frames      | Readiness authorizes resume; completion destroys and clears the frame owner before returning its result | Exhaustive guard combinations and two consecutive polls of the production driver. Generated handle lifetime and host readiness glue remain open |
-| Generated LLVM        | After explicit frame release, generated code performs no more memory/call work or another release       | Kernel-checked local rule on O0/O2 artifacts, with no path-length bound. Returned handles and cross-entry lifetime remain open                  |
-| Compiler lowering     | No semantic preservation contract maintained yet                                                        | HIR/SIR/MIR ownership preservation remains open                                                                                                 |
-| Distributed transport | No maintained formal target yet                                                                         | Authentication, reconnect fencing and wire/delivery correctness remain open                                                                     |
+| Area                      | Rules in everyday terms                                                                                                                                                             | Confidence and largest gap                                                                                                                      |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| Readiness                 | One poll owner; wakes survive a poll; frozen/completed work stays stopped; the wake handshake leaves no parked worker behind published work                                         | Strong local gate proof. The scheduler around the handshake, queue/frame integration and scheduling fairness remain open                        |
+| Time                      | Deadlines tighten and cannot wrap; timer payloads have one terminal owner; periodic timers keep phase; the reactor wakes for earlier work                                           | Strong full-width arithmetic and bounded production wheel models. Arbitrary wheel cascades and real-time delivery remain open                   |
+| Allocation                | The general heap refuses invalid layouts; realloc preserves or releases its owner                                                                                                   | Strong arithmetic with bounded API lifecycle checks. Sized blocks, arbitrary histories and OS behaviour remain open                             |
+| Managed ownership         | Waker references balance; aliases charge once; abandoned reservations refund quota; copied and written vectors keep elements and owners                                             | Bounded production protocol checks; vector histories run on both word widths. Descriptor walks, provider transfers and all drops remain open    |
+| Runtime lifecycle         | Await settlement happens once; permits reach waiters; content channels deliver what they accepted once, in order, and tell waiters when an end closes; crash records are never lost | Bounded concurrent compositions plus full-width gate arithmetic. Typed Pipes and complete shutdown/destructor coverage remain open              |
+| Root/host frames          | Readiness authorizes resume; completion destroys and clears the frame owner before returning its result                                                                             | Exhaustive guard combinations and two consecutive polls of the production driver. Generated handle lifetime and host readiness glue remain open |
+| Actor execution and waits | One worker at a time resumes a parked frame and one destroys it; a wait registration is read whole and claimed once                                                                 | Bounded per-frame and per-slot models over a hosted actor. The wait-graph walk, scheduler, actor lifetime and identity reuse remain open        |
+| Generated LLVM            | After explicit frame release, generated code performs no more memory/call work or another release                                                                                   | Kernel-checked local rule on O0/O2 artifacts, with no path-length bound. Returned handles and cross-entry lifetime remain open                  |
+| Compiler lowering         | No semantic preservation contract maintained yet                                                                                                                                    | HIR/SIR/MIR ownership preservation remains open                                                                                                 |
+| Distributed transport     | No maintained formal target yet                                                                                                                                                     | Authentication, reconnect fencing and wire/delivery correctness remain open                                                                     |
 
 “All inputs” means every value in the stated arithmetic domain. “Bounded”
 means every execution represented by the listed finite scenario and scheduling
@@ -37,9 +38,19 @@ even when terminal cleanup certificates pass.
 
 A source change makes old passing evidence **stale**. Failed, missing and stale
 runs remain distinct; the report never silently reuses an old green result.
-Daily/manual CI saves logs, source fingerprints, LLVM graphs and certificates.
-The two jobs are advisory and independent of normal PR checks. Proof tooling
-adds no runtime instrumentation or dependencies.
+
+Every PR compiles each proof host configuration against the runtime source in
+`make lint-rust` (`proofs/check_hosts.py`), and type-checks the Kani harnesses
+of each against a stub of Kani's interface (`kani_stub`). A hosted item that
+moves, is renamed, changes signature or gains an import fails before merge.
+The stub proves nothing: the proofs themselves run in the nightly Formal
+verification workflow, which saves logs, source fingerprints, LLVM graphs and
+certificates. A failing scheduled run opens or comments on the "Nightly
+assurance failing" issue, and the next passing run closes it. Each proof,
+mutation and program runner here runs every selected harness, model, program
+and defect, then names each one that failed. A defect's rejection is evidence only where its
+harness passes on the unmodified source, so read both results together. Proof
+tooling adds no runtime instrumentation or dependencies.
 
 Detailed contracts and reproduction commands:
 

@@ -1,0 +1,50 @@
+// A temporary child does not come back after a crash (spec 5.2), so its role
+// answers `Dead` from the crash on, on any number of workers. The caller asks
+// right after each crash, while the supervisor on another worker may still be
+// handling it, and never hears `Restarting`: the answer and the ruling come
+// from the same restart table.
+actor Worker {
+    receive fn ping() -> i64 {
+        1
+    }
+
+    receive fn fail() {
+        panic("worker failed");
+    }
+}
+
+supervisor Tree {
+    strategy: one_for_one;
+    intensity: 20 within 60s;
+    child first: Worker restart: temporary;
+    child second: Worker restart: temporary;
+    child third: Worker restart: temporary;
+    child fourth: Worker restart: temporary;
+    child fifth: Worker restart: temporary;
+    child sixth: Worker restart: temporary;
+}
+
+fn answer(result: Result<i64, ActorError>) -> string {
+    match result {
+        .Ok(n) => f"Ok({n})",
+        .Err(ActorError.Dead) => "Dead",
+        .Err(ActorError.Restarting) => "Restarting",
+        .Err(_) => "another error",
+    }
+}
+
+actor Caller {
+    receive fn crash(role: Worker) -> string {
+        assert(role.ping().expect("live") == 1);
+        assert(role.fail().is_err());
+        answer(role.ping())
+    }
+}
+
+fn main() {
+    let tree = spawn Tree;
+    let caller = spawn Caller;
+    for role in [tree.first, tree.second, tree.third, tree.fourth, tree.fifth, tree.sixth] {
+        println(f"after the crash: {caller.crash(role).expect("caller answers")}");
+    }
+}

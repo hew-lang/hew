@@ -364,3 +364,45 @@ fn cross_module_ownership_error_renders_in_its_own_file() {
         "nothing may be attributed to the root file; got:\n{stderr}"
     );
 }
+
+/// A refusal in a supervisor's child arguments or stop bound renders in the
+/// supervisor's own file without naming an internal bootstrap symbol.
+#[test]
+fn ownership_error_in_a_supervisor_names_the_supervisor() {
+    let fixture = write_fixture(&[
+        ("main.hew", "import lib;\n\nfn main() {\n    lib.run();\n}\n"),
+        (
+            "lib.hew",
+            "type Job {\n    name: string;\n    run: fn() -> string;\n}\n\nactor Worker {\n    let name: string;\n}\n\nfn grace(job: Job) -> duration {\n    1s\n}\n\npub supervisor Crew(job: Job) {\n    child worker: Worker { name: \"worker\" } stop: grace(Job { ..job, name: \"renamed\" });\n}\n\npub fn run() {\n    let job = Job { name: \"made\", run: || -> string { \"answer\" } };\n    let _crew = spawn Crew { job: job };\n}\n",
+        ),
+    ]);
+    let main_path = fixture.path().join("main.hew");
+
+    let output = Command::new(hew_binary())
+        .args(["check", main_path.to_str().unwrap()])
+        .current_dir(fixture.path())
+        .output()
+        .expect("hew binary must run");
+
+    assert!(
+        !output.status.success(),
+        "expected the ownership error to reject the program"
+    );
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(
+        stderr.lines().any(|line| line.contains("lib.hew:15:65:")
+            && line.contains("error: E_OWN_CONSUME_BORROWED:")),
+        "the refusal must point at the borrowed step in lib.hew; got:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("stop: grace(Job { ..job, name: \"renamed\" });")
+            && stderr.lines().any(|line| line
+                .split_once('|')
+                .is_some_and(|(_, marker)| marker.trim_start().starts_with('^'))),
+        "expected lib.hew's step with a caret; got:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("bootstrap") && !stderr.contains("main.hew:"),
+        "the refusal must not expose bootstrap symbols or blame main.hew; got:\n{stderr}"
+    );
+}

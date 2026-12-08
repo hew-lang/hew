@@ -50,7 +50,9 @@ struct Extra {
 pub(crate) struct WaitSlot {
     /// Monotonic seqlock/generation counter:
     /// - `0`: never installed.
-    /// - Odd (`seq & 1 == 1`): `install` is updating target metadata.
+    /// - Odd (`seq & 1 == 1`): an install or an end holds the slot. Another
+    ///   continuation of the turn, such as a task a generator moved to, can
+    ///   end a registration while the owner installs the next one.
     /// - Even (`seq >= 2`): published registration ID (or cleared generation).
     seq: AtomicU64,
     /// The mode, with a count of entries into `PENDING` above it. Bumping the
@@ -122,11 +124,11 @@ impl WaitSlot {
             }
         };
         let reg_seq = odd + 1;
-        // The odd sequence must be visible before any field store below. The
-        // CAS's release half orders only earlier writes, so without this fence
-        // a weakly ordered core can publish a new field while readers still see
-        // the old even sequence on both sides of their copy, and accept a torn
-        // target.
+        // The disarm and the odd sequence must be visible before any field
+        // store below. The CAS's release half orders only earlier writes, so
+        // without this fence a weakly ordered core can publish a new field to a
+        // walk that still finds the old state word after its copy, and accept a
+        // torn target.
         fence(Ordering::Release);
 
         let has_extra = !wait.extra.is_empty() || wait.waker.is_some();
@@ -171,9 +173,6 @@ impl WaitSlot {
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |word| {
                 Some((word & !MODE_MASK) | ARMED)
             });
-        if self.seq.load(Ordering::Acquire) != reg_seq {
-            self.disarm();
-        }
     }
 
     /// Confirm an armed `reg_seq` as pending, beginning a new pending period;
@@ -199,10 +198,6 @@ impl WaitSlot {
                 Err(next) => word = next,
             }
         }
-        if self.seq.load(Ordering::Acquire) != reg_seq {
-            self.disarm();
-            return false;
-        }
         true
     }
 
@@ -226,49 +221,41 @@ impl WaitSlot {
     /// same period; false when a wake won.
     #[inline]
     pub(crate) fn claim_pending(&self, node: &PendingNode) -> bool {
-        self.seq.load(Ordering::Acquire) == node.seq
-            && self
-                .state
-                .compare_exchange(
-                    node.state,
-                    node.state & !MODE_MASK,
-                    Ordering::SeqCst,
-                    Ordering::Acquire,
-                )
-                .is_ok()
+        self.state
+            .compare_exchange(
+                node.state,
+                node.state & !MODE_MASK,
+                Ordering::SeqCst,
+                Ordering::Acquire,
+            )
+            .is_ok()
     }
 
     /// Retire `reg_seq` unless a newer registration already replaced it; true
     /// when it was still pending.
+    ///
+    /// The end takes the odd sequence before it withdraws anything, so an end
+    /// from another continuation of the turn either finishes before the
+    /// owner's next install begins or finds `reg_seq` replaced, and never
+    /// withdraws or reads the newer registration.
     #[inline]
     pub(crate) fn retire(&self, reg_seq: u64) -> bool {
-        // Only the continuation that registered `reg_seq` installs or retires
-        // a registration, so its flags are still the ones published with it.
-        let current = self.seq.load(Ordering::Acquire) == reg_seq;
+        let current = self
+            .seq
+            .compare_exchange(reg_seq, reg_seq + 1, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok();
         let was_pending = current && self.disarm();
-        if current && self.flags.load(Ordering::Relaxed) & FLAG_HAS_EXTRA == 0 {
-            let _ = self.seq.compare_exchange(
-                reg_seq,
-                reg_seq + 2,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            );
-            return was_pending;
-        }
-        let retired = {
+        let retired = if !current || self.flags.load(Ordering::Relaxed) & FLAG_HAS_EXTRA != 0 {
             let mut extra = self.extra.lock().unwrap_or_else(PoisonError::into_inner);
             extra.take_if(|extra| extra.seq == reg_seq)
+        } else {
+            None
         };
+        if current {
+            self.seq.store(reg_seq + 2, Ordering::Release);
+        }
         // A waker's last reference can free its target: release it unlocked.
         drop(retired);
-        if current {
-            let _ = self.seq.compare_exchange(
-                reg_seq,
-                reg_seq + 2,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            );
-        }
         was_pending
     }
 
@@ -288,8 +275,13 @@ impl WaitSlot {
     /// transition that made it so, and the sequence read after it is then no
     /// older than that registration. The other way around, a member that
     /// pended last could read a stale sequence and miss the cycle it closes.
-    /// A wake or a newer registration since then refutes the node later, when
-    /// [`Self::pending_since`] compares its state.
+    /// The copy stands only if the state word is unchanged after it: a new
+    /// registration disarms the slot before it writes, an end disarms it
+    /// before it releases its targets, and each pending period counts anew,
+    /// so an unchanged word proves one registration stayed pending
+    /// throughout. An odd sequence, held by an end that has not yet disarmed,
+    /// is read again. A wake or a newer registration after the read refutes
+    /// the node later, when [`Self::pending_since`] compares its state.
     pub(crate) fn snapshot_if_pending(&self) -> Option<PendingNode> {
         loop {
             let state = self.state.load(Ordering::SeqCst);
@@ -297,6 +289,10 @@ impl WaitSlot {
                 return None;
             }
             let seq = self.seq.load(Ordering::Acquire);
+            if seq & 1 != 0 {
+                spin_loop();
+                continue;
+            }
             let flags = self.flags.load(Ordering::Relaxed);
             let primary = ActorIncarnation::from_parts(
                 self.primary_actor_id.load(Ordering::Relaxed),
@@ -307,14 +303,13 @@ impl WaitSlot {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .as_ref()
-                    .filter(|extra| extra.seq == seq)
                     .map(|extra| extra.targets.clone())
                     .unwrap_or_default()
             } else {
                 Box::default()
             };
             fence(Ordering::Acquire);
-            if (seq & 1) == 0 && self.seq.load(Ordering::Relaxed) == seq {
+            if self.state.load(Ordering::SeqCst) == state {
                 return Some(PendingNode {
                     seq,
                     state,

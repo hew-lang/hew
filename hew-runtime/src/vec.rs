@@ -2780,7 +2780,8 @@ pub unsafe extern "C-unwind" fn hew_vec_set_generic(
         let elem_size = (*v).elem_size;
         let data = ensure_cap_with_source(v, (*v).len, data);
         let dst = (*v).data.add(index * elem_size);
-        core::ptr::copy_nonoverlapping(data.cast::<u8>(), dst, elem_size);
+        // The borrowed replacement may be this element.
+        core::ptr::copy(data.cast::<u8>(), dst, elem_size);
     }
 }
 
@@ -2806,7 +2807,8 @@ pub unsafe extern "C-unwind" fn hew_vec_set_layout(
         let elem_size = (*layout).size;
         let data = ensure_cap_with_source(v, (*v).len, data);
         let dst = (*v).data.add(index * elem_size);
-        core::ptr::copy_nonoverlapping(data.cast::<u8>(), dst, elem_size);
+        // The borrowed replacement may be this element.
+        core::ptr::copy(data.cast::<u8>(), dst, elem_size);
     }
 }
 
@@ -5387,6 +5389,31 @@ mod vec_owned_tests {
             assert_eq!(*hew_vec_get_owned(snapshot, 1).cast::<i64>(), 22);
             hew_vec_free_owned(snapshot);
             hew_vec_free_owned(vector);
+        }
+    }
+
+    #[test]
+    fn set_by_layout_or_size_accepts_its_own_element() {
+        let layout = HewTypeLayout {
+            size: size_of::<i64>(),
+            align: align_of::<i64>(),
+            ownership_kind: HewTypeOwnershipKind::Plain,
+        };
+        // SAFETY: each source is the live slot the set replaces.
+        unsafe {
+            let described = hew_vec_new_with_layout(&raw const layout);
+            let sized = hew_vec_new_generic(8, 0);
+            let value = 11_i64;
+            hew_vec_push_layout(described, (&raw const value).cast(), &raw const layout);
+            hew_vec_push_generic(sized, (&raw const value).cast());
+            let own = hew_vec_get_layout(described, 0, &raw const layout);
+            hew_vec_set_layout(described, 0, own, &raw const layout);
+            hew_vec_set_generic(sized, 0, hew_vec_get_generic(sized, 0));
+            let own = hew_vec_get_layout(described, 0, &raw const layout);
+            assert_eq!(*own.cast::<i64>(), 11);
+            assert_eq!(*hew_vec_get_generic(sized, 0).cast::<i64>(), 11);
+            hew_vec_free(described);
+            hew_vec_free(sized);
         }
     }
 

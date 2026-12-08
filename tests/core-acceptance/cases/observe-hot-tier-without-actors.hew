@@ -1,0 +1,20 @@
+// `HEW_OBSERVE` sets the hot observe tier from the start of the program,
+// whether or not it ever starts an actor.
+import std.observe;
+
+fn main() {
+    println(f"hot_enabled={observe.read("observe.hot_enabled"):?}");
+    let before = observe.read("heap.allocated_total");
+    var kept: Vec<string> = [];
+    for i in 0..100 {
+        kept.push(f"an allocation for entry number {i}");
+    }
+    let after = observe.read("heap.allocated_total");
+    let counted = match (before, after) {
+        (.Some(earlier), .Some(later)) => if later > earlier { "counted" } else { "not counted" }
+        _ => "not collected",
+    };
+    println(f"heap.allocated_total: {counted}");
+    println(f"actors.turns_total={observe.read("actors.turns_total"):?}");
+    println(f"kept {kept.len()}");
+}

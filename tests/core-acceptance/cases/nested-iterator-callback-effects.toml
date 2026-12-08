@@ -4,6 +4,7 @@ intent = "A recursive map callback, a fold nested inside a map callback and a ge
 source = "cases/nested-iterator-callback-effects.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = ""

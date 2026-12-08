@@ -18,23 +18,15 @@ use crate::failure_record::{Backtrace, FailureRecord};
 use crate::internal::types::HEW_TRAP_USER_PANIC;
 use crate::lifetime::live_actors::ActorIncarnation;
 
-/// Private completion codes kept distinct from source panic and trap codes.
-pub const HEW_FAULT_CANCELLED: i32 = -1;
-/// Delivery completion used only by a compiled interceptor wrapper.
-pub const HEW_FAULT_REFUSED: i32 = -4;
+mod codes;
+pub(crate) use codes::{CHILD_FAULT_CANCELS_SCOPE, HEW_FAULT_RACE_LOST};
+pub use codes::{HEW_FAULT_CANCELLED, HEW_FAULT_DEADLINE, HEW_FAULT_REFUSED};
 
 /// Whether `code` is a cancellation that the program's own ending caused. Such
 /// a cancellation is an expected stop, not a fault.
 pub(crate) fn cancelled_by_shutdown(code: i32) -> bool {
     crate::platform::host_io::cancelled_by_shutdown(code)
 }
-pub const HEW_FAULT_DEADLINE: i32 = -2;
-/// Internal cancellation requested after another race child has completed.
-/// Only the owning race drain may suppress this completion diagnostic.
-pub(crate) const HEW_FAULT_RACE_LOST: i32 = -3;
-/// Token reason for cooperative cancellation caused by a fault in a fork.
-/// Source code observes Cancelled until the scope collects the original fault.
-pub(crate) const CHILD_FAULT_CANCELS_SCOPE: i32 = -5;
 
 /// An opaque, uniquely owned logical fault wrapper. Diagnostic identity is
 /// shared across terminal observers so propagation never reports it twice.
@@ -362,13 +354,13 @@ thread_local! {
         const { std::cell::Cell::new(ActorIncarnation::NONE) };
 }
 
-/// The actor that owns the work being spawned from this thread: the actor
-/// whose turn this is, or the actor that owns the task running here.
+/// The actor that owns the work running on this thread: the actor whose turn
+/// this is, or the actor that owns the task running here.
 ///
-/// Called at the spawn site, on the spawning thread, and carried into the new
-/// task's thread with [`with_owning_actor`].
+/// A spawn site carries it into the new task's thread with
+/// [`with_owning_actor`].
 #[must_use]
-pub(crate) fn owning_actor_at_spawn() -> ActorIncarnation {
+pub(crate) fn owning_actor() -> ActorIncarnation {
     let actor = crate::actor::hew_actor_self();
     if actor.is_null() {
         return OWNING_ACTOR.with(std::cell::Cell::get);

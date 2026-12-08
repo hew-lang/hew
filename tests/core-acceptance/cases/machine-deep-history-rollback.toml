@@ -4,6 +4,7 @@ intent = "Ordinary faults after departure capture and during restored entry leav
 source = "cases/machine-deep-history-rollback.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "deep history atomic rollback passed\n"

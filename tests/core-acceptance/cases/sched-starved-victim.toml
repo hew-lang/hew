@@ -1,13 +1,13 @@
 [[case]]
 id = "sched-starved-victim"
-intent = "On one worker, an actor queued before a rally that wakes two actors every turn still runs and answers main while the rally continues."
+intent = "An actor queued before a rally that wakes two actors every turn still runs and answers main while the rally continues."
 source = "cases/sched-starved-victim.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-
-[case.env]
-HEW_WORKERS = "1"
+engines = ["threads", "driver", "vm"]
+workers = [1]
+deterministic = "schedule=fifo"
 
 [case.expected]
-stdout = "1\n"
+stdout = "1\nthe rally goes on\n"
 exit = 0

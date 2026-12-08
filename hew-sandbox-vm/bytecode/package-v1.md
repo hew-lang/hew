@@ -267,8 +267,9 @@ spawn callables; a child role resolves its current incarnation on every use.
 The optional `startup_order` lists child declaration indices in the compiler's
 construction order. Each child's optional `dependencies` lists its prerequisite
 declarations; the loader checks that the supplied order places them first.
-Restart groups restrict this order to their existing members, while shutdown
-retains reverse declaration order.
+Restart groups restrict this order to their existing members, and supervisor
+shutdown stops children serially in reverse startup order. A supervisor
+record also carries its optional type `name` for role reports.
 
 A current child constructor takes the owning supervisor role followed by the
 borrowed configuration parameters. Earlier v1 packages have config-only

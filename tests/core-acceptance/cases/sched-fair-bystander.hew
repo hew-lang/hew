@@ -1,0 +1,93 @@
+// Eight pairs of relays pass a message back and forth for ever, keeping
+// every worker busy. A bystander asked from main must still be served, and
+// every relay must get a share of the turns: at least a hundred passes and a
+// sixteenth of the fastest's, counted after every 500 of the bystander's
+// answers until the fastest has made 100000. A pair alone on one worker takes
+// as many turns as the seven pairs sharing the other, so shares differ by
+// seven; sixteen leaves room for the bystander and the reads.
+actor Relay {
+    var peer: Option<Relay> = .None;
+    var passes: i64 = 0;
+
+    receive fn link(other: Relay) {
+        peer = .Some(other);
+    }
+
+    receive fn pass() {
+        passes += 1;
+        if let .Some(other) = peer {
+            let _ = mailbox(other).pass();
+        }
+    }
+
+    receive fn passed() -> i64 {
+        passes
+    }
+}
+
+actor Health {
+    var checks: i64 = 0;
+
+    receive fn check() -> i64 {
+        checks += 1;
+        checks
+    }
+}
+
+fn passes(relays: Vec<Relay>) -> Vec<i64> {
+    var counts: Vec<i64> = [];
+    for relay in relays {
+        counts.push(relay.passed().expect("relay answers"));
+    }
+    counts
+}
+
+fn main() -> i64 {
+    var relays: Vec<Relay> = [];
+    for _ in 0..8 {
+        let a = spawn Relay;
+        let b = spawn Relay;
+        a.link(b).expect("link a");
+        b.link(a).expect("link b");
+        let _ = mailbox(a).pass();
+        relays.push(a);
+        relays.push(b);
+    }
+    let health = spawn Health;
+    let before = passes(relays);
+    var slowest = 0;
+    var fastest = 0;
+    var fair = false;
+    // A stall outside the scheduler evens out as passes add up; a relay the
+    // scheduler keeps short never catches up.
+    while !fair && fastest < 100000 {
+        for _ in 0..500 {
+            health.check().expect("health answers while the pairs run");
+        }
+        let after = passes(relays);
+        slowest = after[0] - before[0];
+        fastest = slowest;
+        for i in 1..relays.len() {
+            let advanced = after[i] - before[i];
+            if advanced < slowest {
+                slowest = advanced;
+            }
+            if advanced > fastest {
+                fastest = advanced;
+            }
+        }
+        fair = slowest >= 100 && slowest * 16 >= fastest;
+    }
+    for relay in relays {
+        stop(relay);
+        stopped(relay);
+    }
+    stop(health);
+    stopped(health);
+    if !fair {
+        println(f"the slowest relay made {slowest} passes while the fastest made {fastest}");
+        return 1;
+    }
+    println("bystander served; every relay kept its share");
+    0
+}

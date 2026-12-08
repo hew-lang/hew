@@ -858,6 +858,8 @@ struct LowerCtx<'checked> {
     display_facts: hew_types::TypeFactService,
     interpolation_display_types: HashMap<SpanKey, Ty>,
     unrendered_assertion_operands: HashSet<SpanKey>,
+    /// The `stop: none` words the checker read as no limit.
+    unbounded_stops: HashSet<SpanKey>,
     /// Depth of `defer` bodies being lowered. A deferred body runs on every
     /// exit and may not call anything whose faults propagate, so an assertion
     /// there reports its condition without rendering operands.

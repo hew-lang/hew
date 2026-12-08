@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-role-stop-unreturned"
+intent = "A role stop during a restart delay settles at once, cancelling the armed restart of a transient role, and a stop held while a sibling's fault was pending applies to the running child once that fault settles without a restart."
+source = "cases/supervisor-role-stop-unreturned.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2, 8]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "cache start\nafter restarted: Dead\npeer start\npeer stop hook\nafter restarted: Dead\n"
+exit = 1

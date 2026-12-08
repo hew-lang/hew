@@ -3,6 +3,7 @@
 //! store and probes it with an acquire load, the weakest pair the scheduler
 //! uses, so the handshake's own fences must exclude every lost wake. No
 //! elapsed-time or latency assertions.
+use crate::models::{model, run};
 use crate::scheduler_wake as wake;
 use loom::sync::atomic::{fence, AtomicBool, AtomicU64, Ordering};
 use loom::sync::{Arc, Condvar, Mutex};
@@ -93,20 +94,44 @@ impl Shared {
     }
 }
 
-/// One worker runs out of work while one item is published. With `spin` the
-/// worker spins before it parks.
-fn park_race(spin: bool) {
+/// What a worker did before it parks.
+#[derive(Clone, Copy, PartialEq)]
+enum Before {
+    Nothing,
+    /// It spun.
+    Spun,
+    /// Another worker already spun, so the spinning set refused it.
+    RefusedSpin,
+    /// Another worker parks and finds work in its final probe.
+    AnotherLeft,
+}
+
+/// One worker runs out of work while one item is published.
+fn park_race(before: Before) {
     let shared = Arc::new(Shared::default());
+    if before == Before::RefusedSpin {
+        assert!(wake::enter_spinning(&shared.spinning, 1));
+        assert!(
+            !wake::enter_spinning(&shared.spinning, 1),
+            "worker wake: the spinning set ignored its limit"
+        );
+        wake::leave_spinning(&shared.spinning);
+    }
     let item = Arc::new(Item::new(false));
     let publisher = {
         let (shared, item) = (shared.clone(), item.clone());
         loom::thread::spawn(move || {
+            if before == Before::AnotherLeft {
+                wake::enter_parked(&shared.parked);
+                wake::leave_parked(&shared.parked);
+            }
             item.push();
             shared.wake_one();
             shared.publisher_done();
         })
     };
-    let found = (spin && shared.spin(&item) == Some(true)) || shared.park(&item, 1);
+    let spun = before == Before::Spun && shared.spin(&item) == Some(true);
+    let found = spun || shared.park(&item, 1);
     publisher.join().unwrap();
     assert!(
         found,
@@ -157,26 +182,19 @@ fn pass_on_race() {
 pub fn verify(selection: Option<&str>) {
     // Two workers and a publisher need a preemption bound; every lost wake
     // here needs at most one preemption.
-    let checks: &[(&str, Option<usize>, fn())] = &[
-        ("park", None, || park_race(false)),
-        ("spin", None, || park_race(true)),
+    let checks: [(_, Option<usize>, fn()); 5] = [
+        ("park", None, || park_race(Before::Nothing)),
+        ("spin", None, || park_race(Before::Spun)),
+        ("refused_spin", None, || park_race(Before::RefusedSpin)),
+        ("another_left", None, || park_race(Before::AnotherLeft)),
         ("pass_on", Some(4), pass_on_race),
     ];
-    if let Some(name) = selection {
-        assert!(
-            checks.iter().any(|(candidate, _, _)| *candidate == name),
-            "unknown worker wake model: {name}"
-        );
-    }
-    for &(name, bound, check) in checks {
-        if selection.is_none() || selection == Some(name) {
+    let models = checks.map(|(name, bound, check)| {
+        model(name, move || {
             let mut builder = loom::model::Builder::new();
             builder.preemption_bound = bound;
             builder.check(check);
-            match bound {
-                Some(bound) => println!("Verified worker wake {name} ({bound} preemptions)"),
-                None => println!("Verified worker wake {name} (no preemption bound)"),
-            }
-        }
-    }
+        })
+    });
+    run("worker wake", selection, models.into());
 }

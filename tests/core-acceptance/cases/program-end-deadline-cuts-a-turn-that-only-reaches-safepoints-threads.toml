@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-deadline-cuts-a-turn-that-only-reaches-safepoints-threads"
+intent = "The turn is cut at a safepoint, `main` having returned; on worker threads the report names the turn running on its worker."
+source = "cases/program-end-deadline-cuts-a-turn-that-only-reaches-safepoints.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads"]
+workers = [1, 2, 8]
+
+[case.expected]
+stdout = ""
+exit = 1
+reports = "hew: shutdown deadline (20ms) reached; cancelled 1 actor\nhew:   Spin#1 handler turn: running on worker N\n"

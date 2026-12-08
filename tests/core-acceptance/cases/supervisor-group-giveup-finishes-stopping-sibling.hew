@@ -1,0 +1,46 @@
+// A supervisor that gives up while its group restart still stops a sibling
+// takes that stop over: the sibling's running turn and stop hook finish
+// before the supervisor stops the children the restart had not reached.
+import std.stream;
+
+actor Hooked {
+    let name: string;
+
+    receive fn hold(started: stream.Sink<i64>, span: duration) {
+        started.send(1).expect("the started signal is read");
+        sleep(span);
+        println(f"{name}: the held turn finishes");
+    }
+
+    receive fn fail() {
+        panic(f"{name} failed");
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println(f"{name}: stop hook");
+    }
+}
+
+supervisor Tree {
+    strategy: one_for_all;
+    intensity: 1 within 60s;
+
+    child first: Hooked { name: "first" };
+    child trigger: Hooked { name: "trigger" };
+    child second: Hooked { name: "second" };
+    child slow: Hooked { name: "slow" };
+}
+
+fn main() {
+    let tree = spawn Tree;
+    let (started, signal): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("signal");
+    let _ = mailbox(tree.slow).hold(started, 100ms);
+    let _ = signal.recv();
+    // The first crash starts the group restart, which waits on the held turn;
+    // the second spends the budget, so the supervisor gives up.
+    let _ = mailbox(tree.trigger).fail();
+    let _ = mailbox(tree.second).fail();
+    stopped(tree);
+    println("the tree gave up");
+}

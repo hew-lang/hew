@@ -4,6 +4,7 @@ intent = "HashSet into_iter and for loops share an owned snapshot cursor: scalar
 source = "cases/hashset-iteration.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "scalar 2 42 1 true\ncurrent 99 1\nowned 8 0\nbreak 1 2\nevaluated\nevaluated\nevaluated\nshapes 4 4 4 4 2\n"

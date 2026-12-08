@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-stop-order-wired"
+intent = "Children stop in reverse start order, declaration order adjusted by wired_to, so a child's stop hook still reaches the sibling it is wired to: in a group restart, in the supervisor's own stop and at the program's end."
+source = "cases/supervisor-stop-order-wired.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2, 8]
+
+[case.expected]
+stdout = "start store\nstart front\n-- a group restart\nstop front: its store still answers 7\nstop store\nstart store\nstart front\n-- the supervisor's own stop\nstop front: its store still answers 7\nstop store\nstart store\nstart front\n-- the program ends\nstop front: its store still answers 7\nstop store\n"
+exit = 0

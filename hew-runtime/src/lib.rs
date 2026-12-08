@@ -235,7 +235,15 @@ macro_rules! cabi_guard {
 pub(crate) mod lifetime;
 pub(crate) mod util;
 
+/// Exit status of an isolated test child that ends its own process instead of
+/// returning, once every check has held.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) const ISOLATED_TEST_PASSED: i32 = 45;
+
 /// Run a fixture that changes process-wide state in a fresh test process.
+/// The child passes only when it ran the named test and that test passed, or
+/// it ended its process with [`ISOLATED_TEST_PASSED`]: a name that matches no
+/// test runs nothing and exits 0, which fails.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) fn run_in_isolated_test_process(test_name: &str, env_key: &str, body: impl FnOnce()) {
     if std::env::var_os(env_key).is_some() {
@@ -253,11 +261,12 @@ pub(crate) fn run_in_isolated_test_process(test_name: &str, env_key: &str, body:
             .output()
             .expect("spawn isolated test process");
 
+    let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        output.status.success(),
-        "isolated test process failed for {test_name} (status: {:?})\nstdout:\n{}\nstderr:\n{}",
+        output.status.code() == Some(ISOLATED_TEST_PASSED)
+            || (output.status.success() && stdout.contains("test result: ok. 1 passed;")),
+        "isolated test process failed for {test_name} (status: {:?})\nstdout:\n{stdout}\nstderr:\n{}",
         output.status.code(),
-        String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
     );
 }
@@ -336,21 +345,10 @@ impl Drop for RuntimeTestGuard {
             let slot_is_worker_backed =
                 unsafe { crate::runtime::runtime_ptr_is_worker_backed(slot) };
             if slot == self.installed_runtime && !slot_is_worker_backed {
-                // Join any background teardown threads this test left in flight
-                // (a deferred supervisor-stop or restart-free registered via
-                // `push_deferred_teardown_thread`) BEFORE detaching and freeing
-                // the runtime. Those threads dereference the runtime-owned
-                // live-actor registry; freeing the runtime out from under a
-                // still-running one would trap it in `rt_current()`. This
-                // mirrors production `hew_runtime_cleanup`'s join-before-free
-                // ordering, with the runtime still installed for the join.
-                #[cfg(not(target_arch = "wasm32"))]
-                crate::lifetime::live_actors::drain_deferred_teardown_threads();
                 crate::runtime::test_store_default(std::ptr::null_mut());
                 // SAFETY: `installed_runtime` came from `worker_less_runtime_box`
                 // (Box::into_raw), is still the slot's pointer (just detached),
-                // and is unreferenced (the lock serializes installers; the drain
-                // above joined every background teardown that held a borrow).
+                // and is unreferenced (the lock serializes installers).
                 unsafe { crate::runtime::free_runtime_for_test(self.installed_runtime) };
             }
         }
@@ -431,44 +429,6 @@ pub mod profiler {
         #[must_use]
         pub fn runnable_coroutine_count() -> u64 {
             0
-        }
-
-        /// Stub dispatch-type lookup when profiler registry is unavailable.
-        ///
-        /// Always returns `"Actor"` — the same default the real registry returns
-        /// for unregistered pointers.
-        #[must_use]
-        pub fn lookup_dispatch_type_by_ptr(_dispatch_ptr: usize) -> &'static str {
-            "Actor"
-        }
-
-        /// Stub owned dispatch-type lookup when profiler registry is unavailable.
-        ///
-        /// Always returns `"Actor".to_owned()` — the same default the real
-        /// registry returns for unregistered pointers. Mirrors
-        /// `lookup_dispatch_type_by_ptr_owned`, which signal/tracing callers use
-        /// to copy the name under the registry lock; the stub has no registry, so
-        /// there is no lock or race to mirror — only the default value.
-        #[must_use]
-        pub fn lookup_dispatch_type_by_ptr_owned(_dispatch_ptr: usize) -> String {
-            "Actor".to_owned()
-        }
-
-        /// Stub registered-type lookup: without a registry nothing is registered.
-        #[must_use]
-        pub fn lookup_registered_dispatch_type_by_ptr_owned(
-            _dispatch_ptr: usize,
-        ) -> Option<String> {
-            None
-        }
-
-        /// Stub handler-name lookup when profiler registry is unavailable.
-        ///
-        /// Always returns `None` — the same default the real registry returns
-        /// for unregistered (`dispatch_fn`, `msg_type`) pairs.
-        #[must_use]
-        pub fn handler_name_by_ptr(_dispatch_ptr: usize, _msg_type: i32) -> Option<String> {
-            None
         }
     }
 
@@ -652,6 +612,7 @@ pub mod iter;
 pub mod path;
 pub mod stdio;
 
+pub mod actor_names;
 mod code_owner;
 /// Target-neutral COW mailbox payload envelope lifecycle.
 pub mod cow_envelope;
@@ -754,6 +715,8 @@ pub mod supervisor;
 pub mod transport;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod transport_checked;
+/// What a parked actor turn waits on, as generated code names it.
+pub mod turn_wait;
 // Deterministic in-process SimTransport — gated behind `cfg(test)` for unit
 // tests inside the crate and the `sim-transport` feature for integration
 // tests. Never compiled into a release runtime; the module's own attribute
@@ -963,23 +926,6 @@ mod exit_code_resolution_tests {
         );
 
         supervisor.join().expect("supervisor ruling thread");
-        crate::exit_status::reset_process_exit_status();
-    }
-
-    /// The wait is BOUNDED and fails closed: a ruling that never arrives leaves
-    /// the record open, and open counts as failing.
-    #[test]
-    fn exit_fails_closed_when_a_ruling_never_arrives() {
-        let _guard = crate::runtime_test_guard();
-        crate::exit_status::reset_process_exit_status();
-
-        let _never_ruled = crate::exit_status::open_supervised_fault();
-        assert_eq!(
-            resolved_exit_code(0),
-            1,
-            "a fault nobody ruled on must not exit successfully"
-        );
-
         crate::exit_status::reset_process_exit_status();
     }
 

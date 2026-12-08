@@ -1,0 +1,47 @@
+actor Slow {
+    mailbox 1;
+    receive fn work() {
+        sleep(1s);
+    }
+}
+
+actor Relay {
+    let slow: Slow;
+    var delivered: i64 = 0;
+    receive fn forward() {
+        for _ in 0..3 {
+            if mailbox(slow, on_full: .Wait).work().is_ok() {
+                delivered += 1;
+            }
+        }
+    }
+    #[on(stop)]
+    fn finish() { println(f"relay delivered {delivered}"); }
+}
+
+actor Stopper {
+    receive fn stop_soon() {
+        sleep(10ms);
+        shutdown();
+    }
+}
+
+fn main() {
+    let started = instant.now();
+    let direct = spawn Slow;
+    let relayed = spawn Slow;
+    let relay = spawn Relay { slow: relayed };
+    let stopper = spawn Stopper;
+    let _ = mailbox(relay).forward();
+    let _ = mailbox(stopper).stop_soon();
+    var sent = 0;
+    var refused = 0;
+    for _ in 0..5 {
+        match mailbox(direct, on_full: .Wait).work() {
+            .Ok(_) => { sent += 1; }
+            .Err(_) => { refused += 1; }
+        }
+    }
+    let before_a_slot = instant.now().duration_since(started).millis() < 500;
+    println(f"main sent {sent}, refused {refused}, before a slot freed: {before_a_slot}");
+}

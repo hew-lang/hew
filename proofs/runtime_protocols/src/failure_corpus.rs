@@ -50,6 +50,51 @@ fn run(
     }
 }
 
+/// Run one compiled program and require its output and its failure report.
+fn check(
+    command: &mut Command,
+    logs: &Path,
+    run_name: &str,
+    case: &str,
+    expected: &str,
+    exit: i32,
+) -> Result<()> {
+    let (status, stdout) = run(command, logs, run_name, 30)?;
+    if status.code() != Some(exit) || stdout != expected {
+        return Err(
+            format!("expected exit {exit}, stdout {expected:?}; got {status}, {stdout:?}").into(),
+        );
+    }
+    if case == "failure-supervisor-wide-budget" {
+        let stderr = fs::read_to_string(logs.join(format!("{run_name}.stderr.log")))?;
+        let failures = stderr
+            .lines()
+            .filter(|line| line.starts_with("hew: failure: "));
+        let requested = failures
+            .clone()
+            .filter(|line| {
+                line.starts_with("hew: failure: UserPanic (")
+                    && line.ends_with(": restart budget probe")
+            })
+            .count();
+        let total = failures.count();
+        let terminal = stderr
+            .lines()
+            .filter(|line| line.starts_with("hew: exiting 1:"))
+            .collect::<Vec<_>>();
+        if requested != 41
+            || total != 41
+            || terminal != ["hew: exiting 1: 1 unrecovered actor crash"]
+        {
+            return Err(format!(
+                "expected 41 requested panics and one unrecovered crash, got {requested} of {total} failures and {terminal:?}"
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let compiler = PathBuf::from(
         std::env::args()
@@ -65,6 +110,7 @@ fn main() -> Result<()> {
     let logs = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/proof-logs/failure-corpus");
     fs::create_dir_all(&logs)?;
     let mut verified = 0;
+    let mut failures = Vec::new();
     for (case, expected, exit) in [
         ("failure-pipe-owned-cancellation", "FIRST\nSUCCESSOR\n", 0),
         ("failure-supervisor-wide-budget", "budget spent\n", 1),
@@ -86,11 +132,17 @@ fn main() -> Result<()> {
                 if wasm {
                     build.args(["--target", "wasm32-wasip1"]);
                 }
-                if !run(&mut build, &logs, &format!("{name}-build"), 120)?
-                    .0
-                    .success()
-                {
-                    return Err(format!("{name}: compiler failure; see {}", logs.display()).into());
+                let built = run(&mut build, &logs, &format!("{name}-build"), 120);
+                let built = built.and_then(|(status, _)| {
+                    status
+                        .success()
+                        .then_some(())
+                        .ok_or_else(|| "compiler failure".into())
+                });
+                if let Err(error) = built {
+                    failures.push(format!("{name}: {error}; see {}", logs.display()));
+                    println!("FAILED {}", failures[failures.len() - 1]);
+                    continue;
                 }
                 for workers in if wasm { &[1][..] } else { &[1, 2, 4][..] } {
                     let run_name = format!("{name}-workers{workers}");
@@ -102,43 +154,22 @@ fn main() -> Result<()> {
                         Command::new(&executable)
                     };
                     command.env("HEW_WORKERS", workers.to_string());
-                    let (status, stdout) = run(&mut command, &logs, &run_name, 30)?;
-                    if status.code() != Some(exit) || stdout != expected {
-                        return Err(format!("{run_name}: expected exit {exit}, stdout {expected:?}; got {status}, {stdout:?}; see {}", logs.display()).into());
-                    }
-                    if case == "failure-supervisor-wide-budget" {
-                        let stderr =
-                            fs::read_to_string(logs.join(format!("{run_name}.stderr.log")))?;
-                        let failures = stderr
-                            .lines()
-                            .filter(|line| line.starts_with("hew: failure: "));
-                        let requested = failures
-                            .clone()
-                            .filter(|line| {
-                                line.starts_with("hew: failure: UserPanic (")
-                                    && line.ends_with(": restart budget probe")
-                            })
-                            .count();
-                        let total = failures.count();
-                        let terminal = stderr
-                            .lines()
-                            .filter(|line| line.starts_with("hew: exiting 1:"))
-                            .collect::<Vec<_>>();
-                        if requested != 41
-                            || total != 41
-                            || terminal != ["hew: exiting 1: 1 unrecovered actor crash"]
-                        {
-                            return Err(format!(
-                                "{run_name}: expected 41 requested panics and one unrecovered crash, got {requested} of {total} failures and {terminal:?}; see {}",
-                                logs.display()
-                            ).into());
+                    match check(&mut command, &logs, &run_name, case, expected, exit) {
+                        Ok(()) => {
+                            verified += 1;
+                            println!("Verified compiled failure {run_name}");
+                        }
+                        Err(error) => {
+                            failures.push(format!("{run_name}: {error}; see {}", logs.display()));
+                            println!("FAILED {}", failures[failures.len() - 1]);
                         }
                     }
-                    verified += 1;
-                    println!("Verified compiled failure {run_name}");
                 }
             }
         }
+    }
+    if !failures.is_empty() {
+        return Err(format!("compiled failures differ:\n{}", failures.join("\n")).into());
     }
     if verified != 16 {
         return Err("failure corpus was incomplete".into());

@@ -1,0 +1,13 @@
+[[case]]
+id = "program-end-background-backoff-is-not-work"
+intent = "A #[background] child's armed restart backoff does not hold the program open: the run ends at once and the unrecovered crash exits 1."
+source = "cases/program-end-background-backoff-is-not-work.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = ""
+
+[case.expected]
+stdout = "main done\nstore stop\n"
+exit = 1
+reports = ""

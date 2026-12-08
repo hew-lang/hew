@@ -2,8 +2,9 @@
 
 use super::{
     coro, get_or_declare_external, llvm_type, suspend, AddressSpace, ArgumentTransfer,
-    BasicValueEnum, CallableId, CodegenError, CodegenResult, FunctionEmitter, IntPredicate,
-    IntValue, LlvmResultExt, ModuleEmitter, PhysicalEdge, PhysicalOp, StorageId,
+    BasicValueEnum, CallableId, CodegenError, CodegenResult, FunctionEmitter, HewTurnWait,
+    IntPredicate, IntValue, LlvmResultExt, ModuleEmitter, PhysicalEdge, PhysicalOp, StorageId,
+    TurnWait,
 };
 use hew_runtime::coro_state::CoroStatus;
 
@@ -160,7 +161,13 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let invalid = self
             .ctx
             .append_basic_block(self.value, "generator.yield.invalid.destroy");
-        frame.suspend(self.ctx, &self.builder, resume, invalid)?;
+        frame.suspend(
+            self.ctx,
+            &self.builder,
+            TurnWait::Unchanged,
+            resume,
+            invalid,
+        )?;
         self.builder.position_at_end(invalid);
         self.reject_generator_destroy()?;
         self.builder.position_at_end(resume);
@@ -390,7 +397,13 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             )
             .llvm_ctx("dispatch checked generator outcome")?;
         self.builder.position_at_end(wait);
-        frame.suspend(self.ctx, &self.builder, poll, invalid)?;
+        frame.suspend(
+            self.ctx,
+            &self.builder,
+            TurnWait::Named(HewTurnWait::Unnamed),
+            poll,
+            invalid,
+        )?;
         self.builder.position_at_end(invalid);
         self.reject_generator_destroy()?;
         self.builder.position_at_end(yielded);

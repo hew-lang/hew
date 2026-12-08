@@ -4,6 +4,7 @@ intent = "Nested owned aggregate bindings remain readable across failed guards a
 source = "cases/guarded-aggregate-match.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "equal kept\nother fallback 2 4\nlarge selected 8\nempty\nunpacked 7\nempty unpack\n"

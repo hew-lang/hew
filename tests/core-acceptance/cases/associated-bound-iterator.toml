@@ -4,6 +4,7 @@ intent = "Generic associated bounds drive explicit cursors and for loops for bui
 source = "cases/associated-bound-iterator.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = ""

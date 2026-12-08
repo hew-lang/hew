@@ -4,10 +4,10 @@ intent = "A non-zero value returned by main wins over an earlier shutdown(code:)
 source = "cases/program-end-shutdown-main-status.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "vm"]
+deterministic = ""
 
 [case.expected]
 stdout = "call rejected: LocalShutdown\nmain done\n"
 exit = 4
+reports = ""

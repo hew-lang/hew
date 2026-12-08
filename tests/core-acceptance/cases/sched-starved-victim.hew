@@ -9,6 +9,7 @@ actor Idler {
 actor Chatter {
     var peer: Option<Chatter> = .None;
     var idler: Option<Idler> = .None;
+    var balls: i64 = 0;
 
     receive fn wire(other: Chatter, third: Idler) {
         peer = .Some(other);
@@ -16,12 +17,17 @@ actor Chatter {
     }
 
     receive fn ball() {
+        balls += 1;
         if let .Some(other) = peer {
             let _ = mailbox(other).ball();
         }
         if let .Some(third) = idler {
             let _ = mailbox(third).tick();
         }
+    }
+
+    receive fn balls() -> i64 {
+        balls
     }
 }
 
@@ -54,6 +60,10 @@ fn main() {
     let starter = spawn Starter;
     starter.go(victim, p).expect("start the rally");
     println(victim.count().expect("the victim answers during the rally"));
+    // The rally outlives the answer by a hundred balls.
+    let passed = p.balls().expect("p answers");
+    while p.balls().expect("p answers") < passed + 100 {}
+    println("the rally goes on");
     stop(p);
     stopped(p);
     stop(q);

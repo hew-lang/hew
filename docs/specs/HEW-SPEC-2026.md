@@ -168,7 +168,7 @@ to a compatible handler. Both return the handler completion result. The
 checker requires the same handler name, parameter types and reply contract.
 Dropping the request releases its payload. Rejection is the only outcome
 that returns an unaccepted request for direct resubmission; `ActorError.Restarting`
-also guarantees nothing was accepted, so a caller may await `restarted(role)`
+also guarantees the handler did not run, so a caller may await `restarted(role)`
 and repeat the call. Other variants do not return the request or establish
 whether its handler ran; repeating a call may duplicate work. One view type per
 kind — `policy` completes, `mailbox` submits — and both are immutable.
@@ -2672,7 +2672,8 @@ state field; bare `count` is the same state access.
 - Sendable: it may be passed as a message argument or stored in a field
 - Read-only: assignment to `self` is rejected at check time
 - Actor termination uses the stop/stopped contract (§4.10); a completion
-  call that waits on its own handler is a wait cycle, not a stop primitive.
+  call that waits on its own handler is a wait cycle (§5.7), not a stop
+  primitive.
 
 `this` is not a keyword and carries no actor meaning; the handle is `self`
 everywhere.
@@ -6328,9 +6329,10 @@ joined. These operations are idempotent once the actor is terminal.
 `stopped(pid)` on an actor that crashed returns once its cleanup is complete.
 The crash was reported when it happened and counts toward the exit status on
 its own (§5.8); the waiter does not raise it again, and a later call on the
-actor reports `ActorError.Dead`. A distinct fault from a terminal hook or
-state release, including cleanup after a crash, passes to the caller waiting
-in `stopped`, which can recover it like any other fault.
+actor reports `ActorError.Dead`. A fault from a stop hook or state release,
+including cleanup after a crash, is not passed to the caller waiting in
+`stopped` either: `stopped` returns, and the fault ends the actor as
+`Crashed(kind)` for its monitors, its links and the exit status (§5.10.3).
 
 A call on a receive handler waits for that handler's completion, not the
 actor's entire lifetime. `fork pid.method(args)` runs it concurrently; `await`
@@ -6341,8 +6343,8 @@ Request expiry does not request `stop` or `terminate`. A claimed handler
 finishes under the actor's own lifetime even if its caller stops waiting.
 
 A supervisor uses the same three verbs. `stop(sup)` requests graceful
-shutdown of its children in reverse declaration order, and `stopped(sup)`
-waits for their cleanup; see §2.1.1 and §5.6.
+shutdown of its children in reverse start order, and `stopped(sup)` waits for
+their cleanup; see §2.1.1, §5.6 and §5.10.
 
 ### 4.11 Select and Race Expressions
 
@@ -6875,6 +6877,15 @@ fn main() {
     limit: its `#[on(stop)]` hook may take as long as it needs. `stop: 0s`
     terminates immediately and `stop: 10s` allows ten seconds. A child still
     running when its bound passes is terminated and its hook does not finish.
+    The bound is any `duration` expression over the supervisor's parameters:
+    a literal, a constant, a call or arithmetic such as `stop: grace + 1s`.
+    It is evaluated once, in declaration order, when the supervisor is
+    constructed; a fault while evaluating it fails the construction, and a
+    negative bound has already passed and acts as `0s`.
+    `none` is contextual here: where it names a binding in scope, such as a
+    supervisor parameter named `none`, or a constant, that value is the bound.
+    Where it names any other declaration, such as a function, the clause
+    still sets no limit and the compiler warns; `stop: none()` calls it.
     The order in which children stop is given by §5.9.4.
   - `count: <N>` — pool arity. Required on a `pool` child, rejected on a
     `child` declaration; it has no default, because a pool with a guessed size
@@ -6896,9 +6907,11 @@ ties. Forward sibling references are allowed. The argument is an ordinary
 stable role: retaining it follows the sibling's current incarnation after a
 restart. A dependent's own restart reruns init from its declaration and retained
 supervisor configuration. A group reconstruction applies the same startup order
-to its members. Restart-group membership and reverse-declaration shutdown order
-remain defined by the supervisor strategy. Wiring is a construction dependency;
-it adds no ongoing health cascade or cleanup-lifetime guarantee.
+to its members. Restart-group membership remains defined by the supervisor
+strategy. Stopping reverses the start order (§5.9.4), so a dependent stops
+before the sibling it is wired to and its stop hooks can still call it. Wiring
+adds no ongoing health cascade: a sibling's crash restarts a dependent only
+when the strategy does.
 
 **Pool arity is a clause, not an init field (normative).** `count:` sits
 beside `restart:` and `stop:` in the child's clause namespace, and the
@@ -6920,6 +6933,13 @@ Then:
 - `temporary`: never restart
 - `transient`: restart after `Terminated` or `Crashed`, but not `Stopped`
 
+The restart kind reads the end that was requested, not the end that happened.
+A `transient` child asked to stop is not restarted when its hook finishes,
+when its `stop:` bound cuts it, when `stop: 0s` terminates it at once, when
+its hook faults, or when a turn queued before the stop faults while it
+drains. Its monitors and links still see the end that happened: `Terminated`
+for a cut and `Crashed(kind)` for a fault (§5.10.3).
+
 ### 5.3 Restart Strategies
 
 | Strategy              | Behaviour                                                           |
@@ -6929,8 +6949,16 @@ Then:
 | `rest_for_one`        | The crashed child and all children declared after it are restarted. |
 | `simple_one_for_one`  | A pool-oriented strategy; only the specific crashed `pool` child instance is restarted. Required for supervisors that use `pool` declarations. |
 
-A group restart stops every sibling it restarts and waits for each one's stop
-hooks and cleanup to finish before any replacement starts.
+A group restart stops the siblings it restarts as a supervisor's own stop
+takes them (§5.9.4): in reverse start order, one at a time, each within its
+own `stop:` bound, and all of them before any replacement starts. Their
+answers, and the cut of a sibling that would wait on its own stop, are given
+in §5.10. A crash that arrives while a group restart is still stopping its
+siblings joins it: the roles that crash restarts are stopped with the rest,
+and each role restarts once. A stop that reaches the supervisor in the
+meantime, including the program's end, takes over the siblings already
+stopping and lets each finish within its own bound, as it stops any child;
+the restart does not run.
 
 ### 5.4 Restart Budget and Escalation
 
@@ -7047,30 +7075,45 @@ fn main() {
   count are both out of range.
 - `restarted(sup.child_name)` / `restarted(sup.pool_name[i])` — resume
   once that one slot is live again after a crash, or is permanently gone,
-  returning `()`. The retained `Actor` keeps its role identity. A whole pool names many slots and has no single
+  returning `()`: the role's ruling is `Live` or `Gone` (§5.10.1). The retained `Actor` keeps its role identity. A whole pool names many slots and has no single
   restart signal, so it is not an operand. The form resumes when the role holds
   a live incarnation with no crash still awaiting a supervisor's ruling, or when
   the role is permanently gone; a role with nothing pending resumes at once. A
-  crash the caller has already observed — its own completion call returned `Err`
-  — is pending by then, so `let _ = child.fail(); restarted(sup.child);` waits
-  for the ruling. A crash from a one-way mailbox submission that has not been
+  sibling's crash whose restart takes the role with it counts as the role's
+  own: any sibling's under `one_for_all`, an earlier one's under
+  `rest_for_one`. A crash the caller has already observed — its own completion
+  call returned `Err` — is pending by then, so
+  `let _ = child.fail(); restarted(sup.child);` waits for the ruling, and
+  `let _ = sup.sibling.fail(); restarted(sup.child);` waits for the group. A crash from a one-way mailbox submission that has not been
   processed when `restarted` is entered is not yet pending and is not waited
   for. Direct-incarnation and imported references have no local role replacement
   to settle and return immediately; this does not establish their liveness or
   remote readiness.
-- `stop(sup)` — requests a graceful stop of every child in reverse declaration order.
+- `stop(sup)` — requests a graceful stop of every child in reverse start
+  order (§5.9.4).
 - `terminate(sup)` — requests cancellation of every child in that order.
 - `stopped(sup)` — waits for the whole tree's terminal cleanup.
+- `stop(sup.child_name)` / `terminate(sup.child_name)` — request a stop of the
+  role: of the incarnation it holds, or, while a crash is still being ruled
+  on, of the incarnation the restart installs (§5.10.3 rule 5); the child's
+  restart policy then applies as for any other exit. A request during a
+  restart delay settles at once: it ends a transient or temporary role for
+  good and leaves a permanent one to its delayed return.
+  `stopped(sup.child_name)` waits for the most recent incarnation of the role
+  that began to end, or that a held request will end, even once a replacement
+  fills the slot, so `stop(role); stopped(role);` observes one incarnation
+  (§5.10.4).
 
 **Transient restarts and terminal destinations (normative).**
 
 A supervised actor reference names a stable role and resolves its current incarnation for
 each call or submission. While the role is restarting — including during a backoff
-delay or circuit-breaker cooldown — calls and submissions fail fast instead of
-silently parking the caller:
+delay, a circuit-breaker cooldown, or an `#[on(crash)]` hook that has yet to answer
+for a child its policy and restart budget would bring back — calls and submissions
+fail fast instead of silently parking the caller:
 
 - A bare completion call (or `policy(role, on_full: .Wait)`) reports `ActorError.Restarting`.
-  Nothing was accepted; the caller may await `restarted(role)` and repeat the call.
+  The handler did not run; the caller may await `restarted(role)` and repeat the call.
 - A `policy(role, on_full: .Reject)` completion call reports
   `ActorError.Rejected(SendFailure { reason: SendError.Restarting, message })`,
   retaining the sealed request so the caller may await `restarted(role)` and call
@@ -7078,10 +7121,17 @@ silently parking the caller:
 - A `mailbox(role, ...)` one-way submission reports
   `ActorError.Rejected(SendFailure { reason: SendError.Restarting, message })`.
 
+A completion call already queued on an incarnation that crashes or is
+terminated is discarded unrun and answered by the role's ruling (§5.10.3). It
+reports `ActorError.Restarting` on either view when the role will come back:
+its handler did not run, but its request was admitted and is not returned, so
+a `.Reject` caller repeats the call rather than retrying a sealed request.
+
 Once the role is permanently unavailable, such as when its restart budget is spent
-or its supervisor has stopped, a completion call reports `ActorError.Dead`.
+or its supervisor has begun to stop, a completion call reports `ActorError.Dead`.
 A mailbox submission reports a `SendFailure` with `SendError.Dead`. Neither
-can report successful acceptance of work that cannot be delivered.
+can report successful acceptance of work that cannot be delivered. Which
+answer each state of an ending incarnation gives is the table of §5.10.3.
 
 Completion and submission retain their distinct envelopes (§2.1.1). Ordinary
 `Err` recovery does not turn a dead target into a live one. Accidental Result
@@ -7127,6 +7177,15 @@ process-fatal without cleanup, and the OS reclaims what is left.
 
 The `panic()` builtin triggers the recoverable language-panic path for testing.
 
+**Wait cycles.** A completion call that waits, directly or through other
+actors' turns and the tasks they started, on a turn that waits on it can never
+finish. The turn whose wait closes such a cycle crashes with the crash kind
+`CrashKind.WaitCycle`; its message names the actors on the cycle by their
+`ActorId` (§2.1.4). Its caller receives `ActorError.Trapped` with that kind,
+and its supervisor rules on it like any other crash. A wait on a timer, a
+channel, a stream or I/O does not take part in a cycle, since something else
+can wake it.
+
 #### 5.7.1 Links and Monitors
 
 `link(pid) -> Result<(), LinkError>` and
@@ -7134,8 +7193,23 @@ The `panic()` builtin triggers the recoverable language-panic path for testing.
 actor's exit, for local and remote pids alike. Both share one error type with
 one inhabitant, `NoContext`. A dead, retired or unreachable target is not a
 failure: `monitor` delivers its `DOWN` at once, and `link` delivers the
-target's exit at once (for a remote pid, its `PartitionPolicy` fires), exactly
-as if the target had exited or the route had dropped after the call.
+target's crash at once (for a remote pid, its `PartitionPolicy` fires), exactly
+as if the target had ended or the route had dropped after the call.
+
+A `DOWN` reports every end. A link reports only a crash, and a remote link
+also a partition under its `PartitionPolicy`: a target that stops or is
+terminated, before or after the `link`, sends its linked actors nothing,
+whether it is local or remote. A supervised role with no current child answers
+for the child that last held it. What each observer sees as an actor ends is
+the table of §5.10.3.
+
+Their operand, and `unlink`'s, is an actor. A supervisor handle, a tree or a
+nested supervisor role, is refused at compile time, directly, through a
+function value or through a closure: link to or monitor one of its actor child
+roles, or wait for the tree with `stopped`. A closure whose parameter reaches
+`link`, `unlink` or `monitor` stays generic, so one closure can observe actors
+of different types; each call of it is judged with the value it passes, and a
+call that passes a supervisor or a non-actor is refused at that call.
 
 Both are actor-context operations, because only an actor can receive the `DOWN`
 record or the linked exit the call subscribes to. A `link` or `monitor` written
@@ -7227,7 +7301,7 @@ authority left:
 - a supervisor rules that it cannot recover the fault: the restart budget is
   exhausted (§5.4), the child is not restartable (`temporary`, or a tripped
   circuit breaker), the restart itself produces no child, an `#[on(crash)]` hook
-  answers `Kill`, or it answers `Escalate` at a supervisor with no parent;
+  answers `GiveUp`, or it answers `Escalate` at a supervisor with no parent;
 - a TRANSFER fails: the parent is stopped or closed and never receives the
   escalation, the restart timer cannot be armed, or a deadline cuts an armed
   restart before it takes effect. Handing a record to an authority that never
@@ -7262,7 +7336,10 @@ task; it is not a request to stop. Nothing has a default time limit.
 2. a pending one-shot timer, `mailbox(self, after: d)`, and an armed restart
    backoff (§5.4);
 3. a live task. Tasks belong to a turn or to `main`, so this follows from the
-   first rule and from `main` itself.
+   first rule and from `main` itself;
+4. a supervisor stop already requested and not yet finished, such as one
+   `main` made before it returned: its children's `#[on(stop)]` hooks are
+   turns still to run.
 
 These are **not** work: an actor waiting for messages; an `#[every]` handler
 between ticks; an open listener nobody is waiting on; a held handle; and
@@ -7286,10 +7363,11 @@ supervisors restart children within their budgets.
 **Background actors.** `#[background]` on an actor declaration marks an actor
 whose turns, waits and timers are not work. It runs normally while other work
 holds the program open. When the program is done it is cancelled with
-`terminate` semantics before the stop sequence: its `#[resource]` fields are
+`terminate` semantics before the other actors stop (§5.9.4): its `#[resource]` fields are
 closed, its `#[on(stop)]` hooks do not run, nothing is reported and the exit
-status is unaffected. Its restart backoffs are not work either. Use it for
-helpers that wait by design, such as watchers and cache refreshers. An
+status is unaffected. Its restart backoffs are not work either, and its turns
+do not hold a virtual clock (§5.9.5). Use it for helpers that wait by design, such
+as watchers and cache refreshers. An
 unmarked actor parked inside a handler holds the program open unless the
 turn only observes Close (§5.9.3). The report in §5.9.5 names each holder.
 
@@ -7414,21 +7492,41 @@ the boundary between requests when an idle session should finish at Close.
 
 #### 5.9.4 Stop order
 
-Stop runs once, when the program is done or Finish ends:
+Stop runs once, when the program is done or Finish ends, after Close (§5.9.3).
+Each phase waits only for the ends of its own members (§5.10.1); it never
+cancels anything, so a turn that belongs to a later phase cannot fail an
+earlier one.
 
-1. Unsupervised actors: stop is requested of all of them in reverse spawn
-   order, then awaited together. They are the ad-hoc clients (sessions,
-   readers), so their `#[on(stop)]` hooks can still call the supervised
-   services.
-2. Top-level supervisors, in reverse spawn order. Each stops its children in
-   reverse start order (declaration order adjusted by `wired_to`, §5.1),
-   nested supervisors bottom-up, each child bounded by its own `stop:` clause.
-3. Workers join, output flushes and the exit status is settled (§5.8).
+1. Supervisor stops already under way, such as one `main` requested before it
+   returned, finish.
+2. `#[background]` actors are terminated (§5.9.1): no hooks run and nothing is
+   reported.
+3. Unsupervised actors: all of them close to new messages first, then stop is
+   requested of each in reverse spawn order, and they are awaited together.
+   They are the ad-hoc clients (sessions, readers), so their `#[on(stop)]`
+   hooks can still call the supervised services; a call from one hook to
+   another unsupervised actor is refused, whichever hook runs first.
+4. Top-level supervisors, the latest spawned first, one at a time.
+5. A hook may have spawned or stopped something: the order starts again at
+   step 1 until a pass finds nothing to do.
+6. Workers join, output flushes and the exit status is settled (§5.8); it is 1
+   if any actor was left behind (§5.10.5).
 
-The per-child clause covers three policies: `stop: 0s` terminates at once,
-`stop: 10s` allows ten seconds, and a child with `stop: none`, or with no
-`stop:` clause, may take as long as its hook needs. A stop that overruns its
-bound is terminated and its hook does not finish.
+**A supervisor's stop**, here, at `stop(sup)` and in a group restart (§5.3),
+stops its children in reverse start order: the start order of §5.1, which is
+declaration order adjusted by `wired_to`, reversed. A child therefore stops
+before the dependency it is wired to, and that dependency still answers its
+stop hook. The stops are serial: each child reaches `Ended` or `Left` before
+the next one is stopped. A nested supervisor stops its own children the same
+way before it ends.
+
+Each child is bounded by its own `stop:` clause (§5.10.4): `stop: 0s`
+terminates at once, `stop: 10s` allows ten seconds, and a child with
+`stop: none`, or with no `stop:` clause, may take as long as its hook needs.
+A stop that overruns its bound is terminated and its hook does not finish.
+Only a child's own clause bounds it: a nested supervisor's `stop:` clause
+bounds the nested supervisor's own end, and each of its children is bounded by
+its own clause.
 
 A `within` deadline never bounds Stop: it bounds Finish only. The bounds on
 Stop are the children's `stop:` clauses, and an unsupervised actor's hook has
@@ -7443,9 +7541,16 @@ failure: a server waiting on a socket is running, not stuck.
 
 | Condition | Detection | Outcome |
 | --- | --- | --- |
-| **Stalled**: work remains but nothing can ever wake it | no ready turn, no timer of any kind armed, no I/O wait, no host or blocking-pool operation and no signal that can wake the waiting work | the program reports it at once, runs Stop and exits 1 |
+| **Stalled**: work remains but nothing can ever wake it | no ready turn, no timer of any kind armed, no I/O wait, no host or blocking-pool operation and no signal that can wake the waiting work | the program reports it at once, recovers it as below, runs Stop and exits 1 |
 | **Cut**: a `within` deadline arrived with work remaining | the deadline is an ordinary runtime-clock timer | the cut report (§5.9.3), exit 1 |
 | **Unresponsive**: a cancelled turn never reaches a suspension or safepoint, which happens only inside foreign code | a fixed acknowledgement period of one second of wall-clock time after cancellation; it bounds noticing a cancellation, not doing work | the program reports it and exits 1 without freeing that actor |
+
+**Recovering a stall.** A stall is recovered by the steps of §5.10.5, in Finish
+and in Stop alike. A cancelled turn unwinds as at a suspension and its caller
+is answered `Dead`; the actor is not stopped, serves later messages and stops
+in order with its hooks. A stop hook that waits is cut only when nothing more
+can be cancelled, and an actor whose cleanup still waits after that is left
+behind while the stop order goes on. A program reports one stall.
 
 A stall is only visible when no timer of any kind is armed, so a program with a
 live `#[every]` handler, or with work that keeps re-sending to itself, is not
@@ -7453,6 +7558,18 @@ stalled. It runs until something ends it, and the held-open report names what
 it is doing. A native daemon whose `main` waits on `os.wait_for_shutdown()`
 can receive a termination signal even without a signal subscriber. It
 continues waiting.
+
+**Timers and ready turns.** Every engine follows two rules. A timer that is
+due fires before the next ready turn runs, so an actor that keeps itself busy
+never starves a sleeper. Where time is virtual, as under the deterministic
+driver and in the sandbox, it moves on to the next timer only when no
+foreground turn is ready, so ready `#[background]` turns (§5.9.1) do not hold
+it; apart from that, only the tick for a spent scheduling budget (§9.0)
+advances it. A foreground actor that never
+stops being ready therefore holds a virtual clock: the program ends when the
+step budget is spent, with the held-open report and exit 1, on the driver and
+in the sandbox alike. On a real clock the same program runs its timers and
+finishes.
 
 **Report format.** Every report goes to stderr. Each line, a continuation line
 included, begins `hew: `, and a continuation line adds two further spaces after
@@ -7467,27 +7584,42 @@ unit it reaches, rounded down (`42s`, `58m`).
 The **held-open report** says what keeps a program running. It is printed for
 SIGQUIT, SIGINFO and Ctrl-Break, for a `hew test` or `hew run --timeout` that
 runs out of time, and when the sandbox or the deterministic driver spends its
-step budget:
+step budget, which then ends the program with status 1:
 
 ```text
-hew: main returned 42s ago; held open by 3 actors
+hew: main returned 42s ago; held open by 4 actors
 hew:   Indexer#7 handler rebuild: running on worker 2, 61 queued
-hew:   Refresher#9: suspended, timer pending
-hew:   supervisor#4/cache: restart pending
+hew:   Refresher#9 handler refresh: sleeping, wakes in 58m, timer pending
+hew:   Uploader#11 handler send: waiting for a reply
+hew:   Cache#4/cache: restart pending
 ```
 
 While `main` has not returned, the first line reads
 `hew: main is running; 2 actors hold work` (`1 actor holds work`).
 
 One line follows for each actor the heading counts, in the order of their ids:
-`Type#id[ handler name]: activity[, N queued][, timer pending]`. The activity is
-`running on worker N` or `running on the main thread` for a turn that runs now,
-whose handler the line names; `runnable` for one that waits for its turn;
-`suspended` for one that waits for something, a stop hook included; and
-`stopping` for an actor whose end is under way. An actor that only has queued
-messages or a pending one-shot timer shows no activity. A crashed child whose
+`Type#id[ handler name]: activity[, N queued][, timer pending]`. The line names
+the handler of a turn that runs or waits, and no handler for a lifecycle hook.
+The activity is `running on worker N` or `running on the main thread` for a
+turn that runs now; `runnable` for one that waits for its turn; and `stopping`
+for an actor whose end is under way. A turn or stop hook that waits for
+something says what it waits on:
+
+| Activity | The turn waits on |
+|---|---|
+| `sleeping, wakes in 58m` | a `sleep`, with the time it has left |
+| `waiting for a reply` | the reply to a call |
+| `waiting on a stream` | a stream read or write |
+| `waiting on I/O` | a file, network or other I/O operation, or an `#[offload]` call |
+| `waiting for a task` | an `await` or a scope's join |
+| `suspended` | anything else: a `select`, a permit, a generator, a full mailbox, another actor's start or stop |
+
+A turn's wait is what the turn itself parked on; a task it started or a
+generator it drives is part of that wait and is not named. An actor that only
+has queued messages or a pending one-shot timer shows no activity. A crashed child whose
 restart waits on its backoff or is under way counts as an actor. Its line comes
-after the others and gives its role path, the outermost supervisor first.
+after the others and gives its role path, the outermost supervisor first, each
+supervisor labelled by its type and id (`Cache#4/cache`).
 
 The other reports have these forms:
 
@@ -7496,6 +7628,7 @@ hew: stopping; finishing 2 actors (no deadline). Signal again to end now.
 hew: stopping; finishing 2 actors (within 25s). Signal again to end now.
 hew: program cannot finish: 2 actors wait on work that cannot arrive
 hew: program cannot finish: 1 actor waits on work that cannot arrive
+hew: program cannot finish: main waits on work that cannot arrive
 hew: shutdown deadline (25s) reached; cancelled 2 actors
 hew: Indexer#7 did not yield after cancellation (handler rebuild); exiting without its cleanup
 hew: main did not yield after cancellation; exiting without its cleanup
@@ -7507,7 +7640,8 @@ one in force, the operator's or the program's, whichever is earlier. The
 `stopping`, stall and cut headings are followed by the lines of what they
 count, in the form above. A `main` that has not returned is listed first, as
 `hew:   main: suspended` when it waits for something and `hew:   main: running`
-otherwise, and is not counted. The unresponsive line names the handler only
+otherwise, and is not counted; a stall in which only `main` waits names it in
+its heading. The unresponsive line names the handler only
 when one was running.
 
 #### 5.9.6 Termination signals
@@ -7808,7 +7942,7 @@ fn main() {
 should never keep the program open is `#[background]`: the program below ends
 as soon as `main` returns, with status 0.
 
-```hew,ignore
+```hew
 #[background]
 actor Refresher {
     receive fn run() {
@@ -7829,6 +7963,245 @@ fn main() {
 Ending with `shutdown(within: 0s)` instead cancels the sleeper without
 `#[background]`, runs the other actors' stop hooks, closes resources, reports
 the cancelled turn and exits 1. `exit(0)` leaves now and runs nothing.
+
+### 5.10 Actor End of Life (normative)
+
+This section is the one statement of how an actor ends, what its supervised
+role answers while it ends, and what each observer sees. §5.3, §5.6, §5.7.1
+and §5.9 refer to it. Native threads, the deterministic driver, WASI and the
+sandbox follow it alike.
+
+#### 5.10.1 States of an incarnation
+
+A state belongs to one incarnation. A restart creates a new incarnation, which
+begins in `Running`.
+
+| State | Meaning |
+|---|---|
+| `Running` | Admits messages; idle, runnable, in a turn or suspended. |
+| `Draining` | A stop was requested: admission is closed, and the running turn and the turns queued behind it finish. |
+| `Hooks` | The queue is empty: the `#[on(stop)]` hooks run, then the `#[resource]` closes (§9.1.2). |
+| `Cutting` | The actor is terminated: its turn or hook is cancelled at its next suspension or safepoint (§4.5), its queue is discarded, and its hooks do not run or do not finish. State release and `#[resource]` closes still run. |
+| `Crashing` | A fault is recorded: `#[on(crash)]` runs and the supervisor's ruling is pending. |
+| `Ended` | Cleanup has finished. The end is `Stopped`, `Terminated` or `Crashed(kind)` and never changes. |
+| `Left` | Cleanup still waits after `Cutting` in a stall (§5.10.5): its waiters are released, the actor is never freed and the program exits 1. |
+
+**The cause of an end.** An incarnation's end has one cause, fixed when the end
+begins, before admission closes. A later cause may only escalate it: a stop
+becomes a cut when its bound passes, when it is terminated, when it waits on
+its own stop or when a stall cuts it, and any end becomes a crash when a fault
+occurs. The end is settled when cleanup finishes: a stop gives `Stopped`, a cut
+gives `Terminated` and a fault gives `Crashed(kind)`. That end is the
+`DownReason` of §5.2.
+
+**The ruling of a role.** A supervised role has one ruling, and every answer
+in §5.10.3 reads it:
+
+| Ruling | When |
+|---|---|
+| `Live` | The role holds a `Running` incarnation and no fault that restarts it is unsettled. |
+| `Returning` | The occupant is ending, or the slot is vacant, and the restart kind, the budget and the crash hook, once it has answered, bring the role back. This includes a backoff delay, an open circuit breaker, a crash hook that has yet to answer, and a group restart that takes the role. |
+| `Gone` | The budget is spent, the restart kind declines, a requested stop or termination of the role is one its restart kind does not bring back, the crash hook answered `GiveUp`, or the supervisor or any supervisor above it is ending. |
+
+An unsupervised actor reads as `Gone` once it has begun to end.
+
+The supervisor alone writes a role's ruling, at one point per event, and
+every waiter that depends on it is woken after the write. A fault writes
+`Returning` before the faulting turn's caller is answered, so a request that
+follows that answer always finds the role `Returning`.
+
+#### 5.10.2 Transitions
+
+| From → to | Trigger |
+|---|---|
+| `Running` → `Draining` | `stop(x)`, `stop(self)`, a supervisor's stop, a group restart that takes the role, or the program's end (§5.9.4) |
+| `Draining` → `Hooks` | the queue is empty |
+| `Hooks` → `Ended(Stopped)` | the hooks and closes return |
+| `Draining` or `Hooks` → `Cutting` | the child's `stop:` bound passes (§5.10.4); under `stop: 0s` the stop is a cut from the start |
+| any live state → `Cutting` | `terminate(x)`; a `#[background]` actor at the program's end (§5.9.1); a `within` cut (§5.9.3) |
+| `Draining` or `Hooks` → `Cutting` | the ending actor's turn, or a task the turn started, waits with `restarted` on a role that the same stop takes, and so would wait on its own stop; this includes a stop that a nested supervisor passes on to its children |
+| `Cutting` → `Ended(Terminated)` | cleanup returns |
+| any state → `Crashing` → `Ended(Crashed(kind))` | a fault; a wait cycle is `CrashKind.WaitCycle` (§5.7) |
+| role `Returning` → `Live`, or → `Gone` | the occupant reached `Ended` and the supervisor ruled (§5.2–§5.4) |
+| a turn is cancelled and the actor stays `Running` | a stall, first step (§5.10.5) |
+| `Hooks` → `Cutting` | a stall, second step |
+| `Cutting` → `Left` | a stall, third step |
+
+#### 5.10.3 What each observer sees
+
+The role answers apply to a supervised role; for an unsupervised actor the
+ruling is `Gone`. "By the ruling" means `Restarting` while the ruling is
+`Returning` and `Dead` once it is `Gone`; the envelope that carries each
+answer is given in §5.6.
+
+| Observer | `Running` | `Draining`, `Hooks` | `Cutting` | `Crashing` | `Ended`, role `Returning` | `Ended`, role `Gone` | `Left` |
+|---|---|---|---|---|---|---|---|
+| A new call or submission | runs | by the ruling | by the ruling | by the ruling | `Restarting` | `Dead` | `Dead` |
+| A call queued before the end began | runs | runs, within the bound | discarded unrun, by the ruling | as `Cutting` | answered already | answered already | `Dead` |
+| The caller of the running turn | — | its reply | `Dead` | `Trapped(info)` | — | — | `Dead` |
+| `stopped` (§5.10.4) | waits | waits | waits | waits | returns | returns | returns |
+| `restarted(role)` | returns | waits unless `Gone` | waits unless `Gone` | waits unless `Gone` | waits until `Live` or `Gone` | returns | returns |
+| A `monitor` `DOWN` | — | — | — | — | the end: `Stopped`, `Terminated` or `Crashed(kind)`, whether the monitor was made before or after | the end, as before | `Terminated` |
+| An `#[on(link)]` hook, or a linked actor with none | — | — | — | — | notified only of `Crashed(kind)`, whether the link was made before or after; nothing for `Stopped` or `Terminated` | as before | nothing |
+| Its report line (§5.9.5) | by its turn | `Type#id: stopping` while it drains; a hook that waits prints what it waits on, with no handler name | as before | `role: restart pending` once the slot is vacant | `Cache#4/cache: restart pending` | — | its last wait line, in the one stall report |
+
+Four rules make every answer independent of scheduling:
+
+1. **The ruling is settled before anything it explains is released.** When a
+   supervised incarnation begins to end, its ruling is set before its mailbox
+   closes or drains, from the cause that began the end. The supervisor's
+   later ruling only confirms it or changes it to `Gone`, never from `Gone`
+   back to `Returning`: a turn queued before a requested stop that faults
+   while the actor drains does not turn the stop into a restart, although
+   monitors and links see `Crashed(kind)`. A discarded request is answered
+   from the ruling, never from the actor's state.
+2. **A stopping tree is closed to the outside.** A supervisor is ending when
+   it, or any supervisor above it, has begun to stop. From that moment, before
+   its own fault settles and before any waiter wakes, every role under it is
+   `Gone`, and every incarnation under it refuses a call or send from outside
+   the tree with `Dead`. Members of the tree keep serving one another until
+   each one's own end begins (§5.9.4), so a dependent's stop hook can still
+   call the sibling it is wired to. A call admitted before the supervisor
+   began to stop was queued before the end began, and runs.
+3. **A turn that a stall cancels answers `Dead`** and its queued messages are
+   discarded, although the actor lives on and serves later messages. The
+   ruling is not consulted, because nothing ended.
+4. **A fault inside a stop hook** ends the incarnation as `Crashed(kind)` for
+   monitors, links and the exit status (§5.8), whether the monitor or link was
+   made before the stop or while the hook ran, but the ruling stays the one
+   the stop set: a requested stop is not turned into a restart. The fault is
+   not passed to a caller waiting in `stopped`, which returns (§4.10).
+5. **`stop(role)` and `terminate(role)` are addressed to the role**, not to
+   whichever incarnation the caller last saw. By the role's ruling when the
+   request arrives:
+   - `Live`: the running incarnation ends by the request, and the ruling
+     follows the request.
+   - `Returning` with no delay to wait out (a crash not yet ruled on, a crash
+     hook yet to answer, a group restart): the request is held and applied to
+     the incarnation the return installs, which runs its `#[on(start)]` and
+     then its stop. A later `terminate` escalates a held stop.
+   - `Returning` through a restart delay (a backoff, an open circuit breaker):
+     the request settles at once. A transient or temporary role becomes
+     `Gone`, its armed restart is cancelled and the crash that armed it is
+     unrecovered; a permanent role keeps its delayed return.
+   - `Gone`: nothing happens.
+
+#### 5.10.4 Waiting for an end, and stop bounds
+
+`stopped(actor)` and `stopped(sup)` wait for that value's own end: the actor's
+`Ended` or `Left`, or the whole tree's terminal cleanup.
+
+`stopped(role)` waits for the most recent incarnation of the role that began
+to end, by any cause, or whose end a held request will begin (§5.10.3 rule 5),
+to reach `Ended` or `Left`. A role that has never had an
+ending incarnation waits for the incarnation it holds. It therefore returns
+once that incarnation's hooks have finished, or once its cleanup after a cut
+has finished, and it never waits for a replacement, whether or not the
+replacement is already live. A role that has ended before returns at once;
+code that waits for a live incarnation's later end monitors it (§5.7.1).
+`stopped` is unit-typed; a program that must tell a cut from a finished stop
+monitors the role and reads `Terminated`.
+
+```hew
+actor Worker {
+    receive fn quit() {
+        stop(self);
+    }
+
+    #[on(stop)]
+    fn finish() {
+        sleep(50ms);
+        println("worker stop");
+    }
+}
+
+supervisor Root {
+    child w: Worker;
+}
+
+fn main() {
+    let root = spawn Root;
+    let w = root.w;
+    stop(w);
+    restarted(w);          // the permanent role is back
+    println("replaced");
+    w.quit().expect("quit");
+    stopped(w);            // waits for the incarnation that is quitting now
+    println("after stopped");
+    restarted(w);          // the replacement of the quitter is live
+    stop(root);
+    stopped(root);
+    println("done");
+}
+// Output:
+// worker stop
+// replaced
+// worker stop
+// after stopped
+// worker stop
+// done
+```
+
+`restarted(role)` returns when the ruling is `Live` or `Gone`; §5.6 says
+which crashes it counts as pending.
+
+A stop bound belongs to a supervised child's `stop:` clause (§5.1); a child
+with no clause has none.
+
+| Case | `stopped(role)` | `monitor` | Report |
+|---|---|---|---|
+| The hook finishes | returns after the hook and the closes | `Stopped` | none |
+| The bound passes | returns once the cut incarnation's cleanup has finished; the hook did not finish | `Terminated` | none: the bound is the program's own limit |
+| `stop: none`, and the hook waits on something that can still happen, such as a sleep loop or a socket | keeps waiting, and the program is held open, as `none` asks | — | the held-open report lists the hook's wait, such as `Worker#3: sleeping, wakes in 1s`; a second signal ends the program at once |
+| `stop: none`, and the hook waits on something that cannot arrive | the stall is recovered (§5.10.5): `main`'s wait is cancelled, the hook is cut, and a `stopped` that is still waited for returns then | `Terminated` | one stall report naming the waits, such as `main: suspended` and `Worker#3: waiting for a reply`; exit 1 |
+
+Waiting is never silent: either something can still wake the hook and the
+held-open report names it, or nothing can and the stall report names it at
+once.
+
+#### 5.10.5 Recovering a stall
+
+A stall is the condition of §5.9.5. Each time the program finds it, it takes
+the first of these steps that changes anything, then goes on; a step that
+changes nothing passes to the next.
+
+1. Write the stall report, once per program. Cancel `main` if it waits, and
+   every handler turn that nothing can wake, together with the messages queued
+   behind each (rule 3 of §5.10.3). A `main` wait that is cancelled resolves as
+   cancelled even if what it waited for finishes first.
+2. Cut every incarnation in `Hooks` whose hook waits.
+3. Every incarnation in `Cutting` whose cleanup waits becomes `Left`. Its
+   waiters wake: `stopped` returns, a supervisor's stop goes on to the next
+   child, and the tree that held it is not freed.
+4. When nothing changes, nothing more can move: the program exits 1 with the
+   report already written.
+
+One actor that never ends is handled by these steps without a further rule.
+One that can never be woken is cut and then left, while its siblings, the
+remaining supervisors and the unsupervised actors stop in order. One that is
+merely slow, or loops on a timer under `stop: none`, is not stalled: its own
+tree waits for it, and supervisors spawned before it wait for that tree,
+because they are its dependencies; supervisors spawned after it have already
+stopped. The held-open report names it and a second signal ends the program.
+
+In the run below, `main` spawns a `#[background]` actor `Cache`, a
+supervisor `First`, a supervisor `App` with the children `a`, `holder` and
+`c`, and an unsupervised actor `loose`, then calls `stop(app); stopped(app);
+println("main after stop")`. `holder` owns a `#[resource]` whose close waits
+on a stream nothing feeds:
+
+```text
+stdout: c stop / holder stop / lease close begins / a stop / loose stop / first stop
+stderr: hew: program cannot finish: 1 actor waits on work that cannot arrive
+        hew:   main: suspended
+        hew:   Holder#N: waiting on a stream
+exit 1; one report; "main after stop" is never printed
+```
+
+`c` and `holder` stop in reverse start order and the close stalls. The first
+step cancels `main`, the second and third leave `holder` behind, and `a` still
+stops. The program's end then cancels `Cache` quietly, stops `loose`, and then
+`First`.
 
 ---
 
@@ -8872,7 +9245,7 @@ get a turn at a bounded interval.
 
 > **Visual diagrams:** See [`docs/diagrams.md`](../diagrams.md) for state machine diagrams of actor lifecycle, supervisor, and distributed node states.
 
-The actor state machine governs the lifecycle of an actor instance within the runtime scheduler. This is distinct from the **task state machine** (§4.1), which governs individual tasks spawned within an actor.
+The actor state machine governs the lifecycle of an actor instance within the runtime scheduler. This is distinct from the **task state machine** (§4.1), which governs individual tasks spawned within an actor. These are scheduling states; the language-level end of an actor, and what callers, waiters and supervisors observe, is §5.10. `Stopping` covers `Draining`, `Hooks` and `Cutting` there.
 
 **Actor states** (discriminants match `HewActorState` in `hew-runtime/src/internal/types.rs`):
 

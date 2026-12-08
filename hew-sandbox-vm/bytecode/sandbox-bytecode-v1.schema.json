@@ -4,6 +4,10 @@
     "Actor": {
       "description": "One demanded actor: its state seats, its lifecycle callables and the\nhandlers its mailbox dispatches, all as function indexes.",
       "properties": {
+        "background": {
+          "description": "`#[background]`: its turns, waits and timers are not the program's\nwork, and it is terminated when the program is done.",
+          "type": "boolean"
+        },
         "coalesce": {
           "anyOf": [
             {
@@ -6965,6 +6969,9 @@
           "minimum": 0,
           "type": "integer"
         },
+        "name": {
+          "type": ["string", "null"]
+        },
         "startup_order": {
           "items": {
             "format": "uint",
@@ -7019,10 +7026,9 @@
           "minimum": 0,
           "type": "integer"
         },
-        "stop_config": {
-          "format": "uint",
-          "minimum": 0,
-          "type": ["integer", "null"]
+        "stop_bound": {
+          "description": "Construction transfers this child's evaluated stop bound as one\nduration argument after the delay pairs, in declaration order. A\nnegative bound has already passed and acts as `0s`.",
+          "type": "boolean"
         },
         "stop_ns": {
           "format": "uint64",
@@ -8823,6 +8829,12 @@
               "minimum": 0,
               "type": "integer"
             },
+            "CrashKindWaitCycle": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
             "DeliveryAccepted": {
               "format": "uint32",
               "maximum": 4294967295,
@@ -8830,6 +8842,54 @@
               "type": "integer"
             },
             "DeliveryDiscarded": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "DownReasonCrashed": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "DownReasonLocalShutdown": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "DownReasonMonitorLost": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "DownReasonStopped": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "DownReasonTerminated": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "DownTargetLocal": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "DownTargetRemote": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "DownTargetRole": {
               "format": "uint32",
               "maximum": 4294967295,
               "minimum": 0,

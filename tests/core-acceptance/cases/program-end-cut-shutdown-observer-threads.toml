@@ -1,0 +1,14 @@
+# On worker threads the deadline can find main before or after it reaches the
+# observation, so this row holds the cut and its cleanup without the report.
+[[case]]
+id = "program-end-cut-shutdown-observer-threads"
+intent = "A due shutdown cut cancels main at a sticky observation on worker threads and runs its deferred cleanup."
+source = "cases/program-end-cut-shutdown-observer.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads"]
+workers = [1, 2, 8]
+
+[case.expected]
+stdout = "released\n"
+exit = 1

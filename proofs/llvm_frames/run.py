@@ -4,14 +4,15 @@
 import argparse
 import hashlib
 import json
-import os
-from pathlib import Path
 import re
+import subprocess
+import sys
 from check import (
     HERE,
     ROOT,
     TARGET,
     Rejected,
+    certificate,
     invoke,
     lean_document,
     marks_for,
@@ -20,7 +21,7 @@ from check import (
 )
 
 
-def mutation_witnesses(original, env):
+def mutation_witnesses(original, env, attempt):
     source = original.read_text()
     # Mutate the real compiler output, then parse and verify the modified LLVM.
     # Never optimize it again: doing so could remove the defect being checked.
@@ -56,33 +57,42 @@ def mutation_witnesses(original, env):
     insert = after + label.end()
     variants["successor-release"] = source[:insert] + call + "\n" + source[insert:]
     for name, text in variants.items():
-        path = TARGET / f"mutant-{name}.ll"
-        path.write_text(text)
-        graph = json.loads(invoke([TARGET / "extract", path]))
-        if graph["unknown"]:
-            raise RuntimeError(f"Mutation became unsupported LLVM: {name}")
-        rejected = []
-        from check import certificate
+        attempt(f"LLVM {name}", reject_variant, name, text, env)
+    attempt("escaped release symbol", reject_escape, source)
+    attempt("forged post-release marks", reject_forged_marks, original, env)
+    attempt("empty LLVM coverage", reject_empty, env)
+    return len(variants) + 3
 
-        for function in graph["functions"]:
-            try:
-                certificate(function)
-            except Rejected as error:
-                rejected.append((function, str(error)))
-        if not rejected:
-            raise RuntimeError(f"Mutation was accepted: {name}")
-        function, diagnostic = rejected[0]
-        proof = TARGET / f"reject-{name}.lean"
-        # A successful Lean proof that check=false is the rejection witness.
-        # Parser failures, compiler errors and timeouts do not count.
-        proof.write_text(
-            lean_document(function["blocks"], marks_for(function), expected=False)
-        )
-        invoke(["lean", "-DwarningAsError=true", proof], env=env)
-        (TARGET / f"reject-{name}.log").write_text(
-            diagnostic + "\nLean kernel checked rejection.\n"
-        )
-        print(f"Rejected LLVM {name}: {diagnostic}", flush=True)
+
+def reject_variant(name, text, env):
+    path = TARGET / f"mutant-{name}.ll"
+    path.write_text(text)
+    graph = json.loads(invoke([TARGET / "extract", path]))
+    if graph["unknown"]:
+        raise RuntimeError(f"Mutation became unsupported LLVM: {name}")
+    rejected = []
+    for function in graph["functions"]:
+        try:
+            certificate(function)
+        except Rejected as error:
+            rejected.append((function, str(error)))
+    if not rejected:
+        raise RuntimeError(f"Mutation was accepted: {name}")
+    function, diagnostic = rejected[0]
+    proof = TARGET / f"reject-{name}.lean"
+    # A successful Lean proof that check=false is the rejection witness.
+    # Parser failures, compiler errors and timeouts do not count.
+    proof.write_text(
+        lean_document(function["blocks"], marks_for(function), expected=False)
+    )
+    invoke(["lean", "-DwarningAsError=true", proof], env=env)
+    (TARGET / f"reject-{name}.log").write_text(
+        diagnostic + "\nLean kernel checked rejection.\n"
+    )
+    print(f"Rejected LLVM {name}: {diagnostic}", flush=True)
+
+
+def reject_escape(source):
     escaped = TARGET / "mutant-release-address-escape.ll"
     escaped.write_text(
         source + "\n@proof_release_address = global ptr @hew_cont_frame_free\n"
@@ -91,6 +101,9 @@ def mutation_witnesses(original, env):
     if not graph["unknown"]:
         raise RuntimeError("Escaped release symbol was silently accepted")
     print("Rejected escaped release symbol as unsupported", flush=True)
+
+
+def reject_forged_marks(original, env):
     # An untrusted certificate producer must not be able to omit post-release
     # marks and still convince Lean of success.
     graph = json.loads(invoke([TARGET / "extract", original]))
@@ -103,6 +116,9 @@ def mutation_witnesses(original, env):
     )
     invoke(["lean", "-DwarningAsError=true", proof], env=env)
     print("Lean rejected forged post-release marks", flush=True)
+
+
+def reject_empty(env):
     empty = TARGET / "empty.ll"
     empty.write_text("define void @empty() { ret void }\n")
     try:
@@ -113,7 +129,29 @@ def mutation_witnesses(original, env):
     else:
         raise RuntimeError("Empty corpus was accepted")
     print("Rejected empty LLVM coverage", flush=True)
-    return len(variants) + 3
+
+
+def certify(compiler, case, opt, env):
+    """The emitted artifact of one case, and its certificate record."""
+    label = f"{case['id']}-O{opt}"
+    obj = TARGET / f"{label}.o"
+    command = [compiler, "build", ROOT / case["source"], "--emit-obj", "--emit-llvm"]
+    command += ["--opt-level", str(opt), "-o", obj]
+    log = invoke(command, timeout=240)
+    (TARGET / f"{label}-compile.log").write_text(log)
+    path = obj.with_suffix(".ll")
+    if not path.exists():
+        raise RuntimeError(f"Compiler did not emit IR for {label}")
+    record = validate(path, env, label=label)
+    if record["allocation_sites"] == 0:
+        raise RuntimeError(f"No frame allocation exercised: {label}")
+    record.update(case=case["id"], opt_level=opt, source=case["source"])
+    print(
+        f"Kernel checked {label}: {record['functions']} functions, {record['release_sites']} releases, "
+        f"{len(record['unproved_handle_returns'])} unproved handle-return paths",
+        flush=True,
+    )
+    return path, record
 
 
 def main():
@@ -126,49 +164,38 @@ def main():
     print("Building current compiler for LLVM certificates", flush=True)
     build_log = invoke(["make", "hew-native"], timeout=1200)
     (TARGET / "compiler-build.log").write_text(build_log)
-    compiler = ROOT / "target/debug/hew"
+    output_dir = ["scripts/cargo-output-dir.py", "--profile", "debug"]
+    compiler = ROOT / invoke([sys.executable, *output_dir]).strip() / "hew"
     cases = json.loads((HERE / "corpus.json").read_text())
     if args.case:
         ids = {case["id"] for case in cases}
         if set(args.case) - ids:
             raise RuntimeError("Unknown corpus case")
         cases = [case for case in cases if case["id"] in args.case]
-    records = []
-    first = None
-    for case in cases:
-        for opt in (0, 2):
-            label = f"{case['id']}-O{opt}"
-            obj = TARGET / f"{label}.o"
-            log = invoke(
-                [
-                    compiler,
-                    "build",
-                    ROOT / case["source"],
-                    "--emit-obj",
-                    "--emit-llvm",
-                    "--opt-level",
-                    str(opt),
-                    "-o",
-                    obj,
-                ],
-                timeout=240,
-            )
-            (TARGET / f"{label}-compile.log").write_text(log)
-            path = obj.with_suffix(".ll")
-            if not path.exists():
-                raise RuntimeError(f"Compiler did not emit IR for {label}")
-            record = validate(path, env, label=label)
-            if record["allocation_sites"] == 0:
-                raise RuntimeError(f"No frame allocation exercised: {label}")
-            record.update(case=case["id"], opt_level=opt, source=case["source"])
-            records.append(record)
-            first = first or path
-            print(
-                f"Kernel checked {label}: {record['functions']} functions, {record['release_sites']} releases, "
-                f"{len(record['unproved_handle_returns'])} unproved handle-return paths",
-                flush=True,
-            )
-    witnesses = mutation_witnesses(first, env)
+    failures = []
+
+    def attempt(name, check, *arguments):
+        try:
+            return check(*arguments)
+        except (Rejected, RuntimeError, subprocess.TimeoutExpired) as error:
+            print(f"FAILED {name}: {error}", flush=True)
+            failures.append(name)
+            return None
+
+    certified = [
+        attempt(f"{case['id']}-O{opt}", certify, compiler, case, opt, env)
+        for case in cases
+        for opt in (0, 2)
+    ]
+    certified = [artifact for artifact in certified if artifact]
+    witnesses = (
+        attempt("mutation witnesses", mutation_witnesses, certified[0][0], env, attempt)
+        if certified
+        else 0
+    )
+    if failures:
+        raise SystemExit("\n".join(["LLVM cleanup checks failed:"] + failures))
+    records = [record for _, record in certified]
     with compiler.open("rb") as executable:
         compiler_hash = hashlib.file_digest(executable, "sha256").hexdigest()
     report = {

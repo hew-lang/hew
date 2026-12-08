@@ -108,6 +108,9 @@ fn lifetime_quiescent(a: &HewActor) -> bool {
 /// `actor` has finished terminal cleanup, and the caller keeps it live for the
 /// call.
 pub(crate) unsafe fn retire_terminal_runtime_actor(actor: &HewActor) {
+    // Pairs with the fence in [`release_after_end`]: an owner that hands the
+    // actor back reads its terminal state, or this reads the hand-back.
+    std::sync::atomic::fence(Ordering::SeqCst);
     if !live_actors::begin_retirement(actor) {
         return;
     }
@@ -123,6 +126,59 @@ pub(crate) unsafe fn retire_terminal_runtime_actor(actor: &HewActor) {
     }
     // SAFETY: the actor is retiring, untracked and kept live by the caller.
     unsafe { live_actors::finish_retirement(raw) };
+}
+
+/// Hand an actor its owner has detached back to the runtime, which frees it
+/// once its end has run and its last holder lets go. The owner never waits
+/// for an end it has asked for; one already over is freed here.
+///
+/// # Safety
+///
+/// `actor` is live and owned by the caller, which does not use it afterwards.
+pub(crate) unsafe fn release_after_end(actor: *mut HewActor) {
+    // SAFETY: the caller owns the live allocation.
+    let a = unsafe { &*actor };
+    live_actors::mark_runtime_owned(a);
+    // Pairs with the fence in [`retire_terminal_runtime_actor`].
+    std::sync::atomic::fence(Ordering::SeqCst);
+    let state = a.actor_state.load(Ordering::Acquire);
+    if state == HewActorState::Stopped as i32 || state == HewActorState::Crashed as i32 {
+        // Its end may have passed retirement before the hand-back. The free
+        // takes the allocation back unless retirement has claimed it, in
+        // which case the runtime frees it.
+        // SAFETY: as above.
+        let _ = unsafe { hew_actor_free(actor) };
+    }
+}
+
+/// Hand a supervised incarnation whose end has finished back to the runtime,
+/// which frees it once its last lifetime reference is released: a pin held by
+/// a caller, or the activation that published the end. A supervisor's stop
+/// runs as scheduled work, so it never waits for those holders here.
+///
+/// # Safety
+///
+/// `actor` is a detached supervised incarnation whose terminal cleanup has
+/// finished, owned by the caller, which does not use it afterwards.
+pub(crate) unsafe fn release_ended_actor(actor: *mut HewActor) {
+    // SAFETY: the caller owns the live allocation.
+    let a = unsafe { &*actor };
+    live_actors::mark_runtime_owned(a);
+    if !live_actors::begin_retirement(a) {
+        return;
+    }
+    // SAFETY: its terminal cleanup has finished, and it is still tracked.
+    unsafe { prepare_quiescent_actor_for_cleanup(actor) };
+    if !live_actors::untrack_actor(actor) {
+        live_actors::abandon_retirement(a);
+        return;
+    }
+    // SAFETY: retiring and untracked; with no holder left this owner frees
+    // it here, holding no lock its teardown takes.
+    if unsafe { live_actors::finish_retirement_in_place(actor) } {
+        // SAFETY: as above.
+        unsafe { reclaim_retired_actor(actor) };
+    }
 }
 
 /// Free a retired actor whose last lifetime reference was just released.
@@ -206,7 +262,12 @@ pub(crate) fn abandon_parked_activation(a: &HewActor) {
         // A checked turn owns scoped work that may still be cleaning up. Its
         // scheduler activation must cancel and drain before reclaiming it.
         // SAFETY: the caller keeps this actor live throughout teardown.
-        unsafe { hew_actor_stop(std::ptr::from_ref(a).cast_mut()) };
+        unsafe {
+            crate::actor::begin_end(
+                std::ptr::from_ref(a).cast_mut(),
+                crate::actor_native::EndCause::Terminate,
+            );
+        }
         return;
     }
     if !crate::coro_exec::has_live_parked_cont(a) {
@@ -390,13 +451,6 @@ pub(crate) unsafe fn finalize_quiescent_actor_cleanup(actor: *mut HewActor, stat
 /// or when no dispatch is in progress (WASM).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) unsafe fn cleanup_all_actors() {
-    // Join every in-flight background teardown (deferred actor frees AND
-    // deferred supervisor stops) before sweeping the registry. A deferred
-    // supervisor-stop thread dereferences its supervisor's self actor and
-    // child actors while it waits for quiescence; freeing those allocations
-    // out from under it would be a use-after-free followed by a double-free.
-    live_actors::drain_deferred_teardown_threads();
-
     // The reactor and timer threads have joined too. A pin dropped after the
     // workers left handed its retired actor to a queue no worker drains;
     // release those entries so the actor is freed here.
@@ -783,6 +837,26 @@ pub(crate) unsafe fn call_terminate_fn(actor: *mut HewActor) {
     if a.terminate_called.swap(true, Ordering::AcqRel) {
         return;
     }
+    // SAFETY: forwarded from this function's contract.
+    unsafe { run_terminate_fn(actor) };
+    if a.native.is_none() {
+        // An actor that freed itself during its end was handed back to the
+        // runtime, which frees it once its last holder lets go. Any other
+        // raw-spawn actor is its holder's to free, and this does nothing.
+        // SAFETY: terminal cleanup has just finished; the caller keeps the
+        // actor live for the call.
+        unsafe { retire_terminal_runtime_actor(a) };
+    }
+}
+
+/// The body of [`call_terminate_fn`] once its guard has claimed the call.
+///
+/// # Safety
+///
+/// As for [`call_terminate_fn`].
+unsafe fn run_terminate_fn(actor: *mut HewActor) {
+    // SAFETY: caller guarantees `actor` is valid.
+    let a = unsafe { &*actor };
 
     // Forceful termination owns state release but never runs authored stop
     // hooks. The mailbox flag is the same cancellation decision observed by
@@ -887,6 +961,22 @@ pub unsafe extern "C" fn hew_actor_free(actor: *mut HewActor) -> c_int {
     unsafe { hew_actor_free_inner(actor) }
 }
 
+/// An actor that frees itself cannot wait for its own end. Hand the
+/// allocation back to the runtime: the end under way retires it, and the
+/// release of the last reference, the running turn's included, frees it.
+fn hand_back_self(a: &HewActor) {
+    live_actors::mark_runtime_owned(a);
+    let ended = actor_free_state_is_quiescent(a.actor_state.load(Ordering::Acquire))
+        && (!a.terminate_called.load(Ordering::Acquire)
+            || a.terminate_finished.load(Ordering::Acquire));
+    if ended {
+        // Its end finished before the hand-back, so nothing else retires it.
+        // SAFETY: terminal cleanup has finished and the caller's turn keeps
+        // the actor live.
+        unsafe { retire_terminal_runtime_actor(a) };
+    }
+}
+
 unsafe fn hew_actor_free_inner(actor: *mut HewActor) -> c_int {
     if actor.is_null() {
         crate::set_last_error("hew_actor_free: null actor pointer");
@@ -899,11 +989,12 @@ unsafe fn hew_actor_free_inner(actor: *mut HewActor) -> c_int {
     if hew_actor_self() == actor {
         let state = a.actor_state.load(Ordering::Acquire);
         if state == HewActorState::Stopping as i32 || actor_free_state_is_quiescent(state) {
-            if !live_actors::is_actor_live_with_id(a.id, actor) {
-                // Retirement already gave reclamation to the outer finalizer.
-                return 0;
+            if live_actors::is_actor_live_with_id(a.id, actor) {
+                hand_back_self(a);
             }
-            return crate::platform::executor::defer_single_actor_free(actor);
+            // Otherwise retirement already gave reclamation to the outer
+            // finalizer.
+            return 0;
         }
         crate::set_last_error("hew_actor_free: current actor is still dispatching");
         return -2;
@@ -1164,7 +1255,7 @@ unsafe fn hew_actor_free_inner(actor: *mut HewActor) -> c_int {
 mod native_drain {
     use super::{
         actor_free_state_is_quiescent, decide_finalize_by_latch, finalize_quiescent_actor_cleanup,
-        hew_actor_stop, lifetime_quiescent, live_actors, prepare_quiescent_actor_for_cleanup, ptr,
+        lifetime_quiescent, live_actors, prepare_quiescent_actor_for_cleanup, ptr,
         scrub_actor_relationships_after_pin_drain, ActorId, DrainOutcome, DrainOutcomeRepr,
         FinalizeDecision, HashSet, HewActor, HewActorState, Ordering,
     };
@@ -1330,7 +1421,7 @@ mod native_drain {
 
             // SAFETY: `pin` was acquired while actor_id was tracked and keeps the
             // allocation live across this raw-pointer stop operation.
-            unsafe { hew_actor_stop(actor) };
+            unsafe { crate::actor::begin_end(actor, crate::actor_native::EndCause::Stop) };
             pending.push((actor_id, actor));
             // Release exactly after the last unvalidated raw-pointer dereference.
             // Later state/cleanup work acquires a fresh exact-pointer pin.
@@ -1540,116 +1631,6 @@ pub unsafe extern "C" fn hew_actor_drain_set(
 }
 
 // ── Budget API ──────────────────────────────────────────────────────────
-
-/// Register a Hew actor type name for a dispatch function.
-///
-/// Generated code calls this once per actor type (before spawning any
-/// instance) so the profiler can display the Hew type name instead of the
-/// generic `"Actor"` label.
-///
-/// `name` must be a NUL-terminated string with static lifetime (i.e. a
-/// string literal baked into the binary).  The function is idempotent:
-/// subsequent calls for the same `dispatch` pointer are silently ignored.
-///
-/// # Safety
-///
-/// - `dispatch` must be a valid dispatch function for the actor type.
-/// - `name` must point to a valid NUL-terminated UTF-8 string with `'static`
-///   lifetime.
-#[cfg(feature = "profiler")]
-#[no_mangle]
-pub unsafe extern "C" fn hew_actor_register_type(
-    dispatch: *const c_void,
-    name: *const std::ffi::c_char,
-) {
-    if name.is_null() || dispatch.is_null() {
-        return;
-    }
-    // SAFETY: Caller guarantees `name` is a NUL-terminated static string.
-    let cstr = unsafe { std::ffi::CStr::from_ptr(name) };
-    let Ok(s) = cstr.to_str() else { return };
-    let name = s.to_owned();
-    crate::profiler::actor_registry::register_dispatch_type_addr(dispatch as usize, name);
-}
-
-/// No-op C-ABI stub for non-profiler builds.
-///
-/// Exported unconditionally (`scripts/cabi-surface.json`, native and
-/// `wasm32-wasip1`) so codegen can emit actor-type registration calls without
-/// coupling compiled binaries to whether `libhew_runtime` was built with the
-/// `profiler` feature.
-///
-/// # Safety
-///
-/// This stub never dereferences its arguments, so any pointer values are
-/// accepted. The signature stays `unsafe extern "C"` to match the
-/// profiler-enabled variant that codegen links against.
-#[cfg(not(feature = "profiler"))]
-#[no_mangle]
-pub unsafe extern "C" fn hew_actor_register_type(
-    _dispatch: *const c_void,
-    _name: *const std::ffi::c_char,
-) {
-}
-
-/// Register a fully-qualified handler name for a native profiler build.
-///
-/// Generated code calls this once per `(actor_type, handler)` pair at program
-/// startup (alongside `hew_actor_register_type`) so the profiler can resolve
-/// `msg_type` integers to human-readable names in trace events.
-///
-/// The key is `(dispatch_fn_ptr, msg_type)` — this is unambiguous even when
-/// multiple actor types use overlapping `msg_type` integers (unlike the WASM
-/// bridge's flat `msg_type → name` map).
-///
-/// `name` must be a NUL-terminated `"ActorName.handler_name"` string with
-/// static lifetime (a string literal baked into the binary).
-///
-/// # Safety
-///
-/// - `dispatch` must be a valid dispatch function for the actor type.
-/// - `name` must point to a valid NUL-terminated UTF-8 string with `'static`
-///   lifetime.
-#[cfg(feature = "profiler")]
-#[no_mangle]
-pub unsafe extern "C" fn hew_register_handler_name(
-    dispatch: *const c_void,
-    msg_type: i32,
-    name: *const std::ffi::c_char,
-) {
-    if name.is_null() || dispatch.is_null() {
-        return;
-    }
-    // SAFETY: Caller guarantees `name` is a NUL-terminated static string.
-    let cstr = unsafe { std::ffi::CStr::from_ptr(name) };
-    let Ok(s) = cstr.to_str() else { return };
-    crate::profiler::actor_registry::register_handler_name_addr(
-        dispatch as usize,
-        msg_type,
-        s.to_owned(),
-    );
-}
-
-/// No-op C-ABI stub for non-profiler builds.
-///
-/// Exported unconditionally (`scripts/cabi-surface.json`, native and
-/// `wasm32-wasip1`) so codegen can emit handler-name registration calls
-/// without coupling compiled binaries to whether `libhew_runtime` was built
-/// with the `profiler` feature.
-///
-/// # Safety
-///
-/// This stub never dereferences its arguments, so any pointer values are
-/// accepted. The signature stays `unsafe extern "C"` to match the
-/// profiler-enabled variant that codegen links against.
-#[cfg(not(feature = "profiler"))]
-#[no_mangle]
-pub unsafe extern "C" fn hew_register_handler_name(
-    _dispatch: *const c_void,
-    _msg_type: i32,
-    _name: *const std::ffi::c_char,
-) {
-}
 
 /// Set the per-actor message processing budget.
 ///
@@ -2804,15 +2785,19 @@ pub unsafe extern "C" fn hew_local_pid_ask_with_channel(
 
 // ── Trap / Error ────────────────────────────────────────────────────────
 
-/// Publish a DOWN notification after terminal cleanup.
+/// Publish a DOWN notification after terminal cleanup. `code` is the crash
+/// code of a crashed end and is ignored for a clean one.
 pub(crate) fn notify_monitors_on_death(
     actor: live_actors::ActorIncarnation,
-    state: i32,
-    reason: u32,
     end: crate::internal::types::ActorEndReason,
+    code: i32,
     close_fault: Option<&(i32, String)>,
 ) {
-    crate::monitor::notify_monitors_on_end(actor, state, reason, end, close_fault);
+    crate::monitor::notify_monitors_on_end(
+        actor,
+        crate::monitor::TerminalMonitorReason::new(end, code),
+        close_fault,
+    );
 }
 
 /// Trap (panic) an actor: store an error code, close the mailbox, and
@@ -2975,6 +2960,7 @@ pub(crate) unsafe fn hew_actor_trap_from_activation(actor: *mut HewActor, error_
 /// carries the id to the supervisor notification. Both are therefore accounted
 /// for before the crash is observable at all.
 fn publish_crash_fault_record(
+    actor: live_actors::ActorIncarnation,
     terminal: i32,
     error_code: i32,
     supervisor: *mut c_void,
@@ -2998,18 +2984,41 @@ fn publish_crash_fault_record(
         }
         return crate::exit_status::FaultRecord::NONE;
     }
-    let record = crate::exit_status::open_supervised_fault();
-    // Attribute the record to the declared role this actor occupies and to
-    // every ancestor role above it, so an `await_restart` on any of them treats
-    // the crash as pending until a ruling settles it. Attribution happens here,
-    // with the record, and therefore also before the first wake.
-    if let Ok(child_index) = u32::try_from(supervisor_child_index) {
-        // SAFETY: the back-pointer was set by `hew_supervisor_add_child` and
-        // the supervisor outlives the child that names it.
-        let roles = unsafe { crate::supervisor::child_role_chain(supervisor.cast(), child_index) };
-        crate::exit_status::attribute_supervised_fault(record, roles);
+    let Ok(child_index) = u32::try_from(supervisor_child_index) else {
+        return crate::exit_status::open_supervised_fault();
+    };
+    // The crash frame published the ruling and opened the record before it
+    // released any caller; this finds that record, or publishes both now for
+    // a crash that reached no frame.
+    // SAFETY: the back-pointer was set by `hew_supervisor_add_child` and the
+    // supervisor outlives the child that names it.
+    unsafe { crate::supervisor::publish_crash_ruling(supervisor.cast(), child_index, actor) }
+}
+
+/// Publish a supervised crash's ruling from the frame that took `Crashing`,
+/// before it releases any caller; the terminal publication finds the record
+/// this opens.
+///
+/// # Safety
+///
+/// `actor` is live and owned by the calling crash frame.
+pub(crate) unsafe fn publish_supervised_crash_ruling(actor: *mut HewActor) {
+    // SAFETY: forwarded from this function's contract.
+    let a = unsafe { &*actor };
+    let Ok(index) = u32::try_from(a.supervisor_child_index) else {
+        return;
+    };
+    if a.supervisor.is_null() {
+        return;
     }
-    record
+    // SAFETY: the supervisor outlives the child that names it.
+    unsafe {
+        crate::supervisor::publish_crash_ruling(
+            a.supervisor.cast(),
+            index,
+            live_actors::ActorIncarnation::from_parts(a.id, a.local_pid_id),
+        );
+    }
 }
 
 /// Retained terminal observation, published only after native state cleanup.
@@ -3029,8 +3038,14 @@ pub(crate) struct TerminalNotification {
 unsafe impl Send for TerminalNotification {}
 
 impl TerminalNotification {
+    /// The end and crash code this notification publishes.
+    pub(crate) fn reason(&self) -> crate::monitor::TerminalMonitorReason {
+        crate::monitor::TerminalMonitorReason::new(self.end_reason, self.error_code)
+    }
+
     /// Publish after cleanup while the actor still retains its supervisor.
     pub(crate) unsafe fn publish_terminal_notification(self, close_fault: Option<&(i32, String)>) {
+        let reason = self.reason();
         let Self {
             actor,
             terminal,
@@ -3057,14 +3072,12 @@ impl TerminalNotification {
         // Propagate exit to linked actors and notify monitors.
         // Do this BEFORE notifying supervisor to ensure proper ordering.
         run_crash_teardown_order_hook(HEW_ACTOR_CRASH_TEARDOWN_BEFORE_EXIT_PROPAGATION);
-        crate::link::propagate_exit_to_links(actor_id, error_code);
+        crate::link::propagate_exit_to_links(
+            actor_id,
+            (terminal == HewActorState::Crashed as i32).then_some(error_code),
+        );
         run_crash_teardown_order_hook(HEW_ACTOR_CRASH_TEARDOWN_AFTER_EXIT_PROPAGATION);
-        let crash_kind = if terminal == HewActorState::Crashed as i32 {
-            crate::internal::types::CrashKind::tag_from_error_code(error_code).cast_unsigned()
-        } else {
-            0
-        };
-        notify_monitors_on_death(actor, terminal, crash_kind, end_reason, close_fault);
+        crate::monitor::notify_monitors_on_end(actor, reason, close_fault);
 
         // Wake any actor group condvars waiting on this actor.
         crate::actor_group::notify_actor_death(actor_id);
@@ -3267,8 +3280,13 @@ pub(crate) unsafe fn hew_actor_trap_inner(
         crate::fault::note_actor_crash(actor_id);
     }
 
-    let fault_record =
-        publish_crash_fault_record(terminal, error_code, supervisor, supervisor_child_index);
+    let fault_record = publish_crash_fault_record(
+        live_actors::ActorIncarnation::from_parts(actor_id, a.local_pid_id),
+        terminal,
+        error_code,
+        supervisor,
+        supervisor_child_index,
+    );
     let notice = TerminalNotification {
         actor: live_actors::ActorIncarnation::from_parts(actor_id, a.local_pid_id),
         terminal,
@@ -3342,6 +3360,13 @@ pub(crate) unsafe fn hew_actor_trap_inner(
         unsafe { crate::actor_native::finish_native_terminal(a) };
     }
 
+    if terminal == HewActorState::Crashed as i32 && a.native.is_none() {
+        // A raw actor handed back to the runtime is freed once its crash has
+        // run; one its holder still owns is left to that holder.
+        // SAFETY: the crash's terminal cleanup has run, and the trap keeps the
+        // actor live for the call.
+        unsafe { retire_terminal_runtime_actor(a) };
+    }
     if let Some(notice) = notice {
         // SAFETY: legacy terminal publication retains the same supervisor
         // lifetime through this tail as the original trap activation.
@@ -3584,7 +3609,7 @@ pub extern "C" fn hew_actor_self_stop() {
         // Checked turns must cancel and release their scoped work first.
         // SAFETY: this is the current, exclusively owned actor activation.
         unsafe {
-            hew_actor_stop(actor);
+            crate::actor::begin_end(actor, crate::actor_native::EndCause::Terminate);
             crate::actor_native::cancel_checked_turn(a);
         }
         return;

@@ -16,10 +16,10 @@ struct hew_cabi_manifest_row {
   enum hew_cabi_manifest_ownership ownership;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1823u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1826u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 25u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1823] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1826] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -391,6 +391,11 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1823] = {
      ") -> i32\", \"wasm32-wasip1\": \"fn hew_actor_publish_native( "
      "HewLocalPidId, *const HewNativePeriodicHandler, usize, *mut "
      "HewCoroState, *mut *mut HewFault, ) -> i32\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_actor_register_background",
+     "{\"native\": \"fn hew_actor_register_background( *const c_void)\", "
+     "\"wasm32-wasip1\": \"fn hew_actor_register_background( *const c_void)\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_actor_register_type",
@@ -6628,13 +6633,13 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1823] = {
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_rc_strong_count",
-     "{\"native\": \"fn hew_rc_strong_count( *mut u8) -> usize\", "
-     "\"wasm32-wasip1\": \"fn hew_rc_strong_count( *mut u8) -> usize\"}",
+     "{\"native\": \"fn hew_rc_strong_count( *mut u8) -> u64\", "
+     "\"wasm32-wasip1\": \"fn hew_rc_strong_count( *mut u8) -> u64\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_rc_weak_count",
-     "{\"native\": \"fn hew_rc_weak_count( *mut u8) -> usize\", "
-     "\"wasm32-wasip1\": \"fn hew_rc_weak_count( *mut u8) -> usize\"}",
+     "{\"native\": \"fn hew_rc_weak_count( *mut u8) -> u64\", "
+     "\"wasm32-wasip1\": \"fn hew_rc_weak_count( *mut u8) -> u64\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_read_file",
@@ -8385,12 +8390,14 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1823] = {
      "{\"native\": \"fn hew_supervisor_native_spawn_new( c_int, c_int, c_int, "
      "*mut c_void, Option<unsafe extern \\\"C\\\" fn(*mut c_void)>, *const "
      "HewNativeChildSpec, usize, i64, *const HewWaker, *const "
-     "hew_cabi::code::HewCodeLeaseSlot, ) -> *mut HewSupervisorConstruction\", "
-     "\"wasm32-wasip1\": \"fn hew_supervisor_native_spawn_new( c_int, c_int, "
-     "c_int, *mut c_void, Option<unsafe extern \\\"C\\\" fn(*mut c_void)>, "
-     "*const HewNativeChildSpec, usize, i64, *const HewWaker, *const "
-     "hew_cabi::code::HewCodeLeaseSlot, ) -> *mut HewSupervisorConstruction\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "hew_cabi::code::HewCodeLeaseSlot, *const c_char, ) -> *mut "
+     "HewSupervisorConstruction\", \"wasm32-wasip1\": \"fn "
+     "hew_supervisor_native_spawn_new( c_int, c_int, c_int, *mut c_void, "
+     "Option<unsafe extern \\\"C\\\" fn(*mut c_void)>, *const "
+     "HewNativeChildSpec, usize, i64, *const HewWaker, *const "
+     "hew_cabi::code::HewCodeLeaseSlot, *const c_char, ) -> *mut "
+     "HewSupervisorConstruction\"}",
+     "native,wasm32-wasip1", "non-declarable", "nul-terminated",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_supervisor_native_spawn_poll",
      "{\"native\": \"fn hew_supervisor_native_spawn_poll( *mut "
@@ -9062,6 +9069,16 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1823] = {
      "hew_trap_with_code( i32)\"}",
      "native,wasm32-wasip1", "stable", "not-applicable", "not-applicable",
      HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_turn_sleeps",
+     "{\"native\": \"fn hew_turn_sleeps( *const HewCoroSleep)\", "
+     "\"wasm32-wasip1\": \"fn hew_turn_sleeps( *const HewCoroSleep)\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_turn_waits",
+     "{\"native\": \"fn hew_turn_waits( i32)\", \"wasm32-wasip1\": \"fn "
+     "hew_turn_waits( i32)\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "not-applicable", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_u64_to_string",
      "{\"native\": \"fn hew_u64_to_string( u64) -> *mut HewString\", "
      "\"wasm32-wasip1\": \"fn hew_u64_to_string( u64) -> *mut HewString\"}",

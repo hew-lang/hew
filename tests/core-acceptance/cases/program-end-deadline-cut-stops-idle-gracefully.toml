@@ -4,10 +4,10 @@ intent = "A shutdown(within:) cut cancels only the busy actor: an idle actor bes
 source = "cases/program-end-deadline-cut-stops-idle-gracefully.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "vm"]
+deterministic = ""
 
 [case.expected]
 stdout = "shutdown requested\nidle stop at 2000ms\n"
 exit = 1
+reports = "hew: shutdown deadline (2s) reached; cancelled 1 actor\nhew:   Sleeper#1 handler nap: sleeping, wakes in 8s\n"

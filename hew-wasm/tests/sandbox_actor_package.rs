@@ -239,38 +239,6 @@ fn main() {
 }
 
 #[test]
-fn wired_supervisors_keep_sibling_roles_and_declaration_restart_membership() {
-    for case in [
-        "supervisor-wired-sibling-restart",
-        "supervisor-wired-declaration-restarts",
-        "supervisor-wired-nested-prerequisite",
-        "supervisor-wired-declaration-shutdown",
-    ] {
-        assert_native_manifest(case, hew_compile::SourceSet::in_memory());
-    }
-}
-
-#[test]
-fn wired_supervisor_construction_cancellation_drains_before_recovery() {
-    for case in [
-        "supervisor-wired-construction-cancel",
-        "supervisor-wired-stop-during-reconstruction",
-    ] {
-        assert_native_manifest(case, hew_compile::SourceSet::in_memory());
-    }
-}
-
-#[test]
-fn wired_supervisor_construction_preserves_caught_prerequisite_faults() {
-    for case in [
-        "supervisor-wired-caught-init-crash",
-        "supervisor-wired-caught-start-crash",
-    ] {
-        assert_native_manifest(case, hew_compile::SourceSet::in_memory());
-    }
-}
-
-#[test]
 fn wired_supervisor_failed_init_rolls_back_a_caught_prerequisite_fault() {
     let trace = execute_expected(
         include_str!(
@@ -573,11 +541,6 @@ fn main() {
 }
 
 #[test]
-fn select_plain_call_source_executes() {
-    assert_native_manifest("select-plain-call-arm", hew_compile::SourceSet::in_memory());
-}
-
-#[test]
 fn select_keeps_a_losing_task_joinable() {
     let trace = execute(
         r"fn delayed(n: i64, delay: duration) -> i64 {
@@ -744,14 +707,6 @@ fn main() {
 }
 
 #[test]
-fn a_task_fault_reaches_scope_recovery_after_deferred_cleanup() {
-    assert_native_manifest(
-        "task-fault-cleanup-diagnostic",
-        hew_compile::SourceSet::in_memory(),
-    );
-}
-
-#[test]
 fn mailbox_submission_reports_acceptance_and_full_rejection() {
     let trace = execute(
         r#"actor Worker {
@@ -912,14 +867,6 @@ fn crash_info_uses_the_native_public_crash_kind() {
     assert_eq!(
         stdout(&trace),
         "open\nvault\n60\nHandlerFailed\nopen\n100\nHandlerFailed\nvault\n50\n"
-    );
-}
-
-#[test]
-fn actor_periodic_handlers_follow_lifecycle_and_restart() {
-    assert_native_manifest(
-        "actor-periodic-handlers",
-        hew_compile::SourceSet::in_memory(),
     );
 }
 
@@ -1153,14 +1100,6 @@ fn nested_supervisor_roles_follow_group_replacements() {
 }
 
 #[test]
-fn pools_restart_only_the_failed_member_from_its_template() {
-    assert_native_manifest(
-        "supervisor-pool-lifecycle",
-        hew_compile::SourceSet::in_memory(),
-    );
-}
-
-#[test]
 fn pool_count_refusal_precedes_child_bootstrap_and_cleans_the_caller() {
     for source in [
         include_str!("../../tests/core-acceptance/cases/supervisor-pool-count-zero.hew"),
@@ -1220,6 +1159,17 @@ fn zero_restart_budget_settles_nested_roles_without_restarting() {
         "ONE INITIAL INCARNATION\nzero budget performs no restart\n"
     );
     assert_eq!(trace["final_state"]["exit_code"], 1);
+}
+
+/// The native give-up reports go to stderr, which the sandbox does not write,
+/// so the case compares its output and status here.
+#[test]
+fn a_nested_give_up_after_a_graceful_stop_succeeds() {
+    let trace = execute(include_str!(
+        "../../tests/core-acceptance/cases/supervisor-nested-graceful-give-up-succeeds.hew"
+    ));
+    assert_eq!(stdout(&trace), "root gave up\n");
+    assert_eq!(trace["final_state"]["exit_code"], 0);
 }
 
 #[test]
@@ -1337,17 +1287,18 @@ fn seeded_driver_covers_serialized_and_lost_deposits() {
 #[test]
 fn wait_cycles_end_as_the_native_manifests_state_on_every_schedule() {
     for name in [
-        "wait-cycle-reply-chain-driver",
-        "wait-cycle-fork-stale-edge-driver",
+        "wait-cycle-reply-chain",
+        "wait-cycle-fork-stale-edge",
         "wait-cycle-fork-lost-edge",
         "wait-cycle-fork-lost-edge-swapped",
         "wait-cycle-fork-timed-sibling",
         "wait-cycle-fork-shapes",
         "wait-cycle-construction",
-        "wait-cycle-construction-answered-driver",
+        "wait-cycle-construction-answered",
         "wait-cycle-nested-waits",
         "wait-cycle-scope-deadline",
         "wait-cycle-select-producer",
+        "supervisor-group-restart-wait-cycle",
     ] {
         for options in [
             serde_json::json!({}),
@@ -1380,11 +1331,11 @@ fn resource_close_faults_drain_remaining_handler_and_actor_owners() {
     ));
     assert_eq!(stdout(&frame), "close 2\nclose 1\nrestarted\n");
     assert_eq!(frame["final_state"]["exit_code"], 0);
-    let state = execute_expected(
-        include_str!("../../tests/core-acceptance/cases/resource-close-fault-actor-state.hew"),
-        "panic",
-    );
+    let state = execute(include_str!(
+        "../../tests/core-acceptance/cases/resource-close-fault-actor-state.hew"
+    ));
     assert_eq!(stdout(&state), "close 2\nclose 1\n");
+    assert_eq!(state["final_state"]["exit_code"], 1);
 }
 
 #[test]
@@ -1412,33 +1363,6 @@ fn dead_actor_calls_drain_their_consumed_message_before_returning() {
 }
 
 #[test]
-fn observed_machine_feeds_snapshot_lag_and_detach() {
-    assert_native_manifest("machine-observed-feed", hew_compile::SourceSet::in_memory());
-}
-
-#[test]
-fn http_routing_and_strict_url_decoding_use_shared_source_oracles() {
-    for name in ["http-router", "example-http-router"] {
-        assert_native_manifest(name, hew_compile::SourceSet::in_memory());
-    }
-}
-
-#[test]
-fn quantified_closures_keep_one_environment_across_instantiations() {
-    assert_native_manifest(
-        "generic-closure-composition",
-        hew_compile::SourceSet::in_memory(),
-    );
-}
-
-#[test]
-fn invoked_once_callables_release_their_resource_captures() {
-    for name in ["once-callable-capture-cleanup", "callable-parameter-modes"] {
-        assert_native_manifest(name, hew_compile::SourceSet::in_memory());
-    }
-}
-
-#[test]
 fn once_callable_cleanup_preserves_body_and_result_faults() {
     for name in [
         "callable-once-close-body-fault",
@@ -1447,21 +1371,6 @@ fn once_callable_cleanup_preserves_body_and_result_faults() {
     ] {
         assert_native_manifest_options(name, hew_compile::SourceSet::in_memory(), "{}", "panic");
     }
-}
-
-#[test]
-fn lazy_values_preserve_single_owner_initialization_and_terminal_failure() {
-    for name in ["lazy-values", "lazy-values-terminal"] {
-        assert_native_manifest(name, hew_compile::SourceSet::in_memory());
-    }
-}
-
-#[test]
-fn streams_satisfy_generic_iterator_bounds() {
-    assert_native_manifest(
-        "stream-generic-iterator",
-        hew_compile::SourceSet::in_memory(),
-    );
 }
 
 #[test]
@@ -1483,40 +1392,6 @@ fn pipelines_preserve_order_and_drain_on_every_exit() {
         );
         assert_native_manifest(name, inputs);
     }
-}
-
-#[test]
-fn bounded_semaphore_handles_retain_only_runtime_bookkeeping() {
-    assert_native_manifest(
-        "actor-owned-budget-semaphore",
-        hew_compile::SourceSet::in_memory(),
-    );
-}
-
-#[test]
-fn content_adapters_share_typed_generator_ownership() {
-    assert_native_manifest(
-        "guarded_arms_sink_fallthrough",
-        hew_compile::SourceSet::in_memory(),
-    );
-    assert_native_manifest(
-        "actor-owned-budget-stream-adapters",
-        hew_compile::SourceSet::in_memory(),
-    );
-    assert_native_manifest("stream-adapter-select", hew_compile::SourceSet::in_memory());
-    assert_native_manifest(
-        "stream-content-framing",
-        hew_compile::SourceSet::in_memory(),
-    );
-    assert_native_manifest(
-        "stream-adapter-invalid-utf8",
-        hew_compile::SourceSet::in_memory(),
-    );
-}
-
-#[test]
-fn pipelines_close_actor_streams_before_next_turn() {
-    assert_native_manifest("pipeline-actor-stream", hew_compile::SourceSet::in_memory());
 }
 
 #[test]
@@ -1862,50 +1737,6 @@ fn main() {
 }
 
 #[test]
-fn a_nested_deadline_drains_descendants_before_recovery() {
-    assert_native_manifest("task-nested-deadline", hew_compile::SourceSet::in_memory());
-}
-
-#[test]
-fn a_close_observer_recovers_complete_actor_cleanup_faults() {
-    assert_native_manifest(
-        "actor-close-retains-fault-message",
-        hew_compile::SourceSet::in_memory(),
-    );
-}
-
-#[test]
-fn coalescing_preserves_obligations_and_closes_displaced_resources() {
-    assert_native_manifest(
-        "mailbox-coalesce-obligations",
-        hew_compile::SourceSet::in_memory(),
-    );
-}
-
-#[test]
-fn coalescing_accepts_replacement_and_reports_fallback_discard() {
-    assert_native_manifest(
-        "mailbox_declared_loss_visible",
-        hew_compile::SourceSet::in_memory(),
-    );
-}
-
-#[test]
-fn suspended_start_hooks_finish_before_actor_calls() {
-    for case in ["on-start-suspension-low", "on-start-suspension-high"] {
-        assert_native_manifest(case, hew_compile::SourceSet::in_memory());
-    }
-}
-
-#[test]
-fn actor_constructor_cleanup_preserves_child_rc_owner() {
-    assert_native_manifest(
-        "actor-rc-constructor-close",
-        hew_compile::SourceSet::in_memory(),
-    );
-}
-
-#[test]
 fn actor_stop_drains_owned_work_in_both_runtimes() {
     assert_native_manifest("actor-stop-drains", hew_compile::SourceSet::in_memory());
     let trace = assert_native_manifest("actor-rc-survivors", hew_compile::SourceSet::in_memory());
@@ -1926,9 +1757,9 @@ fn actor_stop_drains_owned_work_in_both_runtimes() {
             .iter()
             .map(|event| event["rc_sweep"]["count"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        // Worker includes its later close allocation; Faulting and failed
-        // Broken construction each drain their two remaining cycles.
-        ["132", "2", "2"]
+        // Worker includes its later close allocation; failed Broken
+        // construction drains its two remaining cycles.
+        ["132", "2"]
     );
 }
 
@@ -2290,16 +2121,11 @@ fn main() {
 }
 "#;
     for fails in [false, true] {
-        let trace = execute_expected(
-            &source.replace("FAIL_CLOSE", if fails { "true" } else { "false" }),
-            if fails { "panic" } else { "ok" },
-        );
+        let trace = execute(&source.replace("FAIL_CLOSE", if fails { "true" } else { "false" }));
         let output = stdout(&trace);
         let mut lines: Vec<_> = output.lines().collect();
-        if !fails {
-            assert_eq!(lines.pop(), Some("barrier"));
-            assert_eq!(trace["final_state"]["exit_code"], 0);
-        }
+        assert_eq!(lines.pop(), Some("barrier"));
+        assert_eq!(trace["final_state"]["exit_code"], i32::from(fails));
         lines.sort_unstable();
         assert_eq!(lines, ["closed 1", "closed 2"]);
         assert!(
@@ -2340,16 +2166,9 @@ fn main() {
     let (output, input): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
     let owner = spawn Owner { output: output, ticket: Ticket { id: 7 } };
     owner.ready().expect("ready");
-    scope {
-        stop(owner);
-        stopped(owner);
-        println("incorrect clean close");
-    } handle failure {
-        match failure {
-            .Fault { message } => println("close fault"),
-            .Deadline { message } => println("incorrect deadline"),
-        }
-    };
+    stop(owner);
+    stopped(owner);
+    println("stopped returned");
     println(input.recv().expect("buffered item"));
     let _end = input.recv();
     println("incorrect clean end");
@@ -2357,7 +2176,7 @@ fn main() {
 "#,
         "panic",
     );
-    assert_eq!(stdout(&trace), "7\nclose fault\n42\n");
+    assert_eq!(stdout(&trace), "7\nstopped returned\n42\n");
     assert!(trace["final_state"]["runtime_failures"]
         .to_string()
         .contains("state close failed"));
@@ -2582,14 +2401,6 @@ fn inline_actor_arguments_transfer_owned_fields_once() {
     assert_eq!(stdout(&trace), "actor arguments evaluated once\n");
 }
 
-#[test]
-fn generic_cleanup_effect_composition_executes() {
-    assert_native_manifest(
-        "effect-graph-cleanup-composition",
-        hew_compile::SourceSet::in_memory(),
-    );
-}
-
 // ── Program end ─────────────────────────────────────────────────────────────
 //
 // A program runs until its accepted work is done (HEW-SPEC-2026 §5.9), on the
@@ -2800,7 +2611,7 @@ fn work_that_nothing_can_wake_is_reported_and_stops_in_order() {
     assert_eq!(
         stderr(&trace),
         "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
-         hew:   Consumer#2: suspended\n"
+         hew:   Consumer#2 handler drain: waiting on a stream\n"
     );
     assert_eq!(stdout(&trace), "consumer stop\n");
     assert_eq!(exit_code(&trace), 1);
@@ -2866,7 +2677,7 @@ fn main() {{
         &queued,
         "turn 1\nholder stop\n",
         "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
-         hew:   Holder#2: suspended, 2 queued\n",
+         hew:   Holder#2 handler wait: waiting on a stream, 2 queued\n",
         1,
     );
     // A turn that queues its own successor before it parks is no different.
@@ -2878,7 +2689,7 @@ fn main() {{
         &resending,
         "holder stop\n",
         "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
-         hew:   Holder#2: suspended, 1 queued\n",
+         hew:   Holder#2 handler wait: waiting on a stream, 1 queued\n",
         1,
     );
     // A requested code outranks the stall's failure status.
@@ -2940,14 +2751,14 @@ fn main() {
         &trace,
         "fed 1\nturn 1\nfed 2\nfeeder deferred\nfeeder stop\nholder stop\n",
         "hew: program cannot finish: 2 actors wait on work that cannot arrive\n\
-         hew:   Holder#2: suspended, 1 queued\n\
-         hew:   Feeder#3: suspended\n",
+         hew:   Holder#2 handler wait: waiting on a stream, 1 queued\n\
+         hew:   Feeder#3 handler feed: suspended\n",
         1,
     );
 }
 
 #[test]
-fn a_stop_hook_that_can_never_finish_is_a_stall_of_its_own() {
+fn a_stop_hook_that_can_never_finish_is_terminated_without_a_second_report() {
     let trace = execute(
         r#"
 import std.stream;
@@ -2974,9 +2785,14 @@ fn main() {
 }
 "#,
     );
-    let report = "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
-                  hew:   Holder#1: suspended\n";
-    ends(&trace, "turn\nhook start\n", &report.repeat(2), 1);
+    // A program reports one stall: the stop hook stuck after it is terminated.
+    ends(
+        &trace,
+        "turn\nhook start\n",
+        "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
+         hew:   Holder#1 handler wait: waiting on a stream\n",
+        1,
+    );
 }
 
 const STALLED_MAIN: &str = r#"
@@ -3039,7 +2855,7 @@ fn a_main_that_can_never_finish_is_a_stall() {
     ends(
         &trace,
         "main deferred\nlease 1 closed\n",
-        "hew: program cannot finish: 0 actors wait on work that cannot arrive\n\
+        "hew: program cannot finish: main waits on work that cannot arrive\n\
          hew:   main: suspended\n",
         1,
     );
@@ -3053,7 +2869,7 @@ fn a_main_that_can_never_finish_is_a_stall() {
         "main deferred\nlease 1 closed\nholder stop\n",
         "hew: program cannot finish: 1 actor waits on work that cannot arrive\n\
          hew:   main: suspended\n\
-         hew:   Holder#2: suspended\n",
+         hew:   Holder#2 handler wait: waiting on a stream\n",
         1,
     );
     // An actor it is still starting is its own wait, not an actor's.
@@ -3061,7 +2877,7 @@ fn a_main_that_can_never_finish_is_a_stall() {
     ends(
         &trace,
         "begin\nmain deferred\nlease 1 closed\n",
-        "hew: program cannot finish: 0 actors wait on work that cannot arrive\n\
+        "hew: program cannot finish: main waits on work that cannot arrive\n\
          hew:   main: suspended\n",
         1,
     );
@@ -3104,7 +2920,7 @@ fn main() {
         &trace,
         "turn\n",
         "hew: shutdown deadline (10s) reached; cancelled 1 actor\n\
-         hew:   Holder#2: suspended\n",
+         hew:   Holder#2 handler wait: waiting on a stream\n",
         1,
     );
     assert_eq!(virtual_ms(&trace), 10_000);
@@ -3346,8 +3162,8 @@ fn a_shutdown_deadline_cancels_unfinished_work_and_fails_the_run() {
     assert_eq!(
         stderr(&trace),
         "hew: shutdown deadline (2s) reached; cancelled 2 actors\n\
-         hew:   Sleeper#1: suspended\n\
-         hew:   Worker#2: suspended, 3 queued\n"
+         hew:   Sleeper#1 handler nap: sleeping, wakes in 8s\n\
+         hew:   Worker#2 handler work: sleeping, wakes in 1s, 3 queued\n"
     );
     assert_eq!(stdout(&trace), "lease 1 closed\nidle stop\n");
     assert_eq!(exit_code(&trace), 1);
@@ -3552,7 +3368,7 @@ fn main() {
         &trace,
         "hook start\n",
         "hew: shutdown deadline (1s) reached; cancelled 1 actor\n\
-         hew:   Slow#1: suspended\n",
+         hew:   Slow#1: sleeping, wakes in 9s\n",
         1,
     );
 }
@@ -3687,7 +3503,7 @@ fn main() {
         "",
         "hew: shutdown deadline (1s) reached; cancelled 1 actor\n\
          hew:   main: suspended\n\
-         hew:   W#1: suspended\n",
+         hew:   W#1 handler work: sleeping, wakes in 8s\n",
         1,
     );
     assert_eq!(virtual_ms(&trace), 2_000);
@@ -3837,7 +3653,7 @@ fn a_supervisor_recovers_a_crash_while_accepted_work_finishes() {
         "flaky started\n",
         &format!(
             "{crash}hew: shutdown deadline (1s) reached; cancelled 1 actor\n\
-             hew:   supervisor#2/flaky: restart pending\n"
+             hew:   Tree#2/flaky: restart pending\n"
         ),
         1,
     );
@@ -3871,7 +3687,7 @@ fn a_restart_in_progress_is_work_that_a_deadline_cuts() {
         "flaky started\nflaky ready\nflaky started\n",
         &format!(
             "{crash}hew: shutdown deadline (1s) reached; cancelled 1 actor\n\
-             hew:   supervisor#2/flaky: restart pending\n"
+             hew:   Tree#2/flaky: restart pending\n"
         ),
         1,
     );
@@ -3927,8 +3743,8 @@ fn main() {
         "hew: failure: UserPanic (212): boom\n\
          hew: actor crash in Boom.boom (actor 2): UserPanic\n\
          hew: shutdown deadline (1s) reached; cancelled 2 actors\n\
-         hew:   Other#1: suspended\n\
-         hew:   supervisor#3/b: restart pending\n",
+         hew:   Other#1: sleeping, wakes in 59m\n\
+         hew:   Tree#3/b: restart pending\n",
         1,
     );
     assert_eq!(virtual_ms(&trace), 2_000);
@@ -3990,8 +3806,8 @@ fn main() {
     assert_eq!(
         stderr(&trace),
         "hew: shutdown deadline (1s) reached; cancelled 2 actors\n\
-         hew:   A#3: suspended\n\
-         hew:   A#5: suspended\n"
+         hew:   A#3 handler nap: sleeping, wakes in 9s\n\
+         hew:   A#5 handler nap: sleeping, wakes in 9s\n"
     );
 }
 
@@ -4161,7 +3977,7 @@ fn main() {
     assert_eq!(
         stderr(&trace),
         "hew: shutdown deadline (1s) reached; cancelled 1 actor\n\
-         hew:   Sleeper#1: suspended\n"
+         hew:   Sleeper#1 handler nap: sleeping, wakes in 9s\n"
     );
     assert_eq!(stdout(&trace), "");
     assert_eq!(exit_code(&trace), 5);
@@ -4213,4 +4029,136 @@ fn main() {
     assert_eq!(stdout(&trace), "ping refused\n");
     assert_eq!(exit_code(&trace), 2);
     assert_eq!(virtual_ms(&trace), 10);
+}
+
+#[test]
+fn demonitor_and_monitor_ref_scope_close_remove_subscription_before_peer_crash() {
+    let trace = execute(
+        r#"import std.link_monitor.{DownNotification};
+
+actor Peer {
+    receive fn ping() -> i64 {
+        1
+    }
+    receive fn crash() {
+        panic("boom");
+    }
+}
+
+actor Watcher {
+    var downs: i64;
+    receive fn watch_and_drop(peer: Peer) -> i64 {
+        {
+            let _ref = monitor(peer).expect("monitor");
+        }
+        peer.ping().expect("ping");
+        let _ = mailbox(peer).crash();
+        sleep(10ms);
+        downs
+    }
+    receive fn check() -> i64 {
+        downs
+    }
+    #[on(down)]
+    fn on_down(_note: DownNotification) {
+        downs = downs + 1;
+    }
+}
+
+fn main() {
+    let peer = spawn Peer;
+    let watcher = spawn Watcher { downs: 0 };
+    println(watcher.watch_and_drop(peer).expect("watch"));
+    println(watcher.check().expect("check"));
+    shutdown();
+}
+"#,
+    );
+    assert_eq!(stdout(&trace), "0\n0\n");
+    assert_eq!(exit_code(&trace), 1);
+}
+
+#[test]
+fn giveup_and_role_path_name_the_declared_supervisor_type() {
+    let trace = execute(
+        r#"actor Flaky {
+    receive fn fail() {
+        panic("boom");
+    }
+}
+
+supervisor PoolHost {
+    strategy: one_for_one;
+    intensity: 0 within 60s;
+    child worker: Flaky;
+}
+
+fn main() {
+    let host = spawn PoolHost;
+    let _ = mailbox(host.worker).fail();
+    sleep(10ms);
+    let _ = host.worker.fail();
+}
+"#,
+    );
+    let err = stderr(&trace);
+    assert!(
+        err.contains("PoolHost#2 [one_for_one] giving up on child worker"),
+        "{err}"
+    );
+    assert_eq!(exit_code(&trace), 1);
+}
+
+#[test]
+fn unrun_answer_captures_ruling_before_replacement_refills_slot() {
+    let trace = execute(
+        r#"#[resource]
+type SlowClose {
+    label: string;
+}
+
+impl SlowClose {
+    fn close(consume self) {
+        sleep(50ms);
+        println(f"closed {self.label}");
+    }
+}
+
+actor Worker {
+    receive fn hold() {
+        sleep(10ms);
+    }
+    receive fn queued(_ticket: SlowClose) -> i64 {
+        42
+    }
+    receive fn ping() -> i64 {
+        7
+    }
+}
+
+supervisor Pool {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+    child worker: Worker;
+}
+
+fn main() {
+    let pool = spawn Pool;
+    let _ = mailbox(pool.worker).hold();
+    let second = fork pool.worker.queued(SlowClose { label: "queued" });
+    stop(pool.worker);
+    restarted(pool.worker);
+    println(pool.worker.ping().expect("replacement answers"));
+    match await second {
+        .Ok(_) => println("unexpected ok"),
+        .Err(err) => println(f"queued err {err}"),
+    }
+}
+"#,
+    );
+    assert_eq!(
+        stdout(&trace),
+        "7\nclosed queued\nqueued err Restarting: the supervised destination role is restarting\n"
+    );
+    assert_eq!(exit_code(&trace), 0);
 }

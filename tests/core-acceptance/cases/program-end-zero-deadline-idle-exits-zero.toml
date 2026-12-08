@@ -4,10 +4,10 @@ intent = "shutdown(within: 0s) with every actor idle stops in order, runs the st
 source = "cases/program-end-zero-deadline-idle-exits-zero.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "vm"]
+deterministic = ""
 
 [case.expected]
 stdout = "hello\nshutdown requested\ngreeter stop at 0ms\n"
 exit = 0
+reports = ""

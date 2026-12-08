@@ -104,7 +104,13 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             )
             .llvm_ctx("select semaphore outcome")?;
         self.builder.position_at_end(waiting);
-        frame.suspend(self.ctx, &self.builder, poll, destroyed)?;
+        frame.suspend(
+            self.ctx,
+            &self.builder,
+            TurnWait::Named(HewTurnWait::Unnamed),
+            poll,
+            destroyed,
+        )?;
         self.builder.position_at_end(destroyed);
         self.builder
             .build_unconditional_branch(cancelled)

@@ -4,6 +4,7 @@ intent = "A completion call to another actor of the caller's own type through a 
 source = "cases/actor-same-type-completion-chain.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "30\n"

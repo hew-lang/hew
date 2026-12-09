@@ -1,0 +1,22 @@
+[[case]]
+id = "defer-closure-link"
+intent = "Linking or monitoring may wait for a remote actor's acknowledgement, so a defer body that calls link or monitor, directly or through a closure, is refused once at that call; unlink in a defer body is accepted."
+source = "cases/defer-closure-link.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 15
+column = 21
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 23
+column = 21
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 30
+column = 21

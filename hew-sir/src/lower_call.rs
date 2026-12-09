@@ -2273,6 +2273,7 @@ impl Builder<'_, '_> {
             let value = self
                 .lower_read_operand(target, "actor observation target")?
                 .value;
+            self.current_site = Some(expr.site);
             return self.emit_actor_call(operation, signature, vec![value]);
         }
 

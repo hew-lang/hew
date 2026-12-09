@@ -759,15 +759,13 @@ fn deferred_callees(
         }
         SemTerminator::Safepoint { .. } => return Err("a deferred body cannot park"),
         SemTerminator::ActorCall { operation, .. } => match operation {
-            crate::ActorOperation::AwaitStopped(_)
-            | crate::ActorOperation::AwaitRestarted(_)
-            | crate::ActorOperation::StreamStart { .. }
-            | crate::ActorOperation::SupervisorSpawn(_) => {
-                return Err("the actor operation may suspend")
-            }
-            crate::ActorOperation::Submit { policy, .. } if policy.may_suspend() => {
+            crate::ActorOperation::Submit { .. } if operation.may_suspend() => {
                 return Err("waiting for mailbox capacity may suspend")
             }
+            crate::ActorOperation::LocalObservation { .. } if operation.may_suspend() => {
+                return Err("linking or monitoring a remote actor waits for its acknowledgement")
+            }
+            _ if operation.may_suspend() => return Err("the actor operation may suspend"),
             crate::ActorOperation::Spawn(id) => {
                 let actor = module
                     .actors

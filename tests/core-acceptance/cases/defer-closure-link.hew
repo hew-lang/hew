@@ -1,0 +1,50 @@
+// Linking or monitoring an admitted remote actor waits for the peer's
+// acknowledgement, and a value of a local actor type can name one, so `link`
+// and `monitor` may suspend. A deferred action cannot suspend: each is refused
+// once at the call, whether the defer body makes it directly or through a
+// closure. `unlink` and `demonitor` return at once and stay accepted.
+actor Peer {
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+actor Watcher {
+    receive fn direct(peer: Peer) {
+        defer {
+            let _ = link(peer);
+        }
+        println("direct");
+    }
+
+    receive fn through_closure(peer: Peer) {
+        defer {
+            let tie = |target| link(target);
+            let _ = tie(peer);
+        }
+        println("closure");
+    }
+
+    receive fn watched(peer: Peer) {
+        defer {
+            let _ = monitor(peer);
+        }
+        println("monitor");
+    }
+
+    receive fn released(peer: Peer) {
+        defer {
+            unlink(peer);
+        }
+        println("unlink");
+    }
+}
+
+fn main() {
+    let peer = spawn Peer;
+    let watcher = spawn Watcher;
+    let _ = watcher.direct(peer);
+    let _ = watcher.through_closure(peer);
+    let _ = watcher.watched(peer);
+    let _ = watcher.released(peer);
+}

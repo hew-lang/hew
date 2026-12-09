@@ -1198,37 +1198,25 @@ fn main() -> i64 {
 /// A generator OWNS what its body reads from the enclosing frame: the capture
 /// record is heap-copied into the coro env and the generator outlives the call
 /// that built it. A captured value whose type has no copy operation therefore
-/// has to be moved in, and a borrowed parameter has nothing to move. The
-/// checker decides it, so the programmer reads a span and a remedy rather than
-/// a SIR verification failure (#3377). A bare `fn(..)` carries no copy
-/// operation, so both remedies are offered; a `#[resource]` gets only
-/// `consume`. Accepted twins: `gen_fn_consume_borrowed_param` (both remedies
-/// run) and `gen_fn_null_env_fn_values` (the `fn[clone]` spelling).
+/// has to be moved in, and a borrowed parameter has nothing to move. SIR
+/// refuses the capture at its use, so the programmer reads a span rather than
+/// an internal verification failure (#3377). Accepted twins:
+/// `gen_fn_consume_borrowed_param` (`consume f`) and `gen_fn_null_env_fn_values`
+/// (the `fn[clone]` spelling).
 #[test]
 fn check_gen_fn_borrowed_fn_param_fails_closed() {
     require_codegen();
 
     let combined = check_fails("tests/vertical-slice/reject/gen_fn_borrowed_fn_param.hew");
     assert!(
-        combined.contains("E_OWN_CONSUME_BORROWED")
-            && combined.contains("a generator owns its captures")
-            && combined.contains("borrowed parameter `f` of type `fn(i64) -> i64`"),
-        "expected the generator capture refusal to name the parameter and its type; got: {combined}"
-    );
-    assert!(
-        combined.contains("gen_fn_borrowed_fn_param.hew:13:15"),
-        "the refusal must carry a source span, not an internal-error line; got: {combined}"
-    );
-    assert!(
-        combined.contains("consume f: fn(i64) -> i64")
-            && combined.contains("f: fn[clone](i64) -> i64"),
-        "expected both remedies for a callable capture; got: {combined}"
+        combined.contains("gen_fn_borrowed_fn_param.hew:13:15: error: E_OWN_CONSUME_BORROWED:")
+            && combined.contains("capture `f` is borrowed and has no independent copy"),
+        "expected the generator capture refusal at the captured use; got: {combined}"
     );
 }
 
-/// The same rule through the `gen { }` block surface and a non-callable type:
-/// a `#[resource]` parameter has no cloneable spelling, so `consume` is the
-/// only remedy offered.
+/// The same rule through the `gen { }` block surface and a `#[resource]`
+/// parameter, which has no copy operation either.
 #[test]
 fn check_gen_block_borrowed_resource_capture_fails_closed() {
     require_codegen();
@@ -1236,14 +1224,10 @@ fn check_gen_block_borrowed_resource_capture_fails_closed() {
     let combined =
         check_fails("tests/vertical-slice/reject/gen_block_borrowed_resource_capture.hew");
     assert!(
-        combined.contains("E_OWN_CONSUME_BORROWED")
-            && combined.contains("borrowed parameter `t` of type `Token`")
-            && combined.contains("consume t: Token"),
-        "expected the resource capture refusal with the consume remedy; got: {combined}"
-    );
-    assert!(
-        !combined.contains("fn[clone]"),
-        "a resource has no cloneable spelling to suggest; got: {combined}"
+        combined.contains(
+            "gen_block_borrowed_resource_capture.hew:15:17: error: E_OWN_CONSUME_BORROWED:"
+        ) && combined.contains("capture `t` is borrowed and has no independent copy"),
+        "expected the resource capture refusal at the captured use; got: {combined}"
     );
 }
 
@@ -1512,9 +1496,8 @@ fn check_closure_ownership_rejects_fail_closed() {
         (
             "tests/vertical-slice/reject/closure_borrowed_element_store.hew",
             &[
-                "E_OWN_CONSUME_BORROWED",
-                "cannot consume borrowed collection element `first`",
-                "the collection retains this value's owner",
+                "closure_borrowed_element_store.hew:15:16: error: E_OWN_CONSUME_BORROWED:",
+                "`first` is borrowed here",
             ],
             &[],
         ),

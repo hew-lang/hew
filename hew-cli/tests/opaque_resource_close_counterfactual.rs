@@ -1,10 +1,8 @@
 //! Canonicality of an opaque resource's `close` body is retired: the checker
 //! no longer requires a single free call with no other side effects. What
 //! still fails closed is ordinary affine discipline inside that body — a
-//! `close` that consumes `self` twice is a use-after-move like anywhere else.
-//! A `close` that runs and never frees anything is admitted; that is a real
-//! coverage gap (no double-free protection against a resource silently
-//! leaking through a no-op close), pinned here rather than left implicit.
+//! `close` that consumes `self` twice is a use-after-move like anywhere else,
+//! and a `close` that never consumes `self` leaves its receiver unreleased.
 
 #![cfg(unix)]
 
@@ -71,12 +69,12 @@ fn opaque_close_that_consumes_self_twice_is_rejected() {
     );
 }
 
-/// Coverage gap, not a claim of correct behaviour: a `close` body that runs
-/// and never calls the underlying free function still checks clean. Nothing
-/// in the checker requires an opaque resource's declared close to actually
-/// release the resource it wraps.
+/// An opaque receiver has no members to release member-wise, so its own
+/// `close` must consume it on every path. A body that never calls the
+/// underlying free function leaves the receiver unconsumed and is refused at
+/// the receiver.
 #[test]
-fn opaque_close_that_never_frees_is_admitted() {
+fn opaque_close_that_never_frees_is_rejected() {
     let dir = tempfile::Builder::new()
         .prefix("opaque-close-counterfactual-")
         .tempdir()
@@ -90,9 +88,14 @@ fn opaque_close_that_never_frees_is_admitted() {
         .output()
         .expect("run counterfactual check");
     assert!(
-        output.status.success(),
-        "a close that never frees is currently admitted; if that changes, \
-         tighten this test rather than delete it:\n{}",
+        !output.status.success(),
+        "an opaque close that never frees must be rejected"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("json.hew:7:22: error: E_OWN_CLOSE_RECEIVER:")
+            && stderr.contains("must consume its receiver on every path through its own `close`"),
+        "expected the close-receiver refusal at the receiver:\n{}",
         describe_output(&output)
     );
 }

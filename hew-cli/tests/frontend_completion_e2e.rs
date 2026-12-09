@@ -148,7 +148,7 @@ fn unavailable_constant_and_structural_forms_fail_before_artifact_emission() {
         ("legacy-supervisor", "fn main() { supervisor_stop(0); }", "supervisor_stop` was replaced"),
         ("legacy-child", "fn main() { let get: fn(i64, i64) -> i64 = supervisor_child; }", "supervisor_child` was replaced"),
         ("legacy-close", "fn main() { let release: fn(i64) -> () = close; }", "close` was replaced"),
-        ("affine-index-writeback", "#[resource] type Token { id: i64; } impl Token { fn close(consume self) {} } #[resource] type Bag { rows: Vec<Vec<Token>>; } impl Bag { fn close(consume self) {} } fn replace(var bag: Bag) { bag.rows[0][0] = Token { id: 2 }; } fn main() {}", "cannot update through a borrowed affine collection element"),
+        ("affine-index-writeback", "#[resource] type Token { id: i64; } impl Token { fn close(consume self) {} } #[resource] type Bag { rows: Vec<Vec<Token>>; } impl Bag { fn close(consume self) {} } fn replace(var bag: Bag) { bag.rows[0][0] = Token { id: 2 }; } fn main() {}", "an affine collection element is borrowed"),
     ] {
         let input = dir.path().join(format!("{name}.hew"));
         std::fs::write(&input, source).expect("write source boundary fixture");

@@ -18,8 +18,8 @@ runtime.
 Hew tracks **two version axes** that move independently:
 
 - **Compiler version** is SemVer on the binary (`hew --version` → `hew
-  0.6.1`). During the 0.6 series, patch releases may add compatible language
-  and standard-library features as well as correctness and performance fixes.
+  0.Y.Z`). Before 1.0, patch releases may add compatible language and
+  standard-library features as well as correctness and performance fixes.
   Packages using an addition declare the compiler versions they support as a
   SemVer range through `hew` in `hew.toml`; compiling, `hew check` and
   `hew publish` refuse a compiler outside it, and `hew install` skips package

@@ -12,9 +12,14 @@
 mod support;
 
 use std::fs;
-use std::process::Command;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::ops::Range;
+use std::path::Path;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use support::{describe_output, hew_binary, strip_ansi};
 
 fn write_fixture(source: &str) -> (tempfile::TempDir, std::path::PathBuf) {
@@ -77,4 +82,495 @@ fn user_channel_exits_1_with_no_prefix_and_json_channel_user() {
         mismatch["channel"], "user",
         "a type error's JSON channel field must be \"user\": {mismatch}",
     );
+}
+
+// ── 5-surface parity helpers (CLI text, CLI JSON, LSP, WASM/sandbox, Live) ──
+
+struct LspGuard {
+    child: Child,
+}
+
+impl Drop for LspGuard {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn lsp_send(stdin: &mut ChildStdin, message: &Value) {
+    let body = serde_json::to_vec(message).expect("serialize LSP message");
+    write!(stdin, "Content-Length: {}\r\n\r\n", body.len()).expect("write LSP header");
+    stdin.write_all(&body).expect("write LSP body");
+    stdin.flush().expect("flush LSP stdin");
+}
+
+fn lsp_read_message(reader: &mut BufReader<ChildStdout>) -> Option<Value> {
+    let mut content_length: Option<usize> = None;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).ok()? == 0 {
+            return None;
+        }
+        let trimmed = line.trim_end();
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some(value) = trimmed.strip_prefix("Content-Length:") {
+            content_length = value.trim().parse().ok();
+        }
+    }
+    let len = content_length?;
+    let mut body = vec![0u8; len];
+    reader.read_exact(&mut body).ok()?;
+    serde_json::from_slice(&body).ok()
+}
+
+fn lsp_recv_until<F: Fn(&Value) -> bool>(
+    rx: &Receiver<Value>,
+    deadline: Instant,
+    pred: F,
+) -> Value {
+    loop {
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .unwrap_or_default();
+        match rx.recv_timeout(remaining) {
+            Ok(message) if pred(&message) => return message,
+            Ok(_) => {}
+            Err(RecvTimeoutError::Timeout) => panic!("timed out waiting for LSP message"),
+            Err(RecvTimeoutError::Disconnected) => panic!("hew lsp exited before expected message"),
+        }
+    }
+}
+
+fn lsp_publish_diagnostics(path: &Path, source: &str) -> Vec<Value> {
+    let mut child = Command::new(hew_binary())
+        .arg("lsp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn hew lsp");
+    let mut stdin = child.stdin.take().expect("lsp stdin");
+    let stdout = child.stdout.take().expect("lsp stdout");
+    let _guard = LspGuard { child };
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        while let Some(message) = lsp_read_message(&mut reader) {
+            if tx.send(message).is_err() {
+                break;
+            }
+        }
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let uri = url::Url::from_file_path(path)
+        .expect("file URI")
+        .to_string();
+
+    lsp_send(
+        &mut stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "processId": null, "rootUri": null, "capabilities": {} }
+        }),
+    );
+    let _ = lsp_recv_until(&rx, deadline, |msg| msg["id"] == 1);
+    lsp_send(
+        &mut stdin,
+        &json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
+    );
+    lsp_send(
+        &mut stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": uri,
+                    "languageId": "hew",
+                    "version": 1,
+                    "text": source
+                }
+            }
+        }),
+    );
+
+    let published = lsp_recv_until(&rx, deadline, |msg| {
+        msg["method"] == "textDocument/publishDiagnostics" && msg["params"]["uri"] == uri
+    });
+    lsp_send(
+        &mut stdin,
+        &json!({ "jsonrpc": "2.0", "id": 99, "method": "shutdown" }),
+    );
+    lsp_send(&mut stdin, &json!({ "jsonrpc": "2.0", "method": "exit" }));
+    published["params"]["diagnostics"]
+        .as_array()
+        .expect("LSP diagnostics array")
+        .clone()
+}
+
+fn byte_offset_to_line_col_0based(source: &str, byte_offset: usize) -> (u64, u64) {
+    let clamped = byte_offset.min(source.len());
+    let prefix = &source[..clamped];
+    let line = prefix.bytes().filter(|&b| b == b'\n').count() as u64;
+    let line_start = prefix.rfind('\n').map_or(0, |pos| pos + 1);
+    let col_utf16: usize = source[line_start..clamped]
+        .chars()
+        .map(char::len_utf16)
+        .sum();
+    (line, col_utf16 as u64)
+}
+
+fn wasm_phase_for_stage(stage: &str) -> &'static str {
+    match stage {
+        "hew-parser" => "parse",
+        "hew-types" => "typecheck",
+        "hew-hir" => "hir",
+        "hew-sir" => "sir",
+        "hew-compile" => "frontend",
+        other => panic!("unexpected stage {other}"),
+    }
+}
+
+/// Assert identical `(code, channel, stage, byte span)` across all five
+/// surfaces: CLI text, CLI `--format=json`, LSP (`hew lsp`), WASM playground +
+/// WASM sandbox, and `LiveFrontend`.
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "parity helper compares one fixture across all five compiler surfaces"
+)]
+fn assert_five_surface_parity(
+    fixture_name: &str,
+    source: &str,
+    live_decls: &str,
+    live_call: Option<&str>,
+    expected_code: &str,
+    expected_channel: &str,
+    expected_stage: &str,
+    expected_exit: i32,
+) {
+    let started = Instant::now();
+    let (_dir, path) = write_fixture(source);
+
+    // 1. CLI --format=json
+    let json_output = run(&["check", "--format=json", path.to_str().unwrap()]);
+    assert_eq!(
+        json_output.status.code(),
+        Some(expected_exit),
+        "{fixture_name}: JSON exit mismatch\n{}",
+        describe_output(&json_output)
+    );
+    let json_diags = parse_json_array(&json_output);
+    let json_diag = json_diags
+        .iter()
+        .find(|d| d["code"] == expected_code)
+        .unwrap_or_else(|| {
+            panic!("{fixture_name}: CLI JSON missing `{expected_code}`: {json_diags:#?}")
+        });
+    assert_eq!(json_diag["channel"], expected_channel, "{fixture_name}");
+    assert_eq!(json_diag["source"], expected_stage, "{fixture_name}");
+    let start_byte = usize::try_from(json_diag["span"]["start_byte"].as_u64().unwrap()).unwrap();
+    let end_byte = usize::try_from(json_diag["span"]["end_byte"].as_u64().unwrap()).unwrap();
+    assert!(
+        end_byte > start_byte,
+        "{fixture_name}: expected non-empty span in CLI JSON, got {json_diag}"
+    );
+    let expected_span: Range<usize> = start_byte..end_byte;
+    let start_line = json_diag["span"]["start_line"].as_u64().unwrap();
+    let start_col = json_diag["span"]["start_col"].as_u64().unwrap();
+
+    // 2. CLI text
+    let text_output = run(&["check", path.to_str().unwrap()]);
+    assert_eq!(
+        text_output.status.code(),
+        Some(expected_exit),
+        "{fixture_name}: CLI text exit mismatch\n{}",
+        describe_output(&text_output)
+    );
+    let stderr = strip_ansi(&String::from_utf8_lossy(&text_output.stderr));
+    assert!(
+        !stderr.contains("E_HIR"),
+        "{fixture_name}: CLI text must never emit phantom E_HIR:\n{stderr}"
+    );
+    let expected_loc = format!("{}:{start_line}:{start_col}:", path.display());
+    assert!(
+        stderr.contains(&expected_loc),
+        "{fixture_name}: CLI text must locate `{expected_loc}`; got:\n{stderr}"
+    );
+    if expected_channel == "limitation" {
+        assert!(
+            stderr.contains("compiler limitation:"),
+            "{fixture_name}: limitation channel must render prefix; got:\n{stderr}"
+        );
+    } else if expected_channel == "user" {
+        assert!(
+            !stderr.contains("compiler limitation:")
+                && !stderr.contains("internal compiler error:"),
+            "{fixture_name}: user channel must carry no channel prefix; got:\n{stderr}"
+        );
+    }
+    if expected_stage == "hew-hir" || expected_stage == "hew-sir" {
+        assert!(
+            stderr.contains(expected_code),
+            "{fixture_name}: CLI text must carry canonical code `{expected_code}`; got:\n{stderr}"
+        );
+    }
+
+    // 3. LSP (`hew lsp` over JSON-RPC)
+    let lsp_diags = lsp_publish_diagnostics(&path, source);
+    let lsp_diag = lsp_diags
+        .iter()
+        .find(|d| d["code"] == expected_code)
+        .unwrap_or_else(|| panic!("{fixture_name}: LSP missing `{expected_code}`: {lsp_diags:#?}"));
+    assert_eq!(lsp_diag["source"], expected_stage, "{fixture_name}");
+    assert_eq!(
+        lsp_diag["data"]["channel"], expected_channel,
+        "{fixture_name}"
+    );
+    let (lsp_start_line, lsp_start_char) =
+        byte_offset_to_line_col_0based(source, expected_span.start);
+    let (lsp_end_line, lsp_end_char) = byte_offset_to_line_col_0based(source, expected_span.end);
+    assert_eq!(
+        lsp_diag["range"],
+        json!({
+            "start": { "line": lsp_start_line, "character": lsp_start_char },
+            "end": { "line": lsp_end_line, "character": lsp_end_char }
+        }),
+        "{fixture_name}: LSP range disagrees with CLI span"
+    );
+
+    // 4. WASM playground (`hew_wasm::analyze`) & WASM sandbox (`compile_to_sandbox_bytecode`)
+    let expected_phase = wasm_phase_for_stage(expected_stage);
+    let pg_raw = hew_wasm::analyze(source).expect("hew_wasm::analyze");
+    let pg_json: Value = serde_json::from_str(&pg_raw).expect("parse analyze JSON");
+    let pg_diag = pg_json["diagnostics"]
+        .as_array()
+        .expect("playground diagnostics")
+        .iter()
+        .find(|d| d["kind"] == expected_code)
+        .unwrap_or_else(|| {
+            panic!("{fixture_name}: WASM playground missing `{expected_code}`: {pg_json}")
+        });
+    assert_eq!(pg_diag["channel"], expected_channel, "{fixture_name}");
+    assert_eq!(pg_diag["phase"], expected_phase, "{fixture_name}");
+    assert_eq!(
+        usize::try_from(pg_diag["start_offset"].as_u64().unwrap()).unwrap()
+            ..usize::try_from(pg_diag["end_offset"].as_u64().unwrap()).unwrap(),
+        expected_span,
+        "{fixture_name}: WASM playground span disagrees with CLI span"
+    );
+
+    let sb = hew_wasm::sandbox::compile_to_sandbox_bytecode(source, None)
+        .expect("sandbox compile should return diagnostics rather than error");
+    assert!(sb.bytecode.is_none(), "{fixture_name}: sandbox must refuse");
+    let sb_diag = sb
+        .diagnostics
+        .iter()
+        .find(|d| d.kind == expected_code)
+        .unwrap_or_else(|| {
+            panic!(
+                "{fixture_name}: WASM sandbox missing `{expected_code}`: {:?}",
+                sb.diagnostics
+            )
+        });
+    assert_eq!(sb_diag.channel, expected_channel, "{fixture_name}");
+    assert_eq!(sb_diag.phase, expected_phase, "{fixture_name}");
+    assert_eq!(
+        sb_diag.start_offset..sb_diag.end_offset,
+        expected_span,
+        "{fixture_name}: WASM sandbox span disagrees with CLI span"
+    );
+
+    // 5. Live frontend (`hew_compile::live::frontend::LiveFrontend`)
+    let live_dir = support::tempdir();
+    let mut live = hew_compile::live::frontend::LiveFrontend::new(
+        live_dir.path().to_path_buf(),
+        hew_compile::FrontendOptions::default(),
+    );
+    let session = hew_compile::Session::new(
+        hew_compile::SessionTarget::native(),
+        hew_compile::DiagnosticPolicy::default(),
+    );
+    let live_failure = match live.prepare(
+        &session,
+        live_decls,
+        hew_compile::live::frontend::InputKind::Declarations,
+    ) {
+        Err(hew_compile::live::frontend::Error::Frontend(failure)) => failure,
+        Err(other) => panic!("{fixture_name}: unexpected live decl error: {other}"),
+        Ok(prepared) => {
+            live.commit(prepared, &[]).expect("commit live decls");
+            let call = live_call.expect("live_call required when declarations succeed");
+            match live.prepare(
+                &session,
+                call,
+                hew_compile::live::frontend::InputKind::Statements,
+            ) {
+                Err(hew_compile::live::frontend::Error::Frontend(failure)) => failure,
+                other => panic!("{fixture_name}: expected live frontend failure, got: {other:?}"),
+            }
+        }
+    };
+    let live_diag = live_failure
+        .diagnostics
+        .iter()
+        .find(|d| d.code() == expected_code)
+        .unwrap_or_else(|| {
+            panic!(
+                "{fixture_name}: LiveFrontend missing `{expected_code}`: {:#?}",
+                live_failure.diagnostics
+            )
+        });
+    assert_eq!(
+        live_diag.channel().as_json_str(),
+        expected_channel,
+        "{fixture_name}"
+    );
+    assert_eq!(live_diag.source_stage(), expected_stage, "{fixture_name}");
+    assert_eq!(
+        live_diag.span(),
+        Some(expected_span),
+        "{fixture_name}: LiveFrontend span disagrees with CLI span"
+    );
+
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "{fixture_name}: 5-surface parity check took too long ({:?})",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn f1_limit_checker_reports_identical_limitation_across_all_five_surfaces() {
+    let decls = "pub fn f<T>(x: T, n: i64) -> i64 {\n    if n == 0 { return 0; }\n    f((x, x), n - 1)\n}\n";
+    let source = format!("{decls}fn main() {{ println(f(1, 3)); }}\n");
+    assert_five_surface_parity(
+        "f1_limit (checker)",
+        &source,
+        &source,
+        None,
+        "E_LIMIT_SPECIALIZATION",
+        "limitation",
+        "hew-types",
+        3,
+    );
+}
+
+#[test]
+fn f1_limit_sir_reports_identical_limitation_across_all_five_surfaces() {
+    let source = "pub fn f<T>(n: i64) -> i64 {\n    if n == 0 { return 0; }\n    f<(T, T)>(n - 1)\n}\nfn main() { println(f<i64>(3)); }\n";
+    assert_five_surface_parity(
+        "f1_limit_sir (SIR)",
+        source,
+        source,
+        Some("println(f<i64>(3));"),
+        "E_LIMIT_SPECIALIZATION",
+        "limitation",
+        "hew-sir",
+        3,
+    );
+}
+
+#[test]
+fn c_export_preserves_sir_specialization_diagnostic() {
+    let declaration =
+        "fn f<T>(n: i64) -> i64 {\n    if n == 0 { return 0; }\n    f<(T, T)>(n - 1)\n}\n";
+    let source = format!("{declaration}pub fn entry() -> i64 {{ f<i64>(3) }}\n");
+    let (dir, path) = write_fixture(&source);
+    let object = dir.path().join("export.o");
+    let output = run(&[
+        "build",
+        "--format=json",
+        "--emit-obj",
+        "--export-c",
+        "entry=hew_entry",
+        path.to_str().unwrap(),
+        "-o",
+        object.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(3),
+        "{}",
+        describe_output(&output)
+    );
+    let diagnostics = parse_json_array(&output);
+    let diagnostic = diagnostics
+        .iter()
+        .find(|d| d["code"] == "E_LIMIT_SPECIALIZATION")
+        .unwrap_or_else(|| panic!("missing SIR specialization diagnostic: {diagnostics:#?}"));
+    assert_eq!(diagnostic["channel"], "limitation");
+    assert_eq!(diagnostic["source"], "hew-sir");
+    assert_eq!(diagnostic["file"], path.to_str().unwrap());
+    let start = usize::try_from(diagnostic["span"]["start_byte"].as_u64().unwrap()).unwrap();
+    let end = usize::try_from(diagnostic["span"]["end_byte"].as_u64().unwrap()).unwrap();
+    assert_eq!(&source[start..end], declaration);
+    assert!(!object.exists() && !object.with_extension("h").exists());
+}
+
+#[test]
+fn sir_ownership_refusal_reports_identical_diagnostic_across_all_five_surfaces() {
+    let decls = "#[resource]\npub type Seat { number: i64; }\nimpl Seat { pub fn close(consume self) { println(self.number); } }\npub fn bad() -> i64 {\n    var seats: Vec<Seat> = [Seat { number: 2 }];\n    var t = 0;\n    for s in seats { t = t + s.number; seats.push(Seat { number: 9 }); }\n    t\n}\n";
+    let source = format!("{decls}fn main() {{ println(bad()); }}\n");
+    assert_five_surface_parity(
+        "E_OWN_CONSUME_BORROWED",
+        &source,
+        decls,
+        Some("println(bad());"),
+        "E_OWN_CONSUME_BORROWED",
+        "user",
+        "hew-sir",
+        1,
+    );
+}
+
+#[test]
+fn checker_const_cycle_reports_identical_diagnostic_across_all_five_surfaces() {
+    let source = "pub const A: i64 = B;\npub const B: i64 = A;\nfn main() -> i64 { A }\n";
+    assert_five_surface_parity(
+        "E_CONST_INITIALIZER (constant cycle)",
+        source,
+        source,
+        Some("let _ = A;"),
+        "E_CONST_INITIALIZER",
+        "user",
+        "hew-types",
+        1,
+    );
+}
+
+#[test]
+fn checker_const_cycle_emits_one_user_diagnostic() {
+    let source = "const A: i64 = B;\nconst B: i64 = A;\nfn main() -> i64 { A }\n";
+    let (_dir, path) = write_fixture(source);
+
+    let text = run(&["check", path.to_str().unwrap()]);
+    let json_out = run(&["check", "--format=json", path.to_str().unwrap()]);
+    assert_eq!(text.status.code(), Some(1), "{}", describe_output(&text));
+    assert_eq!(
+        json_out.status.code(),
+        Some(1),
+        "{}",
+        describe_output(&json_out)
+    );
+
+    let stderr = strip_ansi(&String::from_utf8_lossy(&text.stderr));
+    let diagnostics = parse_json_array(&json_out);
+    let [cycle] = diagnostics.as_slice() else {
+        panic!("expected one constant cycle diagnostic in JSON: {diagnostics:#?}");
+    };
+    assert_eq!(cycle["code"], "E_CONST_INITIALIZER");
+    assert_eq!(cycle["source"], "hew-types");
+    assert_eq!(cycle["channel"], "user");
+    assert_eq!(
+        stderr.matches("cyclic constant initializer:").count(),
+        1,
+        "CLI text must describe the cycle once; got:\n{stderr}"
+    );
+    assert!(!stderr.contains("E_HIR"), "{stderr}");
 }

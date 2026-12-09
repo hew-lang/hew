@@ -5028,3 +5028,76 @@ fn width_selected_associated_result_can_change_shape_and_receive_another_call() 
     let output = check_source(source);
     assert!(output.errors.is_empty(), "{:?}", output.errors);
 }
+
+#[test]
+fn repeated_calls_share_one_concrete_specialization() {
+    let source = format!(
+        "fn same<T>(left: T, right: T) -> bool {{ left == right }}\nfn main() {{\n{}}}",
+        "    let _ = same<i64>(1, 1);\n".repeat(1025),
+    );
+    let output = check_source(&source);
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+}
+
+#[test]
+fn polymorphic_recursion_tuple_doubling_fails_fast_with_specialization_limit() {
+    let source = r"
+fn f<T>(x: T, n: i64) -> i64 {
+    if n == 0 { return 0; }
+    f((x, x), n - 1)
+}
+
+fn main() {
+    println(f(1, 3));
+}
+";
+    let started = std::time::Instant::now();
+    let output = check_source(source);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "polymorphic recursion must fail fast in bounded time, took {elapsed:?}"
+    );
+    let error = output
+        .errors
+        .iter()
+        .find(|error| error.kind == TypeErrorKind::SpecializationLimit)
+        .unwrap_or_else(|| panic!("expected E_LIMIT_SPECIALIZATION, got: {:?}", output.errors));
+    assert_eq!(error.kind.as_kind_str(), "E_LIMIT_SPECIALIZATION");
+    assert_eq!(error.kind.channel(), crate::error::DiagChannel::Limitation);
+}
+
+#[test]
+fn polymorphic_recursion_branching_instantiations_fails_fast_with_specialization_limit() {
+    let source = r"
+fn f<T>(x: T, n: i64) -> i64 {
+    if n == 0 { return 0; }
+    f((x, 1), n - 1) + f((1, x), n - 1)
+}
+
+fn main() {
+    println(f(1, 3));
+}
+";
+    let started = std::time::Instant::now();
+    let output = check_source(source);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "branching polymorphic recursion must fail fast in bounded time, took {elapsed:?}"
+    );
+    let error = output
+        .errors
+        .iter()
+        .find(|error| error.kind == TypeErrorKind::SpecializationLimit)
+        .unwrap_or_else(|| panic!("expected E_LIMIT_SPECIALIZATION, got: {:?}", output.errors));
+    assert_eq!(error.kind.as_kind_str(), "E_LIMIT_SPECIALIZATION");
+    assert_eq!(error.kind.channel(), crate::error::DiagChannel::Limitation);
+    assert!(
+        error
+            .message
+            .contains("exceeded 1024 concrete instantiations"),
+        "{}",
+        error.message
+    );
+}

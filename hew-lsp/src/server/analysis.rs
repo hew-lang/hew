@@ -648,6 +648,7 @@ fn message_lsp_diagnostic<'a>(
     target: &DiagnosticTarget<'a>,
     sources: &mut DiagnosticSources<'a>,
 ) -> Diagnostic {
+    let source_stage = message.stage.as_source_str();
     Diagnostic {
         range: message
             .span
@@ -655,7 +656,7 @@ fn message_lsp_diagnostic<'a>(
             .map_or_else(zero_range, |span| target.range(span)),
         severity: Some(DiagnosticSeverity::ERROR),
         code: Some(NumberOrString::String(message.code.clone())),
-        source: Some("hew-compile".to_string()),
+        source: Some(source_stage.to_string()),
         message: if message.help.is_empty() {
             message.message.clone()
         } else {
@@ -677,6 +678,11 @@ fn message_lsp_diagnostic<'a>(
                 })
                 .collect()
         }),
+        data: Some(serde_json::json!({
+            "kind": message.code,
+            "channel": message.channel.as_json_str(),
+            "source": source_stage,
+        })),
         ..Default::default()
     }
 }
@@ -752,8 +758,6 @@ fn build_semantic_lsp_diagnostics(
     tco: &TypeCheckOutput,
     admitted_sources: &hew_compile::SourceSnapshot,
 ) -> DiagnosticMap {
-    let mut diagnostics_by_uri = DiagnosticMap::new();
-
     // The LSP has no target selector, so it uses the same native target facts
     // as a default `hew build`. The session fixes the check set to Build.
     let session = hew_compile::Session::new(
@@ -763,29 +767,7 @@ fn build_semantic_lsp_diagnostics(
     let result = hew_compile::Session::source_roots(program, tco)
         .and_then(|roots| session.lower_analyzed_hir(analysis, tco, &roots));
     if let Err(error) = result {
-        let findings = match error {
-            hew_compile::SessionError::Ownership(findings) => {
-                hew_compile::ownership_diagnostics_to_frontend(findings, admitted_sources)
-            }
-            hew_compile::SessionError::Refusals(refusals) => {
-                hew_compile::refusals_to_frontend(refusals, admitted_sources)
-            }
-            error => {
-                insert_diagnostic(
-                    &mut diagnostics_by_uri,
-                    root_uri.clone(),
-                    Diagnostic {
-                        range: zero_range(),
-                        severity: Some(DiagnosticSeverity::ERROR),
-                        code: Some(NumberOrString::String("E_SIR_VERIFY".to_string())),
-                        source: Some("hew-sir".to_string()),
-                        message: error.to_string(),
-                        ..Default::default()
-                    },
-                );
-                return diagnostics_by_uri;
-            }
-        };
+        let findings = hew_compile::session_error_to_frontend(error, admitted_sources);
         return build_frontend_diagnostics_by_uri(
             root_uri,
             root_source,
@@ -795,7 +777,7 @@ fn build_semantic_lsp_diagnostics(
         );
     }
 
-    diagnostics_by_uri
+    DiagnosticMap::new()
 }
 
 fn dedup_hir_diagnostics(
@@ -848,7 +830,7 @@ fn hir_lsp_diagnostic(
     Diagnostic {
         range,
         severity: Some(DiagnosticSeverity::ERROR),
-        code: Some(NumberOrString::String(diagnostic.kind.kind_string())),
+        code: Some(NumberOrString::String(diagnostic.kind.code().to_string())),
         source: Some("hew-hir".to_string()),
         message,
         related_information,
@@ -858,10 +840,10 @@ fn hir_lsp_diagnostic(
 }
 
 fn hir_diagnostic_message(kind: &HirDiagnosticKind, note: &str) -> String {
-    let base = kind.kind_string();
+    let base = kind.code();
 
     if note.is_empty() {
-        base
+        base.to_string()
     } else {
         format!("{base}\n\nnote: {note}")
     }
@@ -869,7 +851,8 @@ fn hir_diagnostic_message(kind: &HirDiagnosticKind, note: &str) -> String {
 
 fn hir_diagnostic_data(kind: &HirDiagnosticKind) -> serde_json::Value {
     serde_json::json!({
-        "kind": kind.kind_string(),
+        "kind": kind.code(),
+        "channel": kind.channel().as_json_str(),
         "source": "hir",
     })
 }
@@ -911,6 +894,7 @@ fn bind_diagnostic_fixes(
 pub(super) fn diagnostic_data(kind: &TypeErrorKind, suggestions: &[String]) -> serde_json::Value {
     serde_json::json!({
         "kind": kind.as_kind_str(),
+        "channel": kind.channel().as_json_str(),
         "suggestions": suggestions,
     })
 }
@@ -922,6 +906,7 @@ pub(super) fn diagnostic_data(kind: &TypeErrorKind, suggestions: &[String]) -> s
 pub(super) fn parse_diagnostic_data(kind: &ParseDiagnosticKind) -> serde_json::Value {
     serde_json::json!({
         "kind": kind.as_kind_str(),
+        "channel": hew_types::error::DiagChannel::User.as_json_str(),
     })
 }
 
@@ -2511,17 +2496,15 @@ fn main() { println(push_while_walking() + replace_while_walking()); }
         .lower_hir_module(&module, tco, &roots)
         {
             Ok(_) => Vec::new(),
-            Err(hew_compile::SessionError::Refusals(refusals)) => refusals
+            Err(error) => hew_compile::session_error_to_frontend(error, &checked.sources)
                 .into_iter()
-                .map(|refusal| {
-                    let span = refusal.span.expect("a root refusal names its step");
-                    (
-                        refusal.kind.code().to_string(),
-                        super::super::span_to_range(source, &line_offsets, &span),
-                    )
+                .map(|diagnostic| {
+                    let range = diagnostic.span().map_or_else(zero_range, |span| {
+                        super::super::span_to_range(source, &line_offsets, &span)
+                    });
+                    (diagnostic.code().to_string(), range)
                 })
                 .collect(),
-            Err(_) => vec![("E_SIR_VERIFY".to_string(), zero_range())],
         };
         let lsp = build_semantic_lsp_diagnostics(
             &uri,
@@ -2562,5 +2545,136 @@ fn main() { println(push_while_walking() + replace_while_walking()); }
             ]
         );
         assert_eq!(lsp, build);
+    }
+
+    #[test]
+    fn every_session_error_and_hir_kind_preserves_code_channel_source_and_span_in_lsp() {
+        use hew_compile::{
+            session_error_to_frontend, DiagnosticSource, FrontendDiagnostic,
+            FrontendDiagnosticKind, FrontendMessageDiagnostic, SessionError, SourceSnapshot,
+            SESSION_DIAGNOSTIC_DOCS,
+        };
+        use hew_hir::{HirDiagnostic, HirDiagnosticKind};
+
+        let source = "fn main() {\n    let x = 1;\n}\n";
+        let line_offsets = compute_line_offsets(source);
+        let uri = Url::parse("file:///session_totality.hew").unwrap();
+        let sources = SourceSnapshot::root_only(source, "/session_totality.hew");
+
+        let mut findings: Vec<FrontendDiagnostic> = HirDiagnosticKind::all_sample_variants()
+            .into_iter()
+            .flat_map(|kind| {
+                session_error_to_frontend(
+                    SessionError::Hir(vec![HirDiagnostic::new(kind, 16..26, "hir probe")]),
+                    &sources,
+                )
+            })
+            .collect();
+        findings.extend(session_error_to_frontend(
+            SessionError::Selection("no selectable root".into()),
+            &sources,
+        ));
+        for doc in SESSION_DIAGNOSTIC_DOCS {
+            findings.push(FrontendDiagnostic {
+                source: Some(std::sync::Arc::from(source)),
+                filename: Some("/session_totality.hew".to_string()),
+                note_sources: Vec::new(),
+                kind: FrontendDiagnosticKind::Message(FrontendMessageDiagnostic {
+                    code: doc.code.to_string(),
+                    channel: doc.channel,
+                    stage: doc.stage,
+                    message: doc.summary.to_string(),
+                    span: Some(16..26),
+                    source: Some(std::sync::Arc::from(source)),
+                    notes: Vec::new(),
+                    help: Vec::new(),
+                }),
+            });
+        }
+        findings.push(FrontendDiagnostic {
+            source: Some(std::sync::Arc::from(source)),
+            filename: Some("/session_totality.hew".to_string()),
+            note_sources: Vec::new(),
+            kind: FrontendDiagnosticKind::Message(FrontendMessageDiagnostic {
+                code: "E_OWN_CONSUME_BORROWED".to_string(),
+                channel: hew_types::error::DiagChannel::User,
+                stage: DiagnosticSource::Sir,
+                message: "borrowed value cannot be consumed".to_string(),
+                span: Some(16..26),
+                source: Some(std::sync::Arc::from(source)),
+                notes: Vec::new(),
+                help: Vec::new(),
+            }),
+        });
+
+        for expected in &findings {
+            let by_uri = build_frontend_diagnostics_by_uri(
+                &uri,
+                source,
+                &line_offsets,
+                std::slice::from_ref(expected),
+                None,
+            );
+            let lsp_diags = by_uri.get(&uri).expect("expected LSP diagnostic at root");
+            assert_eq!(lsp_diags.len(), 1);
+            let lsp = &lsp_diags[0];
+            assert_eq!(
+                lsp.code,
+                Some(NumberOrString::String(expected.code().to_string()))
+            );
+            assert_eq!(lsp.source.as_deref(), Some(expected.source_stage()));
+            let data = lsp.data.as_ref().expect("LSP diagnostic data");
+            assert_eq!(data["kind"], expected.code());
+            assert_eq!(data["channel"], expected.channel().as_json_str());
+            let expected_range = expected.span().map_or_else(zero_range, |span| {
+                super::super::span_to_range(source, &line_offsets, &span)
+            });
+            assert_eq!(lsp.range, expected_range);
+        }
+    }
+
+    #[test]
+    fn analyze_document_f1_limit_and_sir_limit_fail_fast_with_e_limit_specialization() {
+        let cases = [
+            (
+                "fn f<T>(x: T, n: i64) -> i64 {\n    if n == 0 { return 0; }\n    f((x, x), n - 1)\n}\nfn main() { println(f(1, 3)); }\n",
+                "hew-types",
+            ),
+            (
+                "fn f<T>(n: i64) -> i64 {\n    if n == 0 { return 0; }\n    f<(T, T)>(n - 1)\n}\nfn main() { println(f<i64>(3)); }\n",
+                "hew-sir",
+            ),
+        ];
+
+        for (source, expected_source) in cases {
+            let started = std::time::Instant::now();
+            let diagnostics = analyzed_diagnostics(source);
+            let elapsed = started.elapsed();
+            assert!(
+                elapsed < std::time::Duration::from_secs(5),
+                "LSP analysis of polymorphic recursion must finish quickly, took {elapsed:?}"
+            );
+            let diag = diagnostics
+                .iter()
+                .find(|d| {
+                    matches!(
+                        &d.code,
+                        Some(NumberOrString::String(code)) if code == "E_LIMIT_SPECIALIZATION"
+                    )
+                })
+                .unwrap_or_else(|| {
+                    panic!("expected E_LIMIT_SPECIALIZATION from LSP, got: {diagnostics:#?}")
+                });
+            assert_eq!(diag.source.as_deref(), Some(expected_source));
+            assert_eq!(
+                diag.data.as_ref().and_then(|d| d["channel"].as_str()),
+                Some("limitation")
+            );
+            assert_ne!(
+                diag.range,
+                zero_range(),
+                "E_LIMIT_SPECIALIZATION must carry a real source range, not 0..0"
+            );
+        }
     }
 }

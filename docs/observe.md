@@ -1,4 +1,4 @@
-# Hew observability (`std.observe` and `hew-observe`)
+# Hew observability (`std.observe` and `hew observe`)
 
 Hew's observability surface is runtime-owned and read-only from Hew code. Use it
 when you want to inspect memory, scheduler, actor, coroutine, reactor, and
@@ -262,7 +262,7 @@ How to read the labelled series:
 - `dispatch` is the dispatch function pointer rendered as hex. Treat it as a
   process-local grouping key, not a stable cross-run identifier.
 - `actor` names one actor incarnation by its serial, its place in the
-  process's spawn order: `Worker#7` in a crash report, trace or `hew-observe`
+  process's spawn order: `Worker#7` in a crash report, trace or `hew observe`
   is the same actor. No other actor of the process takes that number.
 - `child` is the declared child slot name (e.g. `store`), not the actor type.
   `supervisor` identifies the owning supervisor as `supervisor:` and its own
@@ -317,7 +317,7 @@ A hot-tier counter reads `None` and is absent from the scrape until the tier is
 enabled, so a missing series never reads as a zero count. Hew code cannot enable the hot
 tier at runtime today; set the environment before launching the program.
 
-## Profiler HTTP endpoints and `hew-observe`
+## Profiler HTTP endpoints and `hew observe`
 
 Start a Hew program with the runtime profiler enabled:
 
@@ -326,7 +326,7 @@ hew run --profile myapp.hew
 ```
 
 On Unix, `--profile` sets `HEW_PPROF=auto` if it is unset, which uses a per-user
-Unix socket that `hew-observe` can discover. To use a TCP endpoint directly:
+Unix socket that `hew observe` can discover. To use a TCP endpoint directly:
 
 ```sh
 HEW_PPROF=:6067 HEW_OBSERVE=hot hew run --profile myapp.hew

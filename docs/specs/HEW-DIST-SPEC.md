@@ -8,9 +8,9 @@
 > acceptance evidence.
 
 
-**Status:** normative for edition 2026. For a released compiler, use the
-[specification at its release tag](https://github.com/hew-lang/hew/blob/v0.6.1/docs/specs/HEW-DIST-SPEC.md)
-and its [migration notes](../releases/v0.6.1.md).
+**Status:** normative for edition 2026. For a released compiler, read this
+file at that release's tag, such as
+`https://github.com/hew-lang/hew/blob/v0.12.0/docs/specs/HEW-DIST-SPEC.md`.
 **Protocol epoch:** 2
 **Targets:** native only
 
@@ -110,14 +110,11 @@ for calls and observations.
 
 ### Identity files
 
-Released v0.6.1 loads an existing identity file or creates one when absent.
+A node loads an existing identity file or creates one when absent.
 `NodeConfig.key` must be non-empty; `NodeConfig.at(address)` leaves it empty.
 Preserve that file across upgrades and keep it private. Replacing the key
 changes the node's identity and requires a new cluster enrolment. For TCP,
 unreadable files and files with the wrong length are refused rather than regenerated.
-
-**Unreleased hardening on `main`:** the following stricter file checks and
-publication guarantees are not part of v0.6.1.
 
 Native node identities are created exclusively and published only after their complete
 contents are validated and synced. Concurrent creators adopt the same validated winner;
@@ -126,11 +123,9 @@ Windows reparse points, non-regular files, unsafe ownership and non-private perm
 or ACLs. Public and private key material must agree. Private mesh keys share zeroizing
 storage and are omitted from diagnostic formatting.
 
-The supported node transports are TCP with Noise and mutually authenticated QUIC mesh.
-The legacy unbound QUIC selector and insecure opt-in are unavailable on `main`.
-In released v0.6.1, the legacy `HEW_TRANSPORT=quic` selector is still parsed,
-but cannot satisfy authenticated node startup. Its removal from the runtime
-is an [unreleased change](../releases/UNRELEASED.md). Ordinary
+The supported node transports are TCP with Noise (`tcp`) and mutually
+authenticated QUIC mesh (`quic-mesh`). There is no unbound QUIC transport and
+no insecure opt-in; any other transport name is rejected. Ordinary
 `std.net.quic` endpoints remain a separate socket API.
 
 ## 3. Stable credentials and peer configuration

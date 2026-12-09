@@ -245,9 +245,25 @@
       "type": "io.stdout"
     },
     {
-      "message": "ok",
+      "failure": {
+        "hew_fault": {
+          "code": 212,
+          "kind": "UserPanic"
+        },
+        "kind": "panic",
+        "message": "boom",
+        "span": null,
+        "trap_kind": "panic"
+      },
       "phase": "run",
       "seq": 24,
+      "span": null,
+      "type": "runtime.failure"
+    },
+    {
+      "message": "ok",
+      "phase": "run",
+      "seq": 25,
       "span": null,
       "type": "trace.ended"
     }
@@ -269,7 +285,18 @@
       ],
       "tasks": []
     },
-    "runtime_failures": [],
+    "runtime_failures": [
+      {
+        "hew_fault": {
+          "code": 212,
+          "kind": "UserPanic"
+        },
+        "kind": "panic",
+        "message": "boom",
+        "span": null,
+        "trap_kind": "panic"
+      }
+    ],
     "sandbox_rejections": [],
     "status": "ok",
     "stderr": [

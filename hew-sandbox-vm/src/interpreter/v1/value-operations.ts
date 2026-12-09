@@ -17,6 +17,15 @@ import {
 } from "./package.js";
 import { ShimFault } from "./shims.js";
 import { actorIdentical } from "./actor-identity.js";
+import { integerType } from "./scalar-types.js";
+import {
+  FNV_OFFSET,
+  FNV_PRIME,
+  INITIAL_CAPACITY,
+  homeSlot,
+  insertionCapacity,
+  nextSlot,
+} from "./hash-policy.generated.js";
 
 export type ValueRequest =
   | { kind: "fault"; message: string }
@@ -30,8 +39,6 @@ export type ValueRequest =
     };
 export type ValueProgram = Generator<ValueRequest, VmValue, VmValue>;
 
-const OFFSET = 0xcbf29ce484222325n;
-const PRIME = 0x100000001b3n;
 const integer = (value: bigint): VmValue => ({
   kind: "i64",
   value: BigInt.asIntN(64, value),
@@ -43,10 +50,10 @@ const tuple = (...fields: VmValue[]): VmValue => ({
   fields,
 });
 const mix = (state: bigint, value: bigint) =>
-  BigInt.asUintN(64, (state ^ value) * PRIME);
+  BigInt.asUintN(64, (state ^ value) * FNV_PRIME);
 
 function bytesHash(bytes: Iterable<number>): bigint {
-  let state = OFFSET;
+  let state = FNV_OFFSET;
   for (const byte of bytes) state = mix(state, BigInt(byte));
   return state;
 }
@@ -86,15 +93,14 @@ function scalarOrdering(
     );
   }
   if (!right || right.kind !== left.kind) return boolean(false);
-  const signed = /^(?:i(?:8|16|32|64)|isize|duration)$/.test(ty);
-  const width = Number(ty.match(/^[iu](8|16|32|64)$/)?.[1] ?? 64);
+  const { bits: width, signed } = integerType(ty);
   const lhs =
     left.kind === "i64" && signed
-      ? BigInt.asIntN(width, left.value)
+      ? BigInt.asIntN(Number(width), left.value)
       : bits(left, ty);
   const rhs =
     right.kind === "i64" && signed
-      ? BigInt.asIntN(width, right.value)
+      ? BigInt.asIntN(Number(width), right.value)
       : bits(right, ty);
   return orderingResult(capability, lhs < rhs ? -1 : lhs > rhs ? 1 : 0);
 }
@@ -106,10 +112,7 @@ function bits(value: VmValue, ty: string): bigint {
     case "bool":
       return value.value ? 1n : 0n;
     case "i64":
-      return BigInt.asUintN(
-        Number(ty.match(/^[iu](8|16|32|64)$/)?.[1] ?? 64),
-        value.value,
-      );
+      return BigInt.asUintN(Number(integerType(ty).bits), value.value);
     case "string":
       return BigInt(value.value.codePointAt(0) ?? 0);
     case "f64": {
@@ -229,8 +232,8 @@ export function* selectedValue(
   }
   let state =
     vectorHashLength === undefined
-      ? OFFSET
-      : mix(OFFSET, BigInt(vectorHashLength));
+      ? FNV_OFFSET
+      : mix(FNV_OFFSET, BigInt(vectorHashLength));
   for (const [at, field] of fields.entries()) {
     const selection = selections[at];
     if (!selection)
@@ -328,11 +331,11 @@ function* probe(
 ): Generator<ValueRequest, { slot: string; found: boolean }, VmValue> {
   const hash = yield* selectedValue(pkg, callbacks[0]!, [key]);
   if (hash.kind !== "i64") throw new Error("Hash returned a non-integer value");
-  const capacity = table.capacity ?? 16;
-  const start = Number(BigInt.asUintN(64, hash.value) & BigInt(capacity - 1));
+  const capacity = table.capacity ?? INITIAL_CAPACITY;
+  const start = homeSlot(hash.value, capacity);
+  let slot = start;
   let vacant: number | null = null;
-  for (let step = 0; step < capacity; step++) {
-    const slot = (start + step) % capacity;
+  do {
     const entry = table.entries.get(String(slot));
     if (entry) {
       const equal = yield* selectedValue(pkg, callbacks[1]!, [entry.key, key]);
@@ -341,7 +344,8 @@ function* probe(
       if (equal.value) return { slot: String(slot), found: true };
     } else if (table.tombstones?.has(slot)) vacant ??= slot;
     else return { slot: String(vacant ?? slot), found: false };
-  }
+    slot = nextSlot(slot, capacity);
+  } while (slot !== start);
   if (vacant !== null) return { slot: String(vacant), found: false };
   throw new Error("collection has no empty slot");
 }
@@ -482,7 +486,7 @@ export function* collectionOperation(
     return {
       kind: "map",
       entries: new Map(),
-      capacity: 16,
+      capacity: INITIAL_CAPACITY,
       tombstones: new Set(),
     };
   const receiver = args[0];
@@ -529,11 +533,12 @@ export function* collectionOperation(
     return result;
   }
   let staged = receiver;
-  if (
-    operation === "Insert" &&
-    (receiver.entries.size + 1) * 100 >= (receiver.capacity ?? 16) * 75
-  ) {
-    const capacity = (receiver.capacity ?? 16) * 2;
+  const oldCapacity = receiver.capacity ?? INITIAL_CAPACITY;
+  const capacity =
+    operation === "Insert"
+      ? insertionCapacity(oldCapacity, receiver.entries.size)
+      : oldCapacity;
+  if (capacity !== oldCapacity) {
     staged = {
       kind: "map",
       entries: new Map(),
@@ -544,8 +549,8 @@ export function* collectionOperation(
       const hash = yield* selectedValue(pkg, callbacks[0]!, [entry.key]);
       if (hash.kind !== "i64")
         throw new Error("Hash returned a non-integer value");
-      let slot = Number(BigInt.asUintN(64, hash.value) & BigInt(capacity - 1));
-      while (staged.entries.has(String(slot))) slot = (slot + 1) % capacity;
+      let slot = homeSlot(hash.value, capacity);
+      while (staged.entries.has(String(slot))) slot = nextSlot(slot, capacity);
       staged.entries.set(String(slot), entry);
     }
   }

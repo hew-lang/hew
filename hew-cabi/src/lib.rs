@@ -16,6 +16,7 @@ pub mod cabi;
 pub mod callable;
 pub mod code;
 pub mod coro;
+pub mod hash_policy;
 pub mod host_error;
 pub mod live;
 pub mod managed;

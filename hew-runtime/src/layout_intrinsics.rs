@@ -10,6 +10,7 @@
 
 use core::ffi::c_void;
 
+use hew_cabi::hash_policy::{FNV_OFFSET, FNV_PRIME};
 use hew_cabi::map::HewMapKeyLayout;
 use hew_cabi::value::{HewTypeOwnershipKind, HewValueLayout};
 
@@ -21,15 +22,12 @@ use hew_cabi::value::{HewTypeOwnershipKind, HewValueLayout};
 // byte-buffer thunks keeps the kernel
 // load-factor / bucket-index math uniform.
 
-const FNV_OFFSET_64: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV_PRIME_64: u64 = 0x0000_0100_0000_01b3;
-
 #[inline]
 fn fnv1a_64(bytes: &[u8]) -> u64 {
-    let mut h = FNV_OFFSET_64;
+    let mut h = FNV_OFFSET;
     for &b in bytes {
         h ^= u64::from(b);
-        h = h.wrapping_mul(FNV_PRIME_64);
+        h = h.wrapping_mul(FNV_PRIME);
     }
     h
 }
@@ -39,15 +37,15 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
 /// different lengths from colliding when one is a prefix of the other.
 #[inline]
 fn fnv1a_64_with_len_prefix(bytes: &[u8]) -> u64 {
-    let mut h = FNV_OFFSET_64;
+    let mut h = FNV_OFFSET;
     let len_bytes = (bytes.len() as u64).to_le_bytes();
     for &b in &len_bytes {
         h ^= u64::from(b);
-        h = h.wrapping_mul(FNV_PRIME_64);
+        h = h.wrapping_mul(FNV_PRIME);
     }
     for &b in bytes {
         h ^= u64::from(b);
-        h = h.wrapping_mul(FNV_PRIME_64);
+        h = h.wrapping_mul(FNV_PRIME);
     }
     h
 }
@@ -680,7 +678,7 @@ mod tests {
     #[test]
     fn fnv1a_64_matches_known_vectors() {
         // Reference vectors from the FNV-1a spec.
-        assert_eq!(fnv1a_64(b""), FNV_OFFSET_64);
+        assert_eq!(fnv1a_64(b""), FNV_OFFSET);
         // "a" -> 0xaf63dc4c8601ec8c
         assert_eq!(fnv1a_64(b"a"), 0xaf63_dc4c_8601_ec8c);
         // "foobar" -> 0x85944171f73967e8

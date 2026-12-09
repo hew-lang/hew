@@ -366,12 +366,13 @@ main() {
         "${INSTALL_PREFIX}/std" "${INSTALL_PREFIX}/include" \
         "${INSTALL_PREFIX}/completions" "${INSTALL_PREFIX}/share"
 
-    # Hew is required; older release archives can also contain optional tools.
-    for b in hew hew-lsp hew-observe; do
-        if [ -f "${extracted_dir}/bin/${b}" ]; then
-            cp -f "${extracted_dir}/bin/${b}" "${INSTALL_PREFIX}/bin/${b}"
-            chmod +x "${INSTALL_PREFIX}/bin/${b}"
-        fi
+    # Install every executable the archive ships: hew itself, and companions
+    # such as the live SDK's hew-live-host and hew-live-node.
+    for src in "${extracted_dir}"/bin/*; do
+        [ -f "$src" ] || continue
+        b="${src##*/}"
+        cp -f "$src" "${INSTALL_PREFIX}/bin/${b}"
+        chmod +x "${INSTALL_PREFIX}/bin/${b}"
     done
 
     # The shared runtime (lib/libhew.so.<version>, lib/libhew.<version>.dylib)

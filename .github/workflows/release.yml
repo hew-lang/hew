@@ -1661,6 +1661,7 @@ jobs:
         with:
           sparse-checkout: |
             docs/releases
+            scripts
             .github/actions/setup-ubuntu-dns
 
       - uses: ./.github/actions/setup-ubuntu-dns
@@ -1691,8 +1692,10 @@ jobs:
             absent)
               prerelease_flag=()
               [[ "${PRERELEASE}" == true ]] && prerelease_flag=(--prerelease)
+              # Relative links in the notes do not resolve on a release page.
+              python3 scripts/release-notes-body.py "${RELEASE_TAG}" >"${RUNNER_TEMP}/release-notes.md"
               gh release create "${RELEASE_TAG}" --verify-tag --draft \
-                --title "${RELEASE_TAG}" --notes-file "docs/releases/${RELEASE_TAG}.md" \
+                --title "${RELEASE_TAG}" --notes-file "${RUNNER_TEMP}/release-notes.md" \
                 "${prerelease_flag[@]}" dist/*
               ;;
             draft)

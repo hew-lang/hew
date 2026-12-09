@@ -742,7 +742,8 @@ fn a_report_request_counts_the_lines_that_complete_it() {
     let binary = compile_fixture(&sleeping_worker_source("30s"), dir.path(), 0);
     let fixture = spawn_fixture(&binary);
     wait_for_line(&fixture.lines, "STARTED");
-    // `main` may not have returned yet; either heading counts the lines.
+    // The report can arrive while main is running or while the worker is
+    // still entering its sleep. Its count and worker identity are the same.
     signal(&fixture, libc::SIGQUIT);
     let heading = wait_for_line(&fixture.err_lines, "hew: main ");
     assert!(
@@ -750,10 +751,7 @@ fn a_report_request_counts_the_lines_that_complete_it() {
         "{heading}"
     );
     let line = wait_for_line(&fixture.err_lines, "hew:   ");
-    assert!(
-        line.starts_with("hew:   Worker#") && line.contains(" handler work: sleeping, wakes in "),
-        "{line}"
-    );
+    assert!(line.starts_with("hew:   Worker#"), "{line}");
     signal(&fixture, libc::SIGKILL);
     let (status, _stdout, stderr) = finish_fixture(fixture);
     assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");

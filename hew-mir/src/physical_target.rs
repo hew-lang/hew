@@ -56,6 +56,96 @@ pub struct CRecordLayout {
     pub field_offsets: Vec<u64>,
 }
 
+/// Runtime C field carriers before target layout.
+#[derive(Debug, Clone, Copy)]
+pub enum CFieldKind {
+    Pointer,
+    Bool,
+    I8,
+    U8,
+    I16,
+    U16,
+    I32,
+    I64,
+    Word,
+    F32,
+    F64,
+    Array(&'static CFieldKind, u32),
+    Record(&'static CRecord),
+}
+
+impl CFieldKind {
+    fn repr(self) -> CFieldRepr {
+        match self {
+            Self::Pointer => CFieldRepr::Pointer,
+            Self::Bool | Self::I8 | Self::U8 => CFieldRepr::I8,
+            Self::I16 | Self::U16 => CFieldRepr::I16,
+            Self::I32 => CFieldRepr::I32,
+            Self::I64 => CFieldRepr::I64,
+            Self::Word => CFieldRepr::Isize,
+            Self::F32 => CFieldRepr::F32,
+            Self::F64 => CFieldRepr::F64,
+            Self::Array(element, len) => CFieldRepr::Array {
+                element: Box::new(element.repr()),
+                len,
+            },
+            Self::Record(record) => CFieldRepr::Struct(record.field_reprs()),
+        }
+    }
+}
+
+/// The field declaration of a runtime C record.
+#[derive(Debug, Clone, Copy)]
+pub struct CRecord {
+    name: &'static str,
+    fields: &'static [(&'static str, CFieldKind)],
+}
+
+impl CRecord {
+    /// Construct a record description from its declaration-ordered fields.
+    #[must_use]
+    pub const fn new(name: &'static str, fields: &'static [(&'static str, CFieldKind)]) -> Self {
+        Self { name, fields }
+    }
+
+    /// Name of the runtime record.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        self.name
+    }
+
+    /// Number of fields in declaration order.
+    #[must_use]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "generated C records have fewer than 2^32 fields"
+    )]
+    pub const fn field_count(self) -> u32 {
+        self.fields.len() as u32
+    }
+
+    /// The field name at its C declaration index.
+    #[must_use]
+    pub fn field_name(self, index: u32) -> &'static str {
+        self.fields[index as usize].0
+    }
+
+    fn field_reprs(self) -> Vec<CFieldRepr> {
+        self.fields.iter().map(|(_, field)| field.repr()).collect()
+    }
+
+    /// Realize this record for the compilation target.
+    ///
+    /// # Errors
+    /// Returns a physical error for invalid target scalars or layout overflow.
+    pub fn layout(self, scalars: &TargetScalars) -> Result<CRecordLayout, PhysicalError> {
+        scalars.c_record_layout(&self.field_reprs())
+    }
+}
+/// Runtime C records generated from the Rust source.
+#[path = "generated_c_records.rs"]
+pub mod c_records;
+
 /// Target primitive scalar sizes and alignments supplied by LLVM `TargetData`.
 ///
 /// Codegen populates this descriptor once per target machine using only
@@ -438,13 +528,13 @@ pub fn primitive_layout(
         | ResolvedTy::CancellationToken
         | ResolvedTy::Array(_, _)
         | ResolvedTy::Pointer { .. } => Ok(scalars.pointer_layout()),
-        // A trait object is the runtime's two-word `HewTraitObject`:
-        // the boxed value and its dispatch table.
         ResolvedTy::GenericCallable { .. }
         | ResolvedTy::Function { .. }
-        | ResolvedTy::Closure { .. }
-        | ResolvedTy::TraitObject { .. } => {
-            scalars.struct_layout(vec![scalars.pointer_layout(), scalars.pointer_layout()])
+        | ResolvedTy::Closure { .. } => {
+            Ok(c_records::callable_value::RECORD.layout(scalars)?.layout)
+        }
+        ResolvedTy::TraitObject { .. } => {
+            Ok(c_records::trait_object::RECORD.layout(scalars)?.layout)
         }
         // A lambda actor's handle addresses an ordinary actor; only its
         // spelling differs, because it names no source nominal.
@@ -455,20 +545,11 @@ pub fn primitive_layout(
         {
             scalars.integer_layout(pointer_bits)
         }
-        node if node.is_builtin(BuiltinType::NodeId) => scalars.struct_layout(vec![
-            scalars.integer_layout(64)?,
-            scalars.integer_layout(64)?,
-        ]),
+        node if node.is_builtin(BuiltinType::NodeId) => {
+            Ok(c_records::node_id::RECORD.layout(scalars)?.layout)
+        }
         location if location.is_builtin(BuiltinType::Location) => {
-            // Matches `HewLocation`: the NodeId words are
-            // flattened; target identity, session and target kind follow.
-            scalars.struct_layout(vec![
-                scalars.integer_layout(64)?,
-                scalars.integer_layout(64)?,
-                scalars.integer_layout(64)?,
-                scalars.integer_layout(32)?,
-                scalars.integer_layout(32)?,
-            ])
+            Ok(c_records::location::RECORD.layout(scalars)?.layout)
         }
         // A pool view addresses its members the same way a role addresses one
         // child: the owning supervisor and the first of the pool's consecutive
@@ -487,11 +568,7 @@ pub fn primitive_layout(
             Ok(scalars.pointer_layout())
         }
         encoding if encoding_format(encoding).is_some() => Ok(scalars.pointer_layout()),
-        ResolvedTy::Bytes => scalars.struct_layout(vec![
-            scalars.pointer_layout(),
-            scalars.integer_layout(32)?,
-            scalars.integer_layout(32)?,
-        ]),
+        ResolvedTy::Bytes => Ok(c_records::bytes_triple::RECORD.layout(scalars)?.layout),
         // Uninhabited outputs still need empty storage metadata in containers
         // such as Generator<Never, T> and Option<Never>. This does not create
         // a value or a returning call edge for the semantic Never type.

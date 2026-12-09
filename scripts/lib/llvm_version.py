@@ -29,8 +29,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 PIN = ROOT / "llvm-version.env"
 CODEGEN = ROOT / "hew-codegen-rs" / "Cargo.toml"
-# Historical records and the changelog describe the toolchain of their time.
-HISTORICAL = ("CHANGELOG.md", "docs/releases/")
+# Historical records, the changelog and the migration guide describe the
+# toolchain of their time.
+HISTORICAL = ("BREAKING.md", "CHANGELOG.md", "docs/releases/")
 
 
 def load() -> dict[str, str]:

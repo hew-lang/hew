@@ -60,9 +60,11 @@ pub(super) fn bind_frame_roots<'ctx>(
     Ok(())
 }
 
-fn managed_value_descriptor_type(ctx: &Context) -> inkwell::types::StructType<'_> {
-    let pointer = ctx.ptr_type(AddressSpace::default());
-    ctx.struct_type(&[ctx.i64_type().into(), pointer.into()], false)
+fn managed_value_descriptor_type<'ctx>(
+    ctx: &'ctx Context,
+    target_data: &TargetData,
+) -> inkwell::types::StructType<'ctx> {
+    runtime_abi::managed_value_descriptor::RECORD.llvm_type(ctx, target_data)
 }
 
 /// A protocol handle exposes only its existing typed provider descendants.
@@ -82,34 +84,70 @@ pub(super) fn operation_layout<'ctx>(
         visit,
         ctx.i32_type().fn_type(&[pointer.into(); 2], false),
     )?;
-    let managed_ty = managed_value_descriptor_type(ctx);
+    let managed_ty = managed_value_descriptor_type(ctx, target_data);
     let managed = llvm.add_global(managed_ty, None, &format!("{name}_managed"));
     managed.set_linkage(Linkage::Internal);
     managed.set_constant(true);
-    managed.set_initializer(&managed_ty.const_named_struct(&[
-        ctx.i64_type().const_zero().into(),
-        callback.as_global_value().as_pointer_value().into(),
-    ]));
+    managed.set_initializer(&runtime_abi::managed_value_descriptor::RECORD.constant(
+        managed_ty,
+        &[
+            (
+                runtime_abi::managed_value_descriptor::SLOT_BYTES,
+                ctx.i64_type().const_zero().into(),
+            ),
+            (
+                runtime_abi::managed_value_descriptor::VISIT,
+                callback.as_global_value().as_pointer_value().into(),
+            ),
+        ],
+    ));
     let size = ctx.ptr_sized_int_type(target_data, None);
     let layout_ty = value_descriptor_type(ctx, target_data);
     let layout = llvm.add_global(layout_ty, None, &name);
     layout.set_linkage(Linkage::Internal);
     layout.set_constant(true);
     layout.set_initializer(
-        &layout_ty.const_named_struct(&[
-            size.const_int(u64::from(target_data.get_pointer_byte_size(None)), false)
-                .into(),
-            size.const_int(u64::from(target_data.get_abi_alignment(&pointer)), false)
-                .into(),
-            ctx.i8_type()
-                .const_int(HewTypeOwnershipKind::Plain as u64, false)
-                .into(),
-            pointer.const_null().into(),
-            pointer.const_null().into(),
-            pointer.const_null().into(),
-            pointer.const_null().into(),
-            managed.as_pointer_value().into(),
-        ]),
+        &runtime_abi::value_layout::RECORD.constant(
+            layout_ty,
+            &[
+                (
+                    runtime_abi::value_layout::SIZE,
+                    size.const_int(u64::from(target_data.get_pointer_byte_size(None)), false)
+                        .into(),
+                ),
+                (
+                    runtime_abi::value_layout::ALIGN,
+                    size.const_int(u64::from(target_data.get_abi_alignment(&pointer)), false)
+                        .into(),
+                ),
+                (
+                    runtime_abi::value_layout::OWNERSHIP_KIND,
+                    ctx.i8_type()
+                        .const_int(HewTypeOwnershipKind::Plain as u64, false)
+                        .into(),
+                ),
+                (
+                    runtime_abi::value_layout::CLONE_FN,
+                    pointer.const_null().into(),
+                ),
+                (
+                    runtime_abi::value_layout::DROP_FN,
+                    pointer.const_null().into(),
+                ),
+                (
+                    runtime_abi::value_layout::RELEASE_START,
+                    pointer.const_null().into(),
+                ),
+                (
+                    runtime_abi::value_layout::CODE_OWNER,
+                    pointer.const_null().into(),
+                ),
+                (
+                    runtime_abi::value_layout::MANAGED,
+                    managed.as_pointer_value().into(),
+                ),
+            ],
+        ),
     );
     Ok(layout.as_pointer_value())
 }
@@ -236,14 +274,20 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         } else {
             self.emit_actor_message_visit(&name, handler, structure, fields)?
         };
-        let descriptor_ty = managed_value_descriptor_type(self.ctx);
+        let descriptor_ty = managed_value_descriptor_type(self.ctx, self.target_data);
         let descriptor = self.llvm.add_global(descriptor_ty, None, &name);
         descriptor.set_linkage(Linkage::Internal);
         descriptor.set_constant(true);
-        descriptor.set_initializer(&descriptor_ty.const_named_struct(&[
-            self.ctx.i64_type().const_int(bytes, false).into(),
-            visit.into(),
-        ]));
+        descriptor.set_initializer(&runtime_abi::managed_value_descriptor::RECORD.constant(
+            descriptor_ty,
+            &[
+                (
+                    runtime_abi::managed_value_descriptor::SLOT_BYTES,
+                    self.ctx.i64_type().const_int(bytes, false).into(),
+                ),
+                (runtime_abi::managed_value_descriptor::VISIT, visit.into()),
+            ],
+        ));
         Ok(descriptor.as_pointer_value())
     }
 
@@ -374,7 +418,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         builder
             .build_return(Some(&self.ctx.i32_type().const_zero()))
             .llvm_ctx("finish actor managed state")?;
-        let descriptor_ty = managed_value_descriptor_type(self.ctx);
+        let descriptor_ty = managed_value_descriptor_type(self.ctx, self.target_data);
         let descriptor = self.llvm.add_global(
             descriptor_ty,
             None,
@@ -382,10 +426,19 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         );
         descriptor.set_linkage(Linkage::Internal);
         descriptor.set_constant(true);
-        descriptor.set_initializer(&descriptor_ty.const_named_struct(&[
-            self.ctx.i64_type().const_int(bytes, false).into(),
-            function.as_global_value().as_pointer_value().into(),
-        ]));
+        descriptor.set_initializer(&runtime_abi::managed_value_descriptor::RECORD.constant(
+            descriptor_ty,
+            &[
+                (
+                    runtime_abi::managed_value_descriptor::SLOT_BYTES,
+                    self.ctx.i64_type().const_int(bytes, false).into(),
+                ),
+                (
+                    runtime_abi::managed_value_descriptor::VISIT,
+                    function.as_global_value().as_pointer_value().into(),
+                ),
+            ],
+        ));
         Ok(descriptor.as_pointer_value())
     }
 
@@ -417,7 +470,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
 
     pub(super) fn emit_managed_descriptors(&self) -> CodegenResult<()> {
         let pointer = self.ctx.ptr_type(AddressSpace::default());
-        let descriptor = managed_value_descriptor_type(self.ctx);
+        let descriptor = managed_value_descriptor_type(self.ctx, self.target_data);
         let callback = self.ctx.i32_type().fn_type(&[pointer.into(); 2], false);
         let scope_visit =
             get_or_declare_external(&self.llvm, "hew_managed_visit_task_scope", callback)?;
@@ -426,10 +479,19 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             .add_global(descriptor, None, "__hew_budget_scope_managed");
         scope_managed.set_linkage(Linkage::Internal);
         scope_managed.set_constant(true);
-        scope_managed.set_initializer(&descriptor.const_named_struct(&[
-            self.ctx.i64_type().const_zero().into(),
-            scope_visit.as_global_value().as_pointer_value().into(),
-        ]));
+        scope_managed.set_initializer(&runtime_abi::managed_value_descriptor::RECORD.constant(
+            descriptor,
+            &[
+                (
+                    runtime_abi::managed_value_descriptor::SLOT_BYTES,
+                    self.ctx.i64_type().const_zero().into(),
+                ),
+                (
+                    runtime_abi::managed_value_descriptor::VISIT,
+                    scope_visit.as_global_value().as_pointer_value().into(),
+                ),
+            ],
+        ));
         let target = self.target_data;
         let size_ty = self.ctx.ptr_sized_int_type(target, None);
         let layout_ty = value_descriptor_type(self.ctx, target);
@@ -439,23 +501,50 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         scope_layout.set_linkage(Linkage::Internal);
         scope_layout.set_constant(true);
         scope_layout.set_initializer(
-            &layout_ty.const_named_struct(&[
-                size_ty
-                    .const_int(u64::from(target.get_pointer_byte_size(None)), false)
-                    .into(),
-                size_ty
-                    .const_int(u64::from(target.get_abi_alignment(&pointer)), false)
-                    .into(),
-                self.ctx
-                    .i8_type()
-                    .const_int(HewTypeOwnershipKind::Plain as u64, false)
-                    .into(),
-                pointer.const_null().into(),
-                pointer.const_null().into(),
-                pointer.const_null().into(),
-                pointer.const_null().into(),
-                scope_managed.as_pointer_value().into(),
-            ]),
+            &runtime_abi::value_layout::RECORD.constant(
+                layout_ty,
+                &[
+                    (
+                        runtime_abi::value_layout::SIZE,
+                        size_ty
+                            .const_int(u64::from(target.get_pointer_byte_size(None)), false)
+                            .into(),
+                    ),
+                    (
+                        runtime_abi::value_layout::ALIGN,
+                        size_ty
+                            .const_int(u64::from(target.get_abi_alignment(&pointer)), false)
+                            .into(),
+                    ),
+                    (
+                        runtime_abi::value_layout::OWNERSHIP_KIND,
+                        self.ctx
+                            .i8_type()
+                            .const_int(HewTypeOwnershipKind::Plain as u64, false)
+                            .into(),
+                    ),
+                    (
+                        runtime_abi::value_layout::CLONE_FN,
+                        pointer.const_null().into(),
+                    ),
+                    (
+                        runtime_abi::value_layout::DROP_FN,
+                        pointer.const_null().into(),
+                    ),
+                    (
+                        runtime_abi::value_layout::RELEASE_START,
+                        pointer.const_null().into(),
+                    ),
+                    (
+                        runtime_abi::value_layout::CODE_OWNER,
+                        pointer.const_null().into(),
+                    ),
+                    (
+                        runtime_abi::value_layout::MANAGED,
+                        scope_managed.as_pointer_value().into(),
+                    ),
+                ],
+            ),
         );
         let present = self
             .llvm
@@ -485,10 +574,16 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                     .add_global(descriptor, None, &format!("__hew_managed_type_{index}"));
             global.set_linkage(Linkage::Internal);
             global.set_constant(true);
-            global.set_initializer(&descriptor.const_named_struct(&[
-                self.ctx.i64_type().const_int(row.slot_bytes, false).into(),
-                visit.into(),
-            ]));
+            global.set_initializer(&runtime_abi::managed_value_descriptor::RECORD.constant(
+                descriptor,
+                &[
+                    (
+                        runtime_abi::managed_value_descriptor::SLOT_BYTES,
+                        self.ctx.i64_type().const_int(row.slot_bytes, false).into(),
+                    ),
+                    (runtime_abi::managed_value_descriptor::VISIT, visit.into()),
+                ],
+            ));
         }
         for (ty, row) in &self.module.managed_types {
             let Some(function) = self.managed_visit(ty)? else {
@@ -831,16 +926,25 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 bytes.checked_add(field.managed_slot_bytes)
             })
             .ok_or_else(|| CodegenError::FailClosed("managed environment width overflow".into()))?;
-        let descriptor = managed_value_descriptor_type(self.ctx);
+        let descriptor = managed_value_descriptor_type(self.ctx, self.target_data);
         let global = self
             .llvm
             .add_global(descriptor, None, &format!("{name}_managed"));
         global.set_linkage(Linkage::Internal);
         global.set_constant(true);
-        global.set_initializer(&descriptor.const_named_struct(&[
-            self.ctx.i64_type().const_int(bytes, false).into(),
-            callback.as_global_value().as_pointer_value().into(),
-        ]));
+        global.set_initializer(&runtime_abi::managed_value_descriptor::RECORD.constant(
+            descriptor,
+            &[
+                (
+                    runtime_abi::managed_value_descriptor::SLOT_BYTES,
+                    self.ctx.i64_type().const_int(bytes, false).into(),
+                ),
+                (
+                    runtime_abi::managed_value_descriptor::VISIT,
+                    callback.as_global_value().as_pointer_value().into(),
+                ),
+            ],
+        ));
         Ok(global.as_pointer_value())
     }
 }
@@ -855,7 +959,7 @@ mod abi_tests {
     #[test]
     fn managed_value_descriptor_matches_the_cabi_layout() {
         let ctx = Context::create();
-        let mirror = managed_value_descriptor_type(&ctx);
+        let mirror = managed_value_descriptor_type(&ctx, &host_target_data());
         let fields = [
             (
                 offset_of!(HewManagedValueDescriptor, slot_bytes),

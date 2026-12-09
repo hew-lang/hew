@@ -289,7 +289,13 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     .llvm_ctx("drain next constructor wave")?;
                 self.builder.position_at_end(done);
             }
-            coro::publish_outcome(self.ctx, &self.builder, frame.completion_state, status)?;
+            coro::publish_outcome(
+                self.ctx,
+                self.llvm,
+                &self.builder,
+                frame.completion_state,
+                status,
+            )?;
             self.builder
                 .build_unconditional_branch(frame.finish)
                 .llvm_ctx("finish checked coroutine")?;
@@ -711,7 +717,7 @@ pub(super) fn await_child<'ctx>(
         let state = builder
             .build_load(pointer, state_slot, "call.child.state")
             .llvm_ctx("restore current child state")?;
-        coro::invocation_outcome(ctx, builder, state.into_pointer_value(), private)
+        coro::invocation_outcome(ctx, llvm, builder, state.into_pointer_value(), private)
     };
     let frame_operation = |intrinsic: &str| -> CodegenResult<()> {
         let handle = builder

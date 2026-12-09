@@ -282,7 +282,7 @@ impl RequestMethods for Request {
             hew_http_respond_stream(self, status as i32, content_type)
         };
         if unsafe {
-            hew_sink_is_valid(sink)
+            hew_sink_is_valid(sink) != 0
         } {
             sink
         } else {
@@ -376,6 +376,6 @@ extern "C" {
     fn hew_http_respond_stream(req: Request, status: i32, content_type: string) -> Sink<string>;
     fn hew_http_server_close(consume server: Server);
     fn hew_http_request_free(consume req: Request);
-    fn hew_sink_is_valid(sink: Sink<string>) -> bool;
+    fn hew_sink_is_valid(sink: Sink<string>) -> i32;
     fn hew_stream_last_error() -> string;
 }

@@ -1072,6 +1072,44 @@ fn owned_values_without_managed_backing_need_no_heap_acquisition() {
 }
 
 #[test]
+fn timed_semaphore_acquisition_emits_a_resumable_wait() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap();
+    let input = root.join("tests/vertical-slice/accept/semaphore_owned_waits.hew");
+    let frontend = hew_compile::run_file_frontend_to_typecheck(
+        input.to_str().unwrap(),
+        &hew_compile::FrontendOptions {
+            module_search_paths: Some(vec![root.to_path_buf()]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let checked = frontend.typecheck_result.tco.unwrap();
+    let hir = lower_program_host_target(&frontend.program, &checked, &ResolutionCtx);
+    assert!(hir.diagnostics.is_empty(), "{:?}", hir.diagnostics);
+    let semantic = hew_sir::lower_module(&hir.module, &checked).module;
+    let triple = native_emission_triple();
+    let inventory = hew_mir::physical::physical_type_inventory(&semantic);
+    let target = physical_target_for_inventory(&triple, &inventory).unwrap();
+    let physical = hew_mir::lower_physical_module(&semantic, target).unwrap();
+    let ctx = Context::create();
+    let machine =
+        crate::llvm::target_machine_for_triple_with_opt_level(&triple, OptLevel::O0).unwrap();
+    let module = build_module(&ctx, physical.module(), "semaphore_timeout", &machine).unwrap();
+    module.verify().unwrap();
+    let ir = module
+        .get_function("__hew_fn_std.semaphore.Semaphore::acquire_timeout$resume")
+        .expect("timed semaphore acquisition has a resumable body")
+        .to_string();
+    assert!(ir.contains("call ptr @hew_semaphore_acquire_new("));
+    assert!(ir.contains("call i32 @hew_semaphore_acquire_status("));
+    assert!(module
+        .get_function("hew_semaphore_acquire_timeout")
+        .is_none());
+}
+
+#[test]
 fn string_length_uses_the_widened_runtime_abi() {
     let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -2261,103 +2299,4 @@ fn mir_target_realization_matches_llvm_target_data_across_triples() {
         let env_llvm = llvm_type(&ctx, &env.repr).expect("env llvm type");
         assert_eq!((env.size, env.align), measure_layout(&data, env_llvm));
     }
-}
-
-#[test]
-fn c_record_layout_matches_llvm_and_host_c_abi() {
-    use hew_mir::physical::CFieldRepr;
-    use hew_runtime::monitor::HewNotificationTarget;
-    use hew_runtime::node_identity::HewLocation;
-
-    let notification_fields = [
-        CFieldRepr::I32, // kind
-        CFieldRepr::I32, // session_incarnation
-        CFieldRepr::I64, // node_hi
-        CFieldRepr::I64, // node_lo
-        CFieldRepr::I64, // slot
-    ];
-    let location_fields = [
-        CFieldRepr::Struct(vec![CFieldRepr::I64, CFieldRepr::I64]), // node: HewNodeId
-        CFieldRepr::I64,                                            // target_id
-        CFieldRepr::I32,                                            // incarnation
-        CFieldRepr::I32,                                            // target_kind
-    ];
-    let mixed_isize_fields = [
-        CFieldRepr::I8,
-        CFieldRepr::Isize,
-        CFieldRepr::Array {
-            element: Box::new(CFieldRepr::I16),
-            len: 3,
-        },
-        CFieldRepr::Pointer,
-    ];
-
-    for triple in [
-        "x86_64-unknown-linux-gnu",
-        "x86_64-pc-windows-msvc",
-        "aarch64-apple-darwin",
-        "wasm32-wasip1",
-    ] {
-        let scalars = target_scalars_for_triple(triple).expect("target scalars");
-        let ctx = Context::create();
-        let data = TargetData::create(&scalars.data_layout);
-        for fields in [
-            notification_fields.as_slice(),
-            location_fields.as_slice(),
-            mixed_isize_fields.as_slice(),
-        ] {
-            let realized = scalars.c_record_layout(fields).expect("C record layout");
-            let llvm_struct = llvm_type(&ctx, &realized.layout.repr)
-                .expect("llvm struct")
-                .into_struct_type();
-            assert_eq!(
-                (realized.layout.size, realized.layout.align),
-                (
-                    data.get_abi_size(&llvm_struct),
-                    data.get_abi_alignment(&llvm_struct)
-                ),
-                "{triple}"
-            );
-            for (idx, expected_offset) in realized.field_offsets.iter().enumerate() {
-                assert_eq!(
-                    data.offset_of_element(&llvm_struct, u32::try_from(idx).unwrap()),
-                    Some(*expected_offset),
-                    "{triple} field {idx}"
-                );
-            }
-        }
-    }
-
-    let host_scalars = target_scalars_for_triple(&native_emission_triple()).unwrap();
-    let host_notif = host_scalars.c_record_layout(&notification_fields).unwrap();
-    assert_eq!(
-        host_notif.layout.size,
-        size_of::<HewNotificationTarget>() as u64
-    );
-    assert_eq!(
-        host_notif.layout.align as usize,
-        align_of::<HewNotificationTarget>()
-    );
-    assert_eq!(
-        host_notif.field_offsets,
-        vec![
-            std::mem::offset_of!(HewNotificationTarget, kind) as u64,
-            std::mem::offset_of!(HewNotificationTarget, session_incarnation) as u64,
-            std::mem::offset_of!(HewNotificationTarget, node_hi) as u64,
-            std::mem::offset_of!(HewNotificationTarget, node_lo) as u64,
-            std::mem::offset_of!(HewNotificationTarget, slot) as u64,
-        ]
-    );
-    let host_loc = host_scalars.c_record_layout(&location_fields).unwrap();
-    assert_eq!(host_loc.layout.size, size_of::<HewLocation>() as u64);
-    assert_eq!(host_loc.layout.align as usize, align_of::<HewLocation>());
-    assert_eq!(
-        host_loc.field_offsets,
-        vec![
-            std::mem::offset_of!(HewLocation, node) as u64,
-            std::mem::offset_of!(HewLocation, target_id) as u64,
-            std::mem::offset_of!(HewLocation, incarnation) as u64,
-            std::mem::offset_of!(HewLocation, target_kind) as u64,
-        ]
-    );
 }

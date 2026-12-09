@@ -773,7 +773,7 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                 let aggregate = value.into_struct_value();
                 let pointer = self
                     .builder
-                    .build_extract_value(aggregate, 0, "bytes.ptr")
+                    .build_extract_value(aggregate, runtime_abi::bytes_triple::PTR, "bytes.ptr")
                     .llvm_ctx("extract physical bytes pointer")?
                     .into_pointer_value();
                 let ptr = self.ctx.ptr_type(AddressSpace::default());
@@ -994,7 +994,11 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                     }
                     DestroyAction::BytesRelease => self
                         .builder
-                        .build_extract_value(value.into_struct_value(), 0, "bytes.drop.ptr")
+                        .build_extract_value(
+                            value.into_struct_value(),
+                            runtime_abi::bytes_triple::PTR,
+                            "bytes.drop.ptr",
+                        )
                         .llvm_ctx("extract bytes release pointer")?
                         .into_pointer_value(),
                     DestroyAction::Resource(_)
@@ -1581,21 +1585,5 @@ pub(super) fn value_descriptor_type<'ctx>(
     ctx: &'ctx Context,
     target: &TargetData,
 ) -> inkwell::types::StructType<'ctx> {
-    let size_ty = ctx.ptr_sized_int_type(target, None);
-    let pointer = ctx.ptr_type(AddressSpace::default());
-    // HewValueLayout's C layout is realized for the selected target,
-    // including padding around its u8 ownership discriminant.
-    ctx.struct_type(
-        &[
-            size_ty.into(),
-            size_ty.into(),
-            ctx.i8_type().into(),
-            pointer.into(),
-            pointer.into(),
-            pointer.into(),
-            pointer.into(),
-            pointer.into(),
-        ],
-        false,
-    )
+    runtime_abi::value_layout::RECORD.llvm_type(ctx, target)
 }

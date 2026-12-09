@@ -64,9 +64,12 @@ fn emit_ir(target: Option<&str>) -> String {
 
 fn declaration<'a>(ir: &'a str, symbol: &str) -> &'a str {
     let needle = format!("@{symbol}(");
-    ir.lines()
+    let line = ir
+        .lines()
         .find(|line| line.starts_with("declare ") && line.contains(&needle))
-        .unwrap_or_else(|| panic!("missing declaration of {symbol} in emitted IR"))
+        .unwrap_or_else(|| panic!("missing declaration of {symbol} in emitted IR"));
+    line.split_once(" #")
+        .map_or(line, |(signature, _)| signature)
 }
 
 /// Split a declaration's parameter list, keeping each parameter's attributes.
@@ -105,7 +108,7 @@ fn narrow_extern_arguments_carry_their_c_widening_on_every_target() {
         let ir = emit_ir(target);
         assert_eq!(
             declaration(&ir, "hew_bool_to_string"),
-            "declare ptr @hew_bool_to_string(i8 zeroext)",
+            "declare ptr @hew_bool_to_string(i1 zeroext)",
             "{target:?}"
         );
         assert_eq!(
@@ -130,7 +133,7 @@ fn narrow_extern_arguments_carry_their_c_widening_on_every_target() {
         );
         assert!(
             ir.lines()
-                .any(|line| line.contains("call ptr @hew_bool_to_string(i8 zeroext %")),
+                .any(|line| line.contains("call ptr @hew_bool_to_string(i1 zeroext %")),
             "{target:?}: the call site carries the declaration's widening:\n{ir}"
         );
         assert!(

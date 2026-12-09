@@ -535,6 +535,82 @@ mod tests {
     }
 
     #[test]
+    fn every_runtime_export_can_be_declared_and_verified() {
+        let ctx = Context::create();
+        for (triple, available) in [
+            ("x86_64-unknown-linux-gnu", [true, false]),
+            ("aarch64-unknown-linux-gnu", [true, false]),
+            ("aarch64-apple-darwin", [true, false]),
+            ("x86_64-pc-windows-msvc", [true, false]),
+            ("x86_64-unknown-freebsd", [true, false]),
+            ("wasm32-wasip1", [false, true]),
+            ("wasm32-unknown-unknown", [true, true]),
+        ] {
+            let module = target_module(&ctx, triple);
+            for &(symbol, native, wasi) in FUNCTIONS {
+                let exists = (available[0] && native.is_some()) || (available[1] && wasi.is_some());
+                let declaration = declare(&ctx, &module, symbol);
+                if exists {
+                    declaration.unwrap_or_else(|error| panic!("{triple}: {symbol}: {error}"));
+                } else {
+                    assert!(declaration
+                        .unwrap_err()
+                        .to_string()
+                        .contains("does not export"));
+                }
+            }
+            verify_imports(&ctx, &module).unwrap_or_else(|error| panic!("{triple}: {error}"));
+            module
+                .verify()
+                .unwrap_or_else(|error| panic!("{triple}: {error}"));
+        }
+    }
+
+    #[test]
+    fn runtime_predicates_require_their_rust_return_carriers() {
+        let ctx = Context::create();
+        let module = target_module(&ctx, "x86_64-unknown-linux-gnu");
+        let truth = declare(&ctx, &module, "hew_stream_has_error").unwrap();
+        let predicate = declare(&ctx, &module, "hew_file_exists").unwrap();
+        assert_eq!(
+            truth.get_type().get_return_type(),
+            Some(ctx.bool_type().into())
+        );
+        assert_eq!(c_abi::return_widening(truth), Some(Widen::Zero));
+        assert_eq!(
+            predicate.get_type().get_return_type(),
+            Some(ctx.i32_type().into())
+        );
+        assert_eq!(c_abi::return_widening(predicate), None);
+        verify_imports(&ctx, &module).unwrap();
+
+        truth.remove_enum_attribute(
+            AttributeLoc::Return,
+            Attribute::get_named_enum_kind_id("zeroext"),
+        );
+        let error = verify_imports(&ctx, &module).unwrap_err().to_string();
+        assert!(
+            error.contains("hew_stream_has_error") && error.contains("`zeroext`"),
+            "{error}"
+        );
+
+        let module = target_module(&ctx, "x86_64-unknown-linux-gnu");
+        c_abi::declare_c_import(
+            &module,
+            "hew_file_exists",
+            ctx.bool_type()
+                .fn_type(&[ctx.ptr_type(AddressSpace::default()).into()], false),
+            &[],
+        )
+        .unwrap();
+        let error = verify_imports(&ctx, &module).unwrap_err().to_string();
+        assert!(
+            error.contains("hew_file_exists") && error.contains("i32 (ptr)"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn aarch64_rejects_an_indirect_caller_stamp_result() {
         let ctx = Context::create();
         let module = target_module(&ctx, "aarch64-unknown-linux-gnu");

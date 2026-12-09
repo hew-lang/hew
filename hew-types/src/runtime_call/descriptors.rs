@@ -11,22 +11,15 @@ use super::{ArrayValueOp, AsyncIoOp, FileReadOp, SupervisorPoolOp, TcpOp};
 use crate::{BuiltinType, ResolvedTy};
 use strum::IntoEnumIterator;
 
-/// The C entry's return type, when it is not simply the result storage's own
-/// representation.
-///
-/// A runtime entry that answers a question returns a C truth whose width is
-/// its own business; the language's `bool` storage is one byte. The backend
-/// narrows and widens from this field rather than from a per-operation arm.
+/// How the runtime entry's return initializes the Hew result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RuntimeCReturn {
     /// The C return is the result storage's representation, or void.
     Storage,
     /// C returns void after mutating argument zero; that same handle is the result owner.
     ReceiverInPlace,
-    /// A 32-bit status: nonzero is true.
-    TruthI32,
-    /// A 1-bit truth.
-    TruthBool,
+    /// Convert the C ABI's truth carrier to Hew Boolean storage.
+    Truth,
 }
 
 /// How physical MIR realizes one runtime operation.

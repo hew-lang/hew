@@ -45,7 +45,7 @@ impl RuntimeCallFamily {
                 abi_shape: RuntimeCallAbiShape::Other,
                 c_return: match op {
                     super::SemaphoreOp::Acquire => RuntimeCReturn::Storage,
-                    super::SemaphoreOp::AcquireTimeout => RuntimeCReturn::TruthI32,
+                    super::SemaphoreOp::AcquireTimeout => RuntimeCReturn::Truth,
                 },
                 physical: RuntimePhysicalForm::NotAnAction,
             },
@@ -65,8 +65,9 @@ impl RuntimeCallFamily {
                 staging: RuntimeStaging::Declared,
                 abi_shape: RuntimeCallAbiShape::Other,
                 c_return: match op {
-                    FileReadOp::IsValid | FileReadOp::StreamIsValid => RuntimeCReturn::TruthI32,
-                    FileReadOp::HasError => RuntimeCReturn::TruthBool,
+                    FileReadOp::IsValid | FileReadOp::StreamIsValid | FileReadOp::HasError => {
+                        RuntimeCReturn::Truth
+                    }
                     _ => RuntimeCReturn::Storage,
                 },
                 physical: RuntimePhysicalForm::Direct,
@@ -5426,7 +5427,7 @@ impl RuntimeCallFamily {
                 staging: RuntimeStaging::Declared,
                 abi_shape: RuntimeCallAbiShape::Other,
                 physical: RuntimePhysicalForm::Direct,
-                c_return: RuntimeCReturn::TruthI32,
+                c_return: RuntimeCReturn::Truth,
             },
             Self::RcSet => RuntimeOpRow {
                 authority: RuntimeAuthority::Value,
@@ -6536,7 +6537,7 @@ impl RuntimeCallFamily {
                 staging: RuntimeStaging::Declared,
                 abi_shape: RuntimeCallAbiShape::Other,
                 physical: RuntimePhysicalForm::Direct,
-                c_return: RuntimeCReturn::TruthI32,
+                c_return: RuntimeCReturn::Truth,
             },
             Self::StringCompare => RuntimeOpRow {
                 authority: RuntimeAuthority::Value,
@@ -6580,7 +6581,7 @@ impl RuntimeCallFamily {
                 staging: RuntimeStaging::Declared,
                 abi_shape: RuntimeCallAbiShape::Other,
                 physical: RuntimePhysicalForm::Direct,
-                c_return: RuntimeCReturn::TruthBool,
+                c_return: RuntimeCReturn::Truth,
             },
             Self::StringEndsWith => RuntimeOpRow {
                 authority: RuntimeAuthority::Value,
@@ -6602,7 +6603,7 @@ impl RuntimeCallFamily {
                 staging: RuntimeStaging::Declared,
                 abi_shape: RuntimeCallAbiShape::Other,
                 physical: RuntimePhysicalForm::Direct,
-                c_return: RuntimeCReturn::TruthBool,
+                c_return: RuntimeCReturn::Truth,
             },
             Self::StringContains => RuntimeOpRow {
                 authority: RuntimeAuthority::Value,
@@ -6624,7 +6625,7 @@ impl RuntimeCallFamily {
                 staging: RuntimeStaging::Declared,
                 abi_shape: RuntimeCallAbiShape::Other,
                 physical: RuntimePhysicalForm::Direct,
-                c_return: RuntimeCReturn::TruthBool,
+                c_return: RuntimeCReturn::Truth,
             },
             Self::StringIsEmpty => RuntimeOpRow {
                 authority: RuntimeAuthority::Value,
@@ -6640,7 +6641,7 @@ impl RuntimeCallFamily {
                 staging: RuntimeStaging::Declared,
                 abi_shape: RuntimeCallAbiShape::Other,
                 physical: RuntimePhysicalForm::Direct,
-                c_return: RuntimeCReturn::TruthBool,
+                c_return: RuntimeCReturn::Truth,
             },
             Self::StructuralFormat => RuntimeOpRow {
                 authority: RuntimeAuthority::Value,

@@ -97,8 +97,9 @@ take(c), .None => -1 }` compiles where it was refused, and an arm that
 - Behaviour that existing programs may depend on also changes, as described
   below and collected in BREAKING.md: native `n as bool`, the removed
   five-second default `stop:` limit, stop order, `stopped(role)`,
-  `Restarting` for calls queued on a restarting child, the exit status of a
-  stalled `main`, and `observe.read` for disabled hot-tier counters.
+  `Restarting` for calls queued on a restarting child, `Dead` for calls from
+  outside a stopping tree, the exit status of a stalled `main`, and
+  `observe.read` for disabled hot-tier counters.
 
 ### Language and tooling
 
@@ -746,8 +747,6 @@ migration guidance and known limitations.
 ### Other changes
 
 - Add owned actor failure diagnostics, native debugger launch and symbolization.
-- Upgrade distributed failure replies to protocol version 13; communicating
-  nodes must be upgraded together.
 - Reduce string interpolation allocations and compile long flat expressions
   reliably in the browser.
 - Improve formatter fidelity, completion suggestions and selected math imports.

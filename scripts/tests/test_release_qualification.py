@@ -212,10 +212,11 @@ class CandidateGuards(unittest.TestCase):
         self, breaking: str, **env: str
     ) -> subprocess.CompletedProcess[str]:
         (self.repo / "BREAKING.md").write_text(breaking)
+        run_env = {k: v for k, v in self.env.items() if k != "RELEASE_NOTES_OPTIONAL"}
         return subprocess.run(
             ["bash", "scripts/release-identity.sh"],
             cwd=self.repo,
-            env=dict(self.env, **env),
+            env=dict(run_env, **env),
             text=True,
             capture_output=True,
         )
@@ -231,6 +232,16 @@ class CandidateGuards(unittest.TestCase):
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Unreleased", result.stderr)
+
+    def test_identity_refuses_a_bracketed_unreleased_section(self) -> None:
+        result = self.release_identity(
+            "# Breaking changes\n\n## [Unreleased]\n\n## Hew 1.2.3\n"
+        )
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_identity_accepts_a_crlf_release_section(self) -> None:
+        result = self.release_identity("# Breaking changes\r\n\r\n## Hew 1.2.3\r\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_identity_dry_run_warns_about_breaking_changes(self) -> None:
         result = self.release_identity(

@@ -18,7 +18,7 @@ use hew_mir::physical::CallableId;
 use hew_mir::physical::SemDebugScope;
 use hew_mir::physical::{
     PhysicalCallable, PhysicalDebug, PhysicalDebugField, PhysicalDebugFunction, PhysicalDebugLocal,
-    PhysicalDebugVariant, PhysicalTarget,
+    PhysicalDebugVariant, PhysicalTarget, TargetScalars,
 };
 use hew_mir::{PhysicalFunction, PhysicalLayout};
 use hew_types::ResolvedTy;
@@ -104,6 +104,7 @@ pub(super) struct DebugEmitter<'ctx> {
     names: BTreeMap<CallableId, DisplayName>,
     /// The module is compiled with optimization, so locations may be partial.
     optimized: bool,
+    target_scalars: TargetScalars,
     _unit: DICompileUnit<'ctx>,
 }
 
@@ -238,6 +239,12 @@ impl<'ctx> DebugEmitter<'ctx> {
             composites: Cell::new(0),
             names: debug.names.clone(),
             optimized,
+            target_scalars: super::target_scalars_from_data(
+                ctx,
+                &super::runtime_abi::module_target_data(llvm),
+                triple,
+            )
+            .expect("debug info uses the verified emission target"),
             _unit: unit,
         }
     }

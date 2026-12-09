@@ -266,11 +266,11 @@ fn semaphore_waits_require_canonical_extern_identity_and_publish_suspension() {
 type SemaphoreHandle {}
 extern "C" {
     fn hew_semaphore_acquire(handle: SemaphoreHandle);
-    fn hew_semaphore_acquire_timeout(handle: SemaphoreHandle, timeout_ms: i64) -> bool;
+    fn hew_semaphore_acquire_timeout(handle: SemaphoreHandle, timeout_ms: i64) -> i32;
 }
 pub fn acquire(handle: SemaphoreHandle) { unsafe { hew_semaphore_acquire(handle) }; }
 pub fn acquire_timeout(handle: SemaphoreHandle, timeout_ms: i64) -> bool {
-    unsafe { hew_semaphore_acquire_timeout(handle, timeout_ms) }
+    unsafe { hew_semaphore_acquire_timeout(handle, timeout_ms) != 0 }
 }
 "#;
     let output =

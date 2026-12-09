@@ -286,21 +286,21 @@ pub fn stem(p: string) -> string {
 /// Test whether a path exists on the filesystem.
 pub fn exists(p: string) -> bool {
     unsafe {
-        hew_path_exists(p)
+        hew_path_exists(p) != 0
     }
 }
 
 /// Test whether a path refers to a regular file.
 pub fn is_file(p: string) -> bool {
     unsafe {
-        hew_path_is_file(p)
+        hew_path_is_file(p) != 0
     }
 }
 
 /// Test whether a path refers to a directory.
 pub fn is_dir(p: string) -> bool {
     unsafe {
-        hew_path_is_dir(p)
+        hew_path_is_dir(p) != 0
     }
 }
 
@@ -496,9 +496,9 @@ extern "C" {
     fn hew_glob_count(result: GlobResultHandle) -> i32;
     fn hew_glob_get(result: GlobResultHandle, index: i32) -> string;
     fn hew_glob_free(result: GlobResultHandle);
-    fn hew_path_exists(path: string) -> bool;
-    fn hew_path_is_file(path: string) -> bool;
-    fn hew_path_is_dir(path: string) -> bool;
+    fn hew_path_exists(path: string) -> i32;
+    fn hew_path_is_file(path: string) -> i32;
+    fn hew_path_is_dir(path: string) -> i32;
     fn hew_path_absolute(path: string) -> string;
     fn hew_path_separator() -> string;
 }

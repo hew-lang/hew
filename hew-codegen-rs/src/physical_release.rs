@@ -355,7 +355,11 @@ fn callable_slot<'ctx>(
         .into_struct_value();
     let descriptor = values
         .builder
-        .build_extract_value(carrier, 1, "release.callable.descriptor")
+        .build_extract_value(
+            carrier,
+            runtime_abi::callable_value::DESCRIPTOR,
+            "release.callable.descriptor",
+        )
         .llvm_ctx("read callable descriptor")?
         .into_pointer_value();
     let inspect = values
@@ -1325,7 +1329,12 @@ fn descriptor_release_start<'ctx>(
     let layout = value_descriptor_type(values.ctx, target);
     let address = values
         .builder
-        .build_struct_gep(layout, descriptor, 5, "release.start.slot")
+        .build_struct_gep(
+            layout,
+            descriptor,
+            runtime_abi::value_layout::RELEASE_START,
+            "release.start.slot",
+        )
         .llvm_ctx("address descriptor continuation")?;
     let start = values
         .builder

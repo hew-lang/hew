@@ -319,8 +319,7 @@ fn render_direct(
     let c_return = match (c_return, result) {
         ("storage", "Bool") => panic!("direct bool result requires explicit truth conversion"),
         ("storage", _) => "Storage",
-        ("truth_i32", "Bool") => "TruthI32",
-        ("truth_bool", "Bool") => "TruthBool",
+        ("truth", "Bool") => "Truth",
         _ => panic!("invalid direct runtime C return conversion"),
     };
     let receiver_param = method.params.first().is_some_and(|p| p.is_receiver);
@@ -416,7 +415,7 @@ mod tests {
     fn direct_contract_requires_declaration_symbol() {
         direct(
             r#"impl duration {
-            #[runtime(family = "DurationIsZero", lowering = "direct", target = "native", classification = "stable", authority = "Value", c_return = "truth_i32")]
+            #[runtime(family = "DurationIsZero", lowering = "direct", target = "native", classification = "stable", authority = "Value", c_return = "truth")]
             fn is_zero(d: duration) -> bool { false }
         }"#,
         );
@@ -427,7 +426,7 @@ mod tests {
     fn direct_scalar_rejects_managed_parameter() {
         direct(
             r#"impl duration {
-            #[runtime(family = "DurationIsZero", lowering = "direct", target = "native", classification = "stable", authority = "Value", c_return = "truth_i32")]
+            #[runtime(family = "DurationIsZero", lowering = "direct", target = "native", classification = "stable", authority = "Value", c_return = "truth")]
             #[extern_symbol(hew_duration_is_zero)]
             fn is_zero(d: string) -> bool { false }
         }"#,

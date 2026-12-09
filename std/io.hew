@@ -217,14 +217,14 @@ impl bytes {
     }
     #[extern_symbol(hew_bytes_set)]
     pub fn set(self, index: i64, byte: u8) {}
-    #[runtime(authority = Value, family = BytesIsEmpty, lowering = direct, target = native, classification = stable, c_return = truth_bool, receiver = borrow)]
+    #[runtime(authority = Value, family = BytesIsEmpty, lowering = direct, target = native, classification = stable, c_return = truth, receiver = borrow)]
     #[extern_symbol(hew_bytes_is_empty)]
     pub fn is_empty(self) -> bool {
         false
     }
     #[extern_symbol(hew_bytes_clear)]
     pub fn clear(self) {}
-    #[runtime(authority = Value, family = BytesContains, lowering = direct, target = native, classification = stable, c_return = truth_bool, receiver = borrow)]
+    #[runtime(authority = Value, family = BytesContains, lowering = direct, target = native, classification = stable, c_return = truth, receiver = borrow)]
     #[extern_symbol(hew_bytes_contains)]
     pub fn contains(self, byte: u8) -> bool {
         false
@@ -232,13 +232,13 @@ impl bytes {
     #[extern_symbol(hew_bytes_append)]
     pub fn append(self, other: bytes) {}
     /// Whether the buffer begins with the run `prefix`.
-    #[runtime(authority = Value, family = BytesStartsWith, lowering = direct, target = native, classification = stable, c_return = truth_bool, receiver = borrow)]
+    #[runtime(authority = Value, family = BytesStartsWith, lowering = direct, target = native, classification = stable, c_return = truth, receiver = borrow)]
     #[extern_symbol(hew_bytes_starts_with)]
     pub fn starts_with(self, prefix: bytes) -> bool {
         false
     }
     /// Whether the buffer ends with the run `suffix`.
-    #[runtime(authority = Value, family = BytesEndsWith, lowering = direct, target = native, classification = stable, c_return = truth_bool, receiver = borrow)]
+    #[runtime(authority = Value, family = BytesEndsWith, lowering = direct, target = native, classification = stable, c_return = truth, receiver = borrow)]
     #[extern_symbol(hew_bytes_ends_with)]
     pub fn ends_with(self, suffix: bytes) -> bool {
         false

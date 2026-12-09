@@ -2,9 +2,11 @@
 
 use crate::SirLoweringError;
 
-use super::{Builder, CallResult, Edge, HirExpr, Operand, OwnKind, SemTerminator};
+use super::{
+    Builder, CallResult, Edge, HirExpr, Operand, OwnKind, ResolvedTy, SemOpKind, SemTerminator,
+};
 use crate::{BlockArg, BoundaryDecision, BoundaryOperand, SuspendKind, ValueDef};
-use hew_types::runtime_call::AsyncIoOp;
+use hew_types::runtime_call::{AsyncIoOp, SemaphoreOp};
 
 impl Builder<'_, '_> {
     pub(super) fn lower_native_io(
@@ -28,9 +30,26 @@ impl Builder<'_, '_> {
         contract: hew_types::runtime_call::RuntimeSemanticContract,
         args: &[&HirExpr],
     ) -> Result<Option<crate::ValueId>, SirLoweringError> {
-        let result_ty = self.ty(&expression.ty);
+        let declared_result = self.ty(&expression.ty);
         let argument_types = args.iter().map(|arg| self.ty(&arg.ty)).collect::<Vec<_>>();
-        contract.instantiate(&self.service.module.defs, &argument_types, &result_ty)?;
+        let result_ty = contract
+            .instantiate(&self.service.module.defs, &argument_types, &declared_result)?
+            .result_ty;
+        // The suspension resumes with a Boolean. The canonical extern call
+        // exposes the same outcome through its i32 C carrier.
+        let to_c_truth = matches!(
+            (&kind, &result_ty, &declared_result),
+            (
+                SuspendKind::SemaphoreAcquire {
+                    operation: SemaphoreOp::AcquireTimeout
+                },
+                ResolvedTy::Bool,
+                ResolvedTy::I32,
+            )
+        );
+        if result_ty != declared_result && !to_c_truth {
+            return Err("runtime suspension result differs from its declaration".into());
+        }
         self.service.require_type_facts(&result_ty)?;
         let mut loans = Vec::new();
         let mut inputs = Vec::with_capacity(args.len());
@@ -93,6 +112,17 @@ impl Builder<'_, '_> {
         self.end_call_loans(&loans)?;
         if own == OwnKind::Owned {
             self.owned_live.insert(value, result_ty);
+        }
+        if to_c_truth {
+            return self
+                .emit(
+                    expression,
+                    SemOpKind::Cast {
+                        value: Operand { value },
+                        to: declared_result,
+                    },
+                )
+                .map(Some);
         }
         Ok(Some(value))
     }

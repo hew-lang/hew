@@ -133,27 +133,34 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             })?;
         let value = self.value_descriptor(name, recipe)?;
         let pointer = self.ctx.ptr_type(AddressSpace::default());
-        let descriptor_ty = self.ctx.struct_type(
-            &[value.get_type().into(), pointer.into(), pointer.into()],
-            false,
+        let descriptor_ty =
+            runtime_abi::map_key_layout::RECORD.llvm_type(self.ctx, self.target_data);
+        let descriptor = runtime_abi::map_key_layout::RECORD.constant(
+            descriptor_ty,
+            &[
+                (runtime_abi::map_key_layout::VALUE, value.into()),
+                (
+                    runtime_abi::map_key_layout::HASH_FN,
+                    if self.module.value_capabilities[&(recipe.ty.clone(), ValueCapability::Hash)]
+                        .is_resumable
+                    {
+                        pointer.const_null().into()
+                    } else {
+                        hash.as_global_value().as_pointer_value().into()
+                    },
+                ),
+                (
+                    runtime_abi::map_key_layout::EQ_FN,
+                    if self.module.value_capabilities[&(recipe.ty.clone(), ValueCapability::Eq)]
+                        .is_resumable
+                    {
+                        pointer.const_null().into()
+                    } else {
+                        eq.as_global_value().as_pointer_value().into()
+                    },
+                ),
+            ],
         );
-        let descriptor = descriptor_ty.const_named_struct(&[
-            value.into(),
-            if self.module.value_capabilities[&(recipe.ty.clone(), ValueCapability::Hash)]
-                .is_resumable
-            {
-                pointer.const_null().into()
-            } else {
-                hash.as_global_value().as_pointer_value().into()
-            },
-            if self.module.value_capabilities[&(recipe.ty.clone(), ValueCapability::Eq)]
-                .is_resumable
-            {
-                pointer.const_null().into()
-            } else {
-                eq.as_global_value().as_pointer_value().into()
-            },
-        ]);
         let global = self.llvm.add_global(descriptor_ty, None, name);
         global.set_linkage(Linkage::Internal);
         global.set_constant(true);
@@ -900,9 +907,9 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
                 .build_extract_value(value, index, "key.bytes.part")
                 .llvm_ctx("read active byte region")
         };
-        let data = extract(left, 0)?.into_pointer_value();
-        let offset = extract(left, 1)?.into_int_value();
-        let length = extract(left, 2)?.into_int_value();
+        let data = extract(left, runtime_abi::bytes_triple::PTR)?.into_pointer_value();
+        let offset = extract(left, runtime_abi::bytes_triple::OFFSET)?.into_int_value();
+        let length = extract(left, runtime_abi::bytes_triple::LEN)?.into_int_value();
         if let Some(rhs) = rhs {
             let right = self.load(bytes_ty.into(), rhs)?.into_struct_value();
             let ptr = ctx.ptr_type(AddressSpace::default());
@@ -924,9 +931,9 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
                     data.into(),
                     offset.into(),
                     length.into(),
-                    extract(right, 0)?.into(),
-                    extract(right, 1)?.into(),
-                    extract(right, 2)?.into(),
+                    extract(right, runtime_abi::bytes_triple::PTR)?.into(),
+                    extract(right, runtime_abi::bytes_triple::OFFSET)?.into(),
+                    extract(right, runtime_abi::bytes_triple::LEN)?.into(),
                 ],
             )?;
             return self.finish(value.into_int_value());

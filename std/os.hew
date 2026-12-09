@@ -102,7 +102,7 @@ pub fn args_tail() -> Vec<string> {
 /// ```
 pub fn env(name: string) -> Option<string> {
     unsafe {
-        if hew_env_has(name) { .Some(hew_env_get(name)) } else { .None }
+        if hew_env_has(name) != 0 { .Some(hew_env_get(name)) } else { .None }
     }
 }
 
@@ -148,7 +148,7 @@ pub fn remove_env(name: string) -> Result<(), EnvError> {
 /// Check whether an environment variable is set.
 pub fn has_env(name: string) -> bool {
     unsafe {
-        hew_env_has(name)
+        hew_env_has(name) != 0
     }
 }
 
@@ -274,7 +274,7 @@ extern "C" {
     fn hew_env_get(name: string) -> string;
     fn hew_env_set(name: string, value: string) -> i32;
     fn hew_env_remove(name: string) -> i32;
-    fn hew_env_has(name: string) -> bool;
+    fn hew_env_has(name: string) -> i32;
     fn hew_cwd() -> string;
     fn hew_home_dir() -> string;
     fn hew_hostname() -> string;

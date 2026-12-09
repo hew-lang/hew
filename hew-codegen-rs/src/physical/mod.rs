@@ -78,6 +78,7 @@ mod materialize;
 mod module_emitter;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod parallel;
+mod runtime_abi;
 mod runtime_calls;
 mod symtab;
 mod text;
@@ -89,6 +90,7 @@ use coro::TurnWait;
 use helpers::*;
 pub(crate) use module_emitter::verify_bounded;
 use module_emitter::*;
+use runtime_abi::RecordLlvm;
 use value_emitter::*;
 
 pub use debug::DebugSource;
@@ -188,12 +190,19 @@ pub struct PhysicalEmitOptions<'a> {
 pub fn target_scalars_for_triple(triple: &str) -> Result<TargetScalars, CodegenError> {
     let machine = crate::llvm::target_machine_for_triple_with_opt_level(triple, OptLevel::O0)?;
     let data = machine.get_target_data();
+    target_scalars_from_data(&Context::create(), &data, triple)
+}
+
+fn target_scalars_from_data(
+    ctx: &Context,
+    data: &TargetData,
+    triple: &str,
+) -> CodegenResult<TargetScalars> {
     let data_layout = data
         .get_data_layout()
         .as_str()
         .to_string_lossy()
         .into_owned();
-    let ctx = Context::create();
     let ptr_ty = ctx.ptr_type(AddressSpace::default());
     let pointer = TargetScalarLayout {
         size: data.get_abi_size(&ptr_ty),
@@ -751,12 +760,8 @@ mod abi_tests {
         );
         let fields = [
             (
-                offset_of!(HewLocation, node.hi),
-                field_size(|location: &HewLocation| &location.node.hi),
-            ),
-            (
-                offset_of!(HewLocation, node.lo),
-                field_size(|location: &HewLocation| &location.node.lo),
+                offset_of!(HewLocation, node),
+                field_size(|location: &HewLocation| &location.node),
             ),
             (
                 offset_of!(HewLocation, target_id),
@@ -781,7 +786,7 @@ mod abi_tests {
             None
         );
         let mut reordered = mirror.get_field_types();
-        reordered.swap(2, 3);
+        reordered.swap(1, 2);
         assert!(c_mirror_mismatch(
             ctx.struct_type(&reordered, false),
             &fields,
@@ -835,14 +840,7 @@ mod abi_tests {
         let target = host_target_data();
         let pointer = ctx.ptr_type(AddressSpace::default());
         let word = ctx.ptr_sized_int_type(&target, None);
-        let prefix = ctx.struct_type(
-            &[pointer.into(), word.into(), word.into(), pointer.into()],
-            false,
-        );
-        assert_eq!(
-            prefix.count_fields(),
-            hew_mir::physical::VTABLE_PREFIX_WORDS
-        );
+        let prefix = runtime_abi::vtable::RECORD.llvm_type(&ctx, &target);
         let fields = [
             (
                 offset_of!(HewVtable, drop_in_place),

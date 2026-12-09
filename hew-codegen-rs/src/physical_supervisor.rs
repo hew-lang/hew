@@ -53,27 +53,12 @@ fn role_kind(role: &SemSupervisedRole) -> u64 {
 }
 
 /// `HewNativeChildSpec`: restart policy, role kind, spawn adapter, name, deadline, startup rank and actor dispatch.
-fn native_child_spec_type(ctx: &Context) -> inkwell::types::StructType<'_> {
-    let ptr = ctx.ptr_type(AddressSpace::default());
-    ctx.struct_type(
-        &[
-            ctx.i32_type().into(),
-            ctx.i32_type().into(),
-            ptr.into(),
-            ptr.into(),
-            ctx.i64_type().into(),
-            ctx.i32_type().into(),
-            ptr.into(),
-            ctx.i64_type().into(),
-            ctx.i64_type().into(),
-        ],
-        false,
-    )
+fn native_child_spec_type<'ctx>(
+    ctx: &'ctx Context,
+    target_data: &TargetData,
+) -> inkwell::types::StructType<'ctx> {
+    runtime_abi::native_child_spec::RECORD.llvm_type(ctx, target_data)
 }
-
-/// `HewNativeChildSpec` field holding the child's initial restart delay; the
-/// maximum follows it.
-const CHILD_BACKOFF_FIELD: u32 = 7;
 
 /// The config allocation's LLVM shape, in declaration order.
 fn config_type<'ctx>(
@@ -117,7 +102,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
     /// The declared children in construction order: restart policy, the
     /// adapter that produces each incarnation and the declared name.
     fn emit_supervisor_children(&self, supervisor: &SemSupervisor) -> CodegenResult<()> {
-        let entry_ty = native_child_spec_type(self.ctx);
+        let entry_ty = native_child_spec_type(self.ctx, self.target_data);
         let mut entries = Vec::new();
         for (index, child) in supervisor.children.iter().enumerate() {
             let spawn = self
@@ -148,49 +133,75 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 }
             };
             entries.push(
-                entry_ty.const_named_struct(&[
-                    self.ctx
-                        .i32_type()
-                        .const_int(restart_code(child.restart), false)
-                        .into(),
-                    self.ctx
-                        .i32_type()
-                        .const_int(role_kind(&child.role), false)
-                        .into(),
-                    spawn.as_global_value().as_pointer_value().into(),
-                    name.into(),
-                    self.ctx
-                        .i64_type()
-                        .const_int(
-                            match child.stop_deadline {
-                                // The runtime reads -1 as no bound.
-                                hew_mir::physical::SemStopDeadline::Unbounded => u64::MAX,
-                                hew_mir::physical::SemStopDeadline::Literal(ns) => ns as u64,
-                                // Construction stores the evaluated bound.
-                                hew_mir::physical::SemStopDeadline::Evaluated(_) => 0,
-                            },
-                            true,
-                        )
-                        .into(),
-                    self.ctx
-                        .i32_type()
-                        .const_int(
-                            supervisor
-                                .startup_order
-                                .iter()
-                                .position(|child| *child == index)
-                                .ok_or_else(|| {
-                                    CodegenError::FailClosed(
-                                        "child missing from startup order".into(),
-                                    )
-                                })? as u64,
-                            false,
-                        )
-                        .into(),
-                    dispatch.into(),
-                    self.ctx.i64_type().const_zero().into(),
-                    self.ctx.i64_type().const_zero().into(),
-                ]),
+                runtime_abi::native_child_spec::RECORD.constant(
+                    entry_ty,
+                    &[
+                        (
+                            runtime_abi::native_child_spec::RESTART_POLICY,
+                            self.ctx
+                                .i32_type()
+                                .const_int(restart_code(child.restart), false)
+                                .into(),
+                        ),
+                        (
+                            runtime_abi::native_child_spec::ROLE_KIND,
+                            self.ctx
+                                .i32_type()
+                                .const_int(role_kind(&child.role), false)
+                                .into(),
+                        ),
+                        (
+                            runtime_abi::native_child_spec::SPAWN,
+                            spawn.as_global_value().as_pointer_value().into(),
+                        ),
+                        (runtime_abi::native_child_spec::NAME, name.into()),
+                        (
+                            runtime_abi::native_child_spec::STOP_NS,
+                            self.ctx
+                                .i64_type()
+                                .const_int(
+                                    match child.stop_deadline {
+                                        // The runtime reads -1 as no bound.
+                                        hew_mir::physical::SemStopDeadline::Unbounded => u64::MAX,
+                                        hew_mir::physical::SemStopDeadline::Literal(ns) => {
+                                            ns as u64
+                                        }
+                                        // Construction stores the evaluated bound.
+                                        hew_mir::physical::SemStopDeadline::Evaluated(_) => 0,
+                                    },
+                                    true,
+                                )
+                                .into(),
+                        ),
+                        (
+                            runtime_abi::native_child_spec::STARTUP_RANK,
+                            self.ctx
+                                .i32_type()
+                                .const_int(
+                                    supervisor
+                                        .startup_order
+                                        .iter()
+                                        .position(|child| *child == index)
+                                        .ok_or_else(|| {
+                                            CodegenError::FailClosed(
+                                                "child missing from startup order".into(),
+                                            )
+                                        })? as u64,
+                                    false,
+                                )
+                                .into(),
+                        ),
+                        (runtime_abi::native_child_spec::DISPATCH, dispatch.into()),
+                        (
+                            runtime_abi::native_child_spec::BACKOFF_INITIAL_NS,
+                            self.ctx.i64_type().const_zero().into(),
+                        ),
+                        (
+                            runtime_abi::native_child_spec::BACKOFF_MAXIMUM_NS,
+                            self.ctx.i64_type().const_zero().into(),
+                        ),
+                    ],
+                ),
             );
         }
         let table = self.llvm.add_global(
@@ -579,7 +590,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             })?
             .as_pointer_value();
         let children = if !backoff_children.is_empty() || !stop_children.is_empty() {
-            let entry_ty = native_child_spec_type(self.ctx);
+            let entry_ty = native_child_spec_type(self.ctx, self.target_data);
             let array_ty = entry_ty.array_type(child_count);
             let local = self
                 .builder
@@ -609,15 +620,16 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             };
             for (slot, pair) in backoff_children.iter().zip(backoffs.chunks_exact(2)) {
                 let entry = entry(*slot)?;
-                for (offset, source) in (0u32..).zip(pair) {
+                for (field, source) in [
+                    runtime_abi::native_child_spec::BACKOFF_INITIAL_NS,
+                    runtime_abi::native_child_spec::BACKOFF_MAXIMUM_NS,
+                ]
+                .into_iter()
+                .zip(pair)
+                {
                     let field = self
                         .builder
-                        .build_struct_gep(
-                            entry_ty,
-                            entry,
-                            CHILD_BACKOFF_FIELD + offset,
-                            "supervisor.child.backoff",
-                        )
+                        .build_struct_gep(entry_ty, entry, field, "supervisor.child.backoff")
                         .llvm_ctx("address the child restart delay")?;
                     self.builder
                         .build_store(field, self.load(*source, "supervisor.child.backoff.value")?)
@@ -642,7 +654,12 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 let entry = entry(*slot)?;
                 let field = self
                     .builder
-                    .build_struct_gep(entry_ty, entry, 4, "supervisor.child.stop_ns")
+                    .build_struct_gep(
+                        entry_ty,
+                        entry,
+                        runtime_abi::native_child_spec::STOP_NS,
+                        "supervisor.child.stop_ns",
+                    )
                     .llvm_ctx("address the child stop bound")?;
                 self.builder
                     .build_store(field, bound)
@@ -1067,7 +1084,7 @@ mod abi_tests {
         let ctx = Context::create();
         assert_eq!(
             c_mirror_mismatch(
-                native_child_spec_type(&ctx),
+                native_child_spec_type(&ctx, &host_target_data()),
                 &fields(),
                 size_of::<HewNativeChildSpec>(),
                 align_of::<HewNativeChildSpec>(),

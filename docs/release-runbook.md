@@ -376,6 +376,14 @@ git commit -m "chore(release): prepare ${release_tag}"
 `docs/releases/<tag>.md` agree, and, for a final release, `BREAKING.md` has
 its `## Hew X.Y.Z` section and no `## Unreleased` section.
 
+The release workflow publishes the notes through
+`scripts/release-notes-body.py`, which turns their relative links into
+absolute links pinned to the tag, so they resolve on the release page. To
+correct a published release's notes after its tag, fix
+`docs/releases/<tag>.md` on `main`, then, from an up-to-date `main`
+checkout, run `scripts/release-notes-body.py <tag> main > notes.md` and
+`gh release edit <tag> --notes-file notes.md`.
+
 ## Phase 3 — Push release branch (release gate and release dry run)
 
 ```bash

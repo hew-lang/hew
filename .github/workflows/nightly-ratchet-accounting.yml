@@ -21,7 +21,10 @@ jobs:
   account-linux:
     name: Global ratchet accounting (Linux)
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    # Usually about two hours, but hosted runner speed varies: on Dec 9 the
+    # same tests and acceptance cases ran 1.6 times slower than on Dec 8 and
+    # the job was cancelled at 180 minutes during its final step.
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
 

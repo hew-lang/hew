@@ -1531,9 +1531,16 @@ core-safety-build:
 		RUSTUP_TOOLCHAIN=nightly CARGO_TARGET_DIR="$(abspath $(CORE_SAFETY_TARGET_DIR))" \
 		RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes -Cunsafe-allow-abi-mismatch=sanitizer"
 
+# The safety compiler is itself a debug build under ASan, and it instruments
+# and writes out each program's LLVM IR. The largest case, the owned pipeline
+# at O2, takes about 45 seconds even on an idle 4-core host and ran past the
+# default 120-second compile deadline on a loaded hosted runner. The deadline
+# is there to catch a hung compiler, so give this suite 300 seconds.
+CORE_SAFETY_COMPILE_TIMEOUT ?= 300
 core-safety: core-safety-build $(XTASK_PREREQ) ## Test: run native ownership cases with generated and runtime ASan/LSan
 	ASAN_SYMBOLIZER_PATH="$(ASAN_SYMBOLIZER)" $(XTASK) core-acceptance --suite safety \
-		--hew-bin "$(abspath $(CORE_SAFETY_TARGET_DIR))/$(SANITIZER_RUST_TARGET)/debug/hew" $(CORE_ACCEPTANCE_ARGS)
+		--hew-bin "$(abspath $(CORE_SAFETY_TARGET_DIR))/$(SANITIZER_RUST_TARGET)/debug/hew" \
+		--compile-timeout-seconds $(CORE_SAFETY_COMPILE_TIMEOUT) $(CORE_ACCEPTANCE_ARGS)
 
 .PHONY: test-host-safety
 test-host-safety: core-safety-build ## Test: instrument compiled Hew, C/C++ clients and Rust host runtime

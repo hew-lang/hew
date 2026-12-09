@@ -2,8 +2,8 @@
 
 A guide to Hew's language surface. See the
 [published releases](https://github.com/hew-lang/hew/releases) for released
-toolchains and [Unreleased](releases/UNRELEASED.md) for changes in development. The
-[language specification](specs/HEW-SPEC-2026.md) for the full contract.
+toolchains and [Unreleased](releases/UNRELEASED.md) for changes in development.
+The [language specification](specs/HEW-SPEC-2026.md) has the full contract.
 
 An actor gets its own handle by writing `self`, so it can hand another actor a way to call back:
 

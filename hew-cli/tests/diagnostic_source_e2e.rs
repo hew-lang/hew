@@ -318,9 +318,8 @@ fn non_root_unreachable_code_warning_rendered_with_dep_filename() {
 
 // ── E_OWN_CONSUME_BORROWED cross-module safety (#3384) ───────────────────────────
 
-/// A SIR lowering refusal (`E_OWN_CONSUME_BORROWED`) in a function declared
-/// in an imported module renders at its step in that module's file, with
-/// that file's excerpt, and nothing is attributed to the root file.
+/// The insert invalidates the loan from `get` before the arm's final read of
+/// `t`. The refusal and its excerpt belong to the imported module.
 #[test]
 fn cross_module_ownership_error_renders_in_its_own_file() {
     let fixture = write_fixture(&[
@@ -344,12 +343,7 @@ fn cross_module_ownership_error_renders_in_its_own_file() {
     );
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert!(
-        stderr.contains("E_OWN_CONSUME_BORROWED"),
-        "expected the foreign-module element-loan ownership error to report E_OWN_CONSUME_BORROWED; got:\n{stderr}"
-    );
-    assert!(
-        stderr.lines().any(|line| line.contains("dep.hew:17:13:")
-            && line.contains("error: E_OWN_CONSUME_BORROWED:")),
+        stderr.contains("dep.hew:17:13: error[E_OWN_CONSUME_BORROWED]:"),
         "expected the refusal at its step in dep.hew; got:\n{stderr}"
     );
     assert!(
@@ -365,8 +359,9 @@ fn cross_module_ownership_error_renders_in_its_own_file() {
     );
 }
 
-/// A refusal in a supervisor's child arguments or stop bound renders in the
-/// supervisor's own file without naming an internal bootstrap symbol.
+/// The stop bound borrows the supervisor's config. The record update tries to
+/// transfer the non-copyable `run` field from `job`, so the refusal points to
+/// the update base in the supervisor's source file.
 #[test]
 fn ownership_error_in_a_supervisor_names_the_supervisor() {
     let fixture = write_fixture(&[
@@ -390,8 +385,7 @@ fn ownership_error_in_a_supervisor_names_the_supervisor() {
     );
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert!(
-        stderr.lines().any(|line| line.contains("lib.hew:15:65:")
-            && line.contains("error: E_OWN_CONSUME_BORROWED:")),
+        stderr.contains("lib.hew:15:65: error[E_OWN_CONSUME_BORROWED]:"),
         "the refusal must point at the borrowed step in lib.hew; got:\n{stderr}"
     );
     assert!(

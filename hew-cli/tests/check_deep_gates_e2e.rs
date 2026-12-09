@@ -595,14 +595,10 @@ fn check_rejects_invalid_module_const_arithmetic_without_nyi_or_artifact() {
     );
 }
 
-// ── E_SIR_UNSUPPORTED source-span rendering (#3384) ─────────────────────────
+// ── SIR ownership refusal source-span rendering (#3384) ─────────────────────
 
-/// A limitation the SIR ownership pass refuses (`E_SIR_UNSUPPORTED`) must
-/// render with the same `file:line:col` and source excerpt as any other
-/// diagnostic, not a bare internal-symbol line.
-///
-/// The fixture inserts into a map while a borrowed `get` still holds a loan
-/// of it, which SIR refuses by name.
+/// SIR refuses the insert because the arm still needs the element loan from
+/// `get`. The diagnostic points to the insert in the shared source format.
 #[test]
 fn check_ownership_error_renders_with_source_span() {
     let (dir, path) = write_fixture(
@@ -620,23 +616,8 @@ fn check_ownership_error_renders_with_source_span() {
     );
     assert_only_source_artifact(dir.path());
     assert!(
-        stderr.contains("E_OWN_CONSUME_BORROWED"),
-        "expected the live element-loan ownership error to report E_OWN_CONSUME_BORROWED; got:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("E_OWN_CONSUME_BORROWED:"),
-        "E_OWN_CONSUME_BORROWED must render on the User channel; got:\n{stderr}"
-    );
-    // The header must name the fixture file and a real line:col, not a bare
-    // internal line with no location.
-    let file_name = path.file_name().unwrap().to_str().unwrap();
-    assert!(
-        stderr.lines().any(|line| {
-            line.contains(file_name)
-                && line.contains(':')
-                && line.contains("E_OWN_CONSUME_BORROWED")
-        }),
-        "expected a `{file_name}:<line>:<col>: ... E_OWN_CONSUME_BORROWED` header; got:\n{stderr}"
+        stderr.contains("main.hew:17:13: error[E_OWN_CONSUME_BORROWED]:"),
+        "expected the ownership error at the insert in main.hew; got:\n{stderr}"
     );
     // A source excerpt with a caret underline, the same shape every other
     // diagnostic renders — this is the step that mutates the borrowed
@@ -663,6 +644,11 @@ fn check_ownership_error_renders_with_source_span() {
         Some(1),
         "{}",
         describe_output(&output)
+    );
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(
+        stderr.contains("main.hew:17:13: error[E_OWN_CONSUME_BORROWED]:"),
+        "expected build to report the same refusal at the insert; got:\n{stderr}"
     );
     assert_only_source_artifact(dir.path());
 }

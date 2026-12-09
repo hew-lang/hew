@@ -75,8 +75,6 @@ a limitation from a program's own `exit(3)` runs `hew check` first.
 
 | Code                                    | Channel  | Meaning                                                                                                                                     |
 | --------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ConstIntegerEvaluation`                | User     | Target-typed integer module-constant initializer failed evaluation (overflow, division by zero, out of range, or unresolved reference).     |
-| `ConstDependencyCycle`                  | User     | Module-constant declarations form a dependency cycle.                                                                                       |
 | `UnresolvedSymbol`                      | User     | Identifier or declaration reference has no resolved binding in HIR.                                                                         |
 | `ImportMissing`                         | User     | Imported module symbol is missing from the resolved module table.                                                                           |
 | `UnresolvedBuiltinOverload`             | User     | Builtin call has no registered monomorphic overload for the given argument type.                                                            |
@@ -92,10 +90,6 @@ a limitation from a program's own `exit(3)` runs `hew check` first.
 | `EnumVariantConstructorMissingField`    | User     | Enum struct-variant constructor omitted a declared field.                                                                                   |
 | `EnumVariantConstructorUnknownField`    | User     | Enum struct-variant constructor named a field the variant does not declare.                                                                 |
 | `EnumVariantConstructorArityMismatch`   | User     | Enum tuple-variant constructor received the wrong number of arguments.                                                                      |
-| `ResourceMissingClose`                  | User     | `#[resource]` type has no inherent `close(consume self)` method.                                                                            |
-| `LinearNoConsumingMethods`              | User     | `#[linear]` type has no inherent `consume self` method.                                                                                     |
-| `ResourceGenericUnsupported`            | User     | Opaque `#[resource]` declaration carries type parameters without a per-instance release ABI.                                                |
-| `ResourceCloseMustReturnUnit`           | User     | `#[resource]` type's `close` method declares a non-unit return type.                                                                        |
 | `CloseableOpaqueMustBeResource`         | User     | Owned closeable opaque type is declared without `#[resource]`.                                                                              |
 | `OpaqueResourceCloseMismatch`           | User     | Opaque resource `close` method does not forward its receiver to the contracted release function.                                            |
 | `OpaqueResourceLifecycleConflict`       | User     | Opaque resource declaration has conflicting ownership lifecycle contracts.                                                                  |
@@ -135,165 +129,172 @@ a limitation from a program's own `exit(3)` runs `hew check` first.
 
 ## Type-checker diagnostic codes
 
-| Code                                  | Channel    | Meaning                                                                                                       |
-| ------------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------- |
-| `Mismatch`                            | User       | Expression type does not match the expected type.                                                             |
-| `UndefinedVariable`                   | User       | Variable name is not defined in the current lexical scope.                                                    |
-| `UndefinedType`                       | User       | Type name is not defined in scope.                                                                            |
-| `UndefinedFunction`                   | User       | Function name is not defined in scope.                                                                        |
-| `UndefinedField`                      | User       | Named field does not exist on the receiver type.                                                              |
-| `UndefinedMethod`                     | User       | Named method does not exist on the receiver type.                                                             |
-| `AmbiguousTraitMethod`                | User       | Trait-bounded method call matches multiple declaring traits without qualification.                            |
-| `AmbiguousType`                       | User       | Unqualified type name is exported by more than one imported module.                                           |
-| `E_BARE_VARIANT_EXPR`                 | User       | Bare enum variant in expression position; use `.Variant` or `Enum.Variant`.                                   |
-| `E_BARE_VARIANT_PATTERN`              | User       | Bare enum variant in pattern position; use `.Variant` or `Enum.Variant`.                                      |
-| `E_CONTEXT_VARIANT_NO_TYPE`           | User       | Leading-dot `.Variant` expression or pattern has no expected enum type.                                       |
-| `E_CONTEXT_VARIANT_AMBIGUOUS`         | User       | Leading-dot `.Variant` expected type resolves to multiple imported owners.                                    |
-| `E_IMPORT_BINDING_COLLISION`          | User       | Import declaration binds a name already claimed by another import in this file.                               |
-| `E_IMPORT_PRELUDE_COLLISION`          | User       | Explicit import attempts to shadow an always-in-scope prelude name.                                           |
-| `E_PRELUDE_DECL_COLLISION`            | User       | Source declaration attempts to shadow an always-in-scope prelude name.                                        |
-| `E_MALFORMED_STD_SOURCE`              | User       | Selected standard-library source lacks a declaration required by the prelude.                                 |
-| `E_MODULE_USED_AS_VALUE`              | User       | Module path appeared where a runtime value expression was required.                                           |
-| `E_TYPE_USED_AS_VALUE`                | User       | Type path appeared where a runtime value expression was required.                                             |
-| `E_PATH_MEMBER_NOT_FOUND`             | User       | Requested member does not exist on the resolved path root.                                                    |
-| `E_ASSOC_ITEM_AMBIGUOUS`              | User       | Qualified associated item resolves to more than one candidate.                                                |
-| `E_PATH_KIND_MISMATCH`                | User       | Resolved path member belongs to a different syntactic namespace than required.                                |
-| `InvalidSend`                         | User       | Non-`Send` value cannot cross an actor, task, or generator transfer boundary.                                 |
-| `InvalidOperation`                    | User       | Operation or construct is not supported for this type.                                                        |
-| `E_TIMER_TARGET`                      | User       | One-shot timer can target only the current actor.                                                             |
-| `E_TIMER_WAIT`                        | User       | Timer admission cannot wait for mailbox capacity.                                                             |
-| `E_STRING_INDEX_ASSIGN`               | User       | `string` values do not support scalar or range index assignment.                                              |
-| `E_CLOSURE_SHAPE_MISMATCH`            | User       | Distinct closures cannot share the required callable signature or capability shape.                           |
-| `E_BINARY_OPERAND_TYPES`              | User       | Binary operator received operand types without a valid overload.                                              |
-| `E_RANGE_BOUND_TYPES`                 | User       | Range bounds do not share a common integer type.                                                              |
-| `E_ACTOR_WAITS_ON_SELF`               | User       | Actor attempted to wait for its own terminal release.                                                         |
-| `E_SHUTDOWN_ARG`                      | User       | `shutdown` accepts only `within:` and `code:` named arguments, each at most once.                             |
-| `E_TEST_SIGNATURE`                    | User       | Selected `#[test]` function does not match the test entry contract.                                           |
-| `MissingActorSpawnArgument`           | User       | `spawn` omitted a required actor state field or `init` parameter.                                             |
-| `E_SPAWN_ARG_UNKNOWN`                 | User       | `spawn` named a key that is neither an actor field nor an `init` parameter.                                   |
-| `E_SPAWN_ARG_DUPLICATE`               | User       | `spawn` supplied the same key more than once.                                                                 |
-| `E_CONST_INITIALIZER`                 | User       | Module `const` initializer failed target-typed integer evaluation or range checks.                            |
-| `E_WIRE_OPTIONAL_REQUIRES_OPTION`     | User       | `#[wire]` field marked `optional` must have type `Option<T>`.                                                 |
-| `SupervisorUnknownChildActor`         | User       | Supervisor child type does not resolve to a declaration in scope.                                             |
-| `SupervisorChildNotSupervisable`      | User       | Supervisor child type is neither an actor nor a nested supervisor.                                            |
-| `SupervisorPoolCountMissing`          | User       | Supervisor `pool` child omits the required `count:` argument.                                                 |
-| `SupervisorPoolCountType`             | User       | Supervisor `pool` child `count:` expression is not an integer.                                                |
-| `SupervisorPoolCountNonPositive`      | User       | Supervisor `pool` child compile-time `count:` is zero or negative.                                            |
-| `SupervisorIntensityRestarts`         | User       | Supervisor `intensity:` restart budget is negative.                                                           |
-| `SupervisorIntensityWindow`           | User       | Supervisor `intensity:` window is zero-length or not a valid duration literal.                                |
-| `SupervisorBackoffType`               | User       | Supervisor restart `backoff:` value does not have the standard-library backoff policy type.                   |
-| `SupervisorTemporaryBackoff`          | User       | Supervisor `restart: temporary` child declares `backoff:`, which is never used.                               |
-| `SupervisorDuplicateChild`            | User       | Two supervisor children declare the same name.                                                                |
-| `SupervisorStrategyPoolMismatch`      | User       | Supervisor `pool` children are incompatible with the chosen restart strategy.                                 |
-| `SupervisorWiredToUnknownSibling`     | User       | Supervisor `wired_to` clause names a sibling child not declared in this supervisor.                           |
-| `SupervisorWiredToTypeMismatch`       | User       | Supervisor `wired_to` key does not match an init parameter or disagrees with the sibling actor type.          |
-| `SupervisorWiredCycle`                | User       | Supervisor `wired_to` sibling dependency graph contains a cycle.                                              |
-| `SupervisorStopNoneNamesNoValue`      | User       | Supervisor `stop: none` refers to a declaration that is not a value.                                          |
-| `ContextReaderOutsideHandler`         | User       | Execution-context reader was called outside an actor receive handler.                                         |
-| `E_ACTOR_METHOD_OUTSIDE`              | User       | Actor method was called outside its actor turn or from a callback that cannot read actor state.               |
-| `ArityMismatch`                       | User       | Call supplied the wrong number of arguments.                                                                  |
-| `BoundsNotSatisfied`                  | User       | Type argument does not satisfy the required trait bounds.                                                     |
-| `InferenceFailed`                     | User       | Type could not be inferred; add an explicit type annotation.                                                  |
-| `NonExhaustiveMatch`                  | User       | `match` expression does not cover all possible values.                                                        |
-| `DuplicateDefinition`                 | User       | Declaration name is defined more than once in this scope.                                                     |
-| `ReservedTypeName`                    | User       | Declaration reuses a compiler-reserved primitive or structural type name.                                     |
-| `MutabilityError`                     | User       | Attempted to mutate an immutable binding or place.                                                            |
-| `E_LOCAL_UNINITIALIZED`               | User       | Local binding was read before initialization.                                                                 |
-| `E_LOCAL_CONDITIONAL_INIT`            | User       | Local binding is initialized on only some control-flow paths before use.                                      |
-| `ReturnTypeMismatch`                  | User       | Returned value type does not match the enclosing function's return type.                                      |
-| `UseAfterMove`                        | User       | Owned value was used after being moved.                                                                       |
-| `UseAfterConsume`                     | User       | Linear value was used after being consumed.                                                                   |
-| `E_OWN_CONSUME_BORROWED`              | User       | Consuming operation requires ownership of a borrowed parameter or element.                                    |
-| `E_INTERCEPT_ESCAPE`                  | User       | Actor interceptor `Call` or `Outcome` token escaped its protocol.                                             |
-| `E_OWN_MUTATE_BORROWED`               | User       | Mutating a borrowed place requires an owned or mutable binding.                                               |
-| `E_OWN_PARTIAL_CONSUME`               | User       | Partial move out of an owned aggregate is refused when the parent cannot split ownership.                     |
-| `E_RESOURCE_CLOSE_MUST_CONSUME`       | User       | `#[resource]` or `#[opaque]` `close` method must take `consume self`.                                         |
-| `E_BOUNDARY_RESOURCE_MUST_CONSUME`    | User       | `#[resource]` or `#[linear]` value parameter on an `extern` fn or bodyless trait method must say `consume`.   |
-| `YieldOutsideGenerator`               | User       | `yield` appeared outside a generator body.                                                                    |
-| `E_GEN_RETURN_SPELLING`               | User       | `gen fn` return type spelled `Generator<Y, R>` instead of the yield type `Y`.                                 |
-| `E_RESULT_DROPPED`                    | User       | Statement-position `Result` error was discarded implicitly; handle it or bind `let _ =`.                      |
-| `E_ERROR_NO_CONVERSION`               | User       | Failure-edge error type cannot convert into the enclosing `fails` error type.                                 |
-| `E_NO_FAILURE_EDGE`                   | User       | `return error` or `?` appeared in a body without a declared `fails` clause.                                   |
-| `E_FROM_INVALID`                      | User       | `impl From<S> for T` violates failure-conversion rules (identity, `dyn` target, or bare type parameter).      |
-| `E_BLOCK_STATEMENT_VALUE`             | User       | Value-producing block expression was used as a statement without `let _ =` or parentheses.                    |
-| `ActorRefCycle`                       | User       | Actor declarations form a strong actor-handle reference cycle.                                                |
-| `StrongRcCycle`                       | User       | Type declaration can reach itself through strong `Rc<T>` storage.                                             |
-| `RecursiveValueType`                  | User       | Inline value type contains itself directly or indirectly, giving an infinite layout.                          |
-| `UnusedVariable`                      | User       | Declared binding is never read.                                                                               |
-| `UnusedMut`                           | User       | Mutable `var` binding is never reassigned.                                                                    |
-| `StyleSuggestion`                     | User       | Style warning suggesting a clearer idiomatic Hew construct.                                                   |
-| `UnusedImport`                        | User       | Imported module or symbol is never referenced.                                                                |
-| `RedundantIs`                         | User       | `is` check is statically known to be tautological.                                                            |
-| `UnreachableCode`                     | User       | Code following a diverging expression or statement is unreachable.                                            |
-| `Shadowing`                           | User       | Binding shadows an existing binding in an enclosing scope.                                                    |
-| `OrphanImpl`                          | User       | Trait `impl` violates the orphan rule: neither trait nor type is local.                                       |
-| `PlatformLimitation`                  | User       | Feature is unavailable or restricted on the selected compilation target.                                      |
-| `E_LIMIT_CLASS_RECURSION`             | User       | Type reaches itself at a growing instantiation, so no finite value class can be decided.                      |
-| `E_LIMIT_SPECIALIZATION`              | Limitation | Polymorphic recursion or generic instantiation exceeded the finite hop, instance, or type-complexity budget.  |
-| `MachineExhaustivenessError`          | User       | State machine transition table does not handle every `(state, event)` pair.                                   |
-| `UnresolvedImport`                    | User       | Import path could not be resolved to a module or symbol.                                                      |
-| `BorrowedParamReturn`                 | User       | Returning a borrowed `Rc<T>` parameter without cloning would alias ownership.                                 |
-| `ForkBorrowCapture`                   | User       | `fork` body attempted to capture a borrowed function parameter.                                               |
-| `BorrowTypeOutsideExternSignature`    | User       | Immutable foreign borrow view `&T` appeared outside an `extern` signature.                                    |
-| `OrPatternBindingMismatch`            | User       | Alternatives in an or-pattern do not bind the same set of variable names.                                     |
-| `UnsafeCollectionElement`             | User       | Collection element type is not admitted by the collection runtime contract.                                   |
-| `TaskNotNameable`                     | User       | `Task<T>` is compiler-internal and cannot be written in source.                                               |
-| `E_ACTOR_HANDLE_TYPE`                 | User       | Retired actor-handle wrapper (`LocalPid`, `Pid`, `LambdaPid`) used in type position; name the actor directly. |
-| `UnsafeOperationRequiresBlock`        | User       | Operation requires an enclosing `unsafe { ... }` block.                                                       |
-| `RawPointerOpNotLowered`              | User       | Raw-pointer operation inside `unsafe` is not lowered by this compiler.                                        |
-| `TraitNotObjectSafe`                  | User       | Trait violates object-safety rules for `dyn Trait` coercion.                                                  |
-| `MissingAssocTypeBinding`             | User       | `dyn Trait` object type omits a required associated-type binding.                                             |
-| `ClosureExplicitMoveRequired`         | User       | Closure capturing a non-`Copy` binding by value requires an explicit `move` closure.                          |
-| `RecursiveClosureUnsupported`         | User       | Closure attempted to capture its own binding recursively.                                                     |
-| `ClosureCapturesDuplexHandle`         | User       | Closure attempted to capture a lambda-actor handle across its environment.                                    |
-| `AssocTypeProjectionFailed`           | User       | Associated type could not be projected from the concrete trait implementation.                                |
-| `ExternRtSymbolUnclassified`          | User       | `extern "rt"` declaration names a runtime symbol outside the stable allowlist.                                |
-| `ConflictingExternDeclaration`        | User       | Two `extern` declarations bind the same C symbol with incompatible signatures.                                |
-| `EmptyGenerator`                      | User       | `gen { ... }` block contains no `yield` expression.                                                           |
-| `ClosureRecursive`                    | User       | Closure referenced its own `let` binding inside its body; use a named function.                               |
-| `SinkPayloadNotWire`                  | User       | `Sink<T>` or `Stream<T>` payload does not implement wire `Encode` and `Decode`.                               |
-| `UnsupportedPayloadSubpattern`        | User       | Variant payload subpattern uses a nested form not admitted in this position.                                  |
-| `InvalidRegexLiteral`                 | User       | `re"..."` literal contains an invalid regular expression.                                                     |
-| `RegexPatternNotString`               | User       | Regex pattern matched against a non-`string` scrutinee.                                                       |
-| `UnknownTraitBoundShape`              | User       | Trait bound uses unrecognized positional type arguments.                                                      |
-| `InvalidExternSymbolTemplate`         | User       | `#[extern_symbol("...")]` template failed grammar validation.                                                 |
-| `MissingActorTypeArgs`                | User       | Generic actor `spawn` omitted required explicit type arguments.                                               |
-| `AmbiguousActorReference`             | User       | Unqualified actor name matches actors exported by multiple imported modules.                                  |
-| `ActorTypeArgArityMismatch`           | User       | Generic actor `spawn` supplied the wrong number of type arguments.                                            |
-| `TraitImplSignatureMismatch`          | User       | Trait `impl` method signature disagrees with the trait declaration.                                           |
-| `UnknownTraitInImpl`                  | User       | `impl Trait for Type` names an unknown trait.                                                                 |
-| `TraitImplMissingMethods`             | User       | Trait `impl` omits one or more required trait methods.                                                        |
-| `TraitImplExtraMethods`               | User       | Trait `impl` declares methods not defined on the trait.                                                       |
-| `ConflictingTraitImpl`                | User       | Distinct `impl` blocks claim the same trait and receiver head.                                                |
-| `IntrinsicOutsideFloor`               | User       | `#[intrinsic("...")]` was declared outside an allowlisted standard-library module.                            |
-| `IntrinsicOnMethod`                   | User       | `#[intrinsic("...")]` is permitted only on top-level free functions, not methods.                             |
-| `E_INTRINSIC_SIGNATURE_MISMATCH`      | User       | `#[intrinsic("...")]` declaration signature disagrees with the runtime contract.                              |
-| `E_REFUTABLE_LET`                     | User       | Refutable pattern used in a `let` binding without `else`; use `if let`, `let ... else`, or `match`.           |
-| `E_LET_ELSE_FALLTHROUGH`              | User       | `let ... else { ... }` fallback block does not diverge on all paths.                                          |
-| `E_NAMED_ARG_UNKNOWN`                 | User       | Named call argument matches no parameter of the callee.                                                       |
-| `E_NAMED_ARG_DUPLICATE`               | User       | Call supplied the same parameter more than once.                                                              |
-| `E_NAMED_ARG_MISSING`                 | User       | Call using named arguments omitted a required parameter.                                                      |
-| `E_NAMED_ARG_UNNAMED_CALLEE`          | User       | Named argument passed to a positional callee whose parameters carry no names.                                 |
-| `E_IMPL_PARAM_NAME_MISMATCH`          | User       | Trait `impl` method renamed a parameter declared by the trait.                                                |
-| `OpaqueDirectConstruct`               | User       | Attempted to construct an `#[opaque]` handle directly with record syntax.                                     |
-| `OpaqueMessagePayload`                | User       | `#[opaque]` handle cannot appear in an actor message payload.                                                 |
-| `StreamAdapterNotSupported`           | User       | `Stream<T>` lazy adapter method is not supported in this compiler.                                            |
-| `VisibilityViolationPrivate`          | User       | Cross-module reference to a `private` item.                                                                   |
-| `VisibilityViolationPackage`          | User       | Cross-package reference to a `package`-visible item.                                                          |
-| `needless_range_loop`                 | User       | Range loop `for i in 0 .. xs.len()` only indexes `xs`; iterate `xs` directly.                                 |
-| `redundant_else_after_return`         | User       | `else` branch follows an `if` branch that unconditionally diverges.                                           |
-| `needless_match_to_if_let`            | User       | Two-arm `Option` match with an empty `.None` arm can be written with `if let`.                                |
-| `len_zero_comparison`                 | User       | Comparing `.len()` against `0` or `1` where `.is_empty()` is clearer.                                         |
-| `needless_bool`                       | User       | `if c { true } else { false }` (or inverted) can be simplified to `c` or `!c`.                                |
-| `clone_on_copy`                       | User       | `.clone()` called on a `Copy` type is redundant.                                                              |
-| `dead_code`                           | User       | Function is declared but never reached from any entry point.                                                  |
-| `must_use`                            | User       | Machine step report was discarded in statement position.                                                      |
-| `sleep_loop_blocks_mailbox`           | User       | Actor receive handler sleeps in a loop, blocking mailbox delivery until it returns.                           |
-| `semaphore_progress`                  | User       | Semaphore has an invalid constant capacity or cannot make progress.                                           |
-| `text_direction_codepoint_in_comment` | User       | Comment contains a Unicode bidirectional text-control code point.                                             |
-| `invisible_codepoint_in_comment`      | User       | Comment contains an invisible or default-ignorable Unicode code point.                                        |
-| `var_param_mutation_lost`             | User       | Mutation to a by-value `var` parameter is never read afterwards.                                              |
-| `fork_outlives_timed_select`          | User       | Forked task awaited only in a timed `select` continues running after timeout.                                 |
+| Code                                  | Channel    | Meaning                                                                                                                |
+| ------------------------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `Mismatch`                            | User       | Expression type does not match the expected type.                                                                      |
+| `UndefinedVariable`                   | User       | Variable name is not defined in the current lexical scope.                                                             |
+| `UndefinedType`                       | User       | Type name is not defined in scope.                                                                                     |
+| `UndefinedFunction`                   | User       | Function name is not defined in scope.                                                                                 |
+| `UndefinedField`                      | User       | Named field does not exist on the receiver type.                                                                       |
+| `UndefinedMethod`                     | User       | Named method does not exist on the receiver type.                                                                      |
+| `AmbiguousTraitMethod`                | User       | Trait-bounded method call matches multiple declaring traits without qualification.                                     |
+| `AmbiguousType`                       | User       | Unqualified type name is exported by more than one imported module.                                                    |
+| `E_BARE_VARIANT_EXPR`                 | User       | Bare enum variant in expression position; use `.Variant` or `Enum.Variant`.                                            |
+| `E_BARE_VARIANT_PATTERN`              | User       | Bare enum variant in pattern position; use `.Variant` or `Enum.Variant`.                                               |
+| `E_CONTEXT_VARIANT_NO_TYPE`           | User       | Leading-dot `.Variant` expression or pattern has no expected enum type.                                                |
+| `E_CONTEXT_VARIANT_AMBIGUOUS`         | User       | Leading-dot `.Variant` expected type resolves to multiple imported owners.                                             |
+| `E_IMPORT_BINDING_COLLISION`          | User       | Import declaration binds a name already claimed by another import in this file.                                        |
+| `E_IMPORT_PRELUDE_COLLISION`          | User       | Explicit import attempts to shadow an always-in-scope prelude name.                                                    |
+| `E_PRELUDE_DECL_COLLISION`            | User       | Source declaration attempts to shadow an always-in-scope prelude name.                                                 |
+| `E_MALFORMED_STD_SOURCE`              | User       | Selected standard-library source lacks a declaration required by the prelude.                                          |
+| `E_MODULE_USED_AS_VALUE`              | User       | Module path appeared where a runtime value expression was required.                                                    |
+| `E_TYPE_USED_AS_VALUE`                | User       | Type path appeared where a runtime value expression was required.                                                      |
+| `E_PATH_MEMBER_NOT_FOUND`             | User       | Requested member does not exist on the resolved path root.                                                             |
+| `E_ASSOC_ITEM_AMBIGUOUS`              | User       | Qualified associated item resolves to more than one candidate.                                                         |
+| `E_PATH_KIND_MISMATCH`                | User       | Resolved path member belongs to a different syntactic namespace than required.                                         |
+| `InvalidSend`                         | User       | Non-`Send` value cannot cross an actor, task, or generator transfer boundary.                                          |
+| `InvalidOperation`                    | User       | Operation or construct is not supported for this type.                                                                 |
+| `E_TIMER_TARGET`                      | User       | One-shot timer can target only the current actor.                                                                      |
+| `E_TIMER_WAIT`                        | User       | Timer admission cannot wait for mailbox capacity.                                                                      |
+| `E_STRING_INDEX_ASSIGN`               | User       | `string` values do not support scalar or range index assignment.                                                       |
+| `E_CLOSURE_SHAPE_MISMATCH`            | User       | Distinct closures cannot share the required callable signature or capability shape.                                    |
+| `E_BINARY_OPERAND_TYPES`              | User       | Binary operator received operand types without a valid overload.                                                       |
+| `E_RANGE_BOUND_TYPES`                 | User       | Range bounds do not share a common integer type.                                                                       |
+| `E_ACTOR_WAITS_ON_SELF`               | User       | Actor attempted to wait for its own terminal release.                                                                  |
+| `E_SHUTDOWN_ARG`                      | User       | `shutdown` accepts only `within:` and `code:` named arguments, each at most once.                                      |
+| `E_TEST_SIGNATURE`                    | User       | Selected `#[test]` function does not match the test entry contract.                                                    |
+| `MissingActorSpawnArgument`           | User       | `spawn` omitted a required actor state field or `init` parameter.                                                      |
+| `E_SPAWN_ARG_UNKNOWN`                 | User       | `spawn` named a key that is neither an actor field nor an `init` parameter.                                            |
+| `E_SPAWN_ARG_DUPLICATE`               | User       | `spawn` supplied the same key more than once.                                                                          |
+| `E_CONST_INITIALIZER`                 | User       | Module `const` initializer uses an unsupported expression, forms a dependency cycle, or fails compile-time evaluation. |
+| `E_WIRE_OPTIONAL_REQUIRES_OPTION`     | User       | `#[wire]` field marked `optional` must have type `Option<T>`.                                                          |
+| `SupervisorUnknownChildActor`         | User       | Supervisor child type does not resolve to a declaration in scope.                                                      |
+| `SupervisorChildNotSupervisable`      | User       | Supervisor child type is neither an actor nor a nested supervisor.                                                     |
+| `SupervisorPoolCountMissing`          | User       | Supervisor `pool` child omits the required `count:` argument.                                                          |
+| `SupervisorPoolCountType`             | User       | Supervisor `pool` child `count:` expression is not an integer.                                                         |
+| `SupervisorPoolCountNonPositive`      | User       | Supervisor `pool` child compile-time `count:` is zero or negative.                                                     |
+| `SupervisorIntensityRestarts`         | User       | Supervisor `intensity:` restart budget is negative or out of range.                                                    |
+| `SupervisorIntensityWindow`           | User       | Supervisor `intensity:` window must be a positive whole number of seconds in the `u32` range.                          |
+| `SupervisorSelfSupervision`           | User       | A supervisor declares itself as a child.                                                                               |
+| `SupervisorCycle`                     | User       | The supervisor child graph contains a cycle.                                                                           |
+| `SupervisorPoolOfSupervisors`         | User       | Supervisor `pool` child names a supervisor instead of an actor.                                                        |
+| `SupervisorBackoffType`               | User       | Supervisor restart `backoff:` value does not have the standard-library backoff policy type.                            |
+| `SupervisorTemporaryBackoff`          | User       | Supervisor `restart: temporary` child declares `backoff:`, which is never used.                                        |
+| `SupervisorDuplicateChild`            | User       | Two supervisor children declare the same name.                                                                         |
+| `SupervisorStrategyPoolMismatch`      | User       | Supervisor `pool` children are incompatible with the chosen restart strategy.                                          |
+| `SupervisorWiredToUnknownSibling`     | User       | Supervisor `wired_to` clause names a sibling child not declared in this supervisor.                                    |
+| `SupervisorWiredToTypeMismatch`       | User       | Supervisor `wired_to` key does not match an init parameter or disagrees with the sibling actor type.                   |
+| `SupervisorWiredCycle`                | User       | Supervisor `wired_to` sibling dependency graph contains a cycle.                                                       |
+| `SupervisorStopNoneNamesNoValue`      | User       | Supervisor `stop: none` refers to a declaration that is not a value.                                                   |
+| `ContextReaderOutsideHandler`         | User       | Execution-context reader was called outside an actor receive handler.                                                  |
+| `E_ACTOR_METHOD_OUTSIDE`              | User       | Actor method was called outside its actor turn or from a callback that cannot read actor state.                        |
+| `ArityMismatch`                       | User       | Call supplied the wrong number of arguments.                                                                           |
+| `BoundsNotSatisfied`                  | User       | Type argument does not satisfy the required trait bounds.                                                              |
+| `InferenceFailed`                     | User       | Type could not be inferred; add an explicit type annotation.                                                           |
+| `NonExhaustiveMatch`                  | User       | `match` expression does not cover all possible values.                                                                 |
+| `DuplicateDefinition`                 | User       | Declaration name is defined more than once in this scope.                                                              |
+| `ReservedTypeName`                    | User       | Declaration reuses a compiler-reserved primitive or structural type name.                                              |
+| `MutabilityError`                     | User       | Attempted to mutate an immutable binding or place.                                                                     |
+| `E_LOCAL_UNINITIALIZED`               | User       | Local binding was read before initialization.                                                                          |
+| `E_LOCAL_CONDITIONAL_INIT`            | User       | Local binding is initialized on only some control-flow paths before use.                                               |
+| `ReturnTypeMismatch`                  | User       | Returned value type does not match the enclosing function's return type.                                               |
+| `UseAfterMove`                        | User       | Owned value was used after being moved.                                                                                |
+| `UseAfterConsume`                     | User       | Linear value was used after being consumed.                                                                            |
+| `E_OWN_CONSUME_BORROWED`              | User       | Consuming operation requires ownership of a borrowed parameter or element.                                             |
+| `E_INTERCEPT_ESCAPE`                  | User       | Actor interceptor `Call` or `Outcome` token escaped its protocol.                                                      |
+| `E_OWN_MUTATE_BORROWED`               | User       | Mutating a borrowed place requires an owned or mutable binding.                                                        |
+| `E_OWN_PARTIAL_CONSUME`               | User       | Partial move out of an owned aggregate is refused when the parent cannot split ownership.                              |
+| `E_RESOURCE_CLOSE_MUST_CONSUME`       | User       | `#[resource]` or `#[opaque]` `close` method must take `consume self`.                                                  |
+| `E_RESOURCE_MISSING_CLOSE`            | User       | `#[resource]` type has no inherent `close` method.                                                                     |
+| `E_RESOURCE_CLOSE_MUST_RETURN_UNIT`   | User       | `#[resource]` type's inherent `close` method declares a non-unit return type.                                          |
+| `E_RESOURCE_GENERIC_UNSUPPORTED`      | User       | Generic `#[opaque]` type declares `#[resource]` or `#[linear]` without a per-instance release ABI.                     |
+| `E_LINEAR_NO_CONSUMING_METHODS`       | User       | `#[linear]` type has no inherent `consume self` method.                                                                |
+| `E_BOUNDARY_RESOURCE_MUST_CONSUME`    | User       | `#[resource]` or `#[linear]` value parameter on an `extern` fn or bodyless trait method must say `consume`.            |
+| `YieldOutsideGenerator`               | User       | `yield` appeared outside a generator body.                                                                             |
+| `E_GEN_RETURN_SPELLING`               | User       | `gen fn` return type spelled `Generator<Y, R>` instead of the yield type `Y`.                                          |
+| `E_RESULT_DROPPED`                    | User       | Statement-position `Result` error was discarded implicitly; handle it or bind `let _ =`.                               |
+| `E_ERROR_NO_CONVERSION`               | User       | Failure-edge error type cannot convert into the enclosing `fails` error type.                                          |
+| `E_NO_FAILURE_EDGE`                   | User       | `return error` or `?` appeared in a body without a declared `fails` clause.                                            |
+| `E_FROM_INVALID`                      | User       | `impl From<S> for T` violates failure-conversion rules (identity, `dyn` target, or bare type parameter).               |
+| `E_BLOCK_STATEMENT_VALUE`             | User       | Value-producing block expression was used as a statement without `let _ =` or parentheses.                             |
+| `ActorRefCycle`                       | User       | Actor declarations form a strong actor-handle reference cycle.                                                         |
+| `StrongRcCycle`                       | User       | Type declaration can reach itself through strong `Rc<T>` storage.                                                      |
+| `RecursiveValueType`                  | User       | Inline value type contains itself directly or indirectly, giving an infinite layout.                                   |
+| `UnusedVariable`                      | User       | Declared binding is never read.                                                                                        |
+| `UnusedMut`                           | User       | Mutable `var` binding is never reassigned.                                                                             |
+| `StyleSuggestion`                     | User       | Style warning suggesting a clearer idiomatic Hew construct.                                                            |
+| `UnusedImport`                        | User       | Imported module or symbol is never referenced.                                                                         |
+| `RedundantIs`                         | User       | `is` check is statically known to be tautological.                                                                     |
+| `UnreachableCode`                     | User       | Code following a diverging expression or statement is unreachable.                                                     |
+| `Shadowing`                           | User       | Binding shadows an existing binding in an enclosing scope.                                                             |
+| `OrphanImpl`                          | User       | Trait `impl` violates the orphan rule: neither trait nor type is local.                                                |
+| `PlatformLimitation`                  | User       | Feature is unavailable or restricted on the selected compilation target.                                               |
+| `E_LIMIT_CLASS_RECURSION`             | User       | Type reaches itself at a growing instantiation, so no finite value class can be decided.                               |
+| `E_LIMIT_SPECIALIZATION`              | Limitation | Polymorphic recursion or generic instantiation exceeded the finite hop, instance, or type-complexity budget.           |
+| `MachineExhaustivenessError`          | User       | State machine transition table does not handle every `(state, event)` pair.                                            |
+| `UnresolvedImport`                    | User       | Import path could not be resolved to a module or symbol.                                                               |
+| `BorrowedParamReturn`                 | User       | Returning a borrowed `Rc<T>` parameter without cloning would alias ownership.                                          |
+| `ForkBorrowCapture`                   | User       | `fork` body attempted to capture a borrowed function parameter.                                                        |
+| `BorrowTypeOutsideExternSignature`    | User       | Immutable foreign borrow view `&T` appeared outside an `extern` signature.                                             |
+| `OrPatternBindingMismatch`            | User       | Alternatives in an or-pattern do not bind the same set of variable names.                                              |
+| `UnsafeCollectionElement`             | User       | Collection element type is not admitted by the collection runtime contract.                                            |
+| `TaskNotNameable`                     | User       | `Task<T>` is compiler-internal and cannot be written in source.                                                        |
+| `E_ACTOR_HANDLE_TYPE`                 | User       | Retired actor-handle wrapper (`LocalPid`, `Pid`, `LambdaPid`) used in type position; name the actor directly.          |
+| `UnsafeOperationRequiresBlock`        | User       | Operation requires an enclosing `unsafe { ... }` block.                                                                |
+| `RawPointerOpNotLowered`              | User       | Raw-pointer operation inside `unsafe` is not lowered by this compiler.                                                 |
+| `TraitNotObjectSafe`                  | User       | Trait violates object-safety rules for `dyn Trait` coercion.                                                           |
+| `MissingAssocTypeBinding`             | User       | `dyn Trait` object type omits a required associated-type binding.                                                      |
+| `ClosureExplicitMoveRequired`         | User       | Closure capturing a non-`Copy` binding by value requires an explicit `move` closure.                                   |
+| `RecursiveClosureUnsupported`         | User       | Closure attempted to capture its own binding recursively.                                                              |
+| `ClosureCapturesDuplexHandle`         | User       | Closure attempted to capture a lambda-actor handle across its environment.                                             |
+| `AssocTypeProjectionFailed`           | User       | Associated type could not be projected from the concrete trait implementation.                                         |
+| `ExternRtSymbolUnclassified`          | User       | `extern "rt"` declaration names a runtime symbol outside the stable allowlist.                                         |
+| `ConflictingExternDeclaration`        | User       | Two `extern` declarations bind the same C symbol with incompatible signatures.                                         |
+| `EmptyGenerator`                      | User       | `gen { ... }` block contains no `yield` expression.                                                                    |
+| `ClosureRecursive`                    | User       | Closure referenced its own `let` binding inside its body; use a named function.                                        |
+| `SinkPayloadNotWire`                  | User       | `Sink<T>` or `Stream<T>` payload does not implement wire `Encode` and `Decode`.                                        |
+| `UnsupportedPayloadSubpattern`        | User       | Variant payload subpattern uses a nested form not admitted in this position.                                           |
+| `InvalidRegexLiteral`                 | User       | `re"..."` literal contains an invalid regular expression.                                                              |
+| `RegexPatternNotString`               | User       | Regex pattern matched against a non-`string` scrutinee.                                                                |
+| `UnknownTraitBoundShape`              | User       | Trait bound uses unrecognized positional type arguments.                                                               |
+| `InvalidExternSymbolTemplate`         | User       | `#[extern_symbol("...")]` template failed grammar validation.                                                          |
+| `MissingActorTypeArgs`                | User       | Generic actor `spawn` omitted required explicit type arguments.                                                        |
+| `AmbiguousActorReference`             | User       | Unqualified actor name matches actors exported by multiple imported modules.                                           |
+| `ActorTypeArgArityMismatch`           | User       | Generic actor `spawn` supplied the wrong number of type arguments.                                                     |
+| `TraitImplSignatureMismatch`          | User       | Trait `impl` method signature disagrees with the trait declaration.                                                    |
+| `UnknownTraitInImpl`                  | User       | `impl Trait for Type` names an unknown trait.                                                                          |
+| `TraitImplMissingMethods`             | User       | Trait `impl` omits one or more required trait methods.                                                                 |
+| `TraitImplExtraMethods`               | User       | Trait `impl` declares methods not defined on the trait.                                                                |
+| `ConflictingTraitImpl`                | User       | Distinct `impl` blocks claim the same trait and receiver head.                                                         |
+| `IntrinsicOutsideFloor`               | User       | `#[intrinsic("...")]` was declared outside an allowlisted standard-library module.                                     |
+| `IntrinsicOnMethod`                   | User       | `#[intrinsic("...")]` is permitted only on top-level free functions, not methods.                                      |
+| `E_INTRINSIC_SIGNATURE_MISMATCH`      | User       | `#[intrinsic("...")]` declaration signature disagrees with the runtime contract.                                       |
+| `E_REFUTABLE_LET`                     | User       | Refutable pattern used in a `let` binding without `else`; use `if let`, `let ... else`, or `match`.                    |
+| `E_LET_ELSE_FALLTHROUGH`              | User       | `let ... else { ... }` fallback block does not diverge on all paths.                                                   |
+| `E_NAMED_ARG_UNKNOWN`                 | User       | Named call argument matches no parameter of the callee.                                                                |
+| `E_NAMED_ARG_DUPLICATE`               | User       | Call supplied the same parameter more than once.                                                                       |
+| `E_NAMED_ARG_MISSING`                 | User       | Call using named arguments omitted a required parameter.                                                               |
+| `E_NAMED_ARG_UNNAMED_CALLEE`          | User       | Named argument passed to a positional callee whose parameters carry no names.                                          |
+| `E_IMPL_PARAM_NAME_MISMATCH`          | User       | Trait `impl` method renamed a parameter declared by the trait.                                                         |
+| `OpaqueDirectConstruct`               | User       | Attempted to construct an `#[opaque]` handle directly with record syntax.                                              |
+| `OpaqueMessagePayload`                | User       | `#[opaque]` handle cannot appear in an actor message payload.                                                          |
+| `StreamAdapterNotSupported`           | User       | `Stream<T>` lazy adapter method is not supported in this compiler.                                                     |
+| `VisibilityViolationPrivate`          | User       | Cross-module reference to a `private` item.                                                                            |
+| `VisibilityViolationPackage`          | User       | Cross-package reference to a `package`-visible item.                                                                   |
+| `needless_range_loop`                 | User       | Range loop `for i in 0 .. xs.len()` only indexes `xs`; iterate `xs` directly.                                          |
+| `redundant_else_after_return`         | User       | `else` branch follows an `if` branch that unconditionally diverges.                                                    |
+| `needless_match_to_if_let`            | User       | Two-arm `Option` match with an empty `.None` arm can be written with `if let`.                                         |
+| `len_zero_comparison`                 | User       | Comparing `.len()` against `0` or `1` where `.is_empty()` is clearer.                                                  |
+| `needless_bool`                       | User       | `if c { true } else { false }` (or inverted) can be simplified to `c` or `!c`.                                         |
+| `clone_on_copy`                       | User       | `.clone()` called on a `Copy` type is redundant.                                                                       |
+| `dead_code`                           | User       | Function is declared but never reached from any entry point.                                                           |
+| `must_use`                            | User       | Machine step report was discarded in statement position.                                                               |
+| `sleep_loop_blocks_mailbox`           | User       | Actor receive handler sleeps in a loop, blocking mailbox delivery until it returns.                                    |
+| `semaphore_progress`                  | User       | Semaphore has an invalid constant capacity or cannot make progress.                                                    |
+| `text_direction_codepoint_in_comment` | User       | Comment contains a Unicode bidirectional text-control code point.                                                      |
+| `invisible_codepoint_in_comment`      | User       | Comment contains an invisible or default-ignorable Unicode code point.                                                 |
+| `var_param_mutation_lost`             | User       | Mutation to a by-value `var` parameter is never read afterwards.                                                       |
+| `fork_outlives_timed_select`          | User       | Forked task awaited only in a timed `select` continues running after timeout.                                          |
 
 ## Parser diagnostic codes
 

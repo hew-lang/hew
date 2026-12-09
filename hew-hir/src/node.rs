@@ -696,10 +696,12 @@ pub struct HirSupervisorDecl {
     /// bootstrap body / init thunk can read config-derived init args.
     pub params: Vec<HirBinding>,
     pub strategy: Option<HirSupervisorStrategy>,
-    pub max_restarts: Option<i64>,
-    /// Window duration as a raw string from the parser (e.g. `"60s"`).
-    /// Parsed to a concrete `Duration` in S-C when wiring is lowered.
-    pub window: Option<String>,
+    /// Checked maximum restart count within `window_secs`, owned and defaulted
+    /// (`10 within 5s`) by the checker.
+    pub max_restarts: u32,
+    /// Checked restart window length in whole seconds (`u32`, `>= 1`), parsed
+    /// once by the checker.
+    pub window_secs: u32,
     /// Checked policy expression, evaluated once against construction config.
     pub backoff: Option<Box<HirExpr>>,
     pub children: Vec<HirSupervisorChild>,

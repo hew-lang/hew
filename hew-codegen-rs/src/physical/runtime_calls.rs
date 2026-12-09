@@ -946,8 +946,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     )
                     .llvm_ctx("normalize the regex match result")?;
                 let dest = required_result()?;
-                let bool_ty =
-                    llvm_type(self.ctx, &self.storage(dest)?.layout.repr)?.into_int_type();
+                let bool_ty = llvm_type(self.ctx, &self.slot_layout(dest)?.repr)?.into_int_type();
                 let truth = self
                     .builder
                     .build_int_z_extend(truth, bool_ty, "regex.match.bool")
@@ -1067,7 +1066,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 let result = required_result()?;
                 // The allocator returns the data pointer, not the source bytes
                 // triple. Initialize its offset and length before publishing it.
-                let empty = llvm_type(self.ctx, &self.storage(result)?.layout.repr)?
+                let empty = llvm_type(self.ctx, &self.slot_layout(result)?.repr)?
                     .into_struct_type()
                     .const_zero();
                 let bytes = self
@@ -2027,7 +2026,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         // Bool storage is `i8`, not LLVM's native `i1`; widen every predicate
         // result before storing it (matching e.g. `bytes.is_empty`'s
         // `build_int_z_extend` above).
-        let bool_ty = llvm_type(self.ctx, &self.storage(result)?.layout.repr)?.into_int_type();
+        let bool_ty = llvm_type(self.ctx, &self.slot_layout(result)?.repr)?.into_int_type();
         let value: BasicValueEnum<'ctx> = match op {
             FloatMethodOp::ToBits => self
                 .builder

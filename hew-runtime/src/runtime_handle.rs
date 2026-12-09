@@ -580,10 +580,7 @@ pub unsafe extern "C" fn hew_runtime_id_of(handle: *mut HewRuntime) -> u64 {
     // the installed runtime (falling back to DEFAULT before init). A later
     // milestone gives handles distinct ids carried on the handle itself.
     crate::runtime::rt_default()
-        .map_or(
-            crate::runtime_id::RuntimeId::DEFAULT,
-            crate::runtime::RuntimeInner::runtime_id,
-        )
+        .map_or(crate::runtime_id::RuntimeId::DEFAULT, |rt| rt.runtime_id())
         .as_u64()
 }
 

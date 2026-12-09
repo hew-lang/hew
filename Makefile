@@ -901,8 +901,8 @@ sandbox-fixtures-check: $(XTASK_PREREQ)
 
 # Regenerate fixture bytecode and its golden trace by running the VM. Goldens
 # are never hand-edited; a review reads the trace family sequence and the final
-# state. Needs the built VM package, unlike the node-free check above.
-sandbox-fixtures-record: sandbox-vm-deps $(XTASK_PREREQ)
+# state. The recorder runs bridged calls with the browser WebAssembly package.
+sandbox-fixtures-record: sandbox-vm-deps $(XTASK_PREREQ) $(if $(strip $(HEW_WASM_MODULE)),,wasm)
 	npm --prefix hew-sandbox-vm run build
 	$(XTASK) sandbox-fixtures --record
 
@@ -2043,6 +2043,11 @@ cabi-surface: $(XTASK_PREREQ)
 LINT_GATES += failure-kinds-check
 failure-kinds-check:
 	$(PYTHON) scripts/gen-failure-kinds.py --check
+
+.PHONY: hash-policy-check
+LINT_GATES += hash-policy-check
+hash-policy-check:
+	$(PYTHON) scripts/gen-hash-policy.py --check
 
 LINT_GATES += cabi-surface-check
 cabi-surface-check: $(XTASK_PREREQ)

@@ -1789,6 +1789,28 @@ fn link_remote_non_crashlinked_policy_no_crash() {
     );
 }
 
+#[test]
+fn link_remote_crash_kind_parity() {
+    let stdout = run_link_cascade_scenario(
+        "link_remote_crash_kind_parity",
+        1,
+        StderrExpectation::Ignore,
+    );
+    for expected in [
+        "PARITY local_div kind=0 trap=1",
+        "PARITY remote_div kind=0 trap=1",
+        "PARITY local_heap kind=1 trap=2",
+        "PARITY remote_heap kind=1 trap=2",
+        "PASS link_remote_crash_kind_parity",
+    ] {
+        assert!(
+            stdout.contains(expected),
+            "missing `{expected}` in two-process CrashKind parity stdout:\n{stdout}"
+        );
+    }
+    assert!(!stdout.contains("FAIL "), "{stdout}");
+}
+
 /// A directly crashed local `Linker` uses the same native unwind diagnostic
 /// funnel as a link EXIT, so the remote-link assertion cannot hide a path that
 /// only reports cascaded faults.

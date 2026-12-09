@@ -25,3 +25,7 @@ fn main() {
     let handles: HashMap<Key<Handle>, i64> = HashMap.new();
     println(f"{handles.len()}");
 }
+
+impl Handle {
+    fn close(consume self) {}
+}

@@ -30,9 +30,11 @@ pub(crate) fn current_runtime_id() -> Option<RuntimeId> {
     imp::executor::current_runtime_id()
 }
 
+pub(crate) type RuntimeSubRef<T> = imp::executor::RuntimeSubRef<T>;
+
 /// Resolve the installed runtime's local-handle authority, if present.
 #[inline]
-pub(crate) fn current_handles() -> Option<&'static LocalHandles> {
+pub(crate) fn current_handles() -> Option<RuntimeSubRef<LocalHandles>> {
     imp::executor::current_handles()
 }
 
@@ -53,28 +55,28 @@ pub(crate) unsafe fn with_actor_runtime_handles<R>(
 /// Resolve the active runtime's monitor table, panicking on native targets if
 /// no runtime is installed.
 #[inline]
-pub(crate) fn current_monitors() -> &'static MonitorState {
+pub(crate) fn current_monitors() -> RuntimeSubRef<MonitorState> {
     imp::executor::current_monitors()
 }
 
 /// Resolve the active runtime's monitor table, returning `None` when no native
 /// runtime is installed.
 #[inline]
-pub(crate) fn current_monitors_opt() -> Option<&'static MonitorState> {
+pub(crate) fn current_monitors_opt() -> Option<RuntimeSubRef<MonitorState>> {
     imp::executor::current_monitors_opt()
 }
 
 /// Resolve the active runtime's metric state, panicking on native targets if no
 /// runtime is installed.
 #[inline]
-pub(crate) fn current_metrics() -> &'static MetricsState {
+pub(crate) fn current_metrics() -> RuntimeSubRef<MetricsState> {
     imp::executor::current_metrics()
 }
 
 /// Resolve the active runtime's metric state, returning `None` when no native
 /// runtime is installed.
 #[inline]
-pub(crate) fn current_metrics_opt() -> Option<&'static MetricsState> {
+pub(crate) fn current_metrics_opt() -> Option<RuntimeSubRef<MetricsState>> {
     imp::executor::current_metrics_opt()
 }
 
@@ -274,14 +276,14 @@ pub(crate) fn init_root_crash_handling() {
 
 /// Resolve the active runtime's live-actor registry, panicking if none is installed.
 #[inline]
-pub(crate) fn current_live_actors() -> &'static crate::lifetime::live_actors::LiveActors {
+pub(crate) fn current_live_actors() -> RuntimeSubRef<crate::lifetime::live_actors::LiveActors> {
     imp::executor::current_live_actors()
 }
 
 /// Resolve the active runtime's live-actor registry when installed.
 #[inline]
-pub(crate) fn current_live_actors_opt() -> Option<&'static crate::lifetime::live_actors::LiveActors>
-{
+pub(crate) fn current_live_actors_opt(
+) -> Option<RuntimeSubRef<crate::lifetime::live_actors::LiveActors>> {
     imp::executor::current_live_actors_opt()
 }
 

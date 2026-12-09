@@ -30,6 +30,7 @@ pub mod lowering_facts;
 pub mod mangle;
 pub mod method_resolution;
 pub mod module_registry;
+pub mod pointer_width;
 pub mod range_value;
 pub mod resolved_ty;
 pub mod runtime_call;
@@ -85,10 +86,10 @@ pub use check::{
     PayloadBinding, PayloadLiteralPattern, PayloadVariantPattern, PlanField, PlanSub, PoolAccessor,
     PoolAccessorKind, RcIntrinsicOp, ReceiverUpdate, ResolvedCall, ResolvedTraitDefault,
     ResultReturnKind, RuntimeAbi, ScrutineeRead, SlotEffect, SpanKey, StructuralWitness,
-    TestEntryPlan, TraitObjectLayout, TryConversionKind, TryWidthCastLowering, TyPattern,
-    TypeAliasDef, TypeCheckOutput, UserComparisonDispatch, VariantConstructorField,
-    VariantConstructorPlan, VariantConstructorValue, VariantDef, VariantMatch, VecHigherOrderOp,
-    VecMethod, WidthCastKind, WidthCastLowering,
+    SupervisorRestartBudget, TestEntryPlan, TraitObjectLayout, TryConversionKind,
+    TryWidthCastLowering, TyPattern, TypeAliasDef, TypeCheckOutput, UserComparisonDispatch,
+    VariantConstructorField, VariantConstructorPlan, VariantConstructorValue, VariantDef,
+    VariantMatch, VecHigherOrderOp, VecMethod, WidthCastKind, WidthCastLowering,
 };
 pub use check::{walk_block, walk_expr, NodeVisitor};
 pub use def_table::{
@@ -108,6 +109,7 @@ pub use lowering_facts::{
     DropKind, HashSetAbi, HashSetElementType, LoweringFact, LoweringFactError, LoweringKind,
 };
 pub use mangle::mangle_resolved_ty;
+pub use pointer_width::PointerWidth;
 pub use resolved_ty::{
     substitute_type_params, BoundaryError, NominalInstance, ReceiverInstance, ResolvedTraitBound,
     ResolvedTy,

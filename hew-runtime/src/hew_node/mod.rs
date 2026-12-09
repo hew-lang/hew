@@ -384,12 +384,12 @@ fn with_known_nodes_opt<R>(f: impl FnOnce(&mut Vec<KnownNodePtr>) -> R) -> Optio
 }
 
 /// The current runtime's reply routing table.
-fn reply_table() -> &'static ReplyRoutingTable {
-    &crate::runtime::rt_current().node.reply_table
+fn reply_table() -> crate::runtime::RuntimeSubRef<ReplyRoutingTable> {
+    crate::runtime::rt_current().project(|r| r.node.reply_table.as_ref())
 }
 
-fn reply_table_opt() -> Option<&'static ReplyRoutingTable> {
-    crate::runtime::rt_current_opt().map(|rt| rt.node.reply_table.as_ref())
+fn reply_table_opt() -> Option<crate::runtime::RuntimeSubRef<ReplyRoutingTable>> {
+    crate::runtime::rt_current_opt().map(|rt| rt.project(|r| r.node.reply_table.as_ref()))
 }
 
 /// Quarantine a peer at the incarnation it was declared DEAD at.

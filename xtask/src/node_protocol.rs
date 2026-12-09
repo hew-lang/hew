@@ -12,6 +12,7 @@ const ROOTS: &[&str] = &[
     "ServiceOffer",
     "ServiceRetract",
     "MonitorDown",
+    "MonitorDownWithFault",
     "RegistryGossip",
     "SwimControl",
     "ClusterEnrollment",

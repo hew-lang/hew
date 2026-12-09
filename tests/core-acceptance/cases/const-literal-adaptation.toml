@@ -1,0 +1,11 @@
+[[case]]
+id = "const-literal-adaptation"
+intent = "A default-width module constant initialized by a numeric literal adapts to a narrower fitting numeric use."
+source = "cases/const-literal-adaptation.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "3\n"
+exit = 0

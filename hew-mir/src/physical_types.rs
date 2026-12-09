@@ -225,6 +225,23 @@ impl PhysicalTarget {
         self.layouts.get(&TypeInstanceKey(ty.clone()))
     }
 
+    /// The one layout row for `ty`, failing closed when the target never
+    /// realized it. Storage, parameters and dispatch tables name their
+    /// layout by type and resolve it here instead of carrying a copy.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the target has no concrete layout for `ty`.
+    pub fn row(&self, ty: &ResolvedTy) -> Result<&PhysicalLayout, PhysicalError> {
+        self.layout(ty).ok_or_else(|| {
+            PhysicalError::new(format!(
+                "target `{}` has no concrete layout for `{}`",
+                self.triple,
+                ty.user_facing()
+            ))
+        })
+    }
+
     /// Register the target-measured initialization mask and capture storage.
     pub fn insert_environment_layout(&mut self, ty: ResolvedTy, layout: PhysicalLayout) {
         self.environment_layouts.insert(TypeInstanceKey(ty), layout);
@@ -292,7 +309,6 @@ impl StorageOrigin {
 pub struct PhysicalStorage {
     pub id: StorageId,
     pub ty: ResolvedTy,
-    pub layout: PhysicalLayout,
     pub own: OwnKind,
     pub origin: StorageOrigin,
     /// Immediate SIR loan dependency, mapped to concrete storage. This is
@@ -303,7 +319,6 @@ pub struct PhysicalStorage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PhysicalParam {
     pub ty: ResolvedTy,
-    pub layout: PhysicalLayout,
     pub passing: hew_sir::SemParamPassing,
     pub carrier: ParamCarrier,
 }
@@ -325,8 +340,10 @@ pub struct PhysicalCallable {
     pub symbol: String,
     pub params: Vec<PhysicalParam>,
     pub return_ty: ResolvedTy,
-    pub return_layout: Option<PhysicalLayout>,
     /// Ownership recipe for a result retained by an invocation adapter.
+    /// Presence also marks that the private ABI carries a `result_out` slot:
+    /// every non-`Never`, non-`Unit` return plus generator bodies whose `Unit`
+    /// completion writes through `result_out`.
     pub return_recipe: Option<PhysicalValueRecipe>,
     /// The private body uses the resumable status/result/fault convention.
     /// Derived from verified suspension and call edges, then checked again
@@ -337,6 +354,30 @@ pub struct PhysicalCallable {
     /// A `var self` method: its fault exits write the receiver into the
     /// dual result's receiver field instead of releasing it.
     pub receiver_handback: bool,
+}
+
+impl PhysicalCallable {
+    /// Whether the private ABI passes a `result_out` pointer parameter.
+    #[must_use]
+    pub fn has_return_slot(&self) -> bool {
+        self.return_recipe.is_some()
+    }
+
+    /// Concrete target layout of the private `result_out` slot, if this
+    /// callable carries one.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the callable has a return slot whose type has no
+    /// concrete layout on `target`.
+    pub fn return_layout<'a>(
+        &self,
+        target: &'a PhysicalTarget,
+    ) -> Result<Option<&'a PhysicalLayout>, PhysicalError> {
+        self.has_return_slot()
+            .then(|| target.row(&self.return_ty))
+            .transpose()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -447,7 +488,7 @@ impl PhysicalManagedType {
 /// One value an `#[offload]` job's environment owns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PhysicalOffloadSlot {
-    pub layout: PhysicalLayout,
+    /// The slot's type is `recipe.ty`; its layout is that type's target row.
     pub recipe: PhysicalValueRecipe,
     pub carrier: ParamCarrier,
 }
@@ -478,7 +519,30 @@ pub struct PhysicalCallSignature {
     pub failure_domain: hew_types::CallableFailureDomain,
     pub params: Vec<PhysicalParam>,
     pub return_ty: ResolvedTy,
-    pub return_layout: Option<PhysicalLayout>,
+}
+
+impl PhysicalCallSignature {
+    /// Whether an indirect call through this signature passes a `result_out`
+    /// pointer parameter.
+    #[must_use]
+    pub fn has_return_slot(&self) -> bool {
+        !matches!(self.return_ty, ResolvedTy::Unit | ResolvedTy::Never)
+    }
+
+    /// Concrete target layout of the indirect call's `result_out` slot, if any.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the signature returns a value whose type has no
+    /// concrete layout on `target`.
+    pub fn return_layout<'a>(
+        &self,
+        target: &'a PhysicalTarget,
+    ) -> Result<Option<&'a PhysicalLayout>, PhysicalError> {
+        self.has_return_slot()
+            .then(|| target.row(&self.return_ty))
+            .transpose()
+    }
 }
 
 /// Module-local identity of one realized trait-object dispatch table.
@@ -513,7 +577,6 @@ pub struct PhysicalVtable {
     pub id: PhysicalVtableId,
     pub dyn_ty: ResolvedTy,
     pub concrete_ty: ResolvedTy,
-    pub concrete_layout: PhysicalLayout,
     /// Copy/drop recipe of the boxed concrete value, used to emit the table's
     /// drop slot.
     pub concrete: PhysicalValueRecipe,
@@ -1220,7 +1283,7 @@ pub enum PhysicalTerminator {
         sink: ArgumentTransfer,
         receiver: PhysicalValueRecipe,
         value: ArgumentTransfer,
-        element: PhysicalValueRecipe,
+        element: Box<PhysicalValueRecipe>,
         normal: PhysicalEdge,
         closed: PhysicalEdge,
         refused: PhysicalEdge,
@@ -1603,6 +1666,17 @@ pub struct PhysicalModule {
 }
 
 impl PhysicalModule {
+    /// Look up the concrete target layout row for `ty`, failing closed when
+    /// absent.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the module's target has no concrete layout for
+    /// `ty`.
+    pub fn layout(&self, ty: &ResolvedTy) -> Result<&PhysicalLayout, PhysicalError> {
+        self.target.row(ty)
+    }
+
     /// Occupancy bytes follow the state value and retain declaration indices.
     /// Trailing fields with no cleanup or managed children need no storage.
     #[must_use]

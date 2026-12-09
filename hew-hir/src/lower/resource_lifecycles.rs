@@ -1,48 +1,6 @@
-//! Resource lifecycle admission and close/consume discipline.
+//! Resource lifecycle admission using checker-validated `resource_close`.
 
 use super::*;
-
-/// Match the receiver of a resource's inherent `close` implementation.
-/// Some source-owned resource carriers still lack a nominal receiver identity
-/// in HIR, so retain the exact checker declaration path as their fallback.
-pub(super) fn impl_receiver_is(
-    identity: &hew_types::DefTable,
-    impl_block: &crate::node::HirImplBlock,
-    declaration: hew_types::DefId,
-) -> bool {
-    impl_block.self_type
-        == Some(hew_types::TypeHead::of_declaration(
-            identity,
-            hew_types::NominalId::of_declaration(declaration),
-        ))
-        || impl_block.self_type_name == identity.path(declaration)
-        || identity
-            .lookup_path(&impl_block.self_type_name)
-            .is_some_and(|resolved| resolved == declaration)
-}
-
-/// The exact close bodies declared on one nominal. Method names only select
-/// the `close` member within an already checked inherent impl; body symbols
-/// come from the emitted function's declaration identity.
-fn inherent_close_methods(
-    items: &[HirItem],
-    identity: &hew_types::DefTable,
-    declaration: hew_types::DefId,
-) -> Vec<hew_types::DefId> {
-    items
-        .iter()
-        .filter_map(|item| match item {
-            HirItem::Impl(block)
-                if block.is_inherent && impl_receiver_is(identity, block, declaration) =>
-            {
-                Some(block)
-            }
-            _ => None,
-        })
-        .flat_map(|block| block.method_names.iter().zip(&block.method_ids))
-        .filter_map(|(name, method)| (name == "close").then_some(*method).flatten())
-        .collect()
-}
 
 /// Admit field-bearing lifecycles for declarations lowered from this program.
 /// Checker-only prelude metadata has no executable source in an inline program.
@@ -52,7 +10,7 @@ pub(super) fn admit_resource_record_lifecycles(
     lowered_declarations: &HashSet<hew_types::DefId>,
     facts: &hew_types::TypeFactContext,
     identity: &hew_types::DefTable,
-    resource_close_discipline_failures: &HashSet<hew_types::DefId>,
+    resource_close: &HashMap<hew_types::NominalId, hew_types::DefId>,
     type_classes: &mut crate::value_class::TypeClassTable,
     diagnostics: &mut Vec<HirDiagnostic>,
 ) {
@@ -66,7 +24,6 @@ pub(super) fn admit_resource_record_lifecycles(
                 .type_defs
                 .get(nominal)
                 .is_some_and(|definition| definition.kind == hew_types::check::TypeDefKind::Struct)
-            || resource_close_discipline_failures.contains(&declaration)
         {
             continue;
         }
@@ -74,15 +31,11 @@ pub(super) fn admit_resource_record_lifecycles(
             .site(declaration)
             .map_or(0..0, hew_types::DeclarationOccurrence::span);
         let exact_owner = identity.path(declaration);
-        let close_methods = inherent_close_methods(items, identity, declaration);
-
-        let [close_declaration] = close_methods.as_slice() else {
+        let Some(close_declaration) = resource_close.get(nominal) else {
             diagnostics.push(resource_lifecycle_boundary_diagnostic(
                 exact_owner,
-                format!(
-                    "resource record requires one exact inherent close declaration; found {}",
-                    close_methods.len()
-                ),
+                "resource record is missing a checker-validated inherent close declaration"
+                    .to_string(),
                 &span,
                 "resource lifecycle identity did not survive HIR lowering",
             ));
@@ -358,6 +311,7 @@ pub(super) fn admit_declared_opaque_resource_lifecycles(
     items: &[HirItem],
     graph: &hew_types::OpaqueResourceCandidateGraph,
     identity: &hew_types::DefTable,
+    resource_close: &HashMap<hew_types::NominalId, hew_types::DefId>,
     type_classes: &mut crate::value_class::TypeClassTable,
     diagnostics: &mut Vec<HirDiagnostic>,
 ) {
@@ -403,14 +357,12 @@ pub(super) fn admit_declared_opaque_resource_lifecycles(
             continue;
         }
         let exact_owner = identity.path(decl.declaration);
-        let close_methods = inherent_close_methods(items, identity, decl.declaration);
-        let [close_declaration] = close_methods.as_slice() else {
+        let nominal = hew_types::NominalId::of_declaration(decl.declaration);
+        let Some(close_declaration) = resource_close.get(&nominal) else {
             diagnostics.push(resource_lifecycle_boundary_diagnostic(
                 exact_owner,
-                format!(
-                    "opaque resource requires one exact inherent close declaration; found {}",
-                    close_methods.len()
-                ),
+                "opaque resource is missing a checker-validated inherent close declaration"
+                    .to_string(),
                 &decl.span,
                 "opaque resource lifecycle identity did not survive HIR lowering",
             ));
@@ -540,100 +492,5 @@ pub(super) fn is_exact_release_forwarding_expr(
             receiver,
         ),
         _ => false,
-    }
-}
-
-impl LowerCtx<'_> {
-    /// Query checker signatures by their canonical receiver identity.
-    pub(super) fn inherent_close_signature(
-        &self,
-        declaration: hew_types::DefId,
-    ) -> Option<&hew_types::FnSig> {
-        self.fn_sigs.values().find(|sig| {
-            sig.impl_method.as_ref().is_some_and(|origin| {
-                origin.is_inherent
-                    && origin.receiver.as_ref() == Some(&declaration)
-                    && origin.name == "close"
-            })
-        })
-    }
-
-    /// Require an inherent `close` method with a unit return type.
-    pub(super) fn check_resource_close_discipline(
-        &mut self,
-        name: &str,
-        span: &Span,
-        declaration: hew_types::DefId,
-    ) {
-        if let Some(sig) = self.inherent_close_signature(declaration) {
-            if sig.return_type != hew_types::Ty::Unit {
-                let display = sig.return_type.to_string();
-                let decl_span = sig
-                    .impl_method
-                    .as_ref()
-                    .expect("inherent provenance")
-                    .span
-                    .clone();
-                self.resource_close_discipline_failures.insert(declaration);
-                self.diagnostics.push(HirDiagnostic::new(
-                    HirDiagnosticKind::ResourceCloseMustReturnUnit {
-                        name: name.to_string(),
-                        return_ty: display.clone(),
-                    },
-                    decl_span,
-                    format!(
-                        "`#[resource]` type `{name}` declares `close` returning \
-                         `{display}`; the implicit drop contract dispatches \
-                         `close` on every scope-exit path and only unit return \
-                         is admitted in v0.5 — compose fallible cleanup via \
-                         `defer` instead"
-                    ),
-                ));
-            }
-            return;
-        }
-        self.resource_close_discipline_failures.insert(declaration);
-        self.diagnostics.push(HirDiagnostic::new(
-            HirDiagnosticKind::ResourceMissingClose {
-                name: name.to_string(),
-            },
-            span.clone(),
-            "`#[resource]` type must declare `fn close(consume self) { ... }` in a \
-             sibling inherent-impl block (`impl T { fn close(consume self) { ... } }`); \
-             the implicit drop contract dispatches to this method on every \
-             scope-exit path",
-        ));
-    }
-
-    /// Enforce the `#[linear]` consuming-method discipline.
-    ///
-    /// A `#[linear]` type must declare at least one `consume self` method so
-    /// that some exit path can exhaust a binding of the type (the
-    /// `MirCheck::MustConsume` enforcement target). The supported surface is a
-    /// sibling inherent-impl block (`impl T { fn commit(consume self) { … } }`)
-    /// — the form that lowers to a callable consume target.
-    ///
-    pub(super) fn check_linear_consume_discipline(
-        &mut self,
-        name: &str,
-        span: &Span,
-        declaration: hew_types::DefId,
-    ) {
-        if !self.fn_sigs.values().any(|sig| {
-            sig.consumes_receiver
-                && sig.impl_method.as_ref().is_some_and(|origin| {
-                    origin.is_inherent && origin.receiver.as_ref() == Some(&declaration)
-                })
-        }) {
-            self.diagnostics.push(HirDiagnostic::new(
-                HirDiagnosticKind::LinearNoConsumingMethods {
-                    name: name.to_string(),
-                },
-                span.clone(),
-                "`#[linear]` type must declare at least one `consume self` method \
-                 in a sibling inherent-impl block; without one no exit path could \
-                 exhaust a binding of this type",
-            ));
-        }
     }
 }

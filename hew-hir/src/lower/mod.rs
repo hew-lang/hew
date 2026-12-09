@@ -55,7 +55,6 @@ mod call_type_args;
 mod calls;
 mod closures;
 mod collections;
-mod const_literals;
 mod consts;
 mod ctx;
 mod dispatch;
@@ -567,8 +566,6 @@ struct FnEntry {
 struct ConstEntry {
     id: ItemId,
     ty: ResolvedTy,
-    initializer: Spanned<Expr>,
-    module_idx: u32,
 }
 #[derive(Debug)]
 struct RecordEntry {
@@ -658,6 +655,7 @@ struct LowerCtx<'checked> {
     /// Receiver binders active while materializing trait default bodies.
     default_receivers: Vec<DefaultReceiver>,
     compile_time_values: HashMap<SpanKey, hew_types::compile_time::ConstantValue>,
+    typed_constants: HashMap<hew_types::DefId, hew_types::compile_time::TypedConstant>,
     ids: IdGen,
     checked_sites: HashMap<SiteId, SpanKey>,
     /// Binding metadata for capture analysis; keyed by the HIR binding id.
@@ -700,16 +698,8 @@ struct LowerCtx<'checked> {
     /// Checker-derived closeable-opaque candidates awaiting resolved HIR
     /// close-body admission.
     opaque_resource_candidates: hew_types::OpaqueResourceCandidateGraph,
-    /// Resource declarations for which `check_resource_close_discipline`
-    /// already pushed a user-facing close-discipline diagnostic
-    /// (`ResourceMissingClose` or `ResourceCloseMustReturnUnit`).
-    /// `admit_resource_record_lifecycles`
-    /// consults this set so it never re-derives the same missing-or-invalid
-    /// close fact as a `CheckerBoundaryViolation`: that diagnostic means an
-    /// HIR-internal invariant broke on a program this pass already believes
-    /// is sound, and a declaration already reported here is known unsound,
-    /// not an invariant violation.
-    resource_close_discipline_failures: HashSet<hew_types::DefId>,
+    /// Checker-validated `#[resource]` close authority (`NominalId -> DefId`).
+    resource_close: &'checked HashMap<hew_types::NominalId, hew_types::DefId>,
     diagnostics: Vec<HirDiagnostic>,
     /// Checker-owned function and method signatures used for iterator dispatch
     /// and concrete call instantiation.
@@ -793,6 +783,7 @@ struct LowerCtx<'checked> {
     spawn_argument_slots: HashMap<SpanKey, Vec<hew_types::check::SpawnSlot>>,
     supervisor_wiring: HashMap<SpanKey, Vec<(String, usize)>>,
     supervisor_startup_order: HashMap<SpanKey, Vec<usize>>,
+    supervisor_restart_budgets: HashMap<hew_types::DefId, hew_types::SupervisorRestartBudget>,
     checked_call_effects: HashMap<SpanKey, hew_types::check::effects::SuspensionEffect>,
     select_sources: HashMap<SpanKey, Vec<hew_types::check::CheckedSelectSource>>,
     race_operands: HashMap<SpanKey, Vec<hew_types::check::RaceOperandKind>>,
@@ -1080,9 +1071,6 @@ struct LowerCtx<'checked> {
     /// regardless of source order. See [`ConstEntry`].
     const_registry: HashMap<String, ConstEntry>,
     source_const_entries: HashMap<hew_types::DefId, ConstEntry>,
-    /// Folded constants, keyed by checker identity.
-    folded_constants: HashMap<hew_types::DefId, hew_types::compile_time::TypedConstant>,
-    folding_constants: HashSet<hew_types::DefId>,
     /// Per-enum variant descriptors keyed by the enum's type name. Populated
     /// between the type-decl second pass and the source-order third pass so
     /// `Expr::Call` (tuple variant ctors like `Shape::Line(5)`) and

@@ -215,6 +215,7 @@ pub fn compile_to_sandbox_bytecode_with_inputs(
         profile,
         SANDBOX_BUFFER_LABEL,
         hew_compile::FrontendOptions {
+            target: hew_compile::SessionTarget::browser(),
             documents: inputs,
             project_dir: Some(".".into()),
             ..Default::default()
@@ -267,6 +268,7 @@ fn compile_tests_with_inputs(
         Some(DEFAULT_PROFILE_ALIAS),
         &label,
         hew_compile::FrontendOptions {
+            target: hew_compile::SessionTarget::browser(),
             documents,
             project_dir: Some(project_dir.to_path_buf()),
             test_entry_selections: selections.to_vec(),
@@ -501,7 +503,10 @@ fn compile_from_semantics(
 
     // The shared frontend, not a second one: it resolves this buffer's imports
     // into the module graph, so an imported declaration reaches HIR with a
-    // body instead of an unresolved binding.
+    // body instead of an unresolved binding. Always pin the browser session
+    // target so compiling `hew-wasm` for `wasm32` never leaks a 32-bit host
+    // width into browser VM semantics.
+    options.target = hew_compile::SessionTarget::browser();
     add_embedded_standard_library(&mut options);
     let state = hew_compile::run_source_frontend(source, source_label, &options);
     let inputs = state.typecheck_result.as_ref().map_or_else(

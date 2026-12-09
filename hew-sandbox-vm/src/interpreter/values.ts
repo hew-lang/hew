@@ -1,4 +1,4 @@
-import type { JsonValue } from "./types.js";
+import type { CompiledRegex, JsonValue } from "./types.js";
 import { IndexedString, stringValue } from "./strings.js";
 import { cloneEncoding } from "./v1/encoding-storage.js";
 export { stringValue } from "./strings.js";
@@ -71,7 +71,7 @@ export type VmValue =
   | { kind: "stream"; channelId: string }
   | { kind: "sink"; channelId: string }
   | { kind: "duplex"; channelId: string }
-  | { kind: "regex"; source: string; regex: RegExp }
+  | { kind: "regex"; source: string; handle: CompiledRegex }
   | {
       kind: "record";
       typeId: string;
@@ -181,11 +181,9 @@ export function cloneValue(value: VmValue): VmValue {
     case "string":
       return value.clone();
     case "regex":
-      return {
-        kind: "regex",
-        source: value.source,
-        regex: new RegExp(value.source, value.regex.flags),
-      };
+      // Opaque handle bits are copied here. The resource's clone method
+      // requests an independent handle through the regex bridge.
+      return value;
     case "record":
       return {
         kind: "record",

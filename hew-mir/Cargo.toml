@@ -20,6 +20,7 @@ hew-types = { path = "../hew-types" }
 [dev-dependencies]
 hew-hir = { path = "../hew-hir" }
 hew-types = { path = "../hew-types", features = ["test"] }
+proptest = "1"
 
 [lints]
 workspace = true

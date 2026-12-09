@@ -407,6 +407,12 @@ impl TraitRegistry {
         self.linear_types.contains(&name)
     }
 
+    /// Return all registered `#[linear]` declaration identities.
+    #[must_use]
+    pub fn linear_type_ids(&self) -> &HashSet<crate::NominalId> {
+        &self.linear_types
+    }
+
     /// Register a negative impl (type does NOT implement trait).
     pub fn register_negative_impl(&mut self, type_name: crate::TypeHead, marker: MarkerTrait) {
         self.negative_impls

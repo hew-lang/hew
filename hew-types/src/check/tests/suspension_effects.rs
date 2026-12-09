@@ -396,7 +396,7 @@ fn main() {
 
 #[test]
 fn fork_task_boundary_moves_nominal_resources_and_rejects_borrowed_views() {
-    let source = "#[resource]\ntype Socket {\n    fd: i64;\n}\n\nfn read(socket: Socket) -> i64 {\n    socket.fd\n}\n\nfn main() {\n    let socket = Socket { fd: 1 };\n    let child = fork read(socket);\n    let result = await child;\n}\n";
+    let source = "#[resource]\ntype Socket {\n    fd: i64;\n}\n\nimpl Socket {\n    fn close(consume self) {}\n}\n\nfn read(socket: Socket) -> i64 {\n    socket.fd\n}\n\nfn main() {\n    let socket = Socket { fd: 1 };\n    let child = fork read(socket);\n    let result = await child;\n}\n";
     let output = check_source(source);
     assert!(output.errors.is_empty(), "{:?}", output.errors);
     assert!(output
@@ -428,6 +428,8 @@ impl Socket {
     fn detach(consume self) -> i64 {
         self.fd
     }
+
+    fn close(consume self) {}
 }
 
 actor Worker {

@@ -105,15 +105,11 @@ fn canonical_stdlib_time_method_carries_its_typed_descriptor() {
         ),
     }
 
-    let (site, _, consumes_receiver) =
+    let (_, _, consumes_receiver) =
         function_rewrite_for(&output, "hew_duration_hours").expect("duration.hours rewrite");
     assert!(
         !consumes_receiver,
         "duration.hours must borrow its receiver"
-    );
-    assert!(
-        !output.method_call_consumes_receiver.contains(&site),
-        "non-consuming extern method must not enter the consume side table",
     );
 }
 

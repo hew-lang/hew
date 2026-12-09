@@ -53,6 +53,15 @@ export type CallShape = Pick<
   "args" | "result" | "normal" | "unwind" | "request_shapes"
 >;
 
+export const CRASH_ACTION_ROLE_BY_LEGACY_NAME = {
+  Restart: "CrashActionRestart",
+  Escalate: "CrashActionEscalate",
+  GiveUp: "CrashActionGiveUp",
+} as const satisfies Record<string, RuntimeVariantRole>;
+
+export type CrashActionRole =
+  (typeof CRASH_ACTION_ROLE_BY_LEGACY_NAME)[keyof typeof CRASH_ACTION_ROLE_BY_LEGACY_NAME];
+
 export function runtimeTag(
   shape: VariantShape,
   role: RuntimeVariantRole,

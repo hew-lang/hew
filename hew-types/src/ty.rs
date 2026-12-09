@@ -663,8 +663,8 @@ pub enum Ty {
     ///
     /// Produced by the resolver when it sees `T::Bar` in a type expression and
     /// `T` is a known type parameter whose bounds include a trait declaring
-    /// `Bar`. The variant carries the trait name (disambiguating when `T` has
-    /// multiple bounds) plus the assoc-type name. Substitution collapses this
+    /// `Bar`. The variant carries the declaring trait application and the
+    /// associated type name. Substitution collapses this
     /// to the impl's binding once `base` becomes concrete (see
     /// `Checker::project_assoc_types`).
     ///
@@ -681,6 +681,8 @@ pub enum Ty {
         trait_id: crate::DefId,
         /// Display name of the declaring trait.
         trait_name: Box<str>,
+        /// Arguments of the declaring trait application, when supplied by a bound.
+        trait_args: Box<[Ty]>,
         /// Associated type name (e.g. `"Item"`).
         assoc_name: Box<str>,
     },
@@ -1372,7 +1374,9 @@ impl Ty {
                         .any(|(_, ty)| ty.has_inference_var())
             }),
             Ty::Task(inner) => inner.has_inference_var(),
-            Ty::AssocType { base, .. } => base.has_inference_var(),
+            Ty::AssocType {
+                base, trait_args, ..
+            } => base.has_inference_var() || trait_args.iter().any(Ty::has_inference_var),
             _ => false,
         }
     }
@@ -2181,11 +2185,13 @@ impl Ty {
                 base,
                 trait_id,
                 trait_name,
+                trait_args,
                 assoc_name,
             } => Ty::AssocType {
                 base: Box::new(f(base)),
                 trait_id: *trait_id,
                 trait_name: trait_name.clone(),
+                trait_args: trait_args.iter().map(&mut *f).collect(),
                 assoc_name: assoc_name.clone(),
             },
             _ => self.clone(),
@@ -2240,8 +2246,15 @@ impl Ty {
             | Ty::Slice(child)
             | Ty::Task(child)
             | Ty::Pointer { pointee: child, .. }
-            | Ty::Borrow { pointee: child }
-            | Ty::AssocType { base: child, .. } => f(child)?,
+            | Ty::Borrow { pointee: child } => f(child)?,
+            Ty::AssocType {
+                base, trait_args, ..
+            } => {
+                f(base)?;
+                for argument in trait_args {
+                    f(argument)?;
+                }
+            }
             Ty::Function { params, ret, .. } => {
                 for child in params {
                     f(&child.ty)?;

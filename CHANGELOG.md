@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-08
+
 ### Changed (breaking)
 
 - Untyped integer arithmetic in a float context now computes in floating
@@ -61,6 +63,10 @@ take(c), .None => -1 }` compiles where it was refused, and an arm that
   the loop body is refused. `for s in seats { seats.push(next()); }`
   compiled before and kept walking the old length; collect the new elements
   in another vector and append them after the loop.
+- `hew_supervisor_native_spawn_new` adds a trailing `const char *name`
+  parameter so supervised role paths and give-up diagnostics report declared
+  supervisor type names; rebuild precompiled object files or C-ABI consumers
+  against the matching `0.12.0` SDK and runtime library.
 
 ### Language and tooling
 
@@ -146,6 +152,26 @@ take(c), .None => -1 }` compiles where it was refused, and an arm that
   read as a value: a `_` parameter, closure parameter or handler binder takes
   its argument without naming it. Reusing an affine item after a failed
   stream send now reports where the send consumed it.
+- Non-literal index expressions in array repeats (`[xs[idx()]; n]`, including
+  count `0`), array spreads (`[..rows[idx()]]`) and borrowed `for` loops
+  evaluate once before re-reads rather than repeating or skipping the index
+  expression, while preserving reverse-order temporary release and independent
+  element ownership across native and sandbox execution.
+- Generate editor syntax data and TextMate, Sublime, nano and Vim grammars
+  directly from compiler tables, covering keywords, operators (including `&+`,
+  `&-`, `&*` and `?.`), contextual words, duration suffixes, string prefixes,
+  built-in types and marker traits. LSP and WebAssembly semantic tokens now
+  classify names from type-checker resolutions (including type parameters,
+  variant patterns, spawn targets and machine states and events) and keep
+  checker facts across syntax errors; `@hew-lang/wasm`'s `semantic_tokens`
+  accepts an optional `files` map for imported modules. Delivery recovery
+  completions (`.retry()`, `.to(actor)`) derive their signatures from the
+  checker, and invalid `spawn` targets point at the target name rather than
+  the `spawn` keyword.
+- Unify `hew.toml` manifest dependency and edition schema validation across
+  `hew-compile` and `hew-pkg`, rejecting unknown dependency fields (such as
+  `default_features` instead of `default-features`) and validating
+  `[dev-dependencies]` consistently.
 
 ### Patterns
 
@@ -354,6 +380,43 @@ take(c), .None => -1 }` compiles where it was refused, and an arm that
   siblings into that restart, as native does; before, it restarted the group a
   second time. A crash under a restart delay joins once its delay passes, as
   native does; before, the sandbox held it until the group restart finished.
+- Closing an HTTP server, WebSocket server, TCP listener or node TCP transport
+  shuts the socket down before closing its descriptor so a concurrent child
+  process between `fork` and `exec` cannot hold the port open and trigger
+  `EADDRINUSE` on rebind.
+- Quoted log fields decode as UTF-8 instead of byte-by-byte, and QUIC
+  receives drain queued final frames before reporting peer closure.
+
+### Platform and build
+
+- **Windows:** normalize verbatim `\\?\` paths and separators in companion
+  test imports so `hew test` accepts them without `E_IMPORT_PATH_SEPARATOR`;
+  close a `CancelIoEx` `ERROR_NOT_FOUND` race window during async file I/O
+  cancellation; stop the runtime blocking pool before actor cleanup and
+  scheduler teardown and guard off-dispatch default-runtime borrows so
+  in-flight file completions cannot touch freed scheduler memory during exit;
+  clear Windows Clippy lints and non-Unix sandbox parity test build failures.
+- **macOS and Unix:** block `SIGQUIT` across child `exec` until runtime report
+  handlers are installed so reportable child processes do not terminate with
+  empty diagnostics during cold start; hold the async I/O host source across
+  completion in file and FIFO opens so parked opens cannot race shutdown drain
+  before waking callers; clear macOS Clippy lints.
+- **FreeBSD and cross-OS tooling:** replace non-portable GNU `sed` usage in
+  `scripts/bump-version.sh` with Python updates, add FreeBSD shared-library
+  build support to `scripts/build-ast-grep-lang.sh`, select `gmake` in FreeBSD
+  tooling tests and handle single-element `npm view --json` responses.
+- **Build, lint and verification velocity:** isolate the local `xtask` target
+  directory and decouple `xtask-debug` to eliminate Cargo feature-unification
+  churn across native, WASM, lint and test targets; enforce architectural,
+  C-ABI, lock-order and commit-style invariants mechanically in `make lint`
+  and CI.
+
+### Security
+
+- Update `serde_json` to 1.0.157 to address `RUSTSEC-2026-0649` (`RawValue`
+  deserialization from `Map` skipping JSON validation) and `RUSTSEC-2026-0650`
+  (stack overflow parsing crafted `RawValue` nesting), and update
+  `pin-project-lite` off yanked 0.2.17 to 0.2.19.
 
 ## [0.11.3] - 2026-12-02
 

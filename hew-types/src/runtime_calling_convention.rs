@@ -568,6 +568,7 @@ mod tests {
                 base: Box::new(Ty::param(crate::ParamHead::for_test("I"))),
                 trait_id: crate::DefId::for_test("Iterator"),
                 trait_name: "Iterator".into(),
+                trait_args: Box::default(),
                 assoc_name: "Item".into(),
             },
             Ty::Var(TypeVar(0)),

@@ -5,72 +5,10 @@
 use super::*;
 
 pub(super) fn collect_unresolved_inference_vars(ty: &Ty, vars: &mut HashSet<TypeVar>) {
-    match ty {
-        Ty::GenericCallable {
-            parameters,
-            callable,
-        } => {
-            collect_unresolved_inference_vars(callable, vars);
-            for parameter in parameters {
-                for bound in &parameter.bounds {
-                    for ty in bound
-                        .args
-                        .iter()
-                        .chain(bound.assoc_bindings.iter().map(|(_, ty)| ty))
-                    {
-                        collect_unresolved_inference_vars(ty, vars);
-                    }
-                }
-            }
-        }
-        Ty::Var(var) => {
-            vars.insert(*var);
-        }
-        Ty::Tuple(elems) => {
-            for elem in elems {
-                collect_unresolved_inference_vars(elem, vars);
-            }
-        }
-        Ty::Array(elem, _) | Ty::Slice(elem) | Ty::Pointer { pointee: elem, .. } => {
-            collect_unresolved_inference_vars(elem, vars);
-        }
-        Ty::Named { args, .. } => {
-            for arg in args {
-                collect_unresolved_inference_vars(arg, vars);
-            }
-        }
-        Ty::Function { params, ret, .. } => {
-            for param in params {
-                collect_unresolved_inference_vars(&param.ty, vars);
-            }
-            collect_unresolved_inference_vars(ret, vars);
-        }
-        Ty::Closure {
-            params,
-            ret,
-            captures,
-            ..
-        } => {
-            for param in params {
-                collect_unresolved_inference_vars(&param.ty, vars);
-            }
-            collect_unresolved_inference_vars(ret, vars);
-            for capture in captures {
-                collect_unresolved_inference_vars(capture, vars);
-            }
-        }
-        Ty::TraitObject { traits } => {
-            for bound in traits {
-                for arg in &bound.args {
-                    collect_unresolved_inference_vars(arg, vars);
-                }
-                for (_, ty) in &bound.assoc_bindings {
-                    collect_unresolved_inference_vars(ty, vars);
-                }
-            }
-        }
-        _ => {}
+    if let Ty::Var(var) = ty {
+        vars.insert(*var);
     }
+    ty.for_each_child(&mut |child| collect_unresolved_inference_vars(child, vars));
 }
 
 pub(super) fn lookup_scoped_item<'a, T>(
@@ -99,7 +37,9 @@ pub(super) fn first_infer_span_in_type_expr(type_expr: &Spanned<TypeExpr>) -> Op
         TypeExpr::Named { type_args, .. } => type_args
             .as_ref()
             .and_then(|args| args.iter().find_map(first_infer_span_in_type_expr)),
-        TypeExpr::QualifiedAssocPath(path) => first_infer_span_in_type_expr(&path.base),
+        TypeExpr::QualifiedAssocPath(path) => {
+            path.type_exprs().find_map(first_infer_span_in_type_expr)
+        }
         TypeExpr::Result { ok, err }
         | TypeExpr::Fallible {
             success: ok,

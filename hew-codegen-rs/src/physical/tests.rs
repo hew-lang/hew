@@ -551,7 +551,10 @@ fn fixed_array_repeat_emits_constant_size_glue_and_no_array_stack_temporary() {
         for function in &physical.functions {
             for storage in &function.storage {
                 if matches!(storage.ty, ResolvedTy::Array(_, _)) {
-                    assert_eq!(storage.layout.repr, PhysicalRepr::Pointer);
+                    assert_eq!(
+                        physical.layout(&storage.ty).unwrap().repr,
+                        PhysicalRepr::Pointer
+                    );
                 }
             }
         }
@@ -2157,4 +2160,204 @@ fn a_shutdown_request_encodes_its_written_and_omitted_labels() {
     ] {
         assert_eq!(shutdown_request_operands(call), operands, "{call}");
     }
+}
+
+#[test]
+fn mir_target_realization_matches_llvm_target_data_across_triples() {
+    let semantic = lower_source(
+        r#"
+            type Packet { flag: bool; count: i64; label: string; raw: bytes; }
+            enum Choice { Empty; Flag(bool); Pair(i8, i64); Text(string); }
+            fn main() -> i64 {
+                let p = Packet { flag: true, count: 7, label: "ok", raw: b"xy" };
+                let c = Choice.Pair(1, p.count);
+                match c {
+                    .Pair(_, n) => n,
+                    _ => 0,
+                }
+            }
+        "#,
+    );
+    let inventory = hew_mir::physical::physical_type_inventory(&semantic);
+    let closure_ty = ResolvedTy::Closure {
+        capabilities: hew_types::CallableCapabilities::default(),
+        params: vec![],
+        ret: Box::new(ResolvedTy::Unit),
+        captures: vec![
+            ResolvedTy::Bool,
+            ResolvedTy::I8,
+            ResolvedTy::I16,
+            ResolvedTy::I32,
+            ResolvedTy::I64,
+            ResolvedTy::U8,
+            ResolvedTy::U16,
+            ResolvedTy::U32,
+            ResolvedTy::Isize,
+            ResolvedTy::String,
+        ],
+    };
+    let tuple_ty = ResolvedTy::Tuple(vec![ResolvedTy::I8, ResolvedTy::U16, ResolvedTy::I64]);
+
+    for triple in [
+        "x86_64-unknown-linux-gnu",
+        "x86_64-pc-windows-msvc",
+        "aarch64-apple-darwin",
+        "wasm32-wasip1",
+        "wasm32-unknown-unknown",
+    ] {
+        let scalars = target_scalars_for_triple(triple).expect("target scalars");
+        let inv_target = hew_mir::physical::realize_target_for_inventory(&scalars, &inventory)
+            .expect("inventory target");
+        let extra_target =
+            hew_mir::physical::realize_target_for_types(&scalars, [&closure_ty, &tuple_ty])
+                .expect("extra types target");
+        let ctx = Context::create();
+        let data = TargetData::create(&scalars.data_layout);
+
+        for ty in hew_mir::physical::primitive_types()
+            .iter()
+            .chain(inventory.types())
+        {
+            let layout = inv_target.layout(ty).expect("realized layout");
+            let llvm_ty = llvm_type(&ctx, &layout.repr).expect("llvm type");
+            assert_eq!(
+                (layout.size, layout.align),
+                measure_layout(&data, llvm_ty),
+                "{triple}: {}",
+                ty.user_facing()
+            );
+        }
+        for variant in inventory.variants() {
+            let vlayout = inv_target.variant_layout(&variant.ty).expect("variant");
+            let obj_llvm = llvm_type(&ctx, &vlayout.object.repr).expect("variant obj");
+            assert_eq!(
+                (vlayout.object.size, vlayout.object.align),
+                measure_layout(&data, obj_llvm),
+                "{triple}: variant {}",
+                variant.ty.user_facing()
+            );
+            for case in &vlayout.variants {
+                let case_llvm = llvm_type(&ctx, &case.repr).expect("variant case");
+                assert_eq!(
+                    (case.size, case.align),
+                    measure_layout(&data, case_llvm),
+                    "{triple}: variant case"
+                );
+            }
+        }
+        for ty in [&closure_ty, &tuple_ty] {
+            let layout = extra_target.layout(ty).expect("extra layout");
+            let llvm_ty = llvm_type(&ctx, &layout.repr).expect("llvm type");
+            assert_eq!(
+                (layout.size, layout.align),
+                measure_layout(&data, llvm_ty),
+                "{triple}: {}",
+                ty.user_facing()
+            );
+        }
+        let env = extra_target
+            .environment_layout(&closure_ty)
+            .expect("closure env");
+        let env_llvm = llvm_type(&ctx, &env.repr).expect("env llvm type");
+        assert_eq!((env.size, env.align), measure_layout(&data, env_llvm));
+    }
+}
+
+#[test]
+fn c_record_layout_matches_llvm_and_host_c_abi() {
+    use hew_mir::physical::CFieldRepr;
+    use hew_runtime::monitor::HewNotificationTarget;
+    use hew_runtime::node_identity::HewLocation;
+
+    let notification_fields = [
+        CFieldRepr::I32, // kind
+        CFieldRepr::I32, // session_incarnation
+        CFieldRepr::I64, // node_hi
+        CFieldRepr::I64, // node_lo
+        CFieldRepr::I64, // slot
+    ];
+    let location_fields = [
+        CFieldRepr::Struct(vec![CFieldRepr::I64, CFieldRepr::I64]), // node: HewNodeId
+        CFieldRepr::I64,                                            // target_id
+        CFieldRepr::I32,                                            // incarnation
+        CFieldRepr::I32,                                            // target_kind
+    ];
+    let mixed_isize_fields = [
+        CFieldRepr::I8,
+        CFieldRepr::Isize,
+        CFieldRepr::Array {
+            element: Box::new(CFieldRepr::I16),
+            len: 3,
+        },
+        CFieldRepr::Pointer,
+    ];
+
+    for triple in [
+        "x86_64-unknown-linux-gnu",
+        "x86_64-pc-windows-msvc",
+        "aarch64-apple-darwin",
+        "wasm32-wasip1",
+    ] {
+        let scalars = target_scalars_for_triple(triple).expect("target scalars");
+        let ctx = Context::create();
+        let data = TargetData::create(&scalars.data_layout);
+        for fields in [
+            notification_fields.as_slice(),
+            location_fields.as_slice(),
+            mixed_isize_fields.as_slice(),
+        ] {
+            let realized = scalars.c_record_layout(fields).expect("C record layout");
+            let llvm_struct = llvm_type(&ctx, &realized.layout.repr)
+                .expect("llvm struct")
+                .into_struct_type();
+            assert_eq!(
+                (realized.layout.size, realized.layout.align),
+                (
+                    data.get_abi_size(&llvm_struct),
+                    data.get_abi_alignment(&llvm_struct)
+                ),
+                "{triple}"
+            );
+            for (idx, expected_offset) in realized.field_offsets.iter().enumerate() {
+                assert_eq!(
+                    data.offset_of_element(&llvm_struct, u32::try_from(idx).unwrap()),
+                    Some(*expected_offset),
+                    "{triple} field {idx}"
+                );
+            }
+        }
+    }
+
+    let host_scalars = target_scalars_for_triple(&native_emission_triple()).unwrap();
+    let host_notif = host_scalars.c_record_layout(&notification_fields).unwrap();
+    assert_eq!(
+        host_notif.layout.size,
+        size_of::<HewNotificationTarget>() as u64
+    );
+    assert_eq!(
+        host_notif.layout.align as usize,
+        align_of::<HewNotificationTarget>()
+    );
+    assert_eq!(
+        host_notif.field_offsets,
+        vec![
+            std::mem::offset_of!(HewNotificationTarget, kind) as u64,
+            std::mem::offset_of!(HewNotificationTarget, session_incarnation) as u64,
+            std::mem::offset_of!(HewNotificationTarget, node_hi) as u64,
+            std::mem::offset_of!(HewNotificationTarget, node_lo) as u64,
+            std::mem::offset_of!(HewNotificationTarget, slot) as u64,
+        ]
+    );
+    let host_loc = host_scalars.c_record_layout(&location_fields).unwrap();
+    assert_eq!(host_loc.layout.size, size_of::<HewLocation>() as u64);
+    assert_eq!(host_loc.layout.align as usize, align_of::<HewLocation>());
+    assert_eq!(
+        host_loc.field_offsets,
+        vec![
+            std::mem::offset_of!(HewLocation, node) as u64,
+            std::mem::offset_of!(HewLocation, target_id) as u64,
+            std::mem::offset_of!(HewLocation, incarnation) as u64,
+            std::mem::offset_of!(HewLocation, target_kind) as u64,
+        ]
+    );
 }

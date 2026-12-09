@@ -448,7 +448,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                     ParamCarrier::Indirect => {
                         let slot = builder
                             .build_alloca(
-                                llvm_type(self.ctx, &parameter.layout.repr)?,
+                                llvm_type(self.ctx, &self.layout(&parameter.ty)?.repr)?,
                                 "reply.declared.arg",
                             )
                             .llvm_ctx("allocate the failure Display argument")?;
@@ -1612,9 +1612,8 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             .build_store(fault, ptr.const_null())
             .llvm_ctx("initialize handler fault")?;
         let callable = callable(self.module, handler.callable)?;
-        let output = callable
-            .return_layout
-            .as_ref()
+        let output = self
+            .callable_return_layout(callable)?
             .map(|layout| {
                 builder
                     .build_alloca(llvm_type(self.ctx, &layout.repr)?, "handler.reply")
@@ -1640,7 +1639,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                     value: ramp,
                     fault_sink: None,
                 }
-                .load_value(slot, &parameter.layout, "handler.value")?
+                .load_value(slot, self.layout(&parameter.ty)?, "handler.value")?
                 .into(),
             });
         }
@@ -2297,7 +2296,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 .llvm_ctx("address initial actor field")?;
             self.value_emitter().store_value(
                 field,
-                &self.storage(*source)?.layout,
+                self.slot_layout(*source)?,
                 self.load(*source, "spawn.value")?,
             )?;
             if self.module.managed_types[&actor.fields[*index as usize].ty].tracks_occupancy() {
@@ -2520,7 +2519,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             {
                 self.release_loaded(
                     self.load(*source, "spawn.unused.init.argument")?,
-                    &storage.layout,
+                    self.layout(&storage.ty)?,
                     action,
                 )?;
             }
@@ -2688,7 +2687,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let identity = self.load(result, "spawn.rollback.identity")?;
         self.value_emitter().destroy_loaded_value(
             identity,
-            &self.storage(result)?.layout,
+            self.slot_layout(result)?,
             DestroyAction::ActorRelease,
         )?;
         self.store(result, size_ty.const_zero().into())?;

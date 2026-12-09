@@ -317,13 +317,6 @@ impl ArrayElement {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct QualifiedAssocExpr {
-    pub base: Box<Spanned<TypeExpr>>,
-    pub trait_path: Path,
-    pub members: Vec<Ident>,
-}
-
 // ── Program ──────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -945,7 +938,39 @@ pub enum TypeExpr {
 pub struct QualifiedAssocPath {
     pub base: Box<Spanned<TypeExpr>>,
     pub trait_path: Path,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trait_args: Option<Vec<Spanned<TypeExpr>>>,
     pub members: Vec<Ident>,
+}
+
+pub type QualifiedAssocExpr = QualifiedAssocPath;
+
+impl QualifiedAssocPath {
+    pub fn type_exprs(&self) -> impl Iterator<Item = &Spanned<TypeExpr>> {
+        std::iter::once(self.base.as_ref()).chain(self.trait_args.iter().flatten())
+    }
+
+    #[must_use]
+    pub fn render_with(&self, render_type: impl Fn(&TypeExpr) -> String) -> String {
+        let args = self.trait_args.as_ref().map_or_else(String::new, |args| {
+            let args = args
+                .iter()
+                .map(|(ty, _)| render_type(ty))
+                .collect::<Vec<_>>();
+            format!("<{}>", args.join(", "))
+        });
+        let members = self
+            .members
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        format!(
+            "<{} as {}{args}>.{}",
+            render_type(&self.base.0),
+            self.trait_path,
+            members.join(".")
+        )
+    }
 }
 
 // ── Patterns ─────────────────────────────────────────────────────────

@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-intensity-window-subsecond"
+intent = "The checker refuses a sub-second or fractional-second supervisor intensity window with SupervisorIntensityWindow."
+source = "cases/supervisor-intensity-window-subsecond.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "SupervisorIntensityWindow"
+line = 7
+column = 1

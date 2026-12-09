@@ -530,25 +530,22 @@ fn sir_ownership_refusal_reports_identical_diagnostic_across_all_five_surfaces()
 }
 
 #[test]
-fn hir_diagnostic_reports_identical_single_code_across_all_five_surfaces() {
-    // Module-constant cycle is diagnosed in HIR with canonical code
-    // `ConstDependencyCycle` (never phantom `E_HIR` or duplicate
-    // `E_CONST_INITIALIZER`).
+fn checker_const_cycle_reports_identical_diagnostic_across_all_five_surfaces() {
     let source = "pub const A: i64 = B;\npub const B: i64 = A;\nfn main() -> i64 { A }\n";
     assert_five_surface_parity(
-        "ConstDependencyCycle",
+        "E_CONST_INITIALIZER (constant cycle)",
         source,
         source,
         Some("let _ = A;"),
-        "ConstDependencyCycle",
+        "E_CONST_INITIALIZER",
         "user",
-        "hew-hir",
+        "hew-types",
         1,
     );
 }
 
 #[test]
-fn hir_const_cycle_emits_single_canonical_code_without_duplicate_const_initializer() {
+fn checker_const_cycle_emits_one_user_diagnostic() {
     let source = "const A: i64 = B;\nconst B: i64 = A;\nfn main() -> i64 { A }\n";
     let (_dir, path) = write_fixture(source);
 
@@ -564,24 +561,16 @@ fn hir_const_cycle_emits_single_canonical_code_without_duplicate_const_initializ
 
     let stderr = strip_ansi(&String::from_utf8_lossy(&text.stderr));
     let diagnostics = parse_json_array(&json_out);
-    let cycle = diagnostics
-        .iter()
-        .find(|d| d["code"] == "ConstDependencyCycle")
-        .unwrap_or_else(|| panic!("expected ConstDependencyCycle in JSON: {diagnostics:#?}"));
-    assert_eq!(cycle["source"], "hew-hir");
+    let [cycle] = diagnostics.as_slice() else {
+        panic!("expected one constant cycle diagnostic in JSON: {diagnostics:#?}");
+    };
+    assert_eq!(cycle["code"], "E_CONST_INITIALIZER");
+    assert_eq!(cycle["source"], "hew-types");
     assert_eq!(cycle["channel"], "user");
-    assert!(
-        stderr.contains("ConstDependencyCycle:"),
-        "CLI text must emit the exact same single canonical code; got:\n{stderr}"
+    assert_eq!(
+        stderr.matches("cyclic constant initializer:").count(),
+        1,
+        "CLI text must describe the cycle once; got:\n{stderr}"
     );
-    assert!(
-        !stderr.contains("E_HIR") && !stderr.contains("E_CONST_INITIALIZER"),
-        "HIR const cycle must not emit phantom E_HIR or duplicate E_CONST_INITIALIZER:\n{stderr}"
-    );
-    assert!(
-        !diagnostics
-            .iter()
-            .any(|d| d["code"] == "E_HIR" || d["code"] == "E_CONST_INITIALIZER"),
-        "JSON must not emit phantom E_HIR or duplicate E_CONST_INITIALIZER: {diagnostics:#?}"
-    );
+    assert!(!stderr.contains("E_HIR"), "{stderr}");
 }

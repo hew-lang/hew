@@ -105,7 +105,7 @@ mod visibility;
 #[cfg(any(test, feature = "test"))]
 pub use self::types::FnSigFixture;
 use self::types::{
-    ActorFieldInfo, ConstValue, DeferredBoundCheck, DeferredCastCheck, DeferredHashMapAdmission,
+    ActorFieldInfo, DeferredBoundCheck, DeferredCastCheck, DeferredHashMapAdmission,
     DeferredHashSetAdmission, DeferredInferenceHole, DeferredMonomorphicSite, DeferredNegateCheck,
     DeferredRangeBoundCheck, DeferredVecAdmission, ImplAliasEntry, ImplAliasScope, IndexContext,
     IntegerTypeInfo, PendingLoweringFact, SourceExternDeclaration, TraitAssociatedTypeInfo,
@@ -127,17 +127,16 @@ pub use self::types::{
     PatternPlan, PayloadBinding, PayloadLiteralPattern, PayloadVariantPattern, PlanField, PlanSub,
     PoolAccessor, PoolAccessorKind, RaceOperandKind, RcIntrinsicOp, ReceiverObligation,
     ReceiverUpdate, RecoveryKind, ResolvedTraitDefault, ResultReturnKind, ScrutineeRead, SpanKey,
-    SpawnSlot, StackHint, StructuralWitness, TestEntryPlan, TraitRef, TryConversionKind,
-    TryWidthCastLowering, TypeAliasDef, TypeCheckOutput, TypeDef, TypeDefKind, TypeDefView,
-    UserComparisonDispatch, VariantConstructorField, VariantConstructorPlan,
+    SpawnSlot, StackHint, StructuralWitness, SupervisorRestartBudget, TestEntryPlan, TraitRef,
+    TryConversionKind, TryWidthCastLowering, TypeAliasDef, TypeCheckOutput, TypeDef, TypeDefKind,
+    TypeDefView, UserComparisonDispatch, VariantConstructorField, VariantConstructorPlan,
     VariantConstructorValue, VariantDef, VariantMatch, VecHigherOrderOp, WidthCastKind,
     WidthCastLowering,
 };
 use self::util::{
-    collect_unresolved_inference_vars, extract_float_literal_value, extract_integer_literal_value,
-    first_infer_span_in_extern_fn, first_infer_span_in_type_expr, integer_fits_type,
-    integer_type_info, integer_type_range, is_float_literal, is_integer_literal,
-    lookup_scoped_item, scoped_module_item_name,
+    collect_unresolved_inference_vars, first_infer_span_in_extern_fn,
+    first_infer_span_in_type_expr, integer_fits_type, integer_type_info, integer_type_range,
+    is_float_literal, is_integer_literal, lookup_scoped_item, scoped_module_item_name,
 };
 use crate::lowering_facts::LoweringFact;
 
@@ -2674,7 +2673,11 @@ impl Checker {
                     }
                     annotation_regions(return_type, visit);
                 }
-                TypeExpr::QualifiedAssocPath(path) => annotation_regions(&path.base, visit),
+                TypeExpr::QualifiedAssocPath(path) => {
+                    for ty in path.type_exprs() {
+                        annotation_regions(ty, visit);
+                    }
+                }
                 TypeExpr::TraitObject(bounds) => {
                     for bound in bounds {
                         for arg in bound.type_args.iter().flatten() {
@@ -3062,10 +3065,9 @@ impl Checker {
         self.current_module = saved_module;
     }
 
-    /// Fork a configured input or a sealed dependency checkpoint. Callers never copy a
-    /// checker that has registered or checked a real request root. Mutable
-    /// inference, scope, effect and diagnostic tables remain branch-owned;
-    /// shared declaration IDs refer to the identical immutable prefix.
+    /// Fork the checker for another root or an isolated inference probe.
+    /// Mutable inference, scope, effect and diagnostic tables remain branch-owned.
+    /// Shared declaration IDs refer to the identical immutable prefix.
     #[allow(
         clippy::clone_on_copy,
         reason = "the complete sealed checkpoint forks every field explicitly"
@@ -3126,11 +3128,11 @@ impl Checker {
             is_type_patterns: self.is_type_patterns.clone(),
             expr_type_source_modules: self.expr_type_source_modules.clone(),
             method_call_receiver_kinds: self.method_call_receiver_kinds.clone(),
-            method_call_consumes_receiver: self.method_call_consumes_receiver.clone(),
             method_call_discharges_receiver: self.method_call_discharges_receiver.clone(),
             method_call_preserves_receiver_identity: self
                 .method_call_preserves_receiver_identity
                 .clone(),
+            resource_close: self.resource_close.clone(),
             source_extern_declarations: self.source_extern_declarations.clone(),
             pending_offloads: self.pending_offloads.clone(),
             current_module_direct_imports: self.current_module_direct_imports.clone(),
@@ -3138,7 +3140,6 @@ impl Checker {
                 .current_module_direct_import_bindings
                 .clone(),
             actor_handler_state_guards: self.actor_handler_state_guards.clone(),
-            consume_receiver_methods: self.consume_receiver_methods.clone(),
             pending_lowering_facts: self.pending_lowering_facts.clone(),
             deferred_hashmap_admission: self.deferred_hashmap_admission.clone(),
             deferred_collection_value_copy: self.deferred_collection_value_copy.clone(),
@@ -3175,12 +3176,16 @@ impl Checker {
             recovery_kinds: self.recovery_kinds.clone(),
             chain_values: self.chain_values.clone(),
             call_result_expectations: self.call_result_expectations.clone(),
+            deferred_argument_projections: self.deferred_argument_projections.clone(),
+            probing_projection_arguments: self.probing_projection_arguments,
             call_argument_slots: self.call_argument_slots.clone(),
             call_default_arguments: self.call_default_arguments.clone(),
             next_default_span: self.next_default_span,
             spawn_argument_slots: self.spawn_argument_slots.clone(),
             supervisor_wiring: self.supervisor_wiring.clone(),
             supervisor_startup_order: self.supervisor_startup_order.clone(),
+            supervisor_restart_budgets: self.supervisor_restart_budgets.clone(),
+            supervisor_child_edges: self.supervisor_child_edges.clone(),
             named_argument_calls: self.named_argument_calls.clone(),
             effect_graph: self.effect_graph.clone(),
             direct_call_targets: self.direct_call_targets.clone(),
@@ -3342,8 +3347,9 @@ impl Checker {
             impl_alias_scopes: self.impl_alias_scopes.clone(),
             current_trait_for_self_projection: self.current_trait_for_self_projection.clone(),
             associated_schema_parameters: self.associated_schema_parameters.clone(),
-            wasm_target: self.wasm_target.clone(),
-            repl_fragment: self.repl_fragment.clone(),
+            wasm_target: self.wasm_target,
+            pointer_width: self.pointer_width,
+            repl_fragment: self.repl_fragment,
             is_stdlib_source: self.is_stdlib_source.clone(),
             in_stdlib_registration: self.in_stdlib_registration.clone(),
             allow_prelude_redeclaration: self.allow_prelude_redeclaration,
@@ -3357,11 +3363,18 @@ impl Checker {
             deferred_literal_patterns: self.deferred_literal_patterns.clone(),
             open_literals: self.open_literals.clone(),
             source_constants: self.source_constants.clone(),
+            typed_constants: self.typed_constants.clone(),
+            deferred_constants: self.deferred_constants.clone(),
+            deferred_pool_counts: self.deferred_pool_counts.clone(),
+            evaluating_constants: Vec::new(),
+            checked_constants: self.checked_constants.clone(),
+            failed_constants: self.failed_constants.clone(),
             call_type_args: self.call_type_args.clone(),
             callable_value_specializations: self.callable_value_specializations.clone(),
             record_init_type_args: self.record_init_type_args.clone(),
             builtin_result_output_type_args: self.builtin_result_output_type_args.clone(),
             deferred_bound_checks: self.deferred_bound_checks.clone(),
+            qualified_projection_checks: self.qualified_projection_checks.clone(),
             deferred_wire_codecs: self.deferred_wire_codecs.clone(),
             intrinsic_declarations: self.intrinsic_declarations.clone(),
             pending_pattern_resolutions: self.pending_pattern_resolutions.clone(),
@@ -3489,6 +3502,10 @@ impl Checker {
         self.cross_module_colliding_record_names =
             Self::compute_cross_module_colliding_record_names(program);
         self.collect_declarations(program);
+        // Validate the full `#[resource]` close contract and `#[linear]`
+        // consuming-method rule once at registration, publishing
+        // `self.resource_close: NominalId -> DefId` before any body check runs.
+        self.validate_and_index_resource_contracts();
         // `optional` is a wire-schema admission marker, not an implicit
         // default. Check it after declarations and aliases have reached their
         // semantic `Ty` identity.
@@ -3514,13 +3531,6 @@ impl Checker {
     }
 
     fn check_dependency_bodies(&mut self, program: &Program) {
-        // Check non-root module_graph bodies first (dependencies before dependents).
-        // Mirrors the traversal order in collect_functions so every registered
-        // signature has its body validated, not just the root module.
-        // Body-level deferred inference holes (e.g. `as _` cast targets, lambda
-        // parameter `_` types) produced here accumulate in
-        // `self.deferred_inference_holes` and are drained by
-        // `report_unresolved_inference_holes` at the end of check_program.
         if let Some(ref mg) = program.module_graph {
             let span_indices = std::sync::Arc::clone(&self.file_span_indices);
             for mod_id in &mg.topo_order {
@@ -3528,127 +3538,7 @@ impl Checker {
                     continue;
                 }
                 if let Some(module) = mg.modules.get(mod_id) {
-                    let module_name = mod_id.dotted();
-                    self.current_module = Some(module_name.clone());
-                    // Index per SOURCE FILE, not per module: a directory
-                    // module assembles its peer `.hew` files into one module
-                    // whose items keep file-relative spans, so a per-module
-                    // index lets two peers with same-offset expressions
-                    // overwrite each other in `expr_types`.
-                    self.current_module_idx = span_indices.module_base(mod_id).unwrap_or_default();
-                    // Keep type resolution local to this module's declarations.
-                    let saved_local_type_defs = std::mem::take(&mut self.local_type_defs);
-                    let saved_source_type_defs = std::mem::take(&mut self.source_type_defs);
-                    for (item, _) in &module.items {
-                        match item {
-                            Item::TypeDecl(td) => {
-                                self.local_type_defs.insert(td.name.to_string());
-                                self.source_type_defs.insert(td.name.to_string());
-                            }
-                            Item::Machine(md) => {
-                                self.local_type_defs.insert(md.name.to_string());
-                                self.source_type_defs.insert(md.name.to_string());
-                                let event_type_name = format!("{}.Event", md.name);
-                                self.local_type_defs.insert(event_type_name.clone());
-                                self.source_type_defs.insert(event_type_name);
-                            }
-                            Item::Actor(ad) => {
-                                self.local_type_defs.insert(ad.name.to_string());
-                                self.source_type_defs.insert(ad.name.to_string());
-                            }
-                            _ => {}
-                        }
-                    }
-
-                    // Builtin/standard-library modules (`std::`, `hew::`,
-                    // `ecosystem::`) ship with the compiler; scope-level lints
-                    // inside them (UnusedVariable, UnusedMut) are implementation
-                    // details the user cannot act on.  Set the flag transiently
-                    // so `emit_scope_warnings` suppresses them for these bodies.
-                    // Mirrors the stdlib-skip guard already in `run_lints`.
-                    //
-                    // Real stdlib modules are at least 2 path segments deep
-                    // (e.g. ["std", "iter"]).  A single-segment module named
-                    // ["std"] is a user file (std.hew) and must NOT be treated
-                    // as stdlib — it still needs its scope warnings.  This
-                    // matches `is_builtin_module` in hew-compile, which requires
-                    // "std::" / "hew::" / "ecosystem::" (the double-colon
-                    // guarantees 2+ segments).
-                    let saved_is_stdlib_source = self.is_stdlib_source;
-                    if mod_id.segments.len() >= 2
-                        && matches!(
-                            mod_id.segments.first().map(|segment| segment.as_str()),
-                            Some("std" | "hew" | "ecosystem")
-                        )
-                    {
-                        self.is_stdlib_source = true;
-                    }
-
-                    let check_dependency_item = |checker: &mut Self, item_idx: usize| {
-                        let (item, span) = &module.items[item_idx];
-                        checker.current_item_source = checker
-                            .module_item_sources
-                            .get(&module_name)
-                            .and_then(|sources| sources.get(item_idx))
-                            .or_else(|| module.source_paths.first())
-                            .cloned();
-                        checker.current_module_idx = span_indices
-                            .item_index(mod_id, item_idx)
-                            .unwrap_or(checker.current_module_idx);
-                        let diagnostic_source = checker
-                            .item_file_routing_token(
-                                Some(&module_name),
-                                checker.current_item_source.as_ref(),
-                            )
-                            .unwrap_or_else(|| module_name.clone());
-                        let err_before = checker.errors.len();
-                        let warn_before = checker.warnings.len();
-                        checker.check_item(item, span);
-
-                        // An assembled peer retains file-relative spans, so
-                        // tag each item's diagnostics before advancing to the
-                        // next file. Replace the aggregate module fallback as
-                        // well as an absent source, while preserving an
-                        // explicitly different diagnostic owner.
-                        for error in &mut checker.errors[err_before..] {
-                            if error
-                                .source_module
-                                .as_deref()
-                                .is_none_or(|source| source == module_name)
-                            {
-                                error.source_module = Some(diagnostic_source.clone());
-                            }
-                        }
-                        for warning in &mut checker.warnings[warn_before..] {
-                            if warning
-                                .source_module
-                                .as_deref()
-                                .is_none_or(|source| source == module_name)
-                            {
-                                warning.source_module = Some(diagnostic_source.clone());
-                            }
-                        }
-                    };
-                    // Resolve declared supervisor child types before any
-                    // module body projects a child role, matching
-                    // `check_root_bodies`.
-                    for (item_idx, (item, _)) in module.items.iter().enumerate() {
-                        if matches!(item, Item::Supervisor(_)) {
-                            check_dependency_item(self, item_idx);
-                        }
-                    }
-                    for item_idx in return_inference::body_order(&module.items) {
-                        if !matches!(module.items[item_idx].0, Item::Supervisor(_)) {
-                            check_dependency_item(self, item_idx);
-                        }
-                    }
-                    self.current_item_source = None;
-                    self.current_item_ordinal = 0;
-
-                    self.is_stdlib_source = saved_is_stdlib_source;
-
-                    self.local_type_defs = saved_local_type_defs;
-                    self.source_type_defs = saved_source_type_defs;
+                    self.check_dependency_module_bodies(mod_id, module, &span_indices);
                 }
             }
             self.current_module = None;
@@ -3658,7 +3548,139 @@ impl Checker {
         }
     }
 
+    fn check_dependency_module_bodies(
+        &mut self,
+        mod_id: &hew_parser::module::ModulePath,
+        module: &hew_parser::module::Module,
+        span_indices: &hew_parser::module::FileSpanIndices,
+    ) {
+        let module_name = mod_id.dotted();
+        self.current_module = Some(module_name.clone());
+        // Index per SOURCE FILE, not per module: a directory
+        // module assembles its peer `.hew` files into one module
+        // whose items keep file-relative spans, so a per-module
+        // index lets two peers with same-offset expressions
+        // overwrite each other in `expr_types`.
+        self.current_module_idx = span_indices.module_base(mod_id).unwrap_or_default();
+        // Keep type resolution local to this module's declarations.
+        let saved_local_type_defs = std::mem::take(&mut self.local_type_defs);
+        let saved_source_type_defs = std::mem::take(&mut self.source_type_defs);
+        for (item, _) in &module.items {
+            match item {
+                Item::TypeDecl(td) => {
+                    self.local_type_defs.insert(td.name.to_string());
+                    self.source_type_defs.insert(td.name.to_string());
+                }
+                Item::Machine(md) => {
+                    self.local_type_defs.insert(md.name.to_string());
+                    self.source_type_defs.insert(md.name.to_string());
+                    let event_type_name = format!("{}.Event", md.name);
+                    self.local_type_defs.insert(event_type_name.clone());
+                    self.source_type_defs.insert(event_type_name);
+                }
+                Item::Actor(ad) => {
+                    self.local_type_defs.insert(ad.name.to_string());
+                    self.source_type_defs.insert(ad.name.to_string());
+                }
+                _ => {}
+            }
+        }
+
+        // Builtin/standard-library modules (`std::`, `hew::`,
+        // `ecosystem::`) ship with the compiler; scope-level lints
+        // inside them (UnusedVariable, UnusedMut) are implementation
+        // details the user cannot act on.  Set the flag transiently
+        // so `emit_scope_warnings` suppresses them for these bodies.
+        // Mirrors the stdlib-skip guard already in `run_lints`.
+        //
+        // Real stdlib modules are at least 2 path segments deep
+        // (e.g. ["std", "iter"]).  A single-segment module named
+        // ["std"] is a user file (std.hew) and must NOT be treated
+        // as stdlib — it still needs its scope warnings.  This
+        // matches `is_builtin_module` in hew-compile, which requires
+        // "std::" / "hew::" / "ecosystem::" (the double-colon
+        // guarantees 2+ segments).
+        let saved_is_stdlib_source = self.is_stdlib_source;
+        if mod_id.segments.len() >= 2
+            && matches!(
+                mod_id.segments.first().map(|segment| segment.as_str()),
+                Some("std" | "hew" | "ecosystem")
+            )
+        {
+            self.is_stdlib_source = true;
+        }
+
+        let check_dependency_item = |checker: &mut Self, item_idx: usize| {
+            let (item, span) = &module.items[item_idx];
+            checker.current_item_source = checker
+                .module_item_sources
+                .get(&module_name)
+                .and_then(|sources| sources.get(item_idx))
+                .or_else(|| module.source_paths.first())
+                .cloned();
+            checker.current_module_idx = span_indices
+                .item_index(mod_id, item_idx)
+                .unwrap_or(checker.current_module_idx);
+            let diagnostic_source = checker
+                .item_file_routing_token(Some(&module_name), checker.current_item_source.as_ref())
+                .unwrap_or_else(|| module_name.clone());
+            let err_before = checker.errors.len();
+            let warn_before = checker.warnings.len();
+            checker.check_item(item, span);
+
+            // An assembled peer retains file-relative spans, so
+            // tag each item's diagnostics before advancing to the
+            // next file. Replace the aggregate module fallback as
+            // well as an absent source, while preserving an
+            // explicitly different diagnostic owner.
+            for error in &mut checker.errors[err_before..] {
+                if error
+                    .source_module
+                    .as_deref()
+                    .is_none_or(|source| source == module_name)
+                {
+                    error.source_module = Some(diagnostic_source.clone());
+                }
+            }
+            for warning in &mut checker.warnings[warn_before..] {
+                if warning
+                    .source_module
+                    .as_deref()
+                    .is_none_or(|source| source == module_name)
+                {
+                    warning.source_module = Some(diagnostic_source.clone());
+                }
+            }
+        };
+        // Evaluate module constants in dependency order before any
+        // supervisor or function body reads them.
+        self.check_module_constants(mod_id, module, span_indices);
+        // Resolve declared supervisor child types before any
+        // module body projects a child role, matching
+        // `check_root_bodies`.
+        for (item_idx, (item, _)) in module.items.iter().enumerate() {
+            if matches!(item, Item::Supervisor(_)) {
+                check_dependency_item(self, item_idx);
+            }
+        }
+        for item_idx in return_inference::body_order(&module.items) {
+            if !matches!(module.items[item_idx].0, Item::Supervisor(_)) {
+                check_dependency_item(self, item_idx);
+            }
+        }
+        self.current_item_source = None;
+        self.current_item_ordinal = 0;
+
+        self.is_stdlib_source = saved_is_stdlib_source;
+
+        self.local_type_defs = saved_local_type_defs;
+        self.source_type_defs = saved_source_type_defs;
+    }
+
     fn check_root_bodies(&mut self, program: &Program) {
+        // Evaluate root constants in dependency order before any supervisor or
+        // function body reads them.
+        self.check_root_constants(program);
         // Resolve declared child types before any function projects a child
         // role, including a child whose type arguments come from config.
         for (item, span) in program
@@ -3711,6 +3733,9 @@ impl Checker {
 
         self.prepare_associated_schema_parameters();
         self.finish_literal_conversions();
+        self.finish_deferred_constants();
+        self.finish_supervisor_pool_counts();
+        self.check_supervisor_child_cycles();
 
         // Apply final substitutions to all recorded types
         let expr_types: HashMap<SpanKey, Ty> = self
@@ -3769,6 +3794,7 @@ impl Checker {
         // but before unresolved-hole reporting so concrete bound failures stay
         // specific and unresolved holes remain authoritative.
         self.drain_deferred_bound_checks();
+        self.check_qualified_projection_obligations();
         self.drain_deferred_wire_codecs();
 
         // Semantic lint sweep. Runs after inference + defaulting have settled
@@ -4167,23 +4193,6 @@ impl Checker {
         } else {
             (TypeFactContext::default(), BTreeMap::new())
         };
-        // Machine purity follows each resource's release into its `close`.
-        let resource_closes: HashMap<crate::NominalId, crate::DefId> =
-            if normalized_program.is_some() && self.finalization_memo.reuse().is_none() {
-                self.registry
-                    .resource_type_ids()
-                    .iter()
-                    .filter_map(|id| {
-                        self.inherent_impl_method_declaration(
-                            &Ty::named_head(self.head_of_declaration(*id), Vec::new()),
-                            "close",
-                        )
-                        .map(|close| (*id, close))
-                    })
-                    .collect()
-            } else {
-                HashMap::new()
-            };
         // Flush any pending dirty registration before the handle-bearing set is
         // moved out: the output layer uses it for codegen decisions, and it
         // reads the declaration table the output takes next.
@@ -4247,6 +4256,7 @@ impl Checker {
             .map(|declaration| (*declaration, self.call_target_for_callable(*declaration)))
             .collect();
         let mut output = TypeCheckOutput {
+            pointer_width: self.pointer_width,
             file_span_indices: std::sync::Arc::clone(&self.file_span_indices),
             selected_builtin_program: self.selected_builtin_program.clone(),
             canonical_std_modules: self.canonical_std_graph_modules.clone(),
@@ -4257,6 +4267,7 @@ impl Checker {
                 .map(|provider| provider.inputs())
                 .unwrap_or_default(),
             compile_time_values: std::mem::take(&mut self.compile_time_values),
+            typed_constants: std::mem::take(&mut self.typed_constants),
             declaration_type_parameters: self.scopes.declaration_parameter_facts(),
             associated_type_schemas: self.associated_schema_parameters.clone(),
             resolved_annotation_types,
@@ -4273,6 +4284,7 @@ impl Checker {
             spawn_argument_slots: std::mem::take(&mut self.spawn_argument_slots),
             supervisor_wiring: std::mem::take(&mut self.supervisor_wiring),
             supervisor_startup_order: std::mem::take(&mut self.supervisor_startup_order),
+            supervisor_restart_budgets: std::mem::take(&mut self.supervisor_restart_budgets),
             expr_types: resolved_expr_types,
             // An alias that owns a `Display` impl keeps its authored head.
             interpolation_display_types: std::mem::take(&mut self.interpolation_display_types)
@@ -4299,10 +4311,10 @@ impl Checker {
             resolved_expr_types: resolved_expr_types_typed,
             is_type_patterns: std::mem::take(&mut self.is_type_patterns),
             method_call_receiver_kinds: std::mem::take(&mut self.method_call_receiver_kinds),
-            method_call_consumes_receiver: std::mem::take(&mut self.method_call_consumes_receiver),
             method_call_discharges_receiver: std::mem::take(
                 &mut self.method_call_discharges_receiver,
             ),
+            resource_close: std::mem::take(&mut self.resource_close),
             method_call_preserves_receiver_identity: std::mem::take(
                 &mut self.method_call_preserves_receiver_identity,
             ),
@@ -4460,9 +4472,8 @@ impl Checker {
         // A checkpoint root declares no machine, and its dependencies' machines
         // were proved pure when the checkpoint was finalized.
         if output.errors.is_empty() && self.finalization_memo.reuse().is_none() {
-            output
-                .errors
-                .extend(machine_effects::validate(&output, &resource_closes));
+            let machine_errors = machine_effects::validate(&output, &output.resource_close);
+            output.errors.extend(machine_errors);
         }
         if let Some(normalized) = &normalized_program {
             normalized.merge_head_binding_diagnostics(&mut output.errors, &mut output.warnings);
@@ -4545,9 +4556,9 @@ impl Checker {
         )
         .for_new_program();
         let wasm_target = self.wasm_target;
+        let pointer_width = self.pointer_width;
         let repl_fragment = self.repl_fragment;
         let is_stdlib_source = self.is_stdlib_source;
-        let consume_receiver_methods = std::mem::take(&mut self.consume_receiver_methods);
         let lint_levels = self.lint_levels.clone();
         let lint_sources = self.lint_sources.clone();
         let entry_selection = self.entry_selection;
@@ -4555,10 +4566,10 @@ impl Checker {
 
         *self = Self::new(module_registry);
         self.wasm_target = wasm_target;
+        self.pointer_width = pointer_width;
         self.repl_fragment = repl_fragment;
         self.is_stdlib_source = is_stdlib_source;
         self.has_checked_program = true;
-        self.consume_receiver_methods = consume_receiver_methods;
         self.lint_levels = lint_levels;
         self.lint_sources = lint_sources;
         self.entry_selection = entry_selection;

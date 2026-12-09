@@ -139,11 +139,11 @@ fn emit_one<'ctx>(
         fault_sink: None,
     };
     let mut incoming = wrapper.get_param_iter();
+    let return_layout = emitter.callable_return_layout(body)?;
     let destination = if matches!(result, PhysicalExternResultAbi::Indirect) {
         incoming.next().map(BasicValueEnum::into_pointer_value)
     } else {
-        body.return_layout
-            .as_ref()
+        return_layout
             .map(|l| ve.entry_scratch(llvm_type(ctx, &l.repr)?, "c.result"))
             .transpose()?
     };
@@ -167,16 +167,15 @@ fn emit_one<'ctx>(
         .expect("private Hew status")
         .into_int_value();
     ve.check_c_entry_status(status, fault)?;
-    let value = if let (Some(ty), Some(layout), Some(dest)) =
-        (result_ty, &body.return_layout, destination)
-    {
-        let value = builder
-            .build_load(llvm_type(ctx, &layout.repr)?, dest, "c.result.value")
-            .llvm_ctx("read Hew export result")?;
-        Some(ve.c_reinterpret(value, ty)?)
-    } else {
-        None
-    };
+    let value =
+        if let (Some(ty), Some(layout), Some(dest)) = (result_ty, return_layout, destination) {
+            let value = builder
+                .build_load(llvm_type(ctx, &layout.repr)?, dest, "c.result.value")
+                .llvm_ctx("read Hew export result")?;
+            Some(ve.c_reinterpret(value, ty)?)
+        } else {
+            None
+        };
     builder
         .build_return(value.as_ref().map(|v| v as &dyn BasicValue))
         .llvm_ctx("return C export result")?;
@@ -194,17 +193,14 @@ fn declare<'ctx>(
     let ptr = ctx.ptr_type(AddressSpace::default());
     let mut args: Vec<BasicMetadataTypeEnum> = Vec::new();
     let mut attrs = Vec::new();
+    let return_layout = emitter.callable_return_layout(body)?;
     let result_ty = match result {
-        PhysicalExternResultAbi::Direct => body
-            .return_layout
-            .as_ref()
-            .map(|l| llvm_type(ctx, &l.repr))
-            .transpose()?,
+        PhysicalExternResultAbi::Direct => {
+            return_layout.map(|l| llvm_type(ctx, &l.repr)).transpose()?
+        }
         PhysicalExternResultAbi::Coerce(repr) => Some(llvm_type(ctx, repr)?),
         PhysicalExternResultAbi::Indirect => {
-            let layout = body
-                .return_layout
-                .as_ref()
+            let layout = return_layout
                 .ok_or_else(|| CodegenError::FailClosed("missing C result layout".into()))?;
             args.push(ptr.into());
             attrs.extend(memory_attributes(
@@ -218,7 +214,7 @@ fn declare<'ctx>(
         }
     };
     for (p, plan) in body.params.iter().zip(plans) {
-        let storage = llvm_type(ctx, &p.layout.repr)?;
+        let storage = llvm_type(ctx, &emitter.layout(&p.ty)?.repr)?;
         match plan {
             CParameterAbi::Direct => args.push(if p.ty == ResolvedTy::Bool {
                 ctx.bool_type().into()
@@ -283,7 +279,10 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
         plan: &CParameterAbi,
         incoming: &mut impl Iterator<Item = BasicValueEnum<'ctx>>,
     ) -> CodegenResult<BasicMetadataValueEnum<'ctx>> {
-        let storage = llvm_type(self.ctx, &param.layout.repr)?;
+        let storage = llvm_type(
+            self.ctx,
+            &target_layout(&self.module.target, &param.ty)?.repr,
+        )?;
 
         let value = match plan {
             CParameterAbi::Indirect { .. } => {

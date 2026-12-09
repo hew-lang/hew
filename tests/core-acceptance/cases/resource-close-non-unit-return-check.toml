@@ -1,0 +1,12 @@
+[[case]]
+id = "resource-close-non-unit-return-check"
+suites = ["acceptance"]
+kind = "check"
+intent = "A `#[resource]` type whose inherent `close(consume self)` returns a non-unit type is refused by `hew check` with `E_RESOURCE_CLOSE_MUST_RETURN_UNIT`."
+source = "cases/resource-close-non-unit-return-check.hew"
+timeout_seconds = 15
+
+[[case.expected.diagnostics]]
+code = "E_RESOURCE_CLOSE_MUST_RETURN_UNIT"
+line = 7
+column = 8

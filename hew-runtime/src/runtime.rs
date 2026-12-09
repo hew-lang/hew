@@ -33,7 +33,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicI32, AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicPtr, AtomicUsize, Ordering};
 
 use crate::hew_node::NodeSlot;
 use crate::lifetime::live_actors::LiveActors;
@@ -103,11 +103,9 @@ pub(crate) struct RuntimeInner {
     /// singleton; resolved through `rt_current()` by `shared_blocking_pool()`.
     /// Lazily created on the first offload — a runtime that never touches
     /// DNS/TCP spawns no pool threads — and stopped (queue drained, workers
-    /// joined) when this runtime drops. `hew_runtime_cleanup` has already joined
-    /// every submitting thread (reactor, ticker, workers) by then, so the pool's
-    /// `Drop` cannot strand a parked submitter (see the `hew_runtime_cleanup`
-    /// ordering). Two runtimes no longer share (or leak) one process-lifetime
-    /// pool.
+    /// joined) in `hew_runtime_cleanup` (and at the head of `RuntimeInner::drop`)
+    /// before `scheduler` or `live_actors` drop. Two runtimes no longer share
+    /// (or leak) one process-lifetime pool.
     pub(crate) blocking_pool: std::sync::OnceLock<crate::blocking_pool::OwnedBlockingPool>,
     /// Per-instance drop observer for the "exactly once" teardown oracles.
     ///
@@ -207,7 +205,10 @@ pub(crate) fn install_drop_probe_for_test(
 impl Drop for RuntimeInner {
     fn drop(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
-        crate::swim_driver::stop_drivers_for_runtime(self);
+        {
+            crate::swim_driver::stop_drivers_for_runtime(self);
+            crate::blocking_pool::stop_for_runtime(self);
+        }
         #[cfg(test)]
         if let Ok(mut guard) = self.drop_probe.lock() {
             if let Some(probe) = guard.take() {
@@ -227,24 +228,156 @@ impl Drop for RuntimeInner {
 /// `OnceLock<RuntimeInner>` could never free.
 pub(crate) static DEFAULT_RUNTIME: AtomicPtr<RuntimeInner> = AtomicPtr::new(std::ptr::null_mut());
 
-/// Resolve a reference to the default `RuntimeInner`, if one is installed.
+/// Count of off-dispatch threads currently borrowing [`DEFAULT_RUNTIME`] via
+/// [`DefaultRuntimeGuard`]. `take_default` and `test_swap_default` swap
+/// `DEFAULT_RUNTIME` and wait until this count reaches zero before returning
+/// the detached `RuntimeInner` for freeing, preventing detached threads (such
+/// as abandonable `blocking_pool` workers completing late) from reading a freed
+/// `RuntimeInner` or `Scheduler`.
+static DEFAULT_BORROWS: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(debug_assertions)]
+thread_local! {
+    static TLS_DEFAULT_BORROWS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Scoped borrow of the installed default `RuntimeInner` for off-dispatch
+/// threads. Keeps [`DEFAULT_BORROWS`] non-zero until dropped so `take_default`
+/// cannot free the runtime underneath the borrow.
+#[derive(Debug)]
+pub(crate) struct DefaultRuntimeGuard {
+    ptr: *const RuntimeInner,
+}
+
+impl std::ops::Deref for DefaultRuntimeGuard {
+    type Target = RuntimeInner;
+
+    #[inline]
+    fn deref(&self) -> &RuntimeInner {
+        // SAFETY: `rt_default` verified `DEFAULT_RUNTIME == ptr` after
+        // incrementing `DEFAULT_BORROWS`, and teardown waits for
+        // `DEFAULT_BORROWS == 0` after swapping `DEFAULT_RUNTIME` before freeing.
+        unsafe { &*self.ptr }
+    }
+}
+
+impl Drop for DefaultRuntimeGuard {
+    #[inline]
+    fn drop(&mut self) {
+        #[cfg(debug_assertions)]
+        TLS_DEFAULT_BORROWS.with(|c| c.set(c.get().saturating_sub(1)));
+        DEFAULT_BORROWS.fetch_sub(1, Ordering::Release);
+    }
+}
+
+/// Scoped reference to the calling thread's `RuntimeInner`.
 ///
-/// # Safety of the returned reference
+/// Scheduler workers and entered scopes resolve via [`CURRENT_RUNTIME`] TLS with
+/// zero atomic RMWs (`Tls`); off-dispatch threads hold a [`DefaultRuntimeGuard`]
+/// (`Default`).
+pub(crate) enum RuntimeRef {
+    Tls(&'static RuntimeInner),
+    Default(DefaultRuntimeGuard),
+}
+
+impl std::ops::Deref for RuntimeRef {
+    type Target = RuntimeInner;
+
+    #[inline]
+    fn deref(&self) -> &RuntimeInner {
+        match self {
+            Self::Tls(rt) => rt,
+            Self::Default(guard) => guard,
+        }
+    }
+}
+
+impl RuntimeRef {
+    /// Project a field or sub-object out of this borrowed runtime while
+    /// keeping the underlying runtime guard alive.
+    #[inline]
+    pub(crate) fn project<T: ?Sized>(
+        self,
+        f: impl FnOnce(&RuntimeInner) -> &T,
+    ) -> RuntimeSubRef<T> {
+        let ptr: *const T = f(&self);
+        RuntimeSubRef { rt: self, ptr }
+    }
+}
+
+/// Scoped sub-reference tied to a [`RuntimeRef`] borrow guard.
+pub(crate) struct RuntimeSubRef<T: ?Sized> {
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "keeps the RuntimeRef borrow guard alive while this sub-reference is used"
+        )
+    )]
+    rt: RuntimeRef,
+    ptr: *const T,
+}
+
+// SAFETY: `RuntimeRef` guarantees the underlying `RuntimeInner` stays live until
+// this guard drops; exposing `&T` across threads is sound whenever `T: Sync`.
+unsafe impl<T: ?Sized + Sync> Send for RuntimeSubRef<T> {}
+// SAFETY: see `Send`.
+unsafe impl<T: ?Sized + Sync> Sync for RuntimeSubRef<T> {}
+
+impl<T: ?Sized> std::ops::Deref for RuntimeSubRef<T> {
+    type Target = T;
+
+    #[inline]
+    fn deref(&self) -> &T {
+        // SAFETY: `rt` keeps `RuntimeInner` (and its sub-object at `ptr`)
+        // alive for the lifetime of `self`.
+        unsafe { &*self.ptr }
+    }
+}
+
+impl<T: ?Sized> RuntimeSubRef<T> {
+    /// Narrow this sub-reference to a nested field while keeping the same
+    /// runtime guard alive.
+    #[cfg(test)]
+    #[inline]
+    pub(crate) fn map<U: ?Sized>(self, f: impl FnOnce(&T) -> &U) -> RuntimeSubRef<U> {
+        let ptr: *const U = f(&self);
+        RuntimeSubRef { rt: self.rt, ptr }
+    }
+}
+
+fn drain_default_borrows() {
+    #[cfg(debug_assertions)]
+    debug_assert_eq!(
+        TLS_DEFAULT_BORROWS.with(Cell::get),
+        0,
+        "hew-runtime: cannot drain DEFAULT_RUNTIME while the same thread holds a DefaultRuntimeGuard"
+    );
+    while DEFAULT_BORROWS.load(Ordering::SeqCst) != 0 {
+        std::hint::spin_loop();
+        std::thread::yield_now();
+    }
+}
+
+/// Borrow the default `RuntimeInner`, if one is installed.
 ///
-/// The reference is valid until `hew_runtime_cleanup()` detaches and drops the
-/// inner. Cleanup runs only after all worker threads have been joined, so any
-/// caller reachable from worker/dispatch code holds a valid reference for the
-/// duration of its use.
+/// Off-dispatch callers hold the returned [`DefaultRuntimeGuard`] only for
+/// short non-blocking operations; `take_default` waits for all active guards
+/// to drop before freeing the detached runtime.
 #[inline]
-pub(crate) fn rt_default() -> Option<&'static RuntimeInner> {
-    let ptr = DEFAULT_RUNTIME.load(Ordering::Acquire);
+pub(crate) fn rt_default() -> Option<DefaultRuntimeGuard> {
+    if DEFAULT_RUNTIME.load(Ordering::Acquire).is_null() {
+        return None;
+    }
+    DEFAULT_BORROWS.fetch_add(1, Ordering::SeqCst);
+    let ptr = DEFAULT_RUNTIME.load(Ordering::SeqCst);
     if ptr.is_null() {
+        DEFAULT_BORROWS.fetch_sub(1, Ordering::Release);
         None
     } else {
-        // SAFETY: non-null means `install_default` published a boxed
-        // `RuntimeInner`, valid until `take_default` frees it after all
-        // workers are joined.
-        Some(unsafe { &*ptr })
+        #[cfg(debug_assertions)]
+        TLS_DEFAULT_BORROWS.with(|c| c.set(c.get() + 1));
+        Some(DefaultRuntimeGuard { ptr })
     }
 }
 
@@ -296,25 +429,25 @@ thread_local! {
 /// hard logic error, so it traps loudly instead of fabricating state that would
 /// leak past the missing lifecycle call.
 #[inline]
-pub(crate) fn rt_current() -> &'static RuntimeInner {
+pub(crate) fn rt_current() -> RuntimeRef {
     let p = CURRENT_RUNTIME.with(Cell::get);
     if p.is_null() {
         // Off-dispatch / single-runtime fallback (M1 behaviour preserved).
         // Removed at M4; required now for the off-dispatch readers above.
-        rt_default().unwrap_or_else(|| {
+        RuntimeRef::Default(rt_default().unwrap_or_else(|| {
             panic!(
                 "hew-runtime: no runtime installed — a runtime authority was used \
                  before hew_sched_init (production) or without a runtime test guard \
                  (tests). Install a default RuntimeInner first."
             )
-        })
+        }))
     } else {
         // SAFETY: a non-null TLS pointer was installed by `enter()` against a
         // `RuntimeInner` that outlives the installing guard on this thread
         // (the guard restores the previous pointer on drop). This arm is taken
         // on scheduler workers (worker-loop `enter()`) and in the actor
         // terminate body (terminate `enter()`).
-        unsafe { &*p }
+        RuntimeRef::Tls(unsafe { &*p })
     }
 }
 
@@ -334,7 +467,7 @@ pub(crate) fn rt_current() -> &'static RuntimeInner {
 pub(crate) fn rt_current_id() -> Option<RuntimeId> {
     let p = CURRENT_RUNTIME.with(Cell::get);
     if p.is_null() {
-        rt_default().map(RuntimeInner::runtime_id)
+        rt_default().map(|rt| rt.runtime_id())
     } else {
         // SAFETY: a non-null TLS pointer was installed by `enter()` against a
         // `RuntimeInner` that outlives the installing guard on this thread,
@@ -353,15 +486,15 @@ pub(crate) fn rt_current_id() -> Option<RuntimeId> {
 /// read or clear. The register/mutate surface keeps the fail-closed
 /// [`rt_current`] resolver, since emitting a metric requires its owning runtime.
 #[inline]
-pub(crate) fn rt_current_opt() -> Option<&'static RuntimeInner> {
+pub(crate) fn rt_current_opt() -> Option<RuntimeRef> {
     let p = CURRENT_RUNTIME.with(Cell::get);
     if p.is_null() {
-        rt_default()
+        rt_default().map(RuntimeRef::Default)
     } else {
         // SAFETY: a non-null TLS pointer was installed by `enter()` against a
         // `RuntimeInner` that outlives the installing guard on this thread,
         // exactly as in `rt_current`.
-        Some(unsafe { &*p })
+        Some(RuntimeRef::Tls(unsafe { &*p }))
     }
 }
 
@@ -473,13 +606,13 @@ pub(crate) fn take_default() -> Option<Box<RuntimeInner>> {
         return None;
     }
     let _initiation = crate::shutdown::initiation_guard();
-    let ptr = DEFAULT_RUNTIME.swap(std::ptr::null_mut(), Ordering::AcqRel);
+    let ptr = DEFAULT_RUNTIME.swap(std::ptr::null_mut(), Ordering::SeqCst);
     if ptr.is_null() {
         None
     } else {
-        // SAFETY: the pointer was installed by `install_default`; the caller
-        // guarantees (via the cleanup contract) that all workers are joined,
-        // so no thread can still reference it.
+        drain_default_borrows();
+        // SAFETY: the pointer was installed by `install_default`, and all
+        // active `DefaultRuntimeGuard` borrows have drained after the swap.
         Some(unsafe { Box::from_raw(ptr) })
     }
 }
@@ -538,7 +671,11 @@ pub(crate) unsafe fn runtime_ptr_is_worker_backed(ptr: *mut RuntimeInner) -> boo
 /// the caller restores `previous` on teardown.
 #[cfg(test)]
 pub(crate) fn test_swap_default(inner: *mut RuntimeInner) -> *mut RuntimeInner {
-    DEFAULT_RUNTIME.swap(inner, Ordering::SeqCst)
+    let prev = DEFAULT_RUNTIME.swap(inner, Ordering::SeqCst);
+    if !prev.is_null() {
+        drain_default_borrows();
+    }
+    prev
 }
 
 /// Store `inner` as the default runtime with release ordering (test-only).
@@ -664,5 +801,48 @@ mod tests {
 
         drop(guard_a);
         assert!(current_slot().is_null(), "dropping A restores null");
+    }
+
+    #[test]
+    fn take_default_waits_for_active_borrow_guard_drop() {
+        let _rt = crate::runtime_test_guard();
+        let (borrowed_tx, borrowed_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+
+        let borrower = std::thread::spawn(move || {
+            let guard = rt_default().expect("default runtime installed");
+            let id = guard.runtime_id();
+            borrowed_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            assert_eq!(guard.runtime_id(), id);
+            drop(guard);
+        });
+
+        borrowed_rx.recv().unwrap();
+        let (taken_tx, taken_rx) = std::sync::mpsc::channel();
+        let taker = std::thread::spawn(move || {
+            let taken = take_default();
+            taken_tx.send(taken.is_some()).unwrap();
+            drop(taken);
+        });
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert!(
+            matches!(
+                taken_rx.try_recv(),
+                Err(std::sync::mpsc::TryRecvError::Empty)
+            ),
+            "take_default must wait until every off-dispatch DefaultRuntimeGuard drops"
+        );
+
+        release_tx.send(()).unwrap();
+        borrower.join().unwrap();
+        assert!(
+            taken_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("take_default completes once borrow drops"),
+            "take_default must return Some(runtime) after the borrow drops"
+        );
+        taker.join().unwrap();
     }
 }

@@ -32,25 +32,6 @@ pub(super) fn declaration<'a>(
     })
 }
 
-/// The restart window as whole seconds; the spec default is `10 within 5s`.
-fn restart_window_secs(window: Option<&str>) -> Result<u32, SirLoweringError> {
-    const SECOND: i64 = 1_000_000_000;
-    let Some(window) = window else {
-        return Ok(5);
-    };
-    let ns = hew_parser::parse_duration_ns(window).ok_or_else(|| {
-        SirLoweringError::from(format!("restart window `{window}` is not a duration"))
-    })?;
-    if ns <= 0 || ns % SECOND != 0 {
-        return Err(format!("restart window `{window}` must be a whole number of seconds").into());
-    }
-    u32::try_from(ns / SECOND).map_err(|_| {
-        SirLoweringError::from(format!(
-            "restart window `{window}` exceeds the supported range"
-        ))
-    })
-}
-
 impl InstanceService<'_> {
     pub(super) fn require_supervisor(
         &mut self,
@@ -98,13 +79,8 @@ impl InstanceService<'_> {
                 SemRestartStrategy::SimpleOneForOne
             }
         };
-        let max_restarts = match source.max_restarts {
-            None => 10,
-            Some(count) => u32::try_from(count).ok().ok_or(SirLoweringError::from(
-                "restart intensity must be a non-negative count",
-            ))?,
-        };
-        let window_secs = restart_window_secs(source.window.as_deref())?;
+        let max_restarts = source.max_restarts;
+        let window_secs = source.window_secs;
         let config: Vec<ResolvedTy> = source
             .params
             .iter()
@@ -163,9 +139,6 @@ impl InstanceService<'_> {
                     &child_chain,
                 )?)
             } else if declaration(self.module, &handle).is_some() {
-                if handle == *ty {
-                    return Err("a supervisor cannot supervise itself".into());
-                }
                 SemSupervisedRole::Supervisor(
                     self.require_supervisor_intercepted(&handle, &child_chain)?,
                 )
@@ -176,12 +149,6 @@ impl InstanceService<'_> {
                 )
                 .into());
             };
-            // A pool's slots are actor slots: the runtime keeps supervisor
-            // children in their own space, which the member accessor does not
-            // address.
-            if child.is_pool && matches!(role, SemSupervisedRole::Supervisor(_)) {
-                return Err("a pool of supervisors needs its nested-slot contract".into());
-            }
             let restart = match child.restart_policy {
                 None | Some(hew_hir::HirRestartPolicy::Permanent) => SemRestartPolicy::Permanent,
                 Some(hew_hir::HirRestartPolicy::Transient) => SemRestartPolicy::Transient,

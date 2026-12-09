@@ -26,12 +26,6 @@ use crate::stdlib::{STD_NET_CONNECTION, STD_NET_LISTENER};
 use crate::BuiltinType;
 
 impl Checker {
-    /// Returns whether the qualified method name `Trait::method` is in the
-    /// recognised consume-receiver set.
-    pub(super) fn is_consume_receiver_method(&self, qualified_name: &str) -> bool {
-        self.consume_receiver_methods.contains(qualified_name)
-    }
-
     pub(super) fn record_actor_method_dispatch(
         &mut self,
         span: &Span,
@@ -405,7 +399,8 @@ impl Checker {
         sig: &FnSig,
         receiver_ty: &Ty,
     ) {
-        let consumes_receiver = crate::builtin_names::runtime_symbol_consumes_receiver(&c_symbol);
+        let consumes_receiver = sig.consumes_receiver
+            || crate::builtin_names::runtime_symbol_consumes_receiver(&c_symbol);
         let (declaring_module, trusted_compiled_stdlib) = sig
             .impl_method
             .as_ref()

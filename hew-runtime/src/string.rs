@@ -9,6 +9,7 @@
 
 use crate::internal::types::HEW_TRAP_INDEX_OUT_OF_BOUNDS;
 use crate::trap_code::{fmt_decimal_i64, fmt_decimal_usize, runtime_bounds_trap};
+use hew_cabi::hash_policy::{FNV_OFFSET, FNV_PRIME};
 use hew_cabi::string::{
     string_alloc_utf8_unchecked, string_append, string_as_bytes, string_as_str,
     string_byte_scalar_offset, string_from_str, string_from_str_nonnull, string_push,
@@ -577,13 +578,11 @@ pub unsafe extern "C" fn hew_string_equals(a: *const HewString, b: *const HewStr
 /// `s` must be null or a live managed string handle.
 #[no_mangle]
 pub unsafe extern "C" fn hew_string_hash_fnv1a(s: *const HewString) -> u64 {
-    const FNV_OFFSET_64: u64 = 0xcbf2_9ce4_8422_2325;
-    const FNV_PRIME_64: u64 = 0x0000_0100_0000_01b3;
-    let mut h = FNV_OFFSET_64;
+    let mut h = FNV_OFFSET;
     // SAFETY: the caller supplies a live managed string handle.
     for &b in unsafe { string_as_bytes(s) } {
         h ^= u64::from(b);
-        h = h.wrapping_mul(FNV_PRIME_64);
+        h = h.wrapping_mul(FNV_PRIME);
     }
     h
 }

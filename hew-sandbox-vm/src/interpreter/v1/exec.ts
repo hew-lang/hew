@@ -19,9 +19,11 @@ import { actorIdentical } from "./actor-identity.js";
 import { ActorTurns, type TurnContext } from "./actor-waits.js";
 import { TraceBuilder, runtimeFailure } from "../trace.js";
 import type {
+  CompiledRegex,
   JsonValue,
   ReplayConfig,
   RunOptions,
+  RuntimeFailure,
   RuntimeStatus,
   SandboxTrace,
   TrapKind,
@@ -61,7 +63,12 @@ import type {
   VariantShape,
   RuntimeVariantRole,
 } from "./package.js";
-import { runtimeTag, staticOperations } from "./package.js";
+import {
+  CRASH_ACTION_ROLE_BY_LEGACY_NAME,
+  runtimeTag,
+  staticOperations,
+  type CrashActionRole,
+} from "./package.js";
 import { StructuralRenderer } from "./structural.js";
 import { timestampBinary } from "./timestamp.js";
 import {
@@ -75,9 +82,14 @@ import { Semaphores, type Acquisition } from "./semaphores.js";
 import { FrameScheduler } from "./scheduler.js";
 import { DeterministicIds } from "../../scheduler/ids.js";
 import { Mt19937 } from "./mt19937.js";
+import { integerType, type IntegerType } from "./scalar-types.js";
 import {
   FAILURE_TEXT_LIMIT,
   FAILURE_TRUNCATED_SUFFIX,
+  HEW_FAILURE_KIND_BY_CODE,
+  HEW_TRAP_CODES,
+  type HewCrashKindRole as CrashKindRole,
+  type HewTrapCode,
 } from "./failure-limits.generated.js";
 import {
   ShimFault,
@@ -254,14 +266,7 @@ interface ActorMessage {
   ): void;
 }
 
-type CrashKindRole =
-  | "CrashKindFault"
-  | "CrashKindHeapExceeded"
-  | "CrashKindPartitionDetected"
-  | "CrashKindHandlerFailed"
-  | "CrashKindTimerOverdue"
-  | "CrashKindStackOverflow"
-  | "CrashKindWaitCycle";
+const CRASH_ACTION_ROLES = Object.values(CRASH_ACTION_ROLE_BY_LEGACY_NAME);
 
 type NotificationTargetPayload =
   | { kind: "local"; serial: bigint }
@@ -709,10 +714,8 @@ export async function runPackageV1(
 }
 
 class ExecutorV1 {
-  private readonly regexes = new Map<
-    number,
-    import("../types.js").CompiledRegex
-  >();
+  private readonly regexes = new Map<number, CompiledRegex>();
+  private readonly regexHandles = new Set<CompiledRegex>();
   private encodingErrors: Partial<Record<EncodingFormat, string>> = {};
   private current: Activation;
   private readonly host: ShimHost;
@@ -748,7 +751,10 @@ class ExecutorV1 {
   private readonly roleObservationIds = new Map<string, bigint>();
   private nextRoleObservationId = 0n;
   /// The unrecovered faults, each with the supervised role that raised it.
-  private readonly faultDebts = new Map<number, string | null>();
+  private readonly faultDebts = new Map<
+    number,
+    { path: string | null; fault: Fault }
+  >();
   private nextFaultDebt = 0;
   private readonly closingResources = new WeakSet<object>();
   private readonly consumedResources = new WeakSet<object>();
@@ -819,6 +825,7 @@ class ExecutorV1 {
       },
       calendarBridge: options.calendarBridge,
       codecBridge: options.codecBridge,
+      regexBridge: options.regexBridge,
       unicodeBridge: options.unicodeBridge,
       cryptoBridge: options.cryptoBridge,
       urlBridge: options.urlBridge,
@@ -893,6 +900,13 @@ class ExecutorV1 {
       writeStderr: (text) => this.trace.writeStderr(text, null),
       prng: new Mt19937(),
       regexPatterns: pkg.regex_patterns,
+      ownRegex: (source, handle) => {
+        this.regexHandles.add(handle);
+        return { kind: "regex", source, handle };
+      },
+      freeRegex: (handle) => {
+        if (this.regexHandles.delete(handle)) handle.free();
+      },
       regexLiteral:
         options.regexBridge &&
         ((index) => {
@@ -980,7 +994,16 @@ class ExecutorV1 {
       this.trace.exitCode = this.finalStatus(this.mainCode);
     } finally {
       this.terminating = true;
+      // Recovered debts are removed. Publish the rest without changing the
+      // process status or repeating a fault that reached the root.
+      const rootFailure = this.rootFault?.primary ?? this.rootFault;
+      for (const { fault } of this.faultDebts.values()) {
+        if ((fault.primary ?? fault) !== rootFailure)
+          this.trace.recordFailure(failureForFault(fault));
+      }
       for (const compiled of this.regexes.values()) compiled.free();
+      for (const handle of this.regexHandles) handle.free();
+      this.regexHandles.clear();
       this.regexes.clear();
       await this.scheduler.retireHost();
       this.directories.retire((value) => this.closeHostResource(value));
@@ -2838,7 +2861,7 @@ class ExecutorV1 {
       case "runtime.call": {
         const entry = this.pkg.runtime_families[term.family];
         if (!entry) throw new Error("runtime family is absent after admission");
-        const registration = resolveRuntime(entry);
+        const registration = resolveRuntime(entry, this.pkg.actors);
         if (registration.kind === "ordinary") {
           this.callShim(act, term, registration.shim);
           return;
@@ -5976,9 +5999,7 @@ class ExecutorV1 {
       faultCrashKindRole(origin),
     );
     const trap = variant(someType(trapType));
-    const trapTag = this.pkg.variants[trap.shape]!.cases.findIndex(
-      (item) => item.name === reason,
-    );
+    const trapTag = HEW_FAILURE_KIND_BY_CODE[code]?.trapTag ?? -1;
     const trapValue: VmValue | undefined =
       trapTag < 0
         ? undefined
@@ -7958,7 +7979,7 @@ class ExecutorV1 {
         );
       owner.crashedIncarnations.set(child, actor.identity);
     }
-    const debt = this.openFaultDebt(actor.supervisor);
+    const debt = this.openFaultDebt(actor.supervisor, fault);
     // The role's ruling is published before the caller's `Trapped` or any
     // discarded request is answered (spec 5.10.3, rule 1).
     this.publishCrashRuling(actor, debt);
@@ -7972,13 +7993,13 @@ class ExecutorV1 {
       actor_id: actor.id,
       message: this.faultText(fault),
     });
-    const finished = (asked: string) => {
+    const finished = (asked: CrashActionRole) => {
       // A requested end keeps its ruling: a fault that follows a request its
       // restart kind does not bring back leaves the role gone (D633(1)).
       const slot = this.slotOf({ kind: "actor", id: actor.id });
-      const action =
+      const action: CrashActionRole =
         slot && declinedByRequest(slot.owner.book[slot.child]!)
-          ? "GiveUp"
+          ? "CrashActionGiveUp"
           : asked;
       if (actor.drainingMailbox) {
         actor.mailboxDrained.push(() => finished(action));
@@ -8027,7 +8048,10 @@ class ExecutorV1 {
                   kind: "vacated",
                   target: { kind: "actor", id: actor.id },
                 });
-                if (action !== "Restart" && action !== "Escalate") {
+                if (
+                  action !== "CrashActionRestart" &&
+                  action !== "CrashActionEscalate"
+                ) {
                   // Publish the terminal ruling before waking admission
                   // waiters.
                   owner.spent.add(child);
@@ -8043,9 +8067,9 @@ class ExecutorV1 {
               for (const admit of actor.admission.splice(0)) admit();
               if (supervisor) {
                 const { owner, child } = supervisor;
-                if (action === "Restart")
+                if (action === "CrashActionRestart")
                   this.restartChild(owner, child, [debt]);
-                else if (action === "Escalate")
+                else if (action === "CrashActionEscalate")
                   this.escalateSupervisor(owner, [debt]);
               }
             });
@@ -8062,7 +8086,7 @@ class ExecutorV1 {
           throw new Error("crash hook lacks its crash payload descriptor");
         const info = this.crashInfo(type, fault, actor.budget);
         let cancelTimer: (() => void) | undefined;
-        const complete = (action: string) => {
+        const complete = (action: CrashActionRole) => {
           cancelTimer?.();
           actor.terminalHook = null;
           finished(action);
@@ -8074,7 +8098,11 @@ class ExecutorV1 {
           (value) => {
             const shape = this.pkg.variants[actor.layout.crash_action!];
             const action =
-              value.kind === "enum" ? shape?.cases[value.tag]?.name : undefined;
+              value.kind === "enum" && shape
+                ? CRASH_ACTION_ROLES.find(
+                    (role) => runtimeTag(shape, role) === value.tag,
+                  )
+                : undefined;
             if (!action)
               throw new Error("crash hook returned no declared action");
             complete(action);
@@ -8084,7 +8112,7 @@ class ExecutorV1 {
             fault = combineFaults(fault, hookFault)!;
             actor.crashing = fault;
             this.reportFault(fault);
-            complete("Restart");
+            complete("CrashActionRestart");
           },
         );
         actor.terminalHook = this.beginTurn(hook);
@@ -8105,7 +8133,7 @@ class ExecutorV1 {
         };
         if (stopNs <= 0) expire();
         else cancelTimer = this.scheduler.after(BigInt(stopNs), expire);
-      } else finished("Restart");
+      } else finished("CrashActionRestart");
     };
     this.drainMailbox(actor, this.faultText(fault), (cleanupFault) => {
       actor.closingFault = combineFaults(actor.closingFault, cleanupFault);
@@ -8293,11 +8321,7 @@ class ExecutorV1 {
   private budgetAllows(owner: SupervisorInstance, child: number): boolean {
     const backoff = owner.backoffs[child];
     if ((!!backoff && backoff.initial > 0n) || owner.supervisor) return true;
-    const now = this.trace.virtualTimeMs;
-    const recent = owner.restartTimes.filter(
-      (at) => now - at < owner.layout.window_secs * 1000,
-    ).length;
-    return owner.layout.max_restarts > 0 && recent < owner.layout.max_restarts;
+    return this.recentRestarts(owner).length < owner.layout.max_restarts;
   }
 
   /// The cause a request ends the occupant of `child` with: `stop: 0s` ends
@@ -9315,13 +9339,17 @@ class ExecutorV1 {
 
   /// Charge one restart to the supervisor's budget, unless it is spent.
   private chargeRestart(owner: SupervisorInstance): boolean {
-    const now = this.trace.virtualTimeMs;
-    owner.restartTimes = owner.restartTimes.filter(
-      (at) => now - at < owner.layout.window_secs * 1000,
-    );
+    owner.restartTimes = this.recentRestarts(owner);
     if (owner.restartTimes.length >= owner.layout.max_restarts) return false;
-    owner.restartTimes.push(now);
+    owner.restartTimes.push(this.trace.virtualTimeMs);
     return true;
+  }
+
+  private recentRestarts(owner: SupervisorInstance): number[] {
+    const now = this.trace.virtualTimeMs;
+    const windowMs = Math.max(0, owner.layout.window_secs) * 1000;
+    // Native retains a restart that occurred exactly one window ago.
+    return owner.restartTimes.filter((at) => now - at <= windowMs);
   }
 
   /// Report that `owner` exhausted its restart intensity on `child`, in the
@@ -9478,7 +9506,9 @@ class ExecutorV1 {
         { kind: "record", typeId: "", fields: owner.config },
         null,
         (fault) => {
-          const debt = fault ? this.openFaultDebt(owner.supervisor) : undefined;
+          const debt = fault
+            ? this.openFaultDebt(owner.supervisor, fault)
+            : undefined;
           owner.completed = true;
           this.settleSupervisedEnd(
             owner,
@@ -9635,7 +9665,10 @@ class ExecutorV1 {
               let closeDebt: number | undefined;
               if (actor.closingFault) {
                 this.reportFault(actor.closingFault);
-                closeDebt = this.openFaultDebt(actor.supervisor);
+                closeDebt = this.openFaultDebt(
+                  actor.supervisor,
+                  actor.closingFault,
+                );
               }
               actor.completed = true;
               actor.alive = false;
@@ -10015,12 +10048,15 @@ class ExecutorV1 {
   }
 
   /// Open the record of a fault until a supervisor recovers it.
-  private openFaultDebt(role: ActorInstance["supervisor"]): number {
+  private openFaultDebt(
+    role: ActorInstance["supervisor"],
+    fault: Fault,
+  ): number {
     const debt = ++this.nextFaultDebt;
-    this.faultDebts.set(
-      debt,
-      role ? this.rolePath(role.owner, role.child) : null,
-    );
+    this.faultDebts.set(debt, {
+      path: role ? this.rolePath(role.owner, role.child) : null,
+      fault,
+    });
     return debt;
   }
 
@@ -10035,7 +10071,7 @@ class ExecutorV1 {
           .flatMap(([, { debts }]) => debts),
         ...(owner.alive ? (owner.restarting ?? []) : []),
       ])
-      .flatMap((debt) => this.faultDebts.get(debt) ?? [])
+      .flatMap((debt) => this.faultDebts.get(debt)?.path ?? [])
       .sort();
   }
 
@@ -10169,33 +10205,27 @@ class ExecutorV1 {
 
   private haltWithFault(fault: Fault): never {
     this.captureFault(this.current, fault);
-    const isPanic = fault.kind === "panic";
-    const status: RuntimeStatus = isPanic ? "panic" : "trap";
-    const trapKind: TrapKind = isPanic ? "panic" : fault.trap;
-    const message = isPanic
-      ? fault.message
-      : (fault.message ?? trapMessage(fault.trap));
-    const [code, kind] = faultInfo(fault);
+    const status = fault.kind === "panic" ? "panic" : "trap";
     // Native writes the failure line to stderr before it exits; so does this.
     this.reportFault(fault);
-    // A failing run reports no exit code: native exits 1 for every fault and
-    // names the kind in its message, so the kind is what travels, in
-    // `runtime_failures`. The page turns it into an exit code of its own.
-    this.trace.fail(
-      status,
-      "runtime.failure",
-      runtimeFailure(
-        isPanic ? "panic" : "trap",
-        message,
-        trapKind,
-        null,
-        undefined,
-        fault.kind === "panic" ? fault.assertion : undefined,
-        { code, kind },
-      ),
-    );
+    this.trace.fail(status, "runtime.failure", failureForFault(fault));
     throw new Halt(status);
   }
+}
+
+function failureForFault(fault: Fault): RuntimeFailure {
+  const [code, kind] = faultInfo(fault);
+  return runtimeFailure(
+    fault.kind,
+    fault.kind === "panic"
+      ? fault.message
+      : (fault.message ?? trapMessage(fault.trap)),
+    fault.kind === "panic" ? "panic" : fault.trap,
+    null,
+    undefined,
+    fault.kind === "panic" ? fault.assertion : undefined,
+    { code, kind },
+  );
 }
 
 /// Retain only bounded scratch space even when raw fault text or a compiler
@@ -10288,43 +10318,36 @@ function combineFaults(
 
 function faultCrashKindRole(fault: Fault): CrashKindRole {
   const [code] = faultInfo(fault.primary ?? fault);
-  return code === 200
-    ? "CrashKindHeapExceeded"
-    : code === 214
-      ? "CrashKindTimerOverdue"
-      : code === 213
-        ? "CrashKindHandlerFailed"
-        : code === 215
-          ? "CrashKindStackOverflow"
-          : code === 217
-            ? "CrashKindWaitCycle"
-            : "CrashKindFault";
+  return HEW_FAILURE_KIND_BY_CODE[code]?.crashKind ?? "CrashKindFault";
 }
 
 function faultInfo(fault: Fault): [number, string] {
+  let code: HewTrapCode;
   if (fault.kind === "panic") {
-    if (fault.handlerFailed) return [213, "ActorUnhandledFailure"];
-    if (fault.timerOverdue) return [214, "ActorTimerOverdue"];
-    if (fault.waitCycle) return [217, "ActorWaitCycle"];
-    if (fault.actorSendFailed) return [206, "ActorSendFailed"];
-    if (fault.cancelled) return [-1, "Cancelled"];
-    if (fault.deadline) return [-2, "Deadline"];
-    return [212, "UserPanic"];
+    if (fault.handlerFailed) code = HEW_TRAP_CODES.ActorUnhandledFailure;
+    else if (fault.timerOverdue) code = HEW_TRAP_CODES.ActorTimerOverdue;
+    else if (fault.waitCycle) code = HEW_TRAP_CODES.ActorWaitCycle;
+    else if (fault.actorSendFailed) code = HEW_TRAP_CODES.ActorSendFailed;
+    else if (fault.cancelled) return [-1, "Cancelled"];
+    else if (fault.deadline) return [-2, "Deadline"];
+    else code = HEW_TRAP_CODES.UserPanic;
+  } else {
+    if (fault.trap === "actor_refused") return [-4, "Refused"];
+    code = TRAP_FAULT_CODES[fault.trap];
   }
-  return TRAP_FAULTS[fault.trap];
+  return [code, HEW_FAILURE_KIND_BY_CODE[code].name];
 }
 
-/// The native exit reason each package trap reports, as code and name.
-const TRAP_FAULTS = {
-  integer_overflow: [201, "IntegerOverflow"],
-  divide_by_zero: [202, "DivideByZero"],
-  signed_min_div_neg_one: [203, "SignedMinDivNegOne"],
-  shift_out_of_range: [204, "ShiftOutOfRange"],
-  vector_bounds: [205, "IndexOutOfBounds"],
-  actor_refused: [-4, "Refused"],
-  heap_exceeded: [200, "HeapExceeded"],
-  stack_overflow: [215, "StackOverflow"],
-} satisfies Record<TrapName, [number, string]>;
+/// Map bytecode trap instructions to their generated native failure codes.
+const TRAP_FAULT_CODES = {
+  integer_overflow: HEW_TRAP_CODES.IntegerOverflow,
+  divide_by_zero: HEW_TRAP_CODES.DivideByZero,
+  signed_min_div_neg_one: HEW_TRAP_CODES.SignedMinDivNegOne,
+  shift_out_of_range: HEW_TRAP_CODES.ShiftOutOfRange,
+  vector_bounds: HEW_TRAP_CODES.IndexOutOfBounds,
+  heap_exceeded: HEW_TRAP_CODES.HeapExceeded,
+  stack_overflow: HEW_TRAP_CODES.StackOverflow,
+} satisfies Record<Exclude<TrapName, "actor_refused">, HewTrapCode>;
 
 function faultApplicationMessage(fault: Fault): string | undefined {
   return fault.kind === "panic" &&
@@ -10668,35 +10691,6 @@ function trapMessage(trap: TrapName): string {
 
 // ── scalar arithmetic ───────────────────────────────────────────────────────
 
-interface IntTy {
-  bits: bigint;
-  signed: boolean;
-}
-
-/// The operand type the package records. `isize` and `usize` are 64-bit in the
-/// VM, matching native execution.
-function intTy(name: string | undefined): IntTy {
-  switch (name) {
-    case "i8":
-      return { bits: 8n, signed: true };
-    case "i16":
-      return { bits: 16n, signed: true };
-    case "i32":
-      return { bits: 32n, signed: true };
-    case "u8":
-      return { bits: 8n, signed: false };
-    case "u16":
-      return { bits: 16n, signed: false };
-    case "u32":
-      return { bits: 32n, signed: false };
-    case "u64":
-    case "usize":
-      return { bits: 64n, signed: false };
-    default:
-      return { bits: 64n, signed: true };
-  }
-}
-
 /// The VM holds every float as a double, so an `f32` operand rounds to single
 /// precision after each step. `16777216f32 + 1.0 + 1.0` is `16777216` natively
 /// because neither addition is representable, and rounding here reproduces it.
@@ -10705,13 +10699,13 @@ function narrowFloat(value: number, name: string | undefined): number {
 }
 
 function narrowInt(value: bigint, name: string | undefined): bigint {
-  const ty = intTy(name);
+  const ty = integerType(name);
   return ty.signed
     ? BigInt.asIntN(Number(ty.bits), value)
     : BigInt.asUintN(Number(ty.bits), value);
 }
 
-function inRange(value: bigint, ty: IntTy): boolean {
+function inRange(value: bigint, ty: IntegerType): boolean {
   return ty.signed
     ? value >= -(1n << (ty.bits - 1n)) && value < 1n << (ty.bits - 1n)
     : value >= 0n && value < 1n << ty.bits;
@@ -10728,7 +10722,7 @@ function checkedFailure(
   if (lhs.kind !== "i64" || rhs.kind !== "i64") {
     return null;
   }
-  const scalar = intTy(ty);
+  const scalar = integerType(ty);
   if (op === "Divide" || op === "Modulo") {
     if (rhs.value === 0n) return "divide_by_zero";
     // Both the quotient and the remainder of the signed minimum by -1 trap,
@@ -10835,13 +10829,21 @@ function applyBinary(
   }
   return {
     kind: "i64",
-    value: narrowInt(intBinary(op, asInt(lhs), asInt(rhs), intTy(ty)), ty),
+    value: narrowInt(
+      intBinary(op, asInt(lhs), asInt(rhs), integerType(ty)),
+      ty,
+    ),
   };
 }
 
 /// The non-trapping family: wrapping arithmetic and bitwise operations. The
 /// caller narrows the result to the operand type, which is the wrap.
-function intBinary(op: string, lhs: bigint, rhs: bigint, ty: IntTy): bigint {
+function intBinary(
+  op: string,
+  lhs: bigint,
+  rhs: bigint,
+  ty: IntegerType,
+): bigint {
   switch (op) {
     case "Add":
     case "WrappingAdd":
@@ -10898,20 +10900,17 @@ function applyCast(value: VmValue, to: string): VmValue {
       return { kind: "f64", value: narrowFloat(asFloat(value), to) };
     case "bool":
       return { kind: "bool", value: truth(value) };
-    case "char":
-    case "string":
-      return stringValue(asString(value));
     default:
       break;
   }
   if (value.kind === "f64") {
     // Native float-to-integer conversion saturates at the target's bounds.
-    return { kind: "i64", value: saturate(value.value, intTy(to)) };
+    return { kind: "i64", value: saturate(value.value, integerType(to)) };
   }
   return { kind: "i64", value: narrowInt(asInt(value), to) };
 }
 
-function saturate(value: number, ty: IntTy): bigint {
+function saturate(value: number, ty: IntegerType): bigint {
   if (Number.isNaN(value)) {
     return 0n;
   }

@@ -103,9 +103,8 @@ fn main() {
             .iter()
             .any(|error| error.kind == TypeErrorKind::UseAfterMove),
         "capturing the exact receiver result must transfer the original owner: errors={:#?}, \
-         consumes={:#?}, rewrites={:#?}, preserves={:#?}",
+         rewrites={:#?}, preserves={:#?}",
         output.errors,
-        output.method_call_consumes_receiver,
         output.method_call_rewrites,
         output.method_call_preserves_receiver_identity
     );
@@ -2021,6 +2020,420 @@ fn dyn_index_with_output_binding() {
             .any(|call| call.trait_name == "Index" && call.method_name == "at"),
         "checker should record a dyn Index::at vtable dispatch for []"
     );
+}
+
+#[test]
+fn generic_calls_project_the_selected_trait_application() {
+    let declarations = r"trait Tagged<Tag> { type Item; }
+type Reading {}
+impl Tagged<string> for Reading { type Item = string; }
+impl Tagged<i64> for Reading { type Item = bool; }
+fn take<T: Tagged<i64>>(r: T, v: T.Item) -> T.Item { v }
+fn take_str<T: Tagged<string>>(r: T, v: T.Item) -> T.Item { v }
+";
+
+    for (callee, valid, invalid, item, mismatch) in [
+        (
+            "take",
+            "true",
+            r#""wrong""#,
+            Ty::Bool,
+            "expected `bool`, found `string`",
+        ),
+        (
+            "take_str",
+            r#""ok""#,
+            "true",
+            Ty::String,
+            "expected `string`, found `bool`",
+        ),
+    ] {
+        let call = format!("{callee}(Reading {{}}, {valid})");
+        let source = format!("{declarations}fn test() -> {item} {{ {call} }}");
+        let output = check_source(&source);
+        assert!(output.errors.is_empty(), "{call}: {:?}", output.errors);
+        let site = source.find(&call).unwrap();
+        let key = SpanKey::in_module(&(site..site + call.len()), 0);
+        let type_args = &output.call_type_args[&key];
+        assert_eq!(type_args.len(), 2, "{call}: {type_args:?}");
+        assert_eq!(type_args[1], item, "{call}");
+
+        let call = format!("{callee}(Reading {{}}, {invalid})");
+        let output = check_source(&format!("{declarations}fn test() {{ {call}; }}"));
+        assert_eq!(output.errors.len(), 1, "{call}: {:?}", output.errors);
+        assert!(matches!(
+            output.errors[0].kind,
+            TypeErrorKind::Mismatch { .. }
+        ));
+        assert!(
+            output.errors[0].message.contains(mismatch),
+            "{call}: {:?}",
+            output.errors
+        );
+    }
+}
+
+#[test]
+fn generic_call_projection_waits_for_later_arguments() {
+    let declarations = r"trait Tagged<Tag> { type Item; }
+type Reading {}
+impl Tagged<i64> for Reading { type Item = bool; }
+impl Tagged<string> for Reading { type Item = string; }
+fn take<T: Tagged<i64>>(v: T.Item, r: T) -> T.Item { v }
+fn take_tag<Tag, T: Tagged<Tag>>(v: T.Item, r: T, tag: Tag) -> T.Item { v }
+";
+    for (valid, invalid, result, mismatch) in [
+        (
+            "take(true, Reading {})",
+            r#"take("wrong", Reading {})"#,
+            "bool",
+            "expected `bool`, found `string`",
+        ),
+        (
+            r#"take_tag("ok", Reading {}, tag)"#,
+            "take_tag(true, Reading {}, tag)",
+            "string",
+            "expected `string`, found `bool`",
+        ),
+    ] {
+        let output = check_source(&format!(
+            "{declarations}fn test(tag: string) -> {result} {{ {valid} }}"
+        ));
+        assert!(output.errors.is_empty(), "{valid}: {:?}", output.errors);
+
+        let output = check_source(&format!(
+            "{declarations}fn test(tag: string) {{ {invalid}; }}"
+        ));
+        assert_eq!(output.errors.len(), 1, "{invalid}: {:?}", output.errors);
+        assert!(matches!(
+            output.errors[0].kind,
+            TypeErrorKind::Mismatch { .. }
+        ));
+        assert!(
+            output.errors[0].message.contains(mismatch),
+            "{invalid}: {:?}",
+            output.errors
+        );
+    }
+}
+
+#[test]
+fn qualified_inherited_projection_requires_the_written_trait_application() {
+    let declarations = r"trait Tagged<Tag> { type Item; }
+trait Child<Tag>: Tagged<Tag> { fn marker(self) -> i64; }
+type Reading {}
+impl Tagged<i64> for Reading { type Item = Option<bool>; }
+impl Tagged<string> for Reading { type Item = Option<bool>; }
+";
+    let child_impl = "impl Child<i64> for Reading { fn marker(self) -> i64 { 1 } }\n";
+    let concrete = "fn read() -> <Reading as Child<i64>>.Item { .None }\n";
+    let generic = "fn keep<T: Child<i64>>(item: <T as Child<i64>>.Item) -> T.Item { item }";
+    let output = check_source(&format!("{declarations}{child_impl}{concrete}{generic}"));
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+
+    for source in [
+        format!("{declarations}{concrete}fn main() {{ assert(read() == .None); }}"),
+        format!(
+            "{declarations}{child_impl}{}",
+            concrete.replace("Child<i64>", "Child<string>")
+        ),
+        format!(
+            "{declarations}{}",
+            generic.replace("T: Child<i64>", "T: Tagged<i64>")
+        ),
+    ] {
+        let output = check_source(&source);
+        assert!(
+            output
+                .errors
+                .iter()
+                .any(|error| error.message.contains("does not satisfy")
+                    && error.message.contains("Child<")),
+            "{:?}",
+            output.errors
+        );
+    }
+}
+
+#[test]
+fn contextual_variant_uses_the_projection_inferred_from_later_arguments() {
+    let declarations = r"trait Tagged<Tag> { type Item; }
+type Reading {}
+impl Tagged<i64> for Reading { type Item = Option<bool>; }
+impl Tagged<string> for Reading { type Item = Option<string>; }
+fn take<T: Tagged<i64>>(v: T.Item, r: T) -> T.Item { v }
+fn take_tag<Tag, T: Tagged<Tag>>(v: T.Item, r: T, tag: Tag) -> T.Item { v }
+";
+    for (valid, invalid, result) in [
+        (
+            "take(.None, Reading {})",
+            "take(.Some(1), Reading {})",
+            "Option<bool>",
+        ),
+        (
+            r#"take_tag(.Some("ok"), Reading {}, tag)"#,
+            "take_tag(.Some(false), Reading {}, tag)",
+            "Option<string>",
+        ),
+    ] {
+        let output = check_source(&format!(
+            "{declarations}fn test(tag: string) -> {result} {{ {valid} }}"
+        ));
+        assert!(output.errors.is_empty(), "{valid}: {:?}", output.errors);
+
+        let output = check_source(&format!(
+            "{declarations}fn test(tag: string) {{ {invalid}; }}"
+        ));
+        assert_eq!(output.errors.len(), 1, "{invalid}: {:?}", output.errors);
+        assert!(matches!(
+            output.errors[0].kind,
+            TypeErrorKind::Mismatch { .. }
+        ));
+    }
+}
+
+#[test]
+fn nested_contextual_variants_use_projections_inferred_from_later_arguments() {
+    let declarations = r"trait Tagged<Tag> { type Item; }
+type Reading {}
+impl Tagged<i64> for Reading { type Item = Option<bool>; }
+impl Tagged<string> for Reading { type Item = Option<string>; }
+fn take<T: Tagged<i64>>(v: T.Item, r: T) {}
+fn take_nested<Tag, T: Tagged<Tag>>(v: (bool, Option<T.Item>), r: T, tag: Tag) {}
+";
+    for call in [
+        "take(if flag { .None } else { .Some(true) }, Reading {})",
+        "take(match n { 0 => .None, _ => .Some(true) }, Reading {})",
+        "take({ .None }, Reading {})",
+        r#"take_nested((flag, .Some(if flag { .None } else { .Some("ok") })), Reading {}, tag)"#,
+    ] {
+        let output = check_source(&format!(
+            "{declarations}fn test(flag: bool, n: i64, tag: string) {{ {call}; }}"
+        ));
+        assert!(output.errors.is_empty(), "{call}: {:?}", output.errors);
+    }
+
+    let output = check_source(&format!(
+        r#"{declarations}fn test(flag: bool) {{
+            take(if flag {{ .None }} else {{ .Some("bad") }}, Reading {{}});
+        }}"#
+    ));
+    assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
+    assert!(matches!(
+        output.errors[0].kind,
+        TypeErrorKind::Mismatch { .. }
+    ));
+    assert!(
+        output.errors[0]
+            .message
+            .contains("expected `bool`, found `string`"),
+        "{:?}",
+        output.errors
+    );
+}
+
+#[test]
+fn projection_argument_inference_preserves_source_order_ownership() {
+    let declarations = r"trait Source { type Item; }
+type Reading {}
+impl Source for Reading { type Item = Option<bool>; }
+#[resource]
+type Sensor {}
+impl Sensor {
+    fn reading(self) -> Reading { Reading {} }
+    fn close(consume self) {}
+}
+fn take<T: Source>(v: T.Item, r: T) {}
+";
+    let moved = "v: { sensor.close(); .None }";
+    let borrowed = "r: sensor.reading()";
+    let output = check_source(&format!(
+        "{declarations}fn test(consume sensor: Sensor) {{ take({borrowed}, {moved}); }}"
+    ));
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+
+    let source =
+        format!("{declarations}fn test(consume sensor: Sensor) {{ take({moved}, {borrowed}); }}");
+    let output = check_source(&source);
+    assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
+    let error = &output.errors[0];
+    assert_eq!(error.kind, TypeErrorKind::UseAfterMove, "{error:?}");
+    let borrow = source.rfind("sensor.reading()").unwrap();
+    assert_eq!(error.span, borrow..borrow + "sensor".len());
+}
+
+#[test]
+fn tuple_argument_projects_an_associated_type_from_its_receiver_element() {
+    let declarations = r"trait Tagged<Tag> { type Item; }
+type Reading {}
+impl Tagged<i64> for Reading { type Item = string; }
+impl Tagged<string> for Reading { type Item = bool; }
+fn take<T: Tagged<i64>>(pair: (T, T.Item)) -> T.Item { pair.1 }
+";
+    for (valid, invalid) in [
+        (r#"take((Reading {}, "ok"))"#, "take((Reading {}, true))"),
+        ("take(pair)", "take(wrong)"),
+    ] {
+        let output = check_source(&format!(
+            "{declarations}fn test(pair: (Reading, string)) -> string {{ {valid} }}"
+        ));
+        assert!(output.errors.is_empty(), "{valid}: {:?}", output.errors);
+
+        let output = check_source(&format!(
+            "{declarations}fn test(wrong: (Reading, bool)) {{ {invalid}; }}"
+        ));
+        assert_eq!(output.errors.len(), 1, "{invalid}: {:?}", output.errors);
+        assert!(matches!(
+            output.errors[0].kind,
+            TypeErrorKind::Mismatch { .. }
+        ));
+    }
+}
+
+#[test]
+fn qualified_projection_uses_the_written_or_bound_trait_application() {
+    for (bound, qualifier, valid, invalid, result, mismatch) in [
+        (
+            "Tagged<i64>",
+            "Tagged",
+            "true",
+            r#""wrong""#,
+            "bool",
+            "expected `bool`, found `string`",
+        ),
+        (
+            "Tagged<i64> + Tagged<string>",
+            "Tagged<string>",
+            r#""ok""#,
+            "true",
+            "string",
+            "expected `string`, found `bool`",
+        ),
+    ] {
+        let declarations = format!(
+            r"trait Tagged<Tag> {{ type Item; }}
+type Reading {{}}
+impl Tagged<i64> for Reading {{ type Item = bool; }}
+impl Tagged<string> for Reading {{ type Item = string; }}
+fn take<T: {bound}>(r: T, v: <T as {qualifier}>.Item) -> <T as {qualifier}>.Item {{ v }}
+"
+        );
+        let output = check_source(&format!(
+            "{declarations}fn test() -> {result} {{ take(Reading {{}}, {valid}) }}"
+        ));
+        assert!(output.errors.is_empty(), "{qualifier}: {:?}", output.errors);
+
+        let output = check_source(&format!(
+            "{declarations}fn test() {{ take(Reading {{}}, {invalid}); }}"
+        ));
+        assert_eq!(output.errors.len(), 1, "{qualifier}: {:?}", output.errors);
+        assert!(matches!(
+            output.errors[0].kind,
+            TypeErrorKind::Mismatch { .. }
+        ));
+        assert!(
+            output.errors[0].message.contains(mismatch),
+            "{qualifier}: {:?}",
+            output.errors
+        );
+    }
+}
+
+#[test]
+fn trait_method_self_projection_uses_each_impls_trait_arguments() {
+    let source = r#"trait Tagged<Tag> { type Item; fn get(self) -> Self.Item; }
+type Reading {}
+impl Tagged<i64> for Reading { type Item = bool; fn get(self) -> bool { true } }
+impl Tagged<string> for Reading { type Item = string; fn get(self) -> string { "ok" } }
+"#;
+    let output = check_source(source);
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+
+    for (valid, invalid, expected, actual) in [
+        ("bool { true }", r#"string { "wrong" }"#, "bool", "string"),
+        (r#"string { "ok" }"#, "bool { true }", "string", "bool"),
+    ] {
+        let output = check_source(&source.replace(valid, invalid));
+        assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
+        assert!(matches!(
+            output.errors[0].kind,
+            TypeErrorKind::TraitImplSignatureMismatch { .. }
+        ));
+        assert!(
+            output.errors[0].message.contains(&format!(
+                "returns `{actual}` but trait `Tagged` requires `{expected}`"
+            )),
+            "{:?}",
+            output.errors
+        );
+    }
+}
+
+#[test]
+fn generic_calls_substitute_args_of_an_inherited_trait_application() {
+    let source = r"trait Tagged<Tag> { type Item; }
+trait Child<Tag>: Tagged<Tag> {}
+type Reading {}
+impl Tagged<string> for Reading { type Item = string; }
+impl Tagged<i64> for Reading { type Item = bool; }
+impl Child<i64> for Reading {}
+fn take<Tag, T: Child<Tag>>(tag: Tag, r: T, v: T.Item) -> T.Item { v }
+fn forward<Tag, T: Child<Tag>>(tag: Tag, r: T, v: T.Item) -> T.Item { take(tag, r, v) }
+fn test(tag: i64) -> bool { forward(tag, Reading {}, true) }
+";
+    let output = check_source(source);
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+    let call = "forward(tag, Reading {}, true)";
+    let start = source.find(call).unwrap();
+    let key = SpanKey::in_module(&(start..start + call.len()), 0);
+    let type_args = &output.call_type_args[&key];
+    assert_eq!(type_args.len(), 3, "{type_args:?}");
+    assert_eq!(type_args[2], Ty::Bool);
+}
+
+#[test]
+fn generic_forwarder_keeps_distinct_applications_of_the_same_trait() {
+    let source = r"trait Tagged<Tag> { type Item; }
+type Reading {}
+impl Tagged<string> for Reading { type Item = string; }
+impl Tagged<i64> for Reading { type Item = bool; }
+fn int_slot<T: Tagged<i64>>(r: T) { let _slot: Option<T.Item> = .None; }
+fn str_slot<T: Tagged<string>>(r: T) { let _slot: Option<T.Item> = .None; }
+fn forward<T: Tagged<i64> + Tagged<string>>(r: T) {
+    int_slot(r);
+    str_slot(r);
+}
+fn test() { forward(Reading {}); }
+";
+    let output = check_source(source);
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+    let call_type_args = |call: &str| {
+        let start = source.find(call).unwrap();
+        let key = SpanKey::in_module(&(start..start + call.len()), 0);
+        &output.call_type_args[&key]
+    };
+    let int_slot = &call_type_args("int_slot(r)")[1];
+    let str_slot = &call_type_args("str_slot(r)")[1];
+    assert_ne!(int_slot, str_slot);
+    let forward = call_type_args("forward(Reading {})");
+    assert_eq!(forward.len(), 3, "{forward:?}");
+    assert!(forward.contains(&Ty::Bool) && forward.contains(&Ty::String));
+}
+
+#[test]
+fn dyn_coercion_projects_the_selected_trait_application() {
+    let source = r"trait Tagged<Tag> { type Item; }
+type Reading {}
+impl Tagged<string> for Reading { type Item = string; }
+impl Tagged<i64> for Reading { type Item = bool; }
+fn erase(reading: Reading) -> dyn Tagged<i64, Item = bool> { reading }";
+    let output = check_source(source);
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+    assert_eq!(output.dyn_trait_coercions.len(), 1);
+
+    let output = check_source(&source.replace("Item = bool>", "Item = string>"));
+    assert!(!output.errors.is_empty());
+    assert!(output.dyn_trait_coercions.is_empty());
 }
 
 #[test]

@@ -1,7 +1,6 @@
 //! Function, impl-block and imported item lowering.
 
 use super::*;
-use hew_parser::ast::Ident;
 
 impl LowerCtx<'_> {
     pub(super) fn lower_fn(
@@ -277,17 +276,26 @@ impl LowerCtx<'_> {
             && decl.trait_bound.is_none()
             && builtin_impl_kind.is_some()
         {
-            // Read the class under the checker-resolved declaration path: the
-            // source spelling is a bare leaf that a root nominal of the same
-            // name also claims in `type_classes`.
-            let declared_resource_close_impl =
-                matches!(
-                    &resolved_impl_self_ty,
-                    ResolvedTy::Named { head, .. }
-                        if self.type_classes.get(head.registry_key()).is_some_and(|(marker, _)| {
-                            *marker == ResourceMarker::Resource
+            // Identify a source-declared `#[resource]` close impl on a builtin
+            // nominal (such as `MonitorRef` in `std/link_monitor.hew`) strictly
+            // by checker-validated `resource_close` identity rather than method
+            // name spelling.
+            let declared_resource_close_impl = matches!(
+                &resolved_impl_self_ty,
+                ResolvedTy::Named { head, .. }
+                    if head
+                        .declaration(&self.defs)
+                        .and_then(|nominal| self.resource_close.get(&nominal).copied())
+                        .is_some_and(|close_def| {
+                            decl.methods.iter().any(|method| {
+                                self.source_declaration(
+                                    &method.fn_span,
+                                    hew_types::DeclarationKind::ImplMethod,
+                                    0,
+                                ) == Some(close_def)
+                            })
                         })
-                ) && decl.methods.iter().any(|m| m.name == Ident::new("close"));
+            );
             if declared_resource_close_impl {
                 // `std/link_monitor.hew` is both the source declaration for the
                 // builtin `MonitorRef` nominal and the `#[resource]` close

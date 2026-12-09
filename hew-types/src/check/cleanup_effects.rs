@@ -73,7 +73,7 @@ impl Checker {
             return None;
         }
         let own_close = self
-            .inherent_impl_method_declaration(&binding.ty, "close")
+            .resource_close_for_ty(&binding.ty)
             .is_some_and(|close| {
                 self.effect_graph.current_body == Some(EffectBody::Declaration(close))
                     && binding.is_receiver()
@@ -419,7 +419,7 @@ impl CleanupModel for Checker {
         .is_some_and(|id| self.registry.is_resource(id))
     }
     fn close(&self, ty: &Ty) -> Option<(crate::DefId, Vec<Ty>)> {
-        let close = self.inherent_impl_method_declaration(ty, "close")?;
+        let close = self.resource_close_for_ty(ty)?;
         let receiver = crate::ResolvedTy::from_ty(ty).ok()?;
         let args = self
             .impl_method_binders
@@ -474,18 +474,11 @@ impl CleanupModel for OutputCleanup<'_> {
     }
     fn close(&self, ty: &Ty) -> Option<(crate::DefId, Vec<Ty>)> {
         let receiver = crate::ResolvedTy::from_ty(ty).ok()?;
-        let instance = receiver.impl_receiver_instance()?;
-        let close = self
-            .dispatch
-            .candidates(
-                instance.head,
-                Some(&instance),
-                hew_parser::ast::Symbol::intern("close"),
-            )
-            .into_iter()
-            .find_map(|(owner, id)| {
-                (owner == super::dispatch_table::MethodOwner::Inherent).then_some(id)
-            })?;
+        let nominal = match ty {
+            Ty::Named { head, .. } => head.nominal()?,
+            _ => return None,
+        };
+        let close = self.resource_close.get(&nominal).copied()?;
         let args = self
             .type_fact_context
             .impl_method_arguments(close, &receiver)?;

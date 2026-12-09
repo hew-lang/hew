@@ -375,139 +375,12 @@ fn utf8_decode_rejects_a_foreign_optional_payload_descriptor() {
     verify_physical_module(&physical).expect_err("Result storage cannot stand in for Option<i64>");
 }
 
-fn test_struct_layout(fields: Vec<PhysicalLayout>) -> PhysicalLayout {
-    let align = fields.iter().map(|field| field.align).max().unwrap_or(1);
-    let mut size = 0_u64;
-    for field in &fields {
-        size = size.next_multiple_of(u64::from(field.align)) + field.size;
-    }
-    PhysicalLayout {
-        size: size.next_multiple_of(u64::from(align)),
-        align,
-        repr: PhysicalRepr::Struct(fields),
-    }
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "the fixed test target realizes resource and composite layouts from one inventory"
-)]
 pub(super) fn target_for_inventory(module: &SemModule) -> PhysicalTarget {
-    let inventory = physical_type_inventory(module);
-    let mut target = target();
-    // Source fixtures retain checked callable headers as well as bodies.
-    // Realize their resource carriers from the same inventory as codegen.
-    for resource in inventory.resources() {
-        let layout = match resource.release.carrier().unwrap() {
-            ResourceCarrier::Pointer => PhysicalLayout {
-                size: 8,
-                align: 8,
-                repr: PhysicalRepr::Pointer,
-            },
-            ResourceCarrier::I32 => PhysicalLayout {
-                size: 4,
-                align: 4,
-                repr: PhysicalRepr::Integer { bits: 32 },
-            },
-            ResourceCarrier::Record => continue,
-        };
-        target.insert_layout(resource.ty.clone(), layout);
-    }
-    for ty in inventory.types().filter(|ty| {
-        collection_type_arguments(ty).is_some() || **ty == hew_sir::static_address_type()
-    }) {
-        target.insert_layout(
-            ty.clone(),
-            PhysicalLayout {
-                size: 8,
-                align: 8,
-                repr: PhysicalRepr::Pointer,
-            },
-        );
-    }
-    for variant in inventory.variants().filter(|variant| variant.is_indirect) {
-        target.insert_layout(
-            variant.ty.clone(),
-            PhysicalLayout {
-                size: 8,
-                align: 8,
-                repr: PhysicalRepr::Pointer,
-            },
-        );
-    }
-    let mut aggregates = inventory.aggregates().collect::<Vec<_>>();
-    let mut variants = inventory.variants().collect::<Vec<_>>();
-    while !aggregates.is_empty() || !variants.is_empty() {
-        let previous = aggregates.len() + variants.len();
-        aggregates.retain(|aggregate| {
-            let Some(fields) = aggregate
-                .fields
-                .iter()
-                .map(|field| target.layout(field).cloned())
-                .collect::<Option<Vec<_>>>()
-            else {
-                return true;
-            };
-            target.insert_layout(aggregate.ty.clone(), test_struct_layout(fields));
-            false
-        });
-        variants.retain(|variant| {
-            let Some(cases) = variant
-                .variants
-                .iter()
-                .map(|fields| {
-                    fields
-                        .iter()
-                        .map(|field| target.layout(field).cloned())
-                        .collect::<Option<Vec<_>>>()
-                        .map(test_struct_layout)
-                })
-                .collect::<Option<Vec<_>>>()
-            else {
-                return true;
-            };
-            let align = cases.iter().map(|case| case.align).max().unwrap();
-            let size = cases.iter().map(|case| case.size).max().unwrap();
-            let count = size.div_ceil(u64::from(align));
-            let payload = PhysicalLayout {
-                size: count * u64::from(align),
-                align,
-                repr: PhysicalRepr::Array {
-                    element: Box::new(PhysicalLayout {
-                        size: u64::from(align),
-                        align,
-                        repr: PhysicalRepr::Integer {
-                            bits: u16::try_from(align * 8).unwrap(),
-                        },
-                    }),
-                    len: u32::try_from(count).unwrap(),
-                },
-            };
-            let object = test_struct_layout(vec![
-                PhysicalLayout {
-                    size: 1,
-                    align: 1,
-                    repr: PhysicalRepr::Integer { bits: 8 },
-                },
-                payload,
-            ]);
-            if !variant.is_indirect {
-                target.insert_layout(variant.ty.clone(), object.clone());
-            }
-            target.insert_variant_layout(PhysicalVariantLayout {
-                ty: variant.ty.clone(),
-                is_indirect: variant.is_indirect,
-                object,
-                variants: cases,
-            });
-            false
-        });
-        assert!(
-            aggregates.len() + variants.len() < previous,
-            "test layouts must terminate through concrete fields or vector pointers"
-        );
-    }
-    target
+    super::realize_target_for_inventory(
+        &super::TargetScalars::test_64(),
+        &physical_type_inventory(module),
+    )
+    .expect("test target inventory must realize")
 }
 
 fn repo_root() -> std::path::PathBuf {
@@ -517,7 +390,7 @@ fn repo_root() -> std::path::PathBuf {
         .to_path_buf()
 }
 
-fn lower_source(source: &str) -> SemModule {
+pub(super) fn lower_source(source: &str) -> SemModule {
     let parsed = hew_parser::parse(source);
     assert!(
         parsed.errors.is_empty(),
@@ -759,7 +632,9 @@ fn main() {
         align: 8,
         repr: PhysicalRepr::Pointer,
     };
-    let dyn_layout = test_struct_layout(vec![pointer.clone(), pointer]);
+    let dyn_layout = TargetScalars::test_64()
+        .struct_layout(vec![pointer.clone(), pointer])
+        .unwrap();
     for table in &semantic.vtables {
         target.insert_layout(table.dyn_ty.clone(), dyn_layout.clone());
     }
@@ -1136,7 +1011,12 @@ fn lowers_scalar_return_to_private_result_out_contract() {
     let physical = lower_physical_module(&module_with_return(), target()).expect("lower");
     let module = physical.module();
     assert_eq!(module.entry_callable, Some(CallableId(0)));
-    assert_eq!(module.callables[0].return_layout, Some(i64_layout()));
+    assert_eq!(
+        module.callables[0]
+            .return_layout(&module.target)
+            .expect("return layout"),
+        Some(&i64_layout())
+    );
     assert!(matches!(
         module.functions[0].blocks[0].terminator,
         PhysicalTerminator::Return {
@@ -2309,7 +2189,6 @@ fn verifier_rejects_overwriting_a_maybe_live_owner() {
         receiver_handback: false,
         params: vec![],
         return_ty: ResolvedTy::Unit,
-        return_layout: None,
         return_recipe: None,
     };
     let function = PhysicalFunction {
@@ -2322,10 +2201,6 @@ fn verifier_rejects_overwriting_a_maybe_live_owner() {
             PhysicalStorage {
                 id: StorageId(0),
                 ty: ResolvedTy::String,
-                layout: physical_target
-                    .layout(&ResolvedTy::String)
-                    .expect("string layout")
-                    .clone(),
                 own: OwnKind::Owned,
                 origin: StorageOrigin::Value(ValueId(0)),
                 borrow_parent: None,
@@ -2333,10 +2208,6 @@ fn verifier_rejects_overwriting_a_maybe_live_owner() {
             PhysicalStorage {
                 id: StorageId(1),
                 ty: ResolvedTy::Bool,
-                layout: physical_target
-                    .layout(&ResolvedTy::Bool)
-                    .expect("bool layout")
-                    .clone(),
                 own: OwnKind::None,
                 origin: StorageOrigin::Value(ValueId(1)),
                 borrow_parent: None,

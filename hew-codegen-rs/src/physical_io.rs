@@ -172,14 +172,14 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 .build_load(self.ctx.i64_type(), output, "io.accepted")
                 .llvm_ctx("load accepted handle")?
                 .into_int_value();
-            let ty = llvm_type(self.ctx, &self.storage(result)?.layout.repr)?.into_int_type();
+            let ty = llvm_type(self.ctx, &self.slot_layout(result)?.repr)?.into_int_type();
             let handle = self
                 .builder
                 .build_int_cast_sign_flag(handle, ty, true, "io.connection")
                 .llvm_ctx("convert accepted handle carrier")?;
             self.store(result, handle.into())?;
         } else if operation.resume() == AsyncIoResume::Unit {
-            let ty = llvm_type(self.ctx, &self.storage(result)?.layout.repr)?;
+            let ty = llvm_type(self.ctx, &self.slot_layout(result)?.repr)?;
             self.store(result, ty.const_zero())?;
         }
         Ok(())
@@ -334,7 +334,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 .build_unconditional_branch(resume)
                 .llvm_ctx("resume library I/O error")?;
         } else {
-            let result_ty = llvm_type(self.ctx, &self.storage(result)?.layout.repr)?;
+            let result_ty = llvm_type(self.ctx, &self.slot_layout(result)?.repr)?;
             let failed = match operation.resume() {
                 AsyncIoResume::Bytes => result_ty.const_zero(),
                 AsyncIoResume::Unit => unreachable!("unit operations handled above"),

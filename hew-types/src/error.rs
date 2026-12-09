@@ -151,7 +151,7 @@ impl DiagChannel {
 pub type TypeErrorNote = (Span, String, Option<String>);
 
 /// A type error with location, message, and diagnostic hints.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeError {
     /// Exact fix alternatives produced with the diagnostic.
     pub fixes: Vec<hew_parser::diagnostic::DiagnosticFix>,
@@ -729,11 +729,19 @@ pub enum SupervisorErrorKind {
     /// `E_SUPERVISOR_POOL_COUNT_NON_POSITIVE`: a pool child's compile-time
     /// `count:` is zero or negative.
     PoolCountNonPositive,
-    /// `E_SUPERVISOR_INTENSITY_RESTARTS`: a negative `intensity:` restart budget.
+    /// `E_SUPERVISOR_INTENSITY_RESTARTS`: a negative or out-of-range
+    /// `intensity:` restart budget.
     IntensityRestarts,
-    /// `E_SUPERVISOR_INTENSITY_WINDOW`: the `intensity:` window is zero-length or
-    /// not a valid duration literal.
+    /// `E_SUPERVISOR_INTENSITY_WINDOW`: the `intensity:` window is not a
+    /// positive whole number of seconds or exceeds the `u32` seconds range.
     IntensityWindow,
+    /// `E_SUPERVISOR_SELF_SUPERVISION`: a supervisor declares itself as a child.
+    SelfSupervision,
+    /// `E_SUPERVISOR_CYCLE`: the supervisor child graph contains a cycle.
+    SupervisionCycle,
+    /// `E_SUPERVISOR_POOL_OF_SUPERVISORS`: a `pool` child names a supervisor
+    /// rather than an actor.
+    PoolOfSupervisors,
     /// A restart delay configuration must use the ordinary stdlib policy value.
     BackoffType,
     /// A `restart: temporary` child declares `backoff:`, which it never uses.
@@ -767,6 +775,9 @@ impl SupervisorErrorKind {
         Self::PoolCountNonPositive,
         Self::IntensityRestarts,
         Self::IntensityWindow,
+        Self::SelfSupervision,
+        Self::SupervisionCycle,
+        Self::PoolOfSupervisors,
         Self::BackoffType,
         Self::TemporaryBackoff,
         Self::DuplicateChild,
@@ -789,6 +800,9 @@ impl SupervisorErrorKind {
             Self::PoolCountNonPositive => "SupervisorPoolCountNonPositive",
             Self::IntensityRestarts => "SupervisorIntensityRestarts",
             Self::IntensityWindow => "SupervisorIntensityWindow",
+            Self::SelfSupervision => "SupervisorSelfSupervision",
+            Self::SupervisionCycle => "SupervisorCycle",
+            Self::PoolOfSupervisors => "SupervisorPoolOfSupervisors",
             Self::BackoffType => "SupervisorBackoffType",
             Self::TemporaryBackoff => "SupervisorTemporaryBackoff",
             Self::DuplicateChild => "SupervisorDuplicateChild",
@@ -815,9 +829,16 @@ impl SupervisorErrorKind {
             Self::PoolCountNonPositive => {
                 "Supervisor `pool` child compile-time `count:` is zero or negative."
             }
-            Self::IntensityRestarts => "Supervisor `intensity:` restart budget is negative.",
+            Self::IntensityRestarts => {
+                "Supervisor `intensity:` restart budget is negative or out of range."
+            }
             Self::IntensityWindow => {
-                "Supervisor `intensity:` window is zero-length or not a valid duration literal."
+                "Supervisor `intensity:` window must be a positive whole number of seconds in the `u32` range."
+            }
+            Self::SelfSupervision => "A supervisor declares itself as a child.",
+            Self::SupervisionCycle => "The supervisor child graph contains a cycle.",
+            Self::PoolOfSupervisors => {
+                "Supervisor `pool` child names a supervisor instead of an actor."
             }
             Self::BackoffType => {
                 "Supervisor restart `backoff:` value does not have the standard-library backoff policy type."
@@ -1058,6 +1079,15 @@ pub enum TypeErrorKind {
     /// receiver instead of consuming it (D442). A borrowing `close` runs the
     /// implicit scope-exit release a second time when called explicitly.
     ResourceCloseMustConsume,
+    /// A `#[resource]` type declares no inherent `close` method.
+    ResourceMissingClose,
+    /// A `#[resource]` type's inherent `close` method returns a non-unit type.
+    ResourceCloseMustReturnUnit,
+    /// A generic `#[opaque]` type carries `#[resource]` or `#[linear]`, which
+    /// has no per-instance release ABI.
+    ResourceGenericUnsupported,
+    /// A `#[linear]` type declares no inherent `consume self` method.
+    LinearNoConsumingMethods,
     /// A `#[resource]`/`#[linear]` value parameter of an `extern` fn or a
     /// bodyless trait method signature does not say `consume`.
     BoundaryResourceMustConsume,
@@ -1749,6 +1779,10 @@ impl TypeErrorKind {
             Self::OwnMutateBorrowed => "E_OWN_MUTATE_BORROWED",
             Self::OwnPartialConsume => "E_OWN_PARTIAL_CONSUME",
             Self::ResourceCloseMustConsume => "E_RESOURCE_CLOSE_MUST_CONSUME",
+            Self::ResourceMissingClose => "E_RESOURCE_MISSING_CLOSE",
+            Self::ResourceCloseMustReturnUnit => "E_RESOURCE_CLOSE_MUST_RETURN_UNIT",
+            Self::ResourceGenericUnsupported => "E_RESOURCE_GENERIC_UNSUPPORTED",
+            Self::LinearNoConsumingMethods => "E_LINEAR_NO_CONSUMING_METHODS",
             Self::BoundaryResourceMustConsume => "E_BOUNDARY_RESOURCE_MUST_CONSUME",
             Self::YieldOutsideGenerator => "YieldOutsideGenerator",
             Self::GenReturnSpelling => "E_GEN_RETURN_SPELLING",
@@ -1919,7 +1953,7 @@ impl TypeErrorKind {
             }
             Self::SpawnArgDuplicate => "`spawn` supplied the same key more than once.",
             Self::ConstInitializer => {
-                "Module `const` initializer failed target-typed integer evaluation or range checks."
+                "Module `const` initializer uses an unsupported expression, forms a dependency cycle, or fails compile-time evaluation."
             }
             Self::WireOptionalFieldRequiresOption => {
                 "`#[wire]` field marked `optional` must have type `Option<T>`."
@@ -1961,6 +1995,18 @@ impl TypeErrorKind {
             }
             Self::ResourceCloseMustConsume => {
                 "`#[resource]` or `#[opaque]` `close` method must take `consume self`."
+            }
+            Self::ResourceMissingClose => {
+                "`#[resource]` type has no inherent `close` method."
+            }
+            Self::ResourceCloseMustReturnUnit => {
+                "`#[resource]` type's inherent `close` method declares a non-unit return type."
+            }
+            Self::ResourceGenericUnsupported => {
+                "Generic `#[opaque]` type declares `#[resource]` or `#[linear]` without a per-instance release ABI."
+            }
+            Self::LinearNoConsumingMethods => {
+                "`#[linear]` type has no inherent `consume self` method."
             }
             Self::BoundaryResourceMustConsume => {
                 "`#[resource]` or `#[linear]` value parameter on an `extern` fn or bodyless trait method must say `consume`."
@@ -2223,6 +2269,10 @@ impl TypeErrorKind {
             Self::OwnMutateBorrowed,
             Self::OwnPartialConsume,
             Self::ResourceCloseMustConsume,
+            Self::ResourceMissingClose,
+            Self::ResourceCloseMustReturnUnit,
+            Self::ResourceGenericUnsupported,
+            Self::LinearNoConsumingMethods,
             Self::BoundaryResourceMustConsume,
             Self::YieldOutsideGenerator,
             Self::GenReturnSpelling,
@@ -2764,6 +2814,26 @@ mod tests {
             (TypeErrorKind::PathMemberNotFound, "E_PATH_MEMBER_NOT_FOUND"),
             (TypeErrorKind::AssocItemAmbiguous, "E_ASSOC_ITEM_AMBIGUOUS"),
             (TypeErrorKind::PathKindMismatch, "E_PATH_KIND_MISMATCH"),
+            (
+                TypeErrorKind::ResourceCloseMustConsume,
+                "E_RESOURCE_CLOSE_MUST_CONSUME",
+            ),
+            (
+                TypeErrorKind::ResourceMissingClose,
+                "E_RESOURCE_MISSING_CLOSE",
+            ),
+            (
+                TypeErrorKind::ResourceCloseMustReturnUnit,
+                "E_RESOURCE_CLOSE_MUST_RETURN_UNIT",
+            ),
+            (
+                TypeErrorKind::ResourceGenericUnsupported,
+                "E_RESOURCE_GENERIC_UNSUPPORTED",
+            ),
+            (
+                TypeErrorKind::LinearNoConsumingMethods,
+                "E_LINEAR_NO_CONSUMING_METHODS",
+            ),
         ];
 
         for (kind, expected) in cases {
@@ -2771,45 +2841,23 @@ mod tests {
         }
     }
 
-    /// Every supervisor subkind must produce a distinct, stable `as_kind_str`
-    /// value distinct from the generic `InvalidOperation` and from each other,
-    /// so JSON `code` / LSP `data.kind` consumers can tell the supervisor
-    /// diagnostics apart. The `ALL` slice below is the exhaustiveness guard:
-    /// adding a `SupervisorErrorKind` arm without adding it here fails this
-    /// test's uniqueness/count assertions, and the catch-all-free `match` in
-    /// `SupervisorErrorKind::as_kind_str` fails to compile if the arm has no
-    /// string — so a new supervisor diagnostic cannot silently collapse onto an
-    /// existing kind.
+    /// Every inventoried supervisor subkind keeps its distinct public code
+    /// when wrapped by the checker.
     #[test]
     fn test_supervisor_subkind_kind_strings_are_distinct() {
         use std::collections::HashSet;
 
-        const ALL: &[SupervisorErrorKind] = &[
-            SupervisorErrorKind::PoolCountMissing,
-            SupervisorErrorKind::PoolCountType,
-            SupervisorErrorKind::PoolCountNonPositive,
-            SupervisorErrorKind::IntensityRestarts,
-            SupervisorErrorKind::IntensityWindow,
-            SupervisorErrorKind::BackoffType,
-            SupervisorErrorKind::TemporaryBackoff,
-            SupervisorErrorKind::DuplicateChild,
-            SupervisorErrorKind::StrategyPoolMismatch,
-            SupervisorErrorKind::WiredToUnknownSibling,
-            SupervisorErrorKind::WiredToTypeMismatch,
-            SupervisorErrorKind::WiredCycle,
-            SupervisorErrorKind::StopNoneNamesNoValue,
-        ];
-
-        let via_subkind: HashSet<&'static str> = ALL.iter().map(|s| s.as_kind_str()).collect();
+        let all = SupervisorErrorKind::ALL;
+        let via_subkind: HashSet<&'static str> = all.iter().map(|s| s.as_kind_str()).collect();
         assert_eq!(
             via_subkind.len(),
-            ALL.len(),
+            all.len(),
             "supervisor subkind kind strings must be pairwise distinct"
         );
 
         // The wrapped-in-TypeErrorKind path must agree with the subkind path
         // and must never collapse to the generic InvalidOperation string.
-        for &subkind in ALL {
+        for &subkind in all {
             let wrapped = TypeErrorKind::SupervisorError { subkind };
             assert_eq!(wrapped.as_kind_str(), subkind.as_kind_str());
             assert_ne!(

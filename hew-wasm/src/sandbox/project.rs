@@ -113,6 +113,7 @@ pub fn compile_project_to_sandbox_bytecode(
         profile,
         &entry.to_string_lossy(),
         hew_compile::FrontendOptions {
+            target: hew_compile::SessionTarget::browser(),
             documents: inputs.clone(),
             project_dir: Some(root.clone()),
             ..Default::default()

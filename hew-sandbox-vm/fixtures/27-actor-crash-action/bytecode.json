@@ -66,7 +66,7 @@
   ],
   "bytes": [],
   "closures": [],
-  "compiler_version": "hew-wasm-0.11.3",
+  "compiler_version": "hew-wasm-0.11.4",
   "entry": {
     "exit": "unit",
     "function": 0
@@ -1712,12 +1712,6 @@
           "id": 64,
           "ops": [
             {
-              "dst": null,
-              "op": "destroy_value",
-              "span": null,
-              "value": 27
-            },
-            {
               "definitions": [
                 {
                   "managed_type": 3,
@@ -1732,6 +1726,12 @@
                 "end": 498,
                 "start": 498
               }
+            },
+            {
+              "dst": null,
+              "op": "destroy_value",
+              "span": null,
+              "value": 27
             }
           ],
           "params": [],
@@ -2893,7 +2893,7 @@
       "places": []
     }
   ],
-  "hew_version": "0.11.3",
+  "hew_version": "0.11.4",
   "managed_types": [
     {
       "id": 0,
@@ -2993,6 +2993,7 @@
     },
     {
       "cases": [
+        [],
         [],
         [],
         [],
@@ -3128,6 +3129,7 @@
         [],
         [],
         [],
+        [],
         []
       ],
       "id": 20,
@@ -3199,6 +3201,7 @@
       ],
       "id": 0,
       "max_restarts": 3,
+      "name": "Tree",
       "startup_order": [
         0
       ],
@@ -3341,6 +3344,10 @@
         {
           "fields": [],
           "name": "Failed"
+        },
+        {
+          "fields": [],
+          "name": "ActorWaitCycle"
         }
       ],
       "id": 3,
@@ -3372,6 +3379,10 @@
         {
           "fields": [],
           "name": "StackOverflow"
+        },
+        {
+          "fields": [],
+          "name": "WaitCycle"
         }
       ],
       "id": 4,
@@ -3382,7 +3393,8 @@
         "CrashKindHeapExceeded": 1,
         "CrashKindPartitionDetected": 2,
         "CrashKindStackOverflow": 5,
-        "CrashKindTimerOverdue": 4
+        "CrashKindTimerOverdue": 4,
+        "CrashKindWaitCycle": 6
       }
     },
     {
@@ -3402,7 +3414,11 @@
       ],
       "id": 5,
       "name": "CrashAction",
-      "runtime_tags": {}
+      "runtime_tags": {
+        "CrashActionEscalate": 1,
+        "CrashActionGiveUp": 2,
+        "CrashActionRestart": 0
+      }
     },
     {
       "cases": [

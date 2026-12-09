@@ -683,7 +683,7 @@ mod properties {
                 &result, CTRL_LINK_SETUP_RESULT, "setup-result-payload",
                 encode_setup_result_payload, decode_setup_result_payload,
             );
-            let down = MonitorDownPayload { ref_id, target, reason, end_reason, crash_kind, close_fault };
+            let down = MonitorDownPayload { ref_id, target, reason, end_reason, crash_kind, fault_code: None, close_fault };
             check_payload(
                 &down, CTRL_MONITOR_DOWN, "monitor-down-payload",
                 encode_monitor_down_payload, decode_monitor_down_payload,
@@ -1687,6 +1687,7 @@ fn monitor_down_payload_round_trips_with_cddl_shape() {
         reason: 5,
         end_reason: 2,
         crash_kind: 1,
+        fault_code: None,
         close_fault: None,
     };
     let bytes = encode_monitor_down_payload(&original).expect("down should encode");
@@ -1775,6 +1776,7 @@ fn monitor_and_link_down_preserve_cleanup_fault_separately() {
             reason: 6,
             end_reason: 0,
             crash_kind: 0,
+            fault_code: None,
             close_fault: Some((code, "cleanup failed: café\0雪".to_owned())),
         };
         let bytes = encode_monitor_down_payload(&original).unwrap();
@@ -1801,6 +1803,7 @@ fn monitor_down_rejects_incomplete_or_malformed_cleanup_faults() {
         reason: 6,
         end_reason: 0,
         crash_kind: 0,
+        fault_code: None,
         close_fault: None,
     };
     let bytes = encode_monitor_down_payload(&original).unwrap();
@@ -1998,6 +2001,7 @@ fn monitor_payload_truncated_cbor_returns_error() {
         reason: 6,
         end_reason: 0,
         crash_kind: 0,
+        fault_code: None,
         close_fault: None,
     };
     let down_bytes = encode_monitor_down_payload(&down).expect("down should encode");
@@ -2244,9 +2248,10 @@ fn checked_control_values() -> (Value, Value) {
     let down = MonitorDownPayload {
         ref_id: 3,
         target: offer.target,
-        reason: -1,
+        reason: 5,
         crash_kind: 0,
         end_reason: 2,
+        fault_code: None,
         close_fault: Some((-7, "cleanup diagnostic".into())),
     };
     let down_value = decode_value(&encode_monitor_down_payload(&down).unwrap());

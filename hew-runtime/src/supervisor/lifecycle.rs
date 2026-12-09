@@ -312,8 +312,8 @@ pub(crate) unsafe fn supervisor_sys_dispatch_impl(
 #[no_mangle]
 pub unsafe extern "C" fn hew_supervisor_new(
     strategy: c_int,
-    max_restarts: c_int,
-    window_secs: c_int,
+    max_restarts: u32,
+    window_secs: u32,
 ) -> *mut HewSupervisor {
     let Some(handles) = crate::lifetime::local_handles::current_handles() else {
         set_last_error(
@@ -323,7 +323,7 @@ pub unsafe extern "C" fn hew_supervisor_new(
     };
     let runtime_id = crate::platform::executor::current_runtime_id_or_default();
     let sup = Box::new(HewSupervisor {
-        handles: std::ptr::from_ref(handles),
+        handles: std::ptr::from_ref(&*handles),
         local_pid_id: crate::lifetime::local_handles::HewLocalPidId::INVALID,
         type_name: None,
         strategy,
@@ -362,18 +362,18 @@ pub unsafe extern "C" fn hew_supervisor_new(
     });
     let book = Arc::clone(&sup.book);
     let raw = Box::into_raw(sup); // ALLOCATOR-PAIRING: GlobalAlloc
-    let publication = match crate::lifetime::local_handles::begin_supervisor_publication_in(handles)
-    {
-        Ok(publication) => publication,
-        Err(error) => {
-            set_last_error(format!(
-                "hew_supervisor_new: handle admission failed: {error:?}"
-            ));
-            // SAFETY: publication failed before any control or route was stored.
-            drop(unsafe { Box::from_raw(raw) });
-            return ptr::null_mut();
-        }
-    };
+    let publication =
+        match crate::lifetime::local_handles::begin_supervisor_publication_in(&handles) {
+            Ok(publication) => publication,
+            Err(error) => {
+                set_last_error(format!(
+                    "hew_supervisor_new: handle admission failed: {error:?}"
+                ));
+                // SAFETY: publication failed before any control or route was stored.
+                drop(unsafe { Box::from_raw(raw) });
+                return ptr::null_mut();
+            }
+        };
     match publication.register_supervisor(runtime_id, raw, book) {
         Ok(token) => {
             // SAFETY: `raw` remains exclusively construction-owned here.
@@ -5272,7 +5272,7 @@ pub(crate) fn role_path(sup: *mut HewSupervisor, child_index: i32) -> String {
 /// Report that `sup` exhausted its restart intensity on `child`: one line,
 /// the give-up counter, and the unrecovered crash when nothing above it can
 /// restart the subtree.
-pub(crate) fn report_giveup(sup: *mut HewSupervisor, child: GiveupChild, restarts: c_int) {
+pub(crate) fn report_giveup(sup: *mut HewSupervisor, child: GiveupChild, restarts: u32) {
     // SAFETY: callers keep the supervisor live; these policy fields are
     // immutable after construction.
     let (strategy, window, root) =

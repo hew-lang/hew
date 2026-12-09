@@ -202,6 +202,22 @@ impl ActorEndReason {
     }
 }
 
+impl TryFrom<u8> for ActorEndReason {
+    type Error = u8;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        const STOPPED: u8 = ActorEndReason::Stopped as u8;
+        const TERMINATED: u8 = ActorEndReason::Terminated as u8;
+        const CRASHED: u8 = ActorEndReason::Crashed as u8;
+        match value {
+            STOPPED => Ok(Self::Stopped),
+            TERMINATED => Ok(Self::Terminated),
+            CRASHED => Ok(Self::Crashed),
+            other => Err(other),
+        }
+    }
+}
+
 #[path = "cont_tag.rs"]
 mod cont_tag;
 pub use cont_tag::ContTag;
@@ -506,6 +522,7 @@ pub const fn reply_fail_kind_name(kind: i32) -> &'static str {
     }
 }
 
+// BEGIN GENERATED EXIT REASON
 /// Named exit reason for a crashed actor.
 ///
 /// Interprets the i32 `error_code` stored on a `HewActor` after a crash.
@@ -513,60 +530,41 @@ pub const fn reply_fail_kind_name(kind: i32) -> &'static str {
 /// to get a named reason.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExitReason {
-    /// Actor exceeded its `#[max_heap]` owned-value budget (error code 200).
+    /// An actor exceeded its `#[max_heap]` owned-value budget. (error code 200).
     HeapExceeded,
-    /// Actor crashed on integer overflow (error code 201).
+    /// Checked integer arithmetic overflowed. (error code 201).
     IntegerOverflow,
-    /// Actor crashed on `/` or `%` with a zero divisor (error code 202).
+    /// `/` or `%` with a zero divisor. (error code 202).
     DivideByZero,
-    /// Actor crashed on signed `i{N}::MIN / -1` (error code 203).
+    /// Signed `MIN / -1`, which is not representable. (error code 203).
     SignedMinDivNegOne,
-    /// Actor crashed on a shift count outside `[0, width)` (error code 204).
+    /// A shift count outside `[0, width)`. (error code 204).
     ShiftOutOfRange,
-    /// Actor crashed on an out-of-bounds index (error code 205).
+    /// An index or range outside its sequence. (error code 205).
     IndexOutOfBounds,
-    /// Actor crashed because `hew_actor_send_by_id` returned a nonzero status
-    /// (error code 206).
+    /// A send to an actor that cannot accept it. (error code 206).
     ActorSendFailed,
-    /// Actor crashed because a synthesised machine `<Name>__step` dispatch
-    /// reached a state×event combination with no transition (error code 207).
+    /// A machine step reached a state and event pair with no transition. (error code 207).
     MachineDispatchUnreachable,
-    /// Actor crashed because a `match` expression dispatch chain fell through
-    /// every arm at runtime (error code 208). The checker pre-gates this with
-    /// exhaustiveness errors; reaching this trap indicates a producer-side
-    /// regression in match-arm lowering.
+    /// A `match` dispatch fell through every arm. (error code 208).
     ExhaustivenessFallthrough,
-    /// Actor crashed because a synthesised codegen helper hit an internal
-    /// compiler-invariant violation (error code 209): a module-init regex
-    /// literal that failed to compile, or an enum-clone helper reached on an
-    /// opaque-handle-bearing variant. Dead in correctly-compiled programs;
-    /// reaching this trap indicates a producer-side regression.
+    /// A synthesized helper hit a compiler-invariant violation. (error code 209).
     ModuleInitRegexFailed,
-    /// Actor crashed because a wire-type `Type.decode(bytes)` was handed bytes
-    /// that are not a valid encoding of the type (error code 210). The
-    /// deserialize thunk freed its partial reconstruction and returned null;
-    /// the decode call site traps on that null. Reachable on malformed or
-    /// adversarial input — the fail-closed boundary, not a producer regression.
+    /// Bytes that are not a valid wire encoding of the type. (error code 210).
     WireDecodeFailed,
-    /// Actor crashed because a `join{}` branch's reply resolved without a
-    /// value (error code 211): the branch's target actor stopped, the ask was
-    /// cancelled, the handler trapped, or the reply payload failed to
-    /// materialize. `hew_join_branch_failed` names the classified cause in the
-    /// diagnostic before the trap fires. Reachable whenever a joined actor
-    /// dies mid-join — an environmental failure, not a producer regression.
+    /// A `join` branch resolved without a value. (error code 211).
     JoinBranchFailed,
-    /// Explicit user panic (logical error code 212).
+    /// An explicit `panic`, `assert` or `expect`. (error code 212).
     UserPanic,
-    /// A `fails` handler submitted through a mailbox view returned its
-    /// declared error with no caller to receive it (error code 213).
+    /// A `fails` handler's error had no caller to receive it. (error code 213).
     ActorUnhandledFailure,
-    /// An actor-owned one-shot request did not start before its overdue deadline.
+    /// An actor-owned request missed its handler-start deadline. (error code 214).
     ActorTimerOverdue,
-    /// A call exhausted its stack, or a thread hit its guard (error code 215).
+    /// A call exhausted its stack, or a thread hit its stack guard. (error code 215).
     StackOverflow,
-    /// A `fails` error escaped the program entry (error code 216).
+    /// A `fails` error escaped the program entry. (error code 216).
     Failed,
-    /// A turn's wait closed a cycle of actor waits (error code 217).
+    /// A turn's wait closed a cycle of actor waits that can never finish. (error code 217).
     ActorWaitCycle,
     /// Actor crashed with a hardware signal or via `hew_panic`. The raw
     /// signal number is preserved.
@@ -612,7 +610,7 @@ impl ExitReason {
     /// Convert a raw `error_code` from `hew_actor_get_error` into a named
     /// `ExitReason`.
     #[must_use]
-    pub fn from_error_code(code: i32) -> Self {
+    pub const fn from_error_code(code: i32) -> Self {
         match code {
             0 => ExitReason::Normal,
             HEW_TRAP_HEAP_EXCEEDED => ExitReason::HeapExceeded,
@@ -640,29 +638,8 @@ impl ExitReason {
     /// Project this runtime `ExitReason` into the link-cascade `CrashKind`
     /// surfaced to a linked actor.
     ///
-    /// This is the M-6 projection: the runtime distinguishes individual exit reasons,
-    /// but a linked actor only observes the coarse CLASS of a peer's failure
-    /// (`std/failure.hew::CrashKind`), never the peer's private trap details.
-    ///
-    /// The match is INTENTIONALLY no-wildcard and exhaustive: adding an
-    /// `ExitReason` variant must force a deliberate `CrashKind` mapping decision
-    /// here (the `boundary-fail-closed` / `exhaustive-coverage` invariant). A
-    /// new reason MUST NOT default-swallow into `Crashed` silently — the
-    /// compiler error here is the forcing function.
-    ///
-    /// Current mapping (per `std/failure.hew::CrashKind` contract):
-    /// - `HeapExceeded` → `CrashKind::HeapExceeded` (the `#[max_heap]` budget).
-    /// - `ActorUnhandledFailure` → `CrashKind::HandlerFailed`.
-    /// - `ActorTimerOverdue` → `CrashKind::TimerOverdue`.
-    /// - `StackOverflow` → `CrashKind::StackOverflow` (a resource limit, like
-    ///   the `#[max_heap]` budget).
-    /// - `ActorWaitCycle` → `CrashKind::WaitCycle`.
-    /// - every other fault class (traps, signals, send failures, internal
-    ///   compiler-invariant traps, wire-decode failures) → `CrashKind::Crashed`.
-    /// - `Normal` is not a crash; it projects to `Crashed` defensively but a
-    ///   normal exit never reaches the crash-propagation path
-    ///   (`propagate_exit_to_links` is called from the trap path, not clean stop).
-    ///
+    /// This match is intentionally exhaustive without a wildcard so adding an
+    /// `ExitReason` variant forces a deliberate `CrashKind` classification.
     /// Remote observation loss carries `CrashKind::PartitionDetected` directly;
     /// it has no actor-local `ExitReason` projection.
     #[must_use]
@@ -691,6 +668,7 @@ impl ExitReason {
         }
     }
 }
+// END GENERATED EXIT REASON
 
 /// Class of a crash propagated to a linked actor — the runtime mirror of
 /// `std/failure.hew::CrashKind`.
@@ -745,14 +723,6 @@ impl CrashKind {
 #[cfg(test)]
 mod crash_kind_projection_tests {
     use super::*;
-
-    /// Every generated failure kind has an `ExitReason` of the same name.
-    #[test]
-    fn exit_reasons_name_every_generated_kind() {
-        for &(code, name) in crate::failure_kinds::FAILURE_KINDS {
-            assert_eq!(ExitReason::from_error_code(code).trap_kind_name(), name);
-        }
-    }
 
     /// Distinct public failure classes retain their canonical tags.
     #[test]

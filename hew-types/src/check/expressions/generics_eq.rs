@@ -831,6 +831,13 @@ impl Checker {
             self.enforce_signature_bounds(&signature, &arguments, span);
             self.current_module = previous_module;
             if self.errors.len() != errors {
+                // The application can already have reported the bound required
+                // by both the resource declaration and its implicit close.
+                for error in self.errors.split_off(errors) {
+                    if !self.errors.contains(&error) {
+                        self.errors.push(error);
+                    }
+                }
                 continue;
             }
             let Ok(receiver) = ResolvedTy::from_ty(&receiver) else {

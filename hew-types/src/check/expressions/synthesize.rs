@@ -1739,7 +1739,7 @@ impl Checker {
 
     pub(super) fn synthesize_qualified_assoc(
         &mut self,
-        path: &hew_parser::ast::QualifiedAssocExpr,
+        path: &hew_parser::ast::QualifiedAssocPath,
         span: &Span,
     ) -> Ty {
         self.resolve_type_expr(&path.base);

@@ -46,10 +46,7 @@ fn stdlib_read_accessors_do_not_clone_the_receiver() {
             &options,
         )
         .unwrap();
-        let session = hew_compile::Session::from_frontend_options(
-            hew_compile::SessionTarget::native(),
-            &options,
-        );
+        let session = hew_compile::Session::from_frontend_options(&options);
         let semantic = session
             .lower_program(
                 &checked.program,

@@ -149,7 +149,10 @@ const LOCATION_FIELDS: &[BuiltinTypeField] = &[
     },
 ];
 
-const CRASH_ACTION_VARIANTS: &[&str] = &["Restart", "Escalate", "Kill"];
+const CRASH_ACTION_VARIANTS: &[&str] =
+    hew_types::builtin_enums::monomorphic_builtin_enum_const("std.failure.CrashAction")
+        .expect("generated builtin enum catalog must declare std.failure.CrashAction")
+        .variant_names;
 
 const fn marker(marker: BuiltinTypeMarker) -> ResourceMarker {
     match marker {
@@ -274,8 +277,8 @@ pub fn crash_info_type_registration() -> &'static BuiltinTypeRegistration {
 ///
 /// In particular, `Sink<T>` and `Stream<T>` are declared in `std/stream.hew`
 /// without `#[resource]` because generic opaque handles do not use the
-/// user-defined `#[resource]` release ABI (rejected by
-/// `HirDiagnosticKind::ResourceGenericUnsupported`); their affine resource
+/// user-defined `#[resource]` release ABI (rejected by the checker with
+/// `TypeErrorKind::ResourceGenericUnsupported`); their affine resource
 /// marker and `close` teardown remain owned by `hew_types::BuiltinType` and
 /// seeded from `BUILTIN_TYPE_REGISTRATIONS` here.
 pub fn seed_builtin_type_classes(type_classes: &mut TypeClassTable) {
@@ -400,6 +403,16 @@ mod tests {
         assert_eq!(registration.marker, ResourceMarker::None);
         assert!(registration.has_role(BuiltinRegistrationRole::CrashInfoPayload));
         assert_eq!(registration.shape, BuiltinTypeShape::SourceStruct);
+    }
+
+    #[test]
+    fn crash_action_variants_are_derived_from_stdlib() {
+        let registration = builtin_type_registration("CrashAction")
+            .expect("CrashAction must be registered in BUILTIN_TYPE_REGISTRATIONS");
+        assert_eq!(
+            registration.shape,
+            BuiltinTypeShape::Enum(CRASH_ACTION_VARIANTS)
+        );
     }
 
     #[test]

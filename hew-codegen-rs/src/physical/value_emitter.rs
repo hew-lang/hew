@@ -386,7 +386,10 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
             ParamCarrier::Direct => value.into(),
             ParamCarrier::Indirect => {
                 let slot = self.entry_scratch(
-                    llvm_type(self.ctx, &parameter.layout.repr)?,
+                    llvm_type(
+                        self.ctx,
+                        &target_layout(&self.module.target, &parameter.ty)?.repr,
+                    )?,
                     "resource.close.receiver",
                 )?;
                 self.builder

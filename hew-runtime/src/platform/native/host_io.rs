@@ -1,8 +1,9 @@
 //! Native host I/O, observe/profiler, and remote transport hooks.
 
 use crate::actor_native::NativeActorCompletion;
-use crate::internal::types::{ActorEndReason, AskError};
+use crate::internal::types::AskError;
 use crate::lifetime::local_handles::HewLocalPidId;
+use crate::monitor::TerminalMonitorReason;
 use crate::monitor::{MonitorState, RemoteWatcherTarget};
 use crate::wake::HewWaker;
 use hew_cabi::vec::{HewTypeOwnershipKind, HewValueLayout};
@@ -144,12 +145,10 @@ pub(crate) fn take_remote_watchers_for_actor(
 #[inline]
 pub(crate) fn fan_out_remote_monitor_down(
     watchers: RemoteMonitorWatcherBatch,
-    reason: i32,
-    crash_kind: u32,
-    end: ActorEndReason,
+    reason: TerminalMonitorReason,
     close_fault: Option<&(i32, String)>,
 ) {
-    crate::hew_node::fan_out_remote_monitor_down(watchers, reason, crash_kind, end, close_fault);
+    crate::hew_node::fan_out_remote_monitor_down(watchers, reason, close_fault);
 }
 
 #[cfg(feature = "profiler")]

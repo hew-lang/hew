@@ -1,5 +1,6 @@
 use hew_hir::{
-    dump_hir, lower_program, verify_hir, HirDiagnosticKind, HirExprKind, HirItem, ResolutionCtx,
+    dump_hir, lower_program, verify_hir, HirDiagnosticKind, HirExprKind, HirItem, HirLiteral,
+    ResolutionCtx,
 };
 use hew_types::{module_registry::ModuleRegistry, Checker};
 use hew_types::{BuiltinType, ResolvedTy, TryConversionKind};
@@ -179,23 +180,24 @@ fn numeric_conversion_bounds_follow_requested_target() {
          fn clamped(n: u64) -> isize { n.saturating_as_isize() }",
     );
     assert!(parsed.errors.is_empty());
-    for (target, signed_max, unsigned_max) in [
+    for (target, width, signed_max, unsigned_max) in [
         (
             hew_hir::TargetArch::Wasm32,
+            hew_types::PointerWidth::Bits32,
             i128::from(i32::MAX),
             i128::from(u32::MAX),
         ),
         (
             hew_hir::TargetArch::X86_64,
+            hew_types::PointerWidth::Bits64,
             i128::from(i64::MAX),
             i128::from(u64::MAX),
         ),
     ] {
         let mut checker = Checker::new(ModuleRegistry::new(vec![]));
-        if target == hew_hir::TargetArch::Wasm32 {
-            checker.enable_wasm_target();
-        }
+        checker.set_pointer_width(width);
         let facts = checker.check_program(&parsed.program);
+        assert_eq!(facts.pointer_width, width);
         assert!(facts.errors.is_empty(), "{:?}", facts.errors);
         let output = lower_program(&parsed.program, &facts, &ResolutionCtx, target);
         assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
@@ -236,4 +238,31 @@ fn numeric_conversion_methods_reject_arguments_at_source_boundary() {
             facts.errors
         );
     }
+}
+
+#[test]
+fn const_lowering_projects_the_value_checked_at_the_configured_width() {
+    let parsed = hew_parser::parse("const BIG: usize = 1 << 32;\nfn main() -> usize { BIG }\n");
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let mut checker = Checker::new(ModuleRegistry::new(vec![]));
+    checker.set_pointer_width(hew_types::PointerWidth::Bits64);
+    let facts = checker.check_program(&parsed.program);
+    assert!(facts.errors.is_empty(), "{:?}", facts.errors);
+    assert_eq!(facts.pointer_width, hew_types::PointerWidth::Bits64);
+
+    // The checker has already evaluated BIG at its configured width.
+    let output = lower_program(
+        &parsed.program,
+        &facts,
+        &ResolutionCtx,
+        hew_hir::TargetArch::Wasm32,
+    );
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let Some(HirItem::Const(constant)) = output.module.items.first() else {
+        panic!("expected the BIG constant");
+    };
+    assert!(matches!(
+        constant.value.kind,
+        HirExprKind::Literal(HirLiteral::Integer(4_294_967_296))
+    ));
 }

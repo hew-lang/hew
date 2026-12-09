@@ -645,7 +645,7 @@ impl TestSupervisor {
     ///
     /// `strategy`: 0=OneForOne, 1=OneForAll, 2=RestForOne (consult runtime
     /// docs for the canonical numbers).
-    pub fn new(strategy: i32, max_restarts: i32, window_secs: i32) -> Self {
+    pub fn new(strategy: i32, max_restarts: u32, window_secs: u32) -> Self {
         // SAFETY: hew_supervisor_new is total over its arguments.
         let ptr = unsafe {
             hew_runtime::supervisor::hew_supervisor_new(strategy, max_restarts, window_secs)

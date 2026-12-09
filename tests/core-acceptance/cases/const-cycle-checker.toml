@@ -1,0 +1,12 @@
+[[case]]
+id = "const-cycle-checker"
+intent = "Cyclic constant dependencies are rejected by the checker with E_CONST_INITIALIZER."
+source = "cases/const-cycle-checker.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "E_CONST_INITIALIZER"
+line = 1
+column = 16

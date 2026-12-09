@@ -1,6 +1,7 @@
 //! Selected value callbacks execute the exact physical capability selections. They borrow
 //! value slots and publish a result only after every selected operation succeeds.
 
+use hew_cabi::hash_policy::{FNV_OFFSET, FNV_PRIME};
 use hew_mir::physical::{PhysicalRuntimeCarrier, PhysicalValueCapability, PhysicalValueMethod};
 use hew_types::ValueCapability;
 use inkwell::types::IntType;
@@ -9,9 +10,6 @@ use super::collection_callbacks::{CollectionCallbacks, CollectionProbe};
 use super::*;
 
 pub(super) type CallbackTable<'ctx> = BTreeMap<(ResolvedTy, ValueCapability), FunctionValue<'ctx>>;
-
-const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV_PRIME: u64 = 0x100_0000_01b3;
 
 impl<'ctx> ModuleEmitter<'ctx, '_> {
     pub(super) fn emit_selected_value_callbacks(&self) -> CodegenResult<CallbackTable<'ctx>> {
@@ -635,13 +633,19 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
             .map(|(slot, param)| match param.carrier {
                 ParamCarrier::Indirect => Ok(slot.into()),
                 ParamCarrier::Direct => self
-                    .load(llvm_type(self.parent.ctx, &param.layout.repr)?, slot)
+                    .load(
+                        llvm_type(self.parent.ctx, &self.parent.layout(&param.ty)?.repr)?,
+                        slot,
+                    )
                     .map(Into::into),
             })
             .collect::<CodegenResult<Vec<BasicMetadataValueEnum<'ctx>>>>()?;
-        let result = callable.return_layout.as_ref().ok_or_else(|| {
-            CodegenError::FailClosed("selected user key method has no result layout".into())
-        })?;
+        let result = self
+            .parent
+            .callable_return_layout(callable)?
+            .ok_or_else(|| {
+                CodegenError::FailClosed("selected user key method has no result layout".into())
+            })?;
         let result_ty = llvm_type(self.parent.ctx, &result.repr)?;
         let output = self.scratch(result_ty, "key.user.result")?;
         args.push(output.into());

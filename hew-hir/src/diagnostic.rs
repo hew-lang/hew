@@ -63,16 +63,6 @@ impl HirDiagnostic {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HirDiagnosticKind {
-    /// A target-typed integer module-constant initializer is semantically
-    /// invalid. Stop before artifact emission.
-    ConstIntegerEvaluation {
-        /// Stable semantic class: `arithmetic-overflow`, `division-by-zero`,
-        /// `out-of-range`, or `unresolved-reference`.
-        class: String,
-    },
-    ConstDependencyCycle {
-        name: String,
-    },
     UnresolvedSymbol {
         name: String,
     },
@@ -128,36 +118,6 @@ pub enum HirDiagnosticKind {
         variant: String,
         expected: usize,
         actual: usize,
-    },
-    /// `#[resource]` type has no inherent method named `close` declared with
-    /// `consume self`. The implicit-drop contract for `#[resource]` types
-    /// requires this method; missing it is a fail-closed compile error.
-    ResourceMissingClose {
-        name: String,
-    },
-    /// `#[linear]` type has no inherent `consume self` methods. A
-    /// linear type with no consuming methods cannot be exhausted on an
-    /// exit path, which would make `MirCheck::MustConsume` unable to fire
-    /// — caught here as a structural error.
-    LinearNoConsumingMethods {
-        name: String,
-    },
-    /// An opaque resource carries type parameters without a per-instance release ABI.
-    ResourceGenericUnsupported {
-        name: String,
-    },
-    /// `#[resource]` type's `close` method declares a return type other
-    /// than unit. In v0.5 the implicit-drop contract dispatches `close`
-    /// on every scope-exit path (return, early-return, branch, trap,
-    /// cancel, actor exit) — propagating an error or value from that
-    /// dispatch has no defined semantics on a non-return exit. Users
-    /// who need fallible cleanup compose it through `defer` instead.
-    /// (W3.030 Q-β-C ratification.)
-    ResourceCloseMustReturnUnit {
-        /// Type name whose `close` returns non-unit.
-        name: String,
-        /// User-facing rendering of the offending return type.
-        return_ty: String,
     },
     /// The checker proved that an opaque nominal is independently owned and
     /// closeable, but its source declaration still requests the inert
@@ -556,9 +516,7 @@ impl HirDiagnosticKind {
             | Self::VecSliceElementTypeUnsupported { .. }
             | Self::CloneNotYetSupported { .. } => HirDiagnosticSeverity::Fatal,
 
-            Self::ConstIntegerEvaluation { .. }
-            | Self::ConstDependencyCycle { .. }
-            | Self::UnresolvedSymbol { .. }
+            Self::UnresolvedSymbol { .. }
             | Self::ImportMissing { .. }
             | Self::UnresolvedBuiltinOverload { .. }
             | Self::UnresolvedInferenceVar
@@ -573,10 +531,6 @@ impl HirDiagnosticKind {
             | Self::EnumVariantConstructorMissingField { .. }
             | Self::EnumVariantConstructorUnknownField { .. }
             | Self::EnumVariantConstructorArityMismatch { .. }
-            | Self::ResourceMissingClose { .. }
-            | Self::LinearNoConsumingMethods { .. }
-            | Self::ResourceGenericUnsupported { .. }
-            | Self::ResourceCloseMustReturnUnit { .. }
             | Self::CloseableOpaqueMustBeResource { .. }
             | Self::OpaqueResourceCloseMismatch { .. }
             | Self::OpaqueResourceLifecycleConflict { .. }
@@ -607,7 +561,7 @@ impl HirDiagnosticKind {
     /// Internal: the checker/HIR boundary contract was violated — two
     /// compiler facts disagree, never a fault in the user's program.
     /// Every other variant is a user-authored
-    /// contract violation (`#[resource]`/`#[linear]`/`await` misuse, an
+    /// contract violation (`await` misuse, an
     /// arity mismatch, an unresolved symbol, ...) and stays User.
     ///
     /// This is the single authority for HIR diagnostic channel classification;
@@ -618,9 +572,7 @@ impl HirDiagnosticKind {
             Self::CheckerBoundaryViolation { .. }
             | Self::MonomorphisationCallTypeArgsViolation { .. } => DiagChannel::Internal,
 
-            Self::ConstIntegerEvaluation { .. }
-            | Self::ConstDependencyCycle { .. }
-            | Self::UnresolvedSymbol { .. }
+            Self::UnresolvedSymbol { .. }
             | Self::ImportMissing { .. }
             | Self::UnresolvedBuiltinOverload { .. }
             | Self::UnresolvedInferenceVar
@@ -635,10 +587,6 @@ impl HirDiagnosticKind {
             | Self::EnumVariantConstructorMissingField { .. }
             | Self::EnumVariantConstructorUnknownField { .. }
             | Self::EnumVariantConstructorArityMismatch { .. }
-            | Self::ResourceMissingClose { .. }
-            | Self::LinearNoConsumingMethods { .. }
-            | Self::ResourceGenericUnsupported { .. }
-            | Self::ResourceCloseMustReturnUnit { .. }
             | Self::CloseableOpaqueMustBeResource { .. }
             | Self::OpaqueResourceCloseMismatch { .. }
             | Self::OpaqueResourceLifecycleConflict { .. }
@@ -685,8 +633,6 @@ impl HirDiagnosticKind {
     #[must_use]
     pub const fn code(&self) -> &'static str {
         match self {
-            Self::ConstIntegerEvaluation { .. } => "ConstIntegerEvaluation",
-            Self::ConstDependencyCycle { .. } => "ConstDependencyCycle",
             Self::UnresolvedSymbol { .. } => "UnresolvedSymbol",
             Self::ImportMissing { .. } => "ImportMissing",
             Self::UnresolvedBuiltinOverload { .. } => "UnresolvedBuiltinOverload",
@@ -706,10 +652,6 @@ impl HirDiagnosticKind {
             Self::EnumVariantConstructorArityMismatch { .. } => {
                 "EnumVariantConstructorArityMismatch"
             }
-            Self::ResourceMissingClose { .. } => "ResourceMissingClose",
-            Self::LinearNoConsumingMethods { .. } => "LinearNoConsumingMethods",
-            Self::ResourceGenericUnsupported { .. } => "ResourceGenericUnsupported",
-            Self::ResourceCloseMustReturnUnit { .. } => "ResourceCloseMustReturnUnit",
             Self::CloseableOpaqueMustBeResource { .. } => "CloseableOpaqueMustBeResource",
             Self::OpaqueResourceCloseMismatch { .. } => "OpaqueResourceCloseMismatch",
             Self::OpaqueResourceLifecycleConflict { .. } => "OpaqueResourceLifecycleConflict",
@@ -763,12 +705,6 @@ impl HirDiagnosticKind {
     )]
     pub const fn doc_summary(&self) -> &'static str {
         match self {
-            Self::ConstIntegerEvaluation { .. } => {
-                "Target-typed integer module-constant initializer failed evaluation (overflow, division by zero, out of range, or unresolved reference)."
-            }
-            Self::ConstDependencyCycle { .. } => {
-                "Module-constant declarations form a dependency cycle."
-            }
             Self::UnresolvedSymbol { .. } => {
                 "Identifier or declaration reference has no resolved binding in HIR."
             }
@@ -805,18 +741,6 @@ impl HirDiagnosticKind {
             }
             Self::EnumVariantConstructorArityMismatch { .. } => {
                 "Enum tuple-variant constructor received the wrong number of arguments."
-            }
-            Self::ResourceMissingClose { .. } => {
-                "`#[resource]` type has no inherent `close(consume self)` method."
-            }
-            Self::LinearNoConsumingMethods { .. } => {
-                "`#[linear]` type has no inherent `consume self` method."
-            }
-            Self::ResourceGenericUnsupported { .. } => {
-                "Opaque `#[resource]` declaration carries type parameters without a per-instance release ABI."
-            }
-            Self::ResourceCloseMustReturnUnit { .. } => {
-                "`#[resource]` type's `close` method declares a non-unit return type."
             }
             Self::CloseableOpaqueMustBeResource { .. } => {
                 "Owned closeable opaque type is declared without `#[resource]`."
@@ -927,10 +851,6 @@ impl HirDiagnosticKind {
     )]
     pub fn all_sample_variants() -> Vec<Self> {
         vec![
-            Self::ConstIntegerEvaluation {
-                class: "arithmetic-overflow".into(),
-            },
-            Self::ConstDependencyCycle { name: "A".into() },
             Self::UnresolvedSymbol { name: "x".into() },
             Self::ImportMissing {
                 module: "m".into(),
@@ -971,13 +891,6 @@ impl HirDiagnosticKind {
                 variant: "V".into(),
                 expected: 1,
                 actual: 2,
-            },
-            Self::ResourceMissingClose { name: "R".into() },
-            Self::LinearNoConsumingMethods { name: "L".into() },
-            Self::ResourceGenericUnsupported { name: "R".into() },
-            Self::ResourceCloseMustReturnUnit {
-                name: "R".into(),
-                return_ty: "i64".into(),
             },
             Self::CloseableOpaqueMustBeResource {
                 resource_type: "R".into(),
@@ -1160,10 +1073,6 @@ mod tests {
     )]
     fn non_fatal_diagnostic_kinds_report_non_fatal_severity() {
         let non_fatal_kinds = [
-            HirDiagnosticKind::ConstIntegerEvaluation {
-                class: "arithmetic-overflow".into(),
-            },
-            HirDiagnosticKind::ConstDependencyCycle { name: "A".into() },
             HirDiagnosticKind::UnresolvedSymbol { name: "x".into() },
             HirDiagnosticKind::ImportMissing {
                 module: "m".into(),
@@ -1204,13 +1113,6 @@ mod tests {
                 variant: "V".into(),
                 expected: 1,
                 actual: 2,
-            },
-            HirDiagnosticKind::ResourceMissingClose { name: "R".into() },
-            HirDiagnosticKind::LinearNoConsumingMethods { name: "L".into() },
-            HirDiagnosticKind::ResourceGenericUnsupported { name: "R".into() },
-            HirDiagnosticKind::ResourceCloseMustReturnUnit {
-                name: "R".into(),
-                return_ty: "i64".into(),
             },
             HirDiagnosticKind::CloseableOpaqueMustBeResource {
                 resource_type: "R".into(),

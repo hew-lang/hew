@@ -249,6 +249,7 @@ pub(super) fn bind_runtime<'ctx>(llvm: &Module<'ctx>, engine: &ExecutionEngine<'
         cow_envelope::hew_msg_envelope_release_begin,
         fault::hew_fault_new,
         fault::hew_fault_new_bounds,
+        fault::hew_fault_new_linked_exit,
         fault::hew_fault_code,
         fault::hew_fault_new_panic,
         fault::hew_fault_combine,
@@ -277,5 +278,74 @@ pub(super) fn bind_runtime<'ctx>(llvm: &Module<'ctx>, engine: &ExecutionEngine<'
         vec::hew_vec_try_new_with_elem_layout_capacity,
         fault::hew_fault_trap,
         exit_status::hew_process_exit_byte,
+        actor_native::hew_actor_dispatch_set_fault,
+        actor_native::hew_actor_coro_state_new,
+        actor_native::hew_actor_coro_finish,
+        actor_native::hew_actor_wait_new,
+        actor_native::hew_actor_wait_poll,
+        actor_native::hew_actor_wait_take_fault,
+        actor_native::hew_actor_wait_free,
+        actor_native::hew_actor_payload_alloc,
+        actor_native::hew_native_runtime_finish,
+        actor::hew_actor_construct_native,
+        actor::hew_actor_publish_native,
+        actor::hew_actor_abort_construction,
+        actor_names::hew_actor_register_type,
+        scheduler::hew_sched_init,
+        coro_state::hew_coro_state_token,
+        coro_state::hew_coro_state_enter_token,
+        coro_state::hew_coro_state_leave_token,
+        cont::hew_cont_done,
+        task_scope::hew_task_scope_cancel_token,
     );
+    extern "C" {
+        fn hew_actor_handle_release();
+        fn hew_actor_prepare_managed_state();
+        fn hew_actor_wait_edge_new_for_wait();
+        fn hew_actor_wait_edge_prepare();
+        fn hew_actor_wait_edge_pending();
+        fn hew_actor_wait_edge_free();
+    }
+    for (name, address) in [
+        (
+            "hew_actor_handle_release",
+            hew_actor_handle_release as *const () as usize,
+        ),
+        (
+            "hew_actor_prepare_managed_state",
+            hew_actor_prepare_managed_state as *const () as usize,
+        ),
+        (
+            "hew_actor_wait_edge_new_for_wait",
+            hew_actor_wait_edge_new_for_wait as *const () as usize,
+        ),
+        (
+            "hew_actor_wait_edge_prepare",
+            hew_actor_wait_edge_prepare as *const () as usize,
+        ),
+        (
+            "hew_actor_wait_edge_pending",
+            hew_actor_wait_edge_pending as *const () as usize,
+        ),
+        (
+            "hew_actor_wait_edge_free",
+            hew_actor_wait_edge_free as *const () as usize,
+        ),
+        (
+            "hew_checked_scope_new",
+            hew_runtime::task_scope::checked::hew_checked_scope_new as *const () as usize,
+        ),
+        (
+            "hew_checked_scope_deadline",
+            hew_runtime::task_scope::checked::hew_checked_scope_deadline as *const () as usize,
+        ),
+        (
+            "hew_checked_scope_close",
+            hew_runtime::task_scope::checked::hew_checked_scope_close as *const () as usize,
+        ),
+    ] {
+        if let Some(function) = llvm.get_function(name) {
+            engine.add_global_mapping(&function, address);
+        }
+    }
 }

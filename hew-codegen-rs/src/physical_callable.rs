@@ -1035,9 +1035,11 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         fault: PointerValue<'ctx>,
         status: IntValue<'ctx>,
     ) -> CodegenResult<IntValue<'ctx>> {
-        let dual_ty =
-            llvm_type(self.ctx, &body.return_layout.as_ref().unwrap().repr)?.into_struct_type();
-        let receiver_layout = &body.params[0].layout;
+        let return_layout = self.callable_return_layout(body)?.ok_or_else(|| {
+            CodegenError::FailClosed("mutable method lacks its dual return layout".into())
+        })?;
+        let dual_ty = llvm_type(self.ctx, &return_layout.repr)?.into_struct_type();
+        let receiver_layout = self.layout(&body.params[0].ty)?;
         let returned = builder
             .build_struct_gep(dual_ty, dual, 1, "method.handback")
             .llvm_ctx("address returned receiver")?;
@@ -1119,7 +1121,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             }
         }
         if let Some(output) = output.filter(|output| output.ty != ResolvedTy::Unit) {
-            let PhysicalRepr::Struct(fields) = &body.return_layout.as_ref().unwrap().repr else {
+            let PhysicalRepr::Struct(fields) = &return_layout.repr else {
                 unreachable!("verified mutable method returns its user value and receiver")
             };
             let result_slot = builder
@@ -1264,9 +1266,10 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         };
         if let Some((update, recipe, _)) = mutable {
             let parameter = &body.params[0];
+            let parameter_layout = self.layout(&parameter.ty)?;
             let mut value = builder
                 .build_load(
-                    llvm_type(self.ctx, &parameter.layout.repr)?,
+                    llvm_type(self.ctx, &parameter_layout.repr)?,
                     environment,
                     "method.receiver",
                 )
@@ -1283,7 +1286,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 };
                 value = values.clone_loaded_value(
                     value,
-                    &parameter.layout,
+                    parameter_layout,
                     recipe.clone.ok_or_else(|| {
                         CodegenError::FailClosed("staged receiver lacks its copy recipe".into())
                     })?,
@@ -1326,7 +1329,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 ParamCarrier::Indirect => slot.into(),
                 ParamCarrier::Direct => builder
                     .build_load(
-                        llvm_type(self.ctx, &parameter.layout.repr)?,
+                        llvm_type(self.ctx, &self.layout(&parameter.ty)?.repr)?,
                         slot,
                         "argument.value",
                     )
@@ -1334,19 +1337,19 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                     .into(),
             });
         }
+        let body_return_layout = self.callable_return_layout(body)?;
         let dual_result = mutable
             .map(|_| {
+                let layout = body_return_layout.ok_or_else(|| {
+                    CodegenError::FailClosed("mutable method lacks its dual return layout".into())
+                })?;
                 builder
-                    .build_alloca(
-                        llvm_type(self.ctx, &body.return_layout.as_ref().unwrap().repr)?,
-                        "method.dual.result",
-                    )
+                    .build_alloca(llvm_type(self.ctx, &layout.repr)?, "method.dual.result")
                     .llvm_ctx("allocate prepared receiver handback")
             })
             .transpose()?;
         let staged_result = if weakened_once {
-            body.return_layout
-                .as_ref()
+            body_return_layout
                 .map(|layout| {
                     builder
                         .build_alloca(llvm_type(self.ctx, &layout.repr)?, "invoke.result.pending")
@@ -1356,7 +1359,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         } else {
             None
         };
-        if body.return_layout.is_some() {
+        if body_return_layout.is_some() {
             arguments.push(dual_result.or(staged_result).unwrap_or(result_out).into());
         }
         arguments.push(fault_out.into());
@@ -1457,7 +1460,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                     &values,
                     frame,
                     receiver,
-                    &body.params[0].layout,
+                    self.layout(&body.params[0].ty)?,
                     DestroyAction::Callable,
                 )?;
             } else {
@@ -1508,7 +1511,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                     .build_conditional_branch(succeeded, publish, discard)
                     .llvm_ctx("publish result only after successful cleanup")?;
                 builder.position_at_end(publish);
-                let layout = body.return_layout.as_ref().unwrap();
+                let layout = body_return_layout.unwrap();
                 let result = builder
                     .build_load(
                         llvm_type(self.ctx, &layout.repr)?,
@@ -1623,7 +1626,7 @@ pub(super) fn capture_parameter_slot<'ctx>(
         .into_pointer_value();
     let carrier = builder
         .build_load(
-            llvm_type(module.ctx, &parameter.layout.repr)?,
+            llvm_type(module.ctx, &module.layout(&parameter.ty)?.repr)?,
             incoming,
             "capture.receiver",
         )
@@ -1848,7 +1851,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             let destination =
                 environment_field(self.ctx, &self.builder, layout, environment, index)?;
             self.value_emitter()
-                .store_value(destination, &self.storage(*field)?.layout, source)?;
+                .store_value(destination, self.slot_layout(*field)?, source)?;
             self.clear_owned(*field)?;
             set_environment_mask_bit(self.ctx, &self.builder, environment, index, true)?;
         }
@@ -1895,10 +1898,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                             self.load(source, "callable.argument.move")?
                         };
                         let slot = self.value_emitter().entry_scratch(
-                            llvm_type(
-                                self.ctx,
-                                &self.function.storage[source.0 as usize].layout.repr,
-                            )?,
+                            llvm_type(self.ctx, &self.slot_layout(source)?.repr)?,
                             "callable.argument.value",
                         )?;
                         self.builder

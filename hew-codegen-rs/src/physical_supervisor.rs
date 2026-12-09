@@ -292,7 +292,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         let handle = function.get_nth_param(2).unwrap().into_pointer_value();
         let fault = function.get_nth_param(3).unwrap().into_pointer_value();
         let state = function.get_nth_param(4).unwrap().into_pointer_value();
-        if spawn.return_layout.is_none() {
+        if !spawn.has_return_slot() {
             return Err(CodegenError::FailClosed(
                 "child spawn callable produces no handle".into(),
             ));
@@ -313,7 +313,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 ParamCarrier::Indirect => field.into(),
                 ParamCarrier::Direct => builder
                     .build_load(
-                        llvm_type(self.ctx, &parameter.layout.repr)?,
+                        llvm_type(self.ctx, &self.layout(&parameter.ty)?.repr)?,
                         field,
                         "spawn.config.value",
                     )
@@ -664,14 +664,17 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             head.registry_key(),
             &symbol(supervisor, "type_name"),
         );
+        // LLVM integers are signless. The two restart-budget words carry the
+        // native ABI's u32 count and whole seconds without sign extension.
+        let restart_budget_ty = self.ctx.i32_type();
         let spawn = get_or_declare_external(
             self.llvm,
             "hew_supervisor_native_spawn_new",
             ptr.fn_type(
                 &[
                     self.ctx.i32_type().into(),
-                    self.ctx.i32_type().into(),
-                    self.ctx.i32_type().into(),
+                    restart_budget_ty.into(),
+                    restart_budget_ty.into(),
                     ptr.into(),
                     ptr.into(),
                     ptr.into(),
@@ -707,12 +710,10 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                         .i32_type()
                         .const_int(strategy_code(supervisor.strategy), false)
                         .into(),
-                    self.ctx
-                        .i32_type()
+                    restart_budget_ty
                         .const_int(u64::from(supervisor.max_restarts), false)
                         .into(),
-                    self.ctx
-                        .i32_type()
+                    restart_budget_ty
                         .const_int(u64::from(supervisor.window_secs), false)
                         .into(),
                     config.into(),

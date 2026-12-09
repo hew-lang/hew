@@ -1,8 +1,8 @@
 [[case]]
 id = "generic-resource-bounds-refused"
-intent = "An implicit generic resource close proves its full parameterized trait bounds at the concrete helper application."
+intent = "A helper constructing a generic resource requires its full parameterized trait bounds, including associated type equalities."
 source = "cases/generic-resource-bounds-refused.hew"
-kind = "reject"
+kind = "check"
 suites = ["acceptance"]
 timeout_seconds = 15
 

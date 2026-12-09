@@ -35,7 +35,7 @@ import std.net.cluster;
 
 import std.encoding.utf8;
 
-import std.failure.{CrashNotification, CrashKind, DownTarget};
+import std.failure.{CrashNotification, CrashKind, DownTarget, TrapKind};
 
 import std.observe;
 import std.link_monitor.{DownNotification, DownReason, MonitorRef, PartitionPolicy, set_partition_policy,};
@@ -718,6 +718,121 @@ actor KeyValue {
     receive fn count() -> i64 {
         store.len()
     }
+    #[wire]
+    receive fn div_by_zero(z: i32) -> i32 {
+        1 / z
+    }
+}
+
+#[max_heap(8)]
+actor HeapHog {
+    #[wire]
+    receive fn blow() {
+        let _ = "x".repeat(100);
+    }
+}
+
+actor ParityRecorder {
+    var log: string = "";
+    var entries: i64 = 0;
+
+    receive fn record(tag: string, kind: i64, trap: i64) {
+        log = log + f"{tag}:{kind}:{trap};";
+        entries = entries + 1;
+    }
+
+    receive fn count() -> i64 {
+        entries
+    }
+
+    receive fn summary() -> string {
+        log
+    }
+}
+
+actor ParityDivProbe {
+    var rec: Option<ParityRecorder> = .None;
+    var label: string = "";
+
+    receive fn arm(peer: KeyValue, name: string, out: ParityRecorder) {
+        label = name;
+        rec = .Some(out);
+        assert(set_partition_policy(PartitionPolicy.CrashLinked).is_ok());
+        link(peer).expect("link parity kv");
+    }
+
+    #[on(crash)]
+    fn crashed(info: CrashInfo) -> CrashAction {
+        let kind = match info.kind {
+            CrashKind.Fault => 0,
+            CrashKind.HeapExceeded => 1,
+            CrashKind.PartitionDetected => 2,
+            CrashKind.HandlerFailed => 3,
+            CrashKind.TimerOverdue => 4,
+            CrashKind.StackOverflow => 5,
+            CrashKind.WaitCycle => 6,
+        };
+        let trap = match info.trap {
+            .Some(TrapKind.DivideByZero) => 1,
+            .Some(TrapKind.HeapExceeded) => 2,
+            _ => 0,
+        };
+        println(f"PARITY {label} kind={kind} trap={trap}");
+        match rec {
+            .Some(r) => {
+                let _ = mailbox(r).record(label, kind, trap);
+            }
+            .None => {}
+        }
+        CrashAction.GiveUp
+    }
+}
+
+actor ParityHeapProbe {
+    var rec: Option<ParityRecorder> = .None;
+    var label: string = "";
+
+    receive fn arm(peer: HeapHog, name: string, out: ParityRecorder) {
+        label = name;
+        rec = .Some(out);
+        assert(set_partition_policy(PartitionPolicy.CrashLinked).is_ok());
+        link(peer).expect("link parity heap");
+    }
+
+    #[on(crash)]
+    fn crashed(info: CrashInfo) -> CrashAction {
+        let kind = match info.kind {
+            CrashKind.Fault => 0,
+            CrashKind.HeapExceeded => 1,
+            CrashKind.PartitionDetected => 2,
+            CrashKind.HandlerFailed => 3,
+            CrashKind.TimerOverdue => 4,
+            CrashKind.StackOverflow => 5,
+            CrashKind.WaitCycle => 6,
+        };
+        let trap = match info.trap {
+            .Some(TrapKind.DivideByZero) => 1,
+            .Some(TrapKind.HeapExceeded) => 2,
+            _ => 0,
+        };
+        println(f"PARITY {label} kind={kind} trap={trap}");
+        match rec {
+            .Some(r) => {
+                let _ = mailbox(r).record(label, kind, trap);
+            }
+            .None => {}
+        }
+        CrashAction.GiveUp
+    }
+}
+
+supervisor ParityTree {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+    child local_div: ParityDivProbe;
+    child remote_div: ParityDivProbe;
+    child local_heap: ParityHeapProbe;
+    child remote_heap: ParityHeapProbe;
 }
 
 // Actor for the #[wire] cross-process scenario. It receives a #[wire] enum and
@@ -1873,6 +1988,15 @@ fn run_server(scenario: string) {
         Node.shutdown();
         return;
     }
+    if scenario == "link_remote_crash_kind_parity" {
+        let parity_kv = spawn KeyValue { store: HashMap.new() };
+        let parity_heap = spawn HeapHog;
+        let _kv_grant = peer.export(parity_kv).expect("parity kv grant");
+        let _heap_grant = peer.export(parity_heap).expect("parity heap grant");
+        sleep(2m);
+        Node.shutdown();
+        return;
+    }
     let kv_export = peer.export(kv).expect("kv grant");
     let wire_export = peer.export(wp).expect("wire grant");
     let identity_export = peer.export(identity).expect("identity grant");
@@ -2840,6 +2964,50 @@ fn scenario_link_remote_non_crashlinked(kv: KeyValue) -> i64 {
 
 // The same actor operations reach a local actor beside an imported peer:
 // submission, completion, monitor and link preserve ordinary actor behaviour.
+fn scenario_link_remote_crash_kind_parity() -> i64 {
+    let peer = fixture_peer();
+    let remote_kv = peer.receive_service<KeyValue>().expect("parity remote kv");
+    let remote_heap = peer.receive_service<HeapHog>().expect("parity remote heap");
+    let rec = spawn ParityRecorder;
+    let tree = spawn ParityTree;
+
+    let local_kv = spawn KeyValue { store: HashMap.new() };
+    tree.local_div.arm(local_kv, "local_div", rec).expect("arm local div");
+    let _ = local_kv.div_by_zero(0);
+    restarted(tree.local_div);
+
+    tree.remote_div.arm(remote_kv, "remote_div", rec).expect("arm remote div");
+    let _ = remote_kv.div_by_zero(0);
+    restarted(tree.remote_div);
+
+    let local_hog = spawn HeapHog;
+    tree.local_heap.arm(local_hog, "local_heap", rec).expect("arm local heap");
+    let _ = local_hog.blow();
+    restarted(tree.local_heap);
+
+    tree.remote_heap.arm(remote_heap, "remote_heap", rec).expect("arm remote heap");
+    let _ = remote_heap.blow();
+    restarted(tree.remote_heap);
+
+    var attempts = 0;
+    while rec.count().expect("parity count") < 4 {
+        attempts = attempts + 1;
+        assert(attempts < 300);
+        sleep(10ms);
+    }
+    let summary = rec.summary().expect("parity summary");
+    assert(summary.contains("local_div:0:1;"));
+    assert(summary.contains("remote_div:0:1;"));
+    assert(summary.contains("local_heap:1:2;"));
+    assert(summary.contains("remote_heap:1:2;"));
+    stop(tree);
+    stopped(tree);
+    stop(rec);
+    stopped(rec);
+    println("PASS link_remote_crash_kind_parity");
+    0
+}
+
 fn scenario_local_route(kv: KeyValue) -> i64 {
     let local_store: HashMap<string, string> = HashMap.new();
     let local = spawn KeyValue { store: local_store };
@@ -3323,6 +3491,8 @@ fn run_client(scenario: string) -> i64 {
         scenario_stable_role(kx)
     } else if scenario == "service_grants" {
         scenario_service_grants(kx, port)
+    } else if scenario == "link_remote_crash_kind_parity" {
+        scenario_link_remote_crash_kind_parity()
     } else {
         let peer = fixture_peer();
         let kv = peer.receive_service<KeyValue>().expect("kv grant");

@@ -44,6 +44,7 @@ impl InstanceService<'_> {
         }
         Ok(SemWirePlans {
             property_input: false,
+            pointer_width: self.pointer_width,
             root: root.clone(),
             plans,
         })

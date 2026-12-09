@@ -469,11 +469,11 @@ pub(crate) unsafe fn restart_with_budget_and_strategy(
     if recent >= max_restarts {
         // Observability (AFTER the max-restart-intensity decision, BEFORE the
         // escalate): record that the budget was exhausted, carrying the
-        // within-window restart count.
+        // within-window restart count, capped at the signed trace field's limit.
         crate::tracing::record_supervisor_event(
             sup_actor_id,
             crate::tracing::SPAN_SUPERVISOR_MAX_RESTARTS,
-            recent,
+            i32::try_from(recent).unwrap_or(i32::MAX),
         );
         super::lifecycle::report_giveup(
             sup,
@@ -543,9 +543,7 @@ pub(crate) unsafe fn restart_child_supervisor_after_failure(
             })
             .map(|spec| {
                 // SAFETY: restart window is immutable throughout the parent lifetime.
-                let window = u64::try_from(unsafe { (*sup).window_secs })
-                    .unwrap_or(0)
-                    .saturating_mul(1_000_000_000);
+                let window = u64::from(unsafe { (*sup).window_secs }) * 1_000_000_000;
                 spec.backoff.advance(monotonic_time_ns(), window);
                 (spec.identity, spec.backoff.delay_ns)
             })
@@ -612,7 +610,7 @@ pub(crate) unsafe fn restart_child_supervisor_with_budget(
         crate::tracing::record_supervisor_event(
             sup_actor_id,
             crate::tracing::SPAN_SUPERVISOR_MAX_RESTARTS,
-            recent,
+            i32::try_from(recent).unwrap_or(i32::MAX),
         );
         super::lifecycle::report_giveup(
             sup,
@@ -800,7 +798,7 @@ unsafe fn decide_child_failure(
     match native_action {
         // The hook chose termination over recovery. Deliberate, but not a
         // recovery: nothing restarts this child, so the slot is spent.
-        Some(CRASH_ACTION_KILL) => {
+        Some(CRASH_ACTION_GIVE_UP) => {
             mark_child_spec_spent(sup, spec_identity);
             return FaultRuling::Unrecovered;
         }
@@ -845,9 +843,7 @@ unsafe fn decide_child_failure(
 
         if crashed {
             // SAFETY: the restart window is immutable while this parent lives.
-            let window_ns = u64::try_from(unsafe { (*sup).window_secs })
-                .unwrap_or(0)
-                .saturating_mul(1_000_000_000);
+            let window_ns = u64::from(unsafe { (*sup).window_secs }) * 1_000_000_000;
             spec.backoff.advance(monotonic_time_ns(), window_ns);
         }
         if gone

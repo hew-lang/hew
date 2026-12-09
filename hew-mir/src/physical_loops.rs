@@ -160,7 +160,10 @@ impl PhysicalFunction {
                 };
                 if operation == PhysicalVectorOp::Len {
                     if !matches!(
-                        self.storage[result.0 as usize].layout.repr,
+                        module
+                            .target
+                            .layout(&self.storage[result.0 as usize].ty)?
+                            .repr,
                         PhysicalRepr::Integer { .. }
                     ) {
                         return None;
@@ -180,7 +183,10 @@ impl PhysicalFunction {
                 match operation {
                     PhysicalVectorOp::Index | PhysicalVectorOp::IndexBorrow => {
                         if !matches!(
-                            self.storage[result.0 as usize].layout.repr,
+                            module
+                                .target
+                                .layout(&self.storage[result.0 as usize].ty)?
+                                .repr,
                             PhysicalRepr::Integer { .. } | PhysicalRepr::Float { .. }
                         ) {
                             return None;
@@ -196,7 +202,11 @@ impl PhysicalFunction {
                         else {
                             return None;
                         };
-                        if self.storage[value.0 as usize].layout.repr != element.repr
+                        if module
+                            .target
+                            .layout(&self.storage[value.0 as usize].ty)?
+                            .repr
+                            != element.repr
                             || pushed.is_some_and(|pushed| pushed != glue_id)
                         {
                             return None;
@@ -383,10 +393,13 @@ impl PhysicalFunction {
         }
         if storage.iter().any(|id| {
             let slot = &self.storage[id.0 as usize];
+            let Some(slot_layout) = module.target.layout(&slot.ty) else {
+                return true;
+            };
             if handles.contains(id) {
                 return readers.contains(id)
                     || Some(&slot.ty) != pushed_ty
-                    || !matches!(slot.layout.repr, PhysicalRepr::Pointer)
+                    || !matches!(slot_layout.repr, PhysicalRepr::Pointer)
                     || slot.borrow_parent.is_some()
                     || !matches!(
                         slot.origin,
@@ -402,14 +415,14 @@ impl PhysicalFunction {
                     });
             }
             if readers.contains(id) {
-                return !matches!(slot.layout.repr, PhysicalRepr::Pointer)
+                return !matches!(slot_layout.repr, PhysicalRepr::Pointer)
                     || destinations.contains(id)
                     || (defined.contains(id) && !borrows.contains_key(id));
             }
             slot.own != OwnKind::None
                 || slot.borrow_parent.is_some()
                 || !matches!(
-                    slot.layout.repr,
+                    slot_layout.repr,
                     PhysicalRepr::Integer { .. } | PhysicalRepr::Float { .. }
                 )
                 || !matches!(
@@ -488,7 +501,7 @@ impl PhysicalFunction {
         let constants = inputs
             .iter()
             .filter_map(|dest| {
-                self.immutable_scalar_constant(*dest, &definitions, &transferred)
+                self.immutable_scalar_constant(&module.target, *dest, &definitions, &transferred)
                     .map(|value| PhysicalOp::Const { dest: *dest, value })
             })
             .collect::<Vec<_>>();
@@ -509,6 +522,7 @@ impl PhysicalFunction {
 
     fn immutable_scalar_constant(
         &self,
+        target: &super::PhysicalTarget,
         id: StorageId,
         definitions: &BTreeMap<StorageId, Option<&PhysicalOp>>,
         transferred: &BTreeSet<StorageId>,
@@ -530,7 +544,7 @@ impl PhysicalFunction {
                 ..
             }
             | PhysicalOp::Transfer { source, .. } => {
-                self.immutable_scalar_constant(*source, definitions, transferred)
+                self.immutable_scalar_constant(target, *source, definitions, transferred)
             }
             PhysicalOp::AggregateProjectCopy {
                 aggregate,
@@ -542,18 +556,24 @@ impl PhysicalFunction {
                     return None;
                 };
                 self.immutable_scalar_constant(
+                    target,
                     *fields.get(*field as usize)?,
                     definitions,
                     transferred,
                 )
             }
             PhysicalOp::Cast { source, .. }
-                if self.storage[id.0 as usize].layout.repr
-                    == self.storage[source.0 as usize].layout.repr =>
+                if target
+                    .layout(&self.storage[id.0 as usize].ty)
+                    .zip(target.layout(&self.storage[source.0 as usize].ty))
+                    .is_some_and(|(dest_layout, source_layout)| {
+                        dest_layout.repr == source_layout.repr
+                    }) =>
             {
                 // Equal-width integer casts preserve the physical bit pattern;
                 // all narrowing, extension and floating conversions stay inputs.
-                let value = self.immutable_scalar_constant(*source, definitions, transferred)?;
+                let value =
+                    self.immutable_scalar_constant(target, *source, definitions, transferred)?;
                 matches!(value, PhysicalConst::IntegerBits(_)).then_some(value)
             }
             _ => None,

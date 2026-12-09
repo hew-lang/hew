@@ -1,5 +1,5 @@
 // Cross-language value evidence uses the exact internal checked declarations.
-import node_controls.{ServiceOffer, MonitorDown, WireLocation, WireSession, DownReason, CleanupFault, RegistryGossip, SwimControl, SwimGossip, ClusterMember, ClusterEnrollment, NodeHandshake, RelayOpen, RelayChunk, RelayClose};
+import node_controls.{ServiceOffer, MonitorDown, MonitorDownWithFault, WireLocation, WireSession, DownReason, CleanupFault, RegistryGossip, SwimControl, SwimGossip, ClusterMember, ClusterEnrollment, NodeHandshake, RelayOpen, RelayChunk, RelayClose};
 import std.encoding.cbor;
 import std.encoding.msgpack;
 import std.fs;
@@ -9,7 +9,11 @@ fn offer() -> ServiceOffer {
 }
 
 fn down() -> MonitorDown {
-    MonitorDown { ref_id: 19, target: offer().target, reason: DownReason { tag: 1, code: -1 }, crash_kind: 2, end_reason: 2, close_fault: .Some(CleanupFault { code: -7, message: "cleanup café" }) }
+    MonitorDown { ref_id: 19, target: offer().target, reason: DownReason { tag: 1, code: 5 }, crash_kind: 2, end_reason: 2, close_fault: .Some(CleanupFault { code: -7, message: "cleanup café" }) }
+}
+
+fn down_with_fault() -> MonitorDownWithFault {
+    MonitorDownWithFault { down: down(), fault_code: .Some(201) }
 }
 
 fn check_offer(value: ServiceOffer) {
@@ -21,12 +25,24 @@ fn check_offer(value: ServiceOffer) {
 }
 
 fn check_down(value: MonitorDown) {
-    assert(value.ref_id == 19 && value.reason.tag == 1 && value.reason.code == -1);
+    assert(value.ref_id == 19 && value.reason.tag == 1 && value.reason.code == 5);
     assert(value.target.node == "0123456789abcdef".to_bytes() && value.target.target_id == 4294967297);
     assert(value.crash_kind == 2 && value.end_reason == 2);
     match value.close_fault {
         .Some(fault) => {
             assert(fault.code == -7 && fault.message == "cleanup café");
+        }
+        .None => {
+            assert(false);
+        }
+    }
+}
+
+fn check_down_with_fault(value: MonitorDownWithFault) {
+    check_down(value.down);
+    match value.fault_code {
+        .Some(code) => {
+            assert(code == 201);
         }
         .None => {
             assert(false);
@@ -148,9 +164,13 @@ fn main() -> i64 {
     check_offer(msgpack.decode<ServiceOffer>(fs.read_bytes("rust-offer.msgpack").expect("read")).expect("decode"));
     check_down(cbor.decode<MonitorDown>(fs.read_bytes("rust-down.cbor").expect("read")).expect("decode"));
     check_down(msgpack.decode<MonitorDown>(fs.read_bytes("rust-down.msgpack").expect("read")).expect("decode"));
+    check_down_with_fault(cbor.decode<MonitorDownWithFault>(fs.read_bytes("rust-down-with-fault.cbor").expect("read")).expect("decode"));
+    check_down_with_fault(msgpack.decode<MonitorDownWithFault>(fs.read_bytes("rust-down-with-fault.msgpack").expect("read")).expect("decode"));
     fs.write_bytes("hew-offer.cbor", cbor.encode(offer())).expect("write");
     fs.write_bytes("hew-offer.msgpack", msgpack.encode(offer())).expect("write");
     fs.write_bytes("hew-down.cbor", cbor.encode(down())).expect("write");
     fs.write_bytes("hew-down.msgpack", msgpack.encode(down())).expect("write");
+    fs.write_bytes("hew-down-with-fault.cbor", cbor.encode(down_with_fault())).expect("write");
+    fs.write_bytes("hew-down-with-fault.msgpack", msgpack.encode(down_with_fault())).expect("write");
     0
 }

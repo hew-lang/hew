@@ -1078,7 +1078,7 @@ impl LocalHandlePublication<'_> {
 }
 
 #[inline]
-pub(crate) fn current_handles() -> Option<&'static LocalHandles> {
+pub(crate) fn current_handles() -> Option<crate::platform::executor::RuntimeSubRef<LocalHandles>> {
     crate::platform::executor::current_handles()
 }
 
@@ -1232,7 +1232,7 @@ pub(crate) fn current_supervisor_teardowns_in_flight() -> bool {
 /// How many supervisor teardown leases the current runtime holds: teardowns
 /// under way, and roots taken for a stop.
 pub(crate) fn current_supervisor_teardown_leases() -> usize {
-    current_handles().map_or(0, LocalHandles::supervisor_teardowns_in_flight)
+    current_handles().map_or(0, |h| h.supervisor_teardowns_in_flight())
 }
 
 /// Wait until every supervisor teardown under way has finished. Each one
@@ -1277,7 +1277,7 @@ pub(crate) fn wait_for_current_supervisor_teardowns() {
 }
 
 pub(crate) fn assert_current_supervisors_empty() {
-    let counts = current_handles().map_or((0, 0), LocalHandles::supervisor_counts);
+    let counts = current_handles().map_or((0, 0), |h| h.supervisor_counts());
     assert_eq!(
         counts,
         (0, 0),
@@ -1287,13 +1287,13 @@ pub(crate) fn assert_current_supervisors_empty() {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) fn current_supervisor_counts_for_test() -> (usize, usize) {
-    current_handles().map_or((0, 0), LocalHandles::supervisor_counts)
+    current_handles().map_or((0, 0), |h| h.supervisor_counts())
 }
 
 /// `(supervisor identities, role identities)` the current runtime holds.
 #[cfg(test)]
 pub(crate) fn current_supervisor_identity_counts_for_test() -> (usize, usize) {
-    current_handles().map_or((0, 0), LocalHandles::identity_counts)
+    current_handles().map_or((0, 0), |h| h.identity_counts())
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

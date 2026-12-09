@@ -1,11 +1,11 @@
 //! Physical construction, receiver and capture-storage contracts.
 
 use super::{
-    param_carrier, required_layout, semantic_type_facts, storage, ArgumentTransfer, BTreeSet,
-    CallResult, CallUnwind, CallableId, ClosureId, FlowState, FunctionLowerer, InitState, OwnKind,
+    param_carrier, semantic_type_facts, storage, ArgumentTransfer, BTreeSet, CallResult,
+    CallUnwind, CallableId, ClosureId, FlowState, FunctionLowerer, InitState, OwnKind,
     ParamCarrier, PhysicalCallSignature, PhysicalClosure, PhysicalError, PhysicalFunction,
-    PhysicalModule, PhysicalOp, PhysicalParam, PhysicalRepr, PhysicalTerminator, ResolvedTy,
-    SemParamPassing, SemTerminator, StorageId, StorageOrigin,
+    PhysicalModule, PhysicalOp, PhysicalParam, PhysicalTerminator, ResolvedTy, SemParamPassing,
+    SemTerminator, StorageId, StorageOrigin,
 };
 use hew_types::CallableCallMode;
 
@@ -478,17 +478,12 @@ pub(super) fn verify_indirect_call(
     if signature.return_ty != semantic.return_ty
         || signature.params.len() != semantic.params.len()
         || args.len() != signature.params.len()
-        || signature.return_layout.as_ref()
-            != if matches!(semantic.return_ty, ResolvedTy::Unit | ResolvedTy::Never) {
-                None
-            } else {
-                module.target.layout(&semantic.return_ty)
-            }
     {
         return Err(PhysicalError::new(
             "indirect signature differs from its exact callable type",
         ));
     }
+    signature.return_layout(&module.target)?;
     for ((param, semantic), arg) in signature.params.iter().zip(&semantic.params).zip(args) {
         let source = match (param.passing, *arg) {
             (SemParamPassing::ReadOnly, ArgumentTransfer::Clone { source, action }) => {
@@ -530,16 +525,10 @@ fn verify_argument(
     semantic: &hew_sir::SemAbiParam,
     source: StorageId,
 ) -> Result<(), PhysicalError> {
-    let expected_carrier = if semantic.passing == SemParamPassing::BorrowMut
-        || matches!(param.layout.repr, PhysicalRepr::Struct(_))
-    {
-        ParamCarrier::Indirect
-    } else {
-        ParamCarrier::Direct
-    };
+    let layout = module.target.row(&param.ty)?;
+    let expected_carrier = param_carrier(semantic.passing, layout);
     if param.ty != semantic.ty
         || param.passing != semantic.passing
-        || module.target.layout(&param.ty) != Some(&param.layout)
         || param.carrier != expected_carrier
         || storage(function, source)?.ty != param.ty
     {
@@ -579,25 +568,32 @@ pub(super) fn verify_capture_return(
     Ok(())
 }
 
+/// Realize one semantic signature's argument ABI against `target`.
+pub(super) fn call_params_for_target(
+    target: &super::PhysicalTarget,
+    signature: &hew_sir::SemSignature,
+) -> Result<Vec<PhysicalParam>, PhysicalError> {
+    signature
+        .params
+        .iter()
+        .map(|param| {
+            let layout = target.row(&param.ty)?;
+            Ok(PhysicalParam {
+                ty: param.ty.clone(),
+                passing: param.passing,
+                carrier: param_carrier(param.passing, layout),
+            })
+        })
+        .collect()
+}
+
 impl FunctionLowerer<'_> {
     /// Realize one semantic signature's argument ABI.
     pub(super) fn call_params(
         &self,
         signature: &hew_sir::SemSignature,
     ) -> Result<Vec<PhysicalParam>, PhysicalError> {
-        signature
-            .params
-            .iter()
-            .map(|param| {
-                let layout = required_layout(self.target, &param.ty)?.clone();
-                Ok(PhysicalParam {
-                    ty: param.ty.clone(),
-                    passing: param.passing,
-                    carrier: param_carrier(param.passing, &layout),
-                    layout,
-                })
-            })
-            .collect()
+        call_params_for_target(self.target, signature)
     }
 
     /// Realize a vtable dispatch: the receiver rides a pointer into the
@@ -625,18 +621,14 @@ impl FunctionLowerer<'_> {
             receiver: self.argument_transfer(receiver.operand.value, receiver.decision)?,
             word: crate::physical::VTABLE_PREFIX_WORDS + *slot,
             method: *method,
-            signature: PhysicalCallSignature {
-                failure_domain: signature.failure_domain,
-                params: self.call_params(signature)?,
-                return_ty: signature.return_ty.clone(),
-                return_layout: if matches!(
-                    signature.return_ty,
-                    ResolvedTy::Unit | ResolvedTy::Never
-                ) {
-                    None
-                } else {
-                    Some(required_layout(self.target, &signature.return_ty)?.clone())
-                },
+            signature: {
+                let sig = PhysicalCallSignature {
+                    failure_domain: signature.failure_domain,
+                    params: self.call_params(signature)?,
+                    return_ty: signature.return_ty.clone(),
+                };
+                sig.return_layout(self.target)?;
+                sig
             },
             args: self.argument_transfers(args)?,
             result: match result {
@@ -678,18 +670,14 @@ impl FunctionLowerer<'_> {
             targets: targets.clone(),
             specialization: *specialization,
             callee: self.argument_transfer(callee.operand.value, callee.decision)?,
-            signature: PhysicalCallSignature {
-                failure_domain: signature.failure_domain,
-                params,
-                return_ty: signature.return_ty.clone(),
-                return_layout: if matches!(
-                    signature.return_ty,
-                    ResolvedTy::Unit | ResolvedTy::Never
-                ) {
-                    None
-                } else {
-                    Some(required_layout(self.target, &signature.return_ty)?.clone())
-                },
+            signature: {
+                let sig = PhysicalCallSignature {
+                    failure_domain: signature.failure_domain,
+                    params,
+                    return_ty: signature.return_ty.clone(),
+                };
+                sig.return_layout(self.target)?;
+                sig
             },
             args: self.argument_transfers(args)?,
             result: match result {
@@ -786,11 +774,19 @@ pub(super) fn verify_dyn_call(
             "physical dynamic dispatch argument count differs from its signature",
         ));
     }
-    match (result, signature.return_layout.as_ref()) {
+    for param in &signature.params {
+        let layout = module.target.row(&param.ty)?;
+        if param.carrier != param_carrier(param.passing, layout) {
+            return Err(PhysicalError::new(
+                "physical dynamic dispatch parameter carrier differs from its ABI",
+            ));
+        }
+    }
+    match (result, signature.return_layout(&module.target)?) {
         (None, None) => Ok(()),
-        (Some(result), Some(layout)) => {
+        (Some(result), Some(_)) => {
             let result = storage(function, result)?;
-            if &result.layout != layout || result.ty != signature.return_ty {
+            if result.ty != signature.return_ty {
                 return Err(PhysicalError::new(
                     "physical dynamic dispatch result differs from its signature",
                 ));
@@ -898,5 +894,248 @@ pub(super) fn verify_operation(
             source,
         } => verify_dyn_make(module, function, *dest, *vtable, *source),
         _ => unreachable!("only callable construction operations are dispatched"),
+    }
+}
+
+#[cfg(test)]
+mod carrier_proptests {
+    use super::*;
+    use crate::physical::{
+        BlockId, PhysicalDebug, PhysicalFrameRootPlan, PhysicalLayout, PhysicalRepr,
+        PhysicalStorage, PhysicalTarget, ReleaseEffects, ValueId,
+    };
+    use proptest::prelude::*;
+    use std::collections::BTreeMap;
+
+    fn arb_passing() -> impl Strategy<Value = SemParamPassing> {
+        prop_oneof![
+            Just(SemParamPassing::ReadOnly),
+            Just(SemParamPassing::Borrow),
+            Just(SemParamPassing::BorrowMut),
+            Just(SemParamPassing::Consume),
+        ]
+    }
+
+    fn arb_align() -> impl Strategy<Value = u32> {
+        prop_oneof![Just(1_u32), Just(2), Just(4), Just(8), Just(16)]
+    }
+
+    fn arb_layout() -> impl Strategy<Value = PhysicalLayout> {
+        let leaf = prop_oneof![
+            Just(PhysicalLayout {
+                size: 0,
+                align: 1,
+                repr: PhysicalRepr::Unit,
+            }),
+            prop_oneof![
+                Just(1_u16),
+                Just(8),
+                Just(16),
+                Just(32),
+                Just(64),
+                Just(128)
+            ]
+            .prop_map(|bits| {
+                let bytes = u64::from(bits.div_ceil(8));
+                let align = u32::try_from(bytes.min(8)).unwrap_or(8).next_power_of_two();
+                PhysicalLayout {
+                    size: bytes,
+                    align,
+                    repr: PhysicalRepr::Integer { bits },
+                }
+            },),
+            prop_oneof![Just(32_u16), Just(64)].prop_map(|bits| {
+                let bytes = u64::from(bits / 8);
+                PhysicalLayout {
+                    size: bytes,
+                    align: u32::try_from(bytes).unwrap_or(8),
+                    repr: PhysicalRepr::Float { bits },
+                }
+            }),
+            prop_oneof![Just((4_u64, 4_u32)), Just((8_u64, 8_u32))].prop_map(|(size, align)| {
+                PhysicalLayout {
+                    size,
+                    align,
+                    repr: PhysicalRepr::Pointer,
+                }
+            }),
+        ];
+        leaf.prop_recursive(3, 16, 4, |inner| {
+            prop_oneof![
+                (inner.clone(), 0_u32..8).prop_map(|(element, len)| PhysicalLayout {
+                    size: element.size.saturating_mul(u64::from(len)),
+                    align: element.align,
+                    repr: PhysicalRepr::Array {
+                        element: Box::new(element),
+                        len,
+                    },
+                }),
+                (inner.clone(), 1_u32..8).prop_map(|(element, len)| PhysicalLayout {
+                    size: element.size.saturating_mul(u64::from(len)),
+                    align: element.align,
+                    repr: PhysicalRepr::Vector {
+                        element: Box::new(element),
+                        len,
+                    },
+                }),
+                (prop::collection::vec(inner, 0..5), arb_align()).prop_map(|(fields, align)| {
+                    let max_align = fields.iter().map(|f| f.align).max().unwrap_or(1).max(align);
+                    let size: u64 = fields.iter().map(|f| f.size).sum();
+                    PhysicalLayout {
+                        size,
+                        align: max_align,
+                        repr: PhysicalRepr::Struct(fields),
+                    }
+                }),
+            ]
+        })
+    }
+
+    fn distinct_ty(index: usize) -> ResolvedTy {
+        ResolvedTy::Tuple(vec![ResolvedTy::Unit; index + 1])
+    }
+
+    fn flip_carrier(carrier: ParamCarrier) -> ParamCarrier {
+        match carrier {
+            ParamCarrier::Direct => ParamCarrier::Indirect,
+            ParamCarrier::Indirect => ParamCarrier::Direct,
+        }
+    }
+
+    fn minimal_module(target: PhysicalTarget) -> PhysicalModule {
+        PhysicalModule {
+            c_abi: hew_types::c_abi::SourceCAbi::default(),
+            coverage: hew_sir::CoveragePlan::default(),
+            actors: Vec::new(),
+            supervisors: Vec::new(),
+            actor_recipes: BTreeMap::new(),
+            managed_types: BTreeMap::new(),
+            resources: Vec::new(),
+            value_capabilities: BTreeMap::new(),
+            target,
+            closures: Vec::new(),
+            callable_specializations: Vec::new(),
+            vtables: Vec::new(),
+            offloads: Vec::new(),
+            environment_glue: Vec::new(),
+            aggregate_glue: Vec::new(),
+            variant_glue: Vec::new(),
+            vector_glue: Vec::new(),
+            map_glue: Vec::new(),
+            set_glue: Vec::new(),
+            shared_glue: Vec::new(),
+            structural_glue: Vec::new(),
+            releases: ReleaseEffects::default(),
+            type_facts: BTreeMap::new(),
+            callables: Vec::new(),
+            functions: Vec::new(),
+            entry_callable: None,
+            entry_exit_plan: None,
+            test_entries: Vec::new(),
+            string_literals: BTreeMap::new(),
+            bytes_literals: BTreeMap::new(),
+            regex_patterns: Vec::new(),
+            debug: PhysicalDebug::default(),
+            defs: std::sync::Arc::new(hew_types::DefTable::default()),
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn call_params_and_verifier_agree_on_carrier_and_reject_flipped(
+            cases in prop::collection::vec((arb_passing(), arb_layout()), 1..6)
+        ) {
+            let mut target = PhysicalTarget::new("x86_64-unknown-linux-gnu", "e-m:e-p:64:64");
+            let mut sem_params = Vec::with_capacity(cases.len());
+            let mut storage = Vec::with_capacity(cases.len());
+            for (index, (passing, layout)) in cases.into_iter().enumerate() {
+                let ty = distinct_ty(index);
+                target.insert_layout(ty.clone(), layout);
+                sem_params.push(hew_sir::SemAbiParam {
+                    ty: ty.clone(),
+                    passing,
+                    caller_visible_projection: passing == SemParamPassing::BorrowMut,
+                });
+                let id = u32::try_from(index).expect("proptest param index fits u32");
+                storage.push(PhysicalStorage {
+                    id: StorageId(id),
+                    ty,
+                    own: OwnKind::None,
+                    origin: StorageOrigin::Value(ValueId(id)),
+                    borrow_parent: None,
+                });
+            }
+            let signature = hew_sir::SemSignature {
+                failure_domain: hew_types::CallableFailureDomain::HewFault,
+                params: sem_params,
+                return_ty: ResolvedTy::Unit,
+            };
+            let lowered = call_params_for_target(&target, &signature)
+                .expect("every parameter type has a target row");
+            let module = minimal_module(target);
+            let function = PhysicalFunction {
+                callable: CallableId(0),
+                entry: BlockId(0),
+                parameters: Vec::new(),
+                storage,
+                place_storage: BTreeMap::new(),
+                frame_roots: PhysicalFrameRootPlan::default(),
+                blocks: Vec::new(),
+            };
+            for (index, (param, semantic)) in lowered.iter().zip(&signature.params).enumerate() {
+                let source = StorageId(u32::try_from(index).expect("proptest index fits u32"));
+                let row = module.layout(&param.ty).expect("target row exists");
+                prop_assert_eq!(param.carrier, param_carrier(semantic.passing, row));
+                prop_assert!(
+                    verify_argument(&module, &function, param, semantic, source).is_ok(),
+                    "verifier must accept lowered carrier for {semantic:?} with {row:?}"
+                );
+                let mut flipped = param.clone();
+                flipped.carrier = flip_carrier(param.carrier);
+                prop_assert!(
+                    verify_argument(&module, &function, &flipped, semantic, source).is_err(),
+                    "verifier must reject flipped carrier for {semantic:?} with {row:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn missing_target_row_fails_closed_in_lowering_and_verification() {
+        let target = PhysicalTarget::new("x86_64-unknown-linux-gnu", "e-m:e-p:64:64");
+        let sem_param = hew_sir::SemAbiParam {
+            ty: ResolvedTy::I64,
+            passing: SemParamPassing::ReadOnly,
+            caller_visible_projection: false,
+        };
+        let signature = hew_sir::SemSignature {
+            failure_domain: hew_types::CallableFailureDomain::HewFault,
+            params: vec![sem_param.clone()],
+            return_ty: ResolvedTy::Unit,
+        };
+        assert!(call_params_for_target(&target, &signature).is_err());
+
+        let module = minimal_module(target);
+        let function = PhysicalFunction {
+            callable: CallableId(0),
+            entry: BlockId(0),
+            parameters: Vec::new(),
+            storage: vec![PhysicalStorage {
+                id: StorageId(0),
+                ty: ResolvedTy::I64,
+                own: OwnKind::None,
+                origin: StorageOrigin::Value(ValueId(0)),
+                borrow_parent: None,
+            }],
+            place_storage: BTreeMap::new(),
+            frame_roots: PhysicalFrameRootPlan::default(),
+            blocks: Vec::new(),
+        };
+        let param = PhysicalParam {
+            ty: ResolvedTy::I64,
+            passing: SemParamPassing::ReadOnly,
+            carrier: ParamCarrier::Direct,
+        };
+        assert!(verify_argument(&module, &function, &param, &sem_param, StorageId(0)).is_err());
     }
 }

@@ -4,11 +4,12 @@
 //! prove SIR follows the fact, then remove the fact entirely and prove SIR
 //! does not fall back to a name.
 
-use hew_hir::{lower_program_host_target, HirItem, HirModule, ResolutionCtx};
+use hew_codec::property::Node;
+use hew_hir::{lower_program_host_target, HirItem, HirModule, ResolutionCtx, TargetArch};
 use hew_sir::{lower_module, lower_module_with_roots, verify_module};
 use hew_types::{
-    module_registry::ModuleRegistry, Checker, DefId, EntryExitAction, EntryExitPlan,
-    EntryIntegerType,
+    module_registry::ModuleRegistry, Checker, DeclarationKind, DeclarationOccurrence, DefId,
+    EntryExitAction, EntryExitPlan, EntryIntegerType, PointerWidth,
 };
 
 fn lower_hir(source: &str) -> (HirModule, hew_types::TypeCheckOutput) {
@@ -44,6 +45,70 @@ fn integer_entry(entry: DefId) -> EntryExitPlan {
     EntryExitPlan {
         entry,
         action: EntryExitAction::Integer(EntryIntegerType::I64),
+    }
+}
+
+#[test]
+fn property_test_inputs_use_the_checked_pointer_width() {
+    let parsed = hew_parser::parse("fn property(_unsigned: usize, _signed: isize) {}");
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let selection = DeclarationOccurrence::new(
+        None,
+        &parsed.program.items[0].1,
+        DeclarationKind::Function,
+        0,
+    );
+
+    for (arch, width, unsigned_max, signed_min, signed_max) in [
+        (
+            TargetArch::Wasm32,
+            PointerWidth::Bits32,
+            u64::from(u32::MAX),
+            i64::from(i32::MIN),
+            i64::from(i32::MAX),
+        ),
+        (
+            TargetArch::X86_64,
+            PointerWidth::Bits64,
+            u64::MAX,
+            i64::MIN,
+            i64::MAX,
+        ),
+    ] {
+        let mut checker = Checker::new(ModuleRegistry::new(Vec::new()));
+        checker.set_pointer_width(width);
+        if arch == TargetArch::Wasm32 {
+            checker.enable_wasm_target();
+        }
+        checker.set_test_entry_selections(vec![selection]);
+        let facts = checker.check_program(&parsed.program);
+        assert!(facts.errors.is_empty(), "{:?}", facts.errors);
+        let mut hir = hew_hir::lower_program(&parsed.program, &facts, &ResolutionCtx, arch);
+        assert!(hir.diagnostics.is_empty(), "{:?}", hir.diagnostics);
+        hew_hir::test_entry::install_test_entry_plans(&mut hir.module, &facts.test_entry_plans)
+            .expect("install checked test entry");
+        let lowered = lower_module(&hir.module, &facts);
+        let diagnostics = verify_module(&lowered.module);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let [entry] = lowered.module.test_entries.as_slice() else {
+            panic!("expected one property test entry for {arch:?}");
+        };
+        let [unsigned, signed] = entry.properties.as_slice() else {
+            panic!("expected usize and isize input shapes for {arch:?}");
+        };
+        assert_eq!(
+            unsigned.nodes[unsigned.root],
+            Node::Unsigned { max: unsigned_max },
+            "{arch:?}"
+        );
+        assert_eq!(
+            signed.nodes[signed.root],
+            Node::Signed {
+                min: signed_min,
+                max: signed_max,
+            },
+            "{arch:?}"
+        );
     }
 }
 

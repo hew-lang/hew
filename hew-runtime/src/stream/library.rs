@@ -16,6 +16,8 @@ use crate::wake::HewWaker;
 pub struct ContentReader {
     core: Arc<ChannelCore>,
     receipt: Option<DeliveryReceipt>,
+    /// Closing the stream wakes senders even if delivery has already settled.
+    _source: Arc<HostSource>,
 }
 
 /// The content ends before its end: a producer crashed, was cancelled, or left
@@ -66,8 +68,8 @@ impl Delivery {
 #[derive(Debug)]
 pub struct DeliveryReceipt {
     delivery: Arc<Delivery>,
-    /// Taking an item, and being done with all of them, wakes who waits for it.
-    _source: HostSource,
+    /// Keep the source live until this receipt and the reader have woken their waiters.
+    _source: Arc<HostSource>,
 }
 
 impl Drop for DeliveryReceipt {
@@ -81,12 +83,14 @@ impl Drop for DeliveryReceipt {
 pub fn content_sink(capacity: usize) -> (*mut HewSink, ContentReader) {
     let delivery = Arc::new(Delivery::default());
     let core = Arc::new(ChannelCore::delivering(capacity, Arc::clone(&delivery)));
+    let source = Arc::new(HostSource::register());
     let reader = ContentReader {
         core: Arc::clone(&core),
         receipt: Some(DeliveryReceipt {
             delivery,
-            _source: HostSource::register(),
+            _source: Arc::clone(&source),
         }),
+        _source: source,
     };
     (channel_sink_ptr(core), reader)
 }

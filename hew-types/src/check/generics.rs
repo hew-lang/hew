@@ -474,7 +474,6 @@ impl Checker {
                 span,
                 required_by,
             );
-            self.report_unsatisfied_assoc_type_bindings(param, &param_bounds, &resolved_arg, span);
         }
     }
 
@@ -494,12 +493,6 @@ impl Checker {
                 &resolved_arg,
                 &entry.span,
                 entry.required_by.as_deref(),
-            );
-            self.report_unsatisfied_assoc_type_bindings(
-                entry.type_param,
-                &entry.bounds,
-                &resolved_arg,
-                &entry.span,
             );
             self.current_type_param_bounds.pop();
         }
@@ -540,6 +533,7 @@ impl Checker {
                     resolved_arg,
                     span,
                 );
+                self.report_unsatisfied_assoc_type_bindings(param, bound, resolved_arg, span);
                 continue;
             }
             let bound_display = self.trait_ref_display(bound);
@@ -740,49 +734,44 @@ impl Checker {
     fn report_unsatisfied_assoc_type_bindings(
         &mut self,
         param: crate::ParamHead,
-        bounds: &[TraitRef],
+        bound: &TraitRef,
         resolved_arg: &Ty,
         span: &Span,
     ) {
-        for bound in bounds {
-            if self.bound_associated_types_agree(resolved_arg, bound) {
+        if self.bound_associated_types_agree(resolved_arg, bound) {
+            return;
+        }
+        for (assoc_name, expected_ty) in &bound.assoc {
+            let actual = self
+                .bound_associated_type(resolved_arg, bound, *assoc_name)
+                .map(|ty| self.normalize_for_use(&ty).materialize_literal_defaults());
+            let expected = self
+                .subst
+                .resolve(expected_ty)
+                .materialize_literal_defaults();
+            if expected.has_inference_var()
+                || actual
+                    .as_ref()
+                    .is_some_and(|ty| ty.has_inference_var() || ty == &expected)
+            {
                 continue;
             }
-            for (assoc_name, expected_ty) in &bound.assoc {
-                if !self.type_satisfies_trait(resolved_arg, bound.trait_id) {
-                    continue;
-                }
-                let actual = self
-                    .bound_associated_type(resolved_arg, bound, *assoc_name)
-                    .map(|ty| self.normalize_for_use(&ty).materialize_literal_defaults());
-                let expected = self
-                    .subst
-                    .resolve(expected_ty)
-                    .materialize_literal_defaults();
-                if expected.has_inference_var()
-                    || actual
-                        .as_ref()
-                        .is_some_and(|ty| ty.has_inference_var() || ty == &expected)
-                {
-                    continue;
-                }
-                let actual = actual.map_or_else(
-                    || "no binding".to_string(),
-                    |ty| ty.user_facing().to_string(),
-                );
-                self.report_error(
-                    TypeErrorKind::BoundsNotSatisfied,
-                    span,
-                    format!(
-                        "type `{}` does not satisfy associated type binding \
-                         `{}: {}<{assoc_name} = {}>`; found {actual}",
-                        resolved_arg.user_facing(),
-                        param.spelling,
-                        self.defs.display(bound.trait_id),
-                        expected.user_facing(),
-                    ),
-                );
-            }
+            let actual = actual.map_or_else(
+                || "no binding".to_string(),
+                |ty| ty.user_facing().to_string(),
+            );
+            self.report_error(
+                TypeErrorKind::BoundsNotSatisfied,
+                span,
+                format!(
+                    "type `{}` does not satisfy associated type binding \
+                     `{}: {}<{assoc_name} = {}>`; found {actual}",
+                    resolved_arg.user_facing(),
+                    param.spelling,
+                    self.defs.display(bound.trait_id),
+                    expected.user_facing(),
+                ),
+            );
         }
     }
 

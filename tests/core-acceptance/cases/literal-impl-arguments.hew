@@ -1,0 +1,50 @@
+// An impl selected for a receiver that holds an open literal binds its
+// parameters to the literal, so the body follows the width the literal takes.
+fn narrow(x: i32) -> i32 {
+    x
+}
+
+trait Unwrap {
+    type Out;
+    fn get(self) -> Self.Out;
+}
+
+type Wrap<T> {
+    v: T;
+}
+
+impl<T> Unwrap for Wrap<T> {
+    type Out = T;
+    fn get(self) -> T {
+        self.v
+    }
+}
+
+type Bag<T> {
+    items: Vec<T>;
+}
+
+impl<T> IntoIterator for Bag<T> {
+    type Item = T;
+    type IntoIter = VecIter<T>;
+    fn into_iter(consume self) -> VecIter<T> {
+        self.items.into_iter()
+    }
+}
+
+fn main() {
+    for item in [1, 2] {
+        println(narrow(item));
+    }
+    let values = [3, 4];
+    for item in values {
+        let held: i32 = item;
+        println(held);
+    }
+    var cursor = [5, 6].into_iter();
+    println(narrow(cursor.next().expect("first")));
+    println(narrow(Wrap { v: 7 }.get()));
+    for item in Bag { items: [8] } {
+        println(narrow(item));
+    }
+}

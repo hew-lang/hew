@@ -166,6 +166,25 @@ fn total<I>(input: I) -> i64 where I: IntoIterator<Item = i64> {
 }
 
 #[test]
+fn checked_for_loop_binds_selected_impl_to_the_literal_width() {
+    // `Vec<T>`'s impl is selected while the element is still an open literal;
+    // its argument must follow the width the loop body gives the literal.
+    let (_, checked) = support::checker_pipeline::typecheck_source(
+        "fn narrow(x: i32) -> i32 { x }\n\
+         fn walk() { for item in [1, 2] { narrow(item); } }",
+    );
+    assert!(checked.errors.is_empty(), "{:?}", checked.errors);
+    let plan = checked.for_loop_plans.values().next().unwrap();
+    assert_eq!(plan.item_type, Ty::I32);
+    let CheckedForLoopKind::Iterator(plan) = &plan.kind else {
+        panic!("ordinary iterator plan");
+    };
+    let into_iter = plan.into_iter.as_ref().expect("IntoIterator call");
+    assert!(matches!(into_iter.target, CallTarget::ImplMethod(_)));
+    assert_eq!(into_iter.impl_args, [Ty::I32]);
+}
+
+#[test]
 fn checked_for_loops_refuse_a_missing_bound_without_boundary_diagnostics() {
     let (_, checked) = support::checker_pipeline::typecheck_source(
         "fn invalid<I>(input: I) { for value in input { let _ = value; } }",

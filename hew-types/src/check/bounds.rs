@@ -12,7 +12,30 @@ struct MatchedTraitImpl {
     declared: crate::DefId,
     methods: HashMap<ImplMethodSlot, crate::DefId>,
     arguments: Vec<Ty>,
+    /// The impl's self type and the inference variables standing for its
+    /// parameters, used to bind `arguments` to an open-literal receiver.
+    target: Ty,
+    parameters: Vec<Ty>,
     refused_method: Option<crate::DefId>,
+}
+
+impl MatchedTraitImpl {
+    /// The proof runs on the receiver's literal defaults, so an impl
+    /// parameter bound to an open literal (`T` in `Vec<T>` for `[1, 2]`)
+    /// is reported at its default width. Bind it to the literal itself so
+    /// the selected body follows the width the literal finally takes.
+    fn reopen_literal_arguments(&mut self, receiver: &Ty) {
+        let mut scratch = crate::ty::Substitution::new();
+        if crate::unify::unify(&mut scratch, &self.target, receiver).is_err() {
+            return;
+        }
+        for (argument, parameter) in self.arguments.iter_mut().zip(&self.parameters) {
+            let bound = scratch.resolve(parameter);
+            if bound.contains_open_literal() {
+                *argument = bound;
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -279,10 +302,15 @@ impl Checker {
         let mut found: Vec<TraitRef> = Vec::new();
         let frames = self.current_type_param_bounds.iter();
         let signature = self.checking_signature().map(|sig| &sig.bounds);
-        let declaration = param
-            .declaration_owner()
-            .and_then(|owner| self.fn_sigs.get(&owner))
-            .map(|sig| &sig.bounds);
+        // The binder's own declaration: a function's signature, or a type
+        // or actor whose bounds hold in every body it encloses.
+        let declaration = param.declaration_owner().and_then(|owner| {
+            self.fn_sigs.get(&owner).map(|sig| &sig.bounds).or_else(|| {
+                self.type_defs
+                    .get(&crate::NominalId::of_declaration(owner))
+                    .map(|definition| &definition.bounds)
+            })
+        });
         for bounds in frames.chain(signature).chain(declaration) {
             for bound in bounds.of(param) {
                 if !found.contains(bound) {
@@ -748,12 +776,19 @@ impl Checker {
         bound: &TraitRef,
         proof: ImplProof,
     ) -> Vec<MatchedTraitImpl> {
-        self.with_trait_proof(
+        let mut matches = self.with_trait_proof(
             TraitProofKind::DeclaredImpl,
             receiver,
             bound,
             |checker, receiver, bound| checker.prove_trait_impl_ref(receiver, bound, proof),
-        )
+        );
+        if receiver.contains_open_literal() {
+            let receiver = self.normalize_preserving_aliases(receiver);
+            for matched in &mut matches {
+                matched.reopen_literal_arguments(&receiver);
+            }
+        }
+        matches
     }
 
     fn with_trait_proof<T: Default>(
@@ -952,6 +987,12 @@ impl Checker {
                         declared,
                         methods: row.methods.clone(),
                         arguments,
+                        target: target.clone(),
+                        parameters: row
+                            .params
+                            .iter()
+                            .map(|parameter| substitutions[parameter].clone())
+                            .collect(),
                         refused_method: if applies { None } else { capability_method },
                     });
                 }

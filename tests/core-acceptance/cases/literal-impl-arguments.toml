@@ -1,0 +1,10 @@
+[[case]]
+id = "literal-impl-arguments"
+intent = "An impl selected for an open-literal receiver follows the width the literal takes from its later use."
+source = "cases/literal-impl-arguments.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "1\n2\n3\n4\n5\n7\n8\n"
+exit = 0

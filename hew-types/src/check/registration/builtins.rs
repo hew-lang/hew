@@ -619,9 +619,8 @@ impl Checker {
             // inline surface bypasses `stdlib_loader`, so mirror that derivation
             // here. A `#[resource]` record whose fields are all `Copy` would
             // otherwise derive `Copy` structurally and the consume-on-close move
-            // would silently no-op. The consume *detection* is supplied by the
-            // `#[resource]` inherent-close path, so no `consume_receiver_methods`
-            // entry is needed.
+            // would silently no-op. The consume detection comes from the
+            // registered `close(consume self)` signature and `resource_close`.
             self.registry
                 .register_drop_type(crate::TypeHead::Builtin(crate::BuiltinType::MonitorRef));
         }

@@ -1,14 +1,26 @@
+use super::const_eval::ConstEvalError;
 #[allow(
     clippy::wildcard_imports,
     reason = "submodules mirror the legacy check namespace during the split"
 )]
 use super::*;
+use crate::compile_time::ConstantValue;
 
 pub(super) struct ActorStateHole {
     pub(super) field: u32,
     pub(super) place: String,
     pub(super) moved_at: Span,
     declaration: Span,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct DeferredPoolCount {
+    expr: Spanned<Expr>,
+    ty: Ty,
+    supervisor: Ident,
+    child: Ident,
+    module_idx: u32,
+    source_module: Option<String>,
 }
 
 impl Checker {
@@ -309,9 +321,14 @@ impl Checker {
     /// Validate a `supervisor` declaration at the structural level.
     ///
     /// Checks:
-    /// - Every child type resolves lexically to an actor
+    /// - Every child type resolves lexically to an actor or supervisor
     ///   (`E_SUPERVISOR_UNKNOWN_CHILD_ACTOR` /
     ///   `E_SUPERVISOR_CHILD_NOT_SUPERVISABLE`).
+    /// - A supervisor cannot supervise itself (`E_SUPERVISOR_SELF_SUPERVISION`),
+    ///   and the whole-program supervisor child graph must be acyclic
+    ///   (`E_SUPERVISOR_CYCLE`).
+    /// - A `pool` child cannot supervise a supervisor
+    ///   (`E_SUPERVISOR_POOL_OF_SUPERVISORS`).
     /// - Duplicate child names (`E_SUPERVISOR_DUPLICATE_CHILD`).
     /// - `wired_to` keys each reference a declared sibling (`E_SUPERVISOR_WIRED_TO_UNKNOWN_SIBLING`).
     /// - `wired_to` sibling ref type matches the dependent actor's init param type
@@ -320,6 +337,8 @@ impl Checker {
     /// - `simple_one_for_one` strategy requires exactly one `pool` child and no `child` decls
     ///   (`E_SUPERVISOR_STRATEGY_POOL_MISMATCH`).
     /// - Any other strategy rejects `pool` decls (`E_SUPERVISOR_STRATEGY_POOL_MISMATCH`).
+    /// - `intensity:` restart budget and whole-second window
+    ///   (`E_SUPERVISOR_INTENSITY_RESTARTS` / `E_SUPERVISOR_INTENSITY_WINDOW`).
     pub(super) fn check_supervisor(&mut self, sd: &SupervisorDecl, span: &Span) {
         let scope = self.enter_primary_sig_scope(&[(Some(&sd.type_params), None)]);
         let bounds = self
@@ -366,6 +385,7 @@ impl Checker {
     fn resolve_checked_supervisor_child(
         &mut self,
         supervisor: &SupervisorDecl,
+        owner: Option<crate::DefId>,
         child: &hew_parser::ast::ChildSpec,
         span: &Span,
     ) -> Option<String> {
@@ -377,15 +397,61 @@ impl Checker {
         let declaration = self.resolve_supervisor_child_type(&child.actor_type);
         let identity = declaration.map(|id| self.defs.path(id.declaration()).to_string());
         let definition = declaration.and_then(|id| self.type_defs.get(&id));
-        if definition.is_some_and(|definition| {
-            matches!(
-                definition.kind,
-                TypeDefKind::Actor | TypeDefKind::Supervisor
-            )
-        }) || identity
-            .as_ref()
-            .is_some_and(|name| definition.is_none() && self.supervisor_children.contains_key(name))
-        {
+        let is_actor = definition.is_some_and(|definition| definition.kind == TypeDefKind::Actor);
+        let is_supervisor = definition
+            .is_some_and(|definition| definition.kind == TypeDefKind::Supervisor)
+            || identity.as_ref().is_some_and(|name| {
+                definition.is_none() && self.supervisor_children.contains_key(name)
+            });
+        if is_actor || is_supervisor {
+            if is_supervisor {
+                let mut rejected = false;
+                if child.is_pool {
+                    self.errors.push(TypeError::new(
+                        TypeErrorKind::SupervisorError {
+                            subkind: SupervisorErrorKind::PoolOfSupervisors,
+                        },
+                        child_span.clone(),
+                        format!(
+                            "E_SUPERVISOR_POOL_OF_SUPERVISORS: supervisor `{}` pool child `{}` \
+                             cannot supervise supervisor `{}`; a `pool` may only contain actors",
+                            supervisor.name, child.name, child.actor_type,
+                        ),
+                    ));
+                    rejected = true;
+                }
+                if let Some(child_def) = declaration.map(crate::NominalId::declaration) {
+                    if owner == Some(child_def) {
+                        self.errors.push(TypeError::new(
+                            TypeErrorKind::SupervisorError {
+                                subkind: SupervisorErrorKind::SelfSupervision,
+                            },
+                            child_span.clone(),
+                            format!(
+                                "E_SUPERVISOR_SELF_SUPERVISION: supervisor `{}` cannot supervise \
+                                 itself through child `{}`",
+                                supervisor.name, child.name,
+                            ),
+                        ));
+                        rejected = true;
+                    } else if !rejected {
+                        if let Some(owner_def) = owner {
+                            let source_module = self.current_diagnostic_source_module();
+                            self.supervisor_child_edges
+                                .entry(owner_def)
+                                .or_default()
+                                .push(super::types::SupervisorChildEdge {
+                                    target: child_def,
+                                    span: child_span,
+                                    source_module,
+                                });
+                        }
+                    }
+                }
+                if rejected {
+                    return None;
+                }
+            }
             return identity;
         }
         let (subkind, message) = if let Some(identity) = identity.filter(|_| definition.is_some()) {
@@ -411,6 +477,89 @@ impl Checker {
             message,
         ));
         None
+    }
+
+    /// Whole-program cycle check over the supervisor child graph keyed by
+    /// supervisor declaration [`DefId`]. Runs once all dependency and root
+    /// supervisor declarations have resolved their children.
+    pub(super) fn check_supervisor_child_cycles(&mut self) {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum VisitState {
+            Visiting,
+            Done,
+        }
+        if self.supervisor_child_edges.is_empty() {
+            return;
+        }
+        let roots: Vec<crate::DefId> = self.supervisor_child_edges.keys().copied().collect();
+        let mut state: std::collections::HashMap<crate::DefId, VisitState> =
+            std::collections::HashMap::new();
+        let mut stack: Vec<(crate::DefId, usize, std::collections::HashSet<crate::DefId>)> =
+            Vec::new();
+        let mut diagnostics: Vec<(Span, Option<String>, String)> = Vec::new();
+
+        for start in roots {
+            if state.contains_key(&start) {
+                continue;
+            }
+            state.insert(start, VisitState::Visiting);
+            stack.push((start, 0, std::collections::HashSet::new()));
+            while let Some((node, edge_idx, seen_targets)) = stack.last_mut() {
+                let node = *node;
+                let next_edge = self
+                    .supervisor_child_edges
+                    .get(&node)
+                    .and_then(|edges| edges.get(*edge_idx))
+                    .cloned();
+                let Some(edge) = next_edge else {
+                    state.insert(node, VisitState::Done);
+                    stack.pop();
+                    continue;
+                };
+                *edge_idx += 1;
+                if !seen_targets.insert(edge.target) {
+                    continue;
+                }
+                match state.get(&edge.target).copied() {
+                    Some(VisitState::Visiting) => {
+                        if let Some(pos) = stack.iter().position(|(id, _, _)| *id == edge.target) {
+                            let cycle_path: Vec<&str> = stack[pos..]
+                                .iter()
+                                .map(|(id, _, _)| self.defs.path(*id))
+                                .chain(std::iter::once(self.defs.path(edge.target)))
+                                .collect();
+                            diagnostics.push((
+                                edge.span,
+                                edge.source_module,
+                                format!(
+                                    "E_SUPERVISOR_CYCLE: supervisor `{}` participates in a \
+                                     supervision cycle ({})",
+                                    self.defs.path(node),
+                                    cycle_path.join(" -> "),
+                                ),
+                            ));
+                        }
+                    }
+                    Some(VisitState::Done) => {}
+                    None => {
+                        state.insert(edge.target, VisitState::Visiting);
+                        stack.push((edge.target, 0, std::collections::HashSet::new()));
+                    }
+                }
+            }
+        }
+
+        for (span, source_module, message) in diagnostics {
+            let mut error = TypeError::new(
+                TypeErrorKind::SupervisorError {
+                    subkind: SupervisorErrorKind::SupervisionCycle,
+                },
+                span,
+                message,
+            );
+            error.source_module = source_module;
+            self.errors.push(error);
+        }
     }
 
     /// Check child construction with the supervisor's retained config in scope.
@@ -450,6 +599,15 @@ impl Checker {
             );
             self.record_type(span, &handle);
         }
+        // Resolve every child's target declaration first so child legality
+        // (unknown actor, non-supervisable type, pool of supervisors,
+        // self-supervision, and child-graph edge recording) runs even if a
+        // `wired_to` cycle truncated `order`.
+        let resolved_children: Vec<Option<String>> = sd
+            .children
+            .iter()
+            .map(|child| self.resolve_checked_supervisor_child(sd, owner, child, span))
+            .collect();
         let order = self
             .supervisor_startup_order
             .get(&SpanKey::in_module(span, self.current_module_idx))
@@ -457,10 +615,10 @@ impl Checker {
             .unwrap_or_default();
         for index in order {
             let child = &sd.children[index];
-            let Some(identity) = self.resolve_checked_supervisor_child(sd, child, span) else {
+            let Some(identity) = resolved_children[index].as_deref() else {
                 continue;
             };
-            let handle = self.check_supervisor_child_init_args(sd, child, &identity);
+            let handle = self.check_supervisor_child_init_args(sd, child, identity);
             self.record_type(&child.span, &handle);
             if let Some(child_ty) = handle.as_actor_handle() {
                 // Keyed by the declaration identity, as registration writes it:
@@ -643,9 +801,9 @@ impl Checker {
     ///
     /// A static pool (`pool workers: Worker { .. } count: N`) spawns exactly N
     /// fungible members at bootstrap. The clause is REQUIRED on a pool
-    /// declaration, must type as an integer, and — when a compile-time integer
-    /// literal — must be positive. A non-literal expression is evaluated once
-    /// at construction and checked before any pool member is spawned.
+    /// declaration and must type as an integer. Counts known at compile time
+    /// must be positive. Other counts are evaluated once at construction and
+    /// checked before any pool member is spawned.
     ///
     /// Must run with the supervisor's config params bound in scope (it is
     /// invoked from `check_supervisor_init_args`) so a `config.field` count
@@ -678,76 +836,120 @@ impl Checker {
             // check_against a single width) so `config.workers` resolves and an
             // integer literal stays open; reject a non-integer result.
             let count_ty = self.synthesize(&count_expr.0, &count_expr.1);
-            let resolved = self.subst.resolve(&count_ty);
-            if !resolved.is_integer() && !matches!(resolved, Ty::Error) {
-                self.errors.push(TypeError::new(
-                    TypeErrorKind::SupervisorError {
-                        subkind: SupervisorErrorKind::PoolCountType,
-                    },
-                    count_expr.1.clone(),
-                    format!(
-                        "E_SUPERVISOR_POOL_COUNT_TYPE: supervisor `{}` pool child `{}` `count:` \
-                         must be an integer, found `{}`",
-                        sd.name,
-                        child.name,
-                        resolved.user_facing()
-                    ),
-                ));
+            let resolved = self.normalize_for_use(&count_ty);
+            if !resolved.is_integer() {
+                if resolved != Ty::Error {
+                    self.errors.push(TypeError::new(
+                        TypeErrorKind::SupervisorError {
+                            subkind: SupervisorErrorKind::PoolCountType,
+                        },
+                        count_expr.1.clone(),
+                        format!(
+                            "E_SUPERVISOR_POOL_COUNT_TYPE: supervisor `{}` pool child `{}` `count:` \
+                             must be an integer, found `{}`",
+                            sd.name,
+                            child.name,
+                            resolved.user_facing()
+                        ),
+                    ));
+                }
+                continue;
             }
 
-            // A compile-time-evaluable count must be positive — a zero or
-            // negative pool size is a static error. A dynamic count
-            // (`config.workers`, a call, anything not in the const allow-list)
-            // is accepted and fails closed at bootstrap (trap on `N <= 0`).
-            //   Ok(0)                 → reject (zero pool)
-            //   Ok(n > 0)             → accept
-            //   Err(Overflow)         → reject (negative / out-of-range literal)
-            //   Err(NotConstant|...)  → accept (dynamic; runtime fail-closed)
-            let const_env = super::const_eval::ConstEnv::new();
-            match super::const_eval::eval_const_expr(count_expr, &const_env) {
-                Ok(0) => {
-                    self.errors.push(TypeError::new(
-                        TypeErrorKind::SupervisorError {
-                            subkind: SupervisorErrorKind::PoolCountNonPositive,
-                        },
-                        count_expr.1.clone(),
-                        format!(
-                            "E_SUPERVISOR_POOL_COUNT_NON_POSITIVE: supervisor `{}` pool child \
-                             `{}` `count:` must be a positive integer, found `0`",
-                            sd.name, child.name
-                        ),
-                    ));
-                }
-                Err(super::const_eval::ConstEvalError::Overflow) => {
-                    self.errors.push(TypeError::new(
-                        TypeErrorKind::SupervisorError {
-                            subkind: SupervisorErrorKind::PoolCountNonPositive,
-                        },
-                        count_expr.1.clone(),
-                        format!(
-                            "E_SUPERVISOR_POOL_COUNT_NON_POSITIVE: supervisor `{}` pool child \
-                             `{}` `count:` must be a positive integer (a negative or \
-                             out-of-range size is not allowed)",
-                            sd.name, child.name
-                        ),
-                    ));
-                }
-                // Positive constant or genuinely dynamic — both accepted.
-                Ok(_) | Err(_) => {}
-            }
+            self.deferred_pool_counts.push(DeferredPoolCount {
+                expr: count_expr.clone(),
+                ty: count_ty,
+                supervisor: sd.name,
+                child: child.name,
+                module_idx: self.current_module_idx,
+                source_module: self.current_diagnostic_source_module(),
+            });
         }
     }
 
-    /// Validate the `intensity: N within <duration>` restart budget: the
-    /// restart count must be non-negative and the window must parse to a
-    /// positive duration. The parser already guarantees the window is a real
-    /// duration literal (not a bare integer), so this catches the remaining
-    /// semantically-empty cases (e.g. `intensity: -1 within 0s`).
+    pub(super) fn finish_supervisor_pool_counts(&mut self) {
+        let saved_idx = self.current_module_idx;
+        // All module constants now have their values. Counts that require
+        // runtime evaluation are checked at bootstrap.
+        for count in std::mem::take(&mut self.deferred_pool_counts) {
+            self.current_module_idx = count.module_idx;
+            let ty = self.finalize_type_for_handoff(&count.ty);
+            let Ok(count_ty) = ResolvedTy::from_ty(&ty) else {
+                continue;
+            };
+            let detail = match self.eval_checked_scalar_const_expr(&count.expr, &count_ty) {
+                Ok(ConstantValue::Integer(0)) => ", found `0`",
+                Ok(ConstantValue::Integer(..=-1))
+                | Err(
+                    ConstEvalError::Overflow
+                    | ConstEvalError::ArithmeticOverflow
+                    | ConstEvalError::DivisionByZero
+                    | ConstEvalError::OutOfRange,
+                ) => " (a negative or out-of-range size is not allowed)",
+                _ => continue,
+            };
+            let mut error = TypeError::new(
+                TypeErrorKind::SupervisorError {
+                    subkind: SupervisorErrorKind::PoolCountNonPositive,
+                },
+                count.expr.1,
+                format!(
+                    "E_SUPERVISOR_POOL_COUNT_NON_POSITIVE: supervisor `{}` pool child \
+                     `{}` `count:` must be a positive integer{detail}",
+                    count.supervisor, count.child
+                ),
+            );
+            error.source_module = count.source_module;
+            self.errors.push(error);
+        }
+        self.current_module_idx = saved_idx;
+    }
+
+    /// Parse a supervisor `intensity:` duration literal into positive whole
+    /// seconds (`u32`). Returns `Err(message)` on any invalid, non-positive,
+    /// fractional-second, or out-of-range duration.
+    fn parse_supervisor_window_secs(supervisor_name: Ident, window: &str) -> Result<u32, String> {
+        const SECOND_NS: i64 = 1_000_000_000;
+        match hew_parser::parse_duration_ns(window) {
+            Some(ns) if ns <= 0 => Err(format!(
+                "E_SUPERVISOR_INTENSITY_WINDOW: supervisor `{supervisor_name}` has a non-positive \
+                 restart window `{window}`; the window must be a positive whole number of seconds"
+            )),
+            Some(ns) if ns % SECOND_NS != 0 => Err(format!(
+                "E_SUPERVISOR_INTENSITY_WINDOW: supervisor `{supervisor_name}` restart window \
+                 `{window}` must be a positive whole number of seconds"
+            )),
+            Some(ns) => u32::try_from(ns / SECOND_NS).map_err(|_| {
+                format!(
+                    "E_SUPERVISOR_INTENSITY_WINDOW: supervisor `{supervisor_name}` restart window \
+                     `{window}` exceeds the maximum supported range of {} seconds",
+                    u32::MAX
+                )
+            }),
+            None => Err(format!(
+                "E_SUPERVISOR_INTENSITY_WINDOW: supervisor `{supervisor_name}` window `{window}` \
+                 is not a valid duration literal or exceeds the supported range"
+            )),
+        }
+    }
+
+    /// Validate the `intensity: N within <duration>` restart budget and publish
+    /// the parsed `(max_restarts, window_secs)` fact keyed by supervisor
+    /// declaration `DefId`.
+    ///
+    /// The runtime window unit is whole seconds (`u32`, `>= 1`), and the
+    /// checker owns the default (`10 within 5s`) so downstream stages never
+    /// re-parse duration strings.
     fn check_supervisor_intensity(&mut self, sd: &SupervisorDecl, span: &Span) {
+        let owner = self.named_item_declaration(sd.name);
         let Some(intensity) = &sd.intensity else {
+            if let Some(owner) = owner {
+                self.supervisor_restart_budgets
+                    .insert(owner, SupervisorRestartBudget::DEFAULT);
+            }
             return;
         };
-        if intensity.restarts < 0 {
+        let max_restarts = if intensity.restarts < 0 {
             self.errors.push(TypeError::new(
                 TypeErrorKind::SupervisorError {
                     subkind: SupervisorErrorKind::IntensityRestarts,
@@ -759,31 +961,46 @@ impl Checker {
                     sd.name, intensity.restarts
                 ),
             ));
-        }
-        match hew_parser::parse_duration_ns(&intensity.window) {
-            Some(ns) if ns > 0 => {}
-            Some(_) => self.errors.push(TypeError::new(
+            SupervisorRestartBudget::DEFAULT.max_restarts
+        } else if let Ok(count) = u32::try_from(intensity.restarts) {
+            count
+        } else {
+            self.errors.push(TypeError::new(
                 TypeErrorKind::SupervisorError {
-                    subkind: SupervisorErrorKind::IntensityWindow,
+                    subkind: SupervisorErrorKind::IntensityRestarts,
                 },
                 span.clone(),
                 format!(
-                    "E_SUPERVISOR_INTENSITY_WINDOW: supervisor `{}` has a zero-length restart \
-                     window `{}`; the window must be a positive duration",
-                    sd.name, intensity.window
+                    "E_SUPERVISOR_INTENSITY_RESTARTS: supervisor `{}` restart budget `{}` \
+                     exceeds the maximum supported count of {}",
+                    sd.name,
+                    intensity.restarts,
+                    u32::MAX
                 ),
-            )),
-            None => self.errors.push(TypeError::new(
-                TypeErrorKind::SupervisorError {
-                    subkind: SupervisorErrorKind::IntensityWindow,
+            ));
+            SupervisorRestartBudget::DEFAULT.max_restarts
+        };
+        let window_secs = match Self::parse_supervisor_window_secs(sd.name, &intensity.window) {
+            Ok(secs) => secs,
+            Err(message) => {
+                self.errors.push(TypeError::new(
+                    TypeErrorKind::SupervisorError {
+                        subkind: SupervisorErrorKind::IntensityWindow,
+                    },
+                    span.clone(),
+                    message,
+                ));
+                SupervisorRestartBudget::DEFAULT.window_secs
+            }
+        };
+        if let Some(owner) = owner {
+            self.supervisor_restart_budgets.insert(
+                owner,
+                SupervisorRestartBudget {
+                    max_restarts,
+                    window_secs,
                 },
-                span.clone(),
-                format!(
-                    "E_SUPERVISOR_INTENSITY_WINDOW: supervisor `{}` window `{}` is not a valid \
-                     duration literal",
-                    sd.name, intensity.window
-                ),
-            )),
+            );
         }
     }
 
@@ -2958,102 +3175,11 @@ impl Checker {
     }
 
     pub(super) fn check_const(&mut self, cd: &ConstDecl, span: &Span) {
-        if self.reject_protected_prelude_declaration(cd.name.name.as_str(), span) {
+        let def_id = self.constant_declaration(cd.name);
+        if def_id.is_some_and(|id| self.checked_constants.contains(&id)) {
             return;
         }
-        let expected =
-            self.resolve_annotation_with_holes(&cd.ty, format!("constant `{}`", cd.name));
-        let actual = self.check_against(&cd.value.0, &cd.value.1, &expected);
-        self.check_constant_eligibility(&cd.value);
-        // Scalar operators consume the checked operand widths. Diagnose
-        // invalid arithmetic here; HIR owns declaration dependencies and
-        // materializes aggregate constants through the same evaluator.
-        if let Ok(resolved) = ResolvedTy::from_ty(&self.subst.resolve(&expected)) {
-            match super::const_eval::eval_scalar_const_expr(
-                &cd.value,
-                &resolved,
-                self.pointer_width(),
-                &mut |span, expr| {
-                    let key = SpanKey::in_module(span, self.current_module_idx);
-                    let ty = self
-                        .numeric_operand_coercions
-                        .get(&key)
-                        .or_else(|| self.expr_types.get(&key))
-                        .map(|ty| self.normalize_for_use(ty))
-                        .and_then(|ty| ResolvedTy::from_ty(&ty).ok());
-                    let value = self.compile_time_values.get(&key).cloned().or_else(|| {
-                        expr.and_then(|expr| self.constant_integer_value(expr))
-                            .map(crate::compile_time::ConstantValue::Integer)
-                    });
-                    (ty, value)
-                },
-            ) {
-                Ok(_)
-                | Err(
-                    super::const_eval::ConstEvalError::NotConstant
-                    | super::const_eval::ConstEvalError::UnknownConst(_),
-                ) => {}
-                Err(super::const_eval::ConstEvalError::ArithmeticOverflow) => {
-                    self.report_error(
-                        TypeErrorKind::ConstInitializer,
-                        &cd.value.1,
-                        format!(
-                            "constant initializer arithmetic overflows declared type `{}`",
-                            resolved.user_facing()
-                        ),
-                    );
-                }
-                Err(super::const_eval::ConstEvalError::DivisionByZero) => {
-                    self.report_error(
-                        TypeErrorKind::ConstInitializer,
-                        &cd.value.1,
-                        "constant initializer divides by zero".to_string(),
-                    );
-                }
-                Err(super::const_eval::ConstEvalError::OutOfRange) => {
-                    self.report_error(
-                        TypeErrorKind::ConstInitializer,
-                        &cd.value.1,
-                        format!(
-                            "constant initializer value does not fit in declared type `{}`",
-                            resolved.user_facing()
-                        ),
-                    );
-                }
-                // The target evaluator never emits the legacy machine
-                // wrapper class. Keep an explicit fail-closed arm so a
-                // future authority regression cannot silently accept it.
-                Err(super::const_eval::ConstEvalError::Overflow) => {
-                    self.report_error(
-                        TypeErrorKind::ConstInitializer,
-                        &cd.value.1,
-                        "constant initializer overflows its declared integer type".to_string(),
-                    );
-                }
-            }
-        }
-        // Store compile-time values for default-width numeric consts so later
-        // coercion sites can reuse the original literal kind/value instead of
-        // depending on synthesis-time i64/f64 defaults.
-        let is_default_int = expected == Ty::I64;
-        let is_default_float = expected == Ty::F64;
-        let const_value = if is_default_int {
-            extract_integer_literal_value(&cd.value.0).map(ConstValue::Integer)
-        } else if is_default_float {
-            extract_float_literal_value(&cd.value.0).map(ConstValue::Float)
-        } else {
-            None
-        };
-        if let Some(declaration) = self.constant_declaration(cd.name) {
-            self.source_constants.insert(
-                declaration,
-                super::types::SourceConstant {
-                    ty: actual,
-                    value: const_value,
-                },
-            );
-        }
-        self.record_root_value_binding(cd.name.name.as_str());
+        self.check_and_evaluate_const(cd, span, def_id, Vec::new(), false);
     }
 
     /// A trait's supertraits are part of its obligation: `trait Error: Display`

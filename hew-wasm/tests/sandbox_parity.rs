@@ -855,13 +855,21 @@ fn language_cohort_semaphore_leases_match_native() {
 fn language_cohort_semaphore_waits_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();
-    assert_case(
-        &ParityCase {
-            test_name: "semaphore_owned_waits",
-            source_rel: "tests/vertical-slice/accept/semaphore_owned_waits.hew",
-        },
-        "",
-    );
+    let case = ParityCase {
+        test_name: "semaphore_owned_waits",
+        source_rel: "tests/vertical-slice/accept/semaphore_owned_waits.hew",
+    };
+    let (native, sandbox) =
+        case_outputs_with_inputs(&case, "", hew_compile::SourceSet::in_memory());
+    for output in [&native, &sandbox] {
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{}",
+            describe_output(output)
+        );
+    }
+    assert_stdout_parity(&case, &native, &sandbox);
+    assert_exact_stdout(&case, &native);
 }
 
 /// A core-acceptance case that names the `vm` engine.
@@ -1270,6 +1278,25 @@ fn actor_completion_ring_reports_failure_without_deadlocking() {
             "{}",
             describe_output(output)
         );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn full_width_supervisor_restart_budgets_match_native() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    let (native, sandbox) = case_outputs_with_inputs(
+        &ParityCase {
+            test_name: "full_width_supervisor_restart_budgets",
+            source_rel: "hew-wasm/tests/fixtures/supervisor-restart-budget.hew",
+        },
+        "",
+        hew_compile::SourceSet::in_memory(),
+    );
+    for output in [&native, &sandbox] {
+        assert!(output.status.success(), "{}", describe_output(output));
+        assert_eq!(output.stdout, b"1\n1\n", "{}", describe_output(output));
     }
 }
 
@@ -1982,6 +2009,9 @@ user stderr\n";
 #[cfg(unix)]
 fn assert_exact_stdout(case: &ParityCase, native: &Output) {
     let manifest = match case.test_name {
+        "semaphore_owned_waits" => Some(include_str!(
+            "../../tests/core-acceptance/cases/semaphore-owned-waits.toml"
+        )),
         "actor_method_callback" => Some(include_str!(
             "../../tests/core-acceptance/cases/actor-method-callback.toml"
         )),

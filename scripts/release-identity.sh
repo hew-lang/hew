@@ -54,5 +54,25 @@ if [[ ! -s "docs/releases/${tag}.md" ]]; then
     fi
 fi
 
+# A final release records its migration steps in BREAKING.md, even when there
+# are none. Release candidates fold into the final release's section.
+if [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    breaking_problem=""
+    if [[ ! -f BREAKING.md ]]; then
+        breaking_problem="BREAKING.md is missing"
+    elif ! tr -d '\r' <BREAKING.md | grep -Eq "^## Hew ${version//./\\.}[[:space:]]*$"; then
+        breaking_problem="BREAKING.md has no '## Hew ${version}' section; list this release's breaking changes there or write 'No breaking changes.'"
+    elif tr -d '\r' <BREAKING.md | grep -Eiq '^## \[?Unreleased\]?[[:space:]]*$'; then
+        breaking_problem="BREAKING.md still has an '## Unreleased' section; move its entries under '## Hew ${version}'"
+    fi
+    if [[ -n "${breaking_problem}" ]]; then
+        if [[ "${RELEASE_NOTES_OPTIONAL:-}" == 1 ]]; then
+            echo "::warning::${breaking_problem}" >&2
+        else
+            fail "${breaking_problem}"
+        fi
+    fi
+fi
+
 [[ "${status}" -eq 0 ]] || exit "${status}"
 echo "${tag}"

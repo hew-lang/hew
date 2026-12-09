@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-pool-of-supervisors"
+intent = "The checker refuses a pool child whose target type is a supervisor with SupervisorPoolOfSupervisors."
+source = "cases/supervisor-pool-of-supervisors.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "SupervisorPoolOfSupervisors"
+line = 13
+column = 5

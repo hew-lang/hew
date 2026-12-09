@@ -422,7 +422,7 @@ pub fn append(file_path: string, content: string) -> Result<(), IoError> {
 /// ```
 pub fn exists(path: string) -> bool {
     unsafe {
-        hew_file_exists(path)
+        hew_file_exists(path) != 0
     }
 }
 
@@ -888,7 +888,7 @@ pub fn copy(from: string, to: string) -> Result<(), IoError> {
 /// Check whether a path is a directory.
 pub fn is_dir(path: string) -> bool {
     unsafe {
-        hew_fs_is_dir(path)
+        hew_fs_is_dir(path) != 0
     }
 }
 
@@ -951,7 +951,7 @@ extern "C" {
     #[offload]
     fn hew_file_append(path: string, content: string) -> i32;
     #[offload]
-    fn hew_file_exists(path: string) -> bool;
+    fn hew_file_exists(path: string) -> i32;
     #[offload]
     fn hew_file_delete(path: string) -> i32;
     #[offload]
@@ -973,7 +973,7 @@ extern "C" {
     #[offload]
     fn hew_fs_copy(from: string, to: string) -> i32;
     #[offload]
-    fn hew_fs_is_dir(path: string) -> bool;
+    fn hew_fs_is_dir(path: string) -> i32;
     #[offload]
     fn hew_fs_metadata(path: string) -> RawMetadata;
     #[offload]

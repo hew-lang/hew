@@ -7,7 +7,7 @@ timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "ResourceMissingClose"
+code = "E_RESOURCE_MISSING_CLOSE"
 file = "resolved-declarations-resource-identity/unclosed.hew"
 line = 1
 column = 1

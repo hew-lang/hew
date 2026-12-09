@@ -21,6 +21,9 @@
 
 use super::DebugEmitter;
 
+use hew_mir::physical::c_records::{
+    bytes_triple, map_header, set_header, string_header, vector_header,
+};
 use hew_mir::physical::{PhysicalDebugField, PhysicalDebugVariant, PhysicalTarget, SemVariantKind};
 use hew_mir::{PhysicalLayout, PhysicalRepr};
 use hew_types::{BuiltinType, ResolvedTy};
@@ -33,30 +36,6 @@ const DW_ATE_SIGNED: u32 = 0x05;
 const DW_ATE_UNSIGNED: u32 = 0x07;
 const DW_ATE_UNSIGNED_CHAR: u32 = 0x08;
 const DW_ATE_UTF: u32 = 0x10;
-
-/// Word positions of the `HewVec` members a debugger reads.
-///
-/// `hew_cabi::vec::HewVec` is `repr(C)` with pointer-sized leading members
-/// `{data, len, front, cap}`; the target's word size places them.
-const VEC_PTR_WORD: u64 = 0;
-const VEC_LEN_WORD: u64 = 1;
-const VEC_CAP_WORD: u64 = 3;
-/// Words of the `HewVec` prefix the header struct describes.
-const VEC_HEADER_WORDS: u64 = 4;
-
-/// Word positions of the `HewLayoutHashMap` members a debugger reads.
-///
-/// `hew_runtime::hashmap::HewLayoutHashMap` is `repr(C)` with pointer-sized
-/// leading members `{entries, len, cap, key_offset, val_offset, stride}`.
-const MAP_ENTRIES_WORD: u64 = 0;
-const MAP_LEN_WORD: u64 = 1;
-const MAP_CAP_WORD: u64 = 2;
-const MAP_STRIDE_WORD: u64 = 5;
-/// Words of the `HewLayoutHashMap` prefix the header struct describes.
-const MAP_HEADER_WORDS: u64 = 6;
-
-/// A `HewLayoutHashSet` is one word: the map holding its elements as keys.
-const SET_MAP_WORD: u64 = 0;
 
 /// What a debugger needs to know about one scalar Hew type.
 struct Scalar {
@@ -169,7 +148,7 @@ impl<'ctx> DebugEmitter<'ctx> {
         target: &PhysicalTarget,
     ) -> Option<DIType<'ctx>> {
         if *ty == ResolvedTy::String {
-            let header = self.build_string(layout)?;
+            let header = self.build_string(layout);
             return Some(self.handle(name, header, layout));
         }
         let header = match ty {
@@ -192,10 +171,22 @@ impl<'ctx> DebugEmitter<'ctx> {
                         layout,
                         target,
                     )?;
-                    let word = layout.size;
+                    let record = set_header::RECORD
+                        .layout(&self.target_scalars)
+                        .expect("verified target C hash set header layout");
                     let map = self.pointer(map, layout);
-                    let members = [self.member("map", map, layout, SET_MAP_WORD * word)];
-                    self.structure(&header_name(name), word, layout.align, &members)
+                    let members = [self.member(
+                        "map",
+                        map,
+                        layout,
+                        record.field_offsets[set_header::MAP as usize],
+                    )];
+                    self.structure(
+                        &header_name(name),
+                        record.layout.size,
+                        record.layout.align,
+                        &members,
+                    )
                 }
                 _ => self.opaque_byte(),
             },
@@ -216,20 +207,23 @@ impl<'ctx> DebugEmitter<'ctx> {
         let element_layout = target.layout(element)?;
         let element = self.resolve_type(element, element_layout, target)?;
         let size = self.word_type(word);
-        let bytes = word.size;
+        let record = vector_header::RECORD
+            .layout(&self.target_scalars)
+            .expect("verified target C vector header layout");
+        let offset = |field| record.field_offsets[field as usize];
         let members = [
             self.member(
                 "ptr",
                 self.pointer(element, word),
                 word,
-                VEC_PTR_WORD * bytes,
+                offset(vector_header::DATA),
             ),
-            self.member("len", size, word, VEC_LEN_WORD * bytes),
-            self.member("cap", size, word, VEC_CAP_WORD * bytes),
+            self.member("len", size, word, offset(vector_header::LEN)),
+            self.member("cap", size, word, offset(vector_header::CAP)),
         ];
         Some(self.structure(
             &header_name(name),
-            VEC_HEADER_WORDS * bytes,
+            offset(vector_header::ELEM_SIZE),
             word.align,
             &members,
         ))
@@ -281,19 +275,22 @@ impl<'ctx> DebugEmitter<'ctx> {
         let entry = self.structure(&format!("{name}.Entry"), stride, entries_align, &slot);
 
         let size = self.word_type(word);
-        let bytes = word.size;
+        let record = map_header::RECORD
+            .layout(&self.target_scalars)
+            .expect("verified target C hash map header layout");
+        let offset = |field| record.field_offsets[field as usize];
         let members = [
             self.member(
                 "entries",
                 self.pointer(entry, word),
                 word,
-                MAP_ENTRIES_WORD * bytes,
+                offset(map_header::ENTRIES),
             ),
-            self.member("len", size, word, MAP_LEN_WORD * bytes),
-            self.member("cap", size, word, MAP_CAP_WORD * bytes),
-            self.member("stride", size, word, MAP_STRIDE_WORD * bytes),
+            self.member("len", size, word, offset(map_header::LEN)),
+            self.member("cap", size, word, offset(map_header::CAP)),
+            self.member("stride", size, word, offset(map_header::STRIDE)),
         ];
-        Some(self.structure(header, MAP_HEADER_WORDS * bytes, word.align, &members))
+        Some(self.structure(header, offset(map_header::KEY_LAYOUT), word.align, &members))
     }
 
     /// The runtime's slot states, so a script selects `OCCUPIED` by name.
@@ -321,8 +318,11 @@ impl<'ctx> DebugEmitter<'ctx> {
 
     /// Describe the canonical managed allocation without turning its handle
     /// into a C string. Debugger summaries read the length and trailing bytes.
-    fn build_string(&self, layout: &PhysicalLayout) -> Option<DIType<'ctx>> {
-        let header_size = hew_cabi::string::string_debug_header_size(layout.size)?;
+    fn build_string(&self, layout: &PhysicalLayout) -> DIType<'ctx> {
+        let record = string_header::RECORD
+            .layout(&self.target_scalars)
+            .expect("verified target C string header layout");
+        let header_size = record.layout.size;
         let length = self.word_type(layout);
         let byte = self.basic("uint8_t", 8, DW_ATE_UNSIGNED_CHAR);
         let data = self
@@ -334,11 +334,11 @@ impl<'ctx> DebugEmitter<'ctx> {
                 "byte_len",
                 length,
                 layout,
-                hew_cabi::string::STRING_DEBUG_BYTE_LEN_OFFSET as u64,
+                record.field_offsets[string_header::BYTE_LEN as usize],
             ),
             self.member_bits("data", data, 0, 8, header_size * 8),
         ];
-        Some(self.structure("hew_string", header_size, layout.align, &members))
+        self.structure("hew_string", header_size, record.layout.align, &members)
     }
 
     fn build_struct(
@@ -394,7 +394,10 @@ impl<'ctx> DebugEmitter<'ctx> {
                 // source fields; its members are its words, by position.
                 None => {
                     let names: Vec<String> = if *ty == ResolvedTy::Bytes {
-                        ["ptr", "offset", "len"].map(str::to_owned).to_vec()
+                        let record = bytes_triple::RECORD;
+                        (0..record.field_count())
+                            .map(|field| record.field_name(field).to_owned())
+                            .collect()
                     } else {
                         (0..fields.len()).map(position).collect()
                     };

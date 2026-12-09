@@ -181,24 +181,9 @@ impl Parser<'_> {
     }
 
     fn parse_qualified_assoc_primary(&mut self) -> Option<Expr> {
-        self.advance();
-        let base = self.parse_type()?;
-        self.expect(&Token::As)?;
-        let trait_path = self.parse_syntactic_path()?;
-        if !self.eat_closing_angle() {
-            self.error("expected '>' after qualified associated path base".to_string());
-            return None;
-        }
-        self.expect(&Token::Dot)?;
-        let mut members = vec![self.expect_ident()?];
-        while self.eat(&Token::Dot) {
-            members.push(self.expect_ident()?);
-        }
-        Some(Expr::QualifiedAssoc(Box::new(QualifiedAssocExpr {
-            base: Box::new(base),
-            trait_path,
-            members,
-        })))
+        Some(Expr::QualifiedAssoc(Box::new(
+            self.parse_qualified_assoc_path(TypeParseContext::Ordinary)?,
+        )))
     }
 
     pub(crate) fn parse_expr(&mut self) -> Option<Spanned<Expr>> {

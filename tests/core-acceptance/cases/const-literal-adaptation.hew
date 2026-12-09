@@ -1,0 +1,2 @@
+const N: i64 = 3;
+fn main() { let x: u8 = N; println(x); }

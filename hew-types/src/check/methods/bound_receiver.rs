@@ -119,8 +119,6 @@ impl Checker {
                 },
             );
             if trait_sig.consumes_receiver {
-                self.method_call_consumes_receiver
-                    .insert(SpanKey::in_module(span, self.current_module_idx));
                 self.record_value_transfer(&receiver.0, &receiver.1);
             }
             self.record_bound_method_rewrite(

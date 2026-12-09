@@ -2,11 +2,11 @@
 id = "resource-missing-close"
 suites = ["acceptance"]
 kind = "check"
-intent = "A `#[resource]` type with no inherent `close` reports exactly one ResourceMissingClose diagnostic, not a follow-on CheckerBoundaryViolation."
+intent = "A `#[resource]` type with no inherent `close` reports exactly one E_RESOURCE_MISSING_CLOSE diagnostic at type checking."
 source = "cases/resource-missing-close.hew"
 timeout_seconds = 15
 
 [[case.expected.diagnostics]]
-code = "ResourceMissingClose"
+code = "E_RESOURCE_MISSING_CLOSE"
 line = 1
 column = 1

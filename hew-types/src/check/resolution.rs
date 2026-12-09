@@ -6,6 +6,15 @@ use super::coerce::cast_is_valid;
 use super::*;
 use crate::BuiltinType;
 
+#[derive(Debug, Clone)]
+pub(super) struct QualifiedProjectionCheck {
+    base: Ty,
+    qualifier: TraitRef,
+    span: Span,
+    source_module: Option<String>,
+    scope_bounds: ParamBounds,
+}
+
 /// The canonical lifecycle owner an ALREADY-MINTED identity carries, paired
 /// with the module binding that owner is written as
 /// (`std.failure.CrashKind` → `failure`).
@@ -1973,11 +1982,17 @@ impl Checker {
             );
             return Some(Ty::Error);
         }
-        let mut matches: Vec<crate::DefId> = Vec::new();
+        let mut matches = Vec::new();
         for bound in &bounds {
-            for owner in self.associated_type_owners(bound.trait_id, assoc_name) {
-                if !matches.contains(&owner) {
-                    matches.push(owner);
+            // Active bounds include applied supertraits. Only the declaring
+            // application's arguments belong to the projection.
+            if self
+                .associated_type_owners(bound.trait_id, assoc_name)
+                .contains(&bound.trait_id)
+            {
+                let application = (bound.trait_id, &bound.args);
+                if !matches.contains(&application) {
+                    matches.push(application);
                 }
             }
         }
@@ -1998,16 +2013,23 @@ impl Checker {
                 );
                 Some(Ty::Error)
             }
-            [trait_id] => Some(Ty::AssocType {
+            [(trait_id, args)] => Some(Ty::AssocType {
                 base: Box::new(Ty::param(param)),
                 trait_id: *trait_id,
                 trait_name: self.defs.path(*trait_id).into(),
+                trait_args: args.as_slice().into(),
                 assoc_name: assoc_name.into(),
             }),
             _ => {
                 let cites = matches
                     .iter()
-                    .map(|trait_id| self.defs.display(*trait_id).into_owned())
+                    .map(|(trait_id, args)| {
+                        self.trait_ref_display(&TraitRef {
+                            trait_id: *trait_id,
+                            args: (*args).clone(),
+                            assoc: Vec::new(),
+                        })
+                    })
                     .collect::<Vec<_>>()
                     .join(", ");
                 self.report_error(
@@ -2024,6 +2046,239 @@ impl Checker {
         }
     }
 
+    fn trait_self_application(&self, trait_id: crate::DefId) -> TraitRef {
+        TraitRef {
+            trait_id,
+            args: self
+                .trait_info(trait_id)
+                .into_iter()
+                .flat_map(|info| info.type_params.iter().copied().map(Ty::param))
+                .collect(),
+            assoc: Vec::new(),
+        }
+    }
+
+    /// Select the declaring application's arguments, including those reached
+    /// through a qualified supertrait application.
+    fn projection_application_args(
+        &mut self,
+        base: &Ty,
+        applications: &[TraitRef],
+        owner: crate::DefId,
+        associated: &str,
+        span: &Span,
+    ) -> Option<Box<[Ty]>> {
+        let mut arguments = applications
+            .iter()
+            .flat_map(|bound| self.applied_trait_closure(bound, Some(base)))
+            .filter(|bound| bound.trait_id == owner)
+            .map(|bound| bound.args);
+        let selected = arguments.next().unwrap_or_default();
+        if arguments.any(|args| args != selected) {
+            self.report_error(
+                TypeErrorKind::InvalidOperation,
+                span,
+                format!(
+                    "ambiguous associated-type projection `{}.{associated}` on `{base}`: \
+                     multiple trait applications are in scope; specify the trait arguments",
+                    self.defs.path(owner),
+                ),
+            );
+            return None;
+        }
+        Some(selected.into_boxed_slice())
+    }
+
+    fn resolve_qualified_assoc_projection(
+        &mut self,
+        path: &hew_parser::ast::QualifiedAssocPath,
+        span: &Span,
+        hole_vars: &mut Vec<TypeVar>,
+        context: TypeResolutionContext,
+    ) -> Ty {
+        let base =
+            self.resolve_type_expr_tracking_holes_with_context(&path.base, hole_vars, context);
+        let [associated] = path.members.as_slice() else {
+            self.report_error(
+                TypeErrorKind::PathKindMismatch,
+                span,
+                "a qualified associated type projection must name exactly one member".to_string(),
+            );
+            return Ty::Error;
+        };
+        let Some(trait_id) = self.resolve_qualified_trait(&path.trait_path, *associated, span)
+        else {
+            return Ty::Error;
+        };
+        let owners = self.associated_type_owners(trait_id, associated.name.as_str());
+        let [owner] = owners.as_slice() else {
+            self.report_error(
+                if owners.is_empty() {
+                    TypeErrorKind::PathMemberNotFound
+                } else {
+                    TypeErrorKind::PathKindMismatch
+                },
+                span,
+                format!(
+                    "associated type `{}.{associated}` must have one declaring trait; found {}",
+                    self.defs.path(trait_id),
+                    owners.len()
+                ),
+            );
+            return Ty::Error;
+        };
+        let mut bounds = self.active_bounds_for_type(&base);
+        if let Some(current) = self.current_trait_for_self_projection {
+            if base == Ty::param(crate::ParamHead::receiver(current)) {
+                bounds.extend(
+                    self.applied_trait_closure(&self.trait_self_application(current), Some(&base)),
+                );
+            }
+        }
+        let applications = if let Some(written) = &path.trait_args {
+            let arity = self
+                .trait_info(trait_id)
+                .map_or(0, |info| info.type_params.len());
+            if arity != written.len() {
+                self.report_error(
+                    TypeErrorKind::ArityMismatch,
+                    span,
+                    format!(
+                        "trait `{}` takes {arity} type argument(s), found {}",
+                        self.defs.path(trait_id),
+                        written.len()
+                    ),
+                );
+                return Ty::Error;
+            }
+            vec![TraitRef {
+                trait_id,
+                args: written
+                    .iter()
+                    .map(|arg| {
+                        self.resolve_type_expr_tracking_holes_with_context(arg, hole_vars, context)
+                    })
+                    .collect(),
+                assoc: Vec::new(),
+            }]
+        } else {
+            let selected: Vec<_> = bounds
+                .iter()
+                .filter(|bound| bound.trait_id == trait_id)
+                .cloned()
+                .collect();
+            if selected.is_empty() {
+                vec![TraitRef::bare(trait_id)]
+            } else {
+                selected
+            }
+        };
+        let Some(trait_args) = self.projection_application_args(
+            &base,
+            &applications,
+            *owner,
+            associated.name.as_str(),
+            span,
+        ) else {
+            return Ty::Error;
+        };
+        if !self.require_projection_qualifier(&base, &applications[0], &bounds, span) {
+            return Ty::Error;
+        }
+        Ty::AssocType {
+            base: Box::new(base),
+            trait_id: *owner,
+            trait_name: self.defs.path(*owner).into(),
+            trait_args,
+            assoc_name: associated.name.as_str().into(),
+        }
+    }
+
+    /// Prove the qualifier even when a supertrait declares the member.
+    fn require_projection_qualifier(
+        &mut self,
+        base: &Ty,
+        qualifier: &TraitRef,
+        bounds: &[TraitRef],
+        span: &Span,
+    ) -> bool {
+        let base = self.subst.resolve(base);
+        if base.contains_error() || qualifier.args.iter().any(Ty::contains_error) {
+            return false;
+        }
+        let settled = !base.has_inference_var()
+            && !qualifier
+                .args
+                .iter()
+                .any(|arg| self.subst.resolve(arg).has_inference_var());
+        if settled && self.bounds_provide(bounds, qualifier) {
+            return true;
+        }
+        let source_module = self.current_diagnostic_source_module();
+        if self.impls_registered && settled {
+            return self.prove_projection_qualifier(&base, qualifier, span, source_module);
+        }
+        // A signature or field can be resolved before its impl is registered.
+        let mut scope_bounds = self.active_param_bounds();
+        if let Some(param) = self.bound_parameter(&base) {
+            for bound in bounds {
+                scope_bounds.push(param.id, bound.clone());
+            }
+        }
+        self.qualified_projection_checks
+            .push(QualifiedProjectionCheck {
+                base,
+                qualifier: qualifier.clone(),
+                span: span.clone(),
+                source_module,
+                scope_bounds,
+            });
+        true
+    }
+
+    pub(super) fn check_qualified_projection_obligations(&mut self) {
+        for check in std::mem::take(&mut self.qualified_projection_checks) {
+            self.current_type_param_bounds.push(check.scope_bounds);
+            self.prove_projection_qualifier(
+                &check.base,
+                &check.qualifier,
+                &check.span,
+                check.source_module,
+            );
+            self.current_type_param_bounds.pop();
+        }
+    }
+
+    fn prove_projection_qualifier(
+        &mut self,
+        base: &Ty,
+        qualifier: &TraitRef,
+        span: &Span,
+        source_module: Option<String>,
+    ) -> bool {
+        let base = self.normalize_preserving_aliases(base);
+        if base.contains_error() {
+            return false;
+        }
+        if self.type_satisfies_bound(&base, qualifier) {
+            return true;
+        }
+        let qualifier = self.trait_ref_display(qualifier);
+        let message = format!(
+            "type `{}` does not satisfy `{qualifier}` required by this associated type projection",
+            base.user_facing(),
+        );
+        if !self.errors.iter().any(|error| {
+            error.span == *span && error.source_module == source_module && error.message == message
+        }) {
+            let mut error =
+                TypeError::new(TypeErrorKind::BoundsNotSatisfied, span.clone(), message);
+            error.source_module = source_module;
+            self.errors.push(error);
+        }
+        false
+    }
+
     /// Walk a `Ty` and collapse `Ty::AssocType` carriers whose `base` resolves
     /// to either an in-scope type parameter with a where-clause associated-type
     /// binding or a concrete impl target for which an impl is registered.
@@ -2034,9 +2289,9 @@ impl Checker {
     /// substitutions arrive.
     ///
     /// Lookup goes through `AssociatedTypeSchemas`, populated at impl-
-    /// registration. When no binding exists for `(base_type, trait, assoc)`,
-    /// the carrier passes through — `enforce_type_param_bounds` is the
-    /// authoritative diagnostic surface for "type does not implement trait".
+    /// registration. When no binding exists for the declaring application,
+    /// the carrier passes through. Qualified projection resolution and
+    /// generic bound enforcement diagnose unmet trait requirements.
     pub(super) fn project_assoc_types(&self, ty: &Ty) -> Ty {
         self.project_assoc_types_inner(ty, &mut HashSet::new())
     }
@@ -2046,23 +2301,15 @@ impl Checker {
             Ty::AssocType {
                 base,
                 trait_id,
-                trait_name,
+                trait_args,
                 assoc_name,
+                ..
             } => {
                 let projected_base = self.project_assoc_types_inner(base, expanding);
-                let carrier = || Ty::AssocType {
-                    base: Box::new(projected_base.clone()),
-                    trait_id: *trait_id,
-                    trait_name: trait_name.clone(),
-                    assoc_name: assoc_name.clone(),
-                };
-                let owners = self.associated_type_owners(*trait_id, assoc_name);
-                let [trait_id] = owners.as_slice() else {
-                    return carrier();
-                };
                 self.project_associated_type_inner(
                     &projected_base,
                     *trait_id,
+                    trait_args,
                     Symbol::intern(assoc_name),
                     expanding,
                 )
@@ -2075,69 +2322,91 @@ impl Checker {
         &self,
         base: &Ty,
         trait_id: crate::DefId,
+        trait_args: &[Ty],
         associated: Symbol,
     ) -> Ty {
-        self.project_associated_type_inner(base, trait_id, associated, &mut HashSet::new())
+        self.project_associated_type_inner(
+            base,
+            trait_id,
+            trait_args,
+            associated,
+            &mut HashSet::new(),
+        )
     }
 
     fn project_associated_type_inner(
         &self,
         base: &Ty,
         trait_id: crate::DefId,
+        trait_args: &[Ty],
         associated: Symbol,
         expanding: &mut HashSet<Ty>,
     ) -> Ty {
         let resolved_base = self.subst.resolve(base);
-        let carrier = Ty::AssocType {
+        let trait_args: Box<[_]> = trait_args
+            .iter()
+            .map(|arg| self.subst.resolve(arg))
+            .collect();
+        let projection = |trait_args| Ty::AssocType {
             base: Box::new(resolved_base.clone()),
             trait_id,
             trait_name: self.defs.path(trait_id).into(),
+            trait_args,
             assoc_name: associated.as_str().into(),
         };
         // A recursive equality remains an abstract projection until a concrete
-        // instantiation can decide it. Identity includes the complete receiver.
+        // instantiation can decide it.
+        let carrier = projection(trait_args.clone());
         if !expanding.insert(carrier.clone()) {
             return carrier;
         }
-        let erased_binding = match &resolved_base {
+        let normalize_argument = |arg: &Ty, expanding: &mut HashSet<Ty>| {
+            let projected = self.project_assoc_types_inner(&self.subst.resolve(arg), expanding);
+            self.expand_type_aliases(&projected, &mut Vec::new(), &mut HashMap::new())
+                .materialize_literal_defaults()
+        };
+        let args: Vec<_> = trait_args
+            .iter()
+            .map(|arg| normalize_argument(arg, expanding))
+            .collect();
+        let bounds = match &resolved_base {
             Ty::TraitObject { traits } => traits
                 .iter()
-                .filter(|bound| {
-                    bound
-                        .trait_id
-                        .is_some_and(|owner| self.bound_provides(owner, trait_id))
-                })
-                .find_map(|bound| {
-                    bound
-                        .assoc_bindings
-                        .iter()
-                        .find(|(name, _)| name == associated.as_str())
-                        .map(|(_, ty)| ty.clone())
-                }),
-            _ => None,
+                .filter_map(TraitRef::from_object_bound)
+                .collect(),
+            _ => self.active_bounds_for_type(&resolved_base),
         };
-        let binding = erased_binding
-            .or_else(|| {
-                self.active_bounds_for_type(&resolved_base)
+        let binding = bounds.into_iter().find_map(|bound| {
+            let (_, binding) = bound.assoc.iter().find(|(name, _)| *name == associated)?;
+            let matches = if args.is_empty() {
+                self.bound_provides(bound.trait_id, trait_id)
+            } else {
+                self.applied_trait_closure(&bound, Some(&resolved_base))
                     .into_iter()
-                    .filter(|bound| self.bound_provides(bound.trait_id, trait_id))
-                    .find_map(|bound| {
-                        bound
-                            .assoc
-                            .into_iter()
-                            .find(|(name, _)| *name == associated)
-                            .map(|(_, ty)| ty)
+                    .any(|application| {
+                        application.trait_id == trait_id
+                            && application.args.len() == args.len()
+                            && application.args.iter().zip(&args).all(|(arg, expected)| {
+                                normalize_argument(arg, expanding) == *expected
+                            })
                     })
-            })
-            .or_else(|| {
+            };
+            matches.then(|| binding.clone())
+        });
+        let binding = binding.or_else(|| {
+            if args.iter().any(Ty::has_inference_var) {
+                None
+            } else {
                 self.associated_schema_parameters.implementation(
                     &resolved_base,
                     trait_id,
+                    (!args.is_empty()).then_some(args.as_slice()),
                     associated,
                 )
-            });
+            }
+        });
         let result = binding.map_or_else(
-            || carrier.clone(),
+            || projection(args.into_boxed_slice()),
             |binding| self.project_assoc_types_inner(&binding, expanding),
         );
         expanding.remove(&carrier);
@@ -2338,104 +2607,20 @@ impl Checker {
     /// walker therefore visits every nested position unconditionally
     /// and relies on the helper to drop duplicates.
     fn enforce_type_def_bounds_recursive(&mut self, ty: &Ty, span: &Span) {
-        match ty {
-            Ty::Generator {
-                yields,
-                returns,
-                producers,
-            } => {
-                self.enforce_type_def_bounds_recursive(yields, span);
-                self.enforce_type_def_bounds_recursive(returns, span);
-                for (_, argument) in producers.iter().flat_map(|producer| &producer.arguments) {
-                    self.enforce_type_def_bounds_recursive(argument, span);
-                }
-            }
-            Ty::GenericCallable { callable, .. } => {
-                let signature = Self::generic_callable_signature(ty)
-                    .expect("checked quantified callable has its signature");
-                self.current_type_param_bounds.push(signature.bounds);
-                self.enforce_type_def_bounds_recursive(callable, span);
-                self.current_type_param_bounds.pop();
-            }
-            Ty::Named { head, args } => {
-                if !args.is_empty() {
-                    self.enforce_head_instantiation_bounds(*head, args, span);
-                    for arg in args {
-                        self.enforce_type_def_bounds_recursive(arg, span);
-                    }
-                }
-            }
-            Ty::Tuple(elems) => {
-                for elem in elems {
-                    self.enforce_type_def_bounds_recursive(elem, span);
-                }
-            }
-            Ty::Array(inner, _) | Ty::Slice(inner) | Ty::Task(inner) => {
-                self.enforce_type_def_bounds_recursive(inner, span);
-            }
-            Ty::Pointer { pointee, .. } | Ty::Borrow { pointee } => {
-                self.enforce_type_def_bounds_recursive(pointee, span);
-            }
-            Ty::Function { params, ret, .. } => {
-                for param in params {
-                    self.enforce_type_def_bounds_recursive(&param.ty, span);
-                }
-                self.enforce_type_def_bounds_recursive(ret, span);
-            }
-            Ty::Closure {
-                params,
-                ret,
-                captures,
-                ..
-            } => {
-                for param in params {
-                    self.enforce_type_def_bounds_recursive(&param.ty, span);
-                }
-                self.enforce_type_def_bounds_recursive(ret, span);
-                for capture in captures {
-                    self.enforce_type_def_bounds_recursive(capture, span);
-                }
-            }
-            Ty::TraitObject { traits } => {
-                for bound in traits {
-                    for arg in &bound.args {
-                        self.enforce_type_def_bounds_recursive(arg, span);
-                    }
-                    for (_, bound_ty) in &bound.assoc_bindings {
-                        self.enforce_type_def_bounds_recursive(bound_ty, span);
-                    }
-                }
-            }
-            Ty::AssocType { base, .. } => {
-                self.enforce_type_def_bounds_recursive(base, span);
-            }
-            // Leaf / non-composite variants carry no nested type
-            // structure that could embed a nominal generic instantiation.
-            Ty::I8
-            | Ty::I16
-            | Ty::I32
-            | Ty::I64
-            | Ty::U8
-            | Ty::U16
-            | Ty::U32
-            | Ty::U64
-            | Ty::Isize
-            | Ty::Usize
-            | Ty::F32
-            | Ty::F64
-            | Ty::IntLiteral { .. }
-            | Ty::FloatLiteral(_)
-            | Ty::Bool
-            | Ty::Char
-            | Ty::String
-            | Ty::Bytes
-            | Ty::CancellationToken
-            | Ty::Duration
-            | Ty::Unit
-            | Ty::Never
-            | Ty::Var(_)
-            | Ty::Error => {}
+        if let Ty::GenericCallable { callable, .. } = ty {
+            let signature = Self::generic_callable_signature(ty)
+                .expect("checked quantified callable has its signature");
+            self.current_type_param_bounds.push(signature.bounds);
+            self.enforce_type_def_bounds_recursive(callable, span);
+            self.current_type_param_bounds.pop();
+            return;
         }
+        if let Ty::Named { head, args } = ty {
+            if !args.is_empty() {
+                self.enforce_head_instantiation_bounds(*head, args, span);
+            }
+        }
+        ty.for_each_child(&mut |child| self.enforce_type_def_bounds_recursive(child, span));
     }
 
     pub(super) fn resolve_type_expr_tracking_holes(
@@ -2609,53 +2794,7 @@ impl Checker {
     ) -> Ty {
         match &te.0 {
             TypeExpr::QualifiedAssocPath(path) => {
-                let base = self
-                    .resolve_type_expr_tracking_holes_with_context(&path.base, hole_vars, context);
-                let Some(assoc_name) = path.members.first() else {
-                    self.report_error(
-                        TypeErrorKind::PathMemberNotFound,
-                        &te.1,
-                        "qualified associated type path requires a member".to_string(),
-                    );
-                    return Ty::Error;
-                };
-                if path.members.len() != 1 {
-                    self.report_error(
-                        TypeErrorKind::PathKindMismatch,
-                        &te.1,
-                        "a qualified associated type projection must name exactly one member"
-                            .to_string(),
-                    );
-                    return Ty::Error;
-                }
-                let Some(trait_id) =
-                    self.resolve_qualified_trait(&path.trait_path, *assoc_name, &te.1)
-                else {
-                    return Ty::Error;
-                };
-                let owners = self.associated_type_owners(trait_id, assoc_name.name.as_str());
-                let [owner] = owners.as_slice() else {
-                    self.report_error(
-                        if owners.is_empty() {
-                            TypeErrorKind::PathMemberNotFound
-                        } else {
-                            TypeErrorKind::PathKindMismatch
-                        },
-                        &te.1,
-                        format!(
-                            "associated type `{}.{assoc_name}` must have one declaring trait; found {}",
-                            self.defs.path(trait_id),
-                            owners.len()
-                        ),
-                    );
-                    return Ty::Error;
-                };
-                Ty::AssocType {
-                    base: Box::new(base),
-                    trait_id: *owner,
-                    trait_name: self.defs.path(*owner).into(),
-                    assoc_name: assoc_name.name.as_str().into(),
-                }
+                self.resolve_qualified_assoc_projection(path, &te.1, hole_vars, context)
             }
             TypeExpr::Named {
                 path: named_path,
@@ -2743,26 +2882,9 @@ impl Checker {
                     // `Self` substitutes to a concrete type or a type param
                     // with an `Iterator<Item = …>` bound) can collapse it.
                     //
-                    // `current_trait_for_self_projection` is set ONLY while a
-                    // trait method's signature is being resolved
-                    // (`register_trait_method_sig`, `lookup_trait_method`,
-                    // `lookup_trait_method_with_origin_inner`), where `Self` is
-                    // the trait's abstract Self. Prefer the carrier whenever it
-                    // is set — independent of whether an impl alias scope is
-                    // currently active.
-                    //
-                    // Q004: gating this on `impl_alias_scopes.is_empty()` was
-                    // wrong. An impl body-check (e.g.
-                    // `impl Iterator for Map { type Item = B; fn next … }`)
-                    // pushes the impl's `type Item = B` alias scope and then,
-                    // for an inner `it.next()`, triggers a trait-method lookup
-                    // that re-resolves `Iterator::next`'s `-> Option<Self::Item>`
-                    // from raw AST. With the scope active the carrier path was
-                    // skipped and `Self::Item` collapsed to the impl's concrete
-                    // `B`, mistyping the inner iterator's item and producing a
-                    // spurious "expected A, found B". The impl-alias path below
-                    // still owns the distinct case where an impl body resolves
-                    // its OWN `Self::Item` (projection flag unset).
+                    // A lookup can resolve a trait signature inside another
+                    // impl's alias scope. The trait signature owns its Self
+                    // binder and the arguments that impl checking substitutes.
                     if let Some(trait_id) = self.current_trait_for_self_projection {
                         let owners = self.associated_type_owners(trait_id, alias_name);
                         let [owner] = owners.as_slice() else {
@@ -2776,10 +2898,22 @@ impl Checker {
                             );
                             return Ty::Error;
                         };
+                        let base = Ty::param(crate::ParamHead::receiver(trait_id));
+                        let application = self.trait_self_application(trait_id);
+                        let Some(trait_args) = self.projection_application_args(
+                            &base,
+                            &[application],
+                            *owner,
+                            alias_name,
+                            &te.1,
+                        ) else {
+                            return Ty::Error;
+                        };
                         return Ty::AssocType {
-                            base: Box::new(Ty::param(crate::ParamHead::receiver(trait_id))),
+                            base: Box::new(base),
                             trait_id: *owner,
                             trait_name: self.defs.path(*owner).into(),
+                            trait_args,
                             assoc_name: alias_name.into(),
                         };
                     }

@@ -1,0 +1,19 @@
+actor Worker {
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+supervisor A {
+    child w: Worker;
+    child b: B;
+}
+
+supervisor B {
+    child a: A;
+}
+
+fn main() {
+    let _s = spawn A;
+    println("ok");
+}

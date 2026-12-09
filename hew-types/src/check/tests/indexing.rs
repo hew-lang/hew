@@ -129,6 +129,10 @@ type Token {
     id: i64;
 }
 
+impl Token {
+    fn close(consume self) {}
+}
+
 fn inspect(tokens: Vec<Token>) -> i64 {
     let token = tokens[0];
     token.id

@@ -415,11 +415,8 @@ pub enum RaceOperandKind {
 /// Result of type-checking a program.
 #[derive(Debug, Clone, Default)]
 pub struct TypeCheckOutput {
-    /// Language pointer width (`isize`/`usize`) used when checking this program.
-    ///
-    /// Recorded directly by the checker so downstream stages (such as HIR
-    /// constant folding) use the exact width the checker validated rather than
-    /// re-deriving a width from a target architecture.
+    /// Language pointer width (`isize`/`usize`) used for this program's type
+    /// checking and constant evaluation.
     pub pointer_width: crate::PointerWidth,
     /// Explicit C entry points and declared value layouts in this compilation.
     pub c_abi: crate::c_abi::SourceCAbi,
@@ -437,6 +434,9 @@ pub struct TypeCheckOutput {
     pub input_references: HashMap<SpanKey, crate::compile_time::InputReference>,
     pub inputs: Vec<crate::compile_time::CompilationInput>,
     pub compile_time_values: HashMap<SpanKey, crate::compile_time::ConstantValue>,
+    /// Evaluated module constants, keyed by declaration `DefId` and evaluated
+    /// once by the checker in dependency order with sealed types.
+    pub typed_constants: HashMap<crate::DefId, crate::compile_time::TypedConstant>,
     /// Ordinary checked program produced by machine normalization, when present.
     pub normalized_program: Option<std::sync::Arc<super::machine_normalize::NormalizedProgram>>,
     pub select_sources: HashMap<SpanKey, Vec<CheckedSelectSource>>,
@@ -460,6 +460,10 @@ pub struct TypeCheckOutput {
     pub supervisor_wiring: HashMap<SpanKey, Vec<(String, usize)>>,
     /// Dependency-first declaration indices, with declaration-order ties.
     pub supervisor_startup_order: HashMap<SpanKey, Vec<usize>>,
+    /// Checked supervisor restart budgets keyed by supervisor declaration
+    /// [`DefId`]. The checker parses the duration literal once and owns the
+    /// default (`10 within 5s`); `window_secs` is whole seconds (`u32`, `>= 1`).
+    pub supervisor_restart_budgets: HashMap<crate::DefId, SupervisorRestartBudget>,
     pub expr_types: HashMap<SpanKey, Ty>,
     /// Final checked types of authored lexical bindings, including unused
     /// declarations and destructured components. Keys are the same identities
@@ -571,16 +575,14 @@ pub struct TypeCheckOutput {
     /// identifier through the value namespace.
     pub is_type_patterns: HashMap<SpanKey, Ty>,
     pub method_call_receiver_kinds: HashMap<SpanKey, MethodCallReceiverKind>,
-    /// Spans of method calls whose resolved method declares `consumes_receiver`.
-    ///
-    /// Per-call-site flag derived from [`MethodSig::consumes_receiver`] at the
-    /// dispatch site. Lowering consults this side table to transfer or
-    /// discharge the receiver's drop obligation. The companion discharge set
-    /// distinguishes a canonical affine close from an ordinary ownership move.
-    pub method_call_consumes_receiver: HashSet<SpanKey>,
     /// Affine `close` calls that discharge the receiver's release obligation
     /// without making its closed handle bits unreadable.
     pub method_call_discharges_receiver: HashSet<SpanKey>,
+    /// Checker-owned `#[resource]` close authority: maps each validated
+    /// `#[resource]` nominal to its exact inherent `fn close(consume self)`
+    /// declaration. Downstream stages read this by identity instead of
+    /// scanning for `"close"`.
+    pub resource_close: HashMap<crate::NominalId, crate::DefId>,
     /// Receiver-identity calls whose result is discarded through a borrowing
     /// method chain. HIR lowers these receivers as reads, returning the sole
     /// ownership obligation to the original binding.
@@ -1521,6 +1523,44 @@ pub enum PoolAccessorKind {
     Get,
     /// `sup.pool.len()` — `i64` member count.
     Len,
+}
+
+/// Checked supervisor restart budget (`intensity: <max_restarts> within <window>`).
+///
+/// The checker owns the default (`10 within 5s`) and parses the duration literal
+/// once. Downstream stages (HIR, SIR, native codegen and the sandbox VM) read
+/// these numbers directly without re-parsing the window string.
+///
+/// # Units
+/// - `max_restarts`: maximum restart count allowed inside one window (`u32`).
+/// - `window_secs`: restart window length in **whole seconds** (`u32`, strictly
+///   positive: `>= 1`). Sub-second or fractional-second durations and values
+///   exceeding `u32::MAX` seconds are rejected by the checker with
+///   `E_SUPERVISOR_INTENSITY_WINDOW`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SupervisorRestartBudget {
+    /// Maximum number of restarts permitted inside `window_secs`.
+    pub max_restarts: u32,
+    /// Restart window length in whole seconds (`u32`, strictly positive).
+    pub window_secs: u32,
+}
+
+impl SupervisorRestartBudget {
+    /// Default restart budget when a supervisor omits `intensity:`: `10 within 5s`.
+    pub const DEFAULT: Self = Self {
+        max_restarts: 10,
+        window_secs: 5,
+    };
+}
+
+/// One directed edge in the whole-program supervisor child graph, recorded
+/// during `check_supervisor` and verified for cycles after all modules and root
+/// supervisor declarations have been checked.
+#[derive(Debug, Clone)]
+pub(super) struct SupervisorChildEdge {
+    pub(super) target: crate::DefId,
+    pub(super) span: Span,
+    pub(super) source_module: Option<String>,
 }
 
 /// Partitioned child lists for a supervisor declaration.
@@ -2699,16 +2739,17 @@ pub(super) struct DeferredBuiltinCloneAdmission {
     pub(super) source_module: Option<String>,
 }
 
-/// An associated type bound by a specific generic impl receiver.
+/// An associated type bound by a specific impl receiver and trait application.
 #[derive(Debug, Clone)]
 pub(super) struct ImplAssociatedType {
     pub(super) ty: Ty,
     pub(super) receiver: Ty,
+    pub(super) trait_args: Vec<Ty>,
     pub(super) parameters: Vec<crate::ParamHead>,
 }
 
 impl ImplAssociatedType {
-    pub(super) fn instantiate(&self, receiver: &Ty) -> Option<Ty> {
+    pub(super) fn instantiate(&self, receiver: &Ty, trait_args: Option<&[Ty]>) -> Option<Ty> {
         let variables: Vec<_> = self
             .parameters
             .iter()
@@ -2729,10 +2770,18 @@ impl ImplAssociatedType {
             other => other.clone(),
         };
         crate::unify::unify_exact(&mut inference, &pattern, &declared_receiver).ok()?;
+        if let Some(args) = trait_args {
+            if self.trait_args.len() != args.len() {
+                return None;
+            }
+            for (pattern, actual) in self.trait_args.iter().zip(args) {
+                let pattern = pattern.substitute_type_params_parallel(&fresh);
+                crate::unify::unify_exact(&mut inference, &pattern, actual).ok()?;
+            }
+        }
         let instantiated = inference.resolve(&self.ty.substitute_type_params_parallel(&fresh));
-        // Receiver-independent binders remain abstract until the impl's
-        // associated-type constraints determine them. Never publish the
-        // temporary inference variables used to match the receiver.
+        // Keep binders left open by the impl head abstract instead of
+        // publishing the temporary variables used to match the impl.
         Some(
             variables
                 .into_iter()
@@ -3283,11 +3332,9 @@ pub struct FnSig {
     /// `#[linear]` type's consuming method).
     ///
     /// Populated by the registration pass from [`hew_parser::ast::FnDecl`]'s
-    /// `consumes_self` flag. Consumed by the inherent-method dispatch site to
-    /// mark the receiver moved (a later use surfaces `UseAfterMove`) and to
-    /// record the per-call-site `method_call_consumes_receiver` flag so HIR
-    /// lowers the receiver with `IntentKind::Consume` and the move-checker
-    /// counts a `#[linear]` binding as exhausted. Distinct from
+    /// `consumes_self` flag. This is the single authority for whether a
+    /// selected method call consumes its receiver (marking the receiver moved
+    /// and setting `consumes_receiver` on the call rewrite). Distinct from
     /// `requires_mutable_receiver` — a consuming receiver is an ownership-move
     /// (`by-value self`), never an in-place mutation (`var self`); the two are
     /// mutually exclusive on a single receiver.
@@ -3460,6 +3507,18 @@ impl TraitRef {
             args: Vec::new(),
             assoc: Vec::new(),
         }
+    }
+
+    pub(super) fn from_object_bound(bound: &crate::TraitObjectBound) -> Option<Self> {
+        Some(Self {
+            trait_id: bound.trait_id?,
+            args: bound.args.clone(),
+            assoc: bound
+                .assoc_bindings
+                .iter()
+                .map(|(name, ty)| (Symbol::intern(name), ty.clone()))
+                .collect(),
+        })
     }
 }
 
@@ -3769,9 +3828,10 @@ pub struct Checker {
     pub(super) is_type_patterns: HashMap<SpanKey, Ty>,
     pub(super) expr_type_source_modules: HashMap<SpanKey, Option<String>>,
     pub(super) method_call_receiver_kinds: HashMap<SpanKey, MethodCallReceiverKind>,
-    pub(super) method_call_consumes_receiver: HashSet<SpanKey>,
     pub(super) method_call_discharges_receiver: HashSet<SpanKey>,
     pub(super) method_call_preserves_receiver_identity: HashSet<SpanKey>,
+    /// Checker-owned `#[resource]` close authority (`NominalId -> DefId`).
+    pub(super) resource_close: HashMap<crate::NominalId, crate::DefId>,
     /// Source extern declarations retained until the output boundary, where
     /// they are joined to the generated FFI ownership graph.
     pub(super) source_extern_declarations: Vec<SourceExternDeclaration>,
@@ -3787,11 +3847,6 @@ pub struct Checker {
     /// Receive-handler actor-state guard policy produced by checker.
     /// Mirrors [`TypeCheckOutput::actor_handler_state_guards`].
     pub(super) actor_handler_state_guards: HashMap<SpanKey, ActorStateGuard>,
-    /// Qualified method names (e.g. `"Sink::drain"`) whose dispatch should
-    /// mark the receiver moved and propagate `consumes_receiver` into the
-    /// per-call-site side table. Tests may insert names directly to exercise
-    /// the consume-marker path.
-    pub(super) consume_receiver_methods: HashSet<String>,
     pub(super) pending_lowering_facts: BTreeMap<SpanKey, PendingLoweringFact>,
     /// `HashMap` key/value admission checks deferred until after inference
     /// completes.  Keyed by span to suppress duplicates from repeated
@@ -3893,6 +3948,9 @@ pub struct Checker {
     pub(super) chain_values: Vec<ChainValueContext>,
     /// Contextual result types, scoped to the exact call being checked.
     pub(super) call_result_expectations: Vec<(SpanKey, Ty)>,
+    /// Type comparisons awaiting substitutions from this call's arguments.
+    pub(super) deferred_argument_projections: Option<Vec<super::coerce::DeferredProjectionCheck>>,
+    pub(super) probing_projection_arguments: bool,
     /// See [`TypeCheckOutput::call_argument_slots`].
     pub(super) call_argument_slots: HashMap<SpanKey, Vec<usize>>,
     pub(super) call_default_arguments: HashMap<SpanKey, Vec<CheckedDefaultArgument>>,
@@ -3901,6 +3959,13 @@ pub struct Checker {
     pub(super) spawn_argument_slots: HashMap<SpanKey, Vec<SpawnSlot>>,
     pub(super) supervisor_wiring: HashMap<SpanKey, Vec<(String, usize)>>,
     pub(super) supervisor_startup_order: HashMap<SpanKey, Vec<usize>>,
+    /// Checker-side accumulator for [`TypeCheckOutput::supervisor_restart_budgets`].
+    pub(super) supervisor_restart_budgets: HashMap<crate::DefId, SupervisorRestartBudget>,
+    /// Directed supervisor-to-supervisor child edges keyed by parent supervisor
+    /// declaration [`DefId`], checked for cycles once all supervisor declarations
+    /// have resolved their children.
+    pub(super) supervisor_child_edges:
+        std::collections::BTreeMap<crate::DefId, Vec<SupervisorChildEdge>>,
     /// Calls whose named arguments a callee rule has bound or refused. A
     /// call with named arguments outside this set reached a callee that
     /// takes positional arguments only.
@@ -4596,8 +4661,22 @@ pub struct Checker {
     /// Literals whose types were open when they were checked.
     pub(super) deferred_literal_patterns: Vec<super::patterns::DeferredLiteralPattern>,
     pub(super) open_literals: Vec<super::literals::OpenLiteral>,
-    /// Source constants are owned by their declarations, independently of lexical aliases.
-    pub(super) source_constants: HashMap<crate::DefId, SourceConstant>,
+    /// Source constant types, owned by their declarations independently of
+    /// lexical aliases and shared with any inference uses.
+    pub(super) source_constants: HashMap<crate::DefId, Ty>,
+    /// Evaluated module constants, keyed by declaration `DefId`.
+    pub(super) typed_constants: HashMap<crate::DefId, crate::compile_time::TypedConstant>,
+    /// Initializers awaiting type inference or a dependency's value.
+    /// Insertion order preserves the dependency walk.
+    pub(super) deferred_constants:
+        indexmap::IndexMap<crate::DefId, super::constants::DeferredConstant>,
+    pub(super) deferred_pool_counts: Vec<super::items::DeferredPoolCount>,
+    /// Constants currently on the dependency-evaluation stack (cycle detection).
+    pub(super) evaluating_constants: Vec<crate::DefId>,
+    /// Constants whose initializers have already been checked.
+    pub(super) checked_constants: HashSet<crate::DefId>,
+    /// Constants that failed checking/evaluation (cycle, overflow, or error).
+    pub(super) failed_constants: HashSet<crate::DefId>,
     /// Inferred type arguments for generic function calls that omit explicit
     /// type annotations.  Populated in `check_call` after argument unification.
     pub(super) call_type_args: HashMap<SpanKey, Vec<Ty>>,
@@ -4617,6 +4696,7 @@ pub struct Checker {
     pub(super) builtin_result_output_type_args: HashMap<SpanKey, (Ty, Ty)>,
     /// Trait-bound checks deferred until inference/defaulting settles.
     pub(super) deferred_bound_checks: Vec<DeferredBoundCheck>,
+    pub(super) qualified_projection_checks: Vec<super::resolution::QualifiedProjectionCheck>,
     /// Wire facade calls awaiting a settled value type.
     pub(super) deferred_wire_codecs: Vec<DeferredWireCodec>,
     /// Intrinsic declarations seen during registration: fn name → intrinsic key.
@@ -4710,12 +4790,6 @@ pub struct Checker {
 pub(super) struct IntegerTypeInfo {
     pub(super) width: u8,
     pub(super) signed: bool,
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct SourceConstant {
-    pub ty: Ty,
-    pub value: Option<ConstValue>,
 }
 
 /// Known compile-time numeric literal value (for later coercion checks).
@@ -4852,15 +4926,14 @@ impl Checker {
             is_type_patterns: HashMap::new(),
             expr_type_source_modules: HashMap::new(),
             method_call_receiver_kinds: HashMap::new(),
-            method_call_consumes_receiver: HashSet::new(),
             method_call_discharges_receiver: HashSet::new(),
             method_call_preserves_receiver_identity: HashSet::new(),
+            resource_close: HashMap::new(),
             source_extern_declarations: Vec::new(),
             pending_offloads: Vec::new(),
             current_module_direct_imports: BTreeSet::new(),
             current_module_direct_import_bindings: Vec::new(),
             actor_handler_state_guards: HashMap::new(),
-            consume_receiver_methods: HashSet::new(),
             pending_lowering_facts: BTreeMap::new(),
             deferred_hashmap_admission: BTreeMap::new(),
             deferred_collection_value_copy: BTreeMap::new(),
@@ -4897,12 +4970,16 @@ impl Checker {
             recovery_kinds: HashMap::new(),
             chain_values: Vec::new(),
             call_result_expectations: Vec::new(),
+            deferred_argument_projections: None,
+            probing_projection_arguments: false,
             call_argument_slots: HashMap::new(),
             call_default_arguments: HashMap::new(),
             next_default_span: 0,
             spawn_argument_slots: HashMap::new(),
             supervisor_wiring: HashMap::new(),
             supervisor_startup_order: HashMap::new(),
+            supervisor_restart_budgets: HashMap::new(),
+            supervisor_child_edges: std::collections::BTreeMap::new(),
             named_argument_calls: HashSet::new(),
             effect_graph: super::effects::EffectGraph::default(),
             direct_call_targets: HashMap::new(),
@@ -5082,11 +5159,18 @@ impl Checker {
             deferred_literal_patterns: Vec::new(),
             open_literals: Vec::new(),
             source_constants: HashMap::new(),
+            typed_constants: HashMap::new(),
+            deferred_constants: indexmap::IndexMap::new(),
+            deferred_pool_counts: Vec::new(),
+            evaluating_constants: Vec::new(),
+            checked_constants: HashSet::new(),
+            failed_constants: HashSet::new(),
             call_type_args: HashMap::new(),
             callable_value_specializations: BTreeMap::new(),
             record_init_type_args: HashMap::new(),
             builtin_result_output_type_args: HashMap::new(),
             deferred_bound_checks: Vec::new(),
+            qualified_projection_checks: Vec::new(),
             deferred_wire_codecs: Vec::new(),
             intrinsic_declarations: HashMap::new(),
             pending_let_closure_name: None,
@@ -5174,18 +5258,6 @@ impl Checker {
     /// receives its warnings.
     pub fn set_stdlib_source(&mut self) {
         self.is_stdlib_source = true;
-    }
-
-    /// Register a qualified `Trait::method` name as one whose dispatch
-    /// consumes the receiver. The move-checker marks the receiver moved
-    /// after the call, and the per-call-site flag in
-    /// [`TypeCheckOutput::method_call_consumes_receiver`] is set so codegen
-    /// can null the drop slot.
-    ///
-    /// Tests use this seam to exercise the consume-marker pipeline for a
-    /// trait method that is consuming by contract.
-    pub fn register_consume_receiver_method(&mut self, qualified_name: impl Into<String>) {
-        self.consume_receiver_methods.insert(qualified_name.into());
     }
 
     /// Extract the module registry after type checking is done.

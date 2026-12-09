@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-self-supervision"
+intent = "The checker refuses a supervisor that declares itself as a child with SupervisorSelfSupervision."
+source = "cases/supervisor-self-supervision.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "SupervisorSelfSupervision"
+line = 9
+column = 5

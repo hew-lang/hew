@@ -61,10 +61,7 @@ impl<'ctx> CollectionCallbacks<'_, 'ctx> {
         args: &[BasicMetadataValueEnum<'ctx>],
         _name: &str,
     ) -> CodegenResult<()> {
-        self.values
-            .builder
-            .build_call(function, args, "")
-            .llvm_ctx("call collection runtime")?;
+        c_abi::emit_call(self.values.builder, function, args, "")?;
         Ok(())
     }
     /// Probe borrows the caller's owners until every callback has succeeded.
@@ -142,20 +139,18 @@ impl<'ctx> CollectionCallbacks<'_, 'ctx> {
             )
             .llvm_ctx("select requested collection capability")?;
         // The equality verdict is the runtime's `bool`.
-        for (block, capability, output_ty, submit, widen) in [
+        for (block, capability, output_ty, submit) in [
             (
                 hash,
                 ValueCapability::Hash,
                 self.values.ctx.i64_type(),
                 "hew_hashmap_probe_submit_hash",
-                &[][..],
             ),
             (
                 eq,
                 ValueCapability::Eq,
                 self.values.ctx.i8_type(),
                 "hew_hashmap_probe_submit_eq",
-                &[(1, Widen::Zero)][..],
             ),
         ] {
             self.values.builder.position_at_end(block);
@@ -224,15 +219,7 @@ impl<'ctx> CollectionCallbacks<'_, 'ctx> {
                 .builder
                 .build_load(output_ty, output, "collection.probe.value")
                 .llvm_ctx("read successful collection callback output")?;
-            let submit_fn = get_or_declare_external_widened(
-                self.values.llvm,
-                submit,
-                self.values
-                    .ctx
-                    .void_type()
-                    .fn_type(&[pointer.into(), output_ty.into()], false),
-                widen,
-            )?;
+            let submit_fn = runtime_abi::declare(self.values.ctx, self.values.llvm, submit)?;
             self.call_void(
                 submit_fn,
                 &[probe.into(), value.into()],
@@ -275,7 +262,6 @@ impl<'ctx> CollectionCallbacks<'_, 'ctx> {
         } else {
             None
         };
-        let parameters = vec![pointer.into(); arguments.len()];
         let checked_symbol;
         let symbol = if operation.budget_checked {
             checked_symbol = format!("{}_checked", operation.commit);
@@ -283,14 +269,15 @@ impl<'ctx> CollectionCallbacks<'_, 'ctx> {
         } else {
             operation.commit
         };
-        let commit = get_or_declare_external(
-            self.values.llvm,
-            symbol,
-            self.values.ctx.i8_type().fn_type(&parameters, false),
-        )?;
+        let commit = runtime_abi::declare(self.values.ctx, self.values.llvm, symbol)?;
         let result = self
             .call_value(commit, &arguments, "collection.probe.commit")?
             .into_int_value();
+        let result = self
+            .values
+            .builder
+            .build_int_z_extend(result, self.values.ctx.i8_type(), "collection.probe.result")
+            .llvm_ctx("store the C Boolean in a Hew value")?;
         if let Some(status) = budget_status {
             let status = self
                 .values

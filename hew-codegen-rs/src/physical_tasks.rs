@@ -265,11 +265,14 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                         CodegenError::FailClosed("prepared direct call has no descriptor".into())
                     })?;
                 let carrier = self.value_emitter().entry_scratch(
-                    self.ctx.struct_type(&[pointer.into(); 2], false).into(),
+                    runtime_abi::callable_value::RECORD
+                        .llvm_type(self.ctx, self.target_data)
+                        .into(),
                     "prepared.callable",
                 )?;
                 let value = super::callable::callable_carrier(
                     self.ctx,
+                    self.target_data,
                     &self.builder,
                     pointer.const_null(),
                     descriptor.as_pointer_value(),
@@ -294,6 +297,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 let source = argument_source(receiver);
                 let value = super::callable::callable_carrier(
                     self.ctx,
+                    self.target_data,
                     &self.builder,
                     self.borrowed_slot(source)?,
                     descriptor.as_pointer_value(),
@@ -332,6 +336,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 };
                 let value = super::callable::callable_carrier(
                     self.ctx,
+                    self.target_data,
                     &self.builder,
                     environment,
                     descriptor.as_pointer_value(),
@@ -354,7 +359,11 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     let value = self.load(source, "prepared.callable")?.into_struct_value();
                     let descriptor = self
                         .builder
-                        .build_extract_value(value, 1, "prepared.descriptor")
+                        .build_extract_value(
+                            value,
+                            runtime_abi::callable_value::DESCRIPTOR,
+                            "prepared.descriptor",
+                        )
                         .llvm_ctx("read prepared descriptor")?
                         .into_pointer_value();
                     let descriptor =
@@ -366,6 +375,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                         .into_pointer_value();
                     let value = super::callable::callable_carrier(
                         self.ctx,
+                        self.target_data,
                         &self.builder,
                         environment,
                         descriptor,

@@ -526,7 +526,13 @@ pub(super) trait FreshSpans {
                 }
                 self.refresh_type(return_type);
             }
-            TypeExpr::QualifiedAssocPath(_) | TypeExpr::TraitObject(_) | TypeExpr::Infer => {}
+            TypeExpr::QualifiedAssocPath(path) => {
+                self.refresh_type(&mut path.base);
+                for ty in path.trait_args.iter_mut().flatten() {
+                    self.refresh_type(ty);
+                }
+            }
+            TypeExpr::TraitObject(_) | TypeExpr::Infer => {}
         }
     }
 }

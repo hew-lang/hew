@@ -815,8 +815,6 @@ fn parse_error_to_wasm(err: hew_parser::ParseError) -> WasmDiagnostic {
 fn hir_kind_str(kind: &hew_hir::HirDiagnosticKind) -> &'static str {
     use hew_hir::HirDiagnosticKind as K;
     match kind {
-        K::ConstIntegerEvaluation { .. } => "ConstIntegerEvaluation",
-        K::ConstDependencyCycle { .. } => "ConstDependencyCycle",
         K::UnresolvedSymbol { .. } => "UnresolvedSymbol",
         K::ImportMissing { .. } => "ImportMissing",
         K::UnresolvedBuiltinOverload { .. } => "UnresolvedBuiltinOverload",
@@ -832,10 +830,6 @@ fn hir_kind_str(kind: &hew_hir::HirDiagnosticKind) -> &'static str {
         K::EnumVariantConstructorMissingField { .. } => "EnumVariantConstructorMissingField",
         K::EnumVariantConstructorUnknownField { .. } => "EnumVariantConstructorUnknownField",
         K::EnumVariantConstructorArityMismatch { .. } => "EnumVariantConstructorArityMismatch",
-        K::ResourceMissingClose { .. } => "ResourceMissingClose",
-        K::LinearNoConsumingMethods { .. } => "LinearNoConsumingMethods",
-        K::ResourceGenericUnsupported { .. } => "ResourceGenericUnsupported",
-        K::ResourceCloseMustReturnUnit { .. } => "ResourceCloseMustReturnUnit",
         K::CloseableOpaqueMustBeResource { .. } => "CloseableOpaqueMustBeResource",
         K::OpaqueResourceCloseMismatch { .. } => "OpaqueResourceCloseMismatch",
         K::OpaqueResourceLifecycleConflict { .. } => "OpaqueResourceLifecycleConflict",

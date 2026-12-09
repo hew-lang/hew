@@ -1239,16 +1239,7 @@ fn is_var_name_span(
 
 fn format_type_expr_hover(type_expr: &TypeExpr) -> String {
     match type_expr {
-        TypeExpr::QualifiedAssocPath(path) => format!(
-            "<{} as {}>.{}",
-            format_type_expr_hover(&path.base.0),
-            path.trait_path,
-            path.members
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(".")
-        ),
+        TypeExpr::QualifiedAssocPath(path) => path.render_with(format_type_expr_hover),
         TypeExpr::Named {
             path: named_path,
             type_args,
@@ -1720,7 +1711,7 @@ mod tests {
             defs: fn_sig_parts.1,
             root_value_bindings: HashSet::new(),
             handle_bearing_structs: std::collections::HashSet::new(),
-            method_call_consumes_receiver: HashSet::new(),
+            resource_close: HashMap::new(),
             method_call_preserves_receiver_identity: HashSet::new(),
             opaque_resource_candidates: hew_types::check::OpaqueResourceCandidateGraph::default(),
             cycle_capable_actors: HashSet::new(),
@@ -2113,7 +2104,7 @@ trait Neat { /// Trait tidy.
             fn_sigs: HashMap::new(),
             root_value_bindings: HashSet::new(),
             handle_bearing_structs: std::collections::HashSet::new(),
-            method_call_consumes_receiver: HashSet::new(),
+            resource_close: HashMap::new(),
             method_call_preserves_receiver_identity: HashSet::new(),
             opaque_resource_candidates: hew_types::check::OpaqueResourceCandidateGraph::default(),
             cycle_capable_actors: HashSet::new(),
@@ -2219,7 +2210,7 @@ trait Neat { /// Trait tidy.
             fn_sigs: HashMap::new(),
             root_value_bindings: HashSet::new(),
             handle_bearing_structs: std::collections::HashSet::new(),
-            method_call_consumes_receiver: HashSet::new(),
+            resource_close: HashMap::new(),
             method_call_preserves_receiver_identity: HashSet::new(),
             opaque_resource_candidates: hew_types::check::OpaqueResourceCandidateGraph::default(),
             cycle_capable_actors: HashSet::new(),
@@ -2340,7 +2331,7 @@ trait Neat { /// Trait tidy.
             fn_sigs: HashMap::new(),
             root_value_bindings: HashSet::new(),
             handle_bearing_structs: std::collections::HashSet::new(),
-            method_call_consumes_receiver: HashSet::new(),
+            resource_close: HashMap::new(),
             method_call_preserves_receiver_identity: HashSet::new(),
             opaque_resource_candidates: hew_types::check::OpaqueResourceCandidateGraph::default(),
             cycle_capable_actors: HashSet::new(),

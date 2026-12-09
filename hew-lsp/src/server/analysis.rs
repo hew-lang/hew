@@ -1052,16 +1052,16 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn constant_hir_error_retains_its_source_note() {
+    fn hir_error_retains_its_source_note() {
         let message = hir_diagnostic_message(
-            &HirDiagnosticKind::ConstIntegerEvaluation {
-                class: "arithmetic-overflow".to_string(),
+            &HirDiagnosticKind::UnresolvedSymbol {
+                name: "missing".to_string(),
             },
-            "constant arithmetic overflows u8",
+            "undefined symbol `missing`",
         );
         assert_eq!(
             message,
-            "ConstIntegerEvaluation\n\nnote: constant arithmetic overflows u8"
+            "UnresolvedSymbol\n\nnote: undefined symbol `missing`"
         );
     }
 

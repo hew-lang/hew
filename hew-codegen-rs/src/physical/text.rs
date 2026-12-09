@@ -171,17 +171,21 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         let value = self.load(bytes, "bytes.index.value")?.into_struct_value();
         let pointer = self
             .builder
-            .build_extract_value(value, 0, "bytes.index.pointer")
+            .build_extract_value(value, runtime_abi::bytes_triple::PTR, "bytes.index.pointer")
             .llvm_ctx("extract bytes index pointer")?
             .into_pointer_value();
         let offset = self
             .builder
-            .build_extract_value(value, 1, "bytes.index.offset")
+            .build_extract_value(
+                value,
+                runtime_abi::bytes_triple::OFFSET,
+                "bytes.index.offset",
+            )
             .llvm_ctx("extract bytes index offset")?
             .into_int_value();
         let len = self
             .builder
-            .build_extract_value(value, 2, "bytes.index.length")
+            .build_extract_value(value, runtime_abi::bytes_triple::LEN, "bytes.index.length")
             .llvm_ctx("extract bytes index length")?
             .into_int_value();
         let index = self.load(index, "bytes.index.index")?.into_int_value();
@@ -359,17 +363,17 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         let value = self.load(bytes, "bytes.get.value")?.into_struct_value();
         let pointer = self
             .builder
-            .build_extract_value(value, 0, "bytes.get.pointer")
+            .build_extract_value(value, runtime_abi::bytes_triple::PTR, "bytes.get.pointer")
             .llvm_ctx("extract bytes get pointer")?
             .into_pointer_value();
         let offset = self
             .builder
-            .build_extract_value(value, 1, "bytes.get.offset")
+            .build_extract_value(value, runtime_abi::bytes_triple::OFFSET, "bytes.get.offset")
             .llvm_ctx("extract bytes get offset")?
             .into_int_value();
         let len = self
             .builder
-            .build_extract_value(value, 2, "bytes.get.length")
+            .build_extract_value(value, runtime_abi::bytes_triple::LEN, "bytes.get.length")
             .llvm_ctx("extract bytes get length")?
             .into_int_value();
         let index = self.load(index, "bytes.get.index")?.into_int_value();
@@ -455,17 +459,17 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         let value = self.load(bytes, "bytes.set.value")?.into_struct_value();
         let pointer = self
             .builder
-            .build_extract_value(value, 0, "bytes.set.pointer")
+            .build_extract_value(value, runtime_abi::bytes_triple::PTR, "bytes.set.pointer")
             .llvm_ctx("extract bytes set pointer")?
             .into_pointer_value();
         let offset = self
             .builder
-            .build_extract_value(value, 1, "bytes.set.offset")
+            .build_extract_value(value, runtime_abi::bytes_triple::OFFSET, "bytes.set.offset")
             .llvm_ctx("extract bytes set offset")?
             .into_int_value();
         let len = self
             .builder
-            .build_extract_value(value, 2, "bytes.set.length")
+            .build_extract_value(value, runtime_abi::bytes_triple::LEN, "bytes.set.length")
             .llvm_ctx("extract bytes set length")?
             .into_int_value();
         let index = self.load(index, "bytes.set.index")?.into_int_value();
@@ -667,7 +671,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         let value = self.load(bytes, "bytes.slice.value")?.into_struct_value();
         let len = self
             .builder
-            .build_extract_value(value, 2, "bytes.slice.length")
+            .build_extract_value(value, runtime_abi::bytes_triple::LEN, "bytes.slice.length")
             .llvm_ctx("extract bytes slice length")?
             .into_int_value();
         let len64 = self

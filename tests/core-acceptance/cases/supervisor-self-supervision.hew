@@ -1,0 +1,15 @@
+actor Worker {
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+supervisor Loop {
+    child w: Worker;
+    child me: Loop;
+}
+
+fn main() {
+    let _s = spawn Loop;
+    println("ok");
+}

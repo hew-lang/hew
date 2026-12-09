@@ -213,3 +213,38 @@ supervisor App {
         "pool child also starts at 0 (disjoint space)"
     );
 }
+
+#[test]
+fn supervisor_decl_carries_checked_restart_budget_numbers() {
+    let output = lower(
+        r"actor Worker {
+    receive fn ping() {}
+}
+
+supervisor Defaulted {
+    child w: Worker;
+}
+
+supervisor Explicit {
+    intensity: 3 within 2m;
+    child w: Worker;
+}
+
+supervisor WholeMillis {
+    intensity: 4 within 1000ms;
+    child w: Worker;
+}
+",
+    );
+    let defaulted = find_supervisor(&output, "Defaulted");
+    assert_eq!(defaulted.max_restarts, 10);
+    assert_eq!(defaulted.window_secs, 5);
+
+    let explicit = find_supervisor(&output, "Explicit");
+    assert_eq!(explicit.max_restarts, 3);
+    assert_eq!(explicit.window_secs, 120);
+
+    let whole_millis = find_supervisor(&output, "WholeMillis");
+    assert_eq!(whole_millis.max_restarts, 4);
+    assert_eq!(whole_millis.window_secs, 1);
+}

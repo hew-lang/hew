@@ -1,0 +1,19 @@
+trait Shut {
+    fn close(self) -> i64;
+}
+
+#[resource]
+type Conn {
+    fd: i64;
+}
+
+impl Shut for Conn {
+    fn close(self) -> i64 {
+        self.fd
+    }
+}
+
+fn main() {
+    let c = Conn { fd: 3 };
+    println(c.close());
+}

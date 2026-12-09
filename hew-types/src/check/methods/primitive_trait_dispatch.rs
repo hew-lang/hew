@@ -404,7 +404,8 @@ impl Checker {
                 .substitute_type_params_parallel(&subst)
         });
         for (parameter, bound) in sig.bounds.iter() {
-            let Some(receiver_arg) = self.impl_bound_subject(*parameter, &subst) else {
+            let Some(receiver_arg) = self.impl_bound_subject(*parameter, &subst, &sig.bounds)
+            else {
                 continue;
             };
             if !receiver_arg.has_inference_var()

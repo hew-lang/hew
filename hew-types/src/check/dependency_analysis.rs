@@ -709,7 +709,7 @@ fn type_has_infer(ty: &TypeExpr) -> bool {
         TypeExpr::Named { type_args, .. } => type_args
             .as_ref()
             .is_some_and(|arguments| arguments.iter().any(|argument| type_has_infer(&argument.0))),
-        TypeExpr::QualifiedAssocPath(path) => type_has_infer(&path.base.0),
+        TypeExpr::QualifiedAssocPath(path) => path.type_exprs().any(|(ty, _)| type_has_infer(ty)),
         TypeExpr::Fallible { success, error } => {
             type_has_infer(&success.0) || type_has_infer(&error.0)
         }

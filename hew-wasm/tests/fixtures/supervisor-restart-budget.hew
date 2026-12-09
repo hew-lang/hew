@@ -1,0 +1,30 @@
+const V: _ = 1;
+
+actor Worker {
+    receive fn value() -> i64 {
+        V
+    }
+}
+
+supervisor HighBit {
+    intensity: 2147483648 within 2147483648s;
+    child worker: Worker;
+}
+
+supervisor FullWidth {
+    intensity: 4294967295 within 4294967295s;
+    child worker: Worker;
+}
+
+fn restart_worker(worker: Worker) {
+    terminate(worker);
+    restarted(worker);
+    println(worker.value().expect("replacement worker"));
+}
+
+fn main() {
+    let high_bit = spawn HighBit;
+    restart_worker(high_bit.worker);
+    let full_width = spawn FullWidth;
+    restart_worker(full_width.worker);
+}

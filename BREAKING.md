@@ -1,21 +1,469 @@
 # Hew — Breaking Changes
 
-A running log of breaking changes to Hew's compiler internals, runtime ABI,
-and standard library, by release.
+This is the migration guide for Hew releases. Every release from 0.6.2 on has
+a section, newest first; the oldest sections record changes from the 0.6.0
+and 0.5 series. A section lists what can stop an existing program,
+package, build, C embedder or distributed peer from working as it did on the
+previous release, and how to update it. A release with nothing to migrate
+says so.
 
-The native compiler replacement and current language surface target v0.6.0.
-Use the [2026 specification](docs/specs/HEW-SPEC-2026.md) for current source
-syntax and semantics, and the [language guide](docs/hew-language-guide.md)
-for examples. The release-labelled entries below preserve migration history;
-old spellings and ABI layouts in them are not current programming guidance.
+Each section has up to three parts:
 
-## Unit machine outputs in v0.6.2
+- **Source changes:** code that compiled before is refused, or compiles and
+  computes something different.
+- **Behaviour changes:** code compiles as before, but a run, a tool or a
+  report behaves differently in a way a program or script may depend on.
+- **Native, ABI and wire changes:** precompiled objects, C embedders, Rust
+  crates using Hew's libraries, `extern "rt"` declarations and distributed
+  peers.
+
+Two rules apply to every release and are not repeated below. Rebuild
+precompiled Hew objects, native modules and C bindings with the compiler,
+headers and runtime from the same release. Pair `@hew-lang/wasm` and
+`@hew-lang/sandbox-vm` from the same release.
+
+Adding a variant to a public enum is a breaking change: a `match` that named
+every variant is refused until it handles the new one. Those additions are
+listed here.
+
+The [2026 specification](docs/specs/HEW-SPEC-2026.md) and the
+[language guide](docs/hew-language-guide.md) describe the current language.
+Old spellings and layouts quoted below are history, not current guidance.
+
+## Hew 0.12.0
+
+### Source changes
+
+- **Untyped integer arithmetic in a float context computes in floating
+  point.** `let half: f64 = 7 / 2;` is `3.5`, where it was `3.0`. An untyped
+  literal binding that reaches a float context is a float everywhere it is
+  used, so after `let n = 7; let half: f64 = n / 2;` the unannotated
+  `let q = n / 2;` is also `3.5`. To keep integer division, annotate the
+  binding and cast its float uses: `let n: i64 = 7;` and
+  `let half: f64 = (n / 2) as f64;`.
+- **Integer-only operators need a cast in a float context.**
+  `let x: f64 = 1 << 3;` and `~3` in a float context are refused; write
+  `(1 << 3) as f64`.
+- **An `if` with no expected type joins its branches at one type**, as a
+  `match` already did. `if c { small } else { wide }` with an `i32` and an
+  `i64`, or an integer and a float, is refused with "cannot implicitly
+  convert"; add `as` on one side. An untyped literal still takes the other
+  branch's type.
+- **Struct-variant patterns follow the record rule.** A pattern names every
+  field or ends with `..`. On `Moved { to: i64; tint: i64; }`,
+  `.Moved { tint }` is refused; write `.Moved { tint, .. }`. A machine
+  state's pattern still names only the fields the state declares.
+- **There is no one-element tuple.** `(x,)` is refused in a type, value or
+  pattern. It used to read as `x`. Write `x`.
+- **A literal index past a fixed array's end is a compile error.** `a[3]` on
+  `[i64; 3]` is refused where it faulted at run time.
+- **`\xHH` above `\x7F` is refused outside byte strings.** Write the
+  character as `\u{HH}`, or the byte in `b"..."`.
+- **Duplicate parameter names are refused** at the second name:
+  `fn f(a: i64, a: i64)` no longer compiles. Rename one.
+- **`link`, `unlink` and `monitor` refuse a supervisor handle** at compile
+  time. They compiled and faulted when they ran. Link or monitor the child
+  roles you depend on instead.
+- **`CrashKind` gained `WaitCycle` and `TrapKind` gained `ActorWaitCycle`.**
+  A wait cycle between actors now crashes the turn that closes it with this
+  kind, where it reported an ordinary panic. A `match` over `CrashKind` or
+  `TrapKind` that names every variant is refused with
+  `non-exhaustive match: missing WaitCycle`; add the arm, or a `_` arm.
+- **A `var self` method's deferred actions run before the caller sees the
+  receiver.** Writes to `self` in a `defer` now reach the caller, on return
+  and on failure. With
+  `impl Point { fn bump(var self) -> i64 { defer { self.x = self.x + 100; } self.x } }`,
+  two calls of `p.bump()` on `Point { x: 1, y: 2 }` leave `p.x` at `201`,
+  where it stayed `1`. Move a defer that should not reach the caller into
+  the caller.
+- **A temporary ends with the statement that created it.** After
+  `let n = issue(1).id; println(n);` the value from `issue(1)` is released
+  before the `println`, where it lived until the end of the block. A
+  temporary in a block's result, as in `let n = scope { issue(1).id };`, is
+  released when the block ends. Temporaries within one statement are released
+  in reverse order of creation, so `let v = [issue(3).id, issue(4).id];`
+  closes `4` then `3`. An `if` condition, a `while` condition and a `match`
+  guard release their temporaries before the chosen branch runs. To keep a
+  resource until the block ends, bind it: `let t = issue(1); let n = t.id;`.
+- **Matching an actor state field moves it on arms that bind by value.** A
+  `match`, `if let` or `while let` over a state field reads it as it reads a
+  local. `match slot { .Some(c) => take(c), .None => -1 }` now compiles, and
+  an arm that only reads, as in `.Some(c) => c.id`, leaves the field empty
+  and is refused where the turn ends. Put the payload back,
+  `.Some(c) => { let n = c.id; slot = .Some(c); n }`, or test without
+  binding with `.Some(_)`.
+- **An enum that a `match` only tests stays with its owner.** A resource
+  inside `o` in `match o { .Some(_) => println("has"), .None => {} }` is
+  released where `o` ends, not at the end of the `match`. To release it in
+  the `match`, bind the payload and close it in the arm.
+- **A `for` loop over a collection whose elements do not clone holds the
+  collection until the loop ends.** Pushing to, draining or replacing it in
+  the loop body is refused with `E_OWN_CONSUME_BORROWED`. It compiled before
+  and kept walking the old length. Collect new elements in another vector
+  and append them after the loop.
+- **Ownership diagnostic code.** A `var self` method that moves a field out
+  of `self` across a step that can fail reports `E_OWN_RECEIVER_HOLE` at that
+  step, where it reported `E_OWN_PARTIAL_CONSUME`. Update tools that match
+  the code.
+
+### Behaviour changes
+
+- `n as bool` is `true` for every non-zero integer on native targets. It
+  kept only the low byte, so `256 as bool` was `false`.
+- A supervised child's graceful stop has no default limit. The five-second
+  default is gone; set `stop: 5s` on the child to keep it. `stop: none`
+  states no limit explicitly. Unsupervised actors have no stop limit either.
+- Program stop runs in one order on every engine: unsupervised actors in
+  reverse spawn order, then top-level supervisors, latest first. Supervised
+  children stop one at a time in reverse start order, at `stop(sup)`, in a
+  group restart and at program end.
+- `stopped(role)` waits for the role's latest ending incarnation, or the one
+  its latest held request selects. Once a role has ended, it returns at once.
+  Use `monitor` to observe a live replacement's future end.
+- A call queued on a child that crashes, or that another actor terminates,
+  reports `Restarting` when the child will come back, where it reported
+  `Dead`. Await `restarted(role)` and repeat the call.
+- A call from outside a supervision tree that has begun to stop answers
+  `Dead` at once.
+- A `main` parked on work that nothing can wake is reported as a stall and
+  the program exits 1 on the threaded runtime, where it ran until killed.
+- `observe.read` returns `None` for a hot-tier counter while `HEW_OBSERVE`
+  leaves that tier off, and the scrape leaves the counter out, where both
+  reported `0`.
+
+### Native, ABI and wire changes
+
+- `hew_supervisor_native_spawn_new` takes a trailing `const char *name`, the
+  supervisor's declared type name. Rebuild precompiled objects against the
+  0.12.0 runtime.
+- `hew_rc_strong_count` and `hew_rc_weak_count` return `u64`, where they
+  returned `usize`. `extern "rt"` declarations of either must change their
+  result type.
+
+## Hew 0.11.3
+
+### Source changes
+
+- **`ActorError` and `SendError` gained `Restarting`.** Calls and sends to a
+  supervised role return it during a restart, a backoff or a circuit-breaker
+  cooldown. Add the arm to exhaustive matches.
+- **`client.HttpError` and `smtp.SmtpError` gained `Cancelled`.** A request
+  or exchange refused because the program is shutting down returns it. Add
+  the arm to exhaustive matches.
+
+### Behaviour changes
+
+- Returning from `main` no longer starts a five-second drain that abandons
+  accepted work. The program runs until its actors' queued turns, sleeps,
+  one-shot timers and restart backoffs finish, then stops them. Call
+  `shutdown(within: d)` to set a deadline, or set `HEW_SHUTDOWN_WITHIN` for
+  signal-requested shutdowns.
+- An actor with only an `#[every]` handler no longer keeps a program alive.
+- A completed Ctrl-C shutdown ends by SIGINT (shell status 130), and SIGTERM
+  exits with the program's final status. Status 124 and the `hew run` signal
+  grace period are gone; update scripts that expect them. A signal-requested
+  shutdown with work left prints a notice, and a second Ctrl-C ends the
+  program at once. A closed standard output ends the program by SIGPIPE.
+- Crash reports, `std.observe` labels, traces and `hew-observe` name an actor
+  by its spawn order, such as `Worker#7` or `actor="7"`. The mailbox-loss
+  series drop the `spawn_serial` label; select on `actor` instead.
+
+### Native, ABI and wire changes
+
+- C embedders replace `hew_shutdown_initiate(drain_timeout_ms)` with
+  `hew_shutdown_request(within_ns, code, has_code)`. The deadline is in
+  nanoseconds: `hew_shutdown_request(25000000000LL, 0, false)` asks for 25
+  seconds and no exit status. Pass `(-1, 0, false)` for no deadline.
+- These runtime symbols are no longer available to `extern "rt"`
+  declarations: `hew_arena_*`, `hew_cidr_*`, `hew_ip_*`, `hew_uuid_parse`,
+  `hew_http_request_body_string`, `hew_http_request_hew`,
+  `hew_http_respond_bridge`, `hew_http_respond_json`, `hew_http_respond_text`,
+  `hew_http_server_recv`, `hew_quic_stream_recv`, `hew_quic_stream_send`,
+  `hew_smtp_connect`, `hew_smtp_connect_tls`, `hew_smtp_send`,
+  `hew_smtp_send_html`, `hew_smtp_send_html_once`, `hew_smtp_send_once`,
+  `hew_stream_pipe`, `hew_ws_connect` and `hew_ws_recv_next`. Use the
+  standard-library modules that wrap them.
+
+## Hew 0.11.2
+
+### Source changes
+
+- **`std.cache.Cache` fields are module-private.** Replace direct field reads
+  and writes with `capacity()`, `ttl()` and `set_limits(capacity, ttl)`.
+
+### Behaviour changes
+
+- `CacheError` display messages start with `cache:`.
+- Top-level `hew compile` and `hew playground verify` are removed. Use
+  `hew build` to produce an executable, `hew tool compile` (same arguments)
+  in place of `hew compile`, and `hew tool playground-verify` in place of
+  `hew playground verify`.
+
+## Hew 0.11.1
+
+### Source changes
+
+- **Inherent methods and associated functions follow module visibility.** A
+  plain `fn` in an `impl` is visible only in its module. Mark methods called
+  from other modules of the same package `package fn`, and methods called
+  from other packages `pub fn`.
+- **`std.io.WatchError` gained `System(string)`** for operating-system
+  failures. Add the arm to exhaustive matches.
+- **`std.time.datetime` patterns use the Rust `time` crate's strftime
+  dialect.** Use `%z` for an offset such as `+0000`. Replace patterns that
+  used `%f`, `%.f`, `%.9f` or `%:z` with `datetime.to_iso8601` and
+  `datetime.parse_iso8601`.
+- **YAML flow collections need a space after an explicit key marker:**
+  `{? [north, west]: corner}`.
+
+### Behaviour changes
+
+- `hew run` ends the way its program ends. A program stopped by a signal ends
+  `hew run` by the same signal, where `hew run` printed a failure and exited 1.
+  The program is named after its source file in `argv[0]`, not `hew_run_bin`.
+- `hew run`, `hew debug` and `hew eval` build in a fresh owner-only directory
+  under `$TMPDIR` and remove it when the program ends. `$TMPDIR/hew-run-v2`
+  is no longer used and can be deleted.
+
+### Native, ABI and wire changes
+
+- Building Hew from source needs LLVM 23 development libraries. Set
+  `LLVM_SYS_231_PREFIX` in place of `LLVM_SYS_221_PREFIX`.
+- Rust callers of `hew_pkg::happy_eyeballs::HappyEyeballsConnector` or
+  `HewTcpTransport` use `hew_pkg::client::RegistryClient` for registry
+  operations. Rust callers of `hew_codec::yaml_value::parse` name the result
+  `hew_codec::yaml_value::Value`.
+
+## Hew 0.11.0
+
+### Source changes
+
+- **`ActorError.Trapped` carries a `CrashInfo`.** Replace a `.Trapped` arm
+  with `.Trapped(info)`, or `.Trapped(_)` when the details are not needed.
+- **`CrashInfo` gained `trap`, `site` and `trace`.** Code that constructs a
+  `CrashInfo` supplies them; `None` is valid for each. Code that only reads
+  `kind` and `message` is unchanged.
+
+### Behaviour changes
+
+- String interpolation and ordinary string growth can keep extra capacity, so
+  an actor with `#[max_heap(...)]` can reach its limit sooner. Raise the
+  budget if a bounded actor now fails with `HeapExceeded`.
+
+### Native, ABI and wire changes
+
+- Distributed nodes use wire protocol 13 and refuse 0.10's version 12.
+  Upgrade communicating nodes together.
+- `hew_crash_log_last` and `hew_crash_log_push` are no longer available to
+  `extern "rt"` declarations. Read crash details from `CrashInfo` and
+  `failure.backtrace(info)`.
+
+## Hew 0.10.0
+
+### Source changes
+
+- **`CrashKind` gained `StackOverflow`.** Native stack exhaustion now crashes
+  the actor through supervision with this kind. Add the arm to exhaustive
+  matches.
+- **A package's `main` must be inside the package.** A `[package] main` that
+  names `../other/app.hew` or an absolute path is refused with
+  `E_INVALID_MAIN`.
+
+### Behaviour changes
+
+- A supervisor without `backoff` restarts a crashed child at once, every
+  time. 0.9 restarted the first crash at once and delayed later crashes,
+  from 200 ms doubling up to 30 seconds. Declare
+  `backoff: restart.exponential(initial: 200ms, maximum: 30s);` on the
+  supervisor to keep a delay.
+- `#[max_heap(...)]` limits every managed value an actor retains: state,
+  collections, message payloads and suspended work. It applied only to a
+  scratch arena before. Choose a budget for the values the actor actually
+  keeps, and test its supervision.
+- Codecs refuse input they accepted before. The typed JSON decoder refuses
+  numbers outside the `f64` range, such as `1e400`. JSON, MessagePack and
+  typed wire decoding share a nesting limit of 127. YAML refuses documents
+  whose aliases expand past about a million nodes, in place of the old
+  200-anchor and 1,024-alias limits. XML refuses element and attribute names
+  XML does not allow, and reads literal CRLF and CR in text as LF.
+
+### Native, ABI and wire changes
+
+- These runtime symbols are no longer available to `extern "rt"`
+  declarations: the `hew_json_*`, `hew_yaml_*` and `hew_toml_*` value
+  builders and accessors, `hew_rng_new`, `hew_rng_next_f64`,
+  `hew_rng_next_u64`, `hew_rng_range`, `hew_rng_shuffle_i64`,
+  `hew_stream_chunks` and `hew_stream_lines`. Use `std.encoding.json`,
+  `std.encoding.yaml`, `std.encoding.toml`, `std.random` and `std.stream`.
+
+## Hew 0.9.3
+
+No breaking changes.
+
+## Hew 0.9.2
+
+No breaking changes.
+
+## Hew 0.9.1
+
+No breaking changes.
+
+## Hew 0.9.0
+
+The [0.9 migration guide](docs/migrations/v0.9.0.md) has examples for each
+change.
+
+### Source changes
+
+- **Standard-library modules moved:** `std.misc.log` to `std.log`,
+  `std.misc.uuid` to `std.uuid`, `std.crypto.crypto` to `std.crypto.hash`,
+  `std.net.http` to `std.net.http.server`, `std.net.http.http_client` to
+  `std.net.http.client`, and `std.net.http.http_async_client` and
+  `http_async_server` to `std.net.http.codec`.
+- **Checked I/O and networking:** `io.read_line`, `io.read_all`, `io.write`
+  and `io.write_err` return `io.IoError`. HTTP client operations return
+  `client.HttpError`; server operations return `net.NetError`, and
+  `Request.respond*` consume the request. The HTTP codec's parse functions
+  return `Result<Option<_>, _>`. TLS reads, writes and close are methods on
+  the stream. Public `last_error` queries are removed from the crypto, JWT,
+  HTTP, QUIC, SMTP, TLS and WebSocket modules; read the returned error.
+- **Checked parsing:** `cron.parse` and `Expr.next` return errors (in place
+  of `try_parse` and `try_next`), `regex.new` returns a checked pattern,
+  `Pattern.matches` is `Pattern.is_match`, `template.render_try` is
+  `template.render_template`, and `fs.size` returns an I/O error.
+- **Helpers consolidated:** string conversion, padding and repetition are
+  string methods; the typed `vec.*_i32`, `_i64`, `_f64` and `_str` helpers
+  are generic `vec.index_of`, `first`, `last`, `min` and `max`;
+  `iter.sum_f64` and `iter.product_f64` are `iter.sum` and `iter.product`.
+  `random.crypto_bytes` is removed; use `hash.random_bytes`, which returns
+  an error in place of panicking.
+- **Error enums changed:** `CryptoError` and `JwtError` lose their `None`
+  variant. `NetError` gained `Protocol`, `UrlError` gained `Invalid` and
+  `semver.VersionError` gained `ComponentOutOfRange`.
+- **Pipelines:** the fixed-`i64` pipeline types and `pipeline.from` and
+  `pipeline.run` are replaced by `pipeline.prefetch` and `pipeline.map`.
+  Callbacks that take ownership of their input declare `consume`.
+- **Bindings and ranges:** `for` and `select` bindings must be irrefutable;
+  match a variant inside the body. A range's `start` and `end` are
+  read-only.
+- **Lifecycle names:** `supervisor_stop` is `stop`, `closed(actor)` is
+  `stopped(actor)`, and `supervisor_child` is replaced by the declared role
+  fields.
+
+### Native, ABI and wire changes
+
+- Diagnostic JSON carries guidance in `help`, and related notes carry their
+  own `file` and `span`.
+- `hew_io_write` and `hew_io_write_err` return an `i32` status.
+
+## Hew 0.8.0
+
+The [0.8 migration guide](docs/migrations/v0.8.0.md) has examples for each
+change.
+
+### Source changes
+
+- **`capture(var ...)` is removed.** Write the closure without it; writes in
+  the body infer a private mutable capture.
+- **Machine `step(event)` returns a typed result.** Handle it with `match`,
+  `?` or `expect`. `step_with_limit(event, n)` is
+  `step(event, limit: n)`.
+- **Timeouts take durations.** Replace unitless integer timeouts with units:
+  a millisecond `5000` is `5s`.
+- **Confined code takes its services as arguments.** Acquire ambient
+  resources outside the confined boundary and pass them in.
+
+## Hew 0.7.1
+
+No breaking changes.
+
+## Hew 0.7.0
+
+No breaking changes.
+
+## Hew 0.6.6
+
+### Behaviour changes
+
+- `into_iter()` on a cloneable actor field iterates an independent copy and
+  leaves the field as it was. To drain the field, move it into a local,
+  replace the field with an empty vector, then iterate the local.
+- Scope recovery and `CrashInfo.message` return the application's fault
+  text: `panic("boom")` recovers `"boom"`.
+
+### Native, ABI and wire changes
+
+- `hew_vec_take_all` is no longer available to `extern "rt"` declarations.
+
+## Hew 0.6.5
+
+No breaking changes.
+
+## Hew 0.6.4
+
+### Source changes
+
+- **Nodes join a cluster through an admission authority.**
+  `NodeConfig.peers` is replaced by `NodeConfig.cluster`. Create one
+  authority, enrol each node's transport credential with `hew node admit`,
+  and configure the enrolment through `NodeConfig.cluster` or
+  `HEW_NODE_CLUSTER`. `Node.allow_peer` is removed.
+- **`Node.peer` takes a `NodeId`**, obtained from discovery, in place of a
+  credential string.
+- **Machine step reports carry `rules: Vec<i64>`** in place of `rule`.
+  Parallel and internal transitions can select more than one rule. A machine
+  whose generated types cross a serialization or actor wire boundary is
+  declared `#[wire]`.
+
+### Native, ABI and wire changes
+
+- Distributed nodes use wire protocol 12. Upgrade communicating nodes
+  together.
+
+## Hew 0.6.3
+
+### Source changes
+
+- **Type methods are declared in `impl` blocks.** A method written inside a
+  `type` body is refused with a diagnostic that shows the `impl` spelling.
+- **`std.time.datetime` and `std.time.cron` use `timestamp` values** in place
+  of integer epoch milliseconds and seconds. Get the current wall time with
+  `timestamp.now()` and convert stored integers with
+  `timestamp.from_unix_millis(ms)` or `timestamp.from_unix_secs(s)`.
+  `datetime.now_ms`, `now_secs` and `now_nanos` are removed; use
+  `timestamp.now()` for wall time and `instant.now()` for elapsed time.
+  Calendar reads such as `datetime.year` return `DateTimeError` for values
+  outside the calendar range.
+- **Error enums changed:** `ActorError` and `SendError` gained
+  `MessageTooLarge`, returned when a remote request or reply exceeds the
+  route's limit. `DateTimeError` gained `Range`. `CronError.InvalidEpoch` is
+  replaced by `CronError.CalendarRange`.
+
+### Native, ABI and wire changes
+
+- Distributed nodes use wire protocol 10. Upgrade communicating nodes
+  together.
+- The `hew_cron_*` and `hew_datetime_*` runtime symbols and
+  `hew_node_api_register_by_pid_string` are no longer available to
+  `extern "rt"` declarations.
+
+## Hew 0.6.2
+
+The [0.6.2 migration guide](docs/migrations/v0.6.2.md) covers the actor,
+string, sorting, native SDK and tool interfaces that changed.
+
+### Unit machine outputs
 
 A machine output without fields is emitted by its name alone: `emit Ready;`.
 `emit Ready {}` is refused with `E_EMPTY_KEY_BRACES`; run `hew fmt --migrate`
 to rewrite it.
 
-## Keyed construction in v0.6.0
+## Hew 0.6.0
+
+The [0.6.0 migration guide](docs/migrations/v0.6.0.md) has the full list.
+The entries below record changes made during the 0.6.0 release candidates.
+
+### Keyed construction
 
 `spawn`, supervisor children and machine transition heads take their keys in
 braces: `spawn Counter { count: 0 }`, `child w: Worker { id: 1 };`,
@@ -24,25 +472,7 @@ spellings are refused with a fix-it; run `hew fmt --migrate` to rewrite them.
 An unknown or repeated spawn key is a checker error at the key, and a
 supervisor may declare several header parameters.
 
-## Errors in v0.6.0-rc5
-
-The `std.concurrency` module is gone; import `std.concurrency.lifecycle` for
-`LifecycleError` and the lifecycle operations. `ActorError.Timeout` is
-`ActorError.TimedOut`. `link` and `monitor` refuse only when there is no
-current actor: `LinkError` has the one variant `NoContext`. A dead, retired or
-unreachable target is not an error; a monitor receives its `DOWN` at once and
-a link receives the target's exit (or fires its `PartitionPolicy`) at once.
-
-## Declaration separators in v0.6.0-rc4
-
-Bodyless members inside types, enums, actors, machines and supervisors end
-with `;`. A member with its own `{ }` body ends at `}`. Commas separate values
-and list elements. Actor state fields use `let` or `var`; bare fields are
-retired. Run `hew fmt --migrate` across a project before checking or building
-it. The command rewrites punctuation before checker-backed migrations, so
-imports using the old spelling can migrate together.
-
-## Declaration identity in v0.6.0
+### Declaration identity
 
 Calls now follow the declaration selected by lexical scope and trait dispatch.
 A local closure shadows a same-named function, and user functions named `len`,
@@ -56,7 +486,7 @@ ordinary traits. They do not inherit the predicates' capabilities. Protected
 prelude declarations remain protected. There is no implicit `Drop` trait;
 resource cleanup uses `#[resource]` and its checked `close` method.
 
-## Named arguments bind by name in v0.6.0
+### Named arguments bind by name
 
 - A named argument binds to the parameter it names. Earlier builds bound
   named arguments by position, so `sub(b: 3, a: 10)` passed `3` as `a`; such
@@ -68,9 +498,25 @@ resource cleanup uses `#[resource]` and its checked `close` method.
 - `std.log` functions no longer accept extra named arguments
   (`log.info("x", user: 3)`), which failed to compile before this change.
 
----
+### Errors (0.6.0-rc5)
 
-## Distributed identity and remote PIDs in v0.6.0-rc1
+The `std.concurrency` module is gone; import `std.concurrency.lifecycle` for
+`LifecycleError` and the lifecycle operations. `ActorError.Timeout` is
+`ActorError.TimedOut`. `link` and `monitor` refuse only when there is no
+current actor: `LinkError` has the one variant `NoContext`. A dead, retired or
+unreachable target is not an error; a monitor receives its `DOWN` at once and
+a link receives the target's exit (or fires its `PartitionPolicy`) at once.
+
+### Declaration separators (0.6.0-rc4)
+
+Bodyless members inside types, enums, actors, machines and supervisors end
+with `;`. A member with its own `{ }` body ends at `}`. Commas separate values
+and list elements. Actor state fields use `let` or `var`; bare fields are
+retired. Run `hew fmt --migrate` across a project before checking or building
+it. The command rewrites punctuation before checker-backed migrations, so
+imports using the old spelling can migrate together.
+
+### Distributed identity and remote PIDs (0.6.0-rc1)
 
 - Node identity is derived from the stable authenticated Noise key or TLS SPKI.
   Operators persist keys with `Node::load_keys` and exchange
@@ -92,11 +538,10 @@ resource cleanup uses `#[resource]` and its checked `close` method.
   are native-only and are rejected for wasm32 targets.
 
 See [`docs/specs/HEW-DIST-SPEC.md`](docs/specs/HEW-DIST-SPEC.md) for the
-normative protocol.
+normative protocol. `Node.load_keys` and `Node.allow_peer` have since been
+replaced by `NodeConfig` fields and cluster admission; see Hew 0.6.4.
 
----
-
-## `HewChildSpec` layout change in v0.6.0-rc1
+### `HewChildSpec` layout change (0.6.0-rc1)
 
 `HewChildSpec` is a public `#[repr(C)]` struct that C and ahead-of-time
 embedders construct directly. It has **grown by one trailing field**, so its
@@ -149,17 +594,7 @@ Hew source needs no migration: `hew_supervisor_add_child_spec` is no longer
 user-declarable and the compiler emits the spec literal, whose codegen mirror
 (`hew_child_spec_struct_type`) appends the matching slot.
 
----
-
-## Public API and language surface
-
-Public language semantics, standard-library APIs, and wire-protocol surfaces
-follow their normal deprecation and stability policy. See `CHANGELOG.md` for
-user-visible changes.
-
----
-
-## Removed in v0.5
+## Hew 0.5
 
 ### `std::collections::hashset` module
 

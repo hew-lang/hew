@@ -201,7 +201,11 @@ impl LocalNonFunctionRoles<'_> {
                 }
                 self.annotation(&return_type.0);
             }
-            TypeExpr::QualifiedAssocPath(path) => self.annotation(&path.base.0),
+            TypeExpr::QualifiedAssocPath(path) => {
+                for (ty, _) in path.type_exprs() {
+                    self.annotation(ty);
+                }
+            }
             TypeExpr::TraitObject(_) | TypeExpr::Infer => {}
         }
     }

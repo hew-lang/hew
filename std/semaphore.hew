@@ -87,7 +87,7 @@ impl SemaphoreMethods for Semaphore {
     /// Try to acquire a permit without blocking.
     fn try_acquire(self) -> bool {
         unsafe {
-            hew_semaphore_try_acquire(self.handle)
+            hew_semaphore_try_acquire(self.handle) != 0
         }
     }
     /// Try to acquire a permit, waiting up to `timeout`.
@@ -95,7 +95,7 @@ impl SemaphoreMethods for Semaphore {
         let timeout_ms = timeout.millis_ceil();
         let wait_ms = if timeout_ms < 0 { 0 } else { timeout_ms };
         unsafe {
-            hew_semaphore_acquire_timeout(self.handle, wait_ms as i64)
+            hew_semaphore_acquire_timeout(self.handle, wait_ms as i64) != 0
         } // INTERNAL-ABI: C ABI takes i64 timeout
     }
     /// Release a previously acquired permit.
@@ -177,8 +177,8 @@ extern "C" {
     fn hew_semaphore_clone(sem: SemaphoreHandle) -> SemaphoreHandle;
     fn hew_semaphore_acquire(sem: SemaphoreHandle);
     #[runtime_capability(resource_operation)]
-    fn hew_semaphore_try_acquire(sem: SemaphoreHandle) -> bool;
-    fn hew_semaphore_acquire_timeout(sem: SemaphoreHandle, timeout_ms: i64) -> bool;
+    fn hew_semaphore_try_acquire(sem: SemaphoreHandle) -> i32;
+    fn hew_semaphore_acquire_timeout(sem: SemaphoreHandle, timeout_ms: i64) -> i32;
     #[runtime_capability(resource_operation)]
     fn hew_semaphore_release(sem: SemaphoreHandle);
     #[runtime_capability(resource_operation)]

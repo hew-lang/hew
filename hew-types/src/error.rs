@@ -122,7 +122,7 @@ impl DiagChannel {
 pub type TypeErrorNote = (Span, String, Option<String>);
 
 /// A type error with location, message, and diagnostic hints.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeError {
     /// Exact fix alternatives produced with the diagnostic.
     pub fixes: Vec<hew_parser::diagnostic::DiagnosticFix>,
@@ -700,11 +700,19 @@ pub enum SupervisorErrorKind {
     /// `E_SUPERVISOR_POOL_COUNT_NON_POSITIVE`: a pool child's compile-time
     /// `count:` is zero or negative.
     PoolCountNonPositive,
-    /// `E_SUPERVISOR_INTENSITY_RESTARTS`: a negative `intensity:` restart budget.
+    /// `E_SUPERVISOR_INTENSITY_RESTARTS`: a negative or out-of-range
+    /// `intensity:` restart budget.
     IntensityRestarts,
-    /// `E_SUPERVISOR_INTENSITY_WINDOW`: the `intensity:` window is zero-length or
-    /// not a valid duration literal.
+    /// `E_SUPERVISOR_INTENSITY_WINDOW`: the `intensity:` window is not a
+    /// positive whole number of seconds or exceeds the `u32` seconds range.
     IntensityWindow,
+    /// `E_SUPERVISOR_SELF_SUPERVISION`: a supervisor declares itself as a child.
+    SelfSupervision,
+    /// `E_SUPERVISOR_CYCLE`: the supervisor child graph contains a cycle.
+    SupervisionCycle,
+    /// `E_SUPERVISOR_POOL_OF_SUPERVISORS`: a `pool` child names a supervisor
+    /// rather than an actor.
+    PoolOfSupervisors,
     /// A restart delay configuration must use the ordinary stdlib policy value.
     BackoffType,
     /// A `restart: temporary` child declares `backoff:`, which it never uses.
@@ -741,6 +749,9 @@ impl SupervisorErrorKind {
             Self::PoolCountNonPositive => "SupervisorPoolCountNonPositive",
             Self::IntensityRestarts => "SupervisorIntensityRestarts",
             Self::IntensityWindow => "SupervisorIntensityWindow",
+            Self::SelfSupervision => "SupervisorSelfSupervision",
+            Self::SupervisionCycle => "SupervisorCycle",
+            Self::PoolOfSupervisors => "SupervisorPoolOfSupervisors",
             Self::BackoffType => "SupervisorBackoffType",
             Self::TemporaryBackoff => "SupervisorTemporaryBackoff",
             Self::DuplicateChild => "SupervisorDuplicateChild",
@@ -968,6 +979,15 @@ pub enum TypeErrorKind {
     /// receiver instead of consuming it (D442). A borrowing `close` runs the
     /// implicit scope-exit release a second time when called explicitly.
     ResourceCloseMustConsume,
+    /// A `#[resource]` type declares no inherent `close` method.
+    ResourceMissingClose,
+    /// A `#[resource]` type's inherent `close` method returns a non-unit type.
+    ResourceCloseMustReturnUnit,
+    /// A generic `#[opaque]` type carries `#[resource]` or `#[linear]`, which
+    /// has no per-instance release ABI.
+    ResourceGenericUnsupported,
+    /// A `#[linear]` type declares no inherent `consume self` method.
+    LinearNoConsumingMethods,
     /// A `#[resource]`/`#[linear]` value parameter of an `extern` fn or a
     /// bodyless trait method signature does not say `consume`.
     BoundaryResourceMustConsume,
@@ -1656,6 +1676,10 @@ impl TypeErrorKind {
             Self::OwnMutateBorrowed => "E_OWN_MUTATE_BORROWED",
             Self::OwnPartialConsume => "E_OWN_PARTIAL_CONSUME",
             Self::ResourceCloseMustConsume => "E_RESOURCE_CLOSE_MUST_CONSUME",
+            Self::ResourceMissingClose => "E_RESOURCE_MISSING_CLOSE",
+            Self::ResourceCloseMustReturnUnit => "E_RESOURCE_CLOSE_MUST_RETURN_UNIT",
+            Self::ResourceGenericUnsupported => "E_RESOURCE_GENERIC_UNSUPPORTED",
+            Self::LinearNoConsumingMethods => "E_LINEAR_NO_CONSUMING_METHODS",
             Self::BoundaryResourceMustConsume => "E_BOUNDARY_RESOURCE_MUST_CONSUME",
             Self::YieldOutsideGenerator => "YieldOutsideGenerator",
             Self::GenReturnSpelling => "E_GEN_RETURN_SPELLING",
@@ -2103,6 +2127,26 @@ mod tests {
             (TypeErrorKind::PathMemberNotFound, "E_PATH_MEMBER_NOT_FOUND"),
             (TypeErrorKind::AssocItemAmbiguous, "E_ASSOC_ITEM_AMBIGUOUS"),
             (TypeErrorKind::PathKindMismatch, "E_PATH_KIND_MISMATCH"),
+            (
+                TypeErrorKind::ResourceCloseMustConsume,
+                "E_RESOURCE_CLOSE_MUST_CONSUME",
+            ),
+            (
+                TypeErrorKind::ResourceMissingClose,
+                "E_RESOURCE_MISSING_CLOSE",
+            ),
+            (
+                TypeErrorKind::ResourceCloseMustReturnUnit,
+                "E_RESOURCE_CLOSE_MUST_RETURN_UNIT",
+            ),
+            (
+                TypeErrorKind::ResourceGenericUnsupported,
+                "E_RESOURCE_GENERIC_UNSUPPORTED",
+            ),
+            (
+                TypeErrorKind::LinearNoConsumingMethods,
+                "E_LINEAR_NO_CONSUMING_METHODS",
+            ),
         ];
 
         for (kind, expected) in cases {
@@ -2124,11 +2168,16 @@ mod tests {
         use std::collections::HashSet;
 
         const ALL: &[SupervisorErrorKind] = &[
+            SupervisorErrorKind::UnknownChildActor,
+            SupervisorErrorKind::ChildNotSupervisable,
             SupervisorErrorKind::PoolCountMissing,
             SupervisorErrorKind::PoolCountType,
             SupervisorErrorKind::PoolCountNonPositive,
             SupervisorErrorKind::IntensityRestarts,
             SupervisorErrorKind::IntensityWindow,
+            SupervisorErrorKind::SelfSupervision,
+            SupervisorErrorKind::SupervisionCycle,
+            SupervisorErrorKind::PoolOfSupervisors,
             SupervisorErrorKind::BackoffType,
             SupervisorErrorKind::TemporaryBackoff,
             SupervisorErrorKind::DuplicateChild,

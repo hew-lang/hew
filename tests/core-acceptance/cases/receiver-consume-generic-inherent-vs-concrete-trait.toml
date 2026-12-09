@@ -1,0 +1,10 @@
+[[case]]
+id = "receiver-consume-generic-inherent-vs-concrete-trait"
+suites = ["acceptance"]
+intent = "A concrete consuming trait impl on `Box<string>` does not cause a generic borrowing inherent impl on `Box<T>` to consume its receiver."
+source = "cases/receiver-consume-generic-inherent-vs-concrete-trait.hew"
+timeout_seconds = 15
+
+[case.expected]
+exit = 0
+stdout = "7\n7\n"

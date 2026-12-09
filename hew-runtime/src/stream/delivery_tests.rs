@@ -142,6 +142,26 @@ fn a_plain_pipe_finishes_immediately() {
     }
 }
 
+/// A delivery can settle before the reader closes and wakes parked senders.
+#[test]
+fn a_reader_can_wake_parked_senders_after_delivery_settles() {
+    let _runtime = crate::runtime_test_guard();
+    let (sink, mut reader) = crate::stream::library::content_sink(1);
+    let receipt = reader.take_receipt().expect("the delivery receipt");
+    poll_send(sink, 1, &[1], || {});
+    poll_send(sink, 2, &[0, 2], || {
+        drop(receipt);
+        assert!(
+            crate::shutdown::host_can_wake(),
+            "the reader can still close the sink and wake its sender"
+        );
+        drop(reader);
+    });
+    assert!(!crate::shutdown::host_can_wake());
+    // SAFETY: every operation on the sink has been released.
+    unsafe { crate::stream::hew_sink_close(sink) };
+}
+
 /// Finishing a library's sink waits until the library is done with its content.
 #[test]
 fn a_finish_waits_for_the_library() {

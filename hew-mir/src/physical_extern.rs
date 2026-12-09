@@ -55,6 +55,17 @@ impl PhysicalTarget {
         let layout = self.layout(result).ok_or_else(|| {
             PhysicalError::new(format!("C result has no target layout: {result:?}"))
         })?;
+        self.c_result_layout_abi(layout)
+    }
+
+    /// Classify a result described by a C record, including runtime exports.
+    ///
+    /// # Errors
+    /// Refuses aggregate results whose target ABI is not implemented.
+    pub fn c_result_layout_abi(
+        &self,
+        layout: &PhysicalLayout,
+    ) -> Result<PhysicalExternResultAbi, PhysicalError> {
         if !matches!(
             layout.repr,
             PhysicalRepr::Struct(_) | PhysicalRepr::Array { .. }

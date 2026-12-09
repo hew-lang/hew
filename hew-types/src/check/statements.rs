@@ -317,7 +317,20 @@ impl Checker {
             .map(|call| &call.signature);
         let is_identity = rewrite_identity
             || dyn_signature.is_some_and(|signature| signature.returns_receiver_identity);
-        let consumes = self.method_call_consumes_receiver.contains(&key)
+        let rewrite_consumes = matches!(
+            self.method_call_rewrites.get(&key),
+            Some(
+                MethodCallRewrite::RewriteToFunction {
+                    consumes_receiver: true,
+                    ..
+                } | MethodCallRewrite::StaticTraitDispatch {
+                    consumes_receiver: true,
+                    ..
+                }
+            )
+        );
+        let consumes = rewrite_consumes
+            || self.method_call_discharges_receiver.contains(&key)
             || dyn_signature.is_some_and(|signature| signature.consumes_receiver);
         if consumes && !is_identity {
             return None;

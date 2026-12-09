@@ -1,0 +1,126 @@
+type Key {
+    id: i64;
+    fault: i64;
+}
+
+impl Hash for Key {
+    fn hash(self) -> i64 {
+        if self.fault == 1 {
+            panic("hash failed");
+        }
+        // Four home slots force collisions, including wraparound from the last slot.
+        (self.id % 4) - 1
+    }
+}
+
+impl Eq for Key {
+    fn eq(self, other: Key) -> bool {
+        if other.fault == 2 {
+            panic("eq failed");
+        }
+        self.id == other.id
+    }
+}
+
+fn key(id: i64) -> Key {
+    Key { id: id, fault: 0 }
+}
+
+fn order(map: HashMap<Key, i64>) -> i64 {
+    var digest: i64 = 0;
+    for item in map.keys() {
+        digest = (digest * 31 + item.id) % 65521;
+    }
+    digest
+}
+
+fn rollback() {
+    let map: HashMap<Key, i64> = HashMap.new();
+    var change = |id: i64, fault: i64| -> i64 {
+        if id >= 0 {
+            map.insert(Key { id: id, fault: fault }, id);
+        }
+        order(map)
+    };
+    for id in 0..11 {
+        let _ = change(id, 0);
+    }
+    let before = change(-1, 0);
+    // Both failures happen during the insertion that would first grow the table.
+    for fault in [1, 2] {
+        let result = scope {
+            change(15, fault)
+        } handle failure {
+            println(f"callback {fault} failed");
+            -1
+        };
+        assert(result == -1);
+        assert(change(-1, 0) == before);
+    }
+    assert(change(15, 0) != before);
+    println("resize committed");
+}
+
+fn history(seed: i64) {
+    var map: HashMap<Key, i64> = HashMap.new();
+    var set: HashSet<Key> = HashSet.new();
+    var model: Vec<i64> = [];
+    for id in 0..40 {
+        map.insert(key(id), id);
+        set.insert(key(id));
+        model.push(id);
+    }
+    var state = seed;
+    var digest = order(map);
+    for step in 0..160 {
+        state = (state * 109 + 1021) % 65521;
+        let id = state % 40;
+        let present = model[id] >= 0;
+        match (state / 40) % 4 {
+            0 => {
+                assert(set.remove(key(id)) == present);
+                let removed = map.remove(key(id));
+                assert(removed.is_some() == present);
+                if present {
+                    assert(removed.expect("removed value") == model[id]);
+                }
+                model[id] = -1;
+            }
+            1 | 2 => {
+                map.insert(key(id), step);
+                assert(set.insert(key(id)) == !present);
+                model[id] = step;
+            }
+            _ => {
+                assert(set.contains(key(id)) == present);
+                let found = map.get(key(id));
+                assert(found.is_some() == present);
+                if present {
+                    assert(found.expect("stored value") == model[id]);
+                }
+            }
+        }
+        assert(map.len() == set.len());
+        if step % 8 == 7 {
+            digest = (digest * 31 + order(map)) % 65521;
+            for item in set.to_vec() {
+                assert(model[item.id] >= 0);
+                digest = (digest * 31 + item.id) % 65521;
+            }
+        }
+    }
+    println(f"{seed}: {digest}");
+}
+
+fn main() {
+    var oracle: HashMap<i64, i64> = HashMap.new();
+    for key in [20, 3, 11, 7] {
+        oracle.insert(key, key);
+    }
+    let keys = oracle.keys();
+    println(f"{keys[0]} {keys[1]} {keys[2]} {keys[3]}");
+    rollback();
+    for seed in [1, 7, 42, 111] {
+        history(seed);
+    }
+}

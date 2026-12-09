@@ -168,7 +168,17 @@ export interface SandboxTrace {
 }
 
 export interface CompiledRegex {
+  isValid(): boolean;
+  cloneHandle(): CompiledRegex;
   isMatch(text: string): boolean;
+  find(text: string): string | undefined;
+  findAll(text: string): string[];
+  capture(text: string, group: bigint): string | undefined;
+  captureNamed(text: string, group: string): string | undefined;
+  captures(text: string): string[];
+  findAllSubmatch(text: string): string[];
+  captureWidth(): number;
+  replace(text: string, replacement: string): string;
   captureSpans(text: string): BigInt64Array;
   free(): void;
 }
@@ -187,7 +197,7 @@ export interface RunOptions {
   /** Supplied process arguments including argv[0]. Defaults to ["main.hew"]. */
   argv?: readonly string[];
   codecBridge?: (request: string) => string;
-  regexBridge?: (pattern: string) => CompiledRegex;
+  regexBridge?: (pattern: string, allowInvalid?: boolean) => CompiledRegex;
   calendarBridge?: (request: string) => string;
   unicodeBridge?: UnicodeBridge;
   cryptoBridge?: (request: string) => string;

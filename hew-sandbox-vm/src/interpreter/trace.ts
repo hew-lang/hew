@@ -194,6 +194,13 @@ export class TraceBuilder {
     failure: RuntimeFailure,
   ): void {
     this.status = status;
+    this.recordFailure(failure, eventType);
+  }
+
+  recordFailure(
+    failure: RuntimeFailure,
+    eventType: "runtime.failure" | "budget.exhausted" = "runtime.failure",
+  ): void {
     this.runtimeFailures.push(failure);
     this.push({
       type: eventType,
@@ -260,6 +267,11 @@ export class TraceBuilder {
       },
     };
   }
+}
+
+/** Native D440 keeps named process statuses and reports unrecovered faults as 1. */
+export function processExitCode(trace: SandboxTrace): number {
+  return trace.final_state.exit_code ?? 1;
 }
 
 export function runtimeFailure(

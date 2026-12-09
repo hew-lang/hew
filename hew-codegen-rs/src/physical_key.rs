@@ -1,6 +1,7 @@
 //! Selected value callbacks execute the exact physical capability selections. They borrow
 //! value slots and publish a result only after every selected operation succeeds.
 
+use hew_cabi::hash_policy::{FNV_OFFSET, FNV_PRIME};
 use hew_mir::physical::{PhysicalRuntimeCarrier, PhysicalValueCapability, PhysicalValueMethod};
 use hew_types::ValueCapability;
 use inkwell::types::IntType;
@@ -9,9 +10,6 @@ use super::collection_callbacks::{CollectionCallbacks, CollectionProbe};
 use super::*;
 
 pub(super) type CallbackTable<'ctx> = BTreeMap<(ResolvedTy, ValueCapability), FunctionValue<'ctx>>;
-
-const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV_PRIME: u64 = 0x100_0000_01b3;
 
 impl<'ctx> ModuleEmitter<'ctx, '_> {
     pub(super) fn emit_selected_value_callbacks(&self) -> CodegenResult<CallbackTable<'ctx>> {

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import test from "node:test";
 import { staticOperations } from "../dist/interpreter/v1/package.js";
 import { runBytecode } from "../dist/interpreter/index.js";
+import { packageNeedsWasmBridges } from "../dist/interpreter/wasm-bridges.js";
 
 // Independently stored compiler output exercises the full loader, not a
 // package assembled to match the validator's implementation.
@@ -46,6 +47,27 @@ test("complete package validation rejects malformed tables before execution", as
     const pkg = structuredClone(original);
     mutate(pkg);
     await rejected(pkg);
+  }
+});
+
+test("bridge discovery leaves malformed runtime entries to package validation", async () => {
+  for (const entry of [
+    { family: "Encoding", detail: null },
+    { family: "Encoding" },
+    { family: "Encoding", detail: { format: "Json" } },
+    { family: "Encoding", detail: { op: "Parse" } },
+    { family: "Encoding", detail: { format: "Json", op: 1 } },
+    { family: "Array", detail: "unknown" },
+    { family: "unknown" },
+  ]) {
+    const pkg = structuredClone(original);
+    pkg.runtime_families.push(entry);
+    assert.equal(packageNeedsWasmBridges(pkg), false, JSON.stringify(entry));
+    const trace = await rejected(pkg);
+    assert.equal(
+      trace.final_state.sandbox_rejections[0].code,
+      "sandbox.package.invalid",
+    );
   }
 });
 

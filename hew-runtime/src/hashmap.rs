@@ -13,6 +13,7 @@ use core::ffi::c_void;
 use core::ptr;
 
 use crate::release_walker::{self, HewReleaseCursor, ReleaseItem};
+pub(crate) use hew_cabi::hash_policy::INITIAL_CAPACITY as LAYOUT_INIT_CAP;
 use hew_cabi::map::{HewMapKeyEqThunk, HewMapKeyHashThunk, HewMapKeyLayout, HewValueLayout};
 use hew_cabi::vec::{HewTypeOwnershipKind, HewVec};
 
@@ -73,15 +74,9 @@ pub const EMPTY: u8 = 0;
 pub const OCCUPIED: u8 = 1;
 pub const TOMBSTONE: u8 = 2;
 
-/// Load factor percentage threshold for resize (shared by the layout family).
-const LOAD_PCTG: usize = 75;
-
 // Each occupied slot stores a state byte followed by aligned key and value
 // blobs. Key identity callbacks borrow those blobs. Both fields carry the same
 // semantic copy/drop protocol used by descriptor-backed vectors.
-
-/// Initial capacity for a layout-backed map (must be a power of two).
-pub(crate) const LAYOUT_INIT_CAP: usize = 16;
 
 /// Test-only linker anchor (W4.001 Stage C0b).
 ///

@@ -27,7 +27,7 @@ if (bytecode) {
 Initialize the Wasm compiler using its generated default export before calling
 it. `runProgram(source, stdin)` is also available for existing page bridges;
 install `globalThis.compileToSandboxBytecode` first. Both entrypoints return a Promise. The page result includes
-`stdout`, `stderr`, `exit_code`, `diagnostics`, `status`, `sandbox_rejections`,
+`stdout`, `stderr`, `exit_code`, `diagnostics`, `status`, `runtime_failures`, `sandbox_rejections`,
 `compiler_version` and `hew_version`.
 
 To grant filesystem authority, pass only the directories the program needs:
@@ -116,9 +116,9 @@ Their ordinary value operations execute in the VM, including independent copies,
 checked access, mutation and cleanup. The bridge preserves full-width JSON
 integers, YAML mapping keys and tags, and TOML datetimes using the native engines.
 
-Regex match arms use the same Rust regex engine as native Hew. Pass the
-initialized compiler’s `compileSandboxRegex` export as `regexBridge`. The VM
-compiles each literal on its first use and releases it when the program exits.
+Regex match arms and `std.text.regex` use the same Rust regex engine as native
+Hew. Pass the initialized compiler’s `compileSandboxRegex` export as
+`regexBridge` or use `bridgesFromWasmModule` to extract it.
 
 UTC calendar operations also require the initialized `executeCalendar`
 export as `calendarBridge`. Both hosts use the shared UTC calendar engine.

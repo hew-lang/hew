@@ -82,10 +82,6 @@ consumed one line per `read_line` call and recorded for replay; end of input
 returns `None`. Pipes connect in-memory producers and consumers,
 without opening operating-system handles.
 
-Regex matching uses the JavaScript engine. Engine-specific pattern features
-and matching behaviour require separate parity checks before being relied
-on across targets.
-
 The native-to-VM parity harness runs on Linux. Windows currently skips that
 Node-based harness; native and WASI checks are separate evidence.
 

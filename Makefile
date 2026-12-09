@@ -1848,6 +1848,7 @@ test-build-harness:
 	$(PYTHON) scripts/tests/test_compiled_hew_shards.py
 	$(PYTHON) scripts/tests/test_stdlib_user_build_clean.py
 	$(PYTHON) scripts/tests/test_release_qualification.py
+	$(PYTHON) scripts/tests/test_release_notes_body.py
 	$(PYTHON) scripts/tests/test_packaged_debug_sdk.py
 	$(MAKE) test-release-channels
 

@@ -5,7 +5,9 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { runBytecode } from "../dist/interpreter/index.js";
+import { bridgesFromWasmModule, packageNeedsWasmBridges } from "../dist/interpreter/wasm-bridges.js";
 import { assertFixtureTrace } from "./support/fixture-trace.mjs";
+import { loadTestWasm } from "./support/wasm-test-module.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const m3FixtureDirs = fs.readdirSync(path.join(root, "fixtures")).filter((name) => fs.existsSync(path.join(root, "fixtures", name, "bytecode.json")));
@@ -25,6 +27,7 @@ function validateBytecodePackage(bytecode, label) {
   assert.ok(validate(bytecode), ajv.errorsText(validate.errors));
 }
 
+let wasm;
 for (const dir of m3FixtureDirs) {
   test(`recorded v1 package replay: ${dir}`, async () => {
     const bytecode = readJson(`fixtures/${dir}/bytecode.json`);
@@ -33,22 +36,22 @@ for (const dir of m3FixtureDirs) {
     assert.ok(bytecode.functions.length > 0, `${dir} bytecode fixture must not be empty`);
     validateBytecodePackage(bytecode, dir);
 
-    const actual = await runBytecode(bytecode, {
+    const bridges = packageNeedsWasmBridges(bytecode)
+      ? bridgesFromWasmModule(await (wasm ??= loadTestWasm(test)))
+      : {};
+    const options = {
+      ...bridges,
       fixtureId: expected.fixture_id,
       traceId: expected.trace_id,
       replay: expected.replay,
       sandboxVersion: expected.sandbox_version
-    });
+    };
 
+    const actual = await runBytecode(bytecode, options);
     assert.ok(validateTrace(actual), ajv.errorsText(validateTrace.errors));
     assertFixtureTrace(actual, expected, dir);
 
-    const rerun = await runBytecode(bytecode, {
-      fixtureId: expected.fixture_id,
-      traceId: expected.trace_id,
-      replay: expected.replay,
-      sandboxVersion: expected.sandbox_version
-    });
+    const rerun = await runBytecode(bytecode, options);
     assert.equal(JSON.stringify(actual), JSON.stringify(rerun), `${dir} trace is not byte-stable across reruns`);
   });
 }

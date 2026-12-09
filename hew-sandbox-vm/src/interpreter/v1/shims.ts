@@ -12,6 +12,7 @@ import { executeEncoding, type EncodingFormat } from "./encoding-values.js";
 import { UrlHandleTable } from "./url.js";
 import { charProperty, charCase } from "../unicode.js";
 import type { Pipes } from "./pipes.js";
+import type { CompiledRegex } from "../types.js";
 /// Runtime implementations and their host execution registration. Admission and
 /// execution consume the same ordinary, resumable or refused disposition.
 
@@ -33,6 +34,7 @@ import {
 } from "../values.js";
 import { Mt19937, seededMt } from "./mt19937.js";
 import type {
+  ActorShape,
   AggregateShape,
   RuntimeFamilyEntry,
   RuntimeVariantRole,
@@ -79,6 +81,7 @@ export interface ShimHost {
   setFileError(message: string | null): void;
   calendarBridge?: (request: string) => string;
   codecBridge?: (request: string) => string;
+  regexBridge?: import("../types.js").RunOptions["regexBridge"];
   unicodeBridge?: import("../types.js").UnicodeBridge;
   cryptoBridge?: (request: string) => string;
   urlBridge?: (request: string) => string;
@@ -102,7 +105,9 @@ export interface ShimHost {
   arenaInstanceId(): bigint;
   /// The package's regex literal pool.
   regexPatterns: readonly string[];
-  regexLiteral?: (index: number) => import("../types.js").CompiledRegex;
+  regexLiteral?: (index: number) => CompiledRegex;
+  ownRegex(source: string, handle: CompiledRegex): VmValue;
+  freeRegex(handle: CompiledRegex): void;
   /// Build a value of the enum descriptor the call demands. The tag comes from
   /// that descriptor's declaration order, never from a guess.
   enumValue(
@@ -277,7 +282,10 @@ export const CODEC_REGISTRATION = {
 
 /// Each typed runtime identity has exactly one host disposition. An added Rust
 /// family or nested operation must acquire a disposition before TypeScript builds.
-export function resolveRuntime(entry: RuntimeFamilyEntry): RuntimeRegistration {
+export function resolveRuntime(
+  entry: RuntimeFamilyEntry,
+  actors: readonly ActorShape[] | undefined,
+): RuntimeRegistration {
   switch (entry.family) {
     case "SupervisorPool":
       return resumable({ handler: "supervisor_pool", operation: entry.detail });
@@ -311,24 +319,24 @@ export function resolveRuntime(entry: RuntimeFamilyEntry): RuntimeRegistration {
     case "VecGet":
     case "VecSliceRange":
       return refused(`${entry.family}::${entry.detail}`);
-    case "Encoding":
-      return (
-        entry.detail.op === "GetDatetime"
-          ? entry.detail.format === "Toml"
-          : entry.detail.format !== "Toml" ||
-            !["GetU64", "IntStatus", "FromU64", "FromNull"].includes(
-              entry.detail.op,
-            )
+    case "Encoding": {
+      const { format, op } = entry.detail;
+      if (
+        op === "GetDatetime"
+          ? format !== "Toml"
+          : format === "Toml" &&
+            ["GetU64", "IntStatus", "FromU64", "FromNull"].includes(op)
       )
-        ? {
-            kind: "ordinary",
-            shim: (host, args) =>
-              executeEncoding(host, entry.detail.format, entry.detail.op, args),
-            ...(entry.detail.op === "Parse" || entry.detail.op === "Stringify"
-              ? { bridge: "codecBridge" as const }
-              : {}),
-          }
-        : refused(`Encoding::${entry.detail.format}`);
+        return refused(`Encoding::${format}`);
+      const shim: RuntimeShim = (host, args) =>
+        executeEncoding(host, format, op, args);
+      // Actor heap accounting uses the native codec to measure retained trees.
+      return op === "Parse" ||
+        op === "Stringify" ||
+        actors?.some((actor) => actor.max_heap_bytes != null)
+        ? bridged("codecBridge", shim)
+        : ordinary(shim);
+    }
     case "VecScalar":
       return refused(entry.family);
     case "Vector":
@@ -1050,7 +1058,11 @@ const UNIT_FAMILIES = {
   RegexCapture: refused("RegexCapture"),
   RegexCompile: refused("RegexCompile"),
   RegexFreeCapture: refused("RegexFreeCapture"),
-  RegexHandle: refused("RegexHandle"),
+  RegexHandle: bridged("regexBridge", (host, args) => {
+    const index = Number(integer(args, 0));
+    const handle = host.regexLiteral!(index).cloneHandle();
+    return host.ownRegex(host.regexPatterns[index]!, handle);
+  }),
   RegexMatch: {
     kind: "ordinary",
     bridge: "regexBridge",
@@ -1786,43 +1798,58 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
   hew_io_write: (host, args) => checkedWrite(host, text(args, 0), false),
   hew_io_write_err: (host, args) => checkedWrite(host, text(args, 0), true),
 
-  hew_regex_new: (host, args) => compileRegex(host, args),
-  hew_regex_clone: (_host, args) => cloneValue(arg(args, 0)),
-  // Releasing a handle the VM traces by reference is nothing to do.
-  hew_regex_free: () => UNIT,
-  hew_regex_is_match: (_host, args) => {
+  hew_regex_new: bridged("regexBridge", (host, args) => {
     const value = arg(args, 0);
-    return bool(value.kind === "regex" && value.regex.test(text(args, 1)));
-  },
-  hew_regex_is_valid: (host, args) => {
-    try {
-      // eslint-disable-next-line no-new
-      new RegExp(pattern(host, arg(args, 0)));
-      return bool(true);
-    } catch {
-      return bool(false);
-    }
-  },
-  hew_regex_find: (_host, args) => {
+    const source =
+      value.kind === "i64"
+        ? (host.regexPatterns[Number(value.value)] ?? "")
+        : text(args, 0);
+    const handle = host.regexBridge!(source, true);
+    if (handle.isValid()) return host.ownRegex(source, handle);
+    handle.free();
+    return UNIT;
+  }),
+  hew_regex_clone: bridged("regexBridge", (host, args) => {
     const value = arg(args, 0);
-    return str(
-      value.kind === "regex"
-        ? (value.regex.exec(text(args, 1))?.[0] ?? "")
-        : "",
-    );
-  },
-  hew_regex_capture_index_one: (_host, args) => {
-    const value = arg(args, 0);
-    const capture =
-      value.kind === "regex"
-        ? value.regex.exec(text(args, 1))?.[index(args, 2)]
-        : undefined;
-    return {
-      kind: "vector",
-      elementType: "string",
-      items: capture === undefined ? [] : [str(capture)],
-    };
-  },
+    return value.kind === "regex"
+      ? host.ownRegex(value.source, value.handle.cloneHandle())
+      : UNIT;
+  }),
+  hew_regex_free: bridged("regexBridge", (host, args) => {
+    const handle = regexHandle(args);
+    if (handle) host.freeRegex(handle);
+    return UNIT;
+  }),
+  hew_regex_is_valid: bridged("regexBridge", (_host, args) =>
+    bool(regexHandle(args)?.isValid() ?? false),
+  ),
+  hew_regex_is_match: bridged("regexBridge", (_host, args) =>
+    bool(regexHandle(args)?.isMatch(text(args, 1)) ?? false),
+  ),
+  hew_regex_find: bridged("regexBridge", (_host, args) =>
+    str(regexHandle(args)?.find(text(args, 1)) ?? ""),
+  ),
+  hew_regex_find_all: bridged("regexBridge", (_host, args) =>
+    regexStrings(regexHandle(args)?.findAll(text(args, 1)) ?? []),
+  ),
+  hew_regex_capture_index_one: bridged("regexBridge", (_host, args) =>
+    regexCapture(regexHandle(args)?.capture(text(args, 1), integer(args, 2))),
+  ),
+  hew_regex_capture_name_one: bridged("regexBridge", (_host, args) =>
+    regexCapture(regexHandle(args)?.captureNamed(text(args, 1), text(args, 2))),
+  ),
+  hew_regex_captures_flat: bridged("regexBridge", (_host, args) =>
+    regexStrings(regexHandle(args)?.captures(text(args, 1)) ?? []),
+  ),
+  hew_regex_find_all_submatch_flat: bridged("regexBridge", (_host, args) =>
+    regexStrings(regexHandle(args)?.findAllSubmatch(text(args, 1)) ?? []),
+  ),
+  hew_regex_capture_width: bridged("regexBridge", (_host, args) =>
+    int(BigInt(regexHandle(args)?.captureWidth() ?? 0)),
+  ),
+  hew_regex_replace: bridged("regexBridge", (_host, args) =>
+    str(regexHandle(args)?.replace(text(args, 1), text(args, 2)) ?? ""),
+  ),
   hew_random_seed: (host, args) => {
     host.prng = seededMt(integer(args, 0));
     return UNIT;
@@ -1942,13 +1969,19 @@ function decodeUtf8(value: VmValue): string {
   );
 }
 
-function compileRegex(host: ShimHost, args: VmValue[]): VmValue {
-  const source = pattern(host, arg(args, 0));
-  return { kind: "regex", source, regex: new RegExp(source) };
+function regexHandle(args: VmValue[]): CompiledRegex | undefined {
+  const value = arg(args, 0);
+  return value.kind === "regex" ? value.handle : undefined;
 }
 
-/// A regex extern names its pattern either as a literal-pool index or as a
-/// string value; both reach the same compiled handle.
+function regexStrings(items: string[]): VmValue {
+  return { kind: "vector", elementType: "string", items: items.map(str) };
+}
+
+function regexCapture(capture: string | undefined): VmValue {
+  return regexStrings(capture === undefined ? [] : [capture]);
+}
+
 function regexGroup(args: VmValue[]): [number, number] | undefined {
   const ranges = vec(args, 0);
   const first = Number(integer(args, 1)) * 2;
@@ -1958,13 +1991,6 @@ function regexGroup(args: VmValue[]): [number, number] | undefined {
   return start?.kind === "i64" && end?.kind === "i64" && start.value >= 0n
     ? [Number(start.value), Number(end.value)]
     : undefined;
-}
-
-function pattern(host: ShimHost, value: VmValue): string {
-  if (value.kind === "i64") {
-    return host.regexPatterns[Number(value.value)] ?? "";
-  }
-  return value.kind === "string" ? value.value : renderStdout(value);
 }
 
 // ── operand helpers ─────────────────────────────────────────────────────────

@@ -4,12 +4,13 @@
 
 use super::{
     abort_layout_clone, alloc_layout_entries, clone_layout_blob, dealloc_layout_entries, key_eq,
-    key_hash, require_clone, slot_key, slot_state, slot_val, HewLayoutHashMap, EMPTY, LOAD_PCTG,
-    OCCUPIED, TOMBSTONE,
+    key_hash, require_clone, slot_key, slot_state, slot_val, HewLayoutHashMap, EMPTY, OCCUPIED,
+    TOMBSTONE,
 };
 use crate::owned_value_budget::{BackingChange, ManagedStorage};
 use crate::release_walker::{hew_release_sync, HewReleaseCursor};
 use core::{ffi::c_void, ptr};
+use hew_cabi::hash_policy::{home_slot, insertion_capacity, next_slot};
 use hew_cabi::map::{HewMapProbeStatus, HewValueDropThunk, HewValueLayout};
 
 #[derive(Debug, Clone, Copy)]
@@ -38,14 +39,6 @@ pub struct HewLayoutMapProbe {
     index: usize,
     tombstone: Option<usize>,
     found: bool,
-}
-
-fn insertion_capacity(cap: usize, len: usize, inserting: bool) -> Option<usize> {
-    if inserting && len.saturating_add(1).saturating_mul(100) >= cap.saturating_mul(LOAD_PCTG) {
-        cap.checked_mul(2)
-    } else {
-        Some(cap)
-    }
 }
 
 impl Drop for HewLayoutMapProbe {
@@ -111,7 +104,7 @@ impl HewLayoutMapProbe {
     }
 
     fn next_slot(&mut self) {
-        self.index = (self.index + 1) & (self.cap - 1);
+        self.index = next_slot(self.index, self.cap);
         if self.index == self.start {
             self.index = self
                 .tombstone
@@ -126,11 +119,7 @@ impl HewLayoutMapProbe {
         let Phase::Hash { old_slot } = self.phase else {
             panic!("map probe did not request a hash");
         };
-        #[allow(
-            clippy::cast_possible_truncation,
-            reason = "hash bits are masked to table capacity"
-        )]
-        let index = (hash as usize) & (self.cap - 1);
+        let index = home_slot(hash, self.cap);
         if let Some(old_slot) = old_slot {
             // SAFETY: rehashing only copies borrowed slot bits into fresh,
             // larger storage. The old map still owns every copied value.
@@ -138,7 +127,7 @@ impl HewLayoutMapProbe {
                 let map = &*self.map;
                 let mut destination = index;
                 while *slot_state(self.entries, destination, map.stride) != EMPTY {
-                    destination = (destination + 1) & (self.cap - 1);
+                    destination = next_slot(destination, self.cap);
                 }
                 ptr::copy_nonoverlapping(
                     slot_key(map.entries, old_slot, map.stride, map.key_offset),
@@ -197,7 +186,12 @@ pub unsafe extern "C" fn hew_hashmap_probe_begin(
             (*map).key_layout.value.align.max((*map).val_layout.align),
         )
     };
-    let Some(cap) = insertion_capacity(old_cap, len, inserting != 0) else {
+    let capacity = if inserting == 0 {
+        Some(old_cap)
+    } else {
+        insertion_capacity(old_cap, len)
+    };
+    let Some(cap) = capacity else {
         crate::set_last_error("hew_hashmap_probe_begin: map capacity overflow");
         std::process::abort();
     };

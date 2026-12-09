@@ -1,5 +1,11 @@
 // A wait cycle names its members by their place in spawn order, however many
 // actors came and went before them.
+//
+// The ask that closes the cycle reports it, starting the path at its own
+// actor. Callee's ask usually closes it, but on several workers Callee can
+// pend before Caller's ask does, and then Caller's ask closes it. Either way
+// the program prints the path from Callee, so the line it prints depends only
+// on the numbering.
 
 actor Filler {
     receive fn ping() {}
@@ -19,7 +25,28 @@ actor Caller {
 
 actor Callee {
     receive fn back(caller: Caller) {
-        caller.ping().expect("ping");
+        // Reached only when Caller's ask reported the cycle and Caller is gone.
+        match caller.ping() {
+            .Ok(_) => {},
+            .Err(_) => {},
+        }
+    }
+}
+
+// Restate a two-member cycle reported by Caller as Callee reports it. Any
+// other shape is returned unchanged.
+fn from_callee(message: string) -> string {
+    let prefix = "local actor wait cycle at ask: ";
+    match message.strip_prefix(prefix) {
+        .Some(path) => {
+            let members = path.split(" -> ");
+            if members.len() == 3 {
+                f"{prefix}{members[1]} -> {members[0]} -> {members[1]}"
+            } else {
+                message
+            }
+        }
+        .None => message,
     }
 }
 
@@ -32,5 +59,9 @@ fn main() {
     }
     let caller = spawn Caller;
     let callee = spawn Callee;
-    println(caller.go(callee).expect("go"));
+    match caller.go(callee) {
+        .Ok(message) => println(message),
+        .Err(.Trapped(info)) => println(from_callee(info.message)),
+        .Err(_) => println("another failure"),
+    }
 }

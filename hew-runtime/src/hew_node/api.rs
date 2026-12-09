@@ -1027,7 +1027,7 @@ pub unsafe extern "C" fn hew_node_api_lookup_location_string(
 
 /// `Node::set_transport(name)` — Set the transport type before starting.
 ///
-/// Supported values: `"tcp"` (default), `"quic"`, `"quic-mesh"`.
+/// Supported values: `"tcp"` (default) and `"quic-mesh"`.
 /// Must be called before `Node::start` — and, per issue #2652, before any
 /// transport-sensitive credential is staged (test peer bindings /
 /// `Node::load_keys`). Peer credentials and stable identities are interpreted

@@ -185,6 +185,12 @@ observe-protocol-check: ## Check: validate Observe v1 generated bindings are cur
 
 LINT_GATES += observe-protocol-check
 
+.PHONY: docs-links-check
+docs-links-check: ## Check: relative links and heading anchors in tracked Markdown resolve
+	@$(PYTHON) scripts/check-doc-links.py
+
+LINT_GATES += docs-links-check
+
 # Installer ordering belongs to release validation, not general source lint.
 test-install-version-resolution:
 	@sh installers/test-pick-newest-tag.sh
@@ -1849,6 +1855,7 @@ test-build-harness:
 	$(PYTHON) scripts/tests/test_stdlib_user_build_clean.py
 	$(PYTHON) scripts/tests/test_release_qualification.py
 	$(PYTHON) scripts/tests/test_packaged_debug_sdk.py
+	$(PYTHON) scripts/tests/test_check_doc_links.py
 	$(MAKE) test-release-channels
 
 .PHONY: test-release-channels

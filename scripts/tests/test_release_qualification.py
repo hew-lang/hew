@@ -121,6 +121,7 @@ class CandidateGuards(unittest.TestCase):
             "hew-sandbox-vm/package.json": '{"version":"1.2.3"}\n',
             "docs/syntax-data.json": '{"version":"1.2.3"}\n',
             "docs/releases/v1.2.3.md": "Release notes\n",
+            "BREAKING.md": "# Breaking changes\n\n## Hew 1.2.3\n\nNo breaking changes.\n",
         }
         for name, content in files.items():
             path = self.repo / name
@@ -206,6 +207,37 @@ class CandidateGuards(unittest.TestCase):
     def test_identity_rejects_mismatched_release_branch_version(self) -> None:
         result = self.identity(BRANCH="release/v2.0.0")
         self.assertNotEqual(result.returncode, 0)
+
+    def release_identity(
+        self, breaking: str, **env: str
+    ) -> subprocess.CompletedProcess[str]:
+        (self.repo / "BREAKING.md").write_text(breaking)
+        return subprocess.run(
+            ["bash", "scripts/release-identity.sh"],
+            cwd=self.repo,
+            env=dict(self.env, **env),
+            text=True,
+            capture_output=True,
+        )
+
+    def test_identity_requires_a_breaking_changes_section(self) -> None:
+        result = self.release_identity("# Breaking changes\n\n## Hew 1.2.2\n")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("## Hew 1.2.3", result.stderr)
+
+    def test_identity_refuses_an_unreleased_breaking_section(self) -> None:
+        result = self.release_identity(
+            "# Breaking changes\n\n## Unreleased\n\n- change\n\n## Hew 1.2.3\n"
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Unreleased", result.stderr)
+
+    def test_identity_dry_run_warns_about_breaking_changes(self) -> None:
+        result = self.release_identity(
+            "# Breaking changes\n", RELEASE_NOTES_OPTIONAL="1"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("::warning::", result.stderr)
 
     def test_tagging_accepts_recorded_candidate_with_deleted_remote_release_branch(
         self,

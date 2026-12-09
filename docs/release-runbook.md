@@ -271,6 +271,12 @@ commit. Preserve a completed check's evidence while its inputs remain unchanged.
 - [ ] CHANGELOG.md has either a populated `[Unreleased]` section or the dated
       `[X.Y.Z]` section for the intended release
 - [ ] Curated GitHub release notes are drafted at `docs/releases/vX.Y.Z.md`
+- [ ] `BREAKING.md` has a `## Hew X.Y.Z` section for a final release, with no
+      `## Unreleased` section left. It lists every source, behaviour, native,
+      ABI and wire change since the previous final release, or says
+      `No breaking changes.` The CHANGELOG's `### Changed (breaking)` list and
+      the release notes' breaking or upgrading section name the same changes
+      (see [Breaking change discipline](#breaking-change-discipline-pre-10))
 - [ ] `workspace.package.version` in `Cargo.toml`, `Cargo.lock`,
       `docs/syntax-data.json`, the intended changelog record, and
       `docs/releases/vX.Y.Z.md` all name the candidate that will be tagged
@@ -287,27 +293,45 @@ git log --oneline -5  # confirm expected HEAD
 
 ## Breaking change discipline (pre-1.0)
 
-**Recognizing breaking public-API changes:**
+**Recognizing breaking changes:**
 
 - Adding a variant to a `pub enum` without `#[non_exhaustive]` breaks exhaustive-match callers.
 - Changing the signature of a `pub fn` (parameter count, order, type, or return type).
-- Removing or renaming an exported `pub` item.
+- Removing or renaming an exported `pub` item, or a field of a public record.
 - Narrowing the visibility of a previously public item.
+- Refusing source that compiled before, or giving it a different result.
+- Changing behaviour a program or script can observe: exit status, stop order,
+  restart timing, report and metric formats, codec limits, CLI commands.
+- Removing a runtime symbol from the `extern "rt"` declarable set, changing a
+  runtime or C ABI signature, or raising the distributed wire protocol version.
+
+To check a candidate, compare public enums, records and `pub` items under
+`std/` against the previous tag, diff `hew-cabi/include/hew_cabi_surface.h`
+for `stable` symbols, and compare `WIRE_VERSION` in
+`hew-runtime/src/envelope.rs`.
 
 **Handling breaks (pre-1.0):**
 
 1. **In the PR:** describe the changed behaviour and migration. Use `#[non_exhaustive]` when an enum is designed for future extension; adding it to an existing exhaustive enum is itself a change that needs migration instructions.
 2. **In-tree callers:** update all tests, examples, probes, and docs in the same PR — never carry forward compatibility aliases. The break is immediate and clean.
-3. **CHANGELOG entry:** in the `[Unreleased]` section, add a `### Changed` entry listing the affected module paths, the old shape, and the new shape with a one-line migration note. Example:
+3. **CHANGELOG entry:** in the `[Unreleased]` section, add a `### Changed (breaking)` entry listing the affected module paths, the old shape, and the new shape with a one-line migration note. Example:
 
    ```
-   ### Changed
+   ### Changed (breaking)
 
    - **String iteration:** replace `text.chars()` with `text.iter()`.
      The iterator still yields `char` values.
    ```
 
-4. **Version** — approved language and stdlib changes may ship in a pre-1.0 patch release. Identify the first supporting compiler version and document affected versions and exact migration steps. See the [specification's version model](specs/HEW-SPEC-2026.md) and [versioning guidance](internal/versioning.md).
+4. **BREAKING.md entry:** add the change to the `## Unreleased` section at the
+   top of `BREAKING.md`, creating it if needed, under **Source changes**,
+   **Behaviour changes** or **Native, ABI and wire changes**. Write what the
+   reader's code or script does differently and the exact change that
+   migrates it, with a short example where one helps. `BREAKING.md` is the
+   canonical migration guide; the CHANGELOG and release notes summarize it
+   and link to it.
+
+5. **Version** — approved language and stdlib changes may ship in a pre-1.0 patch release. Identify the first supporting compiler version and document affected versions and exact migration steps. See the [specification's version model](specs/HEW-SPEC-2026.md) and [versioning guidance](internal/versioning.md).
 
 **Rationale:** pre-1.0, breaking changes allow rapid stdlib refinement without long deprecation cycles. All in-tree code must be updated in the same PR so the break is visible at a glance. `#[non_exhaustive]` protects downstream code from silent miscompilation.
 
@@ -328,8 +352,12 @@ scripts/bump-version.sh X.Y.Z
 
 # Keep a fresh [Unreleased] heading and stamp its completed entries under the
 # dated [X.Y.Z] heading. Create docs/releases/vX.Y.Z.md at the same time.
+# For a final release, rename BREAKING.md's "## Unreleased" section to
+# "## Hew X.Y.Z" (fold in any release candidates' entries), or add a
+# "## Hew X.Y.Z" section that says "No breaking changes."
 $EDITOR CHANGELOG.md
 $EDITOR docs/releases/vX.Y.Z.md
+$EDITOR BREAKING.md
 
 # Confirm the identity and local release checks before committing.
 release_tag="$(scripts/release-identity.sh)"
@@ -345,7 +373,8 @@ git commit -m "chore(release): prepare ${release_tag}"
 
 `scripts/release-identity.sh` prints the tag only when Cargo.toml,
 `hew-sandbox-vm/package.json`, `docs/syntax-data.json` and
-`docs/releases/<tag>.md` agree.
+`docs/releases/<tag>.md` agree, and, for a final release, `BREAKING.md` has
+its `## Hew X.Y.Z` section and no `## Unreleased` section.
 
 ## Phase 3 — Push release branch (release gate and release dry run)
 

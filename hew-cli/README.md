@@ -187,6 +187,8 @@ Key properties:
 - `--json` requires `-f <file>` or an inline expression; it is rejected for
   interactive REPL mode.
 
+## Watch mode
+
 `hew watch` continuously monitors a `.hew` file (or directory) for changes
 and re-runs type-checking automatically. It is the fastest inner-loop
 workflow when iterating on types, signatures, or module structure.
@@ -205,10 +207,10 @@ hew watch --debounce 500 myapp.hew  # Wait 500 ms after last event before re-che
 | `--clear`         | off     | Clear the terminal before each re-check pass                                                                    |
 | `--debounce <ms>` | `300`   | Milliseconds to wait after the last file-system event before re-checking; increase on slow disks or large trees |
 
-When watching a **directory**, `hew watch` re-checks the directory's entry
-file (the `.hew` file whose stem matches the directory name) whenever any
-`.hew` file inside changes. When watching a **single file**, only changes
-to that file trigger a re-check.
+When watching a **directory**, `hew watch` starts by checking one `.hew` file
+directly inside it. After that, it checks whichever `.hew` file changed, in
+that directory or any subdirectory except `target/` and `.git/`. When watching a
+**single file**, only changes to that file trigger a re-check.
 
 `hew watch` runs the same check pipeline as `hew check`, so diagnostics
 appear in the same format. Use `--run` to also execute the program, which

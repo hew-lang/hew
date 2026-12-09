@@ -29,14 +29,19 @@ impl Builder<'_, '_> {
         args: &[&HirExpr],
     ) -> Result<Option<crate::ValueId>, SirLoweringError> {
         let declared_result = self.ty(&expression.ty);
-        let result_ty = match &kind {
-            SuspendKind::SemaphoreAcquire { operation } => {
-                operation.source_extern_result(&declared_result).clone()
-            }
-            _ => declared_result.clone(),
+        let semantic_result = match &kind {
+            SuspendKind::SemaphoreAcquire { operation } => operation
+                .source_extern_result(&declared_result)
+                .ok_or("semaphore wait has an invalid extern result carrier")?,
+            _ => &declared_result,
         };
         let argument_types = args.iter().map(|arg| self.ty(&arg.ty)).collect::<Vec<_>>();
-        contract.instantiate(&self.service.module.defs, &argument_types, &result_ty)?;
+        let result_ty = contract
+            .instantiate(&self.service.module.defs, &argument_types, semantic_result)?
+            .result_ty;
+        if result_ty != *semantic_result {
+            return Err("runtime suspension result differs from its declaration".into());
+        }
         self.service.require_type_facts(&result_ty)?;
         let mut loans = Vec::new();
         let mut inputs = Vec::with_capacity(args.len());

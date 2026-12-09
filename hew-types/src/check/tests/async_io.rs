@@ -337,11 +337,11 @@ fn semaphore_waits_require_canonical_extern_identity_and_publish_suspension() {
 type SemaphoreHandle {}
 extern "C" {
     fn hew_semaphore_acquire(handle: SemaphoreHandle);
-    fn hew_semaphore_acquire_timeout(handle: SemaphoreHandle, timeout_ms: i64) -> bool;
+    fn hew_semaphore_acquire_timeout(handle: SemaphoreHandle, timeout_ms: i64) -> i32;
 }
 pub fn acquire(handle: SemaphoreHandle) { unsafe { hew_semaphore_acquire(handle) }; }
 pub fn acquire_timeout(handle: SemaphoreHandle, timeout_ms: i64) -> bool {
-    unsafe { hew_semaphore_acquire_timeout(handle, timeout_ms) }
+    unsafe { hew_semaphore_acquire_timeout(handle, timeout_ms) != 0 }
 }
 "#;
     let output =
@@ -367,12 +367,12 @@ pub fn acquire_timeout(handle: SemaphoreHandle, timeout_ms: i64) -> bool {
 }
 
 #[test]
-fn shipped_semaphore_timeout_accepts_both_c_carriers() {
+fn shipped_semaphore_timeout_requires_the_c_abi_carrier() {
     use crate::runtime_call::SemaphoreOp;
     use crate::RuntimeCallFamily;
 
     for (params, result, accepted) in [
-        ("sem: SemaphoreHandle, timeout_ms: i64", "bool", true),
+        ("sem: SemaphoreHandle, timeout_ms: i64", "bool", false),
         ("sem: SemaphoreHandle, timeout_ms: i64", "i32", true),
         ("sem: SemaphoreHandle, timeout_ms: i64", "string", false),
         ("sem: SemaphoreHandle", "i32", false),

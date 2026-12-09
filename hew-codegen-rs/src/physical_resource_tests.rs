@@ -34,10 +34,10 @@ fn resource_module(module_name: &str, source: &str, caller: &str) -> hew_sir::Se
         "std.net" => "std/net/net.hew",
         _ => panic!("unknown fixture module"),
     };
-    import.resolved_source_paths = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let std_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
-        .unwrap()
-        .join(source_path)];
+        .unwrap();
+    import.resolved_source_paths = vec![std_root.join(source_path)];
     let root = ModulePath::root();
     let resource = ModulePath::new(module_name.split('.'));
     let mut graph = ModuleGraph::new(root.clone());
@@ -62,7 +62,8 @@ fn resource_module(module_name: &str, source: &str, caller: &str) -> hew_sir::Se
     graph.topo_order = vec![resource, root];
     let mut program = imported.program;
     program.module_graph = Some(graph);
-    let checked = Checker::new(ModuleRegistry::new(vec![])).check_program(&program);
+    let checked =
+        Checker::new(ModuleRegistry::new(vec![std_root.to_path_buf()])).check_program(&program);
     assert!(checked.errors.is_empty(), "{:?}", checked.errors);
     let hir = lower_program_host_target(&program, &checked, &ResolutionCtx);
     assert!(hir.diagnostics.is_empty(), "{:?}", hir.diagnostics);

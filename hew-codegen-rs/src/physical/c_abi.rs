@@ -137,6 +137,22 @@ pub(super) fn get_or_declare_external_widened<'ctx>(
     expected: FunctionType<'ctx>,
     widen: &[(u32, Widen)],
 ) -> CodegenResult<FunctionValue<'ctx>> {
+    if symbol.starts_with("hew_") && !runtime_abi::is_runtime_export(symbol) {
+        return Err(CodegenError::FailClosed(format!(
+            "compiler runtime call `{symbol}` has no C ABI declaration"
+        )));
+    }
+    declare_c_import(module, symbol, expected, widen)
+}
+
+/// Declare a source-language extern. If its name denotes a runtime export,
+/// module assembly also checks its declaration against that export.
+pub(super) fn declare_c_import<'ctx>(
+    module: &Module<'ctx>,
+    symbol: &str,
+    expected: FunctionType<'ctx>,
+    widen: &[(u32, Widen)],
+) -> CodegenResult<FunctionValue<'ctx>> {
     let plan = parameter_widening(symbol, expected, widen)?;
     if let Some(existing) = module.get_function(symbol) {
         if existing.get_type() != expected {
@@ -254,7 +270,7 @@ impl<'ctx> CallArgs<'ctx> {
     }
 }
 
-fn param_widening(function: FunctionValue<'_>, index: u32) -> Option<Widen> {
+pub(super) fn param_widening(function: FunctionValue<'_>, index: u32) -> Option<Widen> {
     Widen::KINDS.into_iter().find(|kind| {
         function
             .get_enum_attribute(AttributeLoc::Param(index), kind.kind_id())
@@ -262,7 +278,7 @@ fn param_widening(function: FunctionValue<'_>, index: u32) -> Option<Widen> {
     })
 }
 
-fn return_widening(function: FunctionValue<'_>) -> Option<Widen> {
+pub(super) fn return_widening(function: FunctionValue<'_>) -> Option<Widen> {
     Widen::KINDS.into_iter().find(|kind| {
         function
             .get_enum_attribute(AttributeLoc::Return, kind.kind_id())
@@ -370,6 +386,14 @@ pub(super) fn seal_c_scalar_widening(module: &Module<'_>) -> CodegenResult<()> {
                 let Some(callee) = call.get_called_fn_value() else {
                     continue;
                 };
+                if runtime_abi::is_runtime_export(&callee.get_name().to_string_lossy())
+                    && call.get_call_convention() != 0
+                {
+                    return Err(CodegenError::FailClosed(format!(
+                        "call to runtime export {} uses a non-C calling convention",
+                        callee.get_name().to_string_lossy()
+                    )));
+                }
                 for index in 0..callee.count_params() {
                     if let Some(kind) = param_widening(callee, index) {
                         call.add_attribute(AttributeLoc::Param(index), kind.attribute(callee));

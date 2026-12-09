@@ -38,12 +38,13 @@ impl SemaphoreOp {
         }
     }
 
-    /// G2 uses an integer C carrier for the Boolean timeout result.
+    /// Map the source extern's C carrier to the suspension result type.
     #[must_use]
-    pub fn source_extern_result(self, result: &ResolvedTy) -> &ResolvedTy {
+    pub fn source_extern_result(self, result: &ResolvedTy) -> Option<&ResolvedTy> {
         match (self, result) {
-            (Self::AcquireTimeout, ResolvedTy::I32) => &ResolvedTy::Bool,
-            _ => result,
+            (Self::AcquireTimeout, ResolvedTy::I32) => Some(&ResolvedTy::Bool),
+            (Self::AcquireTimeout, _) => None,
+            (Self::Acquire, result) => Some(result),
         }
     }
 

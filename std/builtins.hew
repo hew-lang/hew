@@ -1266,7 +1266,7 @@ impl duration {
     pub fn abs(self) -> duration {
         self
     }
-    #[runtime(family = DurationIsZero, authority = Value, lowering = direct, target = native, classification = stable, c_return = truth_i32)]
+    #[runtime(family = DurationIsZero, authority = Value, lowering = direct, target = native, classification = stable, c_return = truth)]
     #[extern_symbol(hew_duration_is_zero)]
     pub fn is_zero(self) -> bool {
         false

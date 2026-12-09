@@ -157,18 +157,17 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         row.contract.ok_or_else(|| {
             CodegenError::FailClosed("runtime operation lacks its semantic contract".into())
         })?;
-        let in_place = row.c_return == RuntimeCReturn::ReceiverInPlace;
         // Load moved owners before clearing their logical source storage.
-        // File validity and error-presence Booleans use their audited C widths;
-        // other scalar and handle carriers agree with physical storage.
         let values = transfers
             .iter()
             .zip(arguments.carriers())
             .map(|(transfer, carrier)| {
-                self.emit_physical_argument(transfer, *carrier, "runtime.argument")
+                let value = self.emit_physical_argument(transfer, *carrier, "runtime.argument")?;
+                self.value_emitter()
+                    .c_scalar_argument(value, &self.storage(argument_source(transfer))?.ty)
             })
             .collect::<CodegenResult<Vec<_>>>()?;
-        if let (RuntimeCReturn::Storage, false, Some(result)) = (row.c_return, in_place, result) {
+        if let (RuntimeCReturn::Storage, Some(result)) = (row.c_return, result) {
             // A C struct result travels by the target's C convention (x8 sret
             // on AAPCS64 for a 32-byte `HewLocation`), which a first-class
             // LLVM aggregate return does not follow.
@@ -183,80 +182,63 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .iter()
             .map(|value| value.get_type().into())
             .collect::<Vec<_>>();
-        let return_type = result
-            .filter(|_| !in_place)
-            .map(|id| llvm_type(self.ctx, &self.slot_layout(id)?.repr))
-            .transpose()?;
-        // A runtime entry that answers a question returns a C truth of its own
-        // width; the row says which, and the result lands in the language's
-        // one-byte `bool`.
-        let truth = row.c_return;
-        let abi_return = match truth {
-            RuntimeCReturn::TruthI32 => Some(self.ctx.i32_type().into()),
-            RuntimeCReturn::TruthBool => Some(self.ctx.bool_type().into()),
-            RuntimeCReturn::Storage => return_type,
-            RuntimeCReturn::ReceiverInPlace => None,
+        let widen = self.argument_widening(transfers)?;
+        let truth = row.c_return == RuntimeCReturn::Truth;
+        let function = if truth {
+            let function = runtime_abi::declare(self.ctx, self.llvm, symbol)?;
+            let ty = function.get_type();
+            let Some(BasicTypeEnum::IntType(carrier)) = ty.get_return_type() else {
+                return Err(CodegenError::FailClosed(format!(
+                    "runtime predicate `{symbol}` has no integer C ABI result"
+                )));
+            };
+            if !matches!(carrier.get_bit_width(), 1 | 32) {
+                return Err(CodegenError::FailClosed(format!(
+                    "runtime predicate `{symbol}` has incompatible C ABI result {carrier}"
+                )));
+            }
+            // Check the prepared arguments against the declaration's carriers
+            // and widening, including the signedness LLVM types cannot retain.
+            get_or_declare_external_widened(
+                self.llvm,
+                symbol,
+                carrier.fn_type(&parameters, false),
+                &widen,
+            )?
+        } else {
+            get_or_declare_external_widened(
+                self.llvm,
+                symbol,
+                self.ctx.void_type().fn_type(&parameters, false),
+                &widen,
+            )?
         };
-        let signature = abi_return.map_or_else(
-            || self.ctx.void_type().fn_type(&parameters, false),
-            |ty| ty.fn_type(&parameters, false),
-        );
-        let function = get_or_declare_external_widened(
-            self.llvm,
-            symbol,
-            signature,
-            &self.argument_widening(transfers)?,
-        )?;
         for transfer in transfers {
             if let ArgumentTransfer::Move(source) = transfer {
                 self.clear_owned(*source)?;
             }
         }
         let arguments = values.iter().copied().map(Into::into).collect::<Vec<_>>();
-        if return_type.is_some() {
+        if truth {
+            let destination = result.ok_or_else(|| {
+                CodegenError::FailClosed(format!("runtime predicate `{symbol}` lacks a result"))
+            })?;
             let value = self.runtime_call_value(function, &arguments, "runtime.result")?;
-            let destination = result.expect("value-returning runtime operation");
-            let value = match truth {
-                RuntimeCReturn::Storage => value,
-                RuntimeCReturn::ReceiverInPlace => {
-                    return Err(CodegenError::FailClosed(
-                        "in-place C mutation unexpectedly returns a value".into(),
-                    ))
-                }
-                RuntimeCReturn::TruthI32 | RuntimeCReturn::TruthBool => {
-                    let bit = if truth == RuntimeCReturn::TruthI32 {
-                        self.builder
-                            .build_int_compare(
-                                IntPredicate::NE,
-                                value.into_int_value(),
-                                self.ctx.i32_type().const_zero(),
-                                "runtime.truth",
-                            )
-                            .llvm_ctx("normalize a runtime truth")?
-                    } else {
-                        value.into_int_value()
-                    };
-                    let bool_ty =
-                        llvm_type(self.ctx, &self.slot_layout(destination)?.repr)?.into_int_type();
-                    self.builder
-                        .build_int_z_extend(bit, bool_ty, "runtime.bool")
-                        .llvm_ctx("store a runtime Boolean")?
-                        .into()
-                }
-            };
-            self.store(destination, value)?;
-        } else {
-            self.runtime_call_void(function, &arguments, "runtime.operation")?;
-            if in_place {
-                // ObjectSet/ArrayPush consume the child and mutate the receiver
-                // through a C-void call. The same receiver remains the result owner.
-                self.store(
-                    result.ok_or_else(|| {
-                        CodegenError::FailClosed("encoding mutation lacks its result owner".into())
-                    })?,
-                    values[0],
-                )?;
-            }
+            let emitter = self.value_emitter();
+            let bit = emitter.c_reinterpret(value, self.ctx.bool_type().into())?;
+            let storage = llvm_type(self.ctx, &self.slot_layout(destination)?.repr)?;
+            return self.store(destination, emitter.c_reinterpret(bit, storage)?);
+        }
+        self.runtime_call_void(function, &arguments, "runtime.operation")?;
+        if row.c_return == RuntimeCReturn::ReceiverInPlace {
+            // ObjectSet/ArrayPush consume the child and mutate the receiver
+            // through a C-void call. The same receiver remains the result owner.
+            self.store(
+                result.ok_or_else(|| {
+                    CodegenError::FailClosed("encoding mutation lacks its result owner".into())
+                })?,
+                values[0],
+            )?;
         }
         Ok(())
     }
@@ -432,7 +414,7 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
             || self.ctx.void_type().fn_type(&parameters, false),
             |ty| ty.fn_type(&parameters, false),
         );
-        let function = get_or_declare_external_widened(self.llvm, symbol, signature, &widen)?;
+        let function = c_abi::declare_c_import(self.llvm, symbol, signature, &widen)?;
         let mut arguments: Vec<BasicMetadataValueEnum> =
             values.iter().copied().map(Into::into).collect();
         if matches!(result_abi, PhysicalExternResultAbi::Indirect) {

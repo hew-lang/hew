@@ -332,16 +332,16 @@ fn main() {
     )
     .expect("write the server");
     for opt_level in [0, 2] {
-        let mut server = Server::start(&build(&source, dir.path(), opt_level), &[]);
+        let server = Server::start(&build(&source, dir.path(), opt_level), &[]);
         let mut client = connect(&server.output("PORT "));
         client
             .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
             .expect("request");
         assert!(receive(&mut client).starts_with("HTTP/1.1 200"));
         drop(client);
-        assert_eq!(server.output("closed"), "");
-        let status = server.child.wait().expect("the server ends");
-        assert!(status.success(), "O{opt_level}: {status}");
+        let (status, stdout, stderr) = server.finish();
+        assert!(status.success(), "O{opt_level}: {status}: {stderr:?}");
+        assert_eq!(stdout, ["closed"], "O{opt_level}: {stderr:?}");
     }
 }
 

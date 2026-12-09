@@ -80,26 +80,14 @@ fn wire_member_type<'ctx>(
     ctx: &'ctx Context,
     target: &TargetData,
 ) -> inkwell::types::StructType<'ctx> {
-    let word = ctx.ptr_sized_int_type(target, None);
-    let pointer = ctx.ptr_type(AddressSpace::default());
-    ctx.struct_type(
-        &[
-            pointer.into(),
-            word.into(),
-            ctx.i64_type().into(),
-            ctx.i32_type().into(),
-        ],
-        false,
-    )
+    runtime_abi::wire_member::RECORD.llvm_type(ctx, target)
 }
 
 fn wire_table_type<'ctx>(
     ctx: &'ctx Context,
     target: &TargetData,
 ) -> inkwell::types::StructType<'ctx> {
-    let word = ctx.ptr_sized_int_type(target, None);
-    let pointer = ctx.ptr_type(AddressSpace::default());
-    ctx.struct_type(&[pointer.into(), word.into(), ctx.i8_type().into()], false)
+    runtime_abi::wire_table::RECORD.llvm_type(ctx, target)
 }
 
 /// The `hew_codec::Table` global for `table`, emitted once per symbol: a
@@ -127,14 +115,26 @@ fn table_global<'ctx>(
                 &format!("{symbol}.key{index}"),
                 ctx.const_string(member.key.as_bytes(), false).into(),
             );
-            member_ty.const_named_struct(&[
-                key.into(),
-                word.const_int(member.key.len() as u64, false).into(),
-                ctx.i64_type().const_int(member.tag, false).into(),
-                ctx.i32_type()
-                    .const_int(u64::from(member.flags), false)
-                    .into(),
-            ])
+            runtime_abi::wire_member::RECORD.constant(
+                member_ty,
+                &[
+                    (runtime_abi::wire_member::KEY_PTR, key.into()),
+                    (
+                        runtime_abi::wire_member::KEY_LEN,
+                        word.const_int(member.key.len() as u64, false).into(),
+                    ),
+                    (
+                        runtime_abi::wire_member::TAG,
+                        ctx.i64_type().const_int(member.tag, false).into(),
+                    ),
+                    (
+                        runtime_abi::wire_member::FLAGS,
+                        ctx.i32_type()
+                            .const_int(u64::from(member.flags), false)
+                            .into(),
+                    ),
+                ],
+            )
         })
         .collect::<Vec<_>>();
     let members = private_constant(
@@ -146,14 +146,23 @@ fn table_global<'ctx>(
     private_constant(
         values.llvm,
         symbol,
-        table_ty
-            .const_named_struct(&[
-                members.into(),
-                word.const_int(table.members.len() as u64, false).into(),
-                ctx.i8_type()
-                    .const_int(u64::from(table.tagged), false)
-                    .into(),
-            ])
+        runtime_abi::wire_table::RECORD
+            .constant(
+                table_ty,
+                &[
+                    (runtime_abi::wire_table::MEMBERS_PTR, members.into()),
+                    (
+                        runtime_abi::wire_table::MEMBERS_LEN,
+                        word.const_int(table.members.len() as u64, false).into(),
+                    ),
+                    (
+                        runtime_abi::wire_table::TAGGED,
+                        ctx.i8_type()
+                            .const_int(u64::from(table.tagged), false)
+                            .into(),
+                    ),
+                ],
+            )
             .into(),
     )
 }

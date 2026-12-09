@@ -1082,9 +1082,13 @@ impl RuntimeCallFamily {
         {
             return false;
         }
-        let result = match self {
-            Self::Semaphore(operation) => operation.source_extern_result(result),
-            _ => result,
+        let result = if let Self::Semaphore(operation) = self {
+            let Some(semantic_result) = operation.source_extern_result(result) else {
+                return false;
+            };
+            semantic_result
+        } else {
+            result
         };
         if updates_receiver {
             *result == ResolvedTy::Unit

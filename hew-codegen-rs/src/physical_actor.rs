@@ -29,9 +29,11 @@ mod remote;
 #[path = "physical_actor_wait.rs"]
 mod wait;
 
-pub(super) fn caller_stamp_type(ctx: &Context) -> StructType<'_> {
-    let word = ctx.i64_type();
-    ctx.struct_type(&[word.into(), word.into(), word.into()], false)
+pub(super) fn caller_stamp_type<'ctx>(
+    ctx: &'ctx Context,
+    target_data: &TargetData,
+) -> StructType<'ctx> {
+    runtime_abi::caller_stamp::RECORD.llvm_type(ctx, target_data)
 }
 
 fn sender_stamp<'ctx>(
@@ -46,7 +48,12 @@ fn sender_stamp<'ctx>(
         .and_then(BasicBlock::get_parent)
         .and_then(FunctionValue::get_first_basic_block)
         .ok_or_else(|| CodegenError::FailClosed("sender stamp lacks entry block".into()))?;
-    let stamp = coro::entry_storage(ctx, entry, caller_stamp_type(ctx).into(), "sender.stamp")?;
+    let stamp = coro::entry_storage(
+        ctx,
+        entry,
+        caller_stamp_type(ctx, &runtime_abi::module_target_data(llvm)).into(),
+        "sender.stamp",
+    )?;
     coro::emit_lifetime_start(ctx, llvm, builder, stamp)?;
     let mut arguments = CallArgs::new();
     let name = match invocation {
@@ -538,8 +545,8 @@ pub(super) fn submit_status(
 }
 
 /// `HewNativePeriodicHandler`: the handler's message id and its interval.
-fn periodic_handler_type(ctx: &Context) -> StructType<'_> {
-    ctx.struct_type(&[ctx.i32_type().into(), ctx.i64_type().into()], false)
+fn periodic_handler_type<'ctx>(ctx: &'ctx Context, target_data: &TargetData) -> StructType<'ctx> {
+    runtime_abi::native_periodic_handler::RECORD.llvm_type(ctx, target_data)
 }
 
 pub(super) fn message_type<'ctx>(
@@ -1015,19 +1022,40 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 function.as_global_value().as_pointer_value()
             });
         descriptor.set_initializer(
-            &descriptor_ty.const_named_struct(&[
-                size_ty.const_int(layout.size, false).into(),
-                size_ty.const_int(u64::from(layout.align), false).into(),
-                self.ctx
-                    .i8_type()
-                    .const_int(HewTypeOwnershipKind::LayoutManaged as u64, false)
-                    .into(),
-                ptr.const_null().into(),
-                drop.as_global_value().as_pointer_value().into(),
-                release.into(),
-                self.code_owner().into(),
-                self.emit_actor_state_managed(actor, layout)?.into(),
-            ]),
+            &runtime_abi::value_layout::RECORD.constant(
+                descriptor_ty,
+                &[
+                    (
+                        runtime_abi::value_layout::SIZE,
+                        size_ty.const_int(layout.size, false).into(),
+                    ),
+                    (
+                        runtime_abi::value_layout::ALIGN,
+                        size_ty.const_int(u64::from(layout.align), false).into(),
+                    ),
+                    (
+                        runtime_abi::value_layout::OWNERSHIP_KIND,
+                        self.ctx
+                            .i8_type()
+                            .const_int(HewTypeOwnershipKind::LayoutManaged as u64, false)
+                            .into(),
+                    ),
+                    (runtime_abi::value_layout::CLONE_FN, ptr.const_null().into()),
+                    (
+                        runtime_abi::value_layout::DROP_FN,
+                        drop.as_global_value().as_pointer_value().into(),
+                    ),
+                    (runtime_abi::value_layout::RELEASE_START, release.into()),
+                    (
+                        runtime_abi::value_layout::CODE_OWNER,
+                        self.code_owner().into(),
+                    ),
+                    (
+                        runtime_abi::value_layout::MANAGED,
+                        self.emit_actor_state_managed(actor, layout)?.into(),
+                    ),
+                ],
+            ),
         );
         let clone = self.llvm.add_function(
             &symbol(actor.id, "state_clone"),
@@ -1291,21 +1319,42 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         descriptor.set_constant(true);
         let managed = self.emit_actor_message_managed(actor, handler, message_ty)?;
         descriptor.set_initializer(
-            &descriptor_ty.const_named_struct(&[
-                size.const_int(target.get_abi_size(&message_ty), false)
-                    .into(),
-                size.const_int(u64::from(target.get_abi_alignment(&message_ty)), false)
-                    .into(),
-                self.ctx
-                    .i8_type()
-                    .const_int(HewTypeOwnershipKind::LayoutManaged as u64, false)
-                    .into(),
-                ptr.const_null().into(),
-                function.as_global_value().as_pointer_value().into(),
-                message_release(&self.llvm, self.ctx, actor.id, handler.message_id).into(),
-                self.code_owner().into(),
-                managed.into(),
-            ]),
+            &runtime_abi::value_layout::RECORD.constant(
+                descriptor_ty,
+                &[
+                    (
+                        runtime_abi::value_layout::SIZE,
+                        size.const_int(target.get_abi_size(&message_ty), false)
+                            .into(),
+                    ),
+                    (
+                        runtime_abi::value_layout::ALIGN,
+                        size.const_int(u64::from(target.get_abi_alignment(&message_ty)), false)
+                            .into(),
+                    ),
+                    (
+                        runtime_abi::value_layout::OWNERSHIP_KIND,
+                        self.ctx
+                            .i8_type()
+                            .const_int(HewTypeOwnershipKind::LayoutManaged as u64, false)
+                            .into(),
+                    ),
+                    (runtime_abi::value_layout::CLONE_FN, ptr.const_null().into()),
+                    (
+                        runtime_abi::value_layout::DROP_FN,
+                        function.as_global_value().as_pointer_value().into(),
+                    ),
+                    (
+                        runtime_abi::value_layout::RELEASE_START,
+                        message_release(&self.llvm, self.ctx, actor.id, handler.message_id).into(),
+                    ),
+                    (
+                        runtime_abi::value_layout::CODE_OWNER,
+                        self.code_owner().into(),
+                    ),
+                    (runtime_abi::value_layout::MANAGED, managed.into()),
+                ],
+            ),
         );
         Ok(())
     }
@@ -2309,7 +2358,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let ptr = self.ctx.ptr_type(AddressSpace::default());
         let target = self.target_data;
         let size_ty = self.ctx.ptr_sized_int_type(target, None);
-        let periodic_ty = periodic_handler_type(self.ctx);
+        let periodic_ty = periodic_handler_type(self.ctx, self.target_data);
         let periodic: Vec<_> = actor
             .handlers
             .iter()
@@ -2318,13 +2367,22 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 let interval = u64::try_from(ns).ok().filter(|ns| *ns > 0).ok_or_else(|| {
                     CodegenError::FailClosed("invalid checked periodic interval".into())
                 })?;
-                Ok(periodic_ty.const_named_struct(&[
-                    self.ctx
-                        .i32_type()
-                        .const_int(u64::from(handler.message_id), false)
-                        .into(),
-                    self.ctx.i64_type().const_int(interval, false).into(),
-                ]))
+                Ok(runtime_abi::native_periodic_handler::RECORD.constant(
+                    periodic_ty,
+                    &[
+                        (
+                            runtime_abi::native_periodic_handler::MESSAGE,
+                            self.ctx
+                                .i32_type()
+                                .const_int(u64::from(handler.message_id), false)
+                                .into(),
+                        ),
+                        (
+                            runtime_abi::native_periodic_handler::INTERVAL_NS,
+                            self.ctx.i64_type().const_int(interval, false).into(),
+                        ),
+                    ],
+                ))
             })
             .collect::<CodegenResult<Vec<_>>>()?;
         let periodic_count = u32::try_from(periodic.len())
@@ -3506,7 +3564,7 @@ mod abi_tests {
         let ctx = Context::create();
         assert_eq!(
             c_mirror_mismatch(
-                periodic_handler_type(&ctx),
+                periodic_handler_type(&ctx, &host_target_data()),
                 &fields(),
                 size_of::<HewNativePeriodicHandler>(),
                 align_of::<HewNativePeriodicHandler>(),
@@ -3538,17 +3596,13 @@ mod abi_tests {
                 field_size(|stamp: &HewCallerStamp| &stamp.kind),
             ),
             (
-                offset_of!(HewCallerStamp, identity.hi),
-                field_size(|stamp: &HewCallerStamp| &stamp.identity.hi),
-            ),
-            (
-                offset_of!(HewCallerStamp, identity.lo),
-                field_size(|stamp: &HewCallerStamp| &stamp.identity.lo),
+                offset_of!(HewCallerStamp, identity),
+                field_size(|stamp: &HewCallerStamp| &stamp.identity),
             ),
         ];
         assert_eq!(
             c_mirror_mismatch(
-                caller_stamp_type(&ctx),
+                caller_stamp_type(&ctx, &host_target_data()),
                 &stamp_fields,
                 size_of::<HewCallerStamp>(),
                 align_of::<HewCallerStamp>(),

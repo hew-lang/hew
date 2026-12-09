@@ -628,11 +628,10 @@ impl Checker {
     ) {
         use crate::RuntimeCallFamily as Family;
 
-        if !self
-            .defs
-            .module(declaration)
-            .is_some_and(|module| self.defs.is_standard_library(module))
-        {
+        let Some(module) = self.defs.module(declaration) else {
+            return;
+        };
+        if !self.defs.is_standard_library(module) {
             return;
         }
         let Some(family) = Family::from_c_symbol(self.defs.name(declaration).as_str()) else {
@@ -641,7 +640,9 @@ impl Checker {
         if !family.is_std_extern_family() {
             return;
         }
-        let valid = endpoint == family.c_symbol()
+        let valid = (!matches!(family, Family::Semaphore(_))
+            || Some(module) == self.defs.module_for_path("std.semaphore"))
+            && endpoint == family.c_symbol()
             && !source.is_variadic
             && !source.is_offload()
             && self.std_runtime_extern_signature_matches(family, sig);

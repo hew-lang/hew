@@ -399,11 +399,22 @@ impl Checker {
                     .position(|known| *known == parameter)
                     .and_then(|index| type_args.get(index))
             };
-            let type_arg = if let Some((base, trait_id, associated)) =
-                self.associated_schema_parameters.projection_of(param)
+            let type_arg = if let Some(((base, trait_id, associated), args)) = self
+                .associated_schema_parameters
+                .projection_for_id(param.id)
             {
-                argument_of(base)
-                    .map(|argument| self.project_associated_type(argument, trait_id, associated))
+                argument_of(base).map(|argument| {
+                    let substitutions = type_params
+                        .iter()
+                        .copied()
+                        .zip(type_args.iter().cloned())
+                        .collect();
+                    let args = super::generic_schema::substitute_projection_arguments(
+                        args,
+                        &substitutions,
+                    );
+                    self.project_associated_type(argument, trait_id, &args, associated)
+                })
             } else {
                 argument_of(param).cloned()
             };
@@ -463,7 +474,6 @@ impl Checker {
                 span,
                 required_by,
             );
-            self.report_unsatisfied_assoc_type_bindings(param, &param_bounds, &resolved_arg, span);
         }
     }
 
@@ -483,12 +493,6 @@ impl Checker {
                 &resolved_arg,
                 &entry.span,
                 entry.required_by.as_deref(),
-            );
-            self.report_unsatisfied_assoc_type_bindings(
-                entry.type_param,
-                &entry.bounds,
-                &resolved_arg,
-                &entry.span,
             );
             self.current_type_param_bounds.pop();
         }
@@ -529,6 +533,7 @@ impl Checker {
                     resolved_arg,
                     span,
                 );
+                self.report_unsatisfied_assoc_type_bindings(param, bound, resolved_arg, span);
                 continue;
             }
             let bound_display = self.trait_ref_display(bound);
@@ -713,12 +718,10 @@ impl Checker {
                 if !self.type_satisfies_trait(resolved_arg, bound.trait_id) {
                     continue;
                 }
-                let actual = self.project_assoc_types(&Ty::AssocType {
-                    base: Box::new(resolved_arg.clone()),
-                    trait_id: bound.trait_id,
-                    trait_name: self.defs.path(bound.trait_id).into(),
-                    assoc_name: assoc_name.as_str().into(),
-                });
+                let Some(actual) = self.bound_associated_type(resolved_arg, bound, *assoc_name)
+                else {
+                    continue;
+                };
                 let actual = self.subst.resolve(&actual);
                 if actual.has_inference_var() {
                     continue;
@@ -731,47 +734,44 @@ impl Checker {
     fn report_unsatisfied_assoc_type_bindings(
         &mut self,
         param: crate::ParamHead,
-        bounds: &[TraitRef],
+        bound: &TraitRef,
         resolved_arg: &Ty,
         span: &Span,
     ) {
-        for bound in bounds {
-            if self.bound_associated_types_agree(resolved_arg, bound) {
+        if self.bound_associated_types_agree(resolved_arg, bound) {
+            return;
+        }
+        for (assoc_name, expected_ty) in &bound.assoc {
+            let actual = self
+                .bound_associated_type(resolved_arg, bound, *assoc_name)
+                .map(|ty| self.normalize_for_use(&ty).materialize_literal_defaults());
+            let expected = self
+                .subst
+                .resolve(expected_ty)
+                .materialize_literal_defaults();
+            if expected.has_inference_var()
+                || actual
+                    .as_ref()
+                    .is_some_and(|ty| ty.has_inference_var() || ty == &expected)
+            {
                 continue;
             }
-            for (assoc_name, expected_ty) in &bound.assoc {
-                if !self.type_satisfies_trait(resolved_arg, bound.trait_id) {
-                    continue;
-                }
-                let actual = self.project_assoc_types(&Ty::AssocType {
-                    base: Box::new(resolved_arg.clone()),
-                    trait_id: bound.trait_id,
-                    trait_name: self.defs.path(bound.trait_id).into(),
-                    assoc_name: assoc_name.as_str().into(),
-                });
-                let actual = self.subst.resolve(&actual).materialize_literal_defaults();
-                let expected = self
-                    .subst
-                    .resolve(expected_ty)
-                    .materialize_literal_defaults();
-                if actual.has_inference_var() || expected.has_inference_var() || actual == expected
-                {
-                    continue;
-                }
-                self.report_error(
-                    TypeErrorKind::BoundsNotSatisfied,
-                    span,
-                    format!(
-                        "type `{}` does not satisfy associated type binding \
-                         `{}: {}<{assoc_name} = {}>`; found `{}`",
-                        resolved_arg.user_facing(),
-                        param.spelling,
-                        self.defs.display(bound.trait_id),
-                        expected.user_facing(),
-                        actual.user_facing()
-                    ),
-                );
-            }
+            let actual = actual.map_or_else(
+                || "no binding".to_string(),
+                |ty| ty.user_facing().to_string(),
+            );
+            self.report_error(
+                TypeErrorKind::BoundsNotSatisfied,
+                span,
+                format!(
+                    "type `{}` does not satisfy associated type binding \
+                     `{}: {}<{assoc_name} = {}>`; found {actual}",
+                    resolved_arg.user_facing(),
+                    param.spelling,
+                    self.defs.display(bound.trait_id),
+                    expected.user_facing(),
+                ),
+            );
         }
     }
 
@@ -1159,6 +1159,9 @@ impl Checker {
             return false;
         };
         let snapshot = self.subst.snapshot();
+        let bounds = original
+            .bounds
+            .map_types(|ty| ty.substitute_type_params_parallel(&substitutions));
         let applies = if origin.is_inherent {
             true
         } else if let Some(implemented) = self
@@ -1182,17 +1185,13 @@ impl Checker {
             self.type_implements_trait_ref(receiver, &implemented)
         } else {
             false
-        } && original
-            .bounds
-            .map_types(|ty| ty.substitute_type_params_parallel(&substitutions))
-            .iter()
-            .all(|(subject, condition)| {
-                let Some(argument) = self.impl_bound_subject(*subject, &substitutions) else {
-                    return true;
-                };
-                self.type_satisfies_bound(&argument, condition)
-                    && self.bound_associated_types_agree(&argument, condition)
-            });
+        } && bounds.iter().all(|(subject, condition)| {
+            let Some(argument) = self.impl_bound_subject(*subject, &substitutions, &bounds) else {
+                return true;
+            };
+            self.type_satisfies_bound(&argument, condition)
+                && self.bound_associated_types_agree(&argument, condition)
+        });
         self.subst.restore(snapshot);
         applies
     }
@@ -1630,19 +1629,6 @@ fn substitute_trait_object_assoc_bindings(
                     },
                 )
         }
-        Ty::AssocType {
-            base,
-            trait_id: projected_trait,
-            trait_name: projected_trait_name,
-            assoc_name,
-        } => Ty::AssocType {
-            base: Box::new(substitute_trait_object_assoc_bindings(
-                base, trait_id, bound,
-            )),
-            trait_id: *projected_trait,
-            trait_name: projected_trait_name.clone(),
-            assoc_name: assoc_name.clone(),
-        },
         _ => ty.map_children_pub(&|child| {
             substitute_trait_object_assoc_bindings(child, trait_id, bound)
         }),

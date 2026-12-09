@@ -78,7 +78,7 @@ fn record_contract_requires_a_declaration_and_exact_arity() {
 fn record_marker_belongs_to_the_container_declaration() {
     use hew_types::DeclarationMarker;
     let mut service = facts(
-        "#[resource]\ntype Handle {\n    id: i64;\n}\n\ntype Wrapper<T> {\n    value: T;\n}\n\nfn main() -> i64 {\n    0\n}\n",
+        "#[resource]\ntype Handle {\n    id: i64;\n}\n\nimpl Handle {\n    fn close(consume self) {}\n}\n\ntype Wrapper<T> {\n    value: T;\n}\n\nfn main() -> i64 {\n    0\n}\n",
     );
     let handle = root_type(&service, "Handle", vec![]);
     let wrapper = root_type(&service, "Wrapper", vec![handle.clone()]);

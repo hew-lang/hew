@@ -7,7 +7,7 @@ timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "LinearNoConsumingMethods"
+code = "E_LINEAR_NO_CONSUMING_METHODS"
 file = "resolved-declarations-linear-identity/unfinished.hew"
 line = 1
 column = 1

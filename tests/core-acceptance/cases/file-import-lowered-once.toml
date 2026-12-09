@@ -1,13 +1,13 @@
 [[case]]
 id = "file-import-lowered-once"
-intent = "A file-imported declaration is lowered by one pass. The splice pass owns every item a file import contributes, so a HIR refusal on the declaration is reported exactly once and names the file that declared it."
+intent = "A file-imported declaration is registered once and checked under its declaring file, so its linear-contract refusal appears exactly once and names the file that declared it."
 source = "fixtures/file-import-lowered-once/main.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
 kind = "check"
 
 [[case.expected.diagnostics]]
-code = "LinearNoConsumingMethods"
+code = "E_LINEAR_NO_CONSUMING_METHODS"
 file = "file-import-lowered-once/handle.hew"
 line = 4
 column = 1

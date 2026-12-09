@@ -203,7 +203,9 @@ impl TemplateNames<'_> {
                 }
             }
             TypeExpr::QualifiedAssocPath(path) => {
-                self.ty(&path.base)?;
+                for ty in path.type_exprs() {
+                    self.ty(ty)?;
+                }
                 self.path(&path.trait_path, Namespace::Type)?;
             }
             TypeExpr::Fallible { success, error }
@@ -1016,7 +1018,9 @@ impl TemplateNames<'_> {
                 Namespace::Value,
             )?,
             Expr::QualifiedAssoc(assoc) => {
-                self.ty(&assoc.base)?;
+                for ty in assoc.type_exprs() {
+                    self.ty(ty)?;
+                }
                 self.path(&assoc.trait_path, Namespace::Type)?;
             }
             Expr::Literal(_)

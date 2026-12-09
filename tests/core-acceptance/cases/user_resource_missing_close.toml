@@ -1,12 +1,12 @@
 [[case]]
 id = "user_resource_missing_close"
-intent = "W3.030 V10 — `#[resource]` declared without any `close` body (neither inline nor sibling inherent-impl) must fail at HIR with `ResourceMissingClose`."
+intent = "W3.030 V10 — `#[resource]` declared without any `close` body (neither inline nor sibling inherent-impl) must fail in the checker with `E_RESOURCE_MISSING_CLOSE`."
 source = "../vertical-slice/reject/user_resource_missing_close.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "ResourceMissingClose"
+code = "E_RESOURCE_MISSING_CLOSE"
 line = 5
 column = 1

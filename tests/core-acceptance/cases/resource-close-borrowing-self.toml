@@ -1,0 +1,12 @@
+[[case]]
+id = "resource-close-borrowing-self"
+suites = ["acceptance"]
+kind = "check"
+intent = "A `#[resource]` type whose inherent `close` borrows `self` is refused by the checker with `E_RESOURCE_CLOSE_MUST_CONSUME`."
+source = "cases/resource-close-borrowing-self.hew"
+timeout_seconds = 15
+
+[[case.expected.diagnostics]]
+code = "E_RESOURCE_CLOSE_MUST_CONSUME"
+line = 7
+column = 8

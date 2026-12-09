@@ -1275,6 +1275,25 @@ fn actor_completion_ring_reports_failure_without_deadlocking() {
 
 #[cfg(unix)]
 #[test]
+fn full_width_supervisor_restart_budgets_match_native() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    let (native, sandbox) = case_outputs_with_inputs(
+        &ParityCase {
+            test_name: "full_width_supervisor_restart_budgets",
+            source_rel: "hew-wasm/tests/fixtures/supervisor-restart-budget.hew",
+        },
+        "",
+        hew_compile::SourceSet::in_memory(),
+    );
+    for output in [&native, &sandbox] {
+        assert!(output.status.success(), "{}", describe_output(output));
+        assert_eq!(output.stdout, b"1\n1\n", "{}", describe_output(output));
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn authored_error_sources_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();

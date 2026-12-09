@@ -285,7 +285,7 @@ fn encoding_value_names_do_not_grant_catalogue_authority() {
         );
     }
     let output = check_source(
-        "#[resource] #[opaque] type Value {}\nfn identity(consume value: Value) -> Value { value }",
+        "#[resource] #[opaque] type Value {}\nimpl Value { fn close(consume self) {} }\nfn identity(consume value: Value) -> Value { value }",
     );
     assert!(output.errors.is_empty(), "{:?}", output.errors);
     let ty = &output.sigs()["identity"].return_type;
@@ -444,7 +444,12 @@ fn encoding_value_import_alias_cannot_promote_a_same_named_user_resource() {
     let Item::Import(import) = &mut items[0].0 else {
         panic!("import fixture")
     };
-    import.resolved_items = Some(parsed_items("#[resource] #[opaque] pub type Value {}").into());
+    import.resolved_items = Some(
+        parsed_items(
+            "#[resource] #[opaque] pub type Value {}\nimpl Value { pub fn close(consume self) {} }",
+        )
+        .into(),
+    );
     items.extend(parsed_items(
         "fn identity(consume value: json.Value) -> json.Value { value }",
     ));

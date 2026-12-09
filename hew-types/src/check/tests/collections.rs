@@ -2722,25 +2722,26 @@ fn builtin_option_extractors_consume_the_receiver() {
         output.errors
     );
     for method in ["expect", "ok_or"] {
-        let key = output
+        let consumes = output
             .method_call_rewrites
             .iter()
             .filter(|(key, _)| key.module_idx == 0)
-            .find_map(|(key, rewrite)| match rewrite {
+            .find_map(|(_, rewrite)| match rewrite {
                 MethodCallRewrite::RewriteToFunction {
                     target: CallTarget::ImplMethod(declaration),
+                    consumes_receiver,
                     ..
                 } if output
                     .defs
                     .path(*declaration)
                     .ends_with(&format!("::{method}")) =>
                 {
-                    Some(key.clone())
+                    Some(*consumes_receiver)
                 }
                 _ => None,
             })
             .unwrap_or_else(|| panic!("missing std Option dispatch for {method}"));
-        assert!(output.method_call_consumes_receiver.contains(&key));
+        assert!(consumes, "expected {method} rewrite to consume receiver");
     }
 }
 

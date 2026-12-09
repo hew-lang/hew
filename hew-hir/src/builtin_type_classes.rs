@@ -277,8 +277,8 @@ pub fn crash_info_type_registration() -> &'static BuiltinTypeRegistration {
 ///
 /// In particular, `Sink<T>` and `Stream<T>` are declared in `std/stream.hew`
 /// without `#[resource]` because generic opaque handles do not use the
-/// user-defined `#[resource]` release ABI (rejected by
-/// `HirDiagnosticKind::ResourceGenericUnsupported`); their affine resource
+/// user-defined `#[resource]` release ABI (rejected by the checker with
+/// `TypeErrorKind::ResourceGenericUnsupported`); their affine resource
 /// marker and `close` teardown remain owned by `hew_types::BuiltinType` and
 /// seeded from `BUILTIN_TYPE_REGISTRATIONS` here.
 pub fn seed_builtin_type_classes(type_classes: &mut TypeClassTable) {

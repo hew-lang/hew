@@ -635,6 +635,7 @@ impl Checker {
                 type_args.as_deref(),
                 &call.args,
                 span,
+                &mut false,
             ),
         };
         self.env = env;

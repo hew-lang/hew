@@ -4,6 +4,18 @@
 )]
 use super::*;
 
+#[derive(Clone, Debug)]
+pub(super) struct DeferredProjectionCheck {
+    expected: Ty,
+    actual: Ty,
+    span: Span,
+}
+
+fn has_pending_projection(ty: &Ty) -> bool {
+    (matches!(ty, Ty::AssocType { .. }) && ty.has_inference_var())
+        || ty.any_child(&has_pending_projection)
+}
+
 pub(super) fn numeric_mismatch(actual: &Ty, expected: &Ty, span: &Span) -> TypeError {
     let from = actual.user_facing().to_string();
     let to = expected.user_facing().to_string();
@@ -122,25 +134,21 @@ impl Checker {
 
     fn validate_dyn_assoc_binding_projections(
         &mut self,
-        trait_id: crate::DefId,
-        bound: &crate::ty::TraitObjectBound,
+        trait_name: &str,
+        bound: &TraitRef,
         concrete_type: &Ty,
         span: &Span,
     ) -> bool {
-        let trait_name = bound.trait_name.as_str();
-        for (assoc_name, binding_ty) in &bound.assoc_bindings {
-            let projected = self.project_assoc_types(&Ty::AssocType {
-                base: Box::new(concrete_type.clone()),
-                trait_id,
-                trait_name: self.defs.path(trait_id).into(),
-                assoc_name: assoc_name.clone().into_boxed_str(),
-            });
-            if matches!(projected, Ty::AssocType { .. }) {
+        for (assoc_name, binding_ty) in &bound.assoc {
+            let Some(projected) = self
+                .bound_associated_type(concrete_type, bound, *assoc_name)
+                .filter(|ty| !matches!(ty, Ty::AssocType { .. }))
+            else {
                 self.report_error(
                     TypeErrorKind::AssocTypeProjectionFailed {
                         type_name: concrete_type.user_facing().to_string(),
                         trait_name: trait_name.to_string(),
-                        assoc_name: assoc_name.clone(),
+                        assoc_name: assoc_name.to_string(),
                     },
                     span,
                     format!(
@@ -151,7 +159,7 @@ impl Checker {
                     ),
                 );
                 return false;
-            }
+            };
             if projected != *binding_ty {
                 self.report_error(
                     TypeErrorKind::Mismatch {
@@ -499,6 +507,21 @@ impl Checker {
         coerced
     }
 
+    /// Retain receiver inference from ordinary tuple elements so the complete
+    /// tuple relation can be retried after its projections settle.
+    fn infer_tuple_projection_inputs(&mut self, expected: &Ty, actual: &Ty) -> bool {
+        if !has_pending_projection(expected) && !has_pending_projection(actual) {
+            return self.try_unify_with_owner_identity(expected, actual);
+        }
+        if let (Ty::Tuple(expected), Ty::Tuple(actual)) = (expected, actual) {
+            return expected.len() == actual.len()
+                && expected.iter().zip(actual).all(|(expected, actual)| {
+                    self.infer_tuple_projection_inputs(expected, actual)
+                });
+        }
+        true
+    }
+
     /// Two closure literals never share a type; a binding that holds either
     /// needs the written callable type.
     fn report_type_mismatch(&mut self, expected: &Ty, actual: &Ty, span: &Span) {
@@ -546,6 +569,28 @@ impl Checker {
         // Restore substitution to avoid partial corruption
         if let Some(snapshot) = snapshot {
             self.subst.restore(snapshot);
+        }
+        // A later argument can establish the receiver or the trait arguments
+        // of a projection. Keep the comparison while checking each expression
+        // and recording its ownership effects in source order.
+        if self.deferred_argument_projections.is_some()
+            && (has_pending_projection(expected) || has_pending_projection(actual))
+        {
+            if matches!((expected, actual), (Ty::Tuple(_), Ty::Tuple(_))) {
+                let snapshot = self.subst.snapshot();
+                if !self.infer_tuple_projection_inputs(expected, actual) {
+                    self.subst.restore(snapshot);
+                }
+            }
+            self.deferred_argument_projections
+                .as_mut()
+                .expect("the argument projection queue is active")
+                .push(DeferredProjectionCheck {
+                    expected: expected.clone(),
+                    actual: actual.clone(),
+                    span: span.clone(),
+                });
+            return;
         }
         let expected_resolved = self.subst.resolve(expected);
         let actual_resolved = self.subst.resolve(actual);
@@ -644,6 +689,33 @@ impl Checker {
         self.report_type_mismatch(&expected_resolved, &actual_resolved, span);
         self.suggest_success_value_repair(&expected_resolved, &actual_resolved);
         self.suggest_result_value_repair(&expected_resolved, &actual_resolved, span);
+    }
+
+    pub(super) fn finish_argument_projection_checks(&mut self) {
+        let mut checks = self
+            .deferred_argument_projections
+            .take()
+            .unwrap_or_default();
+        // A comparison that can now project may settle variables used in
+        // other queued comparisons. Retry those before diagnosing a mismatch.
+        loop {
+            let count = checks.len();
+            checks.retain(|check| {
+                let expected = self.normalize_for_use(&check.expected);
+                let actual = self.normalize_for_use(&check.actual);
+                if has_pending_projection(&expected) || has_pending_projection(&actual) {
+                    return true;
+                }
+                self.expect_type(&expected, &actual, &check.span);
+                false
+            });
+            if checks.is_empty() || checks.len() == count {
+                break;
+            }
+        }
+        for check in checks {
+            self.expect_type(&check.expected, &check.actual, &check.span);
+        }
     }
 
     fn suggest_result_value_repair(&mut self, expected: &Ty, actual: &Ty, span: &Span) {
@@ -751,22 +823,19 @@ impl Checker {
         // Prefer the nominal impl registries; fall back to the structural
         // match path so a bare `impl T { fn ... }` that structurally
         // satisfies a trait also fills the table.
-        let predicate = TraitRef {
-            trait_id,
-            args: bound.args.clone(),
-            assoc: bound
-                .assoc_bindings
-                .iter()
-                .map(|(name, ty)| (Symbol::intern(name), ty.clone()))
-                .collect(),
-        };
+        let predicate = TraitRef::from_object_bound(bound)?;
         let nominal_impl = self.type_implements_trait_ref(concrete_type, &predicate);
         let structural_ok =
             !nominal_impl && self.type_structurally_satisfies_bound(concrete_type, &predicate);
         if !nominal_impl && !structural_ok {
             return None;
         }
-        if !self.validate_dyn_assoc_binding_projections(trait_id, bound, concrete_type, span) {
+        if !self.validate_dyn_assoc_binding_projections(
+            &bound.trait_name,
+            &predicate,
+            concrete_type,
+            span,
+        ) {
             return None;
         }
         Some(structural_ok)
@@ -1386,7 +1455,9 @@ fn type_expr_mentions_self(expr: &TypeExpr) -> bool {
                 .as_ref()
                 .is_some_and(|args| args.iter().any(|a| type_expr_mentions_self(&a.0)))
         }
-        TypeExpr::QualifiedAssocPath(path) => type_expr_mentions_self(&path.base.0),
+        TypeExpr::QualifiedAssocPath(path) => {
+            path.type_exprs().any(|(ty, _)| type_expr_mentions_self(ty))
+        }
         TypeExpr::Result { ok, err }
         | TypeExpr::Fallible {
             success: ok,

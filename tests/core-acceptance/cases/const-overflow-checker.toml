@@ -1,0 +1,12 @@
+[[case]]
+id = "const-overflow-checker"
+intent = "Constant arithmetic overflow across constant dependencies is rejected by the checker with E_CONST_INITIALIZER."
+source = "cases/const-overflow-checker.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "E_CONST_INITIALIZER"
+line = 2
+column = 15

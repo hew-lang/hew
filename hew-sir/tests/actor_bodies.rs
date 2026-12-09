@@ -664,6 +664,53 @@ fn nested_stop_bounds_preserve_declared_spawn_identities() {
 }
 
 #[test]
+fn supervisor_sir_reads_checked_budget_and_rejects_cyclic_descriptors() {
+    let mut module = lower_source(
+        "
+        actor Worker { receive fn ping() -> i64 { 1 } }
+        supervisor Inner {
+            intensity: 4 within 2m;
+            child w: Worker;
+        }
+        supervisor Outer {
+            child inner: Inner;
+        }
+        fn main() {
+            let root = spawn Outer;
+            let _ = root.inner.w.ping();
+        }
+        ",
+    );
+    let inner = module
+        .supervisors
+        .iter()
+        .find(|s| module.defs.path(s.declaration) == "Inner")
+        .unwrap();
+    assert_eq!(inner.max_restarts, 4);
+    assert_eq!(inner.window_secs, 120);
+    let outer = module
+        .supervisors
+        .iter()
+        .find(|s| module.defs.path(s.declaration) == "Outer")
+        .unwrap();
+    assert_eq!(outer.max_restarts, 10);
+    assert_eq!(outer.window_secs, 5);
+    assert!(verify_module(&module).is_empty());
+
+    // Mutate Inner's child role to point back at Outer to verify SIR's own
+    // acyclic descriptor invariant fails closed.
+    let inner_idx = inner.id.0 as usize;
+    let outer_id = outer.id;
+    module.supervisors[inner_idx].children[0].role =
+        hew_sir::SemSupervisedRole::Supervisor(outer_id);
+    let errors = verify_module(&module);
+    assert!(
+        format!("{errors:?}").contains("supervisor descriptor graph contains a cycle"),
+        "{errors:#?}"
+    );
+}
+
+#[test]
 fn completion_receivers_borrow_stable_places_and_snapshot_effectful_arguments() {
     for (argument, expected) in [
         ("7", hew_sir::OwnKind::Guaranteed),

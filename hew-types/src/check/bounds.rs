@@ -275,10 +275,12 @@ impl Checker {
                 }
             }
         }
-        if let Some((base, trait_id, associated)) =
+        if let Some(((base, trait_id, associated), args)) =
             self.associated_schema_parameters.projection_for_id(param)
         {
-            for bound in self.declared_associated_bounds(&Ty::param(base), trait_id, associated) {
+            for bound in
+                self.declared_associated_bounds(&Ty::param(base), trait_id, args, associated)
+            {
                 if !found.contains(&bound) {
                     found.push(bound);
                 }
@@ -296,10 +298,11 @@ impl Checker {
             .or_else(|| {
                 self.associated_schema_parameters
                     .projection_for_id(param)
-                    .map(|(base, trait_id, associated)| Ty::AssocType {
+                    .map(|((base, trait_id, associated), args)| Ty::AssocType {
                         base: Box::new(Ty::param(base)),
                         trait_id,
                         trait_name: self.defs.path(trait_id).into(),
+                        trait_args: args.into(),
                         assoc_name: associated.as_str().into(),
                     })
             });
@@ -323,13 +326,14 @@ impl Checker {
         let Ty::AssocType {
             base,
             trait_id,
+            trait_args,
             assoc_name,
             ..
         } = ty
         else {
             return Vec::new();
         };
-        self.declared_associated_bounds(base, *trait_id, Symbol::intern(assoc_name))
+        self.declared_associated_bounds(base, *trait_id, trait_args, Symbol::intern(assoc_name))
             .into_iter()
             .flat_map(|bound| self.applied_trait_closure(&bound, Some(ty)))
             .collect()
@@ -339,6 +343,7 @@ impl Checker {
         &self,
         base: &Ty,
         trait_id: crate::DefId,
+        trait_args: &[Ty],
         associated: Symbol,
     ) -> Vec<TraitRef> {
         let Some(info) = self.trait_info(trait_id) else {
@@ -352,13 +357,18 @@ impl Checker {
             return Vec::new();
         };
         let mut found = Vec::new();
-        for parent in self
-            .active_bounds_for_type(base)
-            .into_iter()
-            .filter(|bound| bound.trait_id == trait_id)
-        {
+        let applications = if trait_args.is_empty() {
+            self.active_bounds_for_type(base)
+                .into_iter()
+                .filter(|bound| bound.trait_id == trait_id)
+                .map(|bound| bound.args)
+                .collect()
+        } else {
+            vec![trait_args.to_vec()]
+        };
+        for args in applications {
             let mut substitutions: HashMap<_, _> =
-                info.type_params.iter().copied().zip(parent.args).collect();
+                info.type_params.iter().copied().zip(args).collect();
             substitutions.insert(crate::ParamHead::receiver(trait_id), base.clone());
             for bound in &member.bounds {
                 let applied = TraitRef {
@@ -563,27 +573,30 @@ impl Checker {
         param: crate::TypeParamId,
         wanted: &TraitRef,
     ) -> bool {
+        self.bounds_provide(&self.active_bounds_of(param), wanted)
+    }
+
+    pub(super) fn bounds_provide(&mut self, bounds: &[TraitRef], wanted: &TraitRef) -> bool {
+        bounds
+            .iter()
+            .any(|carried| self.bound_arguments_agree(carried, wanted))
+    }
+
+    fn bound_arguments_agree(&mut self, carried: &TraitRef, wanted: &TraitRef) -> bool {
         if wanted.args.is_empty() {
-            return self.param_carries_trait(param, wanted.trait_id);
+            return self.bound_provides(carried.trait_id, wanted.trait_id);
         }
-        let wanted_args: Vec<Ty> = wanted
+        if carried.trait_id != wanted.trait_id || carried.args.len() != wanted.args.len() {
+            return false;
+        }
+        let snapshot = self.subst.snapshot();
+        let agree = carried
             .args
             .iter()
-            .map(|arg| self.subst.resolve(arg))
-            .collect();
-        self.active_bounds_of(param).iter().any(|carried| {
-            if carried.trait_id != wanted.trait_id || carried.args.len() != wanted_args.len() {
-                return false;
-            }
-            let snapshot = self.subst.snapshot();
-            let agree = carried
-                .args
-                .iter()
-                .zip(&wanted_args)
-                .all(|(carried, wanted)| self.try_unify_with_owner_identity(carried, wanted));
-            self.subst.restore(snapshot);
-            agree
-        })
+            .zip(&wanted.args)
+            .all(|(carried, wanted)| self.try_unify_with_owner_identity(carried, wanted));
+        self.subst.restore(snapshot);
+        agree
     }
 
     /// Whether a binder in scope carries a bound that is `marker`.
@@ -841,19 +854,7 @@ impl Checker {
                                 && candidate.args.iter().zip(&bound.args).all(
                                     |(actual, expected)| self.bound_types_agree(actual, expected),
                                 )))
-                        && row
-                            .bounds
-                            .map_types(|ty| ty.substitute_type_params_parallel(&substitutions))
-                            .iter()
-                            .all(|(subject, condition)| {
-                                let Some(argument) =
-                                    self.impl_bound_subject(*subject, &substitutions)
-                                else {
-                                    return false;
-                                };
-                                self.type_satisfies_bound(&argument, condition)
-                                    && self.bound_associated_types_agree(&argument, condition)
-                            });
+                        && self.impl_bounds_satisfied(&row.bounds, &substitutions);
                     self.subst.restore(snapshot);
                     matches
                 })
@@ -869,10 +870,27 @@ impl Checker {
         false
     }
 
+    pub(in crate::check) fn impl_bounds_satisfied(
+        &mut self,
+        bounds: &ParamBounds,
+        substitutions: &HashMap<crate::ParamHead, Ty>,
+    ) -> bool {
+        let bounds = bounds.map_types(|ty| ty.substitute_type_params_parallel(substitutions));
+        let satisfied = bounds.iter().all(|(subject, condition)| {
+            self.impl_bound_subject(*subject, substitutions, &bounds)
+                .is_some_and(|argument| {
+                    self.type_satisfies_bound(&argument, condition)
+                        && self.bound_associated_types_agree(&argument, condition)
+                })
+        });
+        satisfied
+    }
+
     pub(in crate::check) fn impl_bound_subject(
-        &self,
+        &mut self,
         subject: crate::TypeParamId,
         substitutions: &HashMap<crate::ParamHead, Ty>,
+        bounds: &ParamBounds,
     ) -> Option<Ty> {
         if let Some(argument) = substitutions
             .iter()
@@ -880,11 +898,40 @@ impl Checker {
         {
             return Some(self.normalize_preserving_aliases(argument));
         }
-        let (base, trait_id, associated) = self
+        let ((base, trait_id, associated), args) = self
             .associated_schema_parameters
             .projection_for_id(subject)?;
-        let base = self.impl_bound_subject(base.id, substitutions)?;
-        Some(self.project_associated_type(&base, trait_id, associated))
+        let args = super::generic_schema::substitute_projection_arguments(args, substitutions);
+        let receiver = self.impl_bound_subject(base.id, substitutions, bounds)?;
+        let selected = TraitRef {
+            trait_id,
+            args: args.into_vec(),
+            assoc: Vec::new(),
+        };
+        let mut applications: Vec<_> = bounds
+            .of(base.id)
+            .flat_map(|bound| self.applied_trait_closure(bound, Some(&receiver)))
+            .filter(|bound| bound.trait_id == trait_id)
+            .collect();
+        if !selected.args.is_empty() {
+            applications.retain(|bound| self.bound_arguments_agree(bound, &selected));
+        }
+        let mut applications = applications.into_iter();
+        let Some(application) = applications.next() else {
+            return Some(self.project_associated_type(
+                &receiver,
+                trait_id,
+                &selected.args,
+                associated,
+            ));
+        };
+        if applications.any(|other| {
+            other.args.len() != application.args.len()
+                || !self.bound_arguments_agree(&other, &application)
+        }) {
+            return None;
+        }
+        self.bound_associated_type(&receiver, &application, associated)
     }
 
     /// Probe associated equalities without committing inference from a candidate.
@@ -895,11 +942,106 @@ impl Checker {
     ) -> bool {
         let snapshot = self.subst.snapshot();
         let agree = bound.assoc.iter().all(|(name, expected)| {
-            let actual = self.project_associated_type(receiver, bound.trait_id, *name);
-            self.bound_types_agree(&actual, expected)
+            self.bound_associated_type(receiver, bound, *name)
+                .is_some_and(|actual| self.bound_types_agree(&actual, expected))
         });
         self.subst.restore(snapshot);
         agree
+    }
+
+    /// Resolve an associated equality through the same applied trait bound.
+    /// A binder can carry several applications of one trait with different
+    /// associated types.
+    pub(super) fn bound_associated_type(
+        &mut self,
+        receiver: &Ty,
+        bound: &TraitRef,
+        name: Symbol,
+    ) -> Option<Ty> {
+        let receiver = self.normalize_preserving_aliases(receiver);
+        let application = self.associated_type_application(&receiver, bound, name)?;
+        if !application.args.is_empty() {
+            let abstract_receiver = self.bound_parameter(&receiver).is_some()
+                || matches!(receiver, Ty::AssocType { .. });
+            let carried_bounds = match &receiver {
+                Ty::TraitObject { traits } => traits
+                    .iter()
+                    .filter_map(TraitRef::from_object_bound)
+                    .collect(),
+                _ if abstract_receiver => self.active_bounds_for_type(&receiver),
+                _ => {
+                    let args: Vec<_> = application
+                        .args
+                        .iter()
+                        .map(|arg| self.normalize_for_use(arg).materialize_literal_defaults())
+                        .collect();
+                    return self
+                        .associated_schema_parameters
+                        .implementation(
+                            &receiver.materialize_literal_defaults(),
+                            application.trait_id,
+                            Some(&args),
+                            name,
+                        )
+                        .map(|ty| self.normalize_preserving_aliases(&ty));
+                }
+            };
+            let mut matching_application = false;
+            for carried in carried_bounds {
+                let binding = carried.assoc.iter().find(|(assoc, _)| *assoc == name);
+                let matches = if carried.trait_id == application.trait_id {
+                    self.bound_arguments_agree(&carried, &application)
+                } else if binding.is_some() {
+                    let Some(declaring) = self
+                        .associated_type_application(&receiver, &carried, name)
+                        .filter(|declaring| declaring.trait_id == application.trait_id)
+                    else {
+                        continue;
+                    };
+                    self.bound_arguments_agree(&declaring, &application)
+                } else {
+                    continue;
+                };
+                if matches {
+                    matching_application = true;
+                    if let Some((_, ty)) = binding {
+                        return Some(ty.clone());
+                    }
+                }
+            }
+            // An unbound item still equals its own projection for the
+            // matching trait application.
+            if !abstract_receiver || !matching_application {
+                return None;
+            }
+        }
+        Some(self.project_associated_type(&receiver, application.trait_id, &application.args, name))
+    }
+
+    /// Follow supertrait arguments to the unique application that owns an item.
+    fn associated_type_application(
+        &mut self,
+        receiver: &Ty,
+        bound: &TraitRef,
+        name: Symbol,
+    ) -> Option<TraitRef> {
+        let owners = self.associated_type_owners(bound.trait_id, name.as_str());
+        let [owner] = owners.as_slice() else {
+            return None;
+        };
+        if *owner == bound.trait_id {
+            return Some(bound.clone());
+        }
+        let mut applications = self
+            .applied_trait_closure(bound, Some(receiver))
+            .into_iter()
+            .filter(|application| application.trait_id == *owner);
+        let first = applications.next()?;
+        applications
+            .all(|other| {
+                first.args.len() == other.args.len() && self.bound_arguments_agree(&other, &first)
+            })
+            .then_some(first)
     }
 
     /// Keep authored identities when opening the binders used by impl
@@ -1004,10 +1146,7 @@ impl Checker {
     /// rule, a declared trait by an impl (or a structural match for an
     /// argument-free trait), and a binder by its own bounds.
     pub(in crate::check) fn type_satisfies_bound(&mut self, ty: &Ty, bound: &TraitRef) -> bool {
-        if self
-            .bound_parameter(ty)
-            .is_some_and(|parameter| self.param_carries_bound(parameter.id, bound))
-        {
+        if self.bounds_provide(&self.active_bounds_for_type(ty), bound) {
             return true;
         }
         let marker = self.trait_marker(bound.trait_id);
@@ -1089,11 +1228,13 @@ impl Checker {
                     _ => false,
                 }
             }
-            Ty::TraitObject { traits } => traits.iter().any(|object| {
-                object.trait_id.is_some_and(|id| {
-                    id == bound.trait_id || self.trait_extends(id, bound.trait_id)
-                })
-            }),
+            Ty::TraitObject { traits } => traits
+                .iter()
+                .filter_map(TraitRef::from_object_bound)
+                .any(|carried| {
+                    let applications = self.applied_trait_closure(&carried, Some(ty));
+                    self.bounds_provide(&applications, bound)
+                }),
             // Primitives: a user impl first, then the structural marker.
             _ => {
                 self.type_implements_trait_ref(ty, bound)

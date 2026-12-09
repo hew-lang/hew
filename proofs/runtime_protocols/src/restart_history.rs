@@ -9,17 +9,13 @@ fn unexpected_panic(_: std::fmt::Arguments<'_>) -> ! {
 fn restart_window_full_width_arithmetic() {
     let now: u64 = kani::any();
     let stamp: u64 = kani::any();
-    let window: i32 = kani::any();
+    let window: u32 = kani::any();
     let elapsed = if now >= stamp {
         u128::from(now) - u128::from(stamp)
     } else {
         (1u128 << 64) + u128::from(now) - u128::from(stamp)
     };
-    let bound = if window >= 0 {
-        window as u128 * 1000
-    } else {
-        0
-    };
+    let bound = u128::from(window) * 1000;
     assert_eq!(
         within_window(now, stamp, window),
         elapsed <= bound,

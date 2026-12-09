@@ -13,11 +13,12 @@ use crate::ast::{
     ExternBlock, ExternFnDecl, FieldDecl, FieldLabel, FnDecl, Ident, ImplDecl, ImportDecl,
     ImportSpec, IntRadix, Item, LambdaParam, Literal, MachineDecl, MachineState, MachineTransition,
     MachineTransitionBodyForm, MachineTrigger, MatchArm, NamingCase, NominalPatternPayload,
-    OverflowPolicy, Param, ParameterOwnership, Path, Pattern, PatternField, Program, ReceiveFnDecl,
-    RecordDecl, RecordKind, RestartPolicy, SelectArm, Span, Spanned, Stmt, StopBound, StringPart,
-    SupervisorDecl, SupervisorStrategy, TimeoutClause, TraitBound, TraitDecl, TraitItem,
-    TraitMethod, TypeAliasDecl, TypeBodyItem, TypeDecl, TypeDeclKind, TypeExpr, TypeParam, UnaryOp,
-    VariantDecl, VariantKind, Visibility, WhereClause, WireMetadata, WireReserved,
+    OverflowPolicy, Param, ParameterOwnership, Path, Pattern, PatternField, Program,
+    QualifiedAssocPath, ReceiveFnDecl, RecordDecl, RecordKind, RestartPolicy, SelectArm, Span,
+    Spanned, Stmt, StopBound, StringPart, SupervisorDecl, SupervisorStrategy, TimeoutClause,
+    TraitBound, TraitDecl, TraitItem, TraitMethod, TypeAliasDecl, TypeBodyItem, TypeDecl,
+    TypeDeclKind, TypeExpr, TypeParam, UnaryOp, VariantDecl, VariantKind, Visibility, WhereClause,
+    WireMetadata, WireReserved,
 };
 
 /// Format a duration in nanoseconds to the most natural unit suffix.
@@ -867,6 +868,26 @@ impl<'a> Formatter<'a> {
         }
         self.comma_sep(&fields, write_field);
         self.write(" }");
+    }
+
+    fn format_qualified_assoc_path(&mut self, assoc: &QualifiedAssocPath) {
+        if self.output.ends_with('<') {
+            self.write(" ");
+        }
+        self.write("<");
+        self.format_type_expr(&assoc.base);
+        self.write(" as ");
+        self.format_path(&assoc.trait_path);
+        if let Some(args) = &assoc.trait_args {
+            self.write("<");
+            self.comma_sep(args, Formatter::format_type_expr);
+            self.write(">");
+        }
+        self.write(">");
+        for member in &assoc.members {
+            self.write(".");
+            self.write_ident(*member);
+        }
     }
 
     fn format_path(&mut self, path: &Path) {
@@ -3353,20 +3374,7 @@ impl<'a> Formatter<'a> {
                     self.write(">");
                 }
             }
-            TypeExpr::QualifiedAssocPath(assoc) => {
-                if self.output.ends_with('<') {
-                    self.write(" ");
-                }
-                self.write("<");
-                self.format_type_expr(&assoc.base);
-                self.write(" as ");
-                self.format_path(&assoc.trait_path);
-                self.write(">");
-                for member in &assoc.members {
-                    self.write(".");
-                    self.write_ident(*member);
-                }
-            }
+            TypeExpr::QualifiedAssocPath(assoc) => self.format_qualified_assoc_path(assoc),
             TypeExpr::Result { ok, err } => {
                 self.write("Result<");
                 self.format_type_expr(ok);
@@ -4810,17 +4818,7 @@ impl<'a> Formatter<'a> {
                     self.trailing_list(&expr.1, "}"),
                 );
             }
-            Expr::QualifiedAssoc(assoc) => {
-                self.write("<");
-                self.format_type_expr(&assoc.base);
-                self.write(" as ");
-                self.format_path(&assoc.trait_path);
-                self.write(">");
-                for member in &assoc.members {
-                    self.write(".");
-                    self.write_ident(*member);
-                }
-            }
+            Expr::QualifiedAssoc(assoc) => self.format_qualified_assoc_path(assoc),
             Expr::Clone(operand) => {
                 self.write("clone ");
                 self.format_expr(operand);
@@ -6257,6 +6255,24 @@ mod tests {
         let src = "fn main() -> i32 {\n    0\n}\n";
         let formatted = roundtrip(src);
         assert_eq!(formatted, src);
+    }
+
+    #[test]
+    fn qualified_trait_arguments_round_trip_in_types_and_expressions() {
+        let source =
+            "fn project(x: <T as Tagged<Option<i64>>>.Item) { <T as Tagged<i64>>.Item {}; }\n";
+        let parsed = parse(source);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        let formatted = format_checked(source, &parsed.program)
+            .expect("qualified projection should format faithfully");
+        assert!(
+            formatted.contains("<T as Tagged<Option<i64>>>.Item"),
+            "{formatted}"
+        );
+        assert!(
+            formatted.contains("<T as Tagged<i64>>.Item {}"),
+            "{formatted}"
+        );
     }
 
     #[test]

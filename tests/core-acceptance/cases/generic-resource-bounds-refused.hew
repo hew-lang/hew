@@ -17,7 +17,7 @@ impl Codec<string> for StringCodec {
     }
 }
 
-fn discard<S: Service, C>(consume service: S, consume codec: C) {
+fn discard<S: Service, C: Codec<i64, Encoded = string>>(consume service: S, consume codec: C) {
     let held = Delivery<S, C> { service: service, codec: codec };
 }
 

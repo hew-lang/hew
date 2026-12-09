@@ -43,7 +43,7 @@ pub enum RuntimeAbi {
     ByRefMut,
     /// Receiver ownership is transferred into the callee; the caller's
     /// drop slot must be nulled after the call. Aligns with
-    /// `MethodSig::consumes_receiver` / `method_call_consumes_receiver`.
+    /// `FnSig::consumes_receiver` on the selected method `DefId`.
     ConsumeReceiver,
 }
 

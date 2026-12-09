@@ -1,5 +1,6 @@
 use hew_hir::{
-    dump_hir, lower_program, verify_hir, HirDiagnosticKind, HirExprKind, HirItem, ResolutionCtx,
+    dump_hir, lower_program, verify_hir, HirDiagnosticKind, HirExprKind, HirItem, HirLiteral,
+    ResolutionCtx,
 };
 use hew_types::{module_registry::ModuleRegistry, Checker};
 use hew_types::{BuiltinType, ResolvedTy, TryConversionKind};
@@ -240,7 +241,7 @@ fn numeric_conversion_methods_reject_arguments_at_source_boundary() {
 }
 
 #[test]
-fn const_folding_uses_checker_pointer_width_not_target_arch() {
+fn const_lowering_projects_the_value_checked_at_the_configured_width() {
     let parsed = hew_parser::parse("const BIG: usize = 1 << 32;\nfn main() -> usize { BIG }\n");
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
     let mut checker = Checker::new(ModuleRegistry::new(vec![]));
@@ -249,17 +250,19 @@ fn const_folding_uses_checker_pointer_width_not_target_arch() {
     assert!(facts.errors.is_empty(), "{:?}", facts.errors);
     assert_eq!(facts.pointer_width, hew_types::PointerWidth::Bits64);
 
-    // Passing TargetArch::Wasm32 must not override the checker-recorded 64-bit
-    // width when folding `const BIG: usize = 1 << 32`.
+    // The checker has already evaluated BIG at its configured width.
     let output = lower_program(
         &parsed.program,
         &facts,
         &ResolutionCtx,
         hew_hir::TargetArch::Wasm32,
     );
-    assert!(
-        output.diagnostics.is_empty(),
-        "HIR const folding must honour TypeCheckOutput::pointer_width, got: {:?}",
-        output.diagnostics
-    );
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let Some(HirItem::Const(constant)) = output.module.items.first() else {
+        panic!("expected the BIG constant");
+    };
+    assert!(matches!(
+        constant.value.kind,
+        HirExprKind::Literal(HirLiteral::Integer(4_294_967_296))
+    ));
 }

@@ -1,0 +1,11 @@
+[[case]]
+id = "supervisor-intensity-window-seconds"
+intent = "A supervisor intensity window in positive whole seconds passes checking and runs its child actor."
+source = "cases/supervisor-intensity-window-seconds.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "1\n"
+exit = 0

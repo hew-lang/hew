@@ -530,20 +530,17 @@ mod tests {
     }
 
     #[test]
-    fn hir_constant_error_uses_source_channel_and_readable_message() {
+    fn hir_diagnostic_uses_source_channel_and_readable_message() {
         let diagnostic = hew_hir::HirDiagnostic::new(
-            hew_hir::HirDiagnosticKind::ConstIntegerEvaluation {
-                class: "arithmetic-overflow".to_string(),
+            hew_hir::HirDiagnosticKind::UnresolvedSymbol {
+                name: "missing".to_string(),
             },
             0..4,
-            "constant arithmetic overflows u8",
+            "undefined symbol `missing`",
         );
         let diag = from_hir_diagnostic(Some("abcd"), Some("main.hew"), &diagnostic);
-        assert_eq!(diag.code, "ConstIntegerEvaluation");
+        assert_eq!(diag.code, "UnresolvedSymbol");
         assert_eq!(diag.channel, "user");
-        assert_eq!(
-            diag.message,
-            "E_CONST_INITIALIZER: constant arithmetic overflows u8"
-        );
+        assert_eq!(diag.message, "E_HIR: undefined symbol `missing`");
     }
 }

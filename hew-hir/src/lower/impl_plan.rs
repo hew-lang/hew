@@ -577,16 +577,7 @@ pub(super) fn trait_method_to_fn_decl(method: &TraitMethod) -> FnDecl {
 /// to direct them to the fix, not to round-trip the AST.
 pub(super) fn render_type_expr(ty: &TypeExpr) -> String {
     match ty {
-        TypeExpr::QualifiedAssocPath(path) => format!(
-            "<{} as {}>.{}",
-            render_type_expr(&path.base.0),
-            path.trait_path,
-            path.members
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(".")
-        ),
+        TypeExpr::QualifiedAssocPath(path) => path.render_with(render_type_expr),
         TypeExpr::Named { path, type_args } => match type_args {
             Some(args) if !args.is_empty() => {
                 let inner: Vec<String> = args.iter().map(|a| render_type_expr(&a.0)).collect();

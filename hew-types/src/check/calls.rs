@@ -708,9 +708,66 @@ impl Checker {
         }
     }
 
+    /// Find inference variables in the inputs of any remaining projection.
+    fn collect_projection_inputs(ty: &Ty, vars: &mut HashSet<TypeVar>) {
+        if matches!(ty, Ty::AssocType { .. }) {
+            collect_unresolved_inference_vars(ty, vars);
+        } else {
+            ty.for_each_child(&mut |child| Self::collect_projection_inputs(child, vars));
+        }
+    }
+
+    fn infer_argument_projection_inputs(
+        &mut self,
+        args: &[CallArg],
+        slots: impl Iterator<Item = Option<usize>> + Clone,
+        params: &[Ty],
+    ) {
+        if self.probing_projection_arguments {
+            return;
+        }
+        let mut variables = HashSet::new();
+        for slot in slots.clone().take(args.len()).flatten() {
+            let param = &params[slot];
+            if param.has_inference_var() {
+                Self::collect_projection_inputs(&self.normalize_for_use(param), &mut variables);
+            }
+        }
+        if variables.is_empty() {
+            return;
+        }
+
+        // Later arguments can establish the expected type of an earlier one.
+        // Collect type evidence in isolation so the real argument walk can
+        // check every expression and record ownership and effects in source order.
+        let mut probe = self.fork_input_state();
+        probe.probing_projection_arguments = true;
+        for (arg, slot) in args.iter().zip(slots) {
+            if let Some(slot) = slot {
+                let (expr, span) = arg.expr();
+                probe.check_against(expr, span, &params[slot]);
+            }
+        }
+        probe.finish_argument_projection_checks();
+        for var in variables {
+            let inferred = probe
+                .normalize_preserving_aliases(&Ty::Var(var))
+                .materialize_literal_defaults();
+            if !inferred.has_inference_var() && !inferred.contains_error() {
+                self.subst
+                    .insert(var, &inferred)
+                    .expect("the probe resolved this variable");
+            }
+        }
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "call application needs the signature, source args, span, arity mode, and the callee identity that makes generic obligations discoverable"
+    )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "call application keeps inference, argument ownership, and its checked signature together"
     )]
     pub(super) fn apply_instantiated_call_signature_with_assoc(
         &mut self,
@@ -754,12 +811,15 @@ impl Checker {
             }
         }
 
+        let enclosing_projections = self.deferred_argument_projections.replace(Vec::new());
         match arg_application {
             SignatureArgApplication::PositionalOnly { arity_context } => {
                 if self.refuse_named_arguments(args, &arity_context, span) {
                     self.synthesize_call_arguments(args);
                 } else {
                     self.check_arity(args, freshened_params.len(), &arity_context, span);
+                    let slots = (0..freshened_params.len()).map(Some);
+                    self.infer_argument_projection_inputs(args, slots, &freshened_params);
                     for (i, arg) in args.iter().enumerate() {
                         if let Some(param_ty) = freshened_params.get(i) {
                             let (expr, sp) = arg.expr();
@@ -780,6 +840,11 @@ impl Checker {
                     &sig.param_defaults,
                     &arity_context,
                     span,
+                );
+                self.infer_argument_projection_inputs(
+                    args,
+                    slots.iter().copied(),
+                    &freshened_params,
                 );
                 for (i, arg) in args.iter().enumerate() {
                     let (expr, sp) = arg.expr();
@@ -802,6 +867,9 @@ impl Checker {
                 );
             }
         }
+
+        self.finish_argument_projection_checks();
+        self.deferred_argument_projections = enclosing_projections;
 
         self.reject_interceptor_return(&freshened_ret, span);
         self.enforce_signature_bounds(sig, &resolved_type_args, span);

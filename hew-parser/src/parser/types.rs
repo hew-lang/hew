@@ -256,25 +256,7 @@ impl Parser<'_> {
                 }
             }
             Some(Token::Less) => {
-                // Qualified associated path: `<T as module.Trait>.Item`.
-                self.advance();
-                let base = self.parse_type_with_context(context)?;
-                self.expect(&Token::As)?;
-                let trait_path = self.parse_syntactic_path()?;
-                if !self.eat_closing_angle() {
-                    self.error("expected '>' after qualified associated path base".to_string());
-                    return None;
-                }
-                self.expect(&Token::Dot)?;
-                let mut members = vec![self.expect_ident()?];
-                while self.eat(&Token::Dot) {
-                    members.push(self.expect_ident()?);
-                }
-                TypeExpr::QualifiedAssocPath(Box::new(QualifiedAssocPath {
-                    base: Box::new(base),
-                    trait_path,
-                    members,
-                }))
+                TypeExpr::QualifiedAssocPath(Box::new(self.parse_qualified_assoc_path(context)?))
             }
             Some(Token::Dyn) => {
                 self.advance();
@@ -631,6 +613,36 @@ impl Parser<'_> {
         } else {
             Some(None)
         }
+    }
+
+    pub(super) fn parse_qualified_assoc_path(
+        &mut self,
+        context: TypeParseContext,
+    ) -> Option<QualifiedAssocPath> {
+        self.advance();
+        let base = self.parse_type_with_context(context)?;
+        self.expect(&Token::As)?;
+        let trait_path = self.parse_syntactic_path()?;
+        let trait_args = if self.eat(&Token::Less) {
+            Some(self.parse_type_args_with_context(context)?)
+        } else {
+            None
+        };
+        if !self.eat_closing_angle() {
+            self.error("expected '>' after qualified associated path base".to_string());
+            return None;
+        }
+        self.expect(&Token::Dot)?;
+        let mut members = vec![self.expect_ident()?];
+        while self.eat(&Token::Dot) {
+            members.push(self.expect_ident()?);
+        }
+        Some(QualifiedAssocPath {
+            base: Box::new(base),
+            trait_path,
+            trait_args,
+            members,
+        })
     }
 
     pub(crate) fn parse_type_args(&mut self) -> Option<Vec<Spanned<TypeExpr>>> {

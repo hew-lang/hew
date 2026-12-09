@@ -682,7 +682,9 @@ fn type_expr_contains_borrow(type_expr: &TypeExpr) -> bool {
         TypeExpr::Named { type_args, .. } => type_args
             .as_deref()
             .is_some_and(|args| args.iter().any(|arg| type_expr_contains_borrow(&arg.0))),
-        TypeExpr::QualifiedAssocPath(path) => type_expr_contains_borrow(&path.base.0),
+        TypeExpr::QualifiedAssocPath(path) => path
+            .type_exprs()
+            .any(|(ty, _)| type_expr_contains_borrow(ty)),
         TypeExpr::Result { ok, err }
         | TypeExpr::Fallible {
             success: ok,

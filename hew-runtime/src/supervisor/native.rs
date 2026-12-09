@@ -260,8 +260,8 @@ unsafe fn supervisor_type_name(name: *const std::ffi::c_char) -> Option<String> 
 #[no_mangle]
 pub unsafe extern "C" fn hew_supervisor_native_spawn_new(
     strategy: c_int,
-    max_restarts: c_int,
-    window_secs: c_int,
+    max_restarts: u32,
+    window_secs: u32,
     config: *mut c_void,
     config_drop: Option<unsafe extern "C" fn(*mut c_void)>,
     children: *const HewNativeChildSpec,
@@ -863,8 +863,8 @@ impl NativeReconstruction {
 )]
 pub(crate) unsafe fn native_spawn_for_test(
     strategy: c_int,
-    max_restarts: c_int,
-    window_secs: c_int,
+    max_restarts: u32,
+    window_secs: u32,
     config: *mut c_void,
     config_drop: Option<unsafe extern "C" fn(*mut c_void)>,
     children: *const HewNativeChildSpec,
@@ -930,6 +930,51 @@ mod tests {
         drop(pin);
         // SAFETY: this test owns the published supervisor token.
         unsafe { hew_supervisor_stop(supervisor) };
+    }
+
+    #[test]
+    fn native_spawn_preserves_full_width_restart_budgets() {
+        let _runtime = crate::runtime_test_guard();
+        for budget in [2_147_483_648, u32::MAX] {
+            let mut fault = ptr::null_mut();
+            // SAFETY: the test passes an empty descriptor array and owns
+            // the returned supervisor token and fault.
+            let token = unsafe {
+                native_spawn_for_test(
+                    STRATEGY_ONE_FOR_ONE,
+                    budget,
+                    budget,
+                    ptr::null_mut(),
+                    None,
+                    ptr::null(),
+                    0,
+                    0,
+                    &raw mut fault,
+                )
+            };
+            assert!(fault.is_null());
+            let pin = local_handles::pin_current_supervisor(token).expect("published supervisor");
+            let supervisor = pin.supervisor();
+            // SAFETY: the pin keeps the supervisor and its roster live.
+            let sup = unsafe { &*supervisor };
+            assert_eq!(sup.max_restarts, budget);
+            assert_eq!(sup.window_secs, budget);
+            {
+                let mut roster = sup.roster.lock_or_recover();
+                roster.restart_times.record(1, sup.max_restarts);
+                let at_boundary = 1 + u64::from(budget) * 1000;
+                assert_eq!(roster.restart_times.recent(at_boundary, sup.window_secs), 1);
+                assert_eq!(
+                    roster
+                        .restart_times
+                        .recent(at_boundary + 1, sup.window_secs),
+                    0
+                );
+            }
+            drop(pin);
+            // SAFETY: the test owns the published supervisor token.
+            unsafe { hew_supervisor_stop(supervisor) };
+        }
     }
 
     #[test]

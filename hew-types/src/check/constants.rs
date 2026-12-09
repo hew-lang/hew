@@ -1,9 +1,14 @@
-use hew_parser::ast::{ConstDecl, Expr, Ident, Span, Spanned};
+use std::collections::{BTreeMap, HashMap};
 
+use hew_parser::ast::{ArrayElement, CallArg, ConstDecl, Expr, Ident, Span, Spanned};
+use hew_parser::module::{FileSpanIndices, Module, ModulePath};
+
+use super::const_eval::{eval_scalar_const_expr, ConstEvalError};
 use super::scope::{Binding, Namespace, Resolution};
-use super::types::{ConstValue, SourceConstant};
 use super::Checker;
-use crate::{DefId, Ty};
+use crate::compile_time::{ConstantValue, TypedConstant};
+use crate::error::TypeErrorKind;
+use crate::{BuiltinType, DefId, ResolvedTy, SpanKey, Ty, TypeError};
 
 impl Checker {
     pub(super) fn check_constant_eligibility(&mut self, expression: &Spanned<Expr>) {
@@ -184,9 +189,7 @@ impl Checker {
         }) else {
             return;
         };
-        self.source_constants
-            .entry(id)
-            .or_insert(SourceConstant { ty, value: None });
+        self.source_constants.entry(id).or_insert(ty);
     }
 
     pub(super) fn constant_declaration(&self, name: Ident) -> Option<DefId> {
@@ -199,20 +202,814 @@ impl Checker {
 
     pub(super) fn constant_type(&self, name: Ident) -> Option<Ty> {
         let id = self.constant_declaration(name)?;
-        self.source_constants
-            .get(&id)
-            .map(|constant| constant.ty.clone())
+        self.source_constants.get(&id).cloned()
     }
 
-    pub(super) fn constant_integer_value(&self, expr: &Expr) -> Option<i128> {
-        let Expr::Ident(name) = *expr else {
+    /// Collect and evaluate all `const` declarations in an imported module in
+    /// dependency order before any supervisor or function body runs.
+    pub(super) fn check_module_constants(
+        &mut self,
+        mod_id: &ModulePath,
+        module: &Module,
+        span_indices: &FileSpanIndices,
+    ) {
+        let dotted = mod_id.dotted();
+        let assembler = module
+            .source_paths
+            .first()
+            .and_then(|source| self.defs.module_for_source(source))
+            .or_else(|| self.defs.module_for_path(&dotted));
+        let base_idx = span_indices.module_base(mod_id).unwrap_or_default();
+
+        let saved_idx = self.current_module_idx;
+        let saved_source = self.current_item_source.take();
+        let saved_ordinal = self.current_item_ordinal;
+
+        let mut order = Vec::new();
+        let mut entries: HashMap<DefId, ModuleConstEntry<'_>> = HashMap::new();
+        for (item_idx, (item, span)) in module.items.iter().enumerate() {
+            let hew_parser::ast::Item::Const(decl) = item else {
+                continue;
+            };
+            let item_source = self
+                .module_item_sources
+                .get(&dotted)
+                .and_then(|sources| sources.get(item_idx))
+                .or_else(|| module.source_paths.first())
+                .cloned();
+            let module_idx = span_indices
+                .item_index(mod_id, item_idx)
+                .unwrap_or(base_idx);
+            let occurrence_module = item_source
+                .as_ref()
+                .and_then(|source| self.defs.module_for_source(source))
+                .or(assembler);
+            let occurrence = crate::DeclarationOccurrence::new_with_synthetic_ordinal(
+                occurrence_module,
+                span,
+                item_idx,
+                crate::DeclarationKind::Const,
+                0,
+            );
+            self.current_module_idx = module_idx;
+            self.current_item_source.clone_from(&item_source);
+            self.current_item_ordinal = item_idx;
+            let Some(def_id) = self
+                .defs
+                .declaration(occurrence)
+                .or_else(|| self.constant_declaration(decl.name))
+            else {
+                continue;
+            };
+            let diagnostic_source = self
+                .item_file_routing_token(Some(&dotted), item_source.as_ref())
+                .unwrap_or_else(|| dotted.clone());
+            order.push(def_id);
+            entries.insert(
+                def_id,
+                ModuleConstEntry {
+                    decl,
+                    span: span.clone(),
+                    item_idx,
+                    module_idx,
+                    item_source,
+                    diagnostic_source: Some(diagnostic_source),
+                    owner_module: Some(dotted.clone()),
+                },
+            );
+        }
+
+        for def_id in order {
+            self.ensure_constant_evaluated(def_id, &entries);
+        }
+
+        self.current_module_idx = saved_idx;
+        self.current_item_source = saved_source;
+        self.current_item_ordinal = saved_ordinal;
+    }
+
+    /// Collect and evaluate all root `const` declarations in dependency order
+    /// before any supervisor or function body runs.
+    pub(super) fn check_root_constants(&mut self, program: &hew_parser::ast::Program) {
+        let saved_idx = self.current_module_idx;
+        let saved_source = self.current_item_source.take();
+        let saved_ordinal = self.current_item_ordinal;
+        let root_module = self.defs.root_module();
+
+        let mut order = Vec::new();
+        let mut entries: HashMap<DefId, ModuleConstEntry<'_>> = HashMap::new();
+        for (item_idx, (item, span)) in program.items.iter().enumerate() {
+            let hew_parser::ast::Item::Const(decl) = item else {
+                continue;
+            };
+            let occurrence = crate::DeclarationOccurrence::new_with_synthetic_ordinal(
+                root_module,
+                span,
+                item_idx,
+                crate::DeclarationKind::Const,
+                0,
+            );
+            self.current_module_idx = 0;
+            self.current_item_source = None;
+            self.current_item_ordinal = item_idx;
+            let Some(def_id) = self
+                .defs
+                .declaration(occurrence)
+                .or_else(|| self.constant_declaration(decl.name))
+            else {
+                continue;
+            };
+            order.push(def_id);
+            entries.insert(
+                def_id,
+                ModuleConstEntry {
+                    decl,
+                    span: span.clone(),
+                    item_idx,
+                    module_idx: 0,
+                    item_source: None,
+                    diagnostic_source: None,
+                    owner_module: None,
+                },
+            );
+        }
+
+        for def_id in order {
+            self.ensure_constant_evaluated(def_id, &entries);
+        }
+
+        self.current_module_idx = saved_idx;
+        self.current_item_source = saved_source;
+        self.current_item_ordinal = saved_ordinal;
+    }
+
+    fn ensure_constant_evaluated(
+        &mut self,
+        def_id: DefId,
+        entries: &HashMap<DefId, ModuleConstEntry<'_>>,
+    ) {
+        if self.checked_constants.contains(&def_id) {
+            return;
+        }
+        let Some(entry) = entries.get(&def_id) else {
+            return;
+        };
+
+        let saved_idx = self.current_module_idx;
+        let saved_source = self.current_item_source.clone();
+        let saved_ordinal = self.current_item_ordinal;
+        self.current_module_idx = entry.module_idx;
+        self.current_item_source.clone_from(&entry.item_source);
+        self.current_item_ordinal = entry.item_idx;
+
+        self.evaluating_constants.push(def_id);
+        let deps = self.collect_const_dependencies(&entry.decl.value);
+        let mut dependency_failed = false;
+        for &dep_id in &deps {
+            if let Some(cycle_start) = self
+                .evaluating_constants
+                .iter()
+                .position(|&active| active == dep_id)
+            {
+                let cycle: Vec<DefId> = self.evaluating_constants[cycle_start..].to_vec();
+                let mut cycle_names: Vec<String> = cycle
+                    .iter()
+                    .map(|id| self.defs.name(*id).to_string())
+                    .collect();
+                cycle_names.push(self.defs.name(dep_id).to_string());
+                let any_newly_failed = cycle.iter().any(|id| self.failed_constants.insert(*id));
+                if any_newly_failed {
+                    let head_entry = entries.get(&dep_id).unwrap_or(entry);
+                    let mut error = TypeError::new(
+                        TypeErrorKind::ConstInitializer,
+                        head_entry.decl.value.1.clone(),
+                        format!("cyclic constant initializer: {}", cycle_names.join(" -> ")),
+                    );
+                    error
+                        .source_module
+                        .clone_from(&head_entry.diagnostic_source);
+                    self.errors.push(error);
+                }
+                dependency_failed = true;
+                continue;
+            }
+            if entries.contains_key(&dep_id) && !self.checked_constants.contains(&dep_id) {
+                self.ensure_constant_evaluated(dep_id, entries);
+            }
+            if self.failed_constants.contains(&dep_id) {
+                dependency_failed = true;
+            }
+        }
+
+        // Restore entry's module/file context before checking and evaluating it.
+        self.current_module_idx = entry.module_idx;
+        self.current_item_source.clone_from(&entry.item_source);
+        self.current_item_ordinal = entry.item_idx;
+
+        let err_before = self.errors.len();
+        let warn_before = self.warnings.len();
+        let already_failed = dependency_failed || self.failed_constants.contains(&def_id);
+        self.check_and_evaluate_const(entry.decl, &entry.span, Some(def_id), deps, already_failed);
+        if let Some(diagnostic_source) = &entry.diagnostic_source {
+            for error in &mut self.errors[err_before..] {
+                if error
+                    .source_module
+                    .as_deref()
+                    .is_none_or(|source| entry.owner_module.as_deref() == Some(source))
+                {
+                    error.source_module = Some(diagnostic_source.clone());
+                }
+            }
+            for warning in &mut self.warnings[warn_before..] {
+                if warning
+                    .source_module
+                    .as_deref()
+                    .is_none_or(|source| entry.owner_module.as_deref() == Some(source))
+                {
+                    warning.source_module = Some(diagnostic_source.clone());
+                }
+            }
+        }
+        self.evaluating_constants.pop();
+
+        self.current_module_idx = saved_idx;
+        self.current_item_source = saved_source;
+        self.current_item_ordinal = saved_ordinal;
+    }
+
+    fn collect_const_dependencies(&mut self, expr: &Spanned<Expr>) -> Vec<DefId> {
+        struct DepVisitor<'a> {
+            checker: &'a mut Checker,
+            deps: Vec<DefId>,
+        }
+        impl super::NodeVisitor for DepVisitor<'_> {
+            fn visit_expr(&mut self, expr: &Expr, _span: &Span) {
+                match expr {
+                    Expr::Ident(name) => {
+                        if let Some(id) = self.checker.constant_declaration(*name) {
+                            if !self.deps.contains(&id) {
+                                self.deps.push(id);
+                            }
+                        }
+                    }
+                    Expr::FieldAccess { object, field } => {
+                        if let Some(mut path) =
+                            super::nominal_identity::value_path(&object.0, &object.1)
+                        {
+                            if let Some(site) = self.checker.scope_site() {
+                                let site = super::scope::ScopeSite {
+                                    publish: false,
+                                    ..site
+                                };
+                                path.push(field.clone());
+                                if let Ok(Resolution::Def(id)) = self.checker.scopes.resolve(
+                                    &self.checker.env,
+                                    site,
+                                    Namespace::Value,
+                                    &path,
+                                ) {
+                                    if self.checker.defs.kind(id) == crate::DeclarationKind::Const
+                                        && !self.deps.contains(&id)
+                                    {
+                                        self.deps.push(id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut visitor = DepVisitor {
+            checker: self,
+            deps: Vec::new(),
+        };
+        super::walk_expr(&expr.0, &expr.1, &mut visitor);
+        visitor.deps
+    }
+
+    pub(super) fn check_and_evaluate_const(
+        &mut self,
+        cd: &ConstDecl,
+        span: &Span,
+        def_id: Option<DefId>,
+        dependencies: Vec<DefId>,
+        skip_eval: bool,
+    ) {
+        if self.reject_protected_prelude_declaration(cd.name.name.as_str(), span) {
+            if let Some(id) = def_id {
+                self.failed_constants.insert(id);
+                self.checked_constants.insert(id);
+            }
+            return;
+        }
+        let err_before = self.errors.len();
+        let expected =
+            self.resolve_annotation_with_holes(&cd.ty, format!("constant `{}`", cd.name));
+        self.check_against(&cd.value.0, &cd.value.1, &expected);
+        self.check_constant_eligibility(&cd.value);
+        self.settle_literal_constraints();
+
+        // Default the literal widths after the initializer has constrained them.
+        let sealed = self.subst.resolve(&expected).materialize_literal_defaults();
+        let def_id = def_id.or_else(|| self.constant_declaration(cd.name));
+        if let Some(id) = def_id {
+            self.source_constants.insert(id, sealed.clone());
+            self.checked_constants.insert(id);
+        }
+        self.record_root_value_binding(cd.name.name.as_str());
+
+        if skip_eval {
+            if let Some(id) = def_id {
+                self.failed_constants.insert(id);
+            }
+            return;
+        }
+        let has_errors = self.errors.len() > err_before;
+        if let Some(id) = def_id {
+            // Uses can constrain a constant's type, for example Option.None.
+            // Keep the type open and finish its value and dependants in order.
+            if sealed.has_inference_var()
+                || dependencies
+                    .iter()
+                    .any(|dep| self.deferred_constants.contains_key(dep))
+            {
+                self.deferred_constants.insert(
+                    id,
+                    DeferredConstant {
+                        dependencies,
+                        initializer: cd.value.clone(),
+                        module_idx: self.current_module_idx,
+                        source_module: self.current_diagnostic_source_module(),
+                        has_errors,
+                    },
+                );
+                return;
+            }
+        }
+        self.evaluate_constant(def_id, &cd.value, &sealed, has_errors);
+    }
+
+    pub(super) fn finish_deferred_constants(&mut self) {
+        let saved_idx = self.current_module_idx;
+        let saved_module = self.current_module.take();
+        for (id, pending) in std::mem::take(&mut self.deferred_constants) {
+            if pending
+                .dependencies
+                .iter()
+                .any(|dep| self.failed_constants.contains(dep))
+            {
+                self.failed_constants.insert(id);
+                continue;
+            }
+            self.current_module_idx = pending.module_idx;
+            self.current_module = pending.source_module;
+            let sealed = self
+                .subst
+                .resolve(&self.source_constants[&id])
+                .materialize_literal_defaults();
+            self.source_constants.insert(id, sealed.clone());
+            self.evaluate_constant(Some(id), &pending.initializer, &sealed, pending.has_errors);
+        }
+        self.current_module_idx = saved_idx;
+        self.current_module = saved_module;
+    }
+
+    fn evaluate_constant(
+        &mut self,
+        def_id: Option<DefId>,
+        initializer: &Spanned<Expr>,
+        sealed: &Ty,
+        has_errors: bool,
+    ) {
+        let Ok(resolved) = ResolvedTy::from_ty(sealed) else {
+            if let Some(id) = def_id {
+                self.failed_constants.insert(id);
+            }
+            return;
+        };
+
+        let facts = crate::TypeFactService::new(self.type_fact_context(), BTreeMap::new());
+        match self.eval_checked_const_expr(&facts, initializer, &resolved) {
+            Ok(value) => {
+                if let Some(id) = def_id {
+                    if has_errors {
+                        self.failed_constants.insert(id);
+                    } else {
+                        self.typed_constants.insert(
+                            id,
+                            TypedConstant {
+                                ty: resolved,
+                                value,
+                            },
+                        );
+                    }
+                }
+            }
+            Err(error) => {
+                if let Some(id) = def_id {
+                    self.failed_constants.insert(id);
+                }
+                if has_errors
+                    && matches!(
+                        error,
+                        ConstEvalError::NotConstant | ConstEvalError::UnknownConst(_)
+                    )
+                {
+                    return;
+                }
+                let message = match error {
+                    ConstEvalError::ArithmeticOverflow => format!(
+                        "constant initializer arithmetic overflows declared type `{}`",
+                        resolved.user_facing()
+                    ),
+                    ConstEvalError::DivisionByZero => {
+                        "constant initializer divides by zero".to_string()
+                    }
+                    ConstEvalError::OutOfRange => format!(
+                        "constant initializer value does not fit in declared type `{}`",
+                        resolved.user_facing()
+                    ),
+                    ConstEvalError::Overflow => {
+                        "constant initializer overflows its declared integer type".to_string()
+                    }
+                    ConstEvalError::UnknownConst(name) => {
+                        format!("constant reference `{name}` could not be evaluated")
+                    }
+                    ConstEvalError::NotConstant => {
+                        "constant initializer could not be evaluated at compile time".to_string()
+                    }
+                };
+                self.report_error(TypeErrorKind::ConstInitializer, &initializer.1, message);
+            }
+        }
+    }
+
+    pub(super) fn eval_checked_scalar_const_expr(
+        &self,
+        expr: &Spanned<Expr>,
+        expected: &ResolvedTy,
+    ) -> Result<ConstantValue, ConstEvalError> {
+        let facts = crate::TypeFactService::new(self.type_fact_context(), BTreeMap::new());
+        self.eval_checked_const_expr(&facts, expr, expected)
+    }
+
+    fn checked_resolved_const_expr_ty(&self, span: &Span) -> Option<ResolvedTy> {
+        let key = SpanKey::in_module(span, self.current_module_idx);
+        let ty = self
+            .numeric_operand_coercions
+            .get(&key)
+            .or_else(|| self.expr_types.get(&key))?;
+        let ty = self.normalize_for_use(ty);
+        ResolvedTy::from_ty(&ty).ok()
+    }
+
+    fn checked_const_at(&self, span: &Span, expr: Option<&Expr>) -> Option<ConstantValue> {
+        let key = SpanKey::in_module(span, self.current_module_idx);
+        if let Some(value) = self.compile_time_values.get(&key) {
+            return Some(value.clone());
+        }
+        let resolution = self.scopes.resolutions().get(&key).or_else(|| {
+            if let Some(Expr::FieldAccess { field, .. }) = expr {
+                let field_key = SpanKey::in_module(&field.1, self.current_module_idx);
+                self.scopes.resolutions().get(&field_key)
+            } else {
+                None
+            }
+        })?;
+        let Resolution::Def(id) = resolution else {
             return None;
         };
-        let id = self.constant_declaration(name)?;
-        match self.source_constants.get(&id)?.value {
-            Some(ConstValue::Integer(value)) => Some(value),
-            _ => None,
+        if self.defs.kind(*id) != crate::DeclarationKind::Const {
+            return None;
         }
+        self.typed_constants.get(id).map(|c| c.value.clone())
+    }
+
+    fn eval_checked_const_expr(
+        &self,
+        facts_svc: &crate::TypeFactService,
+        expr: &Spanned<Expr>,
+        declared_ty: &ResolvedTy,
+    ) -> Result<ConstantValue, ConstEvalError> {
+        if let Some(value) = self.checked_const_at(&expr.1, Some(&expr.0)) {
+            return Ok(value);
+        }
+        if let Some(value) =
+            self.eval_aggregate_const_expr(facts_svc, &expr.0, declared_ty, &expr.1)?
+        {
+            return Ok(value);
+        }
+        let mut nested_error: Option<ConstEvalError> = None;
+        let result = eval_scalar_const_expr(
+            expr,
+            declared_ty,
+            self.pointer_width(),
+            &mut |span, sub_expr| {
+                let ty = self.checked_resolved_const_expr_ty(span);
+                let value = self.checked_const_at(span, sub_expr).or_else(|| {
+                    let expr_ref = sub_expr?;
+                    let ty = ty.as_ref()?;
+                    match self.eval_aggregate_const_expr(facts_svc, expr_ref, ty, span) {
+                        Ok(val) => val,
+                        Err(err) => {
+                            if nested_error.is_none() {
+                                nested_error = Some(err);
+                            }
+                            None
+                        }
+                    }
+                });
+                (ty, value)
+            },
+        );
+        match (result, nested_error) {
+            (Ok(value), _) => Ok(value),
+            (Err(_), Some(err)) | (Err(err), None) => Err(err),
+        }
+    }
+
+    fn eval_typed_const_element(
+        &self,
+        facts_svc: &crate::TypeFactService,
+        expr: &Spanned<Expr>,
+        ty: &ResolvedTy,
+    ) -> Result<TypedConstant, ConstEvalError> {
+        Ok(TypedConstant {
+            ty: ty.clone(),
+            value: self.eval_checked_const_expr(facts_svc, expr, ty)?,
+        })
+    }
+
+    fn eval_aggregate_const_expr(
+        &self,
+        facts_svc: &crate::TypeFactService,
+        expr: &Expr,
+        ty: &ResolvedTy,
+        span: &Span,
+    ) -> Result<Option<ConstantValue>, ConstEvalError> {
+        if let Some(value) = self.eval_variant_const(facts_svc, expr, ty, span)? {
+            return Ok(Some(value));
+        }
+        match expr {
+            Expr::Tuple(elements) => {
+                let ResolvedTy::Tuple(types) = ty else {
+                    return Ok((elements.is_empty() && *ty == ResolvedTy::Unit)
+                        .then_some(ConstantValue::Unit));
+                };
+                let mut values = Vec::with_capacity(elements.len());
+                for (value, elem_ty) in elements.iter().zip(types) {
+                    values.push(self.eval_typed_const_element(facts_svc, value, elem_ty)?);
+                }
+                Ok(Some(ConstantValue::Tuple(values)))
+            }
+            Expr::Array(elements) => self.eval_const_array(facts_svc, elements, ty),
+            Expr::ArrayRepeat { value, count } => {
+                let ResolvedTy::Array(element, length) = ty else {
+                    return Ok(None);
+                };
+                let count_ty = self
+                    .checked_resolved_const_expr_ty(&count.1)
+                    .unwrap_or(ResolvedTy::I64);
+                let ConstantValue::Integer(count_val) =
+                    self.eval_checked_const_expr(facts_svc, count, &count_ty)?
+                else {
+                    return Err(ConstEvalError::NotConstant);
+                };
+                if u64::try_from(count_val).ok() != Some(*length) {
+                    return Err(ConstEvalError::OutOfRange);
+                }
+                let value = self.eval_typed_const_element(facts_svc, value, element)?;
+                let length = usize::try_from(*length).map_err(|_| ConstEvalError::OutOfRange)?;
+                Ok(Some(ConstantValue::Array(vec![value; length])))
+            }
+            Expr::MapLiteral { entries } => {
+                let Some((BuiltinType::HashMap, args)) =
+                    crate::runtime_call::collection_type_arguments(ty)
+                else {
+                    return Ok(None);
+                };
+                let (key_ty, value_ty) = (args[0].clone(), args[1].clone());
+                let mut evaluated = Vec::with_capacity(entries.len());
+                for (key, value) in entries {
+                    evaluated.push((
+                        self.eval_typed_const_element(facts_svc, key, &key_ty)?,
+                        self.eval_typed_const_element(facts_svc, value, &value_ty)?,
+                    ));
+                }
+                Ok(Some(ConstantValue::Map(evaluated)))
+            }
+            Expr::StructInit { fields, base, .. } | Expr::RecordInitSuffix { fields, base, .. } => {
+                let Ok((_, declared)) = facts_svc.record_fields(ty) else {
+                    return Ok(None);
+                };
+                let fields = self.eval_named_const_fields(
+                    facts_svc,
+                    &declared,
+                    fields,
+                    base.as_deref(),
+                    ty,
+                )?;
+                Ok(fields.map(ConstantValue::Record))
+            }
+            Expr::Block(block) if block.stmts.is_empty() => {
+                if let Some(value) = &block.trailing_expr {
+                    Ok(Some(self.eval_checked_const_expr(facts_svc, value, ty)?))
+                } else if *ty == ResolvedTy::Unit {
+                    Ok(Some(ConstantValue::Unit))
+                } else if matches!(
+                    crate::runtime_call::collection_type_arguments(ty),
+                    Some((BuiltinType::HashMap, _))
+                ) {
+                    Ok(Some(ConstantValue::Map(Vec::new())))
+                } else {
+                    Ok(None)
+                }
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn eval_const_array(
+        &self,
+        facts_svc: &crate::TypeFactService,
+        elements: &[ArrayElement],
+        ty: &ResolvedTy,
+    ) -> Result<Option<ConstantValue>, ConstEvalError> {
+        let (element_ty, fixed) = if let ResolvedTy::Array(element, _) = ty {
+            ((**element).clone(), true)
+        } else {
+            let Some((BuiltinType::Vec, args)) = crate::runtime_call::collection_type_arguments(ty)
+            else {
+                return Ok(None);
+            };
+            (args[0].clone(), false)
+        };
+        let mut values = Vec::new();
+        for element in elements {
+            match element {
+                ArrayElement::Value(value) => {
+                    values.push(self.eval_typed_const_element(facts_svc, value, &element_ty)?);
+                }
+                ArrayElement::Spread(value) => {
+                    let Some(spread_ty) = self.checked_resolved_const_expr_ty(&value.1) else {
+                        return Err(ConstEvalError::NotConstant);
+                    };
+                    match self.eval_checked_const_expr(facts_svc, value, &spread_ty)? {
+                        ConstantValue::Array(elements) | ConstantValue::Vector(elements) => {
+                            values.extend(elements);
+                        }
+                        _ => return Err(ConstEvalError::NotConstant),
+                    }
+                }
+            }
+        }
+        Ok(Some(if fixed {
+            ConstantValue::Array(values)
+        } else {
+            ConstantValue::Vector(values)
+        }))
+    }
+
+    fn eval_named_const_fields(
+        &self,
+        facts_svc: &crate::TypeFactService,
+        declared: &[(String, ResolvedTy)],
+        fields: &[(Ident, Spanned<Expr>)],
+        base: Option<&Spanned<Expr>>,
+        ty: &ResolvedTy,
+    ) -> Result<Option<Vec<(String, TypedConstant)>>, ConstEvalError> {
+        let inherited = match base {
+            Some(base) => match self.eval_checked_const_expr(facts_svc, base, ty)? {
+                ConstantValue::Record(fields) | ConstantValue::Variant { fields, .. } => fields,
+                _ => return Ok(None),
+            },
+            None => Vec::new(),
+        };
+        let mut out = Vec::with_capacity(declared.len());
+        for (name, field_ty) in declared {
+            let value = if let Some((_, value)) =
+                fields.iter().find(|(field, _)| field.name.as_str() == name)
+            {
+                self.eval_typed_const_element(facts_svc, value, field_ty)?
+            } else {
+                let Some((_, inherited_val)) = inherited.iter().find(|(field, _)| field == name)
+                else {
+                    return Ok(None);
+                };
+                inherited_val.clone()
+            };
+            out.push((name.clone(), value));
+        }
+        Ok(Some(out))
+    }
+
+    fn eval_variant_const(
+        &self,
+        facts_svc: &crate::TypeFactService,
+        expr: &Expr,
+        ty: &ResolvedTy,
+        span: &Span,
+    ) -> Result<Option<ConstantValue>, ConstEvalError> {
+        let (target, target_span) = match expr {
+            Expr::Call { function, .. } => (&function.0, &function.1),
+            _ => (expr, span),
+        };
+        let ResolvedTy::Named { head, .. } = ty else {
+            return Ok(None);
+        };
+        let resolution_span = match target {
+            Expr::StructInit { path, .. } => match path.segments.last() {
+                Some((_, s)) => s,
+                None => return Ok(None),
+            },
+            Expr::FieldAccess { field, .. } => &field.1,
+            Expr::MethodCall { method, .. } => &method.1,
+            Expr::GenericApplySuffix { target, .. } => &target.1,
+            Expr::ContextVariant(context) => &context.name_span,
+            _ => target_span,
+        };
+        let key = SpanKey::in_module(resolution_span, self.current_module_idx);
+        let fallback_key = SpanKey::in_module(span, self.current_module_idx);
+        let index = match self
+            .scopes
+            .resolutions()
+            .get(&key)
+            .or_else(|| self.scopes.resolutions().get(&fallback_key))
+        {
+            Some(Resolution::Variant(owner, index)) if owner == head => {
+                let Ok(idx) = usize::try_from(*index) else {
+                    return Ok(None);
+                };
+                idx
+            }
+            _ => return Ok(None),
+        };
+        let Ok(variants) = facts_svc.data_variants(ty) else {
+            return Ok(None);
+        };
+        let Some(variant) = variants.get(index) else {
+            return Ok(None);
+        };
+        let fields = match expr {
+            Expr::Call { args, .. } | Expr::MethodCall { args, .. } => {
+                if args.len() != variant.fields.len() {
+                    return Ok(None);
+                }
+                let mut evaluated = Vec::with_capacity(variant.fields.len());
+                for (i, (name, field_ty)) in variant.fields.iter().enumerate() {
+                    let Some(arg) = args
+                        .iter()
+                        .find(|arg| arg.name().is_some_and(|label| label.name.as_str() == name))
+                        .or_else(|| {
+                            args.get(i)
+                                .filter(|arg| matches!(arg, CallArg::Positional(_)))
+                        })
+                    else {
+                        return Ok(None);
+                    };
+                    evaluated.push((
+                        name.clone(),
+                        self.eval_typed_const_element(facts_svc, arg.expr(), field_ty)?,
+                    ));
+                }
+                evaluated
+            }
+            Expr::StructInit { fields, base, .. } | Expr::RecordInitSuffix { fields, base, .. } => {
+                let Some(fields) = self.eval_named_const_fields(
+                    facts_svc,
+                    &variant.fields,
+                    fields,
+                    base.as_deref(),
+                    ty,
+                )?
+                else {
+                    return Ok(None);
+                };
+                fields
+            }
+            Expr::ContextVariant(context) => match &context.record {
+                Some(record) => {
+                    let Some(fields) = self.eval_named_const_fields(
+                        facts_svc,
+                        &variant.fields,
+                        &record.fields,
+                        record.base.as_deref(),
+                        ty,
+                    )?
+                    else {
+                        return Ok(None);
+                    };
+                    fields
+                }
+                None if variant.fields.is_empty() => Vec::new(),
+                None => return Ok(None),
+            },
+            _ if variant.fields.is_empty() => Vec::new(),
+            _ => return Ok(None),
+        };
+        Ok(Some(ConstantValue::Variant { index, fields }))
     }
 
     pub(super) fn qualified_constant_type(
@@ -232,7 +1029,7 @@ impl Checker {
         else {
             return None;
         };
-        let ty = self.source_constants.get(&id)?.ty.clone();
+        let ty = self.source_constants.get(&id)?.clone();
         let visibility = self.defs.visibility(id);
         let accessor = self.scopes.contexts().def_module(path[0].0.ctx, site.file);
         let owner = self.defs.module(id);
@@ -260,4 +1057,23 @@ impl Checker {
         }
         Some(ty)
     }
+}
+
+struct ModuleConstEntry<'a> {
+    decl: &'a ConstDecl,
+    span: Span,
+    item_idx: usize,
+    module_idx: u32,
+    item_source: Option<std::path::PathBuf>,
+    diagnostic_source: Option<String>,
+    owner_module: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct DeferredConstant {
+    dependencies: Vec<DefId>,
+    initializer: Spanned<Expr>,
+    module_idx: u32,
+    source_module: Option<String>,
+    has_errors: bool,
 }

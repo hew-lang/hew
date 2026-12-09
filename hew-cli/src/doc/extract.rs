@@ -156,16 +156,7 @@ pub struct DocTypeAlias {
 fn format_type(ty: &hew_parser::ast::TypeExpr) -> String {
     use hew_parser::ast::TypeExpr;
     match ty {
-        TypeExpr::QualifiedAssocPath(path) => format!(
-            "<{} as {}>.{}",
-            format_type(&path.base.0),
-            path.trait_path,
-            path.members
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(".")
-        ),
+        TypeExpr::QualifiedAssocPath(path) => path.render_with(format_type),
         TypeExpr::Named {
             path: named_path,
             type_args,

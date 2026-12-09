@@ -1,0 +1,30 @@
+trait Take {
+    fn grab(consume self) -> i64;
+}
+
+trait Look {
+    fn grab2(self) -> i64;
+}
+
+type Box {
+    v: string;
+}
+
+impl Take for Box {
+    fn grab(consume self) -> i64 {
+        1
+    }
+}
+
+impl Box {
+    fn grab(self) -> i64 {
+        2
+    }
+}
+
+fn main() {
+    let b = Box { v: "x" };
+    let n = b.grab();
+    println(n);
+    println(b.v);
+}

@@ -223,7 +223,7 @@ export class IndexedString {
     if (storage.owners !== 1 || capacity !== storage.bytes.length)
       this.prepareGrowth?.(capacity, storage.owners !== 1);
     if (storage.owners !== 1) {
-      storage.owners--;
+      if (!storage.immortal) storage.owners--;
       storage = newStorage(this.encoded(), capacity);
       this.storage = storage;
     } else if (capacity !== storage.bytes.length) {

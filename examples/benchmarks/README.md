@@ -62,6 +62,26 @@ cd examples/benchmarks
 Results are written to `results.csv` with columns:
 `algorithm, hew_seconds, go_seconds, hew_ops_sec, go_ops_sec, ratio, iters`
 
+### Code generation metrics
+
+`scripts/codegen-metrics.py` builds the same Hew programs at `-O0` and `-O2`
+and records, for each level, the compile time, the emitted LLVM IR size
+(bytes, functions, instructions), how many IR facts such as `noalias`,
+`nonnull`, `readonly` and lifetime markers the IR carries, the run time, and
+whether both builds print the same output. It writes a JSON receipt and
+compares two receipts, so a compiler change can be judged against a baseline
+measured on the same machine.
+
+```bash
+make codegen-metrics                       # writes build/codegen-metrics.json
+scripts/codegen-metrics.py --filter sort --repeats 3 --out sort.json
+scripts/codegen-metrics.py --levels 0 --no-run --out ir-only.json
+scripts/codegen-metrics.py --compare before.json after.json
+```
+
+The headline figure is `geomean_O0_over_O2_run`, the geometric mean of the
+per-program `-O0`/`-O2` run-time ratio.
+
 ---
 
 ## 2. HTTP Server Comparison Examples

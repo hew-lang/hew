@@ -32,7 +32,15 @@ type ClosableResource {
 }
 
 impl ClosableResource {
-    fn close(consume self) {}
+    fn close(consume self) {
+        unsafe {
+            hew_deque_free(self)
+        };
+    }
+}
+
+extern "C" {
+    fn hew_deque_free(consume resource: ClosableResource);
 }
 
 fn observe(here: Location, handle: Handle, id: NodeId, consume closable: ClosableResource) -> i64 {

@@ -27,6 +27,9 @@
     reason = "Integration test — supervisor and dispatch FFI are inherently raw"
 )]
 
+#[path = "common/testkit.rs"]
+mod testkit;
+
 use std::ffi::c_void;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -39,7 +42,7 @@ use hew_runtime::supervisor::{
     hew_supervisor_add_child_spec, hew_supervisor_get_child_wait, hew_trap_with_code,
     test_wait_for_restart, HewChildSpec, HEW_TRAP_DIVIDE_BY_ZERO,
 };
-use hew_runtime_testkit::ensure_scheduler;
+use testkit::ensure_scheduler;
 
 /// Process-global lock — `RECENT_CRASHES`, fault-injection table, and the
 /// scheduler are shared with other integration tests in the same binary.
@@ -115,7 +118,7 @@ fn divide_by_zero_trap_surfaces_trap_kind_on_observe_event_surface() {
     ensure_scheduler();
     hew_deterministic_reset();
 
-    let sup = hew_runtime_testkit::TestSupervisor::new(STRATEGY_ONE_FOR_ONE, 5, 60);
+    let sup = testkit::TestSupervisor::new(STRATEGY_ONE_FOR_ONE, 5, 60);
     unsafe {
         let mut state: i32 = 0;
         let name = std::ffi::CString::new("divz-child").unwrap();

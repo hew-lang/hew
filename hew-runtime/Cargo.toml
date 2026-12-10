@@ -204,9 +204,6 @@ proptest = "1"
 cddl-cat = { version = "0.7.1", default-features = false, features = [
   "ciborium",
 ] }
-# Safe handle wrappers for integration tests (RAII over runtime FFI). Native
-# only: wraps FFI (e.g. hew_actor_trap) the runtime does not export on wasm32.
-hew-runtime-testkit = { path = "../hew-runtime-testkit" }
 # Microbenchmarks for the HashMap layout-kernel (Stage C0a baseline + regression
 # signal for Stage C/D). Harness is disabled per bench; see benches/. Scoped to
 # non-wasm targets: criterion pulls Rayon, which refuses to compile for

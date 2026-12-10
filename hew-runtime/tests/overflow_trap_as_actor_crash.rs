@@ -27,6 +27,9 @@
     reason = "Integration test — dispatch callbacks and supervisor FFI are inherently raw"
 )]
 
+#[path = "common/testkit.rs"]
+mod testkit;
+
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Condvar, Mutex};
@@ -39,7 +42,7 @@ use hew_runtime::supervisor::{
     hew_supervisor_add_child_spec, hew_supervisor_get_child_wait, test_wait_for_restart,
     ExitReason, HewChildSpec,
 };
-use hew_runtime_testkit::ensure_scheduler;
+use testkit::ensure_scheduler;
 
 /// Global lock — shares global state (fault injection table, crash log) with
 /// other tests in the same process.
@@ -251,7 +254,7 @@ fn overflow_hardware_trap_is_process_fatal_under_unwind_safe_raii() {
     DISPATCH_COUNT.store(0, Ordering::SeqCst);
     DISPATCH_SIGNAL.reset();
 
-    let sup = hew_runtime_testkit::TestSupervisor::new(STRATEGY_ONE_FOR_ONE, 5, 60);
+    let sup = testkit::TestSupervisor::new(STRATEGY_ONE_FOR_ONE, 5, 60);
     // SAFETY: sup wraps a live supervisor; all child-management FFI takes the
     // raw pointer directly. Pointers remain valid for the duration of this block.
     unsafe {
@@ -402,7 +405,7 @@ fn fault_inject_crash_still_works_after_sigtrap_registration() {
     DISPATCH_COUNT.store(0, Ordering::SeqCst);
     DISPATCH_SIGNAL.reset();
 
-    let sup = hew_runtime_testkit::TestSupervisor::new(STRATEGY_ONE_FOR_ONE, 5, 60);
+    let sup = testkit::TestSupervisor::new(STRATEGY_ONE_FOR_ONE, 5, 60);
     // SAFETY: sup and child actor pointers are valid for the duration of
     // this block; all FFI calls follow the runtime's ownership contract.
     unsafe {

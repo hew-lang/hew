@@ -24,6 +24,9 @@
     reason = "Integration test — supervisor and dispatch FFI are inherently raw"
 )]
 
+#[path = "common/testkit.rs"]
+mod testkit;
+
 use std::collections::HashSet;
 use std::ffi::{c_void, CString};
 use std::ptr;
@@ -44,7 +47,7 @@ use hew_runtime::supervisor::{
 use hew_runtime::tracing::{
     drain_events_json, hew_trace_enable, hew_trace_is_enabled, hew_trace_reset, EVENT_TYPE_NAMES,
 };
-use hew_runtime_testkit::{ensure_scheduler, TestSupervisor};
+use testkit::{ensure_scheduler, TestSupervisor};
 
 /// Process-global lock — `RECENT_CRASHES`, fault-injection table, the
 /// scheduler, and the trace ring buffer are shared with other integration

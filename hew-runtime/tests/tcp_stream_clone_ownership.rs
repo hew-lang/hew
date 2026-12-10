@@ -20,6 +20,9 @@
 //! readiness punch-list. Requires `--features clone-failure-test`.
 #![cfg(all(unix, feature = "clone-failure-test"))]
 
+#[path = "common/testkit.rs"]
+mod testkit;
+
 use std::ffi::CString;
 use std::io::Write;
 use std::net::{TcpListener, TcpStream};
@@ -41,7 +44,7 @@ use hew_runtime::transport::{
 fn make_bridge_pair() -> (i32, TcpStream) {
     // `hew_tcp_connect` offloads the resolve onto the current runtime's blocking
     // pool, so a runtime must be installed first (idempotent across tests).
-    hew_runtime_testkit::ensure_scheduler();
+    testkit::ensure_scheduler();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let addr = CString::new(format!("127.0.0.1:{port}")).unwrap();

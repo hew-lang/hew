@@ -17,6 +17,9 @@
     reason = "Integration test — supervisor child-management FFI is inherently raw; SAFETY notes where load-bearing"
 )]
 
+#[path = "common/testkit.rs"]
+mod testkit;
+
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicI32, Ordering};
 
@@ -30,7 +33,7 @@ use hew_runtime::supervisor::{
     hew_supervisor_add_child_spec, hew_supervisor_get_child, test_wait_for_restart, HewChildSpec,
 };
 use hew_runtime::tracing::{drain_events_json, hew_trace_enable, hew_trace_reset};
-use hew_runtime_testkit::{ensure_scheduler, TestSupervisor};
+use testkit::{ensure_scheduler, TestSupervisor};
 
 /// Global lock — these tests share mutable global state (fault-injection table,
 /// the trace ring buffer, the dispatch counters).

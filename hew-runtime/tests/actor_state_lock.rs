@@ -3,6 +3,9 @@
     reason = "FFI runtime tests exercise raw actor lock ABI calls"
 )]
 
+#[path = "common/testkit.rs"]
+mod testkit;
+
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Condvar, Mutex};
@@ -14,7 +17,7 @@ use hew_runtime::actor::{
     HEW_ACTOR_STATE_LOCK_ERR, HEW_ACTOR_STATE_LOCK_OK,
 };
 use hew_runtime::hew_last_error;
-use hew_runtime_testkit::{ensure_scheduler, HewActorState, TestActor};
+use testkit::{ensure_scheduler, HewActorState, TestActor};
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 

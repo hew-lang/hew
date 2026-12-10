@@ -8,7 +8,7 @@
 //! that behaviour is deterministic under CI load.
 //!
 //! Handle lifecycle (spawn/terminate/free, mailbox new/free, msg-node free)
-//! is funnelled through `hew_runtime_testkit::{TestActor, TestMailbox}`.
+//! is funnelled through `testkit::{TestActor, TestMailbox}`.
 //! The remaining `unsafe { … }` blocks are inherent to the C ABI: dispatch
 //! callbacks have `extern "C"` signatures, and reading `HewMsgNode` payload
 //! fields requires pointer dereference.
@@ -26,6 +26,9 @@
     reason = "FFI tests use deliberate casts between pointer and integer types"
 )]
 
+#[path = "common/testkit.rs"]
+mod testkit;
+
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -33,7 +36,7 @@ use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use hew_runtime::reply_channel;
-use hew_runtime_testkit::{ensure_scheduler, HewActorState, HewError, TestActor, TestMailbox};
+use testkit::{ensure_scheduler, HewActorState, HewError, TestActor, TestMailbox};
 
 // ── Condvar-based dispatch signalling ───────────────────────────────────
 

@@ -2,6 +2,9 @@
 
 #![cfg(all(feature = "profiler", not(target_arch = "wasm32")))]
 
+#[path = "common/testkit.rs"]
+mod testkit;
+
 use std::ffi::c_void;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -17,7 +20,7 @@ use hew_runtime::profiler::{run_tcp_with_listener, ProfilerContext};
 use hew_runtime::tracing::{
     hew_trace_enable, hew_trace_lifecycle, hew_trace_reset, HewTraceContext, SPAN_SPAWN, SPAN_STOP,
 };
-use hew_runtime_testkit::TestActor;
+use testkit::TestActor;
 
 const TRACE_RETENTION_CAPACITY: u64 = 16_384;
 static LOCAL_SEND_TARGET: AtomicPtr<HewActor> = AtomicPtr::new(std::ptr::null_mut());

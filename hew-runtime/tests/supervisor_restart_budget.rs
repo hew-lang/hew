@@ -17,13 +17,16 @@
     reason = "Integration test — supervisor child-management FFI is inherently raw; SAFETY notes on unsafe blocks where load-bearing"
 )]
 
+#[path = "common/testkit.rs"]
+mod testkit;
+
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicI32, Ordering};
 
 use hew_runtime::actor::hew_actor_send;
 use hew_runtime::deterministic::{hew_deterministic_reset, hew_fault_inject_crash};
 use hew_runtime::supervisor::{hew_supervisor_add_child_spec, test_wait_for_restart, HewChildSpec};
-use hew_runtime_testkit::{ensure_scheduler, TestSupervisor};
+use testkit::{ensure_scheduler, TestSupervisor};
 
 /// Global lock — tests share mutable global state (fault injection table,
 /// dispatch counters, crash log).

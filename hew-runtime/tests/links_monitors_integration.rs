@@ -1,5 +1,8 @@
 //! Integration tests for actor links and monitors.
 
+#[path = "common/testkit.rs"]
+mod testkit;
+
 use hew_runtime::actor::{
     hew_actor_get_error, hew_actor_set_crash_teardown_order_hook, HewActor,
     HEW_ACTOR_CRASH_TEARDOWN_BEFORE_FIRST_WAKE,
@@ -10,12 +13,12 @@ use hew_runtime::mailbox_header::HewSysMsg;
 use hew_runtime::monitor::{
     hew_actor_demonitor, register_actor_monitor, HewDownMessage, HEW_OBSERVATION_NO_CONTEXT,
 };
-use hew_runtime_testkit::{ensure_scheduler, HewActorState, TestActor};
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicI32, AtomicPtr, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
+use testkit::{ensure_scheduler, HewActorState, TestActor};
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 

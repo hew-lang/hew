@@ -58,7 +58,7 @@ use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio::runtime::Runtime;
 use tokio::sync::{Mutex, Semaphore};
 
-use crate::peer_binding::{MeshIdentityMaterial, PeerAuthSnapshot, RemoteIpClass};
+use crate::peer_binding::{MeshIdentityMaterial, PeerAuthSnapshot};
 use crate::set_last_error;
 use crate::transport::{HewTransport, HewTransportOps, HEW_CONN_INVALID, MAX_FRAME_SIZE};
 
@@ -393,12 +393,15 @@ impl std::error::Error for MeshError {}
 // ---------------------------------------------------------------------------
 
 const MAX_CONNS: usize = 64;
+
+/// Inbound handshakes that may be in progress at once. Further attempts are
+/// refused until one completes or times out.
+const MAX_PENDING_HANDSHAKES: usize = 64;
 const QUIC_MESH_WORKER_THREADS: usize = 2;
-/// Control-stream handshake timeout (P1.3). Bounds how long
-/// `ensure_control_stream` will wait for the peer's `open_bi`/`accept_bi`
-/// before returning a typed [`MeshError::HandshakeTimeout`]. Prevents
-/// slow-handshake `DoS` from a peer that completes mTLS but never opens the
-/// expected control stream.
+/// Handshake timeout. Bounds both an inbound QUIC and TLS handshake and how
+/// long `ensure_control_stream` waits for the peer's `open_bi`/`accept_bi`
+/// before returning a typed [`MeshError::HandshakeTimeout`], so a peer that
+/// stalls at either step cannot hold the listener or a connection slot.
 const MESH_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
 // ---------------------------------------------------------------------------
@@ -1304,30 +1307,46 @@ unsafe extern "C" fn quic_mesh_listen(impl_ptr: *mut c_void, address: *const c_c
     let (tx, rx) = std::sync::mpsc::sync_channel::<QuicMeshConn>(MAX_CONNS);
     let accept_mesh = mesh.clone_endpoint();
     qmt.rt.spawn(async move {
-        loop {
-            let Some(result) = accept_mesh.accept().await else {
+        // Each handshake runs on its own task under a deadline, so a client
+        // that stalls mid-handshake cannot hold the listener for other peers.
+        let pending = Arc::new(tokio::sync::Semaphore::new(MAX_PENDING_HANDSHAKES));
+        let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        while !closed.load(std::sync::atomic::Ordering::Acquire) {
+            let Some(incoming) = accept_mesh.next_incoming().await else {
                 break;
             };
-            let Ok(peer) = result else {
+            let Ok(permit) = Arc::clone(&pending).try_acquire_owned() else {
+                tracing::warn!(
+                    capacity = MAX_PENDING_HANDSHAKES,
+                    "quic_mesh: too many handshakes in progress; refusing inbound connection"
+                );
+                incoming.refuse();
                 continue;
             };
-            let conn = QuicMeshConn::new_in_current_runtime(peer, false);
-            match dispatch_accept(&tx, conn) {
-                AcceptDispatch::Delivered => {}
-                AcceptDispatch::QueueFull => {
-                    // Native-M3 A4 P1.1 + A5: bounded accept queue. When the
-                    // application has not drained accepts and the queue is at
-                    // MAX_CONNS, refuse the new connection with a typed
-                    // diagnostic rather than growing the queue without bound.
-                    tracing::warn!(
-                        capacity = MAX_CONNS,
-                        "quic_mesh: accept queue full; dropping inbound connection (back-pressure)"
-                    );
-                    // Connection was closed inside dispatch_accept via the
-                    // QuicMeshConn it owned; nothing else to do here.
+            let tx = tx.clone();
+            let closed = Arc::clone(&closed);
+            tokio::spawn(async move {
+                let _permit = permit;
+                let Ok(peer) = Mesh::complete_handshake(incoming).await else {
+                    return;
+                };
+                let conn = QuicMeshConn::new_in_current_runtime(peer, false);
+                match dispatch_accept(&tx, conn) {
+                    AcceptDispatch::Delivered => {}
+                    AcceptDispatch::QueueFull => {
+                        // Bounded accept queue: when the application has not
+                        // drained accepts, refuse rather than grow without
+                        // bound. dispatch_accept closed the connection.
+                        tracing::warn!(
+                            capacity = MAX_CONNS,
+                            "quic_mesh: accept queue full; dropping inbound connection (back-pressure)"
+                        );
+                    }
+                    AcceptDispatch::ChannelClosed => {
+                        closed.store(true, std::sync::atomic::Ordering::Release);
+                    }
                 }
-                AcceptDispatch::ChannelClosed => break,
-            }
+            });
         }
     });
 
@@ -1640,34 +1659,28 @@ pub(crate) unsafe fn hew_transport_quic_mesh_set_tls_override(
     0
 }
 
-/// Classify a quic-mesh connection's remote endpoint (issue #2652).
-///
-/// Ops-verifies the transport is quic-mesh (never a raw `impl` cast on a
-/// non-mesh transport), resolves the connection to its live `QuicMeshConn`, and
-/// classifies `PeerConn::remote_address()`. Any lookup miss ⇒
-/// [`RemoteIpClass::Unknown`] (strict, fail-closed).
+/// A quic-mesh connection's remote address. Ops-verifies the transport is
+/// quic-mesh (never a raw `impl` cast on a non-mesh transport) and resolves
+/// the connection to its live `QuicMeshConn`; any lookup miss is `None`.
 ///
 /// # Safety
 ///
 /// `transport` must be null or a valid pointer for the duration of this call.
-pub(crate) unsafe fn hew_quic_mesh_transport_conn_remote_ip_class(
+pub(crate) unsafe fn hew_quic_mesh_transport_conn_remote_addr(
     transport: *mut HewTransport,
     conn_id: c_int,
-) -> RemoteIpClass {
+) -> Option<std::net::SocketAddr> {
     if transport.is_null() {
-        return RemoteIpClass::Unknown;
+        return None;
     }
     // SAFETY: caller guarantees transport is valid for the duration of this call.
     let t = unsafe { &*transport };
     if !std::ptr::eq(t.ops, &raw const QUIC_MESH_OPS) || t.r#impl.is_null() {
-        return RemoteIpClass::Unknown;
+        return None;
     }
     // SAFETY: ops-check above guarantees impl is a QuicMeshTransport.
     let qmt = unsafe { &*t.r#impl.cast::<QuicMeshTransport>() };
-    match qmt.get_conn(conn_id) {
-        Some(conn) => crate::transport::classify_remote_socket_addr(conn.peer.remote_address()),
-        None => RemoteIpClass::Unknown,
-    }
+    qmt.get_conn(conn_id).map(|conn| conn.peer.remote_address())
 }
 
 ///
@@ -2051,15 +2064,35 @@ impl Mesh {
         Ok(PeerConn::new(conn, StreamCap::default()))
     }
 
-    /// Accept the next inbound connection. Returns `None` when the endpoint
-    /// has been closed.
+    /// Accept the next inbound connection and complete its handshake.
+    /// Returns `None` when the endpoint has been closed.
+    ///
+    /// This waits for one handshake at a time. A listener serving untrusted
+    /// clients takes [`Mesh::next_incoming`] and completes each handshake
+    /// on its own task instead.
     pub async fn accept(&self) -> Option<Result<PeerConn, MeshError>> {
-        let incoming = self.endpoint.accept().await?;
-        let result = incoming
-            .await
-            .map(|conn| PeerConn::new(conn, StreamCap::default()))
-            .map_err(|e| MeshError::Quic(format!("accept handshake: {e}")));
-        Some(result)
+        let incoming = self.next_incoming().await?;
+        Some(Self::complete_handshake(incoming).await)
+    }
+
+    /// The next connection attempt, before its handshake. Returns `None` when
+    /// the endpoint has been closed.
+    pub(crate) async fn next_incoming(&self) -> Option<quinn::Incoming> {
+        self.endpoint.accept().await
+    }
+
+    /// Complete an inbound handshake within [`MESH_HANDSHAKE_TIMEOUT`].
+    pub(crate) async fn complete_handshake(
+        incoming: quinn::Incoming,
+    ) -> Result<PeerConn, MeshError> {
+        let connecting = incoming
+            .accept()
+            .map_err(|e| MeshError::Quic(format!("accept handshake: {e}")))?;
+        match tokio::time::timeout(MESH_HANDSHAKE_TIMEOUT, connecting).await {
+            Ok(Ok(conn)) => Ok(PeerConn::new(conn, StreamCap::default())),
+            Ok(Err(e)) => Err(MeshError::Quic(format!("accept handshake: {e}"))),
+            Err(_) => Err(MeshError::Quic("accept handshake: timed out".into())),
+        }
     }
 
     /// Close the endpoint, refusing new inbound connections.
@@ -2826,6 +2859,94 @@ mod tests {
             hew_transport_quic_mesh_free(a);
             hew_transport_quic_mesh_free(b);
         }
+    }
+
+    /// A client that sends its Initial and then goes silent must not hold the
+    /// listener: other peers' handshakes complete while it stalls.
+    #[test]
+    fn stalled_handshake_does_not_block_other_accepts() {
+        let (tls_a, spki_a) = MeshTls::self_signed(vec!["stall-a".into()]).expect("tls a");
+        let (tls_b, spki_b) = MeshTls::self_signed(vec!["stall-b".into()]).expect("tls b");
+        let (tls_c, _) = MeshTls::self_signed(vec!["stall-c".into()]).expect("tls c");
+        // SAFETY: each constructor returns an owned transport destroyed below.
+        let (a, b) = unsafe { (hew_transport_quic_mesh_new(), hew_transport_quic_mesh_new()) };
+        assert!(!a.is_null() && !b.is_null());
+        // SAFETY: both transports are live and not yet listening.
+        unsafe {
+            assert_eq!(
+                hew_transport_quic_mesh_set_tls_override(a, tls_a.with_peer_spki(spki_b)),
+                0
+            );
+            assert_eq!(
+                hew_transport_quic_mesh_set_tls_override(b, tls_b.with_peer_spki(spki_a)),
+                0
+            );
+        }
+        let any = std::ffi::CString::new("127.0.0.1:0").unwrap();
+        // SAFETY: the transports and C strings are live for every call below.
+        let port = unsafe {
+            let (ta, tb) = (&*a, &*b);
+            assert_eq!((*ta.ops).listen.unwrap()(ta.r#impl, any.as_ptr()), 0);
+            assert_eq!((*tb.ops).listen.unwrap()(tb.r#impl, any.as_ptr()), 0);
+            hew_transport_quic_mesh_bound_port(a).expect("bound port")
+        };
+        let target: std::net::SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+
+        // A relay forwards the stalled client's datagrams to A and drops
+        // every reply, so A's handshake with it can never finish.
+        let relay = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        relay
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let relay_addr = relay.local_addr().unwrap();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let relay_stop = Arc::clone(&stop);
+        let relay_thread = std::thread::spawn(move || {
+            let mut buf = [0u8; 2048];
+            while !relay_stop.load(std::sync::atomic::Ordering::Relaxed) {
+                if let Ok((n, from)) = relay.recv_from(&mut buf) {
+                    if from != target {
+                        let _ = relay.send_to(&buf[..n], target);
+                    }
+                }
+            }
+        });
+        let stall_rt = tokio::runtime::Runtime::new().unwrap();
+        let stalled = {
+            let _guard = stall_rt.enter();
+            QuicMesh::listen("127.0.0.1:0".parse().unwrap(), tls_c).expect("listen c")
+        };
+        let stalled_dial = stall_rt.spawn(async move {
+            let _ = stalled.connect(relay_addr).await;
+        });
+        // Let A receive the stalled Initial first.
+        std::thread::sleep(Duration::from_millis(300));
+
+        let target_c = std::ffi::CString::new(format!("127.0.0.1:{port}")).unwrap();
+        // SAFETY: both transports are live.
+        let (a_conn, b_conn) = unsafe {
+            let (ta, tb) = (&*a, &*b);
+            let b_conn = (*tb.ops).connect.unwrap()(tb.r#impl, target_c.as_ptr());
+            let a_conn = (*ta.ops).accept.unwrap()(ta.r#impl, 5_000);
+            (a_conn, b_conn)
+        };
+        assert_ne!(b_conn, HEW_CONN_INVALID, "B's dial must complete");
+        assert_ne!(
+            a_conn, HEW_CONN_INVALID,
+            "A must accept B while another handshake is stalled"
+        );
+
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        relay_thread.join().unwrap();
+        stalled_dial.abort();
+        // SAFETY: each owner closes its own handle, then destroys its transport.
+        unsafe {
+            ((*(*a).ops).close_conn.unwrap())((*a).r#impl, a_conn);
+            ((*(*b).ops).close_conn.unwrap())((*b).r#impl, b_conn);
+            hew_transport_quic_mesh_free(a);
+            hew_transport_quic_mesh_free(b);
+        }
+        drop(stall_rt);
     }
 
     // -----------------------------------------------------------------------

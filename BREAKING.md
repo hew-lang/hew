@@ -58,6 +58,24 @@ Old spellings and layouts quoted below are history, not current guidance.
   handle on that path. Pass `self` to the foreign release function on every
   path.
 
+### Behaviour changes
+
+- **The HTTP server closes clients that stall before a request.**
+  `std.net.http` servers now give each client the request timeout (30 seconds
+  by default) to send each request head, including the next request on a
+  kept-alive connection, and close the connection when it runs out. Before,
+  an idle or trickling client held its connection indefinitely. Clients that
+  keep a connection idle longer than that reconnect. Raise the limit with
+  `server.set_request_timeout(...)`, which now covers request heads as well as
+  bodies. A server also serves at most 1024 clients at once; further clients
+  wait in the listen backlog until one leaves.
+- **Node listeners refuse floods of unauthenticated connections.** A TCP node
+  now authenticates at most four inbound connections at once from one IPv4
+  address or IPv6 /64 and closes further ones at accept, and a quic-mesh node
+  completes at most 64 handshakes at once, each within 5 seconds. Peers that
+  dial one node many times in parallel from one address may see some dials
+  refused; the seed and reconnect loops retry them.
+
 ## Hew 0.12.0
 
 ### Source changes

@@ -810,3 +810,65 @@ fn a_stream_released_by_a_crash_has_no_end() {
     client.read_to_end(&mut response).unwrap();
     assert_eq!(chunked_body(&response), (b"partial".to_vec(), false));
 }
+
+/// Read from `stream` until the server closes it, or `limit` passes.
+fn closed_within(stream: &mut TcpStream, limit: Duration) -> bool {
+    use std::io::Read;
+    stream
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    let deadline = Instant::now() + limit;
+    let mut buf = [0u8; 4096];
+    while Instant::now() < deadline {
+        match stream.read(&mut buf) {
+            Ok(0) => return true,
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
+            Err(_) => return true,
+        }
+    }
+    false
+}
+
+#[test]
+fn a_client_that_never_finishes_its_request_head_is_closed() {
+    use std::io::Write;
+    let server = Server::new();
+    // SAFETY: the server is live.
+    let set = unsafe { hew_http_server_set_request_timeout_ms(server.0, 300) };
+    assert_eq!(set, 0);
+    let mut silent = server.connect();
+    let mut trickle = server.connect();
+    trickle.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n").unwrap();
+    assert!(
+        closed_within(&mut silent, Duration::from_secs(5)),
+        "a connection that sends nothing is closed"
+    );
+    assert!(
+        closed_within(&mut trickle, Duration::from_secs(5)),
+        "a connection that never finishes its headers is closed"
+    );
+}
+
+#[test]
+fn an_idle_keep_alive_connection_is_closed() {
+    use std::io::Write;
+    let server = Server::new();
+    // SAFETY: the server is live.
+    let set = unsafe { hew_http_server_set_request_timeout_ms(server.0, 300) };
+    assert_eq!(set, 0);
+    let mut client = server.connect();
+    client
+        .write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+        .unwrap();
+    let request = server.accept();
+    request.respond(200, "text/plain", "ok").unwrap();
+    assert!(
+        closed_within(&mut client, Duration::from_secs(5)),
+        "an idle keep-alive connection is closed"
+    );
+}

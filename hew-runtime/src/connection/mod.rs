@@ -321,6 +321,9 @@ pub struct HewConnMgr {
     reader_lifecycle: Arc<ReaderLifecycle>,
     /// Counts inbound admissions still authenticating on their own workers.
     inbound_admissions: Arc<ReaderLifecycle>,
+    /// Inbound admissions in progress per source network, so one source
+    /// cannot hold every admission slot.
+    inbound_sources: Arc<admission::InboundSources>,
     /// Monotonic token generator for connection-lifecycle publications.
     next_publication_token: AtomicU64,
     gossip_in: AtomicU64,

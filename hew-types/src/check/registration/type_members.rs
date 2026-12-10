@@ -876,9 +876,18 @@ impl Checker {
                     origin.name
                 )
             } else if !linear_receiver {
+                let resource_receiver = origin.receiver.is_some_and(|receiver| {
+                    self.registry
+                        .is_resource(crate::NominalId::of_declaration(receiver))
+                });
+                let alternative = if resource_receiver {
+                    "a `#[resource]` type releases through `close`"
+                } else {
+                    "a value of any other type needs no abandonment action"
+                };
                 format!(
                     "`#[on(abandon)]` on method `{}` needs a `#[linear]` receiver type; \
-                     a `#[resource]` type releases through `close`",
+                     {alternative}",
                     origin.name
                 )
             } else {

@@ -1,0 +1,33 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn main() {
+    var m: HashMap<i64, Txn> = HashMap.new();
+    match m.replace(1, Txn { id: 1 }) {
+        .Some(old) => old.commit(),
+        .None => println("fresh"),
+    }
+    match m.replace(1, Txn { id: 2 }) {
+        .Some(old) => old.commit(),
+        .None => println("fresh"),
+    }
+    match m.remove(1) {
+        .Some(t) => t.commit(),
+        .None => println("gone"),
+    }
+    abandon(m);
+    println("end");
+}

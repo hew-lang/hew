@@ -3356,13 +3356,27 @@ Semantics:
 4. **Normal exits still consume.** On a normal exit, including `return`,
    `break` and `?`, every live linear value must already be consumed:
    leaving one live is `E_MUST_CONSUME` (`MustConsumeAtScopeExit`). The
-   action is never a silent substitute for a consuming call.
+   action is never a silent substitute for a consuming call. A
+   consuming method, the abandonment action and a resource's `close` each
+   consume every linear field of their receiver before they return, by a
+   consuming call, by destructuring, or with `abandon(self.field)`; a field
+   left live is `E_MUST_CONSUME` naming the field, the type (as
+   instantiated, for a generic type) and the method. A generic type is
+   checked per instantiation, so an action that ignores a `T` field is
+   accepted while every `T` is non-linear. A `#[resource]` with a linear
+   field must author its `close`.
 5. **A consuming method finishes its receiver.** Inside a method that takes
-   `consume self` of its own linear type, the receiver is already being
-   consumed. While the method's own frame holds the receiver itself, in
-   `self` or another local it was moved to, a fault or cancellation inside
-   the method, the abandonment action included, releases the receiver's
-   fields without abandoning it a second time; so does `abandon(self)` there.
+   `consume self` of its own linear type, an inherent method or a trait
+   impl's, the receiver is already being consumed. While the method's own
+   frame holds the receiver itself, in `self` or another local it was moved
+   to, a fault or cancellation inside the method, the abandonment action
+   included, releases the receiver's fields without abandoning it a second
+   time. `abandon(self)` in an ordinary consuming method runs the action, as
+   it does anywhere else. The abandonment action may borrow, rebind or
+   destructure `self` but may not move it whole, into a call, another value,
+   another consuming method or `abandon`: that is `E_ABANDON_MOVES_SELF`,
+   since the moved receiver would be abandoned again by the action it is
+   running. Fields destructured from the receiver are ordinary values.
    A receiver the method passes on, as an argument (`finalize(self)`,
    `v.push(self)`) or a return value, or stores in any other value (a tuple,
    an `Option` or other variant, a record, a closure or a vector), is an
@@ -3376,7 +3390,22 @@ Semantics:
    tuple, record field or `move` closure capture that holds a linear value
    releases it by these rules when the container is implicitly released.
    Normal exits treat the container as linear: it must be consumed, taken
-   apart, or passed to `abandon`.
+   apart, or passed to `abandon`. A container operation that would release a
+   linear element on a normal path is refused with `E_OWN_ELEMENT_RELEASE`:
+   assigning a `Vec` or fixed-array element, `Vec.clear()`,
+   `HashMap.clear()`, and `HashMap.insert`, `m[k] = v` or a map literal
+   whose value type is linear. `pop`, `remove` and `swap` hand the elements
+   back instead, and `HashMap.replace(key, value)` stores a value and returns
+   the one it displaces as an `Option`. A linear type is never a `HashMap` key
+   or `HashSet` element, since an equal key would be released: the type is
+   refused where it is written, and a generic instantiation that stores one
+   is refused with `E_OWN_ELEMENT_RELEASE`. A `Stream` of linear elements is itself linear; a `for` loop
+   that reads it to its end consumes it, and an early exit from that loop
+   leaves it to be consumed. A task with a linear result is linear as well:
+   awaiting it or passing it to `abandon` consumes it. A `match` that takes
+   a linear payload in one arm consumes the scrutinee in every arm whose
+   variant holds no linear payload, such as `None`, since nothing is left
+   to consume.
 7. **`abandon(value)` releases now.** The prelude function
    `abandon<T>(consume value: T)` consumes any owned value and releases it
    immediately: linear values inside it run their action and resources close.
@@ -4999,7 +5028,9 @@ and sets have no hash and no ordering, so neither is a map key or set element.
 **HashMap value ownership.** Keys must satisfy `Hash` and `Eq` as well as the
 supported layout contract. Values need a release contract. `get` may borrow a
 clone-free value, and `remove` transfers it; operations that return independent
-copies require a clone contract. A map containing an affine value cannot be
+copies require a clone contract. `insert` releases the value a present key
+held, while `replace(key, value) -> Option<V>` returns it, so a map of linear
+values is filled with `replace`. A map containing an affine value cannot be
 implicitly copied. Admission is checked per operation, not by a fixed list of
 scalar value types.
 
@@ -7328,7 +7359,8 @@ that a SIGINT requested ends by SIGINT after Stop, whatever `final` is
 
 **Three ways to end differ.** Returning from `main` completes its structured
 task lifetime and cleanup, and the program then runs until its work is done
-(§5.9). `shutdown` requests an orderly stop of the work that remains, with an
+(§5.9). A `main` that ends by a trap or panic also completes its cleanup, then
+requests shutdown with no grace period (§5.9.2). `shutdown` requests an orderly stop of the work that remains, with an
 optional deadline and status. `exit(code)` terminates immediately: it does not
 run lexical cleanup, deferred actions, child draining or actor stop hooks. Use
 orderly return or `shutdown` when that cleanup is required. Hardware faults
@@ -7405,7 +7437,8 @@ supervisor recovers what it supervises, and nothing else.
 ### 5.9 Program End and Shutdown (normative)
 
 A Hew program runs until its work is done. Returning from `main` ends the root
-task; it is not a request to stop. Nothing has a default time limit.
+task; it is not a request to stop. A `main` that fails by a trap or panic is
+one (§5.9.2). Nothing else has a default time limit.
 
 #### 5.9.1 Work and the end of a program
 
@@ -7483,6 +7516,33 @@ and loses queued work. A termination signal with no subscriber is the same
 request as `shutdown()` (§5.9.6). Returning from `main` is not a request: the
 program ends when it is done, and a request that arrives earlier or later
 leaves that rule alone.
+
+**A failed `main` is a request.** When `main` ends by a trap or `panic()`, the
+runtime requests shutdown after `main`'s own cleanup has run, as
+`shutdown(within: 0s)` would, or within `HEW_SHUTDOWN_WITHIN` when the operator
+set it (§5.9.6). Work still running is cut and reported, idle actors run their
+`#[on(stop)]` hooks, and supervisors stop in order. The process exits 1 under
+§5.8 unless the program already chose a non-zero code. A `main` that returns,
+including one that returns `Err`, makes no request.
+
+```hew,no_run
+actor Slow {
+    receive fn nap() {
+        sleep(1h);
+    }
+}
+
+fn main() {
+    let slow = spawn Slow;
+    let _ = mailbox(slow).nap();
+    panic("boom");
+}
+// stderr:
+//   hew: failure: UserPanic (212) at main.hew:10:11: boom
+//   hew: shutdown deadline (0s) reached; cancelled 1 actor
+//   hew:   Slow#1 handler nap: sleeping, wakes in 59m
+// exit 1, at once
+```
 
 #### 5.9.3 Phases of a request
 

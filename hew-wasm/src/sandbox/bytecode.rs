@@ -450,6 +450,16 @@ pub enum OpKind {
         dst: Option<Option<u32>>,
         value: u32,
     },
+    /// The explicit `abandon(value)`: the value's ordinary release, which
+    /// runs a linear value's abandonment action even when the frame
+    /// finishes it as its receiver.
+    #[serde(rename = "abandon")]
+    Abandon {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(deserialize_with = "present_nullable")]
+        dst: Option<Option<u32>>,
+        value: u32,
+    },
     #[serde(rename = "begin_borrow")]
     BeginBorrow { dst: u32, owner: u32 },
     #[serde(rename = "end_borrow")]
@@ -1117,6 +1127,13 @@ pub fn typescript() -> Result<String, String> {
     for declaration in declarations.entries.into_values() {
         output.push_str(&declaration);
     }
+    writeln!(
+        output,
+        "export const DEFAULT_RELEASE_ORDER = {} as const;",
+        serde_json::to_string(&super::package::ReleaseOrder::default())
+            .map_err(|error| error.to_string())?
+    )
+    .map_err(|error| error.to_string())?;
     output.push_str("type RuntimeIdentity<T> = T extends string ? { family: T; detail?: null } : { [K in keyof T]: { family: K; detail: T[K] } }[keyof T];\nexport type RuntimeFamilyEntry = { id: number } & RuntimeIdentity<RuntimeCallFamily>;\n");
     for (name, discriminator, schema) in [
         ("OP_NAMES", "op", schemars::schema_for!(OpKind).to_value()),

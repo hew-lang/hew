@@ -7,6 +7,6 @@ timeout_seconds = 30
 kind = "check"
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_ACTOR_FIELD_UNINITIALIZED"
 line = 10
 column = 21

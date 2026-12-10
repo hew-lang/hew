@@ -1,0 +1,19 @@
+#[resource]
+type Child {
+    name: string;
+}
+
+impl Child {
+    fn close(consume self) {
+        sleep(1ms);
+        panic(f"{self.name} close panicked");
+    }
+}
+
+type Envelope {
+    child: Child;
+}
+
+fn main() {
+    let _envelope = Envelope { child: Child { name: "child" } };
+}

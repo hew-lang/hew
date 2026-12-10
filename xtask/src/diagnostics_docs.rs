@@ -1,13 +1,20 @@
-//! Generate `docs/diagnostics/README.md` directly from compiler diagnostic enums
-//! and [`hew_types::error::DiagChannel`].
+//! Generate `docs/diagnostics/README.md`, the index of the error code
+//! reference, and keep the reference complete.
+//!
+//! Each stable code has a hand-written page, `docs/diagnostics/<CODE>.md`. The
+//! index lists every page with its summary, then the diagnostic kinds that
+//! carry no code, from the compiler's diagnostic enums. The check also fails
+//! when the compiler can emit a code that has no page, or a page names a code
+//! the compiler no longer emits.
 //!
 //! Run `make diagnostics-docs` (`xtask diagnostics-docs --write`) to regenerate
-//! the document and `make diagnostics-docs-check` (`--check`, wired into
+//! the index and `make diagnostics-docs-check` (`--check`, wired into
 //! `make lint`) to fail on drift.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs;
+use std::path::Path;
 
 use hew_compile::{FRONTEND_DIAGNOSTIC_DOCS, SESSION_DIAGNOSTIC_DOCS};
 use hew_hir::HirDiagnosticKind;
@@ -22,8 +29,12 @@ pub fn run(args: &[String]) -> crate::Result<()> {
     if mode != "--write" && mode != "--check" {
         return Err("diagnostics-docs requires --write or --check".to_string());
     }
-    let path = crate::workspace_root()?.join("docs/diagnostics/README.md");
-    let generated = generate();
+    let root = crate::workspace_root()?;
+    let directory = root.join(PAGE_DIRECTORY);
+    let pages = read_pages(&directory)?;
+    check_coverage(&root, &pages)?;
+    let path = directory.join("README.md");
+    let generated = generate(&pages);
     if mode == "--write" {
         let existing = fs::read_to_string(&path).ok();
         if existing.as_deref() != Some(generated.as_str()) {
@@ -39,6 +50,92 @@ pub fn run(args: &[String]) -> crate::Result<()> {
         }
     }
     Ok(())
+}
+
+const PAGE_DIRECTORY: &str = "docs/diagnostics";
+
+/// One `docs/diagnostics/<CODE>.md` reference page.
+struct Page {
+    code: String,
+    summary: String,
+}
+
+fn read_pages(directory: &Path) -> crate::Result<Vec<Page>> {
+    let mut pages = Vec::new();
+    let entries =
+        fs::read_dir(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
+    for entry in entries {
+        let path = entry
+            .map_err(|error| format!("{}: {error}", directory.display()))?
+            .path();
+        let Some(code) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        if !code.starts_with("E_") || path.extension().is_none_or(|ext| ext != "md") {
+            continue;
+        }
+        let source =
+            fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        pages.push(
+            parse_page(code, &source).map_err(|error| format!("{}: {error}", path.display()))?,
+        );
+    }
+    pages.sort_by(|left, right| left.code.cmp(&right.code));
+    Ok(pages)
+}
+
+fn parse_page(code: &str, source: &str) -> Result<Page, String> {
+    let mut lines = source.lines();
+    if lines.next() != Some(format!("# {code}").as_str()) {
+        return Err(format!("the first line must be `# {code}`"));
+    }
+    let summary = lines
+        .skip_while(|line| line.trim().is_empty())
+        .take_while(|line| !line.trim().is_empty())
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join(" ");
+    if summary.is_empty() || summary.starts_with('#') || summary.starts_with("```") {
+        return Err("the title must be followed by a one-sentence summary paragraph".to_string());
+    }
+    Ok(Page {
+        code: code.to_string(),
+        summary,
+    })
+}
+
+/// Every emitted code has a page, and every page names an emitted code.
+fn check_coverage(root: &Path, pages: &[Page]) -> crate::Result<()> {
+    let emitted = crate::diagnostic_codes::emitted_codes(root)?;
+    let documented: BTreeSet<&str> = pages.iter().map(|page| page.code.as_str()).collect();
+    let mut problems = Vec::new();
+    for (code, files) in &emitted {
+        if !documented.contains(code.as_str()) {
+            let files: Vec<String> = files
+                .iter()
+                .map(|file| file.display().to_string())
+                .collect();
+            problems.push(format!(
+                "{code} has no page; write {PAGE_DIRECTORY}/{code}.md (emitted in {})",
+                files.join(", ")
+            ));
+        }
+    }
+    for code in documented {
+        if !emitted.contains_key(code) {
+            problems.push(format!(
+                "{PAGE_DIRECTORY}/{code}.md documents a code the compiler no longer emits; delete it"
+            ));
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "error code pages are out of step with the compiler:\n  {}",
+            problems.join("\n  ")
+        ))
+    }
 }
 
 struct Row {
@@ -91,20 +188,84 @@ fn escape_cell(text: &str) -> String {
     text.replace('|', "\\|")
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "single-pass markdown table generator emits all diagnostic sections together"
-)]
-fn generate() -> String {
+/// Every diagnostic kind the compiler stages can report, coded or not.
+fn uncoded_kinds() -> Vec<Row> {
+    let mut kinds: Vec<Row> = Vec::new();
+    for kind in HirDiagnosticKind::all_sample_variants() {
+        kinds.push(Row {
+            code: kind.code(),
+            channel: kind.channel(),
+            stage: "hew-hir",
+            summary: kind.doc_summary(),
+        });
+    }
+    for kind in TypeErrorKind::all_sample_variants() {
+        kinds.push(Row {
+            code: kind.as_kind_str(),
+            channel: kind.channel(),
+            stage: "hew-types",
+            summary: kind.doc_summary(),
+        });
+    }
+    for kind in ParseDiagnosticKind::all_sample_variants() {
+        kinds.push(Row {
+            code: kind.as_kind_str(),
+            channel: DiagChannel::User,
+            stage: "hew-parser",
+            summary: kind.doc_summary(),
+        });
+    }
+    for kind in SirOwnershipError::ALL {
+        kinds.push(Row {
+            code: kind.code(),
+            channel: DiagChannel::User,
+            stage: "hew-sir",
+            summary: kind.doc_summary(),
+        });
+    }
+    for doc in SESSION_DIAGNOSTIC_DOCS
+        .iter()
+        .chain(FRONTEND_DIAGNOSTIC_DOCS)
+    {
+        kinds.push(Row {
+            code: doc.code,
+            channel: doc.channel,
+            stage: doc.stage.as_source_str(),
+            summary: doc.summary,
+        });
+    }
+    kinds
+}
+
+fn generate(pages: &[Page]) -> String {
     let mut out = String::new();
     out.push_str("<!-- Generated by `make diagnostics-docs` (`cargo run -p xtask -- diagnostics-docs --write`). Do not edit by hand. -->\n\n");
     out.push_str("# Diagnostic codes\n\n");
     out.push_str(
-        "Every compiler refusal carries a canonical code and belongs to one of three channels.\n\
-         The channel determines the exit code, rendered text prefix, and structured JSON/LSP/WASM\n\
-         `channel` field so scripts and editors can classify diagnostics without parsing prose.\n\n",
+        "Every coded compiler error prints its code, as in `error[E_OWN_USE_AFTER_MOVE]`,\n\
+         and has a page below that explains the cause and how to fix it. Read a page in\n\
+         a terminal with `hew explain <CODE>`, or online at\n\
+         `https://docs.hew.sh/err/<CODE>`.\n\n",
     );
 
+    out.push_str("## Error codes\n\n");
+    let page_rows: Vec<Vec<String>> = pages
+        .iter()
+        .map(|page| {
+            vec![
+                format!("[`{0}`]({0}.md)", page.code),
+                escape_cell(&page.summary),
+            ]
+        })
+        .collect();
+    push_table(&mut out, &["Code", "Meaning"], &page_rows);
+
+    out.push_str("\n## Channels and exit codes\n\n");
+    out.push_str(
+        "Every diagnostic belongs to one of three channels. The channel determines the\n\
+         exit code, the rendered text prefix, and the `channel` field of JSON, LSP and\n\
+         WASM output, so scripts and editors can classify diagnostics without parsing prose.\n\n",
+    );
     let channel_rows: Vec<Vec<String>> = DiagChannel::ALL
         .iter()
         .map(|channel| {
@@ -122,70 +283,23 @@ fn generate() -> String {
         &["Channel", "JSON", "Exit", "Prefix", "Meaning"],
         &channel_rows,
     );
-
     out.push_str(
         "\nUsage errors keep exit 2. These codes belong to `hew check`, `hew build`, and\n\
          the compile phase of `hew test`. `hew run` exits with the program's own code\n\
          once the program starts (HEW-SPEC-2026 §5.8), so a script that must distinguish\n\
-         a limitation from a program's own `exit(3)` runs `hew check` first.\n\n",
+         a limitation from a program's own `exit(3)` runs `hew check` first.\n",
     );
 
-    let hir_variants = HirDiagnosticKind::all_sample_variants();
-    let type_variants = TypeErrorKind::all_sample_variants();
-    let parse_variants = ParseDiagnosticKind::all_sample_variants();
-
-    // Limitation-channel and `E_LIMIT_*` family across all stages.
-    let mut limit_rows = Vec::new();
-    let mut seen_limit = BTreeSet::new();
-    for doc in SESSION_DIAGNOSTIC_DOCS
+    out.push_str("\n## Diagnostics without a code\n\n");
+    out.push_str(
+        "These diagnostics print as a plain `error:` or `warning:`. Their kind appears\n\
+         in the `code` field of `hew check --format json` and in editor diagnostics.\n\n",
+    );
+    let kinds = uncoded_kinds();
+    let mut seen = BTreeSet::new();
+    let kind_rows: Vec<Vec<String>> = kinds
         .iter()
-        .chain(FRONTEND_DIAGNOSTIC_DOCS)
-    {
-        if (doc.channel == DiagChannel::Limitation || doc.code.starts_with("E_LIMIT_"))
-            && seen_limit.insert((doc.code, doc.stage.as_source_str()))
-        {
-            limit_rows.push(Row {
-                code: doc.code,
-                channel: doc.channel,
-                stage: doc.stage.as_source_str(),
-                summary: doc.summary,
-            });
-        }
-    }
-    for kind in &type_variants {
-        let code = kind.as_kind_str();
-        let channel = kind.channel();
-        if (channel == DiagChannel::Limitation || code.starts_with("E_LIMIT_"))
-            && seen_limit.insert((code, "hew-types"))
-        {
-            limit_rows.push(Row {
-                code,
-                channel,
-                stage: "hew-types",
-                summary: kind.doc_summary(),
-            });
-        }
-    }
-    for kind in &hir_variants {
-        let code = kind.code();
-        let channel = kind.channel();
-        if (channel == DiagChannel::Limitation || code.starts_with("E_LIMIT_"))
-            && seen_limit.insert((code, "hew-hir"))
-        {
-            limit_rows.push(Row {
-                code,
-                channel,
-                stage: "hew-hir",
-                summary: kind.doc_summary(),
-            });
-        }
-    }
-
-    limit_rows.sort_by_key(|row| (row.code, row.stage));
-
-    out.push_str("## The `E_LIMIT_*` family\n\n");
-    let limit_table: Vec<Vec<String>> = limit_rows
-        .iter()
+        .filter(|row| !row.code.starts_with("E_") && seen.insert((row.code, row.stage)))
         .map(|row| {
             vec![
                 format!("`{}`", row.code),
@@ -197,98 +311,9 @@ fn generate() -> String {
         .collect();
     push_table(
         &mut out,
-        &["Code", "Channel", "Stage", "Meaning"],
-        &limit_table,
+        &["Kind", "Channel", "Stage", "Meaning"],
+        &kind_rows,
     );
-
-    // SIR ownership (`E_OWN_*`) and semantic session codes.
-    out.push_str("\n## SIR ownership and semantic session codes\n\n");
-    let mut session_table: Vec<Vec<String>> = SirOwnershipError::ALL
-        .iter()
-        .map(|kind| {
-            vec![
-                format!("`{}`", kind.code()),
-                DiagChannel::User.name().to_string(),
-                "`hew-sir`".to_string(),
-                escape_cell(kind.doc_summary()),
-            ]
-        })
-        .collect();
-    for doc in SESSION_DIAGNOSTIC_DOCS {
-        session_table.push(vec![
-            format!("`{}`", doc.code),
-            doc.channel.name().to_string(),
-            format!("`{}`", doc.stage.as_source_str()),
-            escape_cell(doc.summary),
-        ]);
-    }
-    push_table(
-        &mut out,
-        &["Code", "Channel", "Stage", "Meaning"],
-        &session_table,
-    );
-
-    // Frontend admission and module-resolution codes.
-    out.push_str("\n## Frontend admission and module codes\n\n");
-    let frontend_table: Vec<Vec<String>> = FRONTEND_DIAGNOSTIC_DOCS
-        .iter()
-        .map(|doc| {
-            vec![
-                format!("`{}`", doc.code),
-                doc.channel.name().to_string(),
-                format!("`{}`", doc.stage.as_source_str()),
-                escape_cell(doc.summary),
-            ]
-        })
-        .collect();
-    push_table(
-        &mut out,
-        &["Code", "Channel", "Stage", "Meaning"],
-        &frontend_table,
-    );
-
-    // HIR lowering and verification codes (canonical `HirDiagnosticKind::code()`).
-    out.push_str("\n## HIR diagnostic codes\n\n");
-    let hir_table: Vec<Vec<String>> = hir_variants
-        .iter()
-        .map(|kind| {
-            vec![
-                format!("`{}`", kind.code()),
-                kind.channel().name().to_string(),
-                escape_cell(kind.doc_summary()),
-            ]
-        })
-        .collect();
-    push_table(&mut out, &["Code", "Channel", "Meaning"], &hir_table);
-
-    // Type-checker codes (`TypeErrorKind`, including `SupervisorErrorKind` and `LintId`).
-    out.push_str("\n## Type-checker diagnostic codes\n\n");
-    let type_table: Vec<Vec<String>> = type_variants
-        .iter()
-        .map(|kind| {
-            vec![
-                format!("`{}`", kind.as_kind_str()),
-                kind.channel().name().to_string(),
-                escape_cell(kind.doc_summary()),
-            ]
-        })
-        .collect();
-    push_table(&mut out, &["Code", "Channel", "Meaning"], &type_table);
-
-    // Parser codes (`ParseDiagnosticKind`).
-    out.push_str("\n## Parser diagnostic codes\n\n");
-    let parse_table: Vec<Vec<String>> = parse_variants
-        .iter()
-        .map(|kind| {
-            vec![
-                format!("`{}`", kind.as_kind_str()),
-                DiagChannel::User.name().to_string(),
-                escape_cell(kind.doc_summary()),
-            ]
-        })
-        .collect();
-    push_table(&mut out, &["Code", "Channel", "Meaning"], &parse_table);
-
     out
 }
 
@@ -297,29 +322,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn generated_diagnostics_readme_contains_all_ownership_codes_and_no_phantom_e_hir() {
-        let doc = generate();
-        for kind in SirOwnershipError::ALL {
-            assert!(
-                doc.contains(&format!("`{}`", kind.code())),
-                "generated docs missing ownership code {}",
-                kind.code()
-            );
-        }
+    fn pages_need_their_code_as_title_and_a_summary() {
+        let page = parse_page("E_X", "# E_X\n\nWhat went wrong.\n\n## Example\n").unwrap();
+        assert_eq!(page.summary, "What went wrong.");
+        assert!(parse_page("E_X", "# E_Y\n\nSummary.\n").is_err());
+        assert!(parse_page("E_X", "# E_X\n\n## Example\n").is_err());
+    }
+
+    #[test]
+    fn every_page_is_indexed_and_uncoded_kinds_are_listed() {
+        let pages = [Page {
+            code: "E_SAMPLE".to_string(),
+            summary: "A sample | summary.".to_string(),
+        }];
+        let doc = generate(&pages);
+        assert!(doc.contains("[`E_SAMPLE`](E_SAMPLE.md) | A sample \\| summary."));
         assert!(
-            doc.contains("`E_LIMIT_SPECIALIZATION`"),
-            "generated docs missing E_LIMIT_SPECIALIZATION"
+            doc.contains("`Mismatch`"),
+            "uncoded type-checker kinds are listed"
         );
         assert!(
-            !doc.contains("`E_HIR`"),
-            "generated docs must not contain phantom `E_HIR` rows"
+            !doc.contains("`E_LIMIT_SPECIALIZATION`"),
+            "coded diagnostics are listed through their pages only"
         );
-        for kind in HirDiagnosticKind::all_sample_variants() {
-            assert!(
-                doc.contains(&format!("`{}`", kind.code())),
-                "generated docs missing HIR code {}",
-                kind.code()
-            );
-        }
+        assert!(!doc.contains("`E_HIR`"), "no phantom `E_HIR` rows");
     }
 }

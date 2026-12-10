@@ -968,16 +968,8 @@ fn same_leaf_package_functions_publish_distinct_direct_body_symbols() {
         let hew_sir::CallableInstance::Generic(key) = &callable.instance else {
             panic!("default requires an exact generic instance");
         };
-        let template = lowered
-            .module
-            .generic_templates
-            .iter()
-            .find(|template| template.id == key.template)
-            .expect("selected generic template");
-        assert_eq!(
-            callable.symbol,
-            hew_hir::monomorph::function_monomorph_symbol(&template.symbol, &key.type_args)
-        );
+        assert_eq!(lowered.module.callable_for_instance(key), Some(callable));
+        assert_eq!(key.type_args, [hew_types::ResolvedTy::Bool]);
     }
 }
 

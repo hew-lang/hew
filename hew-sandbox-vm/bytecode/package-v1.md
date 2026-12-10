@@ -4,22 +4,21 @@
 verified ownership SIR (`hew_sir::SemModule`, produced by
 `hew_compile::Session::lower_hir_module`), not a lowering of the AST.
 
-The compiler decides. The VM executes. For compiler-produced packages, every semantic fact was proved by
-SIR verification; the VM must never re-derive one from a type, a name or a
-symbol spelling.
+The compiler decides. The VM executes. The package carries verified SIR
+semantics and MIR's physical release order.
 
 ## What the VM owes the package
 
-| Fact                        | Carried as                                                                   | The VM's obligation                                                                                           |
-| --------------------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| Copies, transfers, releases | `copy_value`, `move`, `destroy_value`                                        | `copy_value` is a deep clone, `move` an alias transfer that invalidates its source, `destroy_value` a release |
-| Borrow scopes               | `begin_borrow` / `end_borrow`, `load.borrow`                                 | A borrow aliases its referent; it is not a clone                                                              |
-| Cleanup on the failing path | every call's `unwind` edge, `cleanup.dispatch`, `resume_unwind`              | Follow the edge the package names; never synthesize one                                                       |
-| Checked arithmetic outcomes | `checked.binary` with `normal` and one edge per failure                      | Take the named failure edge; never trap implicitly                                                            |
-| Enum dispatch               | `switch.variant` with one edge per tag plus `otherwise`                      | Dispatch on the tag the package records                                                                       |
-| Runtime behaviour           | `runtime.call` by family identity, `extern.call` by declared symbol identity | Resolve to a shim by identity or reject the package at load; the VM's shim table is the admission authority   |
-| Suspension and resumption   | `suspend` with `resumes`, `cancel` and `unwind` edges                        | Park `(function, block, args)`; the scheduler owns readiness                                                  |
-| Process exit                | `entry.exit`, `ProcessShutdown`, `ProcessExit`                               | Run until work is done, then stop in order and publish the status (see Program end)                           |
+| Fact                        | Carried as                                                                   | The VM's obligation                                                                                                                                                           |
+| --------------------------- | ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Copies, transfers, releases | `copy_value`, `move`, `destroy_value`, `abandon`                             | `copy_value` is a deep clone, `move` an alias transfer that invalidates its source, `destroy_value` a release, `abandon` an explicit release that runs the abandonment action |
+| Borrow scopes               | `begin_borrow` / `end_borrow`, `load.borrow`                                 | A borrow aliases its referent; it is not a clone                                                                                                                              |
+| Cleanup on the failing path | every call's `unwind` edge, `cleanup.dispatch`, `resume_unwind`              | Follow the edge the package names; never synthesize one                                                                                                                       |
+| Checked arithmetic outcomes | `checked.binary` with `normal` and one edge per failure                      | Take the named failure edge; never trap implicitly                                                                                                                            |
+| Enum dispatch               | `switch.variant` with one edge per tag plus `otherwise`                      | Dispatch on the tag the package records                                                                                                                                       |
+| Runtime behaviour           | `runtime.call` by family identity, `extern.call` by declared symbol identity | Resolve to a shim by identity or reject the package at load; the VM's shim table is the admission authority                                                                   |
+| Suspension and resumption   | `suspend` with `resumes`, `cancel` and `unwind` edges                        | Park `(function, block, args)`; the scheduler owns readiness                                                                                                                  |
+| Process exit                | `entry.exit`, `ProcessShutdown`, `ProcessExit`                               | Run until work is done, then stop in order and publish the status (see Program end)                                                                                           |
 
 ## Admission
 
@@ -92,6 +91,20 @@ returns.
 
 A package with no entry (a library compilation) omits `entry`; the VM rejects
 it at load rather than choosing a function to run.
+
+### Physical release and coalescing
+
+The ordered `release` lists on aggregate and variant managed types contain
+storage indices. Each variant tag has its own list. The VM retains its
+position in the recipe through a suspending or faulting child release.
+`release_order` supplies the traversal of live sequence elements and of
+boundary groups that have no managed type. Older v1 packages use the same
+default order from the compiler's generated bindings.
+
+Each newly emitted coalescing key carries its handler, parameter index and
+`equality` operation (`integer`, `bool` or `string`). String keys compare
+their contents. Legacy keys without an operation compare their primitive
+values.
 
 ### Literal pools
 

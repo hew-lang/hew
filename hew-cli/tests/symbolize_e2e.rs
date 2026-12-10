@@ -14,14 +14,26 @@ use std::process::Command;
 use object::{Object, ObjectSymbol};
 use support::{hew_binary, require_codegen, tempdir};
 
+// `level2` is called from three sites and its body is too large to inline,
+// so an optimized build keeps it as a function with its own symbol.
 const SOURCE: &str = "\
 fn level2(x: i64) -> i64 {
     let y = x * 3;
+    println(y);
+    println(y + 1);
+    println(y + 2);
+    println(y + 3);
+    println(y + 4);
+    println(y + 5);
+    println(y + 6);
+    println(y + 7);
     y + 1
 }
 
 fn main() -> i64 {
     println(level2(4));
+    println(level2(5));
+    println(level2(6));
     0
 }
 ";
@@ -121,10 +133,12 @@ fn debug_build_resolves_imported_function_to_its_own_source() {
     let imported = dir.path().join("helper.hew");
     std::fs::write(
         &src,
-        "import helper;\n\nfn main() {\n    println(helper.triple(7));\n}\n",
+        "import helper;\n\nfn main() {\n    println(helper.triple(7));\n    println(helper.triple(8));\n    println(helper.triple(9));\n}\n",
     )
     .unwrap();
-    std::fs::write(&imported, "// imported module\n\npub fn triple(x: i64) -> i64 {\n    let value = x * 3;\n    value + 1\n}\n").unwrap();
+    // Three call sites and a body too large to inline keep `triple` a
+    // function of its own in the optimized build.
+    std::fs::write(&imported, "// imported module\n\npub fn triple(x: i64) -> i64 {\n    let value = x * 3;\n    println(value + 1);\n    println(value + 2);\n    println(value + 3);\n    println(value + 4);\n    println(value + 5);\n    println(value + 6);\n    println(value + 7);\n    value + 1\n}\n").unwrap();
     let imported = imported.canonicalize().unwrap();
     let source_dir = dir.path().canonicalize().unwrap();
 

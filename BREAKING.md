@@ -73,6 +73,30 @@ Old spellings and layouts quoted below are history, not current guidance.
   `E_RECEIVER_AMBIGUOUS`; keep the two in separate bindings, or consume the
   binding before the call. A receiver the method stores in another value, a
   tuple included, or passes on is abandoned if a fault then releases it.
+- **A linear value is never released implicitly on a normal exit.** A
+  consuming method, `close` or abandonment action must consume each linear
+  field of its receiver before it returns, or it is refused with
+  `E_MUST_CONSUME` naming the field, the type (as instantiated, for a generic
+  type) and the method; `abandon(self.field)` or destructuring and consuming
+  the field fixes it. An abandonment action may destructure or borrow `self`
+  but not move it whole, into a call, another value, another consuming method
+  or `abandon`, which is refused with `E_ABANDON_MOVES_SELF`. Assigning a
+  `Vec` or fixed-array element, `Vec.clear()` and `HashMap.clear()` on linear
+  elements are refused with `E_OWN_ELEMENT_RELEASE`; take the elements out
+  with `pop`, `swap` or `remove`, which return them. `HashMap.insert`,
+  `m[k] = v` and map literals with a linear value type are refused too; use
+  `HashMap.replace(key, value)`, which returns the displaced value as an
+  `Option`. A linear type can no longer be a `HashMap` key or `HashSet`
+  element; key the collection by an identifier instead. A `Stream` of linear
+  elements is itself linear: read it to its end with `for`, or `abandon` it.
+  A task forked with a linear result is linear too: `await` it or `abandon`
+  it.
+- **TOML refuses a `Vec`, `HashSet` or `Option` root.** `toml.encode` and
+  `toml.decode` already refused a number, string or positional record as the
+  document root at compile time (`E_FORMAT_CANNOT_REPRESENT`), because a TOML
+  document is a table. A built-in collection other than a `string`-keyed
+  `HashMap` slipped through that check and is now refused the same way. Wrap
+  the value in a record, such as `type Settings { ports: Vec<i64>; }`.
 
 ### Behaviour changes
 
@@ -82,10 +106,30 @@ Old spellings and layouts quoted below are history, not current guidance.
   delivered, and an abandoned generator now run the `#[on(abandon)]` method
   of each live linear value they release, once, before its fields are
   released. A fault inside one of the type's own consuming methods does not
-  abandon that receiver again.
-
-### Behaviour changes
-
+  abandon that receiver again; `abandon(self)` there still runs the action,
+  and a trait-impl consuming method protects its receiver the same way.
+  Unbounded recursion through an abandonment action or a `close` fails with
+  `StackOverflow` like any other recursion.
+- **Diagnostic codes are the same in every output.** `hew check --format
+json`, the language server and the terminal header now report one code per
+  diagnostic. Where a message carried its own code, such as
+  `E_ELEMENT_NO_COPY`, JSON used to report a broader kind (`InvalidOperation`,
+  `BoundsNotSatisfied`, `Other`, `SupervisorCycle` and others) and kept the
+  code in the message text. JSON and the language server now report the
+  `E_*` code and drop it from the message, and the terminal prints it as
+  `error[E_ELEMENT_NO_COPY]` instead of `error: E_ELEMENT_NO_COPY: ...`.
+  Scripts that match on `code` should match the `E_*` code; diagnostics
+  without one keep their kind, such as `Mismatch`. `hew explain <CODE>`
+  describes each code.
+- **A `main` that panics or traps stops the program.** The runtime now
+  requests shutdown once `main`'s cleanup has run, with no grace period:
+  actors still working are cut and listed in a report, idle actors run their
+  `#[on(stop)]` hooks, and the process exits 1. Before, the program kept
+  running until every actor had finished its work, which for a server meant
+  never. A program that should let its actors finish after `main` fails sets
+  `HEW_SHUTDOWN_WITHIN` (for example `HEW_SHUTDOWN_WITHIN=30s`), or handles
+  the failure in `main` and returns normally. A `main` that returns, `Err`
+  included, still waits for its actors.
 - **The package cache reads only per-registry directories.** `hew install`,
   `hew list` and `hew tree` look for cached packages only under
   `~/.hew/packages/.registries/<registry>/`. Packages cached directly under

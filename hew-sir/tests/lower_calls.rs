@@ -629,26 +629,34 @@ fn generic_scalar_instances_are_closed_cached_and_template_free() {
         "generic origin templates must never appear as abstract SIR functions: {:#?}",
         lowered.module.functions
     );
-    for symbol in [
-        "__hew_fn_id$$i64",
-        "__hew_fn_id$$bool",
-        "__hew_fn_relay$$i64",
-        "__hew_fn_countdown$$i64",
-    ] {
-        assert!(
-            lowered
-                .module
-                .functions
-                .iter()
-                .any(|function| function.name == symbol),
-            "missing concrete semantic SIR body `{symbol}`"
-        );
+    for callable in &generic_callables {
+        let body = lowered
+            .module
+            .function_index()
+            .function(callable.id)
+            .expect("every requested concrete instance must have a body");
+        assert_eq!(body.name, callable.symbol);
     }
-
-    let id_i64 = generic_callables
-        .iter()
-        .find(|callable| callable.symbol == "__hew_fn_id$$i64")
-        .expect("nested forwarding must request id<i64>");
+    let find_instance = |name: &str, ty: ResolvedTy| {
+        let template = lowered
+            .module
+            .generic_templates
+            .iter()
+            .find(|template| template.symbol == name)
+            .expect("instance origin has a semantic template header");
+        lowered
+            .module
+            .callable_for_instance(&hew_sir::SirInstanceKey {
+                template: template.id.clone(),
+                type_args: vec![ty],
+            })
+            .expect("required exact instance")
+    };
+    let id_i64 = find_instance("__hew_fn_id", ResolvedTy::I64);
+    assert_ne!(
+        id_i64.symbol,
+        find_instance("__hew_fn_id", ResolvedTy::Bool).symbol
+    );
     let CallableInstance::Generic(id_i64_key) = &id_i64.instance else {
         panic!("id<i64> must retain a semantic instance key")
     };
@@ -660,10 +668,7 @@ fn generic_scalar_instances_are_closed_cached_and_template_free() {
         Some(id_i64.id),
         "instance lookup must use the closed semantic key, not a mangled symbol"
     );
-    let relay_i64 = generic_callables
-        .iter()
-        .find(|callable| callable.symbol == "__hew_fn_relay$$i64")
-        .expect("main must request relay<i64>");
+    let relay_i64 = find_instance("__hew_fn_relay", ResolvedTy::I64);
     let relay_body = lowered
         .module
         .function_index()
@@ -674,10 +679,7 @@ fn generic_scalar_instances_are_closed_cached_and_template_free() {
         .collect::<Vec<_>>();
     assert_eq!(relay_callees, vec![id_i64.id, id_i64.id]);
 
-    let countdown_i64 = generic_callables
-        .iter()
-        .find(|callable| callable.symbol == "__hew_fn_countdown$$i64")
-        .expect("main must request countdown<i64>");
+    let countdown_i64 = find_instance("__hew_fn_countdown", ResolvedTy::I64);
     let countdown_body = lowered
         .module
         .function_index()
@@ -702,8 +704,8 @@ fn generic_scalar_instances_are_closed_cached_and_template_free() {
         lowered.callable_statuses
     );
     let dump = dump_sir(&lowered.module);
-    assert!(dump.contains("fn __hew_fn_relay$$i64("));
-    assert!(dump.contains("fn __hew_fn_countdown$$i64("));
+    assert!(dump.contains(&format!("fn {}(", relay_i64.symbol)));
+    assert!(dump.contains(&format!("fn {}(", countdown_i64.symbol)));
 
     let mut forged_signature = lowered.module.clone();
     let id_i64_index = usize::try_from(id_i64.id.0).expect("callable ID fits usize");
@@ -720,7 +722,7 @@ fn generic_scalar_instances_are_closed_cached_and_template_free() {
     );
 
     let mut mixed_forms = lowered.module.clone();
-    let mut forged_monomorphic = (**id_i64).clone();
+    let mut forged_monomorphic = id_i64.clone();
     forged_monomorphic.id = hew_sir::CallableId(
         u32::try_from(mixed_forms.callables.len()).expect("test callable count fits u32"),
     );
@@ -804,13 +806,13 @@ fn generic_scalar_instances_support_mutual_recursion_without_legacy_monomorphisa
         .module
         .callables
         .iter()
-        .find(|callable| callable.symbol == "__hew_fn_even$$i64")
+        .find(|callable| callable.symbol.starts_with("__hew_fn_even$instance$"))
         .expect("main must request a concrete even<i64> callable");
     let odd = lowered
         .module
         .callables
         .iter()
-        .find(|callable| callable.symbol == "__hew_fn_odd$$i64")
+        .find(|callable| callable.symbol.starts_with("__hew_fn_odd$instance$"))
         .expect("even<i64> must request a concrete odd<i64> callable");
     for (caller, expected_callee) in [(even, odd.id), (odd, even.id)] {
         let body = lowered
@@ -975,4 +977,48 @@ fn inner_generic_call_in_for_range_body_surfaces_via_substitution() {
         "expected `passthrough` in monomorphisation registry \
          (discovered via for-range-body walker); got {mono:#?}"
     );
+}
+
+#[test]
+fn moved_resource_cleanup_has_no_fault_dispatch() {
+    let lowered = lower_source(include_str!(
+        "../../tests/core-acceptance/cases/empty-actor-handle-cleanup.hew"
+    ));
+    let module = &lowered.module;
+    let checked = hew_sir::check_module(module).expect("resource transfer verifies");
+    let transfer = module
+        .functions
+        .iter()
+        .find(|body| body.name == "__hew_fn_transfer")
+        .expect("main reaches the resource transfer");
+    let lifetimes = checked
+        .function(transfer.callable)
+        .unwrap()
+        .place_lifetimes();
+    let end = transfer
+        .blocks
+        .iter()
+        .filter(|block| matches!(block.terminator, SemTerminator::Return { .. }))
+        .flat_map(|block| &block.ops)
+        .find(|op| {
+            matches!(op.kind, hew_sir::SemOpKind::EndLifetime { .. })
+                && lifetimes.cleanup(op.id).is_some()
+        })
+        .expect("the moved local still ends its storage lifetime");
+    let contents = lifetimes
+        .cleanup_contents(end.id)
+        .expect("local content partition");
+    assert!(!contents.is_empty());
+    assert!(contents
+        .values()
+        .all(|contents| *contents == hew_sir::LeafContents::Absent));
+    assert!(
+        module.release_effects[&transfer.params[0].ty]
+            .whole
+            .may_fault
+    );
+    assert!(transfer
+        .blocks
+        .iter()
+        .all(|block| !matches!(block.terminator, SemTerminator::CleanupDispatch { .. })));
 }

@@ -1,0 +1,10 @@
+[[case]]
+id = "monomorph-same-name-types"
+intent = "One generic function specializes on two same-named types from different modules. Their distinct layouts and ownership contracts select distinct instances."
+source = "fixtures/monomorph-same-name-types/main.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "left\n42\ntrue\n"
+exit = 0

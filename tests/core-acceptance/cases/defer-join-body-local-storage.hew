@@ -1,0 +1,60 @@
+#[resource]
+type Seat { number: i64; }
+impl Seat { fn close(consume self) { println(f"close {self.number}"); } }
+
+fn take(consume seat: Seat) -> i64 { seat.number }
+
+actor Worker {
+    var seat: Seat;
+    var spare: Seat;
+
+    fn number() -> i64 { seat.number }
+
+    receive fn swap() -> i64 {
+        defer { seat = Seat { number: take(seat) + 1 }; }
+        let value = take(spare);
+        spare = Seat { number: value + 1 };
+        value + seat.number
+    }
+
+    receive fn read(replace: bool, direct: bool, index: i64) -> i64 {
+        {
+            defer {
+                if replace {
+                    let previous = take(seat);
+                    let items: Vec<i64> = [previous];
+                    for offset in 0..2 {
+                        let local: Vec<i64> = [items[index] + offset];
+                        println(local[0]);
+                    }
+                    seat = Seat { number: previous + 1 };
+                }
+            }
+        }
+        if direct { seat.number } else { number() }
+    }
+
+    receive fn replace_after_spare_move() -> i64 {
+        defer { seat = Seat { number: 9 }; }
+        let value = take(spare);
+        spare = Seat { number: 8 };
+        value + seat.number
+    }
+}
+
+fn main() {
+    let worker = spawn Worker {
+        seat: Seat { number: 1 },
+        spare: Seat { number: 10 },
+    };
+    println(worker.swap().expect("swap"));
+    println(worker.swap().expect("swap"));
+    println(worker.read(false, true, 0).expect("untouched"));
+    println(worker.read(true, true, 0).expect("direct"));
+    println(worker.read(true, false, 0).expect("method"));
+    println(worker.replace_after_spare_move().expect("replace"));
+    let failed = worker.read(true, false, 1);
+    stop(worker);
+    stopped(worker);
+    println(failed.is_err());
+}

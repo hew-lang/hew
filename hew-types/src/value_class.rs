@@ -792,8 +792,15 @@ fn classify_uncached(
         | ResolvedTy::Unit
         | ResolvedTy::Never => bits,
         ResolvedTy::String | ResolvedTy::Bytes => cow_retain,
-        ResolvedTy::Generator { .. } | ResolvedTy::CancellationToken | ResolvedTy::Task(_) => {
-            affine_none
+        ResolvedTy::Generator { .. } | ResolvedTy::CancellationToken => affine_none,
+        // Dropping a task releases its result, so a task with a linear result
+        // is awaited or abandoned explicitly.
+        ResolvedTy::Task(result) => {
+            if classify(result, decls, walk)?.0 == ValueClass::Linear {
+                linear_none
+            } else {
+                affine_none
+            }
         }
         ResolvedTy::Slice(_) | ResolvedTy::Pointer { .. } | ResolvedTy::Borrow { .. } => view,
         ResolvedTy::TraitObject { .. } => share_none,
@@ -922,12 +929,26 @@ fn classify_uncached(
                 (ValueClass::CowValue, CloneKind::DeepCopy)
             }
             BuiltinType::Rc | BuiltinType::Weak => affine_retain,
+            // Closing a read half releases the elements it has not read, so a
+            // stream of linear elements is consumed explicitly: read to its
+            // end or abandoned.
+            BuiltinType::Stream => {
+                if classify_all(args, decls, walk)?
+                    .iter()
+                    .any(|(class, _)| *class == ValueClass::Linear)
+                {
+                    linear_none
+                } else {
+                    affine_none
+                }
+            }
             BuiltinType::Generator
             | BuiltinType::BoxedActor
             | BuiltinType::Sink
-            | BuiltinType::Stream
             | BuiltinType::MonitorRef
-            | BuiltinType::CancellationToken | BuiltinType::Task | BuiltinType::ActorCall => affine_none,
+            | BuiltinType::CancellationToken
+            | BuiltinType::Task
+            | BuiltinType::ActorCall => affine_none,
             // Never the type of a value: `Iterator` is the std trait name, and
             // `ActorState`/`MachineState` are compiler-internal payload carriers.
             BuiltinType::Iterator | BuiltinType::ActorState | BuiltinType::MachineState => {

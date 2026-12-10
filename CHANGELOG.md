@@ -12,6 +12,17 @@
 - A `#[linear]` type marks one `#[on(abandon)]` method, which runs when a live
   value is released by a fault, a cancellation or an undelivered message;
   `abandon(value)` runs it explicitly.
+- A linear value is never released implicitly on a normal exit. Consuming
+  methods, closes and abandonment actions consume each linear field of their
+  receiver; an abandonment action cannot move `self` whole
+  (`E_ABANDON_MOVES_SELF`); assigning, inserting or clearing linear elements
+  of a `Vec`, array or `HashMap` is refused (`E_OWN_ELEMENT_RELEASE`); a
+  linear type cannot be a map key or set element; and streams and tasks
+  holding linear values are linear themselves.
+- `abandon(self)` inside an ordinary consuming method runs the abandonment
+  action, and trait-impl consuming methods protect their receiver on a fault
+  like inherent ones. Unbounded recursion through an abandonment action or a
+  `close` fails with `StackOverflow` instead of crashing the process.
 - The `std.net.http` server closes a client that does not send a request
   head within the request timeout (30 seconds by default), including an idle
   kept-alive connection, and serves at most 1024 clients at once.
@@ -22,6 +33,17 @@
   already did in plain functions there; call it from an actor handler.
 - `hew fmt --migrate`, `--root` and `--exclude` are removed. Retired spellings
   are still refused with the current spelling in the error.
+- `toml.encode` and `toml.decode` refuse a `Vec`, `HashSet` or `Option` as the
+  document root at compile time, as they already did for other non-table
+  roots.
+- `hew check --format json` and the language server report a diagnostic's
+  `E_*` code as its `code`, matching the terminal's `error[E_*]` header,
+  instead of a broader kind such as `InvalidOperation`; the message no longer
+  repeats the code.
+- A `main` that panics or traps stops the program: actors still working are
+  cut and reported, idle ones run their stop hooks, and the run exits 1.
+  Before, it kept running until every actor finished. `HEW_SHUTDOWN_WITHIN`
+  gives that work time to finish.
 
 ### Security
 
@@ -37,6 +59,15 @@
 
 ### Added
 
+- `HashMap.replace(key, value)` stores a value and returns the one it
+  displaces as an `Option`, for any value type; it is how a map of linear
+  values is filled.
+- Every compiler error code has a reference page: `hew explain E_NO_MAIN` shows
+  it in the terminal, and docs.hew.sh/err/E_NO_MAIN (or hew.sh/err/E_NO_MAIN)
+  online. Each page explains the cause and shows a failing example and a fix,
+  and CI checks that every emitted code has a page whose example still
+  produces it. `hew --help` mentions the reference, and the language server
+  links each coded diagnostic to its page.
 - Enums, `Option` and `Result` are `Hash` when every payload is, so they can
   be `HashMap` keys and `HashSet` elements, alone or inside records, tuples
   and `Vec`s. A hash mixes the variant's tag, then its payload fields; an
@@ -55,13 +86,18 @@
   Optimized objects and IR shrink substantially, and recursive code runs much
   faster (`fib(32)` drops from about 330 ms to about 25 ms).
   WebAssembly keeps the coroutine lowering.
-
-### Language and tooling
-
 - Cleanup after a fault, a cancellation or an expired deadline in a
   `#[max_heap(N)]` actor has a 512-byte reserve, so `defer` blocks and `close`
   methods run after `HeapExceeded` instead of faulting on their first
   allocation.
+
+### Fixed
+
+- A call or waiting send inside `scope within` that is still waiting when the
+  deadline passes cancels the scope, whose `handle failure` sees `.Deadline`.
+  The call's own copy of the deadline could expire first and resume the body
+  with `Err(TimedOut)`, so `.expect(...)` there panicked about once in a
+  thousand rounds instead of reaching the handler.
 
 ### Documentation
 

@@ -103,6 +103,7 @@ fn take() -> Stack {
 }
 
 fn give(stack: Stack) {
+    sanitizer::recycle(&stack);
     POOL.with(|pool| {
         let mut pool = pool.borrow_mut();
         if pool.len() < POOL_DEPTH {
@@ -515,6 +516,16 @@ mod sanitizer {
             bottom: *mut *const c_void,
             size: *mut usize,
         );
+        fn __asan_unpoison_memory_region(addr: *const c_void, size: usize);
+    }
+
+    /// A finished run leaves the frames it switched away from poisoned, since
+    /// they never return. Clear them before another run reuses the stack, or
+    /// its first access to those addresses reads as a stack overflow into
+    /// another frame's redzone.
+    pub(super) fn recycle(stack: &super::Stack) {
+        // SAFETY: the stack is mapped and no run is using it.
+        unsafe { __asan_unpoison_memory_region(stack.low() as *const c_void, super::STACK_BYTES) };
     }
 
     /// One run's fake stacks and the extent of the stack that drives it.
@@ -593,6 +604,8 @@ mod sanitizer {
 mod sanitizer {
     use std::ffi::c_void;
 
+    pub(super) fn recycle(_stack: &super::Stack) {}
+
     extern "C" {
         fn __tsan_get_current_fiber() -> *mut c_void;
         fn __tsan_create_fiber(flags: u32) -> *mut c_void;
@@ -647,6 +660,8 @@ mod sanitizer {
 mod sanitizer {
     pub(super) struct Fiber;
 
+    pub(super) fn recycle(_stack: &super::Stack) {}
+
     #[expect(
         clippy::unused_self,
         reason = "mirrors the sanitizer fibers' methods, which use their state"
@@ -690,6 +705,17 @@ mod tests {
             .with(|pool| pool.borrow().last().map(Stack::low))
             .unwrap();
         assert_eq!(first, second);
+    }
+
+    /// A finished run never returns from its entry frame, so under `ASan`
+    /// that frame's redzones stay poisoned. A later, larger run places its
+    /// header over them and must still start clean.
+    #[test]
+    fn a_reused_stack_starts_clean_for_a_larger_run() {
+        on_pooled_stack(|| ());
+        let wide = std::hint::black_box([7_u64; 256]);
+        let sum: u64 = on_pooled_stack(move || wide.iter().sum());
+        assert_eq!(sum, 7 * 256);
     }
 
     #[test]

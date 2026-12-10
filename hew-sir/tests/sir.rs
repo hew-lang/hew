@@ -128,6 +128,7 @@ fn module(functions: Vec<SemFunction>) -> SemModule {
         actors: Vec::new(),
         supervisors: Vec::new(),
         resources: BTreeMap::new(),
+        release_effects: BTreeMap::new(),
         closures: Vec::new(),
         callable_specializations: Vec::new(),
         vtables: Vec::new(),
@@ -344,6 +345,7 @@ fn exhaustive_choice_switch() -> SemModule {
             partial_ord: false,
         },
     );
+    module.release_effects = module.derive_release_effects();
     module
 }
 

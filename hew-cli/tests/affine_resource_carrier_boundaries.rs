@@ -538,7 +538,7 @@ fn receiver_vec_move_is_descriptor_owned_and_read_copy_surfaces_reject() {
         ("receiver_get", CHANNEL_RECEIVER_GET_BODY),
         ("receiver_slice", CHANNEL_RECEIVER_SLICE_BODY),
     ] {
-        compile_rejected(name, body, "InvalidOperation");
+        compile_rejected(name, body, "E_ELEMENT_NO_COPY");
     }
 }
 

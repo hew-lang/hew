@@ -780,6 +780,12 @@ pub const SESSION_DIAGNOSTIC_DOCS: &[DiagnosticCodeDoc] = &[
         summary: "Linear value remained unconsumed at a normal scope exit or overwrite.",
     },
     DiagnosticCodeDoc {
+        code: "E_ABANDON_MOVES_SELF",
+        channel: hew_types::error::DiagChannel::User,
+        stage: DiagnosticSource::Sir,
+        summary: "Abandonment action moves `self` whole instead of destructuring or borrowing it.",
+    },
+    DiagnosticCodeDoc {
         code: "E_RECEIVER_AMBIGUOUS",
         channel: hew_types::error::DiagChannel::User,
         stage: DiagnosticSource::Sir,
@@ -1092,6 +1098,48 @@ pub fn refusals_to_frontend(
         .collect()
 }
 
+/// A user-channel SIR finding located in its function's source unit.
+fn sir_user_diagnostic(
+    code: &'static str,
+    message: String,
+    span: std::ops::Range<usize>,
+    source_origin: &hew_sir::FunctionSourceOrigin,
+    sources: &SourceSnapshot,
+) -> FrontendDiagnostic {
+    let located = sources
+        .unit_source(source_origin)
+        .map(|(source, filename)| (span, source, filename));
+    FrontendDiagnostic::stage_message(
+        code,
+        hew_types::error::DiagChannel::User,
+        DiagnosticSource::Sir,
+        message,
+        located,
+        Vec::new(),
+        Vec::new(),
+    )
+}
+
+fn unconsumed_linear_message(binding: Option<&str>, within: Option<&str>) -> String {
+    let message = match binding {
+        None => "linear value must be consumed before this normal exit".to_string(),
+        // The stream a `for` loop owns, left with unread elements by an
+        // early exit.
+        Some(binding) if binding.starts_with("__hew_for_iter_") => {
+            "the stream this `for` loop reads still holds linear elements at this exit; \
+             read it to its end or abandon it"
+                .to_string()
+        }
+        Some(binding) => {
+            format!("linear value `{binding}` must be consumed before this normal exit")
+        }
+    };
+    match within {
+        Some(within) => format!("{message} of `{within}`"),
+        None => message,
+    }
+}
+
 /// Attribute ownership findings using the same admitted source text as type checking.
 #[must_use]
 pub fn ownership_diagnostics_to_frontend(
@@ -1141,18 +1189,42 @@ pub fn ownership_diagnostics_to_frontend(
                     Vec::new(),
                 )
             }
+            hew_sir::SirDiagnosticKind::AbandonMovesSelf {
+                method,
+                span,
+                source_origin,
+            } => sir_user_diagnostic(
+                "E_ABANDON_MOVES_SELF",
+                format!(
+                    "abandonment action `{method}` cannot move `self` whole; destructure it or borrow it instead"
+                ),
+                span,
+                &source_origin,
+                sources,
+            ),
+            hew_sir::SirDiagnosticKind::UnconsumedLinearField {
+                owner,
+                field,
+                method,
+                span,
+                source_origin,
+            } => sir_user_diagnostic(
+                "E_MUST_CONSUME",
+                format!(
+                    "linear field `{field}` of `{owner}` must be consumed before `{method}` returns"
+                ),
+                span,
+                &source_origin,
+                sources,
+            ),
             hew_sir::SirDiagnosticKind::UnconsumedLinear {
                 binding,
+                within,
                 span,
                 source_origin,
                 ..
             } => {
-                let message = binding.map_or_else(
-                    || "linear value must be consumed before this normal exit".to_string(),
-                    |binding| {
-                        format!("linear value `{binding}` must be consumed before this normal exit")
-                    },
-                );
+                let message = unconsumed_linear_message(binding.as_deref(), within.as_deref());
                 let located = sources
                     .unit_source(&source_origin)
                     .map(|(source, filename)| (span, source, filename));
@@ -1282,6 +1354,7 @@ mod session_error_totality_tests {
                 callable: None,
                 kind: SirDiagnosticKind::UnconsumedLinear {
                     binding: Some("token".into()),
+                    within: None,
                     span: 16..26,
                     source_origin: FunctionSourceOrigin::RootUnit,
                 },

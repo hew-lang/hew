@@ -1017,6 +1017,7 @@ impl RuntimeCallFamily {
                 | MapValueOp::GetBorrow
                 | MapValueOp::ContainsKey
                 | MapValueOp::Insert
+                | MapValueOp::InsertVacant
                 | MapValueOp::Remove,
             )
             | Self::Set(SetValueOp::Contains | SetValueOp::Insert | SetValueOp::Remove) => {

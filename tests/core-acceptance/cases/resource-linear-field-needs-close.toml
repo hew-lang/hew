@@ -1,0 +1,13 @@
+[[case]]
+id = "resource-linear-field-needs-close"
+intent = "A resource holding a linear field must author a close that consumes it; the implicit field release is refused."
+source = "cases/resource-linear-field-needs-close.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_RESOURCE_MISSING_CLOSE"
+line = 17
+column = 1

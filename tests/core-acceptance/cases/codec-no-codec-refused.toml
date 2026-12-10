@@ -8,6 +8,6 @@ kind = "check"
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "BoundsNotSatisfied"
+code = "E_NOT_SERIALIZABLE"
 line = 24
 column = 13

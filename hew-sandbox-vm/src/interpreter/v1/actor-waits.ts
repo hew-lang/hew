@@ -77,12 +77,17 @@ export class ActorTurns<T> {
   /** End a context, after everything that awaited it was woken. */
   end(context: TurnContext<T>): void {
     context.state = "ended";
-    context.invoker?.invoked.delete(context);
+    const invoker = context.invoker;
+    invoker?.invoked.delete(context);
     if (context.actor !== null) {
       const turn = this.turns.get(context.actor);
       if (turn?.delete(context) && turn.size === 0)
         this.turns.delete(context.actor);
     }
+    // The invoker is woken next and proceeds, so a context of its own turn
+    // ending closes no cycle. Nested cleanup ends one context per level, and
+    // walking the whole chain at each would be cubic in its depth.
+    if (invoker !== null && invoker.actor === context.actor) return;
     this.reportFrom(context);
   }
 
@@ -136,32 +141,39 @@ export class ActorTurns<T> {
     return stuck.get(start)!.targets.length > 0 ? stuck : null;
   }
 
-  /** Add a context's dependencies. False when it can proceed on its own. */
+  /** Add a context's dependencies, and those of the contexts it runs for or
+   * awaits, in depth-first order. False when one can proceed on its own. The
+   * walk keeps its own stack: cleanup that nests one frame context per level
+   * can be as deep as the frame limit. */
   private collect(
-    context: TurnContext<T>,
+    start: TurnContext<T>,
     actor: T,
-    read: StuckTurn<T>,
+    startRead: StuckTurn<T>,
   ): boolean {
-    const { state } = context;
-    if (state === "outside" || state === "ended") return false;
-    // A frame that runs another actor's construction awaits that actor's turn.
-    if (context.actor !== null && context.actor !== actor)
-      read.targets.push(context.actor);
-    if (state === "running")
-      return (
-        !this.scheduled(context) &&
-        context.invoked.size > 0 &&
-        [...context.invoked].every((invoked) =>
-          this.collect(invoked, actor, read),
-        )
-      );
-    read.targets.push(...state.targets);
-    if (state.fail) read.waits.push(state);
-    // A selection that can fault reports for the producers it awaits.
-    const producers = state.fail ? { ...read, waits: [] } : read;
-    return state.producers.every((producer) =>
-      this.collect(producer, actor, producers),
-    );
+    const pending: Array<{ context: TurnContext<T>; read: StuckTurn<T> }> = [
+      { context: start, read: startRead },
+    ];
+    while (pending.length) {
+      const { context, read } = pending.pop()!;
+      const { state } = context;
+      if (state === "outside" || state === "ended") return false;
+      // A frame that runs another actor's construction awaits that actor's turn.
+      if (context.actor !== null && context.actor !== actor)
+        read.targets.push(context.actor);
+      if (state === "running") {
+        if (this.scheduled(context) || context.invoked.size === 0) return false;
+        for (const invoked of [...context.invoked].reverse())
+          pending.push({ context: invoked, read });
+        continue;
+      }
+      read.targets.push(...state.targets);
+      if (state.fail) read.waits.push(state);
+      // A selection that can fault reports for the producers it awaits.
+      const producers = state.fail ? { ...read, waits: [] } : read;
+      for (const producer of [...state.producers].reverse())
+        pending.push({ context: producer, read: producers });
+    }
+    return true;
   }
 
   /** Whether a cycle through `actor`'s turn was reported. */

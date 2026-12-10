@@ -1,0 +1,13 @@
+[[case]]
+id = "linear-stream-dropped"
+intent = "A stream of linear elements is linear and cannot be dropped at a normal exit."
+source = "cases/linear-stream-dropped.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_MUST_CONSUME"
+line = 21
+column = 20

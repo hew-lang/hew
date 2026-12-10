@@ -1,0 +1,11 @@
+[[case]]
+id = "linear-reply-select-lost"
+intent = "A linear reply that arrives after its select arm lost is abandoned by the runtime; the winning arm consumes the match's other variants."
+source = "cases/linear-reply-select-lost.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "timeout\nrollback 7\nend\n"
+exit = 0

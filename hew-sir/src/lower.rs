@@ -380,6 +380,15 @@ fn has_lifetime_refusal_candidates(module: &SemModule) -> bool {
         .values()
         .any(|release| matches!(release, crate::ResourceRelease::OpaqueClose { .. }))
         || module.functions.iter().any(crate::defer::has_actions)
+        || module.functions.iter().any(|function| {
+            function.blocks.iter().any(|block| {
+                matches!(
+                    &block.terminator,
+                    crate::SemTerminator::RtCall { family, .. }
+                        if family.releases_receiver_contents()
+                )
+            })
+        })
 }
 
 fn lifetime_refusals(
@@ -390,6 +399,7 @@ fn lifetime_refusals(
     crate::verify::close_body_refusals(module, checked)
         .into_iter()
         .chain(crate::defer::source_refusals(module, debug, checked))
+        .chain(crate::element_release::refusals(module, debug))
 }
 
 /// Lower the program's own non-generic bodies that `ordinary` did not reach,
@@ -528,7 +538,6 @@ impl InstanceService<'_> {
 struct GenericTemplate<'a> {
     function: &'a HirFn,
     source_origin: FunctionSourceOrigin,
-    symbol: String,
     id: GenericTemplateId,
 }
 
@@ -668,7 +677,6 @@ impl<'a> CallableTable<'a> {
                     GenericTemplate {
                         function,
                         source_origin: source_origin.clone(),
-                        symbol: symbol.clone(),
                         id: id.clone(),
                     },
                 );
@@ -930,6 +938,8 @@ struct InstanceService<'a> {
     aggregate_shapes_by_type: HashMap<ResolvedTy, AggregateShapeId>,
     variant_shapes: Vec<SemVariantShape>,
     variant_shapes_by_type: HashMap<ResolvedTy, VariantShapeId>,
+    /// Cached whole-value effects over completed release graphs.
+    release_effects: std::cell::RefCell<BTreeMap<ResolvedTy, crate::ReleaseProperties>>,
     /// Successfully admitted transitive shape graphs for this immutable HIR module.
     completed_shape_closures: std::collections::HashSet<ResolvedTy>,
     string_literals: BTreeMap<StringLiteralId, String>,

@@ -325,6 +325,13 @@ pub(crate) fn from_coded_message_diagnostic(
     base
 }
 
+/// The code and message a diagnostic reports, as in the rendered text; a
+/// diagnostic without a stable code reports its kind.
+fn coded_message(kind: &str, message: &str) -> (String, String) {
+    let (code, message) = hew_types::error::reported_code(kind, message);
+    (code.unwrap_or_else(|| kind.to_string()), message)
+}
+
 /// Build a [`JsonDiagnostic`] from a parser diagnostic.
 pub(crate) fn from_parse_error(
     source: &str,
@@ -335,16 +342,17 @@ pub(crate) fn from_parse_error(
         hew_parser::Severity::Warning => SEVERITY_WARNING,
         hew_parser::Severity::Error => SEVERITY_ERROR,
     };
+    let (code, message) = coded_message(error.kind.as_kind_str(), &error.message);
     JsonDiagnostic {
         source_hash: Some(source_hash(source)),
         reason: None,
-        code: error.kind.as_kind_str().to_string(),
+        code,
         severity: severity.to_string(),
         channel: DiagChannel::User.as_json_str().to_string(),
         source: "hew-parser".to_string(),
         file: filename.to_string(),
         span: JsonSpan::from_range(source, &error.span),
-        message: error.message.clone(),
+        message,
         notes: Vec::new(),
         help: error.hint.iter().cloned().collect(),
         fixes: fixes_from_code_actions(source, &error.fixes),
@@ -363,7 +371,7 @@ pub(crate) fn from_type_error(
         hew_types::error::Severity::Warning => SEVERITY_WARNING,
         hew_types::error::Severity::Error => SEVERITY_ERROR,
     };
-    let code = error.kind.as_kind_str();
+    let (code, message) = coded_message(error.kind.as_kind_str(), &error.message);
     let notes = error
         .notes
         .iter()
@@ -391,13 +399,13 @@ pub(crate) fn from_type_error(
             }
             _ => None,
         },
-        code: code.to_string(),
+        code,
         severity: severity.to_string(),
         channel: error.kind.channel().as_json_str().to_string(),
         source: "hew-types".to_string(),
         file: filename.to_string(),
         span: JsonSpan::from_range(source, &error.span),
-        message: error.message.clone(),
+        message,
         notes,
         help: error.suggestions.clone(),
         fixes,

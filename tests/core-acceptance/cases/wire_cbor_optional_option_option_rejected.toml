@@ -7,6 +7,6 @@ timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "BoundsNotSatisfied"
+code = "E_NOT_SERIALIZABLE"
 line = 8
 column = 12

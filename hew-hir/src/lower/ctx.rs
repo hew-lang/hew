@@ -69,7 +69,7 @@ impl<'checked> LowerCtx<'checked> {
                 &tc_output.defs,
                 &tc_output.fn_sigs,
             ),
-            consuming_inherent_methods: tc_output.consuming_inherent_methods.clone(),
+            consuming_methods: tc_output.consuming_methods.clone(),
             impl_method_body_symbols: HashMap::new(),
             impl_body_plan: ImplBodyPlan::default(),
             method_call_rewrites: tc_output.method_call_rewrites.clone(),

@@ -1128,7 +1128,7 @@ fn call_graph(
                 if matches!(
                     method_owner,
                     hew_types::check::dispatch_table::MethodOwner::Trait(_)
-                ) || resource && output.consuming_inherent_methods.contains(&method)
+                ) || resource && output.consuming_methods.contains(&method)
                 {
                     edges.entry(owner.clone()).or_default().push(CallEdge {
                         span: span.clone(),

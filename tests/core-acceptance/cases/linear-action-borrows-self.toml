@@ -1,0 +1,11 @@
+[[case]]
+id = "linear-action-borrows-self"
+intent = "An abandonment action may borrow, rebind and destructure its receiver."
+source = "cases/linear-action-borrows-self.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "rollback txn 4\nreleased 4\nend\n"
+exit = 0

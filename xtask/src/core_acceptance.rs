@@ -1432,11 +1432,10 @@ impl Runner<'_> {
         }
     }
 
+    /// Every execution starts in a directory of its own, so a program that
+    /// writes files, or crashes before deleting them, never touches the
+    /// checkout. A case with fixtures starts with a copy of them.
     fn prepare_inputs(&self, case: &Case, profile: Profile, row: usize) -> Result<PathBuf> {
-        let Some(fixtures) = &case.fixtures else {
-            return Ok(self.root.to_path_buf());
-        };
-        let source = self.root.join("tests/core-acceptance").join(fixtures);
         let destination = self
             .run_dir
             .join(&case.id)
@@ -1451,6 +1450,10 @@ impl Runner<'_> {
         }
         fs::create_dir_all(&destination)
             .map_err(|err| format!("create fixture directory: {err}"))?;
+        let Some(fixtures) = &case.fixtures else {
+            return Ok(destination);
+        };
+        let source = self.root.join("tests/core-acceptance").join(fixtures);
         for entry in fs::read_dir(&source)
             .map_err(|err| format!("read fixture directory {}: {err}", source.display()))?
         {
@@ -1889,6 +1892,14 @@ mod tests {
         assert_eq!(fs::read(fixture.join("input.txt")).unwrap(), bytes);
         case.fixtures = Some("missing".into());
         assert!(runner.prepare_inputs(&case, Profile::O0, 0).is_err());
+        // A case without fixtures still runs in a fresh directory of its own,
+        // never in the checkout.
+        case.fixtures = None;
+        let empty = runner.prepare_inputs(&case, Profile::O0, 1).unwrap();
+        assert_ne!(empty, directory.path());
+        fs::write(empty.join("orders.txt"), "left behind").unwrap();
+        let again = runner.prepare_inputs(&case, Profile::O0, 1).unwrap();
+        assert_eq!(fs::read_dir(again).unwrap().count(), 0);
     }
 
     #[test]

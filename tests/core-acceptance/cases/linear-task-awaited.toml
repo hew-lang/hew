@@ -1,0 +1,11 @@
+[[case]]
+id = "linear-task-awaited"
+intent = "A task with a linear result is consumed by awaiting it or by abandoning it, which abandons its result."
+source = "cases/linear-task-awaited.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "commit 1\nrollback 2\nend\n"
+exit = 0

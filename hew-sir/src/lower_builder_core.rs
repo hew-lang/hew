@@ -402,7 +402,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
 
     fn lower_body(&mut self, source: BodySource) -> Result<(), SirLoweringError> {
         self.enter_task_scope()?;
-        self.lower_safepoint()?;
+        self.lower_safepoint(true)?;
         let result = self.lower_source_body(source)?;
         let result = result
             .map(|operand| {

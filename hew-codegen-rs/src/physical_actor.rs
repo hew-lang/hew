@@ -968,7 +968,8 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             // persistent bit before the call, so a faulting call cannot make
             // teardown read or release the transferred value again.
             let record = crate::physical::glue_fault_record(self.ctx, &builder)?;
-            for (index, field) in actor.fields.iter().enumerate().rev() {
+            for index in hew_mir::physical::release_field_indices(actor.fields.len()) {
+                let field = &actor.fields[index];
                 let Some(action) = self.module.actor_recipes[&field.ty].destroy else {
                     continue;
                 };
@@ -1156,7 +1157,8 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             &symbol(actor.id, "state_release"),
             |values, frame, state| {
                 let builder = values.builder;
-                for (index, field) in actor.fields.iter().enumerate().rev() {
+                for index in hew_mir::physical::release_field_indices(actor.fields.len()) {
+                    let field = &actor.fields[index];
                     let Some(action) = self.module.actor_recipes[&field.ty].destroy else {
                         continue;
                     };
@@ -1244,7 +1246,8 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                     builder
                         .build_store(payload, self.ctx.i8_type().const_zero())
                         .llvm_ctx("consume queued payload ownership")?;
-                    for (index, ty) in handler.params.iter().enumerate().rev() {
+                    for index in hew_mir::physical::release_field_indices(handler.params.len()) {
+                        let ty = &handler.params[index];
                         if let Some(action) = self.module.actor_recipes[ty].destroy {
                             let field = builder
                                 .build_struct_gep(
@@ -1298,7 +1301,8 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             builder
                 .build_store(payload, self.ctx.i8_type().const_zero())
                 .llvm_ctx("consume queued message owner")?;
-            for (index, ty) in handler.params.iter().enumerate().rev() {
+            for index in hew_mir::physical::release_field_indices(handler.params.len()) {
+                let ty = &handler.params[index];
                 let recipe = &self.module.actor_recipes[ty];
                 if let Some(action) = recipe.destroy {
                     let layout = self.module.target.layout(ty).ok_or_else(|| {
@@ -1462,8 +1466,8 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                         .llvm_ctx("read the coalesce key field")?,
                 );
             }
-            let same = match ty {
-                ResolvedTy::String => {
+            let same = match key.equality {
+                hew_mir::physical::CoalesceEq::String => {
                     let equals = get_or_declare_external(
                         &self.llvm,
                         "hew_string_equals",
@@ -1477,17 +1481,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                     )?
                     .into_int_value()
                 }
-                ResolvedTy::I8
-                | ResolvedTy::I16
-                | ResolvedTy::I32
-                | ResolvedTy::I64
-                | ResolvedTy::U8
-                | ResolvedTy::U16
-                | ResolvedTy::U32
-                | ResolvedTy::U64
-                | ResolvedTy::Isize
-                | ResolvedTy::Usize
-                | ResolvedTy::Bool => {
+                hew_mir::physical::CoalesceEq::Integer | hew_mir::physical::CoalesceEq::Bool => {
                     let equal = builder
                         .build_int_compare(
                             IntPredicate::EQ,
@@ -1499,11 +1493,6 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                     builder
                         .build_int_z_extend(equal, i32_ty, "coalesce.same")
                         .llvm_ctx("return the coalesce equality flag")?
-                }
-                _ => {
-                    return Err(CodegenError::FailClosed(
-                        "unchecked coalesce key type".into(),
-                    ))
                 }
             };
             builder

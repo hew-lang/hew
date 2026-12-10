@@ -701,7 +701,7 @@ struct LowerCtx<'checked> {
     imported_impl_body_facts: HashMap<hew_types::DefId, hew_types::check::ImportedImplBodyFact>,
     /// Checker declarations whose legacy physical method spelling collides.
     impl_method_symbol_collisions: HashSet<hew_types::DefId>,
-    consuming_inherent_methods: HashSet<hew_types::DefId>,
+    consuming_methods: HashSet<hew_types::DefId>,
     /// Exact declaration-ID → emitted-body-symbol projection, populated only
     /// after HIR emits an impl body.  This is deliberately separate from
     /// `impl_method_declaration_ids`: the checker table retains compatibility

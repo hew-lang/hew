@@ -1059,11 +1059,7 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                         "physical aggregate destroy has a non-struct layout".into(),
                     ));
                 };
-                for index in (0..glue.fields.len()).rev() {
-                    let field = &glue.fields[index];
-                    let Some(action) = field.destroy else {
-                        continue;
-                    };
+                for (index, _, action) in hew_mir::physical::release_fields(&glue.fields) {
                     let index = u32::try_from(index).map_err(|_| {
                         CodegenError::FailClosed(
                             "physical aggregate field index exceeds u32".into(),
@@ -1091,18 +1087,22 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                 let symbol = match action {
                     DestroyAction::Array(id) => {
                         self.vector_glue(id)?;
-                        if walk {
-                            "hew_array_free_walk"
-                        } else {
-                            "hew_array_free"
+                        match hew_mir::physical::SEQUENCE_RELEASE_ORDER {
+                            hew_mir::physical::SequenceReleaseOrder::Forward if walk => {
+                                "hew_array_free_walk"
+                            }
+                            hew_mir::physical::SequenceReleaseOrder::Forward => "hew_array_free",
                         }
                     }
                     DestroyAction::Vector(id) => {
                         self.vector_glue(id)?;
-                        if walk {
-                            "hew_vec_free_owned_walk"
-                        } else {
-                            "hew_vec_free_owned"
+                        match hew_mir::physical::SEQUENCE_RELEASE_ORDER {
+                            hew_mir::physical::SequenceReleaseOrder::Forward if walk => {
+                                "hew_vec_free_owned_walk"
+                            }
+                            hew_mir::physical::SequenceReleaseOrder::Forward => {
+                                "hew_vec_free_owned"
+                            }
                         }
                     }
                     DestroyAction::Map(id) => {
@@ -1483,11 +1483,9 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                 if let Some(node) = node {
                     self.free_variant_node(node, variant_layout)?;
                 }
-                for field_index in (0..recipe.fields.len()).rev() {
-                    let field = &recipe.fields[field_index];
-                    let Some(action) = field.destroy else {
-                        continue;
-                    };
+                for (field_index, field, action) in
+                    hew_mir::physical::release_fields(&recipe.fields)
+                {
                     let field_index = u32::try_from(field_index).map_err(|_| {
                         CodegenError::FailClosed("variant destroy field index exceeds u32".into())
                     })?;

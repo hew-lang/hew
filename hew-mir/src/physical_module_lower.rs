@@ -170,6 +170,31 @@ fn lower_physical_with_inventory(
         })
         .collect::<Result<Vec<_>, PhysicalError>>()?;
 
+    let managed_types = inventory
+        .types()
+        .enumerate()
+        .map(|(index, ty)| {
+            let slot = hew_sir::managed_slot(module, ty).map_err(|error| {
+                PhysicalError::new(format!("managed payload width for {ty:?}: {error:?}"))
+            })?;
+            let shape = hew_sir::managed_storage_shape(module, ty).map_err(|error| {
+                PhysicalError::new(format!("managed storage shape for {ty:?}: {error:?}"))
+            })?;
+            Ok((
+                ty.clone(),
+                super::PhysicalManagedType {
+                    id: super::PhysicalManagedId(
+                        u32::try_from(index)
+                            .map_err(|_| PhysicalError::new("too many physical managed types"))?,
+                    ),
+                    slot_bytes: slot.bytes,
+                    shape,
+                    recipe: physical_value_recipe(module, &ids, ty)?,
+                },
+            ))
+        })
+        .collect::<Result<_, PhysicalError>>()?;
+
     let mut debug = PhysicalDebug {
         files: BTreeMap::new(),
         fault_sites: Vec::new(),
@@ -208,6 +233,7 @@ fn lower_physical_with_inventory(
     // Rendering recipes are interned as the render sites are lowered, so the
     // table holds exactly the types this module renders.
     let structural = std::cell::RefCell::new(structural::StructuralGlue::default());
+    let mut owner_sites = BTreeMap::new();
     let functions = module
         .functions
         .iter()
@@ -215,11 +241,12 @@ fn lower_physical_with_inventory(
             let certificate = checked
                 .function(function.callable)
                 .ok_or_else(|| PhysicalError::new("physical function lacks its SIR certificate"))?;
-            let (lowered, attribution) = lower_function(
+            let (lowered, attribution, owners) = lower_function(
                 module,
                 &target,
                 function,
                 &ids,
+                &managed_types,
                 &structural,
                 certificate,
                 &resumable_methods,
@@ -229,6 +256,7 @@ fn lower_physical_with_inventory(
             if let Some(attribution) = attribution {
                 debug.functions.insert(function.callable, attribution);
             }
+            owner_sites.insert(function.callable, owners);
             Ok(lowered)
         })
         .collect::<Result<Vec<_>, PhysicalError>>()?;
@@ -331,73 +359,50 @@ fn lower_physical_with_inventory(
         })
         .collect::<Result<Vec<_>, PhysicalError>>()?;
 
-    let mut physical =
-        PhysicalModule {
-            c_abi: module.c_abi.clone(),
-            coverage: module.coverage.clone(),
-            releases: ReleaseEffects::default(),
-            actor_recipes: actor_value_recipes(module, &ids)?,
-            managed_types: inventory
-                .types()
-                .enumerate()
-                .map(|(index, ty)| {
-                    let slot = hew_sir::managed_slot(module, ty).map_err(|error| {
-                        PhysicalError::new(format!("managed payload width for {ty:?}: {error:?}"))
-                    })?;
-                    let shape = hew_sir::managed_storage_shape(module, ty).map_err(|error| {
-                        PhysicalError::new(format!("managed storage shape for {ty:?}: {error:?}"))
-                    })?;
-                    Ok((
-                        ty.clone(),
-                        super::PhysicalManagedType {
-                            id: super::PhysicalManagedId(u32::try_from(index).map_err(|_| {
-                                PhysicalError::new("too many physical managed types")
-                            })?),
-                            slot_bytes: slot.bytes,
-                            shape,
-                            recipe: physical_value_recipe(module, &ids, ty)?,
-                        },
-                    ))
-                })
-                .collect::<Result<_, PhysicalError>>()?,
-            actors: module.actors.clone(),
-            supervisors: module.supervisors.clone(),
-            resources,
-            value_capabilities: capability::build(module, &ids)?,
-            callable_specializations: module.callable_specializations.clone(),
-            closures: module
-                .closures
-                .iter()
-                .map(|closure| PhysicalClosure {
-                    generator_yield: closure.generator_yield().cloned(),
-                    id: closure.id,
-                    entries: closure.entries.clone(),
-                    ty: closure.ty.clone(),
-                })
-                .collect(),
-            vtables,
-            offloads,
-            environment_glue,
-            target,
-            aggregate_glue,
-            variant_glue,
-            vector_glue,
-            map_glue,
-            set_glue,
-            shared_glue,
-            structural_glue,
-            type_facts: module.type_facts.clone(),
-            callables,
-            functions,
-            entry_callable: module.entry_callable,
-            entry_exit_plan: module.entry_exit_plan.clone(),
-            test_entries: module.test_entries.clone(),
-            string_literals: module.string_literals.clone(),
-            bytes_literals: module.bytes_literals.clone(),
-            regex_patterns: module.regex_patterns.clone(),
-            defs: std::sync::Arc::clone(&module.defs),
-            debug,
-        };
+    let mut physical = PhysicalModule {
+        c_abi: module.c_abi.clone(),
+        coverage: module.coverage.clone(),
+        releases: ReleaseEffects::default(),
+        actor_recipes: actor_value_recipes(module, &ids)?,
+        managed_types,
+        actors: module.actors.clone(),
+        supervisors: module.supervisors.clone(),
+        resources,
+        value_capabilities: capability::build(module, &ids)?,
+        callable_specializations: module.callable_specializations.clone(),
+        closures: module
+            .closures
+            .iter()
+            .map(|closure| PhysicalClosure {
+                generator_yield: closure.generator_yield().cloned(),
+                id: closure.id,
+                entries: closure.entries.clone(),
+                ty: closure.ty.clone(),
+            })
+            .collect(),
+        vtables,
+        offloads,
+        environment_glue,
+        target,
+        aggregate_glue,
+        variant_glue,
+        vector_glue,
+        map_glue,
+        set_glue,
+        shared_glue,
+        structural_glue,
+        type_facts: module.type_facts.clone(),
+        callables,
+        functions,
+        entry_callable: module.entry_callable,
+        entry_exit_plan: module.entry_exit_plan.clone(),
+        test_entries: module.test_entries.clone(),
+        string_literals: module.string_literals.clone(),
+        bytes_literals: module.bytes_literals.clone(),
+        regex_patterns: module.regex_patterns.clone(),
+        defs: std::sync::Arc::clone(&module.defs),
+        debug,
+    };
     let callback_resumption = physical
         .value_capabilities
         .keys()
@@ -417,7 +422,62 @@ fn lower_physical_with_inventory(
             .ok_or_else(|| PhysicalError::new("selected callback disappeared during lowering"))?
             .is_resumable = is_resumable;
     }
+    physical.releases = ReleaseEffects::project(&physical, &module.release_effects)?;
+    let frame_roots = physical
+        .functions
+        .iter()
+        .map(|function| project_frame_roots(&physical, function, &owner_sites[&function.callable]))
+        .collect::<Result<Vec<_>, _>>()?;
+    for (function, roots) in physical.functions.iter_mut().zip(frame_roots) {
+        function.frame_roots = roots;
+    }
     check_physical_module(physical)
+}
+
+type SuspensionOwners = BTreeMap<(BlockId, usize), BTreeSet<StorageId>>;
+
+fn project_frame_roots(
+    module: &PhysicalModule,
+    function: &PhysicalFunction,
+    owners: &SuspensionOwners,
+) -> Result<super::PhysicalFrameRootPlan, PhysicalError> {
+    let mut roots = super::PhysicalFrameRootPlan::default();
+    for slot in &function.storage {
+        if matches!(slot.origin, StorageOrigin::Session { .. }) {
+            roots.slots.insert(slot.id);
+            if let Some(projection) = function.place_storage.get(&slot.id) {
+                roots
+                    .slots
+                    .extend(projection.leaves.iter().map(|leaf| leaf.storage));
+            }
+        }
+    }
+    for block in &function.blocks {
+        let mut retain = |index| -> Result<(), PhysicalError> {
+            let live = owners.get(&(block.id, index)).ok_or_else(|| {
+                PhysicalError::new(format!(
+                    "physical suspension in bb{} lacks its SIR owner facts",
+                    block.id.0
+                ))
+            })?;
+            roots.slots.extend(live);
+            Ok(())
+        };
+        let suspends = |op| suspend::operation_suspends(&module.releases, function, op);
+        for (index, operation) in block.ops.iter().enumerate() {
+            if suspends(operation) {
+                retain(index)?;
+            }
+        }
+        let materialization_suspends = matches!(&block.terminator,
+            PhysicalTerminator::Materialize { operations, .. } if operations.iter().any(suspends));
+        if materialization_suspends
+            || suspend::terminator_suspends(module, function, &block.terminator)?
+        {
+            retain(block.ops.len())?;
+        }
+    }
+    Ok(roots)
 }
 
 /// One index for resolving type-directed actions to their concrete recipes.
@@ -913,12 +973,6 @@ pub(crate) fn collect_resource_type(
     let Some(release) = module.resources.get(ty) else {
         return false;
     };
-    let Some(facts) = module.type_facts.get(&TypeInstanceKey(ty.clone())) else {
-        return false;
-    };
-    if hew_sir::verify_resource_release(&module.defs, ty, release, facts).is_err() {
-        return false;
-    }
     inventory.resources.insert(
         ty.clone(),
         PhysicalResourceDescriptor {
@@ -1123,6 +1177,7 @@ pub(crate) struct FunctionLowerer<'a> {
     pub(crate) places: BTreeMap<hew_sir::PlaceId, StorageId>,
     pub(crate) storage: Vec<PhysicalStorage>,
     pub(crate) projections: &'a hew_sir::PlacePlan,
+    pub(crate) managed_types: &'a BTreeMap<ResolvedTy, super::PhysicalManagedType>,
     pub(crate) lifetimes: &'a hew_sir::PlaceLifetimes,
 }
 
@@ -1136,12 +1191,20 @@ pub(crate) fn lower_function(
     target: &PhysicalTarget,
     function: &SemFunction,
     glue_ids: &PhysicalGlueIds,
+    managed_types: &BTreeMap<ResolvedTy, super::PhysicalManagedType>,
     structural: &std::cell::RefCell<structural::StructuralGlue>,
     certificate: &hew_sir::CheckedFunction,
     resumable_methods: &BTreeSet<hew_types::DefId>,
     is_resumable: bool,
     polls_entry: bool,
-) -> Result<(PhysicalFunction, Option<PhysicalDebugFunction>), PhysicalError> {
+) -> Result<
+    (
+        PhysicalFunction,
+        Option<PhysicalDebugFunction>,
+        SuspensionOwners,
+    ),
+    PhysicalError,
+> {
     // An entry that a loop re-enters is that loop's poll as well.
     let polls_entry = polls_entry || !certificate.cfg().predecessors_of(function.entry).is_empty();
     let mut lowerer = FunctionLowerer {
@@ -1152,6 +1215,7 @@ pub(crate) fn lower_function(
         target,
         function,
         glue_ids,
+        managed_types,
         structural,
         values: BTreeMap::new(),
         places: BTreeMap::new(),
@@ -1371,6 +1435,32 @@ pub(crate) fn lower_function(
             .filter(|site| Some(site.file) == file)
             .map(|site| site.offset)
     };
+    let mut owner_sites = SuspensionOwners::new();
+    let mut available = super::PhysicalDebugAvailability::new();
+    let mut changes = BTreeMap::new();
+    let storage_for = |base| match base {
+        hew_sir::PlaceBase::Place(place) => lowerer.place(place),
+        hew_sir::PlaceBase::Value(value) => lowerer.value(value),
+    };
+    let mut record_owners = |block, semantic_index, physical_index| -> Result<(), PhysicalError> {
+        if let Some(owners) = lowerer.lifetimes.suspension_owners(block, semantic_index) {
+            let mut slots = BTreeSet::new();
+            for &base in owners {
+                let id = storage_for(base)?;
+                let slot = &lowerer.storage[id.0 as usize];
+                if slot.own == OwnKind::Owned
+                    && !matches!(
+                        slot.origin,
+                        StorageOrigin::ActorState { .. } | StorageOrigin::Capture { .. }
+                    )
+                {
+                    slots.insert(id);
+                }
+            }
+            owner_sites.insert((block, physical_index), slots);
+        }
+        Ok(())
+    };
     let mut sites: BTreeMap<(BlockId, u32), u32> = BTreeMap::new();
     let blocks = function
         .blocks
@@ -1397,19 +1487,57 @@ pub(crate) fn lower_function(
                 .iter()
                 .map(|argument| lowerer.value(argument.value))
                 .collect::<Result<Vec<_>, _>>()?;
-            let ops = block
-                .ops
-                .iter()
-                .try_fold(Vec::new(), |mut ops, operation| {
-                    let first = ops.len();
-                    ops.extend(lowerer.lower_op(operation, (block.id, ops.len()))?);
+            let mut ops = Vec::new();
+            let debug = lowerer
+                .lifetimes
+                .debug_block(block.id)
+                .expect("reachable checked SIR block has debug availability");
+            available.insert(
+                block.id,
+                debug
+                    .entry
+                    .iter()
+                    .copied()
+                    .map(storage_for)
+                    .collect::<Result<_, _>>()?,
+            );
+            let (mut bound, mut ended) = (BTreeSet::new(), BTreeSet::new());
+            for (index, (operation, change)) in block.ops.iter().zip(&debug.changes).enumerate() {
+                // Fold changes from elided semantic operations into the next
+                // emitted physical operation, cancelling opposing changes.
+                for slot in change.added.iter().copied().map(storage_for) {
+                    let slot = slot?;
+                    if !ended.remove(&slot) {
+                        bound.insert(slot);
+                    }
+                }
+                for slot in change.removed.iter().copied().map(storage_for) {
+                    let slot = slot?;
+                    if !bound.remove(&slot) {
+                        ended.insert(slot);
+                    }
+                }
+                let first = ops.len();
+                ops.extend(lowerer.lower_op(operation, (block.id, first))?);
+                if ops.len() != first {
+                    record_owners(block.id, index, first)?;
                     if let Some(offset) = site_offset(&operation.provenance) {
                         for index in first..ops.len() {
                             sites.insert((block.id, index_key(index)), offset);
                         }
                     }
-                    Ok::<_, PhysicalError>(ops)
-                })?;
+                    if !bound.is_empty() || !ended.is_empty() {
+                        changes.insert(
+                            (block.id, index_key(ops.len() - 1)),
+                            super::PhysicalDebugChange {
+                                bound: std::mem::take(&mut bound).into_iter().collect(),
+                                ended: std::mem::take(&mut ended).into_iter().collect(),
+                            },
+                        );
+                    }
+                }
+            }
+            record_owners(block.id, block.ops.len(), ops.len())?;
             if let Some(offset) = site_offset(&block.terminator_provenance) {
                 // The terminator's attribution takes the index one past the
                 // last op, the position codegen reaches it at.
@@ -1426,8 +1554,25 @@ pub(crate) fn lower_function(
         .collect::<Result<Vec<_>, PhysicalError>>()?;
 
     let place_storage = lowerer.lower_place_storage()?;
-    let attribution =
-        file.map(|file| function_attribution(function, file, &lowerer.storage, &parameters, sites));
+    let attribution = file.map(|file| {
+        let mut attribution =
+            function_attribution(function, file, &lowerer.storage, &parameters, sites);
+        for slots in available.values_mut() {
+            slots.retain(|slot| attribution.locals.contains_key(slot));
+        }
+        changes.retain(|_, change| {
+            change
+                .bound
+                .retain(|slot| attribution.locals.contains_key(slot));
+            change
+                .ended
+                .retain(|slot| attribution.locals.contains_key(slot));
+            !change.bound.is_empty() || !change.ended.is_empty()
+        });
+        attribution.available = available;
+        attribution.changes = changes;
+        attribution
+    });
     Ok((
         PhysicalFunction {
             callable: function.callable,
@@ -1439,6 +1584,7 @@ pub(crate) fn lower_function(
             blocks,
         },
         attribution,
+        owner_sites,
     ))
 }
 

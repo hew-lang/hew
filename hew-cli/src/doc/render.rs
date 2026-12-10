@@ -2,6 +2,7 @@
 
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 
 use crate::util::html_escape;
 
@@ -1074,7 +1075,79 @@ pub fn render_index(modules: &[DocModule], config: &DocSiteConfig) -> String {
     }
     body.push_str("</section>\n");
 
+    if config.error_reference {
+        body.push_str(
+            "<section class=\"doc-section\" id=\"errors\"><h2>Error codes</h2>\n<p>Every coded compiler error, such as <code>error[E_OWN_USE_AFTER_MOVE]</code>, has a page that explains its cause and how to fix it. <a href=\"err/index.html\">Browse the error codes</a>, or run <code>hew explain &lt;CODE&gt;</code> in a terminal.</p>\n</section>\n",
+        );
+    }
+
     body
+}
+
+/// The sidebar's `current_module` for pages of the error code reference.
+pub const ERROR_REFERENCE: &str = "::errors";
+
+/// Render one error code page body: its code as the title, then the page.
+#[must_use]
+pub fn render_error_page(code: &str, body_markdown: &str) -> String {
+    let mut html = format!("<h1><code>{}</code></h1>\n", html_escape(code));
+    html.push_str(&link_error_pages(&markdown_to_html(
+        body_markdown,
+        0,
+        &TypeIndex::default(),
+    )));
+    html
+}
+
+/// Render the error code index: every code with its summary.
+#[must_use]
+pub fn render_error_index(pages: &[(&str, String)]) -> String {
+    let mut body = String::from(
+        "<h1>Error codes</h1>\n<p>Every coded compiler error prints its code, as in <code>error[E_OWN_USE_AFTER_MOVE]</code>. Each page below explains what the error means and how to fix it. In a terminal, <code>hew explain &lt;CODE&gt;</code> shows the same page.</p>\n<label class=\"search-label\" for=\"module-search\">Find an error code</label>\n<input id=\"module-search\" class=\"module-search\" type=\"search\" placeholder=\"Filter by code or description\" autocomplete=\"off\">\n<p id=\"search-status\" class=\"search-status\" aria-live=\"polite\"></p>\n<ul class=\"module-list\">\n",
+    );
+    for (code, summary) in pages {
+        let search = html_escape(&format!("{code} {summary}"));
+        let code = html_escape(code);
+        let _ = writeln!(
+            body,
+            "<li class=\"module-entry\" data-search=\"{search}\"><a class=\"module-link\" href=\"{code}.html\"><code>{code}</code></a><p>{}</p></li>",
+            link_error_pages(&markdown_inline(summary))
+        );
+    }
+    body.push_str("</ul>\n");
+    body
+}
+
+/// Render one line of Markdown without a wrapping paragraph.
+fn markdown_inline(text: &str) -> String {
+    let html = markdown_to_html(text, 0, &TypeIndex::default());
+    html.trim()
+        .strip_prefix("<p>")
+        .and_then(|inner| inner.strip_suffix("</p>"))
+        .unwrap_or(html.trim())
+        .to_string()
+}
+
+/// Point `E_CODE.md` links, which work on GitHub, at the HTML pages.
+fn link_error_pages(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(start) = rest.find("href=\"E_") {
+        let (before, after) = rest.split_at(start + "href=\"".len());
+        out.push_str(before);
+        let end = after.find('"').unwrap_or(after.len());
+        let target = &after[..end];
+        match target.strip_suffix(".md") {
+            Some(code) => {
+                out.push_str(code);
+                out.push_str(".html");
+            }
+            None => out.push_str(target),
+        }
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Render the persistent cross-page navigation for an HTML documentation site.
@@ -1117,6 +1190,17 @@ pub fn render_sidebar(
         "<nav class=\"docs-navigation\" aria-label=\"Reference pages\">\n<a class=\"docs-home\" href=\"index.html\"{}>Reference home</a>\n",
         index_current.unwrap_or("")
     );
+    if config.error_reference {
+        let current = if current_module == Some(ERROR_REFERENCE) {
+            " aria-current=\"page\""
+        } else {
+            ""
+        };
+        let _ = writeln!(
+            navigation,
+            "<a class=\"docs-home\" href=\"err/index.html\"{current}>Error codes</a>"
+        );
+    }
     if !guides.is_empty() {
         navigation.push_str(
             "<div class=\"sidebar-section\"><p class=\"sidebar-title\">Guides</p>\n<ul>\n",

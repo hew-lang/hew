@@ -113,6 +113,62 @@ pub fn was_were(n: usize) -> &'static str {
     }
 }
 
+/// Whether `word` has the shape of a stable diagnostic code, `E_` followed
+/// by upper-case letters, digits and underscores.
+#[must_use]
+pub fn is_diagnostic_code(word: &str) -> bool {
+    word.strip_prefix("E_").is_some_and(|rest| {
+        !rest.is_empty()
+            && rest
+                .bytes()
+                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+    })
+}
+
+/// Split a stable code out of a message that spells it inline, either as a
+/// leading `E_CODE: ` (after any channel prefix) or a trailing ` [E_CODE]`.
+///
+/// Every renderer (terminal text, `--format json`, the language server) shows
+/// the code this returns, so a message that spells its code inline reports
+/// the same code everywhere: `error[E_CODE]: message`.
+#[must_use]
+pub fn split_inline_code(message: &str) -> Option<(&str, String)> {
+    if let Some(body) = message.strip_suffix(']') {
+        if let Some((text, code)) = body.rsplit_once(" [") {
+            if is_diagnostic_code(code) {
+                return Some((code, text.to_string()));
+            }
+        }
+    }
+    let channel_prefix = [
+        DiagChannel::Limitation.prefix(),
+        DiagChannel::Internal.prefix(),
+    ]
+    .into_iter()
+    .find(|prefix| message.starts_with(prefix))
+    .unwrap_or("");
+    let rest = &message[channel_prefix.len()..];
+    let (code, text) = rest.split_once(": ")?;
+    is_diagnostic_code(code).then(|| (code, format!("{channel_prefix}{text}")))
+}
+
+/// The stable code a diagnostic reports, if it has one, and its message.
+///
+/// A code spelled inline in the message wins, and is removed from the
+/// message; otherwise the kind's own name is the code when it has the `E_`
+/// shape. Terminal text, `--format json` and the language server all report
+/// through this, so a diagnostic shows one code everywhere.
+#[must_use]
+pub fn reported_code(kind: &str, message: &str) -> (Option<String>, String) {
+    match split_inline_code(message) {
+        Some((code, text)) => (Some(code.to_string()), text),
+        None => (
+            is_diagnostic_code(kind).then(|| kind.to_string()),
+            message.to_string(),
+        ),
+    }
+}
+
 /// The `= help:` lines for a diagnostic's suggestions. A suggestion with no
 /// whitespace is a replacement spelling, and a run of them becomes one
 /// ``did you mean `count`?`` line; any other suggestion is help prose and is

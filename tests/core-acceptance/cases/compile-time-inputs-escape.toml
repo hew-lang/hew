@@ -8,6 +8,6 @@ timeout_seconds = 30
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "InvalidOperation"
+code = "E_INCLUDE_OUTSIDE_PACKAGE"
 line = 2
 column = 13

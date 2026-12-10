@@ -40,6 +40,14 @@ function exhaustive(value: never): never {
   throw new Error(`unhandled bytecode reference carrier ${String(value)}`);
 }
 
+function releaseFields(fields: readonly number[], count: number): void {
+  require(fields.length === count &&
+    new Set(fields).size === count &&
+    fields.every(
+      (index) => index >= 0 && index < count,
+    ), "physical release fields must visit each slot exactly once");
+}
+
 export function validatePackageGraph(pkg: PackageV1): void {
   const actors = pkg.actors ?? [];
   const supervisors = pkg.supervisors ?? [];
@@ -89,12 +97,29 @@ export function validatePackageGraph(pkg: PackageV1): void {
               .length, "managed aggregate fields differ from its shape");
         }
         row.fields.forEach(managedType);
+        if (row.release) releaseFields(row.release, row.fields.length);
         break;
-      case "variant":
+      case "variant": {
         width(row.payload_bytes);
-        at(pkg.variants, row.shape, "managed variant shape");
-        row.cases.forEach((fields) => fields.forEach(managedType));
+        const shape = at(pkg.variants, row.shape, "managed variant shape");
+        require(row.cases.length ===
+          shape.cases
+            .length, "managed variant tag count differs from its shape");
+        row.cases.forEach((fields, tag) => {
+          require(fields.length ===
+            shape.cases[tag]!.fields
+              .length, "managed variant payload fields differ from its shape");
+          fields.forEach(managedType);
+        });
+        if (row.release) {
+          require(row.release.length ===
+            row.cases.length, "physical release must describe each variant");
+          row.release.forEach((fields, tag) =>
+            releaseFields(fields, row.cases[tag]!.length),
+          );
+        }
         break;
+      }
       case "callable":
         row.captures?.forEach(managedType);
         break;
@@ -514,6 +539,7 @@ export function validatePackageGraph(pkg: PackageV1): void {
           value(op.source);
           break;
         case "destroy_value":
+        case "abandon":
         case "unary":
         case "cast":
           value(op.value);

@@ -13,6 +13,10 @@ pub struct Package {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(optional, as = "Option<_>")]
     pub managed_types: Vec<ManagedType>,
+    /// Physical traversal of repeated slots and VM-owned boundary groups.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub release_order: Option<ReleaseOrder>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub codecs: Vec<String>,
     #[serde(default)]
@@ -61,6 +65,36 @@ pub struct ManagedType {
     pub layout: ManagedLayout,
 }
 
+/// How the walker enumerates live storage when its length is dynamic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ReleaseDirection {
+    Forward,
+    Reverse,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct ReleaseOrder {
+    pub fields: ReleaseDirection,
+    pub elements: ReleaseDirection,
+}
+
+impl Default for ReleaseOrder {
+    fn default() -> Self {
+        use hew_mir::physical::{
+            FieldReleaseOrder, SequenceReleaseOrder, FIELD_RELEASE_ORDER, SEQUENCE_RELEASE_ORDER,
+        };
+        Self {
+            fields: match FIELD_RELEASE_ORDER {
+                FieldReleaseOrder::ReverseDeclaration => ReleaseDirection::Reverse,
+            },
+            elements: match SEQUENCE_RELEASE_ORDER {
+                SequenceReleaseOrder::Forward => ReleaseDirection::Forward,
+            },
+        }
+    }
+}
+
 /// Exact semantic children supplied by SIR's physical type inventory.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -97,12 +131,20 @@ pub enum ManagedLayout {
         #[ts(optional, as = "Option<_>")]
         shape: Option<u32>,
         fields: Vec<u32>,
+        /// Field projections in physical release order.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        release: Option<Vec<u32>>,
     },
     Variant {
         shape: u32,
         indirect: bool,
         payload_bytes: String,
         cases: Vec<Vec<u32>>,
+        /// One ordered release recipe per tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        release: Option<Vec<Vec<u32>>>,
     },
     Callable {
         captures: Option<Vec<u32>>,
@@ -319,6 +361,18 @@ pub struct Coalesce {
 pub struct CoalesceKey {
     pub message: u32,
     pub param: u32,
+    /// Legacy v1 keys omit the operation and use scalar value equality.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub equality: Option<CoalesceEquality>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum CoalesceEquality {
+    Integer,
+    Bool,
+    String,
 }
 
 /// One demanded supervisor: its restart policy and the children it starts.

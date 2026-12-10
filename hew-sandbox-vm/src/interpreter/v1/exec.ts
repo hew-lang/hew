@@ -44,6 +44,11 @@ import {
   type VmValue,
   type RcOwner,
 } from "../values.js";
+import { DEFAULT_RELEASE_ORDER } from "./instructions.generated.js";
+import type {
+  CoalesceEquality,
+  ReleaseDirection,
+} from "./instructions.generated.js";
 import type {
   ActorShape,
   SupervisorShape,
@@ -567,9 +572,10 @@ interface Activation {
   rcOwner: RcOwner | null;
   context: FrameContext;
   fn: FunctionV1;
-  /// The receiver a linear type's consuming method finishes. Released by
-  /// this frame, it releases its members instead of being abandoned. Passed
-  /// on or stored in another value, it is an ordinary linear value.
+  /// The receiver an authored close, or a linear type's consuming method,
+  /// finishes. Released by this frame, it releases its members instead of
+  /// being closed or abandoned again. Passed on or stored in another value,
+  /// it is an ordinary value with its own release.
   finishedReceiver?: object;
   block: BlockV1;
   opIndex: number;
@@ -761,7 +767,6 @@ class ExecutorV1 {
     { path: string | null; fault: Fault }
   >();
   private nextFaultDebt = 0;
-  private readonly closingResources = new WeakSet<object>();
   private readonly consumedResources = new WeakSet<object>();
   private running = false;
   private readonly root: FrameContext;
@@ -899,8 +904,6 @@ class ExecutorV1 {
           : this.pipes.cloneSink(value);
       },
       newPipe: (capacity) => this.newPipe(capacity),
-      releaseValue: (value) =>
-        this.closeValue(value, this.pipeFault(this.current)),
       writeStdout: (text) => this.trace.writeStdout(text, null),
       writeStderr: (text) => this.trace.writeStderr(text, null),
       prng: new Mt19937(),
@@ -1096,17 +1099,12 @@ class ExecutorV1 {
     unwind: Edge | null,
     context?: FrameContext,
   ): Activation {
-    const mandatoryClose = (this.pkg.resources ?? []).some(
-      (resource) => "close" in resource && resource.close === fn.id,
-    );
+    const mandatoryClose = this.closes(fn);
     const parentContext = caller?.context ?? context!;
     if (!parentContext.turn) this.beginTurnContext(parentContext);
     parentContext.pollBudget ??= { remaining: 0 };
-    if (mandatoryClose && args[0]) this.closingResources.add(args[0]);
     const finishedReceiver =
-      fn.finishes_receiver && args[0] && !this.closingResources.has(args[0])
-        ? args[0]
-        : undefined;
+      (fn.finishes_receiver || mandatoryClose) && args[0] ? args[0] : undefined;
     const executionContext = mandatoryClose
       ? {
           ...parentContext,
@@ -1784,6 +1782,14 @@ class ExecutorV1 {
     }
   }
 
+  /// Whether `fn` is a type's authored close or abandonment action, which
+  /// cleanup runs and nothing cancels.
+  private closes(fn: FunctionV1): boolean {
+    return (this.pkg.resources ?? []).some(
+      (resource) => "close" in resource && resource.close === fn.id,
+    );
+  }
+
   /// A consuming method that passes its receiver on or stores it in another
   /// value, a tuple included, no longer protects it: a later release
   /// abandons it.
@@ -1841,6 +1847,7 @@ class ExecutorV1 {
         case "destructure":
         case "variant.destructure":
         case "destroy_value":
+        case "abandon":
         case "end_lifetime":
         case "task_scope.close":
           act.context.actor?.budget?.changed();
@@ -1891,8 +1898,12 @@ class ExecutorV1 {
         this.define(act, op.dst, this.read(act, op.source));
         this.invalidate(act, op.source);
         return;
-      case "destroy_value": {
+      case "destroy_value":
+      case "abandon": {
         const value = this.read(act, op.value);
+        // An explicit abandonment runs the action even on the receiver this
+        // frame finishes.
+        if (op.op === "abandon") this.passOn(act, value);
         const type = act.managedTypes.get(op.value);
         const cleanup =
           type == null ? undefined : this.retainCleanup(act, [{ value, type }]);
@@ -2903,6 +2914,9 @@ class ExecutorV1 {
             `runtime family ${registration.capability} was refused after admission`,
           );
         switch (registration.handler) {
+          case "envelope_release":
+            this.releaseCall(act, term);
+            return;
           case "context_actor_id":
             this.completeShim(act, term, {
               kind: "i64",
@@ -3148,6 +3162,8 @@ class ExecutorV1 {
           );
         if (registration.kind === "directory")
           this.callDirectory(act, term, registration.operation);
+        else if (registration.kind === "envelope_release")
+          this.releaseCall(act, term);
         else this.callShim(act, term, registration.shim);
         return;
       }
@@ -4621,8 +4637,15 @@ class ExecutorV1 {
               act.context.cancel = cancel;
               act.context.fileError = outcome.error;
               if (stopped) {
-                this.closeValue(outcome.value, null);
-                cancel(stopped);
+                const fault = stopped;
+                this.closeValueAsync(
+                  outcome.value,
+                  null,
+                  (releaseFault) => cancel(combineFaults(fault, releaseFault)!),
+                  act.context.actor,
+                  act.rcOwner,
+                  act,
+                );
               } else wake(outcome.value);
             },
             (error) => {
@@ -4693,13 +4716,16 @@ class ExecutorV1 {
           this.takeEdge(act, term.cancel);
           return;
         }
+        // An authored close is never cancelled: its entry edge serves only
+        // the stack check above.
+        const cancel = this.closes(act.fn) ? null : term.cancel;
         if (act.context.pollSuppression) {
           this.takeEdge(act, term.resumes[0]!);
           return;
         }
-        if (act.context.pendingCancellation && term.cancel) {
+        if (act.context.pendingCancellation && cancel) {
           act.fault = act.context.pendingCancellation;
-          this.takeEdge(act, term.cancel);
+          this.takeEdge(act, cancel);
           return;
         }
         const budget = term.detail?.budget;
@@ -4717,9 +4743,9 @@ class ExecutorV1 {
         this.scheduler.advanceSlice();
         const fault =
           act.context.pendingCancellation ?? this.scopeDeadline(act);
-        if (fault && term.cancel) {
+        if (fault && cancel) {
           act.fault = fault;
-          this.takeEdge(act, term.cancel);
+          this.takeEdge(act, cancel);
         } else if (this.scheduler.hasRunnableWork()) {
           this.park(act, term)(UNIT);
         } else {
@@ -5342,6 +5368,28 @@ class ExecutorV1 {
     value: VmValue,
     finish?: () => void,
   ): void {
+    this.releaseForFrame(act, value, (fault) => {
+      finish?.();
+      act.fault = combineFaults(act.fault, fault);
+    });
+  }
+
+  private releaseCall(
+    act: Activation,
+    term: Extract<TermV1, { op: "runtime.call" | "extern.call" }>,
+  ): void {
+    const value = this.boundary(act, term.args[0]!);
+    this.releaseForFrame(act, value, (fault) => {
+      if (fault) this.raiseFault(act, fault, term.unwind);
+      else this.completeShim(act, term, UNIT);
+    });
+  }
+
+  private releaseForFrame(
+    act: Activation,
+    value: VmValue,
+    done: (fault: Fault | null) => void,
+  ): void {
     let synchronous = true;
     let completed = false;
     this.closeValueAsync(
@@ -5349,9 +5397,8 @@ class ExecutorV1 {
       this.pipeFault(act),
       (fault) => {
         completed = true;
-        finish?.();
-        act.fault = combineFaults(act.fault, fault);
-        if (!synchronous)
+        done(fault);
+        if (!synchronous && act.context.turn!.state !== "ended")
           this.scheduler.enqueue(act.context.id, () => this.runFrame(act));
       },
       act.context.actor,
@@ -5421,6 +5468,21 @@ class ExecutorV1 {
       | { taskTaken: TaskEntry }
       | { managedRelease: ManagedLease }
     > = [value];
+    const order = this.pkg.release_order ?? DEFAULT_RELEASE_ORDER;
+    // The work stack reverses the schedule, never the physical recipe.
+    const enqueue = (
+      children: readonly VmValue[],
+      direction: ReleaseDirection,
+      recipe?: readonly number[] | null,
+    ) => {
+      const length = recipe?.length ?? children.length;
+      for (let step = length - 1; step >= 0; step--) {
+        const index =
+          recipe?.[step] ??
+          (direction === "forward" ? step : length - step - 1);
+        pending.push(children[index]!);
+      }
+    };
     let firstFault: Fault | null = null;
     const next = (failure: Fault | null = null) => {
       firstFault = combineFaults(firstFault, failure);
@@ -5567,10 +5629,7 @@ class ExecutorV1 {
             );
             if (resource?.kind === "record") {
               if (this.consumedResources.has(value)) break;
-              if (
-                !this.closingResources.has(value) &&
-                value !== retainedBy?.finishedReceiver
-              ) {
+              if (value !== retainedBy?.finishedReceiver) {
                 this.invokeFrame(
                   actor,
                   resource.close,
@@ -5585,14 +5644,25 @@ class ExecutorV1 {
               }
               this.consumedResources.add(value);
             }
-            pending.push(...value.fields);
+            const row = this.managed.layoutOf(value);
+            enqueue(
+              value.fields,
+              order.fields,
+              row?.kind === "aggregate" ? row.release : undefined,
+            );
             break;
           }
-          case "enum":
-            pending.push(...[...value.payload].reverse());
+          case "enum": {
+            const row = this.managed.layoutOf(value);
+            enqueue(
+              value.payload,
+              order.fields,
+              row?.kind === "variant" ? row.release?.[value.tag] : undefined,
+            );
             break;
+          }
           case "vector":
-            pending.push(...releaseVector(value).reverse());
+            enqueue(releaseVector(value), order.elements);
             break;
           case "stream": {
             const adapter = this.generatorStreams.get(value.channelId);
@@ -5640,38 +5710,6 @@ class ExecutorV1 {
     if (release?.kind !== "directory" || release.operation.action !== "close")
       throw new Error("filesystem owner lost its selected release");
     this.directories.call(release.operation, [value]);
-  }
-
-  private closeValue(value: VmValue, fault: string | null): void {
-    if (value.kind === "encoding") releaseEncoding(value);
-    if (value.kind === "host_resource") this.closeHostResource(value);
-    if (value.kind === "string") value.release();
-    if (value.kind === "closure") this.closeValue(value.environment, fault);
-    else if (value.kind === "sink" || value.kind === "stream")
-      this.pipes.close(value, fault);
-    else if (value.kind === "record")
-      for (const field of value.fields) this.closeValue(field, fault);
-    else if (value.kind === "enum")
-      for (const field of value.payload) this.closeValue(field, fault);
-    else if (value.kind === "vector")
-      for (const item of releaseVector(value)) this.closeValue(item, fault);
-    else if (value.kind === "rc" && !value.closed) {
-      value.closed = true;
-      const cell = value.cell;
-      if (cell && !cell.dying && --cell.refs === 0) {
-        cell.dying = true;
-        this.closeValue(cell.value, fault);
-        cell.value = UNIT;
-        cell.managedLease?.release();
-        cell.managedLease = undefined;
-        cell.owner?.blocks.delete(cell);
-        cell.owner = null;
-      }
-    } else if (value.kind === "weak" && !value.closed) {
-      value.closed = true;
-      value.cell.weak--;
-    }
-    this.managed.retire(value);
   }
 
   private newTask(
@@ -5930,10 +5968,6 @@ class ExecutorV1 {
     return value;
   }
 
-  /// Bytecode has real function identities but no file/line table. Capture
-  /// up to the native snapshot's 48 physical activations at the origin, before
-  /// unwind replaces them. The VM always captures available frames; it has no
-  /// environment-variable trace policy. Repeated frames retain their count.
   /// A cancellation's cleanup window closes once its cleanup has unwound the
   /// whole chain, with any failure that cleanup raised under it. A failure's
   /// stays open until recovery or terminal cleanup settles it.
@@ -5948,6 +5982,10 @@ class ExecutorV1 {
     );
   }
 
+  /// Bytecode has real function identities but no file/line table. Capture
+  /// up to the native snapshot's 48 physical activations at the origin, before
+  /// unwind replaces them. The VM always captures available frames; it has no
+  /// environment-variable trace policy. Repeated frames retain their count.
   private captureFault(act: Activation, fault: Fault): void {
     const origin = fault.primary ?? fault;
     if (origin.frames !== undefined) return;
@@ -6589,13 +6627,21 @@ class ExecutorV1 {
           }
           const actor = this.actorFor(target!);
           if (!actor.alive || actor.closing) {
-            this.closeValue(payload!, "stream producer is closed");
-            finish(() =>
-              this.raiseFault(
-                act,
-                { kind: "panic", message: "stream producer is closed" },
-                term.unwind,
-              ),
+            const message = "stream producer is closed";
+            this.closeValueAsync(
+              payload!,
+              message,
+              (fault) =>
+                finish(() =>
+                  this.raiseFault(
+                    act,
+                    combineFaults({ kind: "panic", message }, fault)!,
+                    term.unwind,
+                  ),
+                ),
+              act.context.actor,
+              act.rcOwner,
+              act,
             );
           } else {
             if (
@@ -6621,8 +6667,18 @@ class ExecutorV1 {
                 { kind: "trap", trap: "heap_exceeded" },
                 handler,
               );
-              this.closeValue(payload!, error.message);
-              finish(() => this.completeShim(act, term, UNIT));
+              this.closeValueAsync(
+                payload!,
+                error.message,
+                (fault) =>
+                  finish(() => {
+                    if (fault) this.raiseFault(act, fault, term.unwind);
+                    else this.completeShim(act, term, UNIT);
+                  }),
+                act.context.actor,
+                act.rcOwner,
+                act,
+              );
               return;
             }
             actor.mailbox.push({
@@ -6632,10 +6688,9 @@ class ExecutorV1 {
               payload: fields,
               reply: false,
               obligated: true,
-              complete: (_value, error, drained) => {
-                if (error) this.closeValue(payload!, error);
-                drained?.(null);
-              },
+              // Admission transfers the payload to the queue. The handler
+              // or mailbox drain owns its release even on a failed turn.
+              complete: (_value, _error, drained) => drained?.(null),
             });
             this.dispatchActor(actor);
             finish(() => this.completeShim(act, term, UNIT));
@@ -7475,7 +7530,11 @@ class ExecutorV1 {
             (queued) =>
               !queued.obligated &&
               queued.handler.message_id === message.handler.message_id &&
-              equals(queued.payload[key.param]!, message.payload[key.param]!),
+              coalesceEqual(
+                key.equality,
+                queued.payload[key.param]!,
+                message.payload[key.param]!,
+              ),
           )
         : -1;
       if (queued >= 0) {
@@ -10879,10 +10938,15 @@ function applyBinary(
 ): VmValue {
   switch (op) {
     case "Equal":
-      return { kind: "bool", value: equals(lhs, rhs) };
-    case "NotEqual":
+    case "NotEqual": {
+      // Older v1 packages encoded actor identity as a binary comparison.
+      const equal =
+        lhs.kind === "actor" && rhs.kind === "actor"
+          ? actorIdentical(lhs, rhs)
+          : scalarEqual(lhs, rhs, ty);
       // `fcmp UNE`: unequal, or either operand is NaN.
-      return { kind: "bool", value: !equals(lhs, rhs) };
+      return { kind: "bool", value: op === "Equal" ? equal : !equal };
+    }
     case "Less":
     case "LessEqual":
     case "Greater":
@@ -11015,36 +11079,45 @@ function saturate(value: number, ty: IntegerType): bigint {
   return truncated < low ? low : truncated > high ? high : truncated;
 }
 
-/// Structural equality, matching native codegen. An f64 leaf compares with
-/// `fcmp OEQ` (NaN equals nothing, the two zeros are equal), so a record or
-/// enum containing one compares that field the same way rather than through a
-/// canonical rendering that would collapse NaN.
-function equals(lhs: VmValue, rhs: VmValue): boolean {
-  if (lhs.kind === "f64" || rhs.kind === "f64") {
-    return lhs.kind === "f64" && rhs.kind === "f64" && lhs.value === rhs.value;
+function scalarEqual(lhs: VmValue, rhs: VmValue, ty?: string): boolean {
+  // The VM carries a Unicode scalar in a one-character string.
+  if (ty === "char" && lhs.kind === "string" && rhs.kind === "string")
+    return lhs.value === rhs.value;
+  if (lhs.kind === "i64" && rhs.kind === "i64") return lhs.value === rhs.value;
+  if (lhs.kind === "bool" && rhs.kind === "bool")
+    return lhs.value === rhs.value;
+  // LLVM fcmp OEQ also compares the two zeros equal and each NaN unequal.
+  if (lhs.kind === "f64" && rhs.kind === "f64") return lhs.value === rhs.value;
+  throw new Error("binary equality requires matching scalar operands");
+}
+
+function coalesceEqual(
+  equality: CoalesceEquality | null | undefined,
+  lhs: VmValue,
+  rhs: VmValue,
+): boolean {
+  switch (equality) {
+    case null:
+    case undefined:
+      // Pre-recipe v1 packages carried only the projection. Their checked
+      // keys are still primitive, including the contents of a string handle.
+      if (lhs.kind === "string" && rhs.kind === "string")
+        return lhs.value === rhs.value;
+      return scalarEqual(lhs, rhs);
+    case "integer":
+      if (lhs.kind === "i64" && rhs.kind === "i64")
+        return lhs.value === rhs.value;
+      break;
+    case "bool":
+      if (lhs.kind === "bool" && rhs.kind === "bool")
+        return lhs.value === rhs.value;
+      break;
+    case "string":
+      if (lhs.kind === "string" && rhs.kind === "string")
+        return lhs.value === rhs.value;
+      break;
   }
-  if (lhs.kind === "record" && rhs.kind === "record") {
-    return (
-      lhs.fields.length === rhs.fields.length &&
-      lhs.fields.every((field, at) => equals(field, rhs.fields[at]!))
-    );
-  }
-  if (lhs.kind === "enum" && rhs.kind === "enum") {
-    return (
-      lhs.tag === rhs.tag &&
-      lhs.payload.length === rhs.payload.length &&
-      lhs.payload.every((field, at) => equals(field, rhs.payload[at]!))
-    );
-  }
-  if (lhs.kind === "vector" && rhs.kind === "vector") {
-    return (
-      vectorLength(lhs) === vectorLength(rhs) &&
-      vectorItems(lhs).every((item, at) =>
-        equals(item, vectorElement(rhs, at)!),
-      )
-    );
-  }
-  return canonical(lhs) === canonical(rhs);
+  throw new Error("mailbox key does not match its checked equality recipe");
 }
 
 function ordered(op: string, lhs: VmValue, rhs: VmValue): boolean {

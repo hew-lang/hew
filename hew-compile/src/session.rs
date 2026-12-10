@@ -364,11 +364,8 @@ impl Session {
         compiled_roots.sort_unstable();
         compiled_roots.dedup();
         if self.checks == CheckSet::Build {
-            let mut lowered = sir.into_lowered();
-            hew_sir::canonicalize_module_constant_cfg(&mut lowered.module)
-                .map_err(SessionError::Semantic)?;
-            hew_sir::transfer_module_dead_local_reads(&mut lowered.module);
-            sir = hew_sir::VerifiedModule::new(lowered)
+            sir = sir
+                .optimize()
                 .map_err(SessionError::from_semantic_diagnostics)?;
         }
         let sources = source_files(&tco.file_span_indices, &sir.lowered().module);
@@ -490,6 +487,8 @@ impl SessionError {
             matches!(
                 diagnostic.kind,
                 hew_sir::SirDiagnosticKind::UnconsumedLinear { .. }
+                    | hew_sir::SirDiagnosticKind::UnconsumedLinearField { .. }
+                    | hew_sir::SirDiagnosticKind::AbandonMovesSelf { .. }
                     | hew_sir::SirDiagnosticKind::ReceiverAmbiguous { .. }
                     | hew_sir::SirDiagnosticKind::InvalidGeneratorSend { .. }
             )

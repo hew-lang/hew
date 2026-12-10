@@ -1,0 +1,13 @@
+[[case]]
+id = "linear-field-unconsumed-close"
+intent = "A resource close must consume each linear field of its receiver before it returns."
+source = "cases/linear-field-unconsumed-close.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_MUST_CONSUME"
+line = 22
+column = 5

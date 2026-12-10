@@ -1,0 +1,13 @@
+[[case]]
+id = "linear-action-self-through-method"
+intent = "An abandonment action cannot finish its receiver through another consuming method, even one that passes it on and fails."
+source = "cases/linear-action-self-through-method.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_ABANDON_MOVES_SELF"
+line = 18
+column = 5

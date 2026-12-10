@@ -923,7 +923,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             .fields
             .iter()
             .try_fold(0_u64, |bytes, field| {
-                bytes.checked_add(field.managed_slot_bytes)
+                bytes.checked_add(self.module.managed_types.get(&field.ty)?.slot_bytes)
             })
             .ok_or_else(|| CodegenError::FailClosed("managed environment width overflow".into()))?;
         let descriptor = managed_value_descriptor_type(self.ctx, self.target_data);

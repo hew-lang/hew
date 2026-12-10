@@ -1,0 +1,13 @@
+[[case]]
+id = "resource-opaque-close-fault-before-release"
+intent = "An opaque close that can fault before releasing its receiver is still refused; only the unstarted close's own overflow edge leaves the handle."
+source = "cases/resource-opaque-close-fault-before-release.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_CLOSE_RECEIVER"
+line = 7
+column = 22

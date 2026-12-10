@@ -1,0 +1,13 @@
+[[case]]
+id = "linear-map-insert-refused"
+intent = "`insert` on a map with a linear value type is refused, because a present key would release its value; the help names `replace`."
+source = "cases/linear-map-insert-refused.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_ELEMENT_RELEASE"
+line = 19
+column = 5

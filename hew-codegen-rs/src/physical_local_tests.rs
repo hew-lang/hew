@@ -455,3 +455,70 @@ fn duration_scaling_preserves_signed_values_and_overflow_at_o0_o2() {
         }
     }
 }
+
+#[test]
+fn whole_program_images_keep_only_the_entry_body_external() {
+    let semantic = fixture::source(
+        "fn probe(value: i64) -> i64 { value + 1 } fn main() { println(probe(2)); }",
+    );
+    let physical = physical_fixture(&semantic);
+    let machine = crate::llvm::target_machine_for_triple_with_opt_level(
+        &physical.target.triple,
+        OptLevel::O0,
+    )
+    .unwrap();
+    let linkage = |closed: bool| {
+        let ctx = Context::create();
+        let module = if closed {
+            build_module_with_host(&ctx, &physical, "whole", &machine, None, None)
+        } else {
+            build_module(&ctx, &physical, "open", &machine)
+        }
+        .unwrap();
+        let entry = entry_body_symbol_for_triple(&physical.target.triple);
+        (
+            module
+                .get_function(&symbol(&physical, "probe"))
+                .unwrap()
+                .get_linkage(),
+            module.get_function(entry).unwrap().get_linkage(),
+        )
+    };
+    assert_eq!(linkage(true), (Linkage::Internal, Linkage::External));
+    assert_eq!(linkage(false), (Linkage::External, Linkage::External));
+}
+
+#[test]
+fn whole_program_bodies_declare_their_out_params_private() {
+    let semantic = fixture::source(
+        "fn probe(value: i64) -> (i64, i64) { (value + 1, value) } \
+         fn main() { let (a, b) = probe(2); println(a + b); }",
+    );
+    let physical = physical_fixture(&semantic);
+    let machine = crate::llvm::target_machine_for_triple_with_opt_level(
+        &physical.target.triple,
+        OptLevel::O0,
+    )
+    .unwrap();
+    let declaration = |closed: bool| {
+        let ctx = Context::create();
+        let module = if closed {
+            build_module_with_host(&ctx, &physical, "whole", &machine, None, None)
+        } else {
+            build_module(&ctx, &physical, "open", &machine)
+        }
+        .unwrap();
+        let text = module.print_to_string().to_string();
+        text.lines()
+            .find(|line| line.starts_with("define") && line.contains(&symbol(&physical, "probe")))
+            .unwrap()
+            .to_owned()
+    };
+    let whole = declaration(true);
+    assert!(
+        whole.contains("ptr noalias noundef nonnull align 8 dereferenceable(16) %1")
+            && whole.contains("ptr noalias noundef nonnull align 8 dereferenceable(8) %2"),
+        "{whole}"
+    );
+    assert!(!declaration(false).contains("noalias"));
+}

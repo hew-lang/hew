@@ -1,0 +1,30 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+trait Finish {
+    fn finish(consume self);
+}
+impl Finish for Txn {
+    fn finish(consume self) {
+        println(f"trait finish {self.id}");
+        panic("trait failed");
+        self.commit();
+    }
+}
+fn main() {
+    let t = Txn { id: 1 };
+    t.finish();
+}

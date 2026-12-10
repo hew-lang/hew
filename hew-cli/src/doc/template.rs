@@ -414,6 +414,23 @@ pub fn wrap_page_with_sidebar(
     breadcrumb: Option<&str>,
     sidebar: &str,
 ) -> String {
+    wrap_page_at(config, title, body, breadcrumb, sidebar, "")
+}
+
+/// Wrap a page that lives `root` below the site root, such as `"../"` for
+/// `err/E_CODE.html`. Site-relative links in the shell and sidebar are
+/// rebased; links in `body` and `breadcrumb` are written for the page's own
+/// directory.
+#[must_use]
+pub fn wrap_page_at(
+    config: &DocSiteConfig,
+    title: &str,
+    body: &str,
+    breadcrumb: Option<&str>,
+    sidebar: &str,
+    root: &str,
+) -> String {
+    let sidebar = rebase_links(sidebar, root);
     let nav = breadcrumb.map_or(String::new(), |bc| {
         format!("<nav class=\"breadcrumb\" aria-label=\"Breadcrumb\">{bc}</nav>\n")
     });
@@ -422,7 +439,7 @@ pub fn wrap_page_with_sidebar(
     } else {
         ""
     };
-    let header = render_header(config, reference_current);
+    let header = rebase_links(&render_header(config, reference_current), root);
     let mobile_links = render_mobile_links(config);
     let footer = render_footer(config);
     let title = html_escape(title);
@@ -485,6 +502,32 @@ if (search) {{
 </html>
 "##
     )
+}
+
+/// Prefix every relative `href` in `html` with `root`.
+fn rebase_links(html: &str, root: &str) -> String {
+    if root.is_empty() {
+        return html.to_string();
+    }
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(start) = rest.find("href=\"") {
+        let (before, after) = rest.split_at(start + "href=\"".len());
+        out.push_str(before);
+        let absolute = after.starts_with('#')
+            || after.starts_with('/')
+            || after.starts_with("mailto:")
+            || after
+                .split('"')
+                .next()
+                .is_some_and(|target| target.contains("://"));
+        if !absolute {
+            out.push_str(root);
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 fn render_header(config: &DocSiteConfig, reference_current: &str) -> String {

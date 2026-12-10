@@ -7,6 +7,6 @@ timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_ACTOR_CONTEXT_REQUIRED"
 line = 12
 column = 13

@@ -598,6 +598,7 @@ mod tests {
             actors: Vec::new(),
             supervisors: Vec::new(),
             resources: BTreeMap::new(),
+            release_effects: BTreeMap::new(),
             regex_patterns: Vec::new(),
             closures: Vec::new(),
             callable_specializations: Vec::new(),

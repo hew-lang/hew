@@ -7,6 +7,6 @@ timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "SupervisorPoolCountMissing"
+code = "E_SUPERVISOR_POOL_COUNT_MISSING"
 line = 13
 column = 1

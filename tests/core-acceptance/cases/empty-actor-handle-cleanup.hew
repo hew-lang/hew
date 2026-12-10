@@ -1,0 +1,22 @@
+#[resource]
+type R { id: i64; }
+impl R {
+    fn close(consume self) {
+        println(f"close {self.id}");
+    }
+}
+actor Worker {
+    let r: R;
+    receive fn ping() {}
+}
+fn keep(consume w: Worker) -> i64 { 1 }
+
+fn transfer(consume resource: R) -> R { resource }
+
+fn main() {
+    let local = R { id: 2 };
+    let _ = transfer(local);
+    let w = spawn Worker { r: R { id: 1 } };
+    let n = keep(w);
+    println(f"{n}");
+}

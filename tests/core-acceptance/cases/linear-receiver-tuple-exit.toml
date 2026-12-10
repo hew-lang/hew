@@ -1,0 +1,13 @@
+[[case]]
+id = "linear-receiver-tuple-exit"
+intent = "A receiver stored in a tuple is an ordinary linear value that must be consumed before a normal exit."
+source = "cases/linear-receiver-tuple-exit.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_MUST_CONSUME"
+line = 8
+column = 13

@@ -5,11 +5,10 @@ use crate::ownership::TypeFactTable;
 use crate::{
     AggregateShapeId, AggregateShapeRef, BindingTarget, BlockId, CallableId, CallableInstance,
     GenericTemplateId, SemAggregateShape, SemCallConv, SemCallable, SemCallableKind, SemFunction,
-    SemGenericTemplate, SemModule, SemOp, SemOpKind, SemParamPassing, SemSignature, SemTerminator,
+    SemGenericTemplate, SemModule, SemOp, SemOpKind, SemParamPassing, SemTerminator,
     SemVariantShape, SirInstanceKey, UseSite, ValueId, VariantShapeId,
 };
 use crate::{OpId, OwnKind};
-use hew_hir::{monomorph::function_monomorph_symbol, substitute_type_params};
 use hew_types::ResolvedTy;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +21,25 @@ pub enum SirDiagnosticKind {
     /// A source linear owner remains at a normal scope exit or replacement.
     UnconsumedLinear {
         binding: Option<String>,
+        /// The instantiation the exit belongs to, for a generic body, such
+        /// as `Result<Txn, string>.ok`.
+        within: Option<String>,
+        span: std::ops::Range<usize>,
+        source_origin: crate::FunctionSourceOrigin,
+    },
+    /// An abandonment action moves its receiver whole.
+    AbandonMovesSelf {
+        method: String,
+        span: std::ops::Range<usize>,
+        source_origin: crate::FunctionSourceOrigin,
+    },
+    /// A consuming method, close or abandonment action reaches a normal exit
+    /// with a linear field of its receiver unconsumed.
+    UnconsumedLinearField {
+        /// The receiver's type, as instantiated.
+        owner: String,
+        field: String,
+        method: String,
         span: std::ops::Range<usize>,
         source_origin: crate::FunctionSourceOrigin,
     },
@@ -273,6 +291,7 @@ pub(crate) struct CallableContext<'a> {
     supervisors: &'a [crate::SemSupervisor],
     vtables: &'a [crate::SemVtable],
     offloads: &'a [crate::ExternSignature],
+    release_effects: &'a BTreeMap<ResolvedTy, crate::TypeReleaseEffects>,
 }
 
 /// Index an already-verified module's callable table.
@@ -294,6 +313,7 @@ pub(crate) fn callable_context<'a>(
     supervisors: &'a [crate::SemSupervisor],
     vtables: &'a [crate::SemVtable],
     offloads: &'a [crate::ExternSignature],
+    release_effects: &'a BTreeMap<ResolvedTy, crate::TypeReleaseEffects>,
 ) -> CallableContext<'a> {
     CallableContext {
         defs,
@@ -303,6 +323,7 @@ pub(crate) fn callable_context<'a>(
         supervisors,
         vtables,
         offloads,
+        release_effects,
         by_id: callables
             .iter()
             .map(|callable| (callable.id, callable))
@@ -335,6 +356,30 @@ impl<'a> CallableContext<'a> {
             .and_then(|callable| callable.signature.params.get(index))
             .map(|param| param.passing)
     }
+}
+
+/// The source name of a generic body's instantiation: its receiver type and
+/// method, or its function name. `None` for a monomorphic body.
+fn generic_instance_name(
+    defs: &hew_types::DefTable,
+    function: &SemFunction,
+    callable: Option<&crate::SemCallable>,
+) -> Option<String> {
+    if !matches!(callable?.instance, crate::CallableInstance::Generic(_)) {
+        return None;
+    }
+    let name = defs.name(function.declaration);
+    let receiver = function
+        .params
+        .first()
+        .filter(|_| {
+            function
+                .bindings
+                .iter()
+                .any(|binding| binding.name == "self")
+        })
+        .map(|param| param.ty.user_facing().to_string());
+    Some(receiver.map_or_else(|| name.to_string(), |ty| format!("{ty}.{name}")))
 }
 
 fn verify_aggregate_shapes(module: &SemModule, diagnostics: &mut Vec<SirDiagnostic>) {
@@ -544,6 +589,24 @@ impl VerifiedModule {
         Ok(Self { lowered, functions })
     }
 
+    /// Optimize the checked bodies and refresh their certificates. The CFG
+    /// rewrites preserve the declarations, type facts and resource contracts.
+    ///
+    /// # Errors
+    /// Returns semantic diagnostics if a rewritten body fails verification.
+    pub fn optimize(mut self) -> Result<Self, Vec<SirDiagnostic>> {
+        crate::canonicalize_module_constant_cfg(&mut self.lowered.module)?;
+        crate::transfer_module_dead_local_reads(&mut self.lowered.module);
+        self.functions = check_module_impl(
+            &self.lowered.module,
+            &self.lowered.module.release_effects,
+            Vec::new(),
+        )?
+        .functions
+        .into_owned();
+        Ok(self)
+    }
+
     #[must_use]
     pub fn lowered(&self) -> &crate::LoweredModule {
         &self.lowered
@@ -599,13 +662,20 @@ pub(crate) fn analyze_module_lifetimes(
     module: &SemModule,
 ) -> BTreeMap<CallableId, CheckedFunction> {
     let mut diagnostics = Vec::new();
-    let callables = verify_callable_table(module, &mut diagnostics);
+    let callables = verify_callable_table(module, &module.release_effects, &mut diagnostics);
+    analyze_lifetimes_with_context(module, &callables)
+}
+
+fn analyze_lifetimes_with_context(
+    module: &SemModule,
+    callables: &CallableContext<'_>,
+) -> BTreeMap<CallableId, CheckedFunction> {
     let mut functions = BTreeMap::new();
     for function in &module.functions {
         let (_, analysis) = check_function_with_context(
             &module.defs,
             function,
-            Some(&callables),
+            Some(callables),
             &module.type_facts,
             &module.aggregate_shapes,
             &module.variant_shapes,
@@ -742,15 +812,13 @@ fn verify_vtables(module: &SemModule, diagnostics: &mut Vec<SirDiagnostic>) {
 }
 
 fn verify_resources(module: &SemModule, diagnostics: &mut Vec<SirDiagnostic>) {
+    let bodies: BTreeSet<_> = module.functions.iter().map(|body| body.callable).collect();
     for (key, _) in module.type_facts.iter().filter(|(key, facts)| {
-        matches!(key.0, ResolvedTy::Task(_))
+        crate::resource::builtin_resource_release(&key.0).is_some()
             || module.aggregate_shapes.iter().any(|shape| {
                 shape.aggregate_ty == key.0
                     && shape.marker == hew_types::DeclarationMarker::Resource
             })
-            || crate::generator_parts(&key.0).is_some()
-            || key.0.is_builtin(hew_types::BuiltinType::Stream)
-            || key.0.is_builtin(hew_types::BuiltinType::Sink)
             || (matches!(
                 key.0,
                 ResolvedTy::Named {
@@ -772,7 +840,9 @@ fn verify_resources(module: &SemModule, diagnostics: &mut Vec<SirDiagnostic>) {
             .type_facts
             .get(&hew_types::TypeInstanceKey(ty.clone()))
             .ok_or_else(|| "resource release has no exact type facts".to_string())
-            .and_then(|facts| crate::verify_resource_release(&module.defs, ty, release, facts))
+            .and_then(|facts| {
+                crate::resource::verify_resource_release(&module.defs, ty, release, *facts)
+            })
             .and_then(|()| {
                 let (declaration, close) = match release {
                     crate::ResourceRelease::RecordClose { lifecycle, close } => {
@@ -787,6 +857,9 @@ fn verify_resources(module: &SemModule, diagnostics: &mut Vec<SirDiagnostic>) {
                     .callables
                     .get(close.0 as usize)
                     .ok_or_else(|| "authored release names no admitted callable".to_string())?;
+                if !bodies.contains(&close) {
+                    return Err("authored release has no concrete close body".into());
+                }
                 if callable.declaration != declaration
                     || callable.signature.params.len() != 1
                     || callable.signature.params[0].ty != *ty
@@ -809,6 +882,46 @@ fn verify_resources(module: &SemModule, diagnostics: &mut Vec<SirDiagnostic>) {
     }
 }
 
+fn verify_release_contracts(
+    module: &SemModule,
+    diagnostics: &mut Vec<SirDiagnostic>,
+) -> BTreeMap<ResolvedTy, crate::TypeReleaseEffects> {
+    verify_resources(module, diagnostics);
+    let expected = module.derive_release_effects();
+    for (key, facts) in &module.type_facts {
+        let effects = expected[&key.0];
+        let reason = match module.release_effects.get(&key.0) {
+            Some(row) if *row != effects => {
+                "release effects disagree with the checked release recipe"
+            }
+            None if effects != crate::TypeReleaseEffects::default()
+                || !matches!(
+                    facts.class,
+                    hew_types::ValueClass::BitCopy | hew_types::ValueClass::View
+                ) =>
+            {
+                "managed type has no release effects row"
+            }
+            _ => continue,
+        };
+        diagnostics.push(module_diag(SirDiagnosticKind::InvalidResourceType {
+            ty: key.0.clone(),
+            reason: reason.into(),
+        }));
+    }
+    for ty in module
+        .release_effects
+        .keys()
+        .filter(|ty| !expected.contains_key(*ty))
+    {
+        diagnostics.push(module_diag(SirDiagnosticKind::InvalidResourceType {
+            ty: ty.clone(),
+            reason: "release effects have no exact type facts".into(),
+        }));
+    }
+    expected
+}
+
 /// Verify all module contracts and every body, retaining their checked places
 /// and lifetime dispositions for the next compiler stage. Module context is
 /// checked once; each body's place plan and lifetime flow are computed once.
@@ -816,13 +929,21 @@ fn verify_resources(module: &SemModule, diagnostics: &mut Vec<SirDiagnostic>) {
 /// # Errors
 /// Returns all diagnostics from the same checks used by [`verify_module`].
 pub fn check_module(module: &SemModule) -> Result<CheckedModule<'_>, Vec<SirDiagnostic>> {
-    let mut functions = BTreeMap::new();
     let mut diagnostics = Vec::new();
-    let callables = verify_callable_table(module, &mut diagnostics);
+    let release_effects = verify_release_contracts(module, &mut diagnostics);
+    check_module_impl(module, &release_effects, diagnostics)
+}
+
+fn check_module_impl<'a>(
+    module: &'a SemModule,
+    release_effects: &BTreeMap<ResolvedTy, crate::TypeReleaseEffects>,
+    mut diagnostics: Vec<SirDiagnostic>,
+) -> Result<CheckedModule<'a>, Vec<SirDiagnostic>> {
+    let mut functions = BTreeMap::new();
+    let callables = verify_callable_table(module, release_effects, &mut diagnostics);
     verify_aggregate_shapes(module, &mut diagnostics);
     verify_variant_shapes(module, &mut diagnostics);
     verify_vtables(module, &mut diagnostics);
-    verify_resources(module, &mut diagnostics);
 
     for (key, render) in &module.structural_display {
         let result = verify_structural_rendering(module, key, render);
@@ -1123,41 +1244,21 @@ fn check_deferred_calls(
     );
 }
 
-/// Verify one function against the resolved callable table in `module`.
+/// Verify one function against the callable and release contracts in `module`.
 ///
 /// Use this at an inter-IR boundary that can receive direct calls.  The
 /// context-free [`verify_function`] remains useful for local CFG construction,
 /// but cannot prove a `CallableId`'s signature or ABI facts in isolation.
 #[must_use]
 pub fn verify_function_in_module(module: &SemModule, function: &SemFunction) -> Vec<SirDiagnostic> {
-    let mut diagnostics = Vec::new();
-    let callables = verify_callable_table(module, &mut diagnostics);
-    verify_required_value_capabilities(module, function, &mut diagnostics);
-    if crate::defer::has_actions(function) {
-        check_deferred_calls(
-            module,
-            function,
-            &analyze_module_lifetimes(module),
-            &mut diagnostics,
-        );
-    }
-    diagnostics.extend(verify_function_with_context(
-        &module.defs,
-        function,
-        Some(&callables),
-        &module.type_facts,
-        &module.aggregate_shapes,
-        &module.variant_shapes,
-        &module.resources,
-    ));
-    diagnostics
+    place_lifetimes(module, function).err().unwrap_or_default()
 }
 
 /// Check one function and return cleanup dispositions from its lifetime flow.
 /// No producer flag or physical fault-carrier inference may replace this query.
-/// This focused query does not validate the entire module context. Compiler
-/// stage boundaries should use [`check_module`] to retain both the checked
-/// place plan and lifetime result after all module-level checks.
+/// This query validates the module's release recipes and effects before
+/// analysing the body. Compiler stage boundaries should use [`check_module`]
+/// to retain the checked place plan and lifetime result alongside module facts.
 ///
 /// # Errors
 /// Returns the same semantic diagnostics as function verification, including
@@ -1171,13 +1272,17 @@ pub fn place_lifetimes(
     function: &SemFunction,
 ) -> Result<crate::PlaceLifetimes, Vec<SirDiagnostic>> {
     let mut diagnostics = Vec::new();
-    let callables = verify_callable_table(module, &mut diagnostics);
+    let release_effects = verify_release_contracts(module, &mut diagnostics);
+    if !diagnostics.is_empty() {
+        return Err(diagnostics);
+    }
+    let callables = verify_callable_table(module, &release_effects, &mut diagnostics);
     verify_required_value_capabilities(module, function, &mut diagnostics);
     if crate::defer::has_actions(function) {
         check_deferred_calls(
             module,
             function,
-            &analyze_module_lifetimes(module),
+            &analyze_lifetimes_with_context(module, &callables),
             &mut diagnostics,
         );
     }
@@ -1730,7 +1835,9 @@ fn check_function_with_context(
             let mandatory_close = resources
                 .values()
                 .any(|release| release.close_callable() == Some(function.callable));
-            if cancel.is_none() != mandatory_close {
+            // An authored close is never cancelled; only its entry keeps the
+            // edge on which an exhausted stack fails the call.
+            if cancel.is_none() != (mandatory_close && block.id != function.entry) {
                 diagnostics.push(diag(function, SirDiagnosticKind::InvalidTerminator {
                     reason: "safepoint cancellation ancestry must match its authored close lifecycle".into(),
                 }));
@@ -1783,13 +1890,14 @@ fn check_function_with_context(
             aggregate_shapes,
             cleanup_suffixes,
             resources,
-            &|ty| {
-                crate::resource::release_may_fault(
-                    &crate::resource::authored_close_in_module(resources),
-                    aggregate_shapes,
-                    variant_shapes,
-                    ty,
-                )
+            &|ty, disposition| {
+                callable_context
+                    .and_then(|context| context.release_effects.get(ty))
+                    .is_some_and(|effects| match disposition {
+                        crate::ReleaseDisposition::Whole => effects.whole.may_fault,
+                        crate::ReleaseDisposition::Members => effects.members.may_fault,
+                        crate::ReleaseDisposition::MustConsume => false,
+                    })
             },
         );
         if let Some(operation) = analysis.lifetimes.unconsumed_close() {
@@ -1801,6 +1909,20 @@ fn check_function_with_context(
             );
         }
         diagnostics.extend(analysis.violations.into_iter().map(|violation| {
+            if let crate::lifetime::Obligation::LinearField { shape, field } = violation.obligation
+            {
+                let shape = &aggregate_shapes[shape.0 as usize];
+                return diag(
+                    function,
+                    SirDiagnosticKind::UnconsumedLinearField {
+                        owner: shape.aggregate_ty.user_facing().to_string(),
+                        field: shape.fields[field as usize].name.clone(),
+                        method: defs.name(function.declaration).to_string(),
+                        span: function.span.clone(),
+                        source_origin: function.source_origin.clone(),
+                    },
+                );
+            }
             if violation.obligation != crate::lifetime::Obligation::None {
                 let binding = violation
                     .value
@@ -1825,11 +1947,22 @@ fn check_function_with_context(
                 let span =
                     binding.map_or_else(|| function.span.clone(), |binding| binding.span.clone());
                 let source_origin = function.source_origin.clone();
+                if violation.obligation == crate::lifetime::Obligation::ActionMovesReceiver {
+                    return diag(
+                        function,
+                        SirDiagnosticKind::AbandonMovesSelf {
+                            method: defs.name(function.declaration).to_string(),
+                            span: function.span.clone(),
+                            source_origin,
+                        },
+                    );
+                }
                 return diag(
                     function,
                     if violation.obligation == crate::lifetime::Obligation::Linear {
                         SirDiagnosticKind::UnconsumedLinear {
                             binding: name,
+                            within: generic_instance_name(defs, function, callable),
                             span,
                             source_origin,
                         }
@@ -1877,6 +2010,7 @@ fn check_function_with_context(
 )]
 fn verify_callable_table<'a>(
     module: &'a SemModule,
+    release_effects: &'a BTreeMap<ResolvedTy, crate::TypeReleaseEffects>,
     diagnostics: &mut Vec<SirDiagnostic>,
 ) -> CallableContext<'a> {
     let mut actor_declarations = HashSet::new();
@@ -2403,6 +2537,7 @@ fn verify_callable_table<'a>(
         supervisors: &module.supervisors,
         vtables: &module.vtables,
         offloads: &module.offloads,
+        release_effects,
     }
 }
 
@@ -2543,17 +2678,18 @@ fn verify_generic_callable_instance(
         }));
         return;
     }
-    let expected_signature =
-        match substitute_template_signature(template, &key.type_args, &module.type_facts) {
-            Ok(signature) => signature,
-            Err(reason) => {
-                diagnostics.push(module_diag(SirDiagnosticKind::InvalidCallable {
-                    callable: callable.id,
-                    reason,
-                }));
-                return;
-            }
-        };
+    let expected_signature = match template
+        .instantiate_signature(key, |ty| crate::OwnKind::of_ty(ty, &module.type_facts))
+    {
+        Ok(signature) => signature,
+        Err(reason) => {
+            diagnostics.push(module_diag(SirDiagnosticKind::InvalidCallable {
+                callable: callable.id,
+                reason,
+            }));
+            return;
+        }
+    };
     if callable.signature != expected_signature {
         diagnostics.push(module_diag(SirDiagnosticKind::InvalidCallable {
             callable: callable.id,
@@ -2561,7 +2697,7 @@ fn verify_generic_callable_instance(
                 .to_string(),
         }));
     }
-    let expected_symbol = function_monomorph_symbol(&template.symbol, &key.type_args);
+    let expected_symbol = template.instance_symbol(callable.id);
     if callable.symbol != expected_symbol {
         diagnostics.push(module_diag(SirDiagnosticKind::InvalidCallable {
             callable: callable.id,
@@ -2570,43 +2706,6 @@ fn verify_generic_callable_instance(
                     .to_string(),
         }));
     }
-}
-
-fn substitute_template_signature(
-    template: &SemGenericTemplate,
-    type_args: &[ResolvedTy],
-    facts: &TypeFactTable,
-) -> Result<SemSignature, String> {
-    Ok(SemSignature {
-        failure_domain: template.signature.failure_domain,
-        params: template
-            .signature
-            .params
-            .iter()
-            .map(|parameter| {
-                let ty = substitute_type_params(&parameter.ty, &template.type_params, type_args);
-                let own = crate::OwnKind::of_ty(&ty, facts)?;
-                Ok(crate::SemAbiParam {
-                    ty,
-                    passing: if own == crate::OwnKind::Owned {
-                        if parameter.passing == SemParamPassing::Consume {
-                            SemParamPassing::Consume
-                        } else {
-                            SemParamPassing::Borrow
-                        }
-                    } else {
-                        SemParamPassing::ReadOnly
-                    },
-                    caller_visible_projection: parameter.caller_visible_projection,
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?,
-        return_ty: substitute_type_params(
-            &template.signature.return_ty,
-            &template.type_params,
-            type_args,
-        ),
-    })
 }
 
 fn verify_function_callable_identity(
@@ -4382,9 +4481,16 @@ fn verify_operation_shape(
             };
             let valid = match op {
                 hew_parser::ast::BinaryOp::And | hew_parser::ast::BinaryOp::Or => false,
-                hew_parser::ast::BinaryOp::Equal
-                | hew_parser::ast::BinaryOp::NotEqual
-                | hew_parser::ast::BinaryOp::Less
+                hew_parser::ast::BinaryOp::Equal | hew_parser::ast::BinaryOp::NotEqual => {
+                    lhs_ty == rhs_ty
+                        && result.ty == ResolvedTy::Bool
+                        && (lhs_ty.is_numeric()
+                            || matches!(
+                                lhs_ty,
+                                ResolvedTy::Bool | ResolvedTy::Char | ResolvedTy::Duration
+                            ))
+                }
+                hew_parser::ast::BinaryOp::Less
                 | hew_parser::ast::BinaryOp::LessEqual
                 | hew_parser::ast::BinaryOp::Greater
                 | hew_parser::ast::BinaryOp::GreaterEqual => {
@@ -4429,6 +4535,10 @@ fn verify_operation_shape(
                         if lhs_ty.is_integer() =>
                     {
                         format!("checked integer `{op}` must use a CheckedBinary terminator")
+                    }
+                    hew_parser::ast::BinaryOp::Equal | hew_parser::ast::BinaryOp::NotEqual => {
+                        "binary equality requires two scalar operands of the same type and a bool result"
+                            .to_string()
                     }
                     _ => format!(
                         "binary `{op}` has incompatible `{}`, `{}` -> `{}` types",
@@ -6752,14 +6862,17 @@ fn uses_in_terminator(term: &SemTerminator) -> Vec<(ValueId, bool)> {
 }
 
 #[cfg(test)]
-mod cfg_discard_safety_tests {
-    use super::{verify_cfg_discard_safety, CfgDiscardSafetyReason, SirDiagnosticKind};
+mod operation_tests {
+    use super::{
+        verify_cfg_discard_safety, verify_function, CfgDiscardSafetyReason, SirDiagnosticKind,
+    };
     use crate::ownership::OwnKind;
     use crate::{
         BlockArg, BlockId, CallableId, Edge, FunctionSourceOrigin, OpId, Operand, Provenance,
-        SemBlock, SemFunction, SemOp, SemOpKind, SemTerminator, UseSite, ValueId,
+        SemBlock, SemFunction, SemOp, SemOpKind, SemTerminator, UseSite, ValueDef, ValueId,
     };
     use hew_hir::ItemId;
+    use hew_parser::ast::BinaryOp;
     use hew_types::{DefId, ResolvedTy};
 
     fn operand(value: u32) -> Operand {
@@ -6781,6 +6894,56 @@ mod cfg_discard_safety_tests {
             ty,
             own: OwnKind::None,
         }
+    }
+
+    #[test]
+    fn verifier_rejects_non_scalar_binary_equality() {
+        let function = SemFunction {
+            id: ItemId(0),
+            callable: CallableId(0),
+            declaration: DefId::for_test("bad_equality"),
+            name: "bad_equality".to_string(),
+            span: 0..0,
+            source_origin: FunctionSourceOrigin::Unknown,
+            terminal_receiver: None,
+            params: vec![param(
+                0,
+                ResolvedTy::Tuple(vec![ResolvedTy::I64, ResolvedTy::I64]),
+            )],
+            return_ty: ResolvedTy::Bool,
+            entry: BlockId(0),
+            blocks: vec![SemBlock {
+                terminator_provenance: Provenance::Synthesized,
+                id: BlockId(0),
+                args: Vec::new(),
+                ops: vec![SemOp {
+                    id: OpId(0),
+                    results: vec![ValueDef {
+                        id: ValueId(1),
+                        ty: ResolvedTy::Bool,
+                        own: OwnKind::None,
+                    }],
+                    kind: SemOpKind::Binary {
+                        op: BinaryOp::Equal,
+                        lhs: operand(0),
+                        rhs: operand(0),
+                    },
+                    provenance: Provenance::Synthesized,
+                }],
+                terminator: SemTerminator::Return {
+                    value: Some(returned(1)),
+                },
+            }],
+            places: Vec::new(),
+            bindings: Vec::new(),
+        };
+
+        let diagnostics = verify_function(&function);
+        assert!(diagnostics.iter().any(|diagnostic| matches!(
+            &diagnostic.kind,
+            SirDiagnosticKind::InvalidOperation { reason, .. }
+                if reason.contains("binary equality requires two scalar operands")
+        )));
     }
 
     /// A discarded block whose ops discharge an ownership obligation is unsafe
@@ -7031,7 +7194,18 @@ mod parameter_own_kind_tests {
         let function = function(ResolvedTy::String, OwnKind::Owned);
         let callables = vec![callable(&function, SemParamPassing::Borrow)];
         let defs = hew_types::DefTable::fixture();
-        let context = callable_context(&defs, &callables, &[], &[], &[], &[], &[], &[]);
+        let release_effects = BTreeMap::new();
+        let context = callable_context(
+            &defs,
+            &callables,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &release_effects,
+        );
         let diagnostics = verify_function_with_context(
             &hew_types::DefTable::fixture(),
             &function,
@@ -7053,7 +7227,18 @@ mod parameter_own_kind_tests {
         let function = function(ResolvedTy::String, OwnKind::Guaranteed);
         let callables = vec![callable(&function, SemParamPassing::Borrow)];
         let defs = hew_types::DefTable::fixture();
-        let context = callable_context(&defs, &callables, &[], &[], &[], &[], &[], &[]);
+        let release_effects = BTreeMap::new();
+        let context = callable_context(
+            &defs,
+            &callables,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &release_effects,
+        );
         let diagnostics = verify_function_with_context(
             &hew_types::DefTable::fixture(),
             &function,
@@ -7074,7 +7259,18 @@ mod parameter_own_kind_tests {
         let function = function(ResolvedTy::String, OwnKind::Guaranteed);
         let callables = vec![callable(&function, SemParamPassing::ReadOnly)];
         let defs = hew_types::DefTable::fixture();
-        let context = callable_context(&defs, &callables, &[], &[], &[], &[], &[], &[]);
+        let release_effects = BTreeMap::new();
+        let context = callable_context(
+            &defs,
+            &callables,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &release_effects,
+        );
         let mut facts = TypeFactService::new(TypeFactContext::default(), TypeFactTable::new());
         facts.require(&ResolvedTy::String).unwrap();
         let diagnostics = verify_function_with_context(

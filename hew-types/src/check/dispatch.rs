@@ -346,6 +346,9 @@ impl MethodTargetFamily {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HashMapMethod {
     Insert,
+    /// The insert `replace` runs after removing the key, sealed to
+    /// `std.builtins`: the slot is empty, so it releases nothing.
+    InsertVacant,
     Get,
     ContainsKey,
     Remove,

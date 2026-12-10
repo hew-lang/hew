@@ -145,7 +145,9 @@ impl Checker {
             }
             return self.toml_value_unrepresentable(&facts, value, &mut visiting);
         }
-        let def = self.type_def_view().of(*head)?;
+        let Some(def) = self.type_def_view().of(*head) else {
+            return Some("a TOML document is a table".to_string());
+        };
         let layout = ty
             .nominal_instance(&self.defs)
             .and_then(|instance| self.serial_layouts.get(&instance.nominal));

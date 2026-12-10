@@ -22,9 +22,15 @@ hew-sir = { path = "../hew-sir" }
 hew-testutil = { path = "../hew-testutil" }
 hew-types = { path = "../hew-types" }
 hew-wasm = { path = "../hew-wasm" }
+proc-macro2 = { version = "1", default-features = false }
 quick-xml = "0.42.0"
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+syn = { version = "2", default-features = false, features = [
+  "full",
+  "parsing",
+  "visit",
+] }
 tempfile.workspace = true
 toml.workspace = true
 

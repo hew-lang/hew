@@ -66,7 +66,7 @@
   ],
   "bytes": [],
   "closures": [],
-  "compiler_version": "hew-wasm-0.11.4",
+  "compiler_version": "hew-wasm-0.12.1",
   "entry": {
     "exit": "unit",
     "function": 0
@@ -419,7 +419,10 @@
             {
               "dst": null,
               "op": "destroy_value",
-              "span": null,
+              "span": {
+                "end": 237,
+                "start": 237
+              },
               "value": 4
             },
             {
@@ -1039,7 +1042,10 @@
             {
               "dst": null,
               "op": "destroy_value",
-              "span": null,
+              "span": {
+                "end": 316,
+                "start": 316
+              },
               "value": 11
             }
           ],
@@ -1172,8 +1178,8 @@
             "result_member_shapes": [],
             "result_shape": null,
             "span": {
-              "end": 265,
-              "start": 265
+              "end": 257,
+              "start": 257
             },
             "structural": null,
             "unwind": null
@@ -1185,7 +1191,10 @@
             {
               "dst": null,
               "op": "destroy_value",
-              "span": null,
+              "span": {
+                "end": 257,
+                "start": 257
+              },
               "value": 19
             }
           ],
@@ -1197,8 +1206,8 @@
             },
             "op": "goto",
             "span": {
-              "end": 265,
-              "start": 265
+              "end": 257,
+              "start": 257
             }
           }
         },
@@ -1216,8 +1225,8 @@
           "term": {
             "op": "return",
             "span": {
-              "end": 265,
-              "start": 265
+              "end": 257,
+              "start": 257
             },
             "value": null
           }
@@ -1602,8 +1611,8 @@
             "result_member_shapes": [],
             "result_shape": null,
             "span": {
-              "end": 139,
-              "start": 139
+              "end": 131,
+              "start": 131
             },
             "structural": null,
             "unwind": null
@@ -1648,7 +1657,10 @@
             {
               "dst": null,
               "op": "destroy_value",
-              "span": null,
+              "span": {
+                "end": 131,
+                "start": 131
+              },
               "value": 3
             },
             {
@@ -1985,7 +1997,7 @@
       "places": []
     }
   ],
-  "hew_version": "0.11.4",
+  "hew_version": "0.12.1",
   "managed_types": [
     {
       "id": 0,
@@ -2502,7 +2514,7 @@
         }
       ],
       "id": 6,
-      "name": "Result<(), ActorError<Never, Never>>",
+      "name": "Result<(), ActorError>",
       "runtime_tags": {
         "ResultErr": 1,
         "ResultOk": 0
@@ -2570,7 +2582,7 @@
         }
       ],
       "id": 7,
-      "name": "ActorError<Never, Never>",
+      "name": "ActorError",
       "runtime_tags": {
         "ActorErrorConnectionDropped": 9,
         "ActorErrorDead": 4,

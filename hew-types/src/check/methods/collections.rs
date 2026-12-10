@@ -1239,6 +1239,21 @@ impl Checker {
             self.record_resolved_hashmap_call("remove", &key_ty, &val_ty, span);
             return Ty::option(val_ty);
         }
+        // `replace` fills the slot it has just emptied with this insert, which
+        // displaces nothing. Only `std.builtins` can name it; anywhere else a
+        // present key would release its value, so the name is unknown there.
+        if method == "insert_vacant" && self.current_module.as_deref() == Some("std.builtins") {
+            self.check_arity(args, 2, "`HashMap.insert_vacant`", span);
+            for (arg, ty) in args.iter().zip([&key_ty, &val_ty]) {
+                let (expr, sp) = arg.expr();
+                self.check_against(expr, sp, ty);
+            }
+            if !self.validate_hashmap_owned_element_types(&key_ty, &val_ty, span) {
+                return Ty::Error;
+            }
+            self.record_resolved_hashmap_call("insert_vacant", &key_ty, &val_ty, span);
+            return Ty::Unit;
+        }
         let cx = CollectionTyCx::hashmap(key_ty, val_ty);
         self.check_collection_method(
             receiver_expr,

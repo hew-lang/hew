@@ -858,7 +858,37 @@ impl<'a> Formatter<'a> {
             self.delimited_list(" { ", " }", &fields, bounds, false, true, write_field);
             return;
         };
-        self.write(" { ..");
+        let dots = self.record_base_dots(&base.1);
+        // A base written after the fields moves first, unless a comment sits
+        // just before its `..`: moving it would carry the comment past the
+        // fields, so the base keeps its written place.
+        if let Some((false, dots)) = dots {
+            if self.has_comment_before(dots) && !fields.is_empty() {
+                self.write(" { ");
+                self.comma_sep(&fields, write_field);
+                self.write(", ");
+                self.flush_inline_comments(dots);
+                self.write("..");
+                self.format_expr(base);
+                let after = self.token_at_or_after(base.1.end);
+                if matches!(self.tokens.get(after), Some((hew_lexer::Token::Comma, _))) {
+                    self.write(",");
+                }
+                self.flush_comments_before_token_after(base.1.end);
+                self.trim_trailing_spaces();
+                self.write(" }");
+                return;
+            }
+        }
+        self.write(" {");
+        // Comments between the `{` and a leading base stay before its `..`.
+        if let Some((true, dots)) = dots {
+            self.flush_inline_comments(dots);
+        }
+        if !self.output.ends_with([' ', '\n']) {
+            self.write(" ");
+        }
+        self.write("..");
         self.format_expr(base);
         // Comments written after a trailing base belong with it.
         self.flush_comments_before_token_after(base.1.end);
@@ -868,6 +898,41 @@ impl<'a> Formatter<'a> {
         }
         self.comma_sep(&fields, write_field);
         self.write(" }");
+    }
+
+    /// Whether the source wrote the field at `field` as its own token after
+    /// an integer and a `.`, which would merge into a float if printed
+    /// without a space.
+    fn integer_then_field_token(&self, field: usize) -> bool {
+        let index = self.token_at_or_after(field);
+        self.tokens.get(index).is_some_and(|(token, span)| {
+            span.start == field && matches!(token, hew_lexer::Token::Integer(_))
+        }) && index >= 2
+            && matches!(self.tokens[index - 1].0, hew_lexer::Token::Dot)
+            && matches!(self.tokens[index - 2].0, hew_lexer::Token::Integer(_))
+    }
+
+    /// Whether a comment ends between the previous token and `pos`, the
+    /// start of a token.
+    fn has_comment_before(&self, pos: usize) -> bool {
+        let index = self.token_at_or_after(pos);
+        let previous_end = index.checked_sub(1).map_or(0, |i| self.tokens[i].1.end);
+        self.comments
+            .iter()
+            .any(|c| c.span.start >= previous_end && c.span.end <= pos)
+    }
+
+    /// The offset of a record base's `..`, and whether the base is written
+    /// first in its braces (after `{`) rather than after the fields.
+    fn record_base_dots(&self, base: &Span) -> Option<(bool, usize)> {
+        let mut index = self.token_at_or_after(base.start).checked_sub(1)?;
+        while matches!(self.tokens.get(index)?.0, hew_lexer::Token::LeftParen) {
+            index = index.checked_sub(1)?;
+        }
+        let (dots, span) = self.tokens.get(index)?;
+        let (before, _) = self.tokens.get(index.checked_sub(1)?)?;
+        matches!(dots, hew_lexer::Token::DotDot)
+            .then(|| (matches!(before, hew_lexer::Token::LeftBrace), span.start))
     }
 
     fn format_qualified_assoc_path(&mut self, assoc: &QualifiedAssocPath) {
@@ -3361,7 +3426,34 @@ impl<'a> Formatter<'a> {
     }
 
     fn format_type_expr(&mut self, ty: &Spanned<TypeExpr>) {
+        if let TypeExpr::Array { element, size } = &ty.0 {
+            // The length keeps its written radix and digits: `[T; 0o17]`.
+            let length = self
+                .array_length_spelling(&ty.1)
+                .unwrap_or_else(|| size.to_string());
+            self.with_source_parens(&ty.1, |f| {
+                f.write("[");
+                f.format_type_expr(element);
+                f.write("; ");
+                f.write(&length);
+                f.write("]");
+            });
+            return;
+        }
         self.with_source_parens(&ty.1, |f| f.format_type_expr_bare(&ty.0));
+    }
+
+    /// The source spelling of the length of the array type at `span`: the
+    /// integer token just before its closing `]`.
+    fn array_length_spelling(&self, span: &Span) -> Option<String> {
+        let tokens = hew_lexer::lex(self.source.get(span.clone())?);
+        let close = tokens
+            .iter()
+            .rposition(|(t, _)| matches!(t, hew_lexer::Token::RightBracket))?;
+        match &tokens.get(close.checked_sub(1)?)?.0 {
+            hew_lexer::Token::Integer(text) => Some((*text).to_string()),
+            _ => None,
+        }
     }
 
     fn format_type_expr_bare(&mut self, ty: &TypeExpr) {
@@ -5200,6 +5292,15 @@ impl<'a> Formatter<'a> {
                     self.write(")");
                 } else {
                     self.format_try_adjacent_receiver(object);
+                    // A numeric field the source wrote as its own token, as in
+                    // `0.\n8` or `t.0.\n1`, stays apart from the digits before
+                    // it: `0.8` would lex as one float.
+                    if numeric_receiver
+                        && self.output.ends_with(|c: char| c.is_ascii_digit())
+                        && self.integer_then_field_token(field.1.start)
+                    {
+                        self.write(" ");
+                    }
                 }
                 self.flush_comments_before_token_after(object.1.end);
                 self.write(".");
@@ -5280,7 +5381,12 @@ impl<'a> Formatter<'a> {
                     self.write(op);
                 }
                 if let Some(e) = end {
+                    let at = self.output.len();
                     self.format_expr(e);
+                    // `.. .o` must not close up into `...o`, which is no operator.
+                    if self.output[at..].starts_with('.') {
+                        self.output.insert(at, ' ');
+                    }
                 }
             }
             Expr::Await(inner) => {

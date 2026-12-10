@@ -9,7 +9,8 @@ and records:
 * emitted LLVM IR size: bytes, defined functions and instructions,
 * how many IR parameter/return/call-site/metadata facts are present
   (noalias, nonnull, readonly, lifetime markers, ...),
-* run time (median of --repeats runs), and
+* run time (best and median of --repeats runs; summaries use the best,
+  which is the least noisy figure for these deterministic programs), and
 * whether both builds print the same output.
 
 The receipt is JSON. `--compare OLD.json` prints per-metric deltas against an
@@ -196,8 +197,8 @@ def collect(args: argparse.Namespace) -> dict:
 
 def ratio(entry: dict) -> float | None:
     o0, o2 = entry.get("O0", {}), entry.get("O2", {})
-    if "run_s" in o0 and "run_s" in o2 and o2["run_s"] > 0:
-        return o0["run_s"] / o2["run_s"]
+    if "run_min_s" in o0 and "run_min_s" in o2 and o2["run_min_s"] > 0:
+        return o0["run_min_s"] / o2["run_min_s"]
     return None
 
 
@@ -210,7 +211,7 @@ def line(name: str, entry: dict) -> str:
         if "error" in side:
             parts.append(f"{level}: {side['error'][:60]}")
             continue
-        run_s = side.get("run_s")
+        run_s = side.get("run_min_s")
         parts.append(
             f"{level} build {side['compile_s']:.2f}s ir {side['ir_bytes'] // 1024}K "
             f"run {run_s:.3f}s"
@@ -249,7 +250,7 @@ def summarize(receipt: dict) -> dict:
     summary["geomean_O0_over_O2_run"] = geomean([ratio(e) for e in programs])
     for level in levels:
         sides = [e[level] for e in programs]
-        summary[f"geomean_{level}_run_s"] = geomean([s.get("run_s") for s in sides])
+        summary[f"geomean_{level}_run_s"] = geomean([s.get("run_min_s") for s in sides])
         summary[f"geomean_{level}_compile_s"] = geomean([s["compile_s"] for s in sides])
         for key in ("ir_bytes", "instructions", "functions", "binary_bytes"):
             summary[f"total_{level}_{key}"] = sum(s[key] for s in sides)
@@ -306,8 +307,8 @@ def compare(old_path: str, new_path: str) -> None:
             return "n/a" if before is None or after is None else pct(before, after)
 
         cells = [
-            cell("O0", "run_s"),
-            cell("O2", "run_s"),
+            cell("O0", "run_min_s"),
+            cell("O2", "run_min_s"),
             cell("O0", "ir_bytes"),
             cell("O2", "ir_bytes"),
         ]
@@ -315,7 +316,8 @@ def compare(old_path: str, new_path: str) -> None:
         print(
             f"{name:32} "
             + " ".join(f"{c:>9}" for c in cells)
-            + f" {ra or 0:>10.2f} {rb or 0:>7.2f}"
+            + (f" {ra:>10.2f}" if ra else f" {'n/a':>10}")
+            + (f" {rb:>7.2f}" if rb else f" {'n/a':>7}")
         )
 
 

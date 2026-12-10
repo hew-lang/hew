@@ -1061,7 +1061,7 @@ machine_state_out="$("${HEW}" check --pkg-path "${PKGS}" "${DIR}/${machine_state
     echo "${machine_state_out}" >&2
     exit 1
 }
-if ! grep -q "E_PATH_MEMBER_NOT_FOUND: expected type \`hew.qmachbad.Gate\` has no variant \`Nope\`" <<<"${machine_state_out}"; then
+if ! grep -q "E_PATH_MEMBER_NOT_FOUND]: expected type \`hew.qmachbad.Gate\` has no variant \`Nope\`" <<<"${machine_state_out}"; then
     echo "FAIL ${machine_state_reject}: expected an owner-qualified no-variant diagnostic" >&2
     echo "${machine_state_out}" >&2
     exit 1

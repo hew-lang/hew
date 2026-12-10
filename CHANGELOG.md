@@ -53,6 +53,14 @@
   faster (`fib(32)` drops from about 330 ms to about 25 ms).
   WebAssembly keeps the coroutine lowering.
 
+### Fixed
+
+- A call or waiting send inside `scope within` that is still waiting when the
+  deadline passes cancels the scope, whose `handle failure` sees `.Deadline`.
+  The call's own copy of the deadline could expire first and resume the body
+  with `Err(TimedOut)`, so `.expect(...)` there panicked about once in a
+  thousand rounds instead of reaching the handler.
+
 ### Documentation
 
 - The language specification, guide and reference now match the compiler on

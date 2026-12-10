@@ -762,9 +762,14 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 "submission.waiting",
             )
             .llvm_ctx("inspect admission readiness")?;
+        let ready = self
+            .ctx
+            .append_basic_block(self.value, "submission.ready_status");
         self.builder
-            .build_conditional_branch(waiting, pending, complete)
+            .build_conditional_branch(waiting, pending, ready)
             .llvm_ctx("route admission readiness")?;
+        self.builder.position_at_end(ready);
+        self.route_call_expiry(status, frame.state, cancelled, complete)?;
         self.builder.position_at_end(pending);
         self.check_actor_wait_cycle(edge, cycle)?;
         frame.suspend(

@@ -50,7 +50,8 @@ cp "$HEW_FIXTURE/${url##*/}" "$destination"
         if compiler:
             files["bin/hew"] = b"#!/bin/sh\nexit 0\n"
         if optional:
-            files["bin/hew-lsp"] = b"#!/bin/sh\nexit 0\n"
+            files["bin/hew-live-host"] = b"#!/bin/sh\nexit 0\n"
+            files["bin/hew-live-node"] = b"#!/bin/sh\nexit 0\n"
         with tarfile.open(archive, "w:gz") as tar:
             for path, content in files.items():
                 entry = tarfile.TarInfo(f"hew-v0.10.0-linux-x86_64/{path}")
@@ -65,7 +66,7 @@ cp "$HEW_FIXTURE/${url##*/}" "$destination"
                                str(self.prefix), *args], env=self.env, text=True,
                               capture_output=True, check=False)
 
-    def test_missing_compiler_is_repaired_and_optional_tools_are_installed(self):
+    def test_missing_compiler_is_repaired_and_companion_executables_are_installed(self):
         self.archive(optional=True)
         self.prefix.mkdir()
         (self.prefix / ".hew-version").write_text("0.10.0")
@@ -73,7 +74,8 @@ cp "$HEW_FIXTURE/${url##*/}" "$destination"
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("restoring the release toolchain", result.stdout)
         self.assertTrue(os.access(self.prefix / "bin/hew", os.X_OK))
-        self.assertTrue(os.access(self.prefix / "bin/hew-lsp", os.X_OK))
+        self.assertTrue(os.access(self.prefix / "bin/hew-live-host", os.X_OK))
+        self.assertTrue(os.access(self.prefix / "bin/hew-live-node", os.X_OK))
 
     def test_healthy_same_version_does_not_download(self):
         (self.prefix / "bin").mkdir(parents=True)

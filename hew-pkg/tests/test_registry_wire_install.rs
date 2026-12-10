@@ -116,23 +116,31 @@ fn native_prebuilt_sqlite_without_cargo() {
     .unwrap();
     assert_success(&output);
     let artifact = fs::read(sqlite.join("target/sqlite.tar.zst")).unwrap();
+    let manifest_version = |package: &Path| {
+        let manifest: toml::Value =
+            toml::from_str(&fs::read_to_string(package.join("hew.toml")).unwrap()).unwrap();
+        manifest["package"]["version"].as_str().unwrap().to_string()
+    };
+    let sqlite_version = manifest_version(&sqlite);
+    let sql_version = manifest_version(&source.path().join("db/sql"));
     let package = tarball::pack(&sqlite, &[], &[]).unwrap();
     let sql = tarball::pack(&source.path().join("db/sql"), &[], &[]).unwrap();
     let server = FixtureServer::new();
     let signers = Signers::new();
     signers.serve_keys(&server);
-    for (name, packed, deps) in [
+    for (name, version, packed, deps) in [
         (
             "hew.db.sqlite",
+            &sqlite_version,
             &package,
-            json!([{ "name": "hew.db.sql", "req": "0.3.0", "features": [], "optional": false, "default_features": true }]),
+            json!([{ "name": "hew.db.sql", "req": sql_version, "features": [], "optional": false, "default_features": true }]),
         ),
-        ("hew.db.sql", &sql, json!([])),
+        ("hew.db.sql", &sql_version, &sql, json!([])),
     ] {
         let download = format!("/archives/{name}.tar.zst");
         server.reply(&download, 200, packed.data.clone());
         server.metadata(name, WireNames::Dotted, &json!({
-            "name": name, "vers": "0.3.0", "deps": deps, "features": {}, "yanked": false,
+            "name": name, "vers": version, "deps": deps, "features": {}, "yanked": false,
             "cksum": packed.checksum, "sig": signers.publisher.sign(packed.checksum.as_bytes()),
             "key_fp": signers.publisher.fingerprint(), "dl": format!("{}{download}", server.origin),
         }));
@@ -141,13 +149,13 @@ fn native_prebuilt_sqlite_without_cargo() {
         &hew_pkg::native::embedded_rustc_identity().host,
     );
     let native = format!(
-        "/api/v1/packages/hew.db.sqlite/0.3.0/native/{}/{}/{}/{}",
+        "/api/v1/packages/hew.db.sqlite/{sqlite_version}/native/{}/{}/{}/{}",
         identity.target, identity.hew, identity.rustc_release, identity.rustc_host
     );
     let checksum = tarball::checksum_bytes(&artifact);
     let signature = signers.publisher.sign(checksum.as_bytes());
     let canonical = format!(
-        "registry:native:v1:hew.db.sqlite@0.3.0:{}:{}:{}:{}:{}:{checksum}:{signature}:{PUBLISHED_AT}",
+        "registry:native:v1:hew.db.sqlite@{sqlite_version}:{}:{}:{}:{}:{}:{checksum}:{signature}:{PUBLISHED_AT}",
         identity.target, identity.hew, identity.rustc_release, identity.rustc_host, package.checksum
     );
     let native_record = json!({ "cksum": checksum, "sig": signature,
@@ -212,7 +220,7 @@ fn native_prebuilt_sqlite_without_cargo() {
             "add",
             "hew.db.sqlite",
             "--version",
-            "0.3.0",
+            sqlite_version.as_str(),
             "--registry",
             "fixture",
         ],

@@ -57,9 +57,26 @@ Old spellings and layouts quoted below are history, not current guidance.
   `E_OWN_CLOSE_RECEIVER` at the receiver. It compiled before and leaked the
   handle on that path. Pass `self` to the foreign release function on every
   path.
+- **TOML refuses a `Vec`, `HashSet` or `Option` root.** `toml.encode` and
+  `toml.decode` already refused a number, string or positional record as the
+  document root at compile time (`E_FORMAT_CANNOT_REPRESENT`), because a TOML
+  document is a table. A built-in collection other than a `string`-keyed
+  `HashMap` slipped through that check and is now refused the same way. Wrap
+  the value in a record, such as `type Settings { ports: Vec<i64>; }`.
 
 ### Behaviour changes
 
+- **Diagnostic codes are the same in every output.** `hew check --format
+  json`, the language server and the terminal header now report one code per
+  diagnostic. Where a message carried its own code, such as
+  `E_ELEMENT_NO_COPY`, JSON used to report a broader kind (`InvalidOperation`,
+  `BoundsNotSatisfied`, `Other`, `SupervisorCycle` and others) and kept the
+  code in the message text. JSON and the language server now report the
+  `E_*` code and drop it from the message, and the terminal prints it as
+  `error[E_ELEMENT_NO_COPY]` instead of `error: E_ELEMENT_NO_COPY: ...`.
+  Scripts that match on `code` should match the `E_*` code; diagnostics
+  without one keep their kind, such as `Mismatch`. `hew explain <CODE>`
+  describes each code.
 - **The package cache reads only per-registry directories.** `hew install`,
   `hew list` and `hew tree` look for cached packages only under
   `~/.hew/packages/.registries/<registry>/`. Packages cached directly under

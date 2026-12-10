@@ -1,0 +1,32 @@
+# E_OFFLOAD_SIGNATURE
+
+An `#[offload]` extern function takes or returns a value that cannot be handed
+to a background job.
+
+An `#[offload]` C function runs on a blocking pool while the calling task
+waits, and the job keeps its own copy of every argument and its result until it
+finishes, even if the caller is cancelled. Values with a single owner,
+`#[opaque]` handles and pointers cannot be copied that way.
+
+## Example
+
+```hew,compile_fail
+#[resource]
+type Conn { fd: i64; }
+
+impl Conn {
+    fn close(consume self) {}
+}
+
+extern "C" {
+    #[offload]
+    fn db_query(conn: Conn, sql: string) -> string;
+}
+
+fn main() {}
+```
+
+## How to fix
+
+Pass plain values, such as strings, numbers and bytes, and keep handles on the
+calling side.

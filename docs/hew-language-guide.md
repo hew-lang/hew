@@ -4971,6 +4971,14 @@ Prefer a `pub const` over a zero-argument wrapper function
 shorter, makes the value's constancy visible at the call site, and avoids a
 function-call indirection for something that never varies.
 
+### Looking up an error code
+
+Most errors carry a code in their header, as in `error[E_OWN_USE_AFTER_MOVE]`.
+`hew explain E_OWN_USE_AFTER_MOVE` prints that code's page in the terminal:
+what the error means, a small program that triggers it, and how to fix it.
+`hew explain` with no code lists every code. The same pages are online at
+`https://docs.hew.sh/err/<CODE>`.
+
 ### Applying diagnostic fixes
 
 Preview safe edits with `hew check --fix --dry-run main.hew`, then apply them

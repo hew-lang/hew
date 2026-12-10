@@ -15,6 +15,7 @@ fn main() {
     println!("cargo:rustc-env=HEW_LLVM_MAJOR={llvm_major}");
     println!("cargo:rerun-if-changed=../llvm-version.env");
     configure_linker_outputs();
+    embed_error_pages();
     let build = std::thread::Builder::new()
         .name("hew-presentation-renderers".into())
         .stack_size(hew_compile::COMPILER_STACK_SIZE)
@@ -37,6 +38,35 @@ fn main() {
     if let Err(error) = build.join() {
         std::panic::resume_unwind(error);
     }
+}
+
+/// Embed `docs/diagnostics/E_*.md`, the error code reference, so `hew explain`
+/// and `hew doc` show the pages that ship with this compiler.
+fn embed_error_pages() {
+    let package = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
+    let directory = package.parent().unwrap().join("docs/diagnostics");
+    println!("cargo:rerun-if-changed={}", directory.display());
+    let mut pages: Vec<(String, PathBuf)> = std::fs::read_dir(&directory)
+        .unwrap_or_else(|error| panic!("read {}: {error}", directory.display()))
+        .map(|entry| entry.expect("error page entry").path())
+        .filter_map(|path| {
+            let code = path.file_stem()?.to_str()?.to_string();
+            (code.starts_with("E_") && path.extension().is_some_and(|ext| ext == "md"))
+                .then_some((code, path))
+        })
+        .collect();
+    pages.sort();
+    let mut table = String::from("&[\n");
+    for (code, path) in &pages {
+        println!("cargo:rerun-if-changed={}", path.display());
+        table.push_str(&format!(
+            "    ({code:?}, include_str!({:?})),\n",
+            path.display().to_string()
+        ));
+    }
+    table.push_str("]\n");
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    std::fs::write(out.join("error_pages.rs"), table).unwrap();
 }
 
 fn configure_linker_outputs() {

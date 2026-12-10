@@ -36,6 +36,7 @@ REPL commands:
     name = "hew",
     version = hew_compile::VERSION,
     about,
+    after_help = "Every coded error, such as `error[E_OWN_USE_AFTER_MOVE]`, has a reference page.\nRead one with `hew explain <CODE>`, or browse them all at https://docs.hew.sh/err",
     propagate_version = true
 )]
 pub struct Cli {
@@ -63,6 +64,12 @@ pub enum Command {
     Generate(GenerateArgs),
     /// Generate documentation.
     Doc(DocArgs),
+    /// Explain an error code, such as `hew explain E_OWN_USE_AFTER_MOVE`.
+    ///
+    /// Every coded error (`error[E_...]`) has a reference page describing
+    /// its cause and fixes. Without a code, list every code. The same pages
+    /// are published at https://docs.hew.sh/err/.
+    Explain(ExplainArgs),
     /// Interactive REPL or evaluate expression.
     Eval(EvalArgs),
     /// Run tests.
@@ -771,6 +778,13 @@ pub enum DocFormat {
     Html,
     Markdown,
     Md,
+}
+
+#[derive(Debug, Args)]
+pub struct ExplainArgs {
+    /// The error code, as printed in `error[E_CODE]`; case and the `E_`
+    /// prefix are optional.
+    pub code: Option<String>,
 }
 
 #[derive(Debug, Args)]

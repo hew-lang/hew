@@ -8,6 +8,6 @@ kind = "check"
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "SupervisorSelfSupervision"
+code = "E_SUPERVISOR_SELF_SUPERVISION"
 line = 9
 column = 5

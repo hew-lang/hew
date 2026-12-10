@@ -7,6 +7,6 @@ timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "ReturnTypeMismatch"
+code = "E_LAMBDA_RETURN_TYPE_MISMATCH"
 line = 8
 column = 16

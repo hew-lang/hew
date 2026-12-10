@@ -15,6 +15,7 @@ pub(crate) trait CommandDispatcher {
     fn check(&mut self, args: &args::CheckArgs);
     fn build(&mut self, args: &args::BuildArgs);
     fn doc(&mut self, args: &args::DocArgs);
+    fn explain(&mut self, args: &args::ExplainArgs);
     fn eval(&mut self, args: &args::EvalArgs);
     fn test(&mut self, args: &args::TestArgs);
     fn bench(&mut self, args: &args::BenchArgs);
@@ -75,6 +76,10 @@ impl CommandDispatcher for MainCommandDispatcher {
 
     fn doc(&mut self, args: &args::DocArgs) {
         crate::doc::cmd_doc(args);
+    }
+
+    fn explain(&mut self, args: &args::ExplainArgs) {
+        crate::error_pages::cmd_explain(args);
     }
 
     fn eval(&mut self, args: &args::EvalArgs) {
@@ -201,6 +206,7 @@ pub(crate) fn dispatch_command(command: Option<&Command>, dispatcher: &mut impl 
         Some(Command::Build(args)) => dispatcher.build(args),
         Some(Command::Generate(args)) => dispatcher.generate(args),
         Some(Command::Doc(args)) => dispatcher.doc(args),
+        Some(Command::Explain(args)) => dispatcher.explain(args),
         Some(Command::Eval(args)) => dispatcher.eval(args),
         Some(Command::Test(args)) => dispatcher.test(args),
         Some(Command::Bench(args)) => dispatcher.bench(args),
@@ -509,6 +515,11 @@ mod tests {
 
         fn doc(&mut self, _args: &crate::args::DocArgs) {
             self.calls.push("doc".to_string());
+        }
+
+        fn explain(&mut self, args: &crate::args::ExplainArgs) {
+            self.calls
+                .push(format!("explain:{}", args.code.as_deref().unwrap_or("")));
         }
 
         fn eval(&mut self, _args: &crate::args::EvalArgs) {

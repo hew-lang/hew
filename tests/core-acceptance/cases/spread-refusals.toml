@@ -22,7 +22,7 @@ line = 32
 column = 8
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_ELEMENT_NO_COPY"
 line = 36
 column = 8
 

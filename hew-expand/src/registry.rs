@@ -489,7 +489,7 @@ impl Registry {
         }
         found.ok_or_else(|| {
             format!(
-                "unknown macro `{}`",
+                "E_UNKNOWN_MACRO: unknown macro `{}`",
                 call.path
                     .segments
                     .iter()
@@ -960,7 +960,7 @@ fn validate_template(
 /// the programmer wrote, rather than as the macro it would have named.
 fn unknown_attribute_error(error: &str) -> String {
     match error
-        .strip_prefix("unknown macro `")
+        .strip_prefix("E_UNKNOWN_MACRO: unknown macro `")
         .and_then(|rest| rest.strip_suffix('`'))
     {
         Some(name) => format!("E_UNKNOWN_ATTRIBUTE: unknown attribute `#[{name}]`"),

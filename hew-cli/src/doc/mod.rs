@@ -13,9 +13,10 @@ mod template;
 pub use extract::extract_docs;
 pub use highlight::highlight;
 pub use render::{
-    build_reference_index, page_title, render_index, render_module_with_index, render_sidebar,
+    build_reference_index, page_title, render_error_index, render_error_page, render_index,
+    render_module_with_index, render_sidebar, ERROR_REFERENCE,
 };
-pub use template::{not_found_page, wrap_page_with_sidebar};
+pub use template::{not_found_page, wrap_page_at, wrap_page_with_sidebar};
 
 fn validate_package_root_name(name: &str) -> Result<String, String> {
     if name.is_empty()
@@ -327,6 +328,12 @@ pub fn cmd_doc(args: &crate::args::DocArgs) {
                 had_errors = true;
             }
         }
+        if site_config.error_reference {
+            if let Err(error) = write_error_reference_markdown(out) {
+                eprintln!("Error writing the error code reference: {error}");
+                had_errors = true;
+            }
+        }
     } else {
         // Render HTML
         let reference_index = build_reference_index(&modules);
@@ -364,6 +371,12 @@ pub fn cmd_doc(args: &crate::args::DocArgs) {
                 had_errors = true;
             }
         }
+        if site_config.error_reference {
+            if let Err(error) = write_error_reference_html(out, &modules, &site_config) {
+                eprintln!("Error writing the error code reference: {error}");
+                had_errors = true;
+            }
+        }
     }
 
     let fmt_label = if use_markdown { "Markdown" } else { "HTML" };
@@ -381,6 +394,73 @@ pub fn cmd_doc(args: &crate::args::DocArgs) {
         let index_path = out.join("index.html");
         let _ = open_in_browser(&index_path);
     }
+}
+
+/// Directory of the error code reference inside a generated site.
+const ERROR_DIRECTORY: &str = "err";
+
+/// Write `err/index.html` and one `err/<CODE>.html` per error code.
+fn write_error_reference_html(
+    out: &std::path::Path,
+    modules: &[extract::DocModule],
+    config: &config::DocSiteConfig,
+) -> Result<(), String> {
+    let directory = out.join(ERROR_DIRECTORY);
+    std::fs::create_dir_all(&directory)
+        .map_err(|error| format!("{}: {error}", directory.display()))?;
+    let sidebar = render_sidebar(modules, config, Some(ERROR_REFERENCE));
+    let index_crumb = "<a href=\"../index.html\">Index</a>";
+    let pages: Vec<(&str, String)> = crate::error_pages::all()
+        .map(|page| (page.code, page.summary()))
+        .collect();
+    let index = wrap_page_at(
+        config,
+        "Error codes",
+        &render_error_index(&pages),
+        Some(&format!(
+            "{index_crumb}<a href=\"./index.html\" aria-current=\"page\">Error codes</a>"
+        )),
+        &sidebar,
+        "../",
+    );
+    write_file(&directory.join("index.html"), &index)?;
+    for page in crate::error_pages::all() {
+        let breadcrumb = format!(
+            "{index_crumb}<a href=\"./index.html\">Error codes</a><a href=\"{0}.html\" aria-current=\"page\">{0}</a>",
+            page.code
+        );
+        let html = wrap_page_at(
+            config,
+            page.code,
+            &render_error_page(page.code, page.body()),
+            Some(&breadcrumb),
+            &sidebar,
+            "../",
+        );
+        write_file(&directory.join(format!("{}.html", page.code)), &html)?;
+    }
+    Ok(())
+}
+
+/// Write `err/README.md` and one `err/<CODE>.md` per error code.
+fn write_error_reference_markdown(out: &std::path::Path) -> Result<(), String> {
+    let directory = out.join(ERROR_DIRECTORY);
+    std::fs::create_dir_all(&directory)
+        .map_err(|error| format!("{}: {error}", directory.display()))?;
+    let mut index = String::from("# Error codes\n\n| Code | Meaning |\n| --- | --- |\n");
+    for page in crate::error_pages::all() {
+        index.push_str(&format!(
+            "| [`{0}`]({0}.md) | {1} |\n",
+            page.code,
+            page.summary().replace('|', "\\|")
+        ));
+        write_file(&directory.join(format!("{}.md", page.code)), page.source)?;
+    }
+    write_file(&directory.join("README.md"), &index)
+}
+
+fn write_file(path: &std::path::Path, contents: &str) -> Result<(), String> {
+    std::fs::write(path, contents).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 #[cfg(target_os = "windows")]

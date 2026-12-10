@@ -534,11 +534,11 @@ fn receiver_vec_move_is_descriptor_owned_and_read_copy_surfaces_reject() {
 
     // Indexing and reference iteration borrow the affine endpoint; get and
     // slicing still require a structural copy operation.
-    for (name, body) in [
-        ("receiver_get", CHANNEL_RECEIVER_GET_BODY),
-        ("receiver_slice", CHANNEL_RECEIVER_SLICE_BODY),
+    for (name, body, code) in [
+        ("receiver_get", CHANNEL_RECEIVER_GET_BODY, "E_ELEMENT_NO_COPY"),
+        ("receiver_slice", CHANNEL_RECEIVER_SLICE_BODY, "InvalidOperation"),
     ] {
-        compile_rejected(name, body, "InvalidOperation");
+        compile_rejected(name, body, code);
     }
 }
 

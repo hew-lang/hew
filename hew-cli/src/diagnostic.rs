@@ -390,40 +390,6 @@ pub fn render_warning(
     );
 }
 
-/// Whether `word` has the shape of a stable diagnostic code, `E_` followed
-/// by upper-case letters, digits and underscores.
-fn is_diagnostic_code(word: &str) -> bool {
-    word.strip_prefix("E_").is_some_and(|rest| {
-        !rest.is_empty()
-            && rest
-                .bytes()
-                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
-    })
-}
-
-/// Split a stable code out of a message that spells it inline, either as a
-/// leading `E_CODE: ` (after any channel prefix) or a trailing ` [E_CODE]`,
-/// so every coded diagnostic reads `error[E_CODE]: message`.
-fn split_inline_code(message: &str) -> Option<(&str, String)> {
-    if let Some(body) = message.strip_suffix(']') {
-        if let Some((text, code)) = body.rsplit_once(" [") {
-            if is_diagnostic_code(code) {
-                return Some((code, text.to_string()));
-            }
-        }
-    }
-    let channel_prefix = [
-        hew_types::error::DiagChannel::Limitation.prefix(),
-        hew_types::error::DiagChannel::Internal.prefix(),
-    ]
-    .into_iter()
-    .find(|prefix| message.starts_with(prefix))
-    .unwrap_or("");
-    let rest = &message[channel_prefix.len()..];
-    let (code, text) = rest.split_once(": ")?;
-    is_diagnostic_code(code).then(|| (code, format!("{channel_prefix}{text}")))
-}
-
 fn render_presentation(
     source: &str,
     filename: &str,
@@ -434,7 +400,7 @@ fn render_presentation(
     suggestions: &[String],
 ) {
     let coded;
-    let (message, level) = match split_inline_code(message) {
+    let (message, level) = match hew_types::error::split_inline_code(message) {
         Some((code, text)) if matches!(level, "error" | "warning") => {
             coded = (text, format!("{level}[{code}]"));
             (coded.0.as_str(), coded.1.as_str())
@@ -574,21 +540,39 @@ fn type_diagnostic_source<'a>(
 pub fn render_parse_diagnostics(source: &str, filename: &str, errors: &[hew_parser::ParseError]) {
     let _lines = LineIndexScope::new();
     for err in limit_diagnostics(errors, |err| err.severity == hew_parser::Severity::Error) {
-        let hints: Vec<String> = err.hint.iter().cloned().collect();
-        match err.severity {
-            hew_parser::Severity::Warning => {
-                render_warning(source, filename, &err.span, &err.message, &[], &hints);
-            }
-            hew_parser::Severity::Error => {
-                render_diagnostic(source, filename, &err.span, &err.message, &[], &hints);
-            }
-        }
+        render_parse_diagnostic(Some((source, filename)), err);
     }
+}
+
+/// Render one parser diagnostic, against its source when that is known.
+pub(crate) fn render_parse_diagnostic(
+    source_context: Option<(&str, &str)>,
+    error: &hew_parser::ParseError,
+) {
+    let level = match error.severity {
+        hew_parser::Severity::Warning => "warning",
+        hew_parser::Severity::Error => "error",
+    };
+    let (level, message) = coded_level(level, error.kind.as_kind_str(), &error.message);
+    let Some((source, filename)) = source_context else {
+        emit_plain_diagnostic_line(&format!("{level}: {message}"));
+        return;
+    };
+    let hints: Vec<String> = error.hint.iter().cloned().collect();
+    render_presentation(source, filename, &error.span, &message, &level, &[], &hints);
 }
 
 /// Format a diagnostic message with its channel lead-in prefix (`""` for
 /// `User`, `"compiler limitation: "` for `Limitation`,
 /// `"internal compiler error: "` for `Internal`).
+/// The header level (`error[E_CODE]` or plain `error`) and message for a
+/// diagnostic of `kind`, through [`hew_types::error::reported_code`].
+fn coded_level(level: &str, kind: &str, message: &str) -> (String, String) {
+    let (code, message) = hew_types::error::reported_code(kind, message);
+    let level = code.map_or_else(|| level.to_string(), |code| format!("{level}[{code}]"));
+    (level, message)
+}
+
 pub(crate) fn format_channel_message(
     channel: hew_types::error::DiagChannel,
     message: &str,
@@ -616,24 +600,26 @@ fn render_type_diagnostic_on_channel(
     error: &hew_types::TypeError,
     notes: &[DiagnosticNote<'_>],
 ) {
+    let level = match error.severity {
+        hew_types::error::Severity::Warning => "warning",
+        hew_types::error::Severity::Error => "error",
+    };
     let message = format_channel_message(channel, &error.message);
+    let (level, message) = coded_level(level, error.kind.as_kind_str(), &message);
     let Some((source, filename)) = source_context else {
-        let level = match error.severity {
-            hew_types::error::Severity::Warning => "warning",
-            hew_types::error::Severity::Error => "error",
-        };
         emit_plain_diagnostic_line(&format!("{level}: {message}"));
         return;
     };
     let help = hew_types::error::help_lines(&error.suggestions);
-    match error.severity {
-        hew_types::error::Severity::Warning => {
-            render_warning(source, filename, &error.span, &message, notes, &help);
-        }
-        hew_types::error::Severity::Error => {
-            render_diagnostic(source, filename, &error.span, &message, notes, &help);
-        }
-    }
+    render_presentation(
+        source,
+        filename,
+        &error.span,
+        &message,
+        &level,
+        notes,
+        &help,
+    );
 }
 
 /// Render type-check diagnostics using the shared CLI diagnostic layout.
@@ -744,6 +730,8 @@ pub(crate) fn render_hir_diagnostic(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use hew_types::error::split_inline_code;
 
     #[test]
     fn inline_codes_move_into_the_header() {

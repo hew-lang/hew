@@ -57,13 +57,21 @@ impl Checker {
         let ty = self.normalize_for_use(&self.subst.resolve(ty).materialize_literal_defaults());
         let concrete = ResolvedTy::from_ty(&ty).ok()?;
         self.data_error(&concrete, false)
-            .map(|error| Self::not_data_message(&format!("`{}`", ty.user_facing()), &error))
+            .map(|error| Self::not_data_reason(&format!("`{}`", ty.user_facing()), &error))
     }
 
-    /// The `E_NOT_SERIALIZABLE` explanation for `owner` reaching `error`.
+    /// The `E_NOT_SERIALIZABLE` message for `owner` reaching `error`.
     pub(super) fn not_data_message(owner: &str, error: &NotData) -> String {
         format!(
-            "E_NOT_SERIALIZABLE: {owner} reaches `{}`{}, {}",
+            "E_NOT_SERIALIZABLE: {}",
+            Self::not_data_reason(owner, error)
+        )
+    }
+
+    /// Why `owner` is not data: the value it reaches and where.
+    fn not_data_reason(owner: &str, error: &NotData) -> String {
+        format!(
+            "{owner} reaches `{}`{}, {}",
             error.ty.user_facing(),
             if error.path.is_empty() {
                 String::new()

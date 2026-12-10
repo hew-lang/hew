@@ -312,7 +312,7 @@ impl Checker {
                                 TypeErrorKind::InvalidSend,
                                 span,
                                 format!(
-                                    "cannot capture `{}` in spawned actor: type is not Send (E_DUPLEX_NON_SEND)",
+                                    "E_DUPLEX_NON_SEND: cannot capture `{}` in a spawned actor: the type is not Send",
                                     capture.user_facing()
                                 ),
                             );
@@ -339,9 +339,8 @@ impl Checker {
                     self.report_error(
                         TypeErrorKind::InvalidOperation,
                         span,
-                        "actor lambda body returns an actor handle — actor handles cannot \
-                         escape the actor boundary via a return value (E_LAMBDA_SELF_ESCAPE); \
-                         use an actor with no return type instead"
+                        "E_LAMBDA_SELF_ESCAPE: a lambda actor cannot return an actor handle; \
+                         declare the lambda actor with no reply type"
                             .to_string(),
                     );
                 }
@@ -384,8 +383,8 @@ impl Checker {
                                     TypeErrorKind::ReturnTypeMismatch,
                                     span,
                                     format!(
-                                        "ask-shaped actor body returns `{}` but the declared reply \
-                                         type is `{}` (E_LAMBDA_RETURN_TYPE_MISMATCH)",
+                                        "E_LAMBDA_RETURN_TYPE_MISMATCH: lambda actor body returns \
+                                         `{}` but its declared reply type is `{}`",
                                         resolved_body.user_facing(),
                                         resolved.user_facing()
                                     ),
@@ -401,7 +400,7 @@ impl Checker {
                                 TypeErrorKind::InvalidSend,
                                 span,
                                 format!(
-                                    "ask-shaped actor reply type `{}` is not Send (E_DUPLEX_NON_SEND)",
+                                    "E_DUPLEX_NON_SEND: lambda actor reply type `{}` is not Send",
                                     resolved.user_facing()
                                 ),
                             );
@@ -419,7 +418,7 @@ impl Checker {
                         TypeErrorKind::InvalidSend,
                         span,
                         format!(
-                            "lambda actor message type `{}` is not Send (E_DUPLEX_NON_SEND)",
+                            "E_DUPLEX_NON_SEND: lambda actor message type `{}` is not Send",
                             msg_ty.user_facing()
                         ),
                     );

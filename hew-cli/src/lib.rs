@@ -32,6 +32,7 @@ mod depfile;
 mod diagnostic;
 mod diagnostic_json;
 mod doc;
+mod error_pages;
 mod eval;
 mod explain_cow;
 mod fixes;

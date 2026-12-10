@@ -2543,9 +2543,10 @@ impl Parser<'_> {
             } else {
                 Some(Box::new(self.parse_expr()?))
             };
+            // The range ends at its last token; the `]` belongs to the index.
+            let range_span = dotdot_span.start..self.last_token_end;
             self.expect(&Token::RightBracket)?;
             let end_pos = self.last_token_end;
-            let range_span = dotdot_span.start..end_pos;
             let range_expr = (
                 Expr::Range {
                     start: None,
@@ -2589,9 +2590,9 @@ impl Parser<'_> {
                 // so nested expressions (`xs[a..b+1]`) work.
                 Some(Box::new(self.parse_expr()?))
             };
+            let range_span = range_start_pos..self.last_token_end;
             self.expect(&Token::RightBracket)?;
             let end_pos = self.last_token_end;
-            let range_span = range_start_pos..end_pos;
             let range_expr = (
                 Expr::Range {
                     start: Some(Box::new(first)),

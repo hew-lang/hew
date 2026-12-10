@@ -125,6 +125,23 @@ jobs:
         with:
           python-version: "3.12"
 
+      # A squash merge keeps every commit message, and takes the pull request
+      # title as its header when there is more than one commit, so both land in
+      # main's history. COMMIT_STYLE.md governs them.
+      - name: Commit messages follow COMMIT_STYLE.md
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          commits="$RUNNER_TEMP/pr-commits.json"
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/commits?per_page=100" >"$commits"
+          status=0
+          python scripts/check-commit-msg.py --title "$PR_TITLE" || status=1
+          python scripts/check-commit-msg.py --pr-commits "$commits" || status=1
+          exit "$status"
+
       - name: Install ShellCheck
         uses: taiki-e/install-action@7a79fe8c3a13344501c80d99cae481c1c9085912 # v2.81.10
         with:

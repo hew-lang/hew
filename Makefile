@@ -29,7 +29,7 @@
 # ============================================================================
 
 .PHONY: all build bootstrap install-hooks help shell-script-lint test-install-version-resolution actionlint hew hew-debug hew-native shared-host-debug observe-functional-test observe-protocol-generate observe-protocol-check mqtt-broker-e2e libhew-link-race-test runtime stdlib wasm-runtime wasm wasm-capability wasm-capability-check playground-manifest playground-manifest-check sandbox-fixtures sandbox-fixtures-check sandbox-fixtures-record sandbox-vm-deps sandbox-vm-test sandbox-parity playground-check playground-wasi-check preflight ci-local-linux release licenses licenses-check dependency-policy release-checks baselines baselines-check
-.PHONY: test test-strict ratchet-accounting ratchet-accounting-nextest test-ratchet-accounting-runner macos-leak-oracle test-leak-oracle-selftest test-cabi test-compiler-pipeline test-pkg-import test-package-install test-runtime-unit test-hew-ratchet test-o2-differential o2-differential-selftest test-release-lib-link asan tsan miri lint lint-rust structural-lint structural-lint-bootstrap-install test-ast-grep-contract stdlib-errno-gate hew-fmt-check hew-fmt-fidelity test-migrate-corpus test-build-harness core-acceptance
+.PHONY: test test-strict ratchet-accounting ratchet-accounting-nextest test-ratchet-accounting-runner test-cabi test-compiler-pipeline test-pkg-import test-package-install test-runtime-unit test-hew-ratchet test-o2-differential o2-differential-selftest test-release-lib-link asan tsan miri lint lint-rust structural-lint structural-lint-bootstrap-install test-ast-grep-contract stdlib-errno-gate hew-fmt-check hew-fmt-fidelity test-migrate-corpus test-build-harness core-acceptance
 .PHONY: test-packaged-sdk
 .PHONY: stdlib-user-build-clean
 .PHONY: clean install uninstall test-cabi-surface cabi-surface cabi-surface-check
@@ -988,7 +988,7 @@ ci-shard-1: observe-functional-test test-cabi \
 	test-migrate-corpus o2-differential-selftest
 
 ci-shard-2: libhew-link-race-test test \
-	test-leak-oracle-selftest \
+	test-actor-leak-counterfactual \
 	compile-determinism-verify compile-determinism-selftest \
 	stdlib-user-build-clean stdlib-errno-gate \
 	test-extern-bytes test-host-client
@@ -1355,27 +1355,12 @@ ratchet-accounting-nextest: ## Check: nextest expected-failure accounting
 test-ratchet-accounting-runner: ## Test: accounting runner executes all families after failures
 	TMPDIR="$${TMPDIR:-/tmp}" scripts/tests/test_ratchet_accounting_runner.sh
 
-# Canonical local macOS memory authority. This is deliberately named as a local
-# authority, not a CI `test-*` gate: hosted macOS processes cannot grant
-# leaks(1) the task port it needs. The runner rejects a non-Darwin host,
-# a missing leaks(1), an empty/shrunken inventory, any unexpected selected
-# binary, and the absence of ffi_link_e2e's real allocator slope probe. It runs
-# ignored tests too, so a newly ignored memory verdict cannot disappear behind
-# a green nextest summary.
-macos-leak-oracle: test-leak-oracle-selftest hew-native ## Test: ratcheted leaks(1) and poisoned-allocator corpus (macOS)
-	$(TEST_RUN_ENV) scripts/macos-leak-oracle.sh
-
-# Platform-independent teeth for the leak harness and the runner's inventory
-# contract. The Rust counterfactuals inject missing/declined/malformed/timed-out
-# inspector commands and incomplete work witnesses; the shell counterfactuals
-# prove empty/shrunken inventories and a missing ffi authority are red.
-.PHONY: test-leak-oracle-scripts
-test-leak-oracle-scripts: hew-native
-	scripts/tests/test_macos_leak_oracle_runner.sh
+# Actor-box balance counterfactual: the runtime's shutdown sweep must report a
+# deliberately skipped free. The leak oracles themselves run in the workspace
+# nextest suite (leaks(1) and the poisoned allocator on macOS).
+.PHONY: test-actor-leak-counterfactual
+test-actor-leak-counterfactual: hew-native ## Test: actor leak-balance check fails on a deliberately leaked actor
 	HEW_BIN="$(DEBUG_HEW)" scripts/tests/test_actor_leak_oracle_counterfactual.sh
-
-test-leak-oracle-selftest: hew-native test-leak-oracle-scripts ## Test: fail-closed leak runner and harness counterfactuals
-	$(TEST_RUN_ENV) cargo nextest run --profile ci -p hew-cli --test leak_harness_fail_closed
 
 # The C-ABI crate, run on its own.
 #

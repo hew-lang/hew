@@ -2188,10 +2188,3 @@ node-protocol: $(XTASK_PREREQ) ## Generate: checked internal node control bindin
 LINT_GATES += node-protocol-check
 node-protocol-check: $(XTASK_PREREQ) ## Check: internal node control bindings match checked Hew plans
 	$(XTASK) node-protocol --check
-
-# Timing experiments are opt-in: wall-clock performance is host dependent.
-.PHONY: profile-timers
-profile-timers: ## Measure: compare exact and millisecond timer policies on Linux
-	cargo run --release --locked --manifest-path tools/timer-profile/Cargo.toml -- kernel
-	cargo run --release --locked --manifest-path tools/timer-profile/Cargo.toml -- throughput
-	cargo run --release --locked --manifest-path tools/timer-profile/Cargo.toml -- latency

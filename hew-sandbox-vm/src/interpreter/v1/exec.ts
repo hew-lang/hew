@@ -566,8 +566,9 @@ interface Activation {
   rcOwner: RcOwner | null;
   context: FrameContext;
   fn: FunctionV1;
-  /// The receiver a linear type's consuming method finishes: released
-  /// inside the method, it releases its members instead of being abandoned.
+  /// The receiver a linear type's consuming method finishes. Released by
+  /// this frame, directly or inside a tuple, it releases its members instead
+  /// of being abandoned. Passed on, it is an ordinary linear value.
   finishedReceiver?: object;
   block: BlockV1;
   opIndex: number;
@@ -1105,7 +1106,6 @@ class ExecutorV1 {
       fn.finishes_receiver && args[0] && !this.closingResources.has(args[0])
         ? args[0]
         : undefined;
-    if (finishedReceiver) this.closingResources.add(finishedReceiver);
     const executionContext = mandatoryClose
       ? {
           ...parentContext,
@@ -1783,6 +1783,13 @@ class ExecutorV1 {
     }
   }
 
+  /// A consuming method that passes its receiver on, alone or inside another
+  /// value, no longer protects it: a later release abandons it.
+  private passOn(act: Activation, value: VmValue): void {
+    if (act.finishedReceiver && holds(value, act.finishedReceiver))
+      act.finishedReceiver = undefined;
+  }
+
   /// Bind a call or suspension operand according to the decision the boundary
   /// owns: a copy or snapshot deep-clones, a move transfers and invalidates,
   /// and a borrow passes the live value.
@@ -1812,6 +1819,7 @@ class ExecutorV1 {
         if (type != null)
           act.managedInputs.push(this.retainRoots([{ value, type }], budget));
         this.invalidate(act, operand.value);
+        this.passOn(act, value);
         return value;
       default:
         return value;
@@ -1979,6 +1987,8 @@ class ExecutorV1 {
           fields: op.fields.map((id) => this.stored(act, id)),
         });
         op.fields.forEach((id) => this.invalidate(act, id));
+        // A tuple keeps the receiver in this frame; a record does not.
+        if (op.shape !== null) this.passOn(act, this.read(act, op.dst));
         return;
       case "aggregate.project_copy":
         this.define(
@@ -2005,6 +2015,7 @@ class ExecutorV1 {
           items: op.elements.map((id) => this.stored(act, id)),
         });
         op.elements.forEach((id) => this.invalidate(act, id));
+        this.passOn(act, this.read(act, op.dst));
         return;
       case "array.repeat": {
         const seed = this.stored(act, op.value);
@@ -2017,6 +2028,7 @@ class ExecutorV1 {
           ),
         });
         this.invalidate(act, op.value);
+        this.passOn(act, this.read(act, op.dst));
         return;
       }
 
@@ -2029,6 +2041,7 @@ class ExecutorV1 {
           payload: op.fields.map((id) => this.stored(act, id)),
         });
         op.fields.forEach((id) => this.invalidate(act, id));
+        this.passOn(act, this.read(act, op.dst));
         return;
       case "variant.is":
         this.define(act, op.dst, {
@@ -2116,6 +2129,7 @@ class ExecutorV1 {
           },
         });
         op.fields.forEach((id) => this.invalidate(act, id));
+        this.passOn(act, this.read(act, op.dst));
         return;
       }
       case "callable.coerce": {
@@ -2147,6 +2161,7 @@ class ExecutorV1 {
           value: this.stored(act, op.value),
         });
         this.invalidate(act, op.value);
+        this.passOn(act, this.read(act, op.dst));
         return;
 
       // The registration reserves the free places the body reaches; the drain
@@ -3954,9 +3969,6 @@ class ExecutorV1 {
   }
 
   private returnFrom(act: Activation, value: VmValue): void {
-    // A returned receiver is an ordinary linear value again.
-    if (act.finishedReceiver)
-      this.closingResources.delete(act.finishedReceiver);
     if (
       this.finishConsumedCallable(act, value, () => this.returnFrom(act, value))
     )
@@ -4056,6 +4068,7 @@ class ExecutorV1 {
         return cloneValue(wrapped);
       case "move":
         this.invalidate(act, operand.value);
+        this.passOn(act, wrapped);
         return wrapped;
       default:
         return wrapped;
@@ -5532,7 +5545,10 @@ class ExecutorV1 {
             );
             if (resource?.kind === "record") {
               if (this.consumedResources.has(value)) break;
-              if (!this.closingResources.has(value)) {
+              if (
+                !this.closingResources.has(value) &&
+                value !== retainedBy?.finishedReceiver
+              ) {
                 this.invokeFrame(
                   actor,
                   resource.close,
@@ -10463,6 +10479,25 @@ function readRef(ref: Ref): VmValue {
 }
 
 // ── value helpers ───────────────────────────────────────────────────────────
+
+/** Whether `value` is `target` or holds it in its aggregate contents. */
+function holds(value: VmValue, target: object): boolean {
+  if (value === target) return true;
+  switch (value.kind) {
+    case "record":
+      return value.fields.some((field) => holds(field, target));
+    case "enum":
+      return value.payload.some((field) => holds(field, target));
+    case "vector":
+      return value.items.some((item) => holds(item, target));
+    case "closure":
+      return holds(value.environment, target);
+    case "dyn":
+      return holds(value.value, target);
+    default:
+      return false;
+  }
+}
 
 function fieldsOf(value: VmValue): VmValue[] {
   if (value.kind !== "record") {

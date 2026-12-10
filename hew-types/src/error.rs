@@ -1079,8 +1079,8 @@ pub enum TypeErrorKind {
     ResourceMissingClose,
     /// A `#[resource]` type's inherent `close` method returns a non-unit type.
     ResourceCloseMustReturnUnit,
-    /// A generic `#[opaque]` type carries `#[resource]` or `#[linear]`, which
-    /// has no per-instance release ABI.
+    /// A generic `#[opaque]` type carries `#[resource]`, which has no
+    /// per-instance release ABI.
     ResourceGenericUnsupported,
     /// A `#[linear]` type marks no inherent method `#[on(abandon)]`.
     LinearMissingAbandon,
@@ -1998,7 +1998,7 @@ impl TypeErrorKind {
                 "`#[resource]` type's inherent `close` method declares a non-unit return type."
             }
             Self::ResourceGenericUnsupported => {
-                "Generic `#[opaque]` type declares `#[resource]` or `#[linear]` without a per-instance release ABI."
+                "Generic `#[opaque]` type declares `#[resource]` without a per-instance release ABI."
             }
             Self::LinearMissingAbandon => {
                 "`#[linear]` type marks no inherent method `#[on(abandon)]`."

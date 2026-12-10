@@ -1,0 +1,11 @@
+[[case]]
+id = "linear-abandon-receiver-passed-on"
+intent = "A consuming method that passes its receiver on, to a function, into a vector or into a vector literal, hands over an ordinary linear value: a later fault runs its abandonment action."
+source = "cases/linear-abandon-receiver-passed-on.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "finalizing 1\nrollback 1\nhand-off trapped\nparked 1\nrollback 2\npark trapped\nlisted 1\nrollback 3\nlist trapped\n"
+exit = 1

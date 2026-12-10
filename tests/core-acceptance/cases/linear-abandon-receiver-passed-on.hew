@@ -1,0 +1,75 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn finalize(consume txn: Txn) {
+    println(f"finalizing {txn.id}");
+    panic("finalize failed");
+}
+
+impl Txn {
+    fn hand_off(consume self) {
+        finalize(self);
+    }
+
+    fn park(consume self) {
+        var parked: Vec<Txn> = Vec.new();
+        parked.push(self);
+        println(f"parked {parked.len()}");
+        panic("park failed");
+    }
+
+    fn list(consume self) {
+        let listed = [self];
+        println(f"listed {listed.len()}");
+        panic("list failed");
+        abandon(listed);
+    }
+}
+
+actor Worker {
+    receive fn hand_off() -> i64 {
+        Txn { id: 1 }.hand_off();
+        0
+    }
+
+    receive fn park() -> i64 {
+        Txn { id: 2 }.park();
+        0
+    }
+
+    receive fn list() -> i64 {
+        Txn { id: 3 }.list();
+        0
+    }
+}
+
+fn main() {
+    let worker = spawn Worker;
+    match worker.hand_off() {
+        .Ok(_) => println("handed off"),
+        .Err(_) => println("hand-off trapped"),
+    }
+    let other = spawn Worker;
+    match other.park() {
+        .Ok(_) => println("parked"),
+        .Err(_) => println("park trapped"),
+    }
+    let third = spawn Worker;
+    match third.list() {
+        .Ok(_) => println("listed"),
+        .Err(_) => println("list trapped"),
+    }
+}

@@ -208,7 +208,7 @@ a limitation from a program's own `exit(3)` runs `hew check` first.
 | `E_RESOURCE_CLOSE_MUST_CONSUME`       | User       | `#[resource]` or `#[opaque]` `close` method must take `consume self`.                                                  |
 | `E_RESOURCE_MISSING_CLOSE`            | User       | `#[resource]` type has no inherent `close` method.                                                                     |
 | `E_RESOURCE_CLOSE_MUST_RETURN_UNIT`   | User       | `#[resource]` type's inherent `close` method declares a non-unit return type.                                          |
-| `E_RESOURCE_GENERIC_UNSUPPORTED`      | User       | Generic `#[opaque]` type declares `#[resource]` or `#[linear]` without a per-instance release ABI.                     |
+| `E_RESOURCE_GENERIC_UNSUPPORTED`      | User       | Generic `#[opaque]` type declares `#[resource]` without a per-instance release ABI.                                    |
 | `E_LINEAR_MISSING_ABANDON`            | User       | `#[linear]` type marks no inherent method `#[on(abandon)]`.                                                            |
 | `E_LINEAR_DUPLICATE_ABANDON`          | User       | `#[linear]` type marks more than one method `#[on(abandon)]`.                                                          |
 | `E_ABANDON_SIGNATURE`                 | User       | `#[on(abandon)]` method is not `fn name(consume self)` with no other parameters and a unit return.                     |

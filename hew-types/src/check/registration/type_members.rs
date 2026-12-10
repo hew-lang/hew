@@ -684,12 +684,7 @@ impl Checker {
             .type_defs
             .get(&nominal)
             .is_some_and(|td| !td.type_params.is_empty());
-        if !is_interceptor
-            && (is_resource || is_linear)
-            && is_opaque
-            && !is_service_export
-            && has_type_params
-        {
+        if is_resource && is_opaque && !is_service_export && has_type_params {
             let mut error = TypeError::new(
                 TypeErrorKind::ResourceGenericUnsupported,
                 decl_span.clone(),

@@ -193,7 +193,7 @@ jobs:
           targets: wasm32-unknown-unknown
           cache-shared-key: playground-wasm
 
-      - name: Install wasm-pack v0.13.1 and Binaryen 117
+      - name: Install wasm-pack and Binaryen
         uses: ./.github/actions/setup-wasm-pack
 
       - name: Set up Node.js for browser execution

@@ -907,6 +907,14 @@ llvm-version-check: ## Check: verify the LLVM pin and its llvm-sys restatements 
 
 LINT_GATES += llvm-version-check
 
+# tools/toolchain.env pins the tools outside Cargo and LLVM that
+# scripts/dev-setup.sh installs; workflows that restate a version must agree.
+.PHONY: toolchain-pins-check
+toolchain-pins-check: ## Check: verify workflow tool versions match tools/toolchain.env
+	$(PYTHON) scripts/check-toolchain-pins.py
+
+LINT_GATES += toolchain-pins-check
+
 # Install hew-sandbox-vm's npm dependencies, skipping the install when
 # node_modules already matches package-lock.json (hash-stamped). Split out
 # from sandbox-parity as its own reusable prerequisite.

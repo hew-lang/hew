@@ -40,8 +40,10 @@ node_modules/
 /.cache
 .claude/
 
-# AI assistant configs (machine-specific)
-CLAUDE.md
+# AI assistant configs (machine-specific). The root CLAUDE.md and AGENTS.md
+# are shared and tracked.
+/**/CLAUDE.md
+!/CLAUDE.md
 .claude.local.md
 .github/copilot-instructions.md
 
@@ -77,7 +79,6 @@ examples/**/*.key.hew-state
 .[Cc]odex/
 .env
 .env.*
-/AGENTS.md
 scripts/.hew-suite-expected-failures.generated.txt
 
 # Local benchmark output

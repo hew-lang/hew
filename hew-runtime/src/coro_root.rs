@@ -199,12 +199,17 @@ unsafe fn drive_root(
     // cancel at its suspensions and safepoints.
     // SAFETY: as above.
     let main = unsafe { crate::program_end::MainRoot::enter(token, readiness) };
-    // SAFETY: caller supplies the generated adapter and correctly typed slots.
-    let mut frame = unsafe { start(arguments, result_out, fault_out, state) };
+    // The root body runs on a pooled stack, as scheduler turns do.
+    let mut frame = crate::fiber::on_pooled_stack(|| {
+        // SAFETY: caller supplies the generated adapter and correctly typed slots.
+        unsafe { start(arguments, result_out, fault_out, state) }
+    });
     let mut ready = false;
     loop {
-        // SAFETY: this driver owns the frame/state and consumes one wake per poll.
-        let polled = unsafe { poll_root(&mut frame, state, ready) };
+        let polled = crate::fiber::on_pooled_stack(|| {
+            // SAFETY: this driver owns the frame/state and consumes one wake per poll.
+            unsafe { poll_root(&mut frame, state, ready) }
+        });
         // Each poll returns with no Hew frame live on the process thread.
         crate::stack_limit::rearm();
         if let Some(status) = polled {

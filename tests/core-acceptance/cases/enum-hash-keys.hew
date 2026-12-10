@@ -1,0 +1,271 @@
+// Enums are Hash and Eq structurally, so an enum, Option or Result is a
+// HashMap key or a HashSet element like any record. A hash mixes the tag
+// first, then the active variant's payload fields in order.
+
+enum Color {
+    Red;
+    Green;
+    Blue;
+}
+
+enum Shape {
+    Circle(f64);
+    Rect { w: i64; h: i64; }
+    Label(string);
+    Origin;
+}
+
+enum Pair<T> {
+    One(T);
+    Two(T, T);
+}
+
+// More variants than a new table has slots, so inserting all of them grows it.
+enum Letter {
+    A;
+    B;
+    C;
+    D;
+    E;
+    F;
+    G;
+    H;
+    I;
+    J;
+    K;
+    L;
+    M;
+    N;
+    O;
+    P;
+    Q;
+    R;
+    S;
+    T;
+}
+
+// A user Hash agrees with a user Eq that ignores case.
+enum Tag {
+    Named(string);
+    Anonymous;
+}
+
+impl Hash for Tag {
+    fn hash(self) -> i64 {
+        match self {
+            .Named(name) => name.to_lower().len(),
+            .Anonymous => 0,
+        }
+    }
+}
+
+impl Eq for Tag {
+    fn eq(self, other: Tag) -> bool {
+        match (self, other) {
+            (.Named(a), .Named(b)) => a.to_lower() == b.to_lower(),
+            (.Anonymous, .Anonymous) => true,
+            _ => false,
+        }
+    }
+}
+
+// Recursive through a Vec, so its Hash and the Vec's call each other.
+enum Json {
+    Null;
+    Num(i64);
+    Arr(Vec<Json>);
+}
+
+type Pixel {
+    color: Color;
+    at: (i64, i64);
+}
+
+fn count(value: Option<i64>) -> i64 {
+    match value {
+        .Some(n) => n,
+        .None => 0,
+    }
+}
+
+fn found(value: Option<string>) -> string {
+    match value {
+        .Some(text) => text,
+        .None => "missing",
+    }
+}
+
+fn bump<K: Hash + Eq>(counts: HashMap<K, i64>, key: K) -> HashMap<K, i64> {
+    var result = counts;
+    let seen = match result.get(key) {
+        .Some(n) => n,
+        .None => 0,
+    };
+    result.insert(key, seen + 1);
+    result
+}
+
+fn fieldless() {
+    var counts: HashMap<Color, i64> = HashMap.new();
+    for color in [Color.Red, Color.Blue, Color.Red, Color.Green, Color.Red] {
+        counts = bump(counts, color);
+    }
+    let red = count(counts.get(Color.Red));
+    let green = count(counts.get(Color.Green));
+    let blue = count(counts.get(Color.Blue));
+    println(f"colors {counts.len()} {red} {green} {blue}");
+    counts.remove(Color.Green);
+    println(f"removed {counts.len()} {counts.contains_key(Color.Green)} {counts.contains_key(Color.Blue)}");
+    var letters: HashSet<Letter> = HashSet.new();
+    for letter in [
+        Letter.A,
+        Letter.B,
+        Letter.C,
+        Letter.D,
+        Letter.E,
+        Letter.F,
+        Letter.G,
+        Letter.H,
+        Letter.I,
+        Letter.J,
+        Letter.K,
+        Letter.L,
+        Letter.M,
+        Letter.N,
+        Letter.O,
+        Letter.P,
+        Letter.Q,
+        Letter.R,
+        Letter.S,
+        Letter.T,
+        Letter.A,
+    ] {
+        letters.insert(letter);
+    }
+    println(f"letters {letters.len()} {letters.contains(Letter.A)} {letters.contains(Letter.T)}");
+    letters.remove(Letter.K);
+    println(f"letters {letters.len()} {letters.contains(Letter.K)} {letters.contains(Letter.L)}");
+}
+
+fn payloads() {
+    var areas: HashMap<Shape, string> = HashMap.new();
+    areas.insert(Shape.Circle(1.5), "small circle");
+    areas.insert(Shape.Circle(2.5), "large circle");
+    areas.insert(Shape.Rect { w: 2, h: 3 }, "tall");
+    areas.insert(Shape.Rect { w: 3, h: 2 }, "wide");
+    areas.insert(Shape.Label("north"), "label");
+    areas.insert(Shape.Origin, "origin");
+    areas.insert(Shape.Circle(1.5), "first circle");
+    println(f"shapes {areas.len()}");
+    println(found(areas.get(Shape.Circle(1.5))));
+    println(found(areas.get(Shape.Rect { w: 3, h: 2 })));
+    println(found(areas.get(Shape.Label("north"))));
+    println(found(areas.get(Shape.Label("south"))));
+    println(found(areas.get(Shape.Origin)));
+    println(found(areas.get(Shape.Circle(3.5))));
+    var pairs: HashSet<Pair<string>> = HashSet.new();
+    pairs.insert(Pair.One("a"));
+    pairs.insert(Pair.Two("a", "b"));
+    pairs.insert(Pair.Two("b", "a"));
+    pairs.insert(Pair.Two("a", "b"));
+    let swapped = pairs.contains(Pair.Two("b", "a"));
+    let lone_b = pairs.contains(Pair.One("b"));
+    println(f"pairs {pairs.len()} {swapped} {lone_b}");
+}
+
+fn builtin_enums() {
+    var nicknames: HashMap<Option<string>, i64> = HashMap.new();
+    nicknames.insert(.Some("ada"), 1);
+    nicknames.insert(.None, 2);
+    nicknames.insert(.Some("grace"), 3);
+    nicknames.insert(.None, 4);
+    let none = count(nicknames.get(.None));
+    let ada = count(nicknames.get(.Some("ada")));
+    let alan = nicknames.contains_key(.Some("alan"));
+    println(f"options {nicknames.len()} {none} {ada} {alan}");
+    var outcomes: HashSet<Result<i64, string>> = HashSet.new();
+    outcomes.insert(.Ok(1));
+    outcomes.insert(.Err("1"));
+    outcomes.insert(.Ok(1));
+    outcomes.insert(.Err("timeout"));
+    let error_one = outcomes.contains(.Err("1"));
+    println(f"results {outcomes.len()} {outcomes.contains(.Ok(1))} {error_one} {outcomes.contains(.Ok(2))}");
+}
+
+fn nested() {
+    var pixels: HashSet<Pixel> = HashSet.new();
+    pixels.insert(Pixel { color: Color.Red, at: (0, 0) });
+    pixels.insert(Pixel { color: Color.Blue, at: (0, 0) });
+    pixels.insert(Pixel { color: Color.Red, at: (0, 0) });
+    println(f"pixels {pixels.len()}");
+    var palette: HashMap<(Color, Option<Color>), i64> = HashMap.new();
+    palette.insert((Color.Red, .None), 1);
+    palette.insert((Color.Red, .Some(Color.Blue)), 2);
+    palette.insert((Color.Red, .Some(Color.Blue)), 3);
+    let mixed = count(palette.get((Color.Red, .Some(Color.Blue))));
+    println(f"palette {palette.len()} {mixed}");
+    var strips: HashSet<Vec<Color>> = HashSet.new();
+    strips.insert([Color.Red, Color.Green]);
+    strips.insert([Color.Green, Color.Red]);
+    strips.insert([Color.Red, Color.Green]);
+    println(f"strips {strips.len()}");
+    var documents: HashSet<Json> = HashSet.new();
+    documents.insert(Json.Arr([Json.Num(1), Json.Arr([Json.Null])]));
+    documents.insert(Json.Arr([Json.Num(1), Json.Arr([])]));
+    documents.insert(Json.Arr([Json.Num(1), Json.Arr([Json.Null])]));
+    documents.insert(Json.Null);
+    let deep = Json.Arr([Json.Num(1), Json.Arr([Json.Null])]);
+    println(f"documents {documents.len()} {documents.contains(deep)} {documents.contains(Json.Num(1))}");
+}
+
+fn user_hash() {
+    var tags: HashSet<Tag> = HashSet.new();
+    tags.insert(Tag.Named("Urgent"));
+    tags.insert(Tag.Named("URGENT"));
+    tags.insert(Tag.Anonymous);
+    tags.insert(Tag.Named("later"));
+    let urgent = tags.contains(Tag.Named("urgent"));
+    println(f"tags {tags.len()} {urgent}");
+}
+
+// Slot order follows the hash that native and the sandbox share, so these
+// lines fail if the two backends ever hash an enum differently.
+fn shared_order() {
+    var colors: HashSet<Color> = HashSet.new();
+    colors.insert(Color.Blue);
+    colors.insert(Color.Red);
+    colors.insert(Color.Green);
+    var names = "";
+    for color in colors {
+        names = names + match color {
+            .Red => "red ",
+            .Green => "green ",
+            .Blue => "blue ",
+        };
+    }
+    println(names.trim());
+    var shapes: HashSet<Shape> = HashSet.new();
+    shapes.insert(Shape.Label("x"));
+    shapes.insert(Shape.Rect { w: 1, h: 2 });
+    shapes.insert(Shape.Origin);
+    shapes.insert(Shape.Circle(0.5));
+    var kinds = "";
+    for shape in shapes {
+        kinds = kinds + match shape {
+            .Circle(_) => "circle ",
+            .Rect { w, h } => "rect ",
+            .Label(_) => "label ",
+            .Origin => "origin ",
+        };
+    }
+    println(kinds.trim());
+}
+
+fn main() {
+    fieldless();
+    payloads();
+    builtin_enums();
+    nested();
+    user_hash();
+    shared_order();
+}

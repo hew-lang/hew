@@ -10,13 +10,22 @@
   compiled when unused, and otherwise failed with a mismatch such as
   ``expected `Vec<i64>`, found `Vec<i64>` `` or an internal compiler error.
 
+### Added
+
+- Enums, `Option` and `Result` are `Hash` when every payload is, so they can
+  be `HashMap` keys and `HashSet` elements, alone or inside records, tuples
+  and `Vec`s. A hash mixes the variant's tag, then its payload fields; an
+  `impl Hash` on an enum now replaces the derived hash. A fieldless enum's
+  hash and equality compile to a tag read with no payload dispatch, and its
+  variants never share a home slot in a table with at least as many slots.
+  Native code and the sandbox compute the same hashes.
+
 ### Documentation
 
 - The language specification, guide and reference now match the compiler on
   message payloads (closures, generators and lambda actor handles are local
   payloads when their captures are `Send`; `#[opaque]` handles never are),
-  enum hashing (enums are not `Hash` in edition 2026), `HashSet` element
-  types, field reads through `Rc`, and the keyword tables. Six diagnostic
+  `HashSet` element types, field reads through `Rc`, and the keyword tables. Six diagnostic
   codes the specification named but no compiler emits are gone, and
   `make spec-tables-check` keeps the keyword tables and every cited code
   in step with the compiler.

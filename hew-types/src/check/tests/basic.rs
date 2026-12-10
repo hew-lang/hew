@@ -856,11 +856,9 @@ fn same(a: Packet, b: Packet) -> bool {
 #[test]
 fn record_with_non_hashable_field_is_not_hashable() {
     let output = check_source(
-        r"enum Tag { Named(string); }
-
-type Sample {
+        r"type Sample {
     data: bytes;
-    tags: Vec<Tag>;
+    tags: HashMap<string, i64>;
 }
 
 fn same(a: Sample, b: Sample) -> bool {

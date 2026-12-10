@@ -286,8 +286,14 @@ fn value_capabilities_refuse_unsupported_and_abstract_receivers() {
         assert!(service.require(&ty).unwrap().hash);
     }
     let choice = root_type(&service, "Choice", vec![]);
-    assert_eq!(service.capability_plan(&choice, Hash).unwrap(), None);
-    assert!(!service.require(&choice).unwrap().hash);
+    assert_eq!(
+        service
+            .capability_plan(&choice, Hash)
+            .unwrap()
+            .map(|selection| selection.plan().clone()),
+        Some(Derived)
+    );
+    assert!(service.require(&choice).unwrap().hash);
     let mut foreign_defs = service.defs().clone();
     let foreign = foreign_defs.mint_nominal_for_test("elsewhere.Vec");
     for capability in [Hash, Eq] {
@@ -601,19 +607,12 @@ fn main() -> i64 {
                 .map(|selection| selection.plan().clone()),
             Some(Derived)
         );
-        let expected_hash = if matches!(container, ResolvedTy::Tuple(_))
-            || container.is_builtin(BuiltinType::Vec)
-        {
-            Some(Derived)
-        } else {
-            None
-        };
         assert_eq!(
             service
                 .capability_plan(&container, Hash)
                 .unwrap()
                 .map(|selection| selection.plan().clone()),
-            expected_hash
+            Some(Derived)
         );
     }
 }
@@ -700,8 +699,9 @@ fn main() -> i64 {
 }
 
 #[test]
-fn a_user_hash_method_does_not_admit_enum_keys() {
+fn enums_derive_or_select_hash_unless_indirect() {
     use hew_types::ValueCapability::Hash;
+    use hew_types::ValueMethodPlan::{Derived, User};
     let mut service = facts(
         r"enum Choice {
     Empty;
@@ -713,14 +713,52 @@ impl Hash for Choice {
     }
 }
 
+enum Shape {
+    Point;
+    Circle(f64);
+    Named(Option<string>);
+}
+
+enum Holder {
+    Callback(fn() -> i64);
+}
+
+indirect enum Tree {
+    Leaf;
+    Node(Tree, Tree);
+}
+
+impl Hash for Tree {
+    fn hash(self) -> i64 {
+        1
+    }
+}
+
 fn main() -> i64 {
     0
 }
 ",
     );
-    let ty = root_type(&service, "Choice", vec![]);
-    assert_eq!(service.capability_plan(&ty, Hash).unwrap(), None);
-    assert!(!service.require(&ty).unwrap().hash);
+    let plan = |service: &mut TypeFactService, name: &str| {
+        let ty = root_type(service, name, vec![]);
+        service
+            .capability_plan(&ty, Hash)
+            .unwrap()
+            .map(|selection| selection.plan().clone())
+    };
+    assert!(matches!(plan(&mut service, "Choice"), Some(User { .. })));
+    assert_eq!(plan(&mut service, "Shape"), Some(Derived));
+    assert_eq!(plan(&mut service, "Holder"), None);
+    assert_eq!(plan(&mut service, "Tree"), None);
+    for (name, hash) in [
+        ("Choice", true),
+        ("Shape", true),
+        ("Holder", false),
+        ("Tree", false),
+    ] {
+        let ty = root_type(&service, name, vec![]);
+        assert_eq!(service.require(&ty).unwrap().hash, hash, "{name}");
+    }
 }
 
 #[test]

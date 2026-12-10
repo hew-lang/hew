@@ -1,0 +1,43 @@
+[[case]]
+id = "spec-enum-hash"
+intent = "Enums and Option are Hash structurally and key HashSet and HashMap, while an enum with a payload that is not Hash, and a recursive (indirect) enum, are refused as keys (HEW-SPEC-2026 §3.6)."
+source = "cases/spec-enum-hash.hew"
+suites = ["acceptance"]
+kind = "check"
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "warning"
+code = "UnusedVariable"
+line = 26
+column = 9
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "BoundsNotSatisfied"
+line = 26
+column = 18
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "BoundsNotSatisfied"
+line = 26
+column = 36
+
+[[case.expected.diagnostics]]
+severity = "warning"
+code = "UnusedVariable"
+line = 27
+column = 9
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "BoundsNotSatisfied"
+line = 27
+column = 16
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "BoundsNotSatisfied"
+line = 27
+column = 32

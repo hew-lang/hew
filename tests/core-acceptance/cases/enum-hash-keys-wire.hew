@@ -1,0 +1,36 @@
+// Maps and sets keyed by an enum or an Option round-trip through the wire
+// codecs, which rebuild them with the enum's own Hash and Eq.
+import std.encoding.cbor;
+import std.encoding.json;
+
+#[wire]
+enum Mode {
+    Fast @1;
+    Slow @2;
+}
+
+#[wire]
+type Registry {
+    modes: HashMap<Mode, i64> @1;
+    picked: HashSet<Option<string>> @2;
+}
+
+fn main() {
+    var modes: HashMap<Mode, i64> = HashMap.new();
+    modes.insert(Mode.Fast, 1);
+    modes.insert(Mode.Slow, 2);
+    var picked: HashSet<Option<string>> = HashSet.new();
+    picked.insert(.Some("a"));
+    picked.insert(.None);
+    let registry = Registry { modes: modes, picked: picked };
+    let back = cbor.decode<Registry>(cbor.encode(registry)).expect("decode");
+    println(f"{back.modes.len()} {back.picked.len()}");
+    let fast = match back.modes.get(Mode.Fast) {
+        .Some(n) => n,
+        .None => 0,
+    };
+    println(fast);
+    let text = json.encode(back);
+    let again = json.decode<Registry>(text).expect("json");
+    println(f"{again.modes.len()} {again.picked.len()} {again.picked.contains(.None)}");
+}

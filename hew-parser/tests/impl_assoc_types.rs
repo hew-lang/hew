@@ -51,3 +51,18 @@ impl Iterator for Counter {
     assert_eq!(impl_decl.type_aliases.len(), 1);
     assert_eq!(impl_decl.type_aliases[0].name, Ident::new("Item"));
 }
+
+#[test]
+fn type_arguments_come_before_associated_type_bindings() {
+    let parsed = hew_parser::parse("actor L: A<T = U, S> {}");
+    assert!(
+        parsed
+            .errors
+            .iter()
+            .any(|e| e.message == "type argument after an associated type binding"),
+        "errors: {:?}",
+        parsed.errors
+    );
+    let parsed = hew_parser::parse("actor L: A<S, T = U> {}");
+    assert!(parsed.errors.is_empty(), "errors: {:?}", parsed.errors);
+}

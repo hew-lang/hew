@@ -3699,7 +3699,10 @@ The bound participates in method resolution within the generic body and is
 checked against the actual associated type at each call. It remains attached
 to the declaring type parameter across imports and specialization. Equality
 bindings such as `I: Iterator<Item = T>` compose with projection bounds: in
-that case `where I.Item: Display` requires `T: Display`.
+that case `where I.Item: Display` requires `T: Display`. In a bound's argument
+list the type arguments come first and the `Name = Type` bindings after them:
+`Convert<Text, Output = i64>` is accepted and `Convert<Output = i64, Text>` is
+an error.
 
 #### 3.8.4 Associated Types in Traits
 

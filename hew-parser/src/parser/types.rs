@@ -689,7 +689,15 @@ impl Parser<'_> {
                 let ty = self.parse_type_with_context(context)?;
                 assoc_type_bindings.push(AssocTypeBinding { name, ty });
             } else {
-                type_args.push(self.parse_type_with_context(context)?);
+                let arg = self.parse_type_with_context(context)?;
+                if !assoc_type_bindings.is_empty() {
+                    self.error_at_with_hint(
+                        "type argument after an associated type binding".to_string(),
+                        arg.1.clone(),
+                        "write the type arguments first, then the `Name = Type` bindings",
+                    );
+                }
+                type_args.push(arg);
             }
 
             if !self.eat(&Token::Comma) {

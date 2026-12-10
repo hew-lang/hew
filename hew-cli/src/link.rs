@@ -633,6 +633,14 @@ fn shrink_elf_dwarf(compiler: &NativeCompiler, binary: &str) -> DwarfShrink {
     }
 }
 
+/// LLVM majors to probe for versioned tools, newest first: the release this
+/// compiler was built against (`llvm-version.env`) down to the oldest a
+/// distribution package can still serve.
+fn llvm_majors_newest_first() -> impl Iterator<Item = u32> {
+    let major: u32 = env!("HEW_LLVM_MAJOR").parse().expect("LLVM major version");
+    (17..=major).rev()
+}
+
 /// The LLVM tools a DWARF rewrite needs, found once per process.
 struct DwarfRewriteTools {
     dwarfutil: String,
@@ -647,10 +655,12 @@ fn dwarf_rewrite_tools() -> Option<&'static DwarfRewriteTools> {
             // Prefer the matching version, then the toolchain on PATH. Older
             // distribution packages remain usable when the line probe passes.
             let first = |tool: &str| {
-                let major: u32 = env!("HEW_LLVM_MAJOR").parse().expect("LLVM major version");
-                std::iter::once(format!("{tool}-{major}"))
+                let mut majors = llvm_majors_newest_first();
+                let newest = majors.next().map(|major| format!("{tool}-{major}"));
+                newest
+                    .into_iter()
                     .chain(std::iter::once(tool.to_owned()))
-                    .chain((17..major).rev().map(|version| format!("{tool}-{version}")))
+                    .chain(majors.map(|major| format!("{tool}-{major}")))
                     .find(|name| has_tool(name))
             };
             Some(DwarfRewriteTools {
@@ -2147,16 +2157,18 @@ where
     let mut tried = Vec::new();
 
     // Try bare `wasm-ld` first, then versioned variants
-    for name in &["wasm-ld", "wasm-ld-21", "wasm-ld-19"] {
+    let names = std::iter::once("wasm-ld".to_owned())
+        .chain(llvm_majors_newest_first().map(|major| format!("wasm-ld-{major}")));
+    for name in names {
         tried.push(format!("PATH: {name}"));
-        if has_tool(name) {
-            return Ok((*name).to_string());
+        if has_tool(&name) {
+            return Ok(name);
         }
     }
 
     // Try LLVM installation directories (Linux apt.llvm.org)
-    for version in &["22", "21", "19", "18", "17"] {
-        let path = format!("/usr/lib/llvm-{version}/bin/wasm-ld");
+    for major in llvm_majors_newest_first() {
+        let path = format!("/usr/lib/llvm-{major}/bin/wasm-ld");
         tried.push(path.clone());
         if path_exists(&path) {
             return Ok(path);
@@ -2164,8 +2176,8 @@ where
     }
 
     // Try FreeBSD pkg paths
-    for version in &["22", "21", "20", "19"] {
-        let path = format!("/usr/local/llvm{version}/bin/wasm-ld");
+    for major in llvm_majors_newest_first() {
+        let path = format!("/usr/local/llvm{major}/bin/wasm-ld");
         tried.push(path.clone());
         if path_exists(&path) {
             return Ok(path);
@@ -2174,10 +2186,12 @@ where
 
     // Try Homebrew paths. Both the `lld` and `llvm` formulae ship `wasm-ld`
     // and both are keg-only, so neither reaches `PATH` on a default install.
+    let formulae: Vec<String> = ["lld".to_owned(), "llvm".to_owned()]
+        .into_iter()
+        .chain(llvm_majors_newest_first().map(|major| format!("llvm@{major}")))
+        .collect();
     for prefix in &["/opt/homebrew/opt", "/usr/local/opt"] {
-        for formula in &[
-            "lld", "llvm", "llvm@23", "llvm@22", "llvm@21", "llvm@20", "llvm@19",
-        ] {
+        for formula in &formulae {
             let path = format!("{prefix}/{formula}/bin/wasm-ld");
             tried.push(path.clone());
             if path_exists(&path) {
@@ -3422,12 +3436,26 @@ mod tests {
         assert!(message.contains("WASM linker probe failed"));
         assert!(message.contains("usable WASM linker"));
         assert!(message.contains("PATH: wasm-ld"));
-        assert!(message.contains("/usr/lib/llvm-22/bin/wasm-ld"));
+        let major = env!("HEW_LLVM_MAJOR");
+        assert!(message.contains(&format!("PATH: wasm-ld-{major}")));
+        assert!(message.contains(&format!("/usr/lib/llvm-{major}/bin/wasm-ld")));
+        assert!(message.contains(&format!("/usr/local/llvm{major}/bin/wasm-ld")));
+        assert!(message.contains(&format!("/opt/homebrew/opt/llvm@{major}/bin/wasm-ld")));
+    }
+
+    #[test]
+    fn wasm_linker_probe_prefers_the_build_llvm_over_older_installs() {
+        let major: u32 = env!("HEW_LLVM_MAJOR").parse().unwrap();
+        let newest = format!("/usr/lib/llvm-{major}/bin/wasm-ld");
+        let older = format!("/usr/lib/llvm-{}/bin/wasm-ld", major - 1);
+        let linker = find_wasm_ld_with(|_| false, |path| path == newest || path == older)
+            .expect("apt LLVM directory lookup succeeds");
+        assert_eq!(linker, newest);
     }
 
     #[test]
     fn wasm_linker_probe_success_still_prefers_path_lookup() {
-        let linker = find_wasm_ld_with(|name| name == "wasm-ld-21", |_| false)
+        let linker = find_wasm_ld_with(|name| name == "wasm-ld-21", |_| true)
             .expect("versioned PATH lookup succeeds");
         assert_eq!(linker, "wasm-ld-21");
     }

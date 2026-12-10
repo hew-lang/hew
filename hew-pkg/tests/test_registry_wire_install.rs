@@ -157,8 +157,23 @@ fn native_prebuilt_sqlite_without_cargo() {
     server.json(&native, &native_record);
     server.reply("/native.tar.zst", 200, artifact.clone());
     let tools = tempfile::tempdir().unwrap();
+    let llvm_major = include_str!("../../llvm-version.env")
+        .lines()
+        .find_map(|line| line.strip_prefix("LLVM_MAJOR="))
+        .expect("LLVM major version in llvm-version.env");
+    let versioned_clang = format!("clang-{llvm_major}");
     for name in [
-        "clang", "clang-22", "cc", "gcc", "nm", "llvm-nm", "ar", "as", "ld", "ld.lld", "lld",
+        "clang",
+        &versioned_clang,
+        "cc",
+        "gcc",
+        "nm",
+        "llvm-nm",
+        "ar",
+        "as",
+        "ld",
+        "ld.lld",
+        "lld",
     ] {
         if let Some(path) = std::env::split_paths(&std::env::var_os("PATH").unwrap())
             .map(|dir| dir.join(name))

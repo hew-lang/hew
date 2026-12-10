@@ -1620,6 +1620,26 @@ unsafe fn coro_done(handle: *mut c_void) -> bool {
     unsafe { (*prefix).resume.is_none() }
 }
 
+/// The crash-cleanup scopes of a turn that parks.
+pub(crate) struct ParkedCleanupScopes(Vec<*mut CrashCleanupRegistry>);
+
+/// Take this thread's dispatch crash-cleanup scopes, for a turn about to park.
+pub(crate) fn take_cleanup_scopes_for_park() -> ParkedCleanupScopes {
+    ParkedCleanupScopes(
+        DISPATCH_CRASH_CLEANUP_SCOPES.with(|scopes| std::mem::take(&mut *scopes.borrow_mut())),
+    )
+}
+
+/// Give a resumed turn back the crash-cleanup scopes it parked with.
+pub(crate) fn restore_cleanup_scopes_after_park(parked: ParkedCleanupScopes) {
+    DISPATCH_CRASH_CLEANUP_SCOPES.with(|scopes| *scopes.borrow_mut() = parked.0);
+}
+
+/// Whether a detached crash-cleanup registry is running finalizers here.
+pub(crate) fn crash_cleanup_draining() -> bool {
+    CRASH_CLEANUP_DRAIN_DEPTH.with(Cell::get) != 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

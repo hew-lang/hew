@@ -133,12 +133,13 @@ pub fn current_partition_policy() -> PartitionPolicy {
 /// policy through `set_partition_policy` stores it in the per-dispatch
 /// [`HewExecutionContext::partition_policy`] slot as a repr-stable integer tag
 /// — never a heap pointer, so no allocation or drop obligation is attached to
-/// the hot dispatch path. Returns `false` (fail-closed) when no execution
-/// context is installed; the policy cannot be configured outside a dispatch.
+/// the hot dispatch path. Returns `false` (fail-closed) when no actor
+/// dispatch is running: with no execution context, or in a root invocation
+/// such as `main` or a test body, whose context no send or link consults.
 #[must_use]
 pub fn set_current_partition_policy(policy: PartitionPolicy) -> bool {
     let ctx = current_context();
-    if ctx.is_null() {
+    if ctx.is_null() || crate::coro_root::current_context_is_process_root() {
         return false;
     }
     // SAFETY: `current_context` returned non-null, so it is a live canonical
@@ -756,6 +757,27 @@ const _: () = {
     assert!(std::mem::align_of::<HewExecutionContext>() == 8);
 };
 
+/// The dispatch state of a turn that parks, which the thread hands to the
+/// next turn it runs clear (see [`crate::turn_poll`]).
+pub(crate) struct ParkedDispatch {
+    context: *mut HewExecutionContext,
+    swaps: Vec<ReplyChannelSwap>,
+}
+
+/// Take this thread's dispatch state for a turn about to park.
+pub(crate) fn take_for_park() -> ParkedDispatch {
+    ParkedDispatch {
+        context: set_current_context(ptr::null_mut()),
+        swaps: REPLY_CHANNEL_SWAP_STACK.with(|stack| std::mem::take(&mut *stack.borrow_mut())),
+    }
+}
+
+/// Give a resumed turn back the dispatch state it parked with.
+pub(crate) fn restore_after_park(parked: ParkedDispatch) {
+    let _ = set_current_context(parked.context);
+    REPLY_CHANNEL_SWAP_STACK.with(|stack| *stack.borrow_mut() = parked.swaps);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1136,6 +1158,21 @@ mod tests {
         assert!(!hew_set_partition_policy(
             PartitionPolicy::Quarantine as i64
         ));
+    }
+
+    /// A root invocation (`main`, a test body) has an execution context but is
+    /// not an actor dispatch, so the setter refuses there too.
+    #[test]
+    fn hew_set_partition_policy_fails_closed_in_a_root_invocation() {
+        let _runtime_guard = crate::runtime_test_guard();
+        let _context_guard = ContextResetGuard::new();
+
+        crate::coro_root::as_process_root_for_test(|| {
+            assert!(!current_context().is_null());
+            assert!(!hew_set_partition_policy(
+                PartitionPolicy::Quarantine as i64
+            ));
+        });
     }
 
     /// SEC-1 regression: a scoped reply-channel swap must transfer BOTH the

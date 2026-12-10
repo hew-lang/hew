@@ -13,9 +13,10 @@
 
 use std::path::Path;
 
-/// The runtime's per-thread stack limit, read by generated code
-/// (`hew_cabi::STACK_LIMIT_SYMBOL`).
-const STACK_LIMIT: &str = "hew_stack_limit";
+/// The runtime's C-defined thread-locals that generated code reads: the stack
+/// limit (`hew_cabi::STACK_LIMIT_SYMBOL`) and the poll state
+/// (`hew_cabi::POLL_SYMBOL`).
+const THREAD_SLOTS: [&str; 2] = ["hew_stack_limit", "hew_poll"];
 
 fn main() {
     let version = std::env::var("CARGO_PKG_VERSION").expect("Cargo supplies the package version");
@@ -28,16 +29,22 @@ fn main() {
             let soname = format!("libhew.so.{version}");
             println!("cargo:rustc-link-arg-cdylib=-Wl,-soname,{soname}");
             // Rust exports only its own items, but generated code also reads
-            // the runtime's C-defined thread-local stack limit. LLD and mold
+            // the runtime's C-defined thread-locals. LLD and mold
             // merge this anonymous version script with rustc's; GNU ld refuses
             // a second anonymous script, so Linux links with Rust's own LLD.
             if target_os == "linux" {
                 use_rust_lld();
             }
             let script = out.join("exports.map");
-            std::fs::write(&script, format!("{{\n  global: {STACK_LIMIT};\n}};\n"))
+            let globals: String = THREAD_SLOTS
+                .iter()
+                .map(|slot| format!(" {slot};"))
+                .collect();
+            std::fs::write(&script, format!("{{\n  global:{globals}\n}};\n"))
                 .expect("write the runtime's extra export list");
-            println!("cargo:rustc-link-arg-cdylib=-Wl,--undefined={STACK_LIMIT}");
+            for slot in THREAD_SLOTS {
+                println!("cargo:rustc-link-arg-cdylib=-Wl,--undefined={slot}");
+            }
             println!(
                 "cargo:rustc-link-arg-cdylib=-Wl,--version-script={}",
                 script.display()
@@ -47,9 +54,11 @@ fn main() {
         "macos" => {
             let name = format!("libhew.{version}.dylib");
             println!("cargo:rustc-link-arg-cdylib=-Wl,-install_name,@rpath/{name}");
-            // Export the runtime's C-defined stack limit beside rustc's list.
-            println!("cargo:rustc-link-arg-cdylib=-Wl,-u,_{STACK_LIMIT}");
-            println!("cargo:rustc-link-arg-cdylib=-Wl,-exported_symbol,_{STACK_LIMIT}");
+            // Export the runtime's C-defined thread-locals beside rustc's list.
+            for slot in THREAD_SLOTS {
+                println!("cargo:rustc-link-arg-cdylib=-Wl,-u,_{slot}");
+                println!("cargo:rustc-link-arg-cdylib=-Wl,-exported_symbol,_{slot}");
+            }
             // Mach-O records numeric versions only; a pre-release keeps its
             // release number (0.12.0-rc1 -> 0.12.0). Each release is its own
             // install name, so the compatibility version is the release itself.

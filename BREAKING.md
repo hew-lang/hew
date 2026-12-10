@@ -87,6 +87,11 @@ Old spellings and layouts quoted below are history, not current guidance.
   names the current spelling, and `hew check --fix` applies the punctuation
   fixes. Rewrite older sources by hand using the entries below for the release
   they came from.
+- **`set_partition_policy` is refused outside an actor handler.** In `main`,
+  a test body or a function they call, it now fails with
+  `PartitionPolicyError.NoActorDispatch` whether or not that code awaits. Before, a
+  `main` that awaited could set a policy that no send or link ever read.
+  Call it from the actor handler whose sends and links it should govern.
 
 ## Hew 0.12.0
 

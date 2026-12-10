@@ -1,0 +1,515 @@
+//! Polls in ordinary functions on native targets, and parking a turn there.
+//!
+//! A loop or a recursive call in an ordinary (non-resumable) function counts
+//! a per-thread budget down ([`hew_cabi::HewPoll`]) and calls
+//! [`hew_stackful_poll`] when it runs out. The poll observes cancellation of
+//! the innermost resumable invocation, and when other work is waiting it
+//! parks the turn: the worker switches off the turn's pooled stack with every
+//! frame kept, runs other work, and later resumes the turn on the same
+//! thread.
+//!
+//! A turn parks only where nothing but generated code and the scheduler's
+//! own turn machinery lies on its stack, and only outside the runtime's
+//! thread-bound critical sections. A poll anywhere else, such as in a
+//! callback the runtime runs, refreshes the budget and observes cancellation
+//! but does not park. The thread-local state that belongs to the turn rather
+//! than the thread goes with it: [`TurnLocals`] takes it at the park and puts
+//! it back at the resume.
+
+use std::cell::Cell;
+
+use hew_cabi::HewPoll;
+
+use crate::coro_state::HewCoroState;
+
+#[cfg(not(target_arch = "wasm32"))]
+unsafe extern "C" {
+    fn hew_poll_slots() -> *mut HewPoll;
+}
+
+/// This thread's poll state.
+#[cfg(not(target_arch = "wasm32"))]
+fn slots() -> *mut HewPoll {
+    // SAFETY: the C accessor returns the calling thread's live slot.
+    unsafe { hew_poll_slots() }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn slots() -> *mut HewPoll {
+    thread_local! {
+        static SLOTS: std::cell::UnsafeCell<HewPoll> = const {
+            std::cell::UnsafeCell::new(HewPoll { budget: 0, suppressed: 0, state: std::ptr::null_mut() })
+        };
+    }
+    SLOTS.with(std::cell::UnsafeCell::get)
+}
+
+thread_local! {
+    /// Turns this thread has parked and not yet resumed. A poll parks only
+    /// when other work is waiting, and these are waiting.
+    static PARKED_HERE: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Record that this thread now holds one more, or one fewer, parked turn.
+pub(crate) fn note_parked(delta: isize) {
+    PARKED_HERE.with(|count| count.set(count.get().saturating_add_signed(delta)));
+}
+
+/// The innermost resumable invocation running on this thread, which the
+/// ordinary code it calls belongs to, or null.
+pub(crate) fn published_invocation() -> *mut HewCoroState {
+    // SAFETY: this thread's own slot.
+    unsafe { (*slots()).state.cast() }
+}
+
+/// Make `state` the invocation this thread's ordinary code belongs to,
+/// returning the one it replaces.
+pub(crate) fn publish_invocation(state: *mut HewCoroState) -> *mut HewCoroState {
+    // SAFETY: this thread's own slot.
+    unsafe { std::mem::replace(&mut (*slots()).state, state.cast()).cast() }
+}
+
+/// Clear the poll state a turn left behind, between turns.
+pub(crate) fn settle() {
+    // SAFETY: this thread's own slot; no generated frame is live.
+    unsafe {
+        let slots = &mut *slots();
+        slots.suppressed = 0;
+        slots.state = std::ptr::null_mut();
+    }
+}
+
+/// The thread-local state of a turn, carried across a park.
+struct TurnLocals {
+    poll: HewPoll,
+    dispatch: crate::execution_context::ParkedDispatch,
+    root: *mut crate::execution_context::HewExecutionContext,
+    owner: crate::lifetime::live_actors::ActorIncarnation,
+    polling_task: (usize, usize),
+    cleanup_scopes: crate::cont::ParkedCleanupScopes,
+    last_error: Option<std::ffi::CString>,
+    ask_error: i32,
+    stream_error: (crate::stream_error::LastStreamError, i64),
+    parse_errors: std::collections::HashMap<
+        crate::parse_error_slot::ErrorSlotKind,
+        crate::parse_error_slot::ErrorSlotValue,
+    >,
+    spans: Vec<Span>,
+}
+
+impl TurnLocals {
+    /// Take the turn's state, leaving the thread as it is between turns.
+    fn take() -> Self {
+        // SAFETY: this thread's own slot.
+        let poll = unsafe {
+            let slots = &mut *slots();
+            std::mem::replace(
+                slots,
+                HewPoll {
+                    budget: slots.budget,
+                    suppressed: 0,
+                    state: std::ptr::null_mut(),
+                },
+            )
+        };
+        Self {
+            poll,
+            dispatch: crate::execution_context::take_for_park(),
+            root: crate::coro_root::take_root_for_park(),
+            owner: crate::fault::take_owner_for_park(),
+            polling_task: crate::task_scope::checked::executor::take_polling_task_for_park(),
+            cleanup_scopes: crate::cont::take_cleanup_scopes_for_park(),
+            last_error: crate::take_last_error_for_park(),
+            ask_error: crate::actor::take_ask_error_for_park(),
+            stream_error: crate::stream_error::take_for_park(),
+            parse_errors: crate::parse_error_slot::take_for_park(),
+            spans: SPANS.with(|spans| std::mem::take(&mut *spans.borrow_mut())),
+        }
+    }
+
+    /// Put the turn's state back on the thread that resumed it.
+    fn restore(self) {
+        // SAFETY: this thread's own slot.
+        unsafe { *slots() = self.poll };
+        crate::execution_context::restore_after_park(self.dispatch);
+        crate::coro_root::restore_root_after_park(self.root);
+        crate::fault::restore_owner_after_park(self.owner);
+        crate::task_scope::checked::executor::restore_polling_task_after_park(self.polling_task);
+        crate::cont::restore_cleanup_scopes_after_park(self.cleanup_scopes);
+        crate::restore_last_error_after_park(self.last_error);
+        crate::actor::restore_ask_error_after_park(self.ask_error);
+        crate::stream_error::restore_after_park(self.stream_error);
+        crate::parse_error_slot::restore_after_park(self.parse_errors);
+        SPANS.with(|spans| *spans.borrow_mut() = self.spans);
+    }
+}
+
+/// Whether the runtime holds no thread-bound critical section that another
+/// turn on this thread could enter.
+fn outside_critical_sections() -> bool {
+    !crate::stack_limit::unwinding()
+        && !crate::fault::crash_in_progress()
+        && !crate::cont::crash_cleanup_draining()
+        && !crate::signal::finalizing()
+        && !crate::release_walker::walking()
+        && !crate::machine_emit::thread_queue_busy()
+        && !crate::tracing::remote_source_active()
+        && !crate::actor_native::wait_graph::selecting()
+}
+
+/// Frames a park inspects before it gives up. A deeper stack does not park.
+const PARK_FRAME_LIMIT: usize = 256;
+
+/// Whether every frame between this poll and the base of the turn's stack is
+/// generated code, apart from the turn machinery beneath all of it and the
+/// runtime calls that vouch for themselves with a [`ParkThrough`]: no other
+/// runtime or foreign frame sits between two generated frames, as it would
+/// for an arbitrary callback.
+#[cfg(unix)]
+#[inline(never)]
+fn only_generated_frames_above_the_turn() -> bool {
+    let mut pcs = [0_usize; PARK_FRAME_LIMIT];
+    let mut cfas = [0_usize; PARK_FRAME_LIMIT];
+    // Skip the capture and this function; the poll's own frames come before
+    // the first generated frame.
+    let count = crate::signal::capture_current_frames(2, &mut pcs, &mut cfas);
+    if count == pcs.len() {
+        return false;
+    }
+    let generated: Vec<bool> = pcs[..count]
+        .iter()
+        .map(|pc| crate::symtab_abi::generated_at(pc.wrapping_sub(1)))
+        .collect();
+    let spans = SPANS.with(|spans| spans.borrow().clone());
+    frames_may_park(&generated, &cfas[..count], &spans, cfa_shift())
+}
+
+#[cfg(not(unix))]
+fn only_generated_frames_above_the_turn() -> bool {
+    false
+}
+
+/// The frame walk's verdict, innermost frame first: past the poll's own
+/// frames, each run of runtime frames between two generated frames must be
+/// one [`ParkThrough`] span, and the runtime frames under the outermost
+/// generated frame are the turn machinery.
+fn frames_may_park(
+    generated: &[bool],
+    cfas: &[usize],
+    spans: &[Span],
+    shift: Option<usize>,
+) -> bool {
+    let Some(first) = generated.iter().position(|generated| *generated) else {
+        // No generated frame: the poll is not Hew code's.
+        return false;
+    };
+    let Some(last) = generated.iter().rposition(|generated| *generated) else {
+        return false;
+    };
+    let mut index = first;
+    while index < last {
+        if generated[index] {
+            index += 1;
+            continue;
+        }
+        // A run of runtime frames `index..end`, called by generated frame
+        // `end` and calling generated frame `index - 1`.
+        let end = (index..last).find(|at| generated[*at]).unwrap_or(last);
+        // Frame `i` occupies the stack from its callee's CFA up to its own.
+        let Some(shift) = shift else {
+            return false;
+        };
+        let contains = |frame: usize, address: usize| {
+            cfas[frame + shift - 1] < address && address < cfas[frame + shift]
+        };
+        let vouched = spans.iter().any(|span| {
+            span.call != 0
+                && (index..end).any(|frame| contains(frame, span.call))
+                && contains(end - 1, span.entry)
+        });
+        if !vouched {
+            return false;
+        }
+        index = end;
+    }
+    true
+}
+
+/// Where the unwinder reports each frame's CFA in a frame walk: 0 when entry
+/// `i` is frame `i`'s own, 1 when it is its callee's (libgcc reports the
+/// CFA it has before stepping into the frame). Found once, by walking two
+/// known frames; `None` when the walk matches neither, and then no turn
+/// parks through a runtime call.
+#[cfg(unix)]
+fn cfa_shift() -> Option<usize> {
+    static SHIFT: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *SHIFT.get_or_init(|| {
+        #[inline(never)]
+        fn inner(anchor: &u8) -> Option<usize> {
+            let mut pcs = [0_usize; 4];
+            let mut cfas = [0_usize; 4];
+            // Skip the capture: entry 0 is this frame, entry 1 the caller's.
+            let count = crate::signal::capture_current_frames(1, &mut pcs, &mut cfas);
+            let anchor = std::ptr::from_ref(anchor) as usize;
+            (0..2).find(|shift| {
+                count > shift + 1 && cfas[*shift] < anchor && anchor < cfas[shift + 1]
+            })
+        }
+        #[inline(never)]
+        fn outer() -> Option<usize> {
+            let anchor = 0_u8;
+            let shift = inner(std::hint::black_box(&anchor));
+            std::hint::black_box(&anchor);
+            shift
+        }
+        outer()
+    })
+}
+
+#[cfg(not(unix))]
+fn cfa_shift() -> Option<usize> {
+    None
+}
+
+/// A runtime call that runs generated code and stays correct while that code
+/// parks the turn beneath it: it holds no thread-bound state across the
+/// call, and nothing but the turn itself resumes it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Span {
+    /// An address in the vouching runtime call's outermost frame.
+    entry: usize,
+    /// An address in the frame that calls the generated code, while it does.
+    call: usize,
+}
+
+thread_local! {
+    /// The running turn's open [`ParkThrough`] spans, innermost last.
+    static SPANS: std::cell::RefCell<Vec<Span>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Lets a poll in the generated code a runtime call runs park the turn
+/// through that call. The caller opens it in its outermost frame, with an
+/// anchor that lives in that frame, and makes each call into generated code
+/// through [`ParkThrough::call`].
+pub(crate) struct ParkThrough {
+    depth: usize,
+    _thread_bound: std::marker::PhantomData<*mut ()>,
+}
+
+impl ParkThrough {
+    pub(crate) fn open(anchor: &u8) -> Self {
+        let entry = std::ptr::from_ref(anchor) as usize;
+        let depth = SPANS.with(|spans| {
+            let mut spans = spans.borrow_mut();
+            spans.push(Span { entry, call: 0 });
+            spans.len()
+        });
+        Self {
+            depth,
+            _thread_bound: std::marker::PhantomData,
+        }
+    }
+
+    /// Run `call`, which enters generated code.
+    #[inline(never)]
+    pub(crate) fn call<R>(&self, call: impl FnOnce() -> R) -> R {
+        let marker = 0_u8;
+        let marker = std::hint::black_box(&marker);
+        let address = std::ptr::from_ref(marker) as usize;
+        let previous = SPANS
+            .with(|spans| std::mem::replace(&mut spans.borrow_mut()[self.depth - 1].call, address));
+        let result = call();
+        SPANS.with(|spans| spans.borrow_mut()[self.depth - 1].call = previous);
+        std::hint::black_box(marker);
+        result
+    }
+}
+
+impl Drop for ParkThrough {
+    fn drop(&mut self) {
+        SPANS.with(|spans| {
+            let mut spans = spans.borrow_mut();
+            debug_assert_eq!(spans.len(), self.depth);
+            spans.truncate(self.depth - 1);
+        });
+    }
+}
+
+/// Whether this thread holds parked turns waiting to resume.
+pub(crate) fn parked_here() -> bool {
+    PARKED_HERE.with(Cell::get) != 0
+}
+
+/// Whether work besides the running turn waits for this thread.
+fn other_work_waits() -> bool {
+    crate::platform::executor::has_runnable_work()
+}
+
+/// Park the running turn if it may. Returns whether it parked (and has since
+/// been resumed).
+fn park_turn() -> bool {
+    if !crate::fiber::can_park()
+        || !outside_critical_sections()
+        || !only_generated_frames_above_the_turn()
+    {
+        return false;
+    }
+    crate::turn_wait::mark_yielded(true);
+    let locals = TurnLocals::take();
+    let parked = crate::fiber::park();
+    locals.restore();
+    crate::turn_wait::mark_yielded(false);
+    parked
+}
+
+/// Settle an ordinary function's spent poll budget: refill it, observe
+/// cancellation, and park the turn when other work waits.
+///
+/// Returns 0 to continue, or the fault code of the cancellation the poll
+/// observed.
+///
+/// # Safety
+/// Called by generated code on the thread whose poll state it counted down;
+/// a published resumable invocation in that state is live.
+#[cold]
+#[no_mangle]
+pub unsafe extern "C" fn hew_stackful_poll(budget: u32) -> i32 {
+    // SAFETY: this thread's own slot.
+    let slots = unsafe { &mut *slots() };
+    slots.budget = i32::try_from(budget).unwrap_or(i32::MAX);
+    let state = slots.state.cast::<HewCoroState>();
+    // SAFETY: a published invocation is live while its body runs.
+    let invocation_suppressed = !state.is_null() && unsafe { crate::coro_state::suppressed(state) };
+    if slots.suppressed != 0 || invocation_suppressed {
+        return 0;
+    }
+    crate::driver::safepoint_tick();
+    crate::program_end::reach_safepoint();
+    crate::actor_native::poll_turn_stop();
+    // SAFETY: as above.
+    let code = unsafe { cancellation(state) };
+    if code != 0 {
+        if crate::coro_root::current_context_is_process_root() {
+            crate::program_end::main_yielded();
+        }
+        return code;
+    }
+    if other_work_waits() {
+        park_turn();
+    }
+    0
+}
+
+/// The fault code of a cancellation the running code observes, or 0.
+///
+/// # Safety
+/// A non-null `state` is a live invocation.
+unsafe fn cancellation(state: *mut HewCoroState) -> i32 {
+    if !state.is_null() {
+        // SAFETY: the caller keeps the published invocation live.
+        return unsafe {
+            if crate::coro_state::hew_coro_state_is_cancelled(state) != 0 {
+                crate::coro_state::hew_coro_state_cancel_code(state)
+            } else {
+                0
+            }
+        };
+    }
+    let context = crate::execution_context::current_context();
+    if context.is_null() {
+        return 0;
+    }
+    // SAFETY: an installed context and its token are live for the dispatch.
+    unsafe {
+        let token = (*context).cancel_token;
+        if !token.is_null() && crate::cancel_token::hew_cancel_token_is_requested(token) != 0 {
+            crate::fault::HEW_FAULT_CANCELLED
+        } else {
+            0
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{frames_may_park, Span};
+
+    #[cfg(unix)]
+    #[test]
+    fn the_frame_walk_places_each_cfa() {
+        assert!(super::cfa_shift().is_some());
+    }
+
+    // Frames innermost first, with CFAs rising towards the base of the stack.
+    const CFAS: [usize; 8] = [100, 200, 300, 400, 500, 600, 700, 800];
+
+    #[test]
+    fn generated_frames_over_the_turn_machinery_park() {
+        let generated = [false, true, true, true, false, false];
+        assert!(frames_may_park(&generated, &CFAS[..6], &[], Some(0)));
+    }
+
+    #[test]
+    fn a_poll_outside_generated_code_does_not_park() {
+        assert!(!frames_may_park(
+            &[false, false, false],
+            &CFAS[..3],
+            &[],
+            Some(0)
+        ));
+    }
+
+    #[test]
+    fn a_runtime_callback_between_generated_frames_does_not_park() {
+        let generated = [false, true, false, true, false];
+        assert!(!frames_may_park(&generated, &CFAS[..5], &[], Some(0)));
+    }
+
+    #[test]
+    fn a_vouching_runtime_call_lets_the_turn_park_through_it() {
+        // Frames 2..4 are the runtime call: it entered in frame 3 and calls
+        // back from frame 2.
+        let generated = [false, true, false, false, true, false];
+        let span = Span {
+            entry: 350,
+            call: 250,
+        };
+        assert!(frames_may_park(&generated, &CFAS[..6], &[span], Some(0)));
+        // Where the walk reports each frame's callee's CFA, the same frames
+        // read one entry later.
+        let shifted = Span {
+            entry: 450,
+            call: 350,
+        };
+        assert!(frames_may_park(&generated, &CFAS[..6], &[shifted], Some(1)));
+        // A walk whose reporting is unknown parks through no runtime call.
+        assert!(!frames_may_park(&generated, &CFAS[..6], &[span], None));
+    }
+
+    #[test]
+    fn a_span_vouches_only_for_its_own_frames() {
+        let generated = [false, true, false, false, true, false];
+        // Entered below the run's outermost frame: an unvouched runtime frame
+        // sits above it.
+        let inner = Span {
+            entry: 250,
+            call: 250,
+        };
+        assert!(!frames_may_park(&generated, &CFAS[..6], &[inner], Some(0)));
+        // A span on another stack, or not calling back now.
+        let elsewhere = Span {
+            entry: 5_000,
+            call: 4_000,
+        };
+        let idle = Span {
+            entry: 350,
+            call: 0,
+        };
+        assert!(!frames_may_park(
+            &generated,
+            &CFAS[..6],
+            &[elsewhere, idle],
+            Some(0)
+        ));
+    }
+}

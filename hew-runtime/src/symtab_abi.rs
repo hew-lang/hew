@@ -269,6 +269,13 @@ pub fn function_at(pc: usize) -> Option<HewFunction> {
     unsafe { function_at_in(image::file_table(), image::symtab(), pc) }
 }
 
+/// Whether `pc` lies in code the compiler generated for the executable,
+/// authored or not.
+pub(crate) fn generated_at(pc: usize) -> bool {
+    // SAFETY: executable tables remain loaded for the process lifetime.
+    unsafe { entry_at_in(image::file_table(), image::symtab(), pc) }.is_some()
+}
+
 /// Fixed-size, zero-allocation, async-signal-safe direct-mapped cache from
 /// `(symtab_base, pc)` to verified symbol index. Every hit re-checks the
 /// symbol's `(start..end)` range so reused heap tables (e.g. unit tests or
@@ -391,6 +398,19 @@ fn resolve_symbol_at(
 /// Both tables must remain loaded while the returned pointers are used.
 #[must_use]
 pub unsafe fn function_at_in(files: *const u8, base: *const u8, pc: usize) -> Option<HewFunction> {
+    // SAFETY: as this function's contract.
+    unsafe { entry_at_in(files, base, pc) }.filter(|function| {
+        // SAFETY: a resolved name is NUL-terminated table text.
+        unsafe { *function.name != 0 }
+    })
+}
+
+/// The symtab entry covering `pc`, including the unnamed entries of
+/// generated code that has no source of its own.
+///
+/// # Safety
+/// As [`function_at_in`].
+unsafe fn entry_at_in(files: *const u8, base: *const u8, pc: usize) -> Option<HewFunction> {
     let symtab = table(base, TableKind::Symtab)?;
     let base = base as usize;
     if let Some(cached_index) = symtab_cache::lookup(base, pc) {

@@ -26,7 +26,7 @@
 use hew_cabi::string::{string_from_str, HewString};
 use std::cell::RefCell;
 
-struct LastStreamError {
+pub(crate) struct LastStreamError {
     message: Option<String>,
     /// OS errno associated with the last error, or 0 when not set.
     errno: i32,
@@ -405,6 +405,22 @@ pub fn set_last_write_committed(committed: i64) {
 #[no_mangle]
 pub extern "C" fn hew_stream_last_write_committed() -> i64 {
     LAST_WRITE_COMMITTED.with(|c| std::mem::take(&mut *c.borrow_mut()))
+}
+
+/// Take this thread's last stream error and committed byte count, for a turn
+/// about to park.
+pub(crate) fn take_for_park() -> (LastStreamError, i64) {
+    (
+        LAST_STREAM_ERROR
+            .with(|error| std::mem::replace(&mut *error.borrow_mut(), LastStreamError::empty())),
+        LAST_WRITE_COMMITTED.with(|committed| std::mem::take(&mut *committed.borrow_mut())),
+    )
+}
+
+/// Give a resumed turn back the stream error state it parked with.
+pub(crate) fn restore_after_park((error, committed): (LastStreamError, i64)) {
+    LAST_STREAM_ERROR.with(|slot| *slot.borrow_mut() = error);
+    LAST_WRITE_COMMITTED.with(|slot| *slot.borrow_mut() = committed);
 }
 
 #[cfg(test)]

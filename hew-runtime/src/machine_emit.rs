@@ -508,3 +508,11 @@ pub fn thread_emit_clear() {
         (*queue).clear();
     }
 }
+
+/// Whether this thread's emit queue is inside a step or holds emits, which a
+/// turn must settle before it parks.
+pub(crate) fn thread_queue_busy() -> bool {
+    // SAFETY: the thread's own queue, read without retaining a borrow.
+    let queue = unsafe { &*thread_queue_ptr() };
+    queue.reentrancy_depth() != 0 || queue.pending() != 0
+}

@@ -34,6 +34,8 @@ impl HewTables {
         let files = find(file, TableKind::File).map(|(_, table)| table);
         let mut functions: Vec<HewFunction> = (0..symtab.len())
             .filter_map(|index| symtab.symbol(index).ok().flatten())
+            // An unnamed entry is generated code with no source of its own.
+            .filter(|symbol| !symbol.name.is_empty())
             .map(|symbol| HewFunction {
                 start: symtab_address.wrapping_add_signed(i64::from(symbol.start)),
                 end: symtab_address.wrapping_add_signed(i64::from(symbol.end)),

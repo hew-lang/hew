@@ -200,13 +200,13 @@ unsafe fn drive_root(
     // SAFETY: as above.
     let main = unsafe { crate::program_end::MainRoot::enter(token, readiness) };
     // The root body runs on a pooled stack, as scheduler turns do.
-    let mut frame = crate::fiber::on_pooled_stack(|| {
+    let mut frame = root_segment(state, main, readiness, || {
         // SAFETY: caller supplies the generated adapter and correctly typed slots.
         unsafe { start(arguments, result_out, fault_out, state) }
     });
     let mut ready = false;
     loop {
-        let polled = crate::fiber::on_pooled_stack(|| {
+        let polled = root_segment(state, main, readiness, || {
             // SAFETY: this driver owns the frame/state and consumes one wake per poll.
             unsafe { poll_root(&mut frame, state, ready) }
         });
@@ -224,6 +224,51 @@ unsafe fn drive_root(
         }
         ready = true;
     }
+}
+
+/// Run one segment of a root on a pooled stack.
+///
+/// On the single-thread driver every participant shares the process thread,
+/// so the segment is a turn that a poll may park. The root then waits for its
+/// turn in the schedule, exactly as when it yields at a resumable safepoint,
+/// and resumes where it parked. Elsewhere the root has the thread to itself
+/// and its polls do not park.
+/// `state` is the root's live invocation, which the caller keeps live.
+fn root_segment<R>(
+    state: *mut HewCoroState,
+    main: Option<crate::program_end::MainRoot>,
+    readiness: &Readiness,
+    body: impl FnOnce() -> R,
+) -> R {
+    // A synchronous body runs as the root's invocation: its polls observe
+    // the root's cancellation, as a resumable body's own polls do.
+    let body = move || {
+        let outer = crate::turn_poll::publish_invocation(state);
+        let result = body();
+        crate::turn_poll::publish_invocation(outer);
+        result
+    };
+    if !crate::driver::active() {
+        return crate::fiber::on_pooled_stack(body);
+    }
+    let mut result = None;
+    let mut turn = crate::fiber::run_turn(|| result = Some(body()));
+    while let crate::fiber::Turn::Parked(parked) = turn {
+        crate::turn_poll::note_parked(1);
+        // SAFETY: the root driver keeps the invocation and its waker live.
+        unsafe {
+            let waker = &*crate::coro_state::hew_coro_state_waker(state);
+            (waker.wake)(waker.context);
+        }
+        match main {
+            Some(main) => main.park(readiness),
+            None => readiness.wait(),
+        }
+        crate::turn_poll::note_parked(-1);
+        turn = parked.resume();
+    }
+    crate::turn_poll::settle();
+    result.expect("a finished root segment stored its result")
 }
 
 /// Drive an erased callable at an explicit synchronous hosting boundary.
@@ -307,4 +352,14 @@ mod tests {
         assert_eq!(current_context(), &raw mut second);
         let _ = set_current_context(previous);
     }
+}
+
+/// Take the root this thread drives, for a turn about to park.
+pub(crate) fn take_root_for_park() -> *mut HewExecutionContext {
+    ROOT_CONTEXT.with(|root| root.replace(std::ptr::null_mut()))
+}
+
+/// Give a resumed turn back the root it parked with.
+pub(crate) fn restore_root_after_park(root: *mut HewExecutionContext) {
+    ROOT_CONTEXT.with(|slot| slot.set(root));
 }

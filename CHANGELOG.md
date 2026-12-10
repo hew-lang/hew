@@ -15,6 +15,8 @@
 - The package cache is read only from its per-registry directories under
   `~/.hew/packages/.registries/`; packages cached by older releases directly
   under `~/.hew/packages/` are no longer used.
+- `set_partition_policy` returns an error in `main` and test bodies, as it
+  already did in plain functions there; call it from an actor handler.
 - `hew fmt --migrate`, `--root` and `--exclude` are removed. Retired spellings
   are still refused with the current spelling in the error.
 
@@ -39,6 +41,17 @@
   hash and equality compile to a tag read with no payload dispatch, and its
   variants never share a home slot in a table with at least as many slots.
   Native code and the sandbox compute the same hashes.
+
+### Changed
+
+- On x86_64 and aarch64 Linux, macOS and FreeBSD, a function whose only
+  suspension points are loop or recursion safepoints is compiled as an
+  ordinary function instead of a coroutine. When its turn has run long enough
+  and other work waits, the runtime parks the turn's pooled stack and resumes
+  it later, so fairness, cancellation and shutdown deadlines behave as before.
+  Optimized objects and IR shrink substantially, and recursive code runs much
+  faster (`fib(32)` drops from about 330 ms to about 25 ms).
+  WebAssembly keeps the coroutine lowering.
 
 ### Documentation
 

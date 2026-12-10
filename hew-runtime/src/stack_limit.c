@@ -16,4 +16,26 @@ __thread hew_word hew_stack_limit = (hew_word)-1;
 
 /* The calling thread's slot. */
 hew_word *hew_stack_limit_slot(void) { return &hew_stack_limit; }
+
+/* The poll state of the turn running on this thread. A poll in an ordinary
+ * function counts `budget` down and calls `hew_stackful_poll` when it runs
+ * out. `suppressed` counts the deferred regions of ordinary functions that
+ * are open, in which a poll neither parks nor cancels. `state` is the
+ * innermost resumable invocation running, whose cancellation and deferred
+ * regions also apply to the ordinary functions it calls. The runtime saves
+ * all three when it parks a turn and restores them when it resumes it. */
+struct hew_poll {
+    int budget;
+    unsigned suppressed;
+    void *state;
+};
+
+#if defined(_MSC_VER)
+__declspec(thread) struct hew_poll hew_poll = {4000, 0, 0};
+#else
+__thread struct hew_poll hew_poll = {4000, 0, 0};
+#endif
+
+/* The calling thread's poll state. */
+struct hew_poll *hew_poll_slots(void) { return &hew_poll; }
 #endif

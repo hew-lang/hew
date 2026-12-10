@@ -3,9 +3,11 @@
 use inkwell::{execution_engine::ExecutionEngine, module::Module};
 
 /// MCJIT cannot relocate thread-local storage, so a JIT oracle runs with the
-/// stack-limit slot as an ordinary global at zero, which no frame is below.
-/// Native executables exercise the check itself.
+/// stack-limit slot as an ordinary global at zero, which no frame is below,
+/// and with poll slots of its own that start with a full countdown. Native
+/// executables exercise the check and the runtime's slots themselves.
 pub(super) fn disable_stack_check_for_jit(llvm: &Module<'_>) {
+    use inkwell::values::{AsValueRef, BasicValue};
     for name in [hew_cabi::STACK_LIMIT_SYMBOL, "__hew_stack_limit"] {
         if let Some(slot) = llvm.get_global(name) {
             slot.set_thread_local(false);
@@ -14,6 +16,46 @@ pub(super) fn disable_stack_check_for_jit(llvm: &Module<'_>) {
             slot.set_initializer(&word.const_zero());
         }
     }
+    let Some(slots) = llvm.get_global(hew_cabi::POLL_SYMBOL) else {
+        return;
+    };
+    // The slots stop being thread-local, so their address is the global's.
+    if let Some(address) = llvm.get_function("llvm.threadlocal.address.p0") {
+        use inkwell::llvm_sys::core::{
+            LLVMGetFirstUse, LLVMGetUser, LLVMInstructionEraseFromParent, LLVMReplaceAllUsesWith,
+        };
+        let pointer = slots.as_pointer_value().as_value_ref();
+        // SAFETY: each use of the intrinsic is a call instruction yielding the
+        // slots' address, which `pointer` now is; it is replaced, then erased.
+        unsafe {
+            loop {
+                let first = LLVMGetFirstUse(address.as_value_ref());
+                if first.is_null() {
+                    break;
+                }
+                let call = LLVMGetUser(first);
+                LLVMReplaceAllUsesWith(call, pointer);
+                LLVMInstructionEraseFromParent(call);
+            }
+        }
+        // SAFETY: the intrinsic declaration has no uses left.
+        unsafe { address.delete() };
+    }
+    slots.set_thread_local(false);
+    slots.set_linkage(inkwell::module::Linkage::Internal);
+    let record = slots.get_value_type().into_struct_type();
+    let i32t = llvm.get_context().i32_type();
+    slots.set_initializer(
+        &record.const_named_struct(&[
+            i32t.const_int(u64::from(hew_mir::SAFEPOINT_BUDGET), false)
+                .as_basic_value_enum(),
+            i32t.const_zero().as_basic_value_enum(),
+            llvm.get_context()
+                .ptr_type(inkwell::AddressSpace::default())
+                .const_null()
+                .as_basic_value_enum(),
+        ]),
+    );
 }
 
 /// Bind the actual runtime ABI shared by the physical JIT oracles.
@@ -96,6 +138,7 @@ pub(super) fn bind_runtime<'ctx>(llvm: &Module<'ctx>, engine: &ExecutionEngine<'
     );
     bind!(
         stack_limit::hew_stack_check,
+        turn_poll::hew_stackful_poll,
         release_walker::hew_managed_visit_release_driver_slot,
         bytes::hew_bytes_literal_capacity,
         bytes::hew_bytes_push_checked,

@@ -240,6 +240,9 @@ enum Participant {
     /// A program-end event that must run on the process thread.
     #[cfg(not(target_arch = "wasm32"))]
     ProgramEnd(ProgramEvent),
+    /// A turn that parked at a poll, by its ticket in [`PARKED`], and whether
+    /// it is a `#[background]` actor's.
+    Parked { ticket: u64, background: bool },
 }
 
 /// Program-end work another thread hands the driver.
@@ -261,6 +264,7 @@ impl Participant {
         match self {
             // SAFETY: the entry's queue reference keeps the actor live.
             Self::Actor(actor) => !unsafe { &**actor }.is_background(),
+            Self::Parked { background, .. } => !background,
             _ => true,
         }
     }
@@ -470,13 +474,47 @@ fn run_next() -> bool {
     true
 }
 
+thread_local! {
+    /// Turns parked at a poll, by ticket. They hold frames on this thread's
+    /// pooled stacks, so they never leave it; the ready list names them.
+    static PARKED: std::cell::RefCell<std::collections::BTreeMap<u64, crate::fiber::ParkedTurn<'static>>> =
+        const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+    static NEXT_TICKET: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 fn run_participant(participant: Participant) {
-    match participant {
-        Participant::Actor(actor) => activate_queued_actor(actor),
-        Participant::Task(task) => task.poll(),
-        Participant::Root(readiness) => readiness.picked(),
+    let turn = match participant {
+        Participant::Actor(actor) => {
+            // SAFETY: the entry's queue reference keeps the actor live.
+            let background = unsafe { &*actor }.is_background();
+            (
+                crate::fiber::run_turn(move || activate_queued_actor(actor)),
+                background,
+            )
+        }
+        Participant::Task(task) => (crate::fiber::run_turn(move || task.poll()), false),
+        Participant::Parked { ticket, background } => {
+            let parked = PARKED.with(|parked| parked.borrow_mut().remove(&ticket));
+            let Some(parked) = parked else {
+                return;
+            };
+            crate::turn_poll::note_parked(-1);
+            (parked.resume(), background)
+        }
+        Participant::Root(readiness) => return readiness.picked(),
         #[cfg(not(target_arch = "wasm32"))]
-        Participant::ProgramEnd(ProgramEvent::Signal) => crate::shutdown_signal::request_now(),
+        Participant::ProgramEnd(ProgramEvent::Signal) => {
+            return crate::shutdown_signal::request_now()
+        }
+    };
+    crate::turn_poll::settle();
+    // A turn that parked takes its place at the back of the ready list, where
+    // one that yielded at a resumable safepoint would.
+    if let (crate::fiber::Turn::Parked(parked), background) = turn {
+        let ticket = NEXT_TICKET.with(|next| next.replace(next.get() + 1));
+        PARKED.with(|turns| turns.borrow_mut().insert(ticket, parked));
+        crate::turn_poll::note_parked(1);
+        publish(Participant::Parked { ticket, background });
     }
 }
 

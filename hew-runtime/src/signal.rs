@@ -94,7 +94,7 @@ mod platform {
 pub(crate) use platform::{ignore_sigpipe, init_crash_handling, init_worker_recovery};
 
 #[cfg(unix)]
-pub(crate) use frames::capture_current;
+pub(crate) use frames::{capture_current, capture_current_frames};
 #[cfg(any(unix, windows))]
 pub(crate) use platform::describe_fault;
 #[cfg(unix)]
@@ -104,6 +104,16 @@ pub(crate) use platform::end_by_sigpipe;
 #[cfg(not(any(unix, windows)))]
 pub(crate) const fn describe_fault(_signal: i32, _si_code: i32) -> (&'static str, bool) {
     ("signal", false)
+}
+
+/// Whether this thread is inside an actor-state finalizer or draining crash
+/// cleanup, which a turn must finish before it parks.
+pub(crate) fn finalizing() -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    if CRASH_CLEANUP_DRAIN_ACTIVE.with(Cell::get) {
+        return true;
+    }
+    STATE_FIELD_FINALIZER_DEPTH.with(Cell::get) != 0
 }
 
 #[cfg(test)]

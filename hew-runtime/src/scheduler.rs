@@ -1746,6 +1746,10 @@ fn worker_loop(id: usize, rt: WorkerRuntimePtr, local: &WorkDeque) {
     // Iterations a spin took to see work; the search that follows scores the
     // spin, since a peer may take the work first.
     let mut spun: Option<u32> = None;
+    // Turns that parked at a poll, oldest first. They resume only here: their
+    // frames hold this thread's state. A worker alternates between them and
+    // newly taken work, so neither can starve the other.
+    let mut parked = ParkedTurns::default();
     loop {
         // Test-only drain handshake. In production the default-runtime pointer
         // is never swapped during a worker's lifetime, so this entire block is
@@ -1811,6 +1815,9 @@ fn worker_loop(id: usize, rt: WorkerRuntimePtr, local: &WorkDeque) {
         // No Hew frame is live between jobs, so a stack-overflow unwind from
         // the previous job has finished and the soft limit applies again.
         crate::stack_limit::rearm();
+        if std::mem::take(&mut parked.resume_next) && parked.resume_one() {
+            continue;
+        }
         // Claim the pop-to-activation handoff BEFORE looking for work, so no
         // observer can see an actor that has left a queue but has not yet
         // entered an activation. Dropped on every exit from this block,
@@ -1830,12 +1837,17 @@ fn worker_loop(id: usize, rt: WorkerRuntimePtr, local: &WorkDeque) {
                 }
                 // Hew code runs on a pooled stack, the substrate a turn
                 // needs to park without returning through its callers.
-                crate::fiber::on_pooled_stack(|| match work {
+                parked.settle(crate::fiber::run_turn(move || match work {
                     Work::Task(task) => task.poll(),
                     Work::Actor(actor) => activate_queued_actor(actor),
-                });
+                }));
+                parked.resume_next = !parked.turns.is_empty();
                 continue;
             }
+        }
+        // With nothing new to take, a parked turn runs before the worker idles.
+        if parked.resume_one() {
+            continue;
         }
 
         // 4. Spin briefly for work that typically arrives within a futex
@@ -1856,6 +1868,46 @@ fn worker_loop(id: usize, rt: WorkerRuntimePtr, local: &WorkDeque) {
                 let _ = park_worker(sched, id, local, true, &mut pick.watch);
             }
         }
+    }
+}
+
+/// The turns a worker has parked, and whether the next one resumes before
+/// the worker takes new work.
+#[derive(Default)]
+struct ParkedTurns {
+    turns: std::collections::VecDeque<crate::fiber::ParkedTurn<'static>>,
+    resume_next: bool,
+}
+
+impl ParkedTurns {
+    /// Keep a turn that parked; the thread forgets the poll state of one that
+    /// finished.
+    fn settle(&mut self, turn: crate::fiber::Turn<'static>) {
+        crate::turn_poll::settle();
+        if let crate::fiber::Turn::Parked(turn) = turn {
+            crate::turn_poll::note_parked(1);
+            self.turns.push_back(turn);
+        }
+    }
+
+    /// Resume the oldest parked turn, if there is one.
+    fn resume_one(&mut self) -> bool {
+        let Some(turn) = self.turns.pop_front() else {
+            return false;
+        };
+        crate::turn_poll::note_parked(-1);
+        let turn = turn.resume();
+        self.settle(turn);
+        true
+    }
+}
+
+impl Drop for ParkedTurns {
+    /// A worker that stops keeps its parked turns' stacks; it no longer
+    /// counts them as waiting.
+    fn drop(&mut self) {
+        let count = isize::try_from(self.turns.len()).unwrap_or(isize::MAX);
+        crate::turn_poll::note_parked(-count);
     }
 }
 

@@ -74,7 +74,7 @@ pub enum ErrorSlotKind {
 
 /// Last coherent error pair (`errno` + human-readable detail).
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct ErrorSlotValue {
+pub(crate) struct ErrorSlotValue {
     errno: i64,
     detail: String,
 }
@@ -221,6 +221,16 @@ pub fn get_errno(kind: ErrorSlotKind) -> i64 {
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
+
+/// Take this thread's parse errors, for a turn about to park.
+pub(crate) fn take_for_park() -> HashMap<ErrorSlotKind, ErrorSlotValue> {
+    THREAD_PARSE_ERROR.with(|slots| std::mem::take(&mut *slots.borrow_mut()))
+}
+
+/// Give a resumed turn back the parse errors it parked with.
+pub(crate) fn restore_after_park(errors: HashMap<ErrorSlotKind, ErrorSlotValue>) {
+    THREAD_PARSE_ERROR.with(|slots| *slots.borrow_mut() = errors);
+}
 
 #[cfg(test)]
 mod tests {

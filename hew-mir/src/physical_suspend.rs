@@ -151,7 +151,10 @@ fn actor_release_types<'a>(
     clippy::too_many_lines,
     reason = "one terminator dispatch closes direct and selected callback dependencies"
 )]
-pub(super) fn semantic_callables(checked: &hew_sir::CheckedModule<'_>) -> BTreeSet<CallableId> {
+pub(super) fn semantic_callables(
+    checked: &hew_sir::CheckedModule<'_>,
+    stackful_polls: bool,
+) -> SemanticCallables {
     let module = checked.module();
     let mut resumable = BTreeSet::new();
     let mut calls = BTreeMap::<_, Vec<_>>::new();
@@ -304,6 +307,9 @@ pub(super) fn semantic_callables(checked: &hew_sir::CheckedModule<'_>) -> BTreeS
                 {
                     entry_polls.insert(function.callable);
                 }
+                // Where a poll parks the turn's stack, it leaves the
+                // function ordinary.
+                hew_sir::SemTerminator::Safepoint { .. } if stackful_polls => {}
                 hew_sir::SemTerminator::RecoverFault { .. }
                 | hew_sir::SemTerminator::Safepoint { .. }
                 | hew_sir::SemTerminator::Suspend { .. }
@@ -435,8 +441,27 @@ pub(super) fn semantic_callables(checked: &hew_sir::CheckedModule<'_>) -> BTreeS
             break;
         }
     }
-    resumable.extend(entry_polls.difference(&bounded));
-    close_callers(resumable, &calls)
+    let polled_entries: BTreeSet<_> = entry_polls.difference(&bounded).copied().collect();
+    if stackful_polls {
+        return SemanticCallables {
+            resumable: close_callers(resumable, &calls),
+            polled_entries,
+        };
+    }
+    resumable.extend(polled_entries);
+    SemanticCallables {
+        resumable: close_callers(resumable, &calls),
+        polled_entries: BTreeSet::new(),
+    }
+}
+
+/// The calling convention of each semantic callable.
+pub(super) struct SemanticCallables {
+    /// Callables compiled as resumable coroutines.
+    pub(super) resumable: BTreeSet<CallableId>,
+    /// Ordinary callables whose entry polls: those that may recurse without
+    /// bound, where polls park the turn's stack.
+    pub(super) polled_entries: BTreeSet<CallableId>,
 }
 
 pub(super) fn operation_suspends(
@@ -499,6 +524,8 @@ pub(super) fn terminator_dependencies(
         }
     }
     match terminator {
+        // A poll in an ordinary function parks the turn's stack instead.
+        PhysicalTerminator::Safepoint { .. } if module.target.stackful_polls() => {}
         PhysicalTerminator::RecoverFault { .. }
         | PhysicalTerminator::NativeIo { .. }
         | PhysicalTerminator::SemaphoreAcquire { .. }

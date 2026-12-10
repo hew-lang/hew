@@ -339,9 +339,9 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         normal: &PhysicalEdge,
         cancel: Option<&PhysicalEdge>,
     ) -> CodegenResult<()> {
-        let frame = self.frame.as_ref().ok_or_else(|| {
-            CodegenError::FailClosed("safepoint requires a resumable body".into())
-        })?;
+        let Some(frame) = self.frame.as_ref() else {
+            return self.emit_stackful_poll(normal, cancel);
+        };
         let continuing = self
             .ctx
             .append_basic_block(self.value, "safepoint.continue");
@@ -402,6 +402,108 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .map_err(|error| CodegenError::FailClosed(error.to_string()))?;
         self.builder.position_at_end(slow);
         self.emit_safepoint_poll(continuing, cancel)?;
+        self.builder.position_at_end(continuing);
+        self.emit_edge(normal)
+    }
+
+    /// A poll in an ordinary function. It spends the thread's countdown, and
+    /// when that runs out asks the runtime, which may park the turn's stack
+    /// while other work runs and answers with a cancellation fault code, or
+    /// zero to continue.
+    fn emit_stackful_poll(
+        &self,
+        normal: &PhysicalEdge,
+        cancel: Option<&PhysicalEdge>,
+    ) -> CodegenResult<()> {
+        let slots = coro::PollSlots::of(self.ctx, self.llvm)?.ok_or_else(|| {
+            CodegenError::FailClosed(
+                "a poll outside a resumable body needs a target that parks turns".into(),
+            )
+        })?;
+        let i32t = self.ctx.i32_type();
+        let continuing = self.ctx.append_basic_block(self.value, "poll.continue");
+        let slow = self.ctx.append_basic_block(self.value, "poll.slow");
+        let slot = slots.field(&self.builder, coro::POLL_BUDGET)?;
+        let remaining = self
+            .builder
+            .build_load(i32t, slot, "poll.remaining")
+            .llvm_ctx("read poll countdown")?
+            .into_int_value();
+        let remaining = self
+            .builder
+            .build_int_sub(remaining, i32t.const_int(1, false), "poll.next")
+            .llvm_ctx("decrement poll countdown")?;
+        self.builder
+            .build_store(slot, remaining)
+            .llvm_ctx("save poll countdown")?;
+        let exhausted = self
+            .builder
+            .build_int_compare(
+                IntPredicate::SLE,
+                remaining,
+                i32t.const_zero(),
+                "poll.exhausted",
+            )
+            .llvm_ctx("test poll countdown")?;
+        let cold = self.ctx.metadata_node(&[
+            self.ctx.metadata_string("branch_weights").into(),
+            i32t.const_int(1, false).into(),
+            i32t.const_int(
+                u64::from(hew_mir::SAFEPOINT_BUDGET.saturating_sub(1)),
+                false,
+            )
+            .into(),
+        ]);
+        self.builder
+            .build_conditional_branch(exhausted, slow, continuing)
+            .llvm_ctx("select poll slow path")?
+            .set_metadata(cold, self.ctx.get_kind_id("prof"))
+            .map_err(|error| CodegenError::FailClosed(error.to_string()))?;
+        self.builder.position_at_end(slow);
+        let poll = get_or_declare_external(
+            self.llvm,
+            "hew_stackful_poll",
+            i32t.fn_type(&[i32t.into()], false),
+        )?;
+        let code = call_value(
+            &self.builder,
+            poll,
+            &[i32t
+                .const_int(u64::from(hew_mir::SAFEPOINT_BUDGET), false)
+                .into()],
+            "poll.code",
+        )?
+        .into_int_value();
+        // The runtime refills the thread's countdown; a JIT oracle's slots
+        // are its own, so the poll refills the slot it spent as well.
+        let refilled = slots.field(&self.builder, coro::POLL_BUDGET)?;
+        self.builder
+            .build_store(
+                refilled,
+                i32t.const_int(u64::from(hew_mir::SAFEPOINT_BUDGET), false),
+            )
+            .llvm_ctx("refill poll countdown")?;
+        match cancel {
+            Some(cancel) => {
+                let cancelled_block = self.ctx.append_basic_block(self.value, "poll.cancel");
+                let cancelled = self
+                    .builder
+                    .build_int_compare(IntPredicate::NE, code, i32t.const_zero(), "poll.cancelled")
+                    .llvm_ctx("test poll cancellation")?;
+                self.builder
+                    .build_conditional_branch(cancelled, cancelled_block, continuing)
+                    .llvm_ctx("select poll outcome")?;
+                self.builder.position_at_end(cancelled_block);
+                self.initialize_active_fault_value(code)?;
+                self.emit_edge(cancel)?;
+            }
+            // An authored close runs to completion.
+            None => {
+                self.builder
+                    .build_unconditional_branch(continuing)
+                    .llvm_ctx("continue after poll")?;
+            }
+        }
         self.builder.position_at_end(continuing);
         self.emit_edge(normal)
     }

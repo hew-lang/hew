@@ -1037,3 +1037,8 @@ mod slot_tests {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "actor_native_wait_graph_tests.rs"]
 mod tests;
+
+/// Whether a selection is polling its arms on this thread.
+pub(crate) fn selecting() -> bool {
+    !SELECTING.get().is_null()
+}

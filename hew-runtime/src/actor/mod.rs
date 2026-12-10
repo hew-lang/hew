@@ -1622,3 +1622,13 @@ pub mod composition_test_support;
 mod tests;
 #[cfg(all(test, target_arch = "wasm32"))]
 mod wasm_tests;
+
+/// Take this thread's last ask error, for a turn about to park.
+pub(crate) fn take_ask_error_for_park() -> i32 {
+    LAST_ACTOR_ASK_ERROR.with(|error| error.replace(AskError::None as i32))
+}
+
+/// Give a resumed turn back the last ask error it parked with.
+pub(crate) fn restore_ask_error_after_park(error: i32) {
+    LAST_ACTOR_ASK_ERROR.with(|slot| slot.set(error));
+}

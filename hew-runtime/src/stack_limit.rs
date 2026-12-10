@@ -282,3 +282,8 @@ mod tests {
         .unwrap();
     }
 }
+
+/// Whether a `StackOverflow` unwind is in progress on this thread.
+pub(crate) fn unwinding() -> bool {
+    UNWINDING.with(Cell::get)
+}

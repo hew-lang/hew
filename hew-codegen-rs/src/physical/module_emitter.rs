@@ -990,18 +990,31 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 self.ctx.ptr_type(AddressSpace::default()).const_null(),
             )
             .llvm_ctx("initialize physical entry fault")?;
-        let mut args = Vec::<BasicMetadataValueEnum<'ctx>>::new();
-        if let Some(result) = result {
-            args.push(result.into());
-        }
-        args.push(fault.into());
-        let status = builder
-            .build_call(body, &args, "entry.status")
-            .llvm_ctx("call physical process entry")?
-            .try_as_basic_value()
-            .basic()
-            .ok_or_else(|| CodegenError::FailClosed("physical body returned no status".into()))?
-            .into_int_value();
+        let status = if callable.is_resumable || !self.module.target.stackful_polls() {
+            let mut args = Vec::<BasicMetadataValueEnum<'ctx>>::new();
+            if let Some(result) = result {
+                args.push(result.into());
+            }
+            args.push(fault.into());
+            builder
+                .build_call(body, &args, "entry.status")
+                .llvm_ctx("call physical process entry")?
+                .try_as_basic_value()
+                .basic()
+                .ok_or_else(|| CodegenError::FailClosed("physical body returned no status".into()))?
+                .into_int_value()
+        } else {
+            // An ordinary `main` still runs as the process root, so a shutdown
+            // deadline cancels it at its polls and its turn has a pooled stack.
+            let pointer = self.ctx.ptr_type(AddressSpace::default());
+            self.emit_root_invocation(
+                builder,
+                callable,
+                pointer.const_null(),
+                result.unwrap_or_else(|| pointer.const_null()),
+                fault,
+            )?
+        };
         let ok = builder
             .build_int_compare(
                 IntPredicate::EQ,

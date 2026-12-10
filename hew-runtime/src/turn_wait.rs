@@ -1,7 +1,7 @@
 //! What a parked actor turn waits on. Generated code names the wait of each
 //! suspension as the turn parks on it; the program-end reports read it back.
 
-use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::coro_sleep::HewCoroSleep;
@@ -62,6 +62,9 @@ pub(crate) struct TurnRecord {
     wait: AtomicI32,
     /// When a sleep ends, on the runtime clock.
     wakes_at_ns: AtomicU64,
+    /// The turn parked at a poll and waits to run again: it has yielded, as
+    /// a coroutine yields at a safepoint, though its stack stays live.
+    yielded: AtomicBool,
 }
 
 impl TurnRecord {
@@ -69,6 +72,11 @@ impl TurnRecord {
         self.message.store(message, Ordering::Relaxed);
         self.wakes_at_ns.store(wakes_at_ns, Ordering::Relaxed);
         self.wait.store(wait, Ordering::Release);
+    }
+
+    /// Whether the turn has yielded at a poll and waits to run again.
+    pub(crate) fn yielded(&self) -> bool {
+        self.yielded.load(Ordering::Acquire)
     }
 
     /// The message whose turn parked, or `NO_MESSAGE` for a hook.
@@ -109,6 +117,19 @@ fn record(wait: i32, wakes_at_ns: u64) {
         native
             .turn
             .park(context.actor_message_type, wait, wakes_at_ns);
+    }
+}
+
+/// Mark the running actor turn as yielded at a poll, or as running again.
+pub(crate) fn mark_yielded(yielded: bool) {
+    // SAFETY: a non-null context is the live carrier of the running code.
+    let Some(context) = (unsafe { crate::execution_context::current_context().as_ref() }) else {
+        return;
+    };
+    // SAFETY: the running turn pins its actor; `main` runs on no actor.
+    let actor = unsafe { context.actor.as_ref() };
+    if let Some(native) = actor.and_then(|actor| actor.native.as_ref()) {
+        native.turn.yielded.store(yielded, Ordering::Release);
     }
 }
 

@@ -65,8 +65,11 @@ fn verified(source: &str) -> hew_mir::VerifiedPhysicalModule {
     let triple = native_emission_triple();
     let inventory = hew_mir::physical::physical_type_inventory(&semantic);
     let scalars = target_scalars_for_triple(&triple).expect("target scalars");
+    // `fact` recurses; compiled as a coroutine, as on a target whose runtime
+    // does not switch stacks, it splits into the parts these contracts cover.
     let target = hew_mir::physical::realize_target_for_inventory(&scalars, &inventory)
-        .expect("physical target");
+        .expect("physical target")
+        .with_stackless_polls();
     hew_mir::lower_physical_module(&semantic, target).expect("verified physical module")
 }
 

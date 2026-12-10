@@ -33,12 +33,20 @@ use account::{Ledger, Retention};
 #[must_use]
 pub fn current_owner() -> Option<ValueOwner> {
     let context = crate::execution_context::current_context();
+    // SAFETY: a non-null context is the live carrier of the running code.
+    let installed = unsafe { context.as_ref() };
+    // SAFETY: explicit release bindings live through this synchronous poll.
+    if let Some(owner) = installed.and_then(|context| unsafe { context.value_owner.as_ref() }) {
+        return owner.clone();
+    }
+    // Ordinary code belongs to the resumable invocation that called it.
+    let invocation = crate::turn_poll::published_invocation();
+    // SAFETY: a published invocation is live while its segment runs.
+    if let Some(invocation) = unsafe { invocation.as_ref() } {
+        return invocation.execution().value_owner.clone();
+    }
     if context.is_null() {
         return None;
-    }
-    // SAFETY: explicit release bindings live through this synchronous poll.
-    if let Some(owner) = unsafe { (*context).value_owner.as_ref() } {
-        return owner.clone();
     }
     // SAFETY: the canonical execution context pins its active task scope.
     let scope = unsafe { (*context).task_scope };

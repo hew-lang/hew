@@ -1,0 +1,11 @@
+[[case]]
+id = "compute-collection-close-safepoints"
+intent = "On the deterministic FIFO driver, an authored close the runtime release driver runs for a vector element yields from a nested compute helper to the queued peer, then completes exactly once despite cancellation of its losing race operand."
+source = "cases/compute-collection-close-safepoints.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+env = { HEW_DETERMINISTIC = "schedule=fifo,seed=0" }
+
+[case.expected]
+stdout = "peer progressed\nfinished 40000\nclosed in a vector\n7\n"
+exit = 0

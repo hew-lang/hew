@@ -660,6 +660,7 @@ pub mod shutdown;
 pub mod shutdown_signal;
 pub mod stack_limit;
 mod test_report;
+pub mod turn_poll;
 // One authority for "what exit status must this program report": read on every
 // native shutdown path, not just the implicit actor-drain one.
 pub mod exit_status;
@@ -946,3 +947,13 @@ mod exit_code_resolution_tests {
 
 #[cfg(test)]
 mod test_string;
+
+/// Take this thread's last error message, for a turn about to park.
+pub(crate) fn take_last_error_for_park() -> Option<CString> {
+    LAST_ERROR.with(|error| error.borrow_mut().take())
+}
+
+/// Give a resumed turn back the last error message it parked with.
+pub(crate) fn restore_last_error_after_park(error: Option<CString>) {
+    LAST_ERROR.with(|slot| *slot.borrow_mut() = error);
+}

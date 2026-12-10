@@ -293,3 +293,165 @@ fn pending_blocks_reject_operations_after_a_semantic_terminator() {
     assert!(error.message().contains("after completed block bb0"));
     assert!(completed.ops.is_empty());
 }
+
+fn lower_source_for_limit_test(source: &str) -> crate::LoweredModule {
+    let parsed = hew_parser::parse(source);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let mut checker =
+        hew_types::Checker::new(hew_types::module_registry::ModuleRegistry::new(Vec::new()));
+    let facts = checker.check_program(&parsed.program);
+    assert!(facts.errors.is_empty(), "{:?}", facts.errors);
+    let hir = hew_hir::lower_program_host_target(&parsed.program, &facts, &hew_hir::ResolutionCtx);
+    assert!(hir.diagnostics.is_empty(), "{:?}", hir.diagnostics);
+    crate::lower_module_with_roots(&hir.module, &facts, &[]).expect("root selection should succeed")
+}
+
+#[test]
+fn polymorphic_recursion_tuple_doubling_fails_fast_with_limit() {
+    // Pure-SIR polymorphic recursion (no value parameter / checker generic
+    // requirement): reaches SIR specialization directly and must fail fast
+    // in bounded time and memory rather than blowing up `require_type_facts`.
+    let source = r"
+fn f<T>(n: i64) -> i64 {
+    if n == 0 { return 0; }
+    f<(T, T)>(n - 1)
+}
+
+fn main() {
+    println(f<i64>(3));
+}
+";
+    let started = std::time::Instant::now();
+    let lowered = lower_source_for_limit_test(source);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "polymorphic recursion must fail fast in bounded time, took {elapsed:?}"
+    );
+    assert!(
+        lowered.module.callables.len() < 64,
+        "tuple-doubling recursion must stop before exponential blowup, minted {} callables",
+        lowered.module.callables.len()
+    );
+    let failed = lowered.callable_statuses.iter().find_map(|(_, status)| {
+        if let crate::SirLoweringStatus::Failed {
+            reason: crate::SirLoweringError::Limit(message),
+            span,
+            source,
+        } = status
+        {
+            Some((message.as_str(), span.clone(), source.clone()))
+        } else {
+            None
+        }
+    });
+    let (message, span, origin) = failed.expect("expected SirLoweringError::Limit");
+    assert!(
+        message.contains("cap"),
+        "limit error should explain which cap fired: {message}"
+    );
+    assert!(
+        span.is_some(),
+        "limit error must preserve the function span"
+    );
+    assert_eq!(origin, crate::FunctionSourceOrigin::RootUnit);
+}
+
+#[test]
+fn polymorphic_recursion_linear_depth_fails_fast_with_limit() {
+    let source = r"
+fn wrap<T>(n: i64) -> i64 {
+    if n == 0 { return 0; }
+    wrap<Option<T>>(n - 1)
+}
+
+fn main() {
+    println(wrap<i64>(3));
+}
+";
+    let started = std::time::Instant::now();
+    let lowered = lower_source_for_limit_test(source);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "linear polymorphic recursion must fail fast in bounded time, took {elapsed:?}"
+    );
+    assert!(
+        lowered.module.callables.len() <= super::SIR_SPECIALIZATION_TYPE_DEPTH_CAP + 4,
+        "linear depth recursion must stop at the type-depth cap, minted {} callables",
+        lowered.module.callables.len()
+    );
+    assert!(
+        lowered.callable_statuses.iter().any(|(_, status)| matches!(
+            status,
+            crate::SirLoweringStatus::Failed {
+                reason: crate::SirLoweringError::Limit(_),
+                span: Some(_),
+                source: crate::FunctionSourceOrigin::RootUnit,
+            }
+        )),
+        "expected SirLoweringError::Limit with root span, got {:?}",
+        lowered.callable_statuses
+    );
+}
+
+#[test]
+fn specialization_type_bounds_reject_deep_and_wide_trees_before_fact_work() {
+    let mut deep = ResolvedTy::I64;
+    for _ in 0..=super::SIR_SPECIALIZATION_TYPE_DEPTH_CAP {
+        deep = ResolvedTy::Tuple(vec![deep]);
+    }
+    let err = super::check_type_specialization_bounds(&deep, "deep")
+        .expect_err("depth past cap must fail");
+    assert!(matches!(err, crate::SirLoweringError::Limit(_)));
+
+    let wide = ResolvedTy::Tuple(vec![
+        ResolvedTy::I64;
+        super::SIR_SPECIALIZATION_TYPE_NODE_CAP
+    ]);
+    let err = super::check_type_specialization_bounds(&wide, "wide")
+        .expect_err("node count past cap must fail");
+    assert!(matches!(err, crate::SirLoweringError::Limit(_)));
+}
+
+#[test]
+fn polymorphic_recursion_branching_instantiations_hits_instance_cap_fast() {
+    let source = r"
+fn branch<T>(n: i64) -> i64 {
+    if n == 0 { return 0; }
+    branch<(T, i64)>(n - 1) + branch<(i64, T)>(n - 1)
+}
+
+fn main() {
+    println(branch<i64>(20));
+}
+";
+    let started = std::time::Instant::now();
+    let lowered = lower_source_for_limit_test(source);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "branching polymorphic recursion must fail fast in bounded time, took {elapsed:?}"
+    );
+    assert!(
+        lowered.module.callables.len() <= super::SIR_GENERIC_INSTANCE_CAP + 8,
+        "branching recursion must stop at the generic instance cap, minted {} callables",
+        lowered.module.callables.len()
+    );
+    let message = lowered
+        .callable_statuses
+        .iter()
+        .find_map(|(_, status)| match status {
+            crate::SirLoweringStatus::Failed {
+                reason: crate::SirLoweringError::Limit(message),
+                span: Some(_),
+                source: crate::FunctionSourceOrigin::RootUnit,
+            } => Some(message.as_str()),
+            _ => None,
+        })
+        .expect("expected SirLoweringError::Limit with root span");
+    assert!(
+        message.contains("generic instance cap"),
+        "branching recursion should trip the generic instance cap specifically, got: {message}"
+    );
+}

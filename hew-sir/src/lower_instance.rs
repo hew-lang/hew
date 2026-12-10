@@ -63,6 +63,7 @@ impl<'a> InstanceService<'a> {
             value_capabilities: BTreeMap::new(),
             structural_display: BTreeMap::new(),
             wire_plans: HashMap::new(),
+            hit_limit: false,
         }
     }
 
@@ -342,12 +343,14 @@ impl<'a> InstanceService<'a> {
     /// Admit a complete nested shape graph once per exact checked type.
     /// Single-row interning remains separate from successful closure admission.
     pub(super) fn require_type_facts(&mut self, ty: &ResolvedTy) -> Result<(), SirLoweringError> {
+        super::check_type_specialization_bounds(ty, "type instantiation")?;
         if self.completed_shape_closures.contains(ty) {
             return Ok(());
         }
         let mut pending = vec![ty.clone()];
         let mut seen = BTreeSet::new();
         while let Some(ty) = pending.pop() {
+            super::check_type_specialization_bounds(&ty, "type instantiation")?;
             if self.completed_shape_closures.contains(&ty) || !seen.insert(ty.clone()) {
                 continue;
             }
@@ -1138,9 +1141,16 @@ impl<'a> InstanceService<'a> {
             }
             self.set_state(callable, CallableState::Lowering);
             let result = self.lower_callable(callable);
+            let hit_limit = matches!(result, Err(SirLoweringError::Limit(_)));
             self.record_callable_result(callable, result);
+            if hit_limit {
+                self.hit_limit = true;
+                break;
+            }
         }
-        self.finish_generator_send_obligations();
+        if !self.hit_limit {
+            self.finish_generator_send_obligations();
+        }
     }
 
     fn finish_generator_send_obligations(&mut self) {
@@ -1659,6 +1669,7 @@ impl<'a> InstanceService<'a> {
                     .into())
             }
         };
+        super::check_type_specialization_bounds(&invocation_ty, "closure specialization")?;
         self.require_type_facts(&invocation_ty)?;
         let (_, _, capabilities) = crate::callable_parts(&invocation_ty)?;
         let mut signature =
@@ -1716,10 +1727,25 @@ impl<'a> InstanceService<'a> {
         scheme: &ResolvedTy,
         arguments: Vec<ResolvedTy>,
     ) -> Result<crate::CallableSpecializationId, SirLoweringError> {
-        if scheme.instantiate_callable(&arguments).is_none() {
-            return Err("callable specialization disagrees with its checked scheme"
-                .to_string()
-                .into());
+        for argument in &arguments {
+            super::check_type_specialization_bounds(argument, "callable specialization")?;
+        }
+        let instantiated = scheme.instantiate_callable(&arguments).ok_or_else(|| {
+            SirLoweringError::from(
+                "callable specialization disagrees with its checked scheme".to_string(),
+            )
+        })?;
+        super::check_type_specialization_bounds(&instantiated, "callable specialization")?;
+        let existing_index = self
+            .callable_specializations
+            .iter()
+            .position(|known| known == &arguments);
+        if existing_index.is_none()
+            && self.callable_specializations.len() >= SIR_GENERIC_INSTANCE_CAP
+        {
+            return Err(SirLoweringError::Limit(format!(
+                "SIR callable specialization cap ({SIR_GENERIC_INSTANCE_CAP}) exceeded; refuse unbounded semantic specialization"
+            )));
         }
         for argument in &arguments {
             if !is_supported_instance_type_arg(self.module, &self.checked_facts, argument) {
@@ -1730,19 +1756,10 @@ impl<'a> InstanceService<'a> {
                 );
             }
         }
-        let index = if let Some(index) = self
-            .callable_specializations
-            .iter()
-            .position(|known| known == &arguments)
-        {
+        let index = if let Some(index) = existing_index {
             index
         } else {
             let index = self.callable_specializations.len();
-            if index >= SIR_GENERIC_INSTANCE_CAP {
-                return Err(SirLoweringError::Limit(format!(
-                    "SIR callable specialization cap ({SIR_GENERIC_INSTANCE_CAP}) exceeded; refuse unbounded semantic specialization"
-                )));
-            }
             self.callable_specializations.push(arguments);
             index
         };
@@ -1822,6 +1839,21 @@ impl<'a> InstanceService<'a> {
                 self.module.defs.path(declaration)
             ))
         })?;
+        let template_name = self.module.defs.path(declaration);
+        if type_args.len() != template.function.type_params.len() {
+            return Err(format!(
+                "generic direct callee `{template_name}` expects {} type argument(s), HIR supplied {}",
+                template.function.type_params.len(),
+                type_args.len()
+            )
+            .into());
+        }
+        // Check specialization type bounds before hashing, fact-closing, or
+        // mangling so polymorphic recursion (`T -> (T, T)`) fails in bounded
+        // time and memory instead of materializing exponential type trees.
+        for argument in &type_args {
+            super::check_type_specialization_bounds(argument, template_name)?;
+        }
         let key = SirInstanceKey {
             template: template.id.clone(),
             type_args,
@@ -1831,21 +1863,16 @@ impl<'a> InstanceService<'a> {
         if let Some(existing) = self.by_instance.get(&key).copied() {
             return Ok(existing);
         }
-        let template = template.clone();
-        if key.type_args.len() != template.function.type_params.len() {
-            return Err(format!(
-                "generic direct callee `{}` expects {} type argument(s), HIR supplied {}",
-                self.module.defs.path(declaration),
-                template.function.type_params.len(),
-                key.type_args.len()
-            )
-            .into());
+        if self.by_instance.len() >= SIR_GENERIC_INSTANCE_CAP {
+            return Err(SirLoweringError::Limit(format!(
+                "SIR generic instance cap ({SIR_GENERIC_INSTANCE_CAP}) exceeded while specializing `{template_name}`; refuse unbounded semantic specialization"
+            )));
         }
+        let template = template.clone();
         for (index, argument) in key.type_args.iter().enumerate() {
             if !is_supported_instance_type_arg(self.module, &self.checked_facts, argument) {
                 return Err(format!(
-                    "generic direct callee `{}` type argument {index} is `{}`; SIR generic instances require a concrete semantic value contract",
-                    self.module.defs.path(declaration),
+                    "generic direct callee `{template_name}` type argument {index} is `{}`; SIR generic instances require a concrete semantic value contract",
                     argument.user_facing()
                 ).into());
             }
@@ -1856,12 +1883,6 @@ impl<'a> InstanceService<'a> {
             }
         }
         self.used_templates.insert(key.template.clone());
-        if self.by_instance.len() >= SIR_GENERIC_INSTANCE_CAP {
-            return Err(SirLoweringError::Limit(format!(
-                "SIR generic instance cap ({SIR_GENERIC_INSTANCE_CAP}) exceeded while specializing `{}`; refuse unbounded semantic specialization",
-                self.module.defs.path(declaration)
-            )));
-        }
         let substitution =
             TypeSubstitution::for_instance(&self.module.defs, template.function, &key.type_args)?;
         let signature = callable_signature_with_substitution(

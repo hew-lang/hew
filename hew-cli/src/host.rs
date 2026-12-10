@@ -5,7 +5,10 @@ use std::path::Path;
 use hew_codegen_rs::physical::{emit_host_object, HostExport, PhysicalEmitOptions};
 use hew_types::error::DiagChannel;
 
-use crate::{compile, diagnostic, emit_semantic_error, lower_session_to_physical, target};
+use crate::{
+    compile, diagnostic, emit_semantic_error, lower_session_to_physical, render_session_error,
+    target,
+};
 
 pub(super) fn emit(
     input: &Path,
@@ -37,19 +40,22 @@ pub(super) fn emit(
     let frontend = compile::frontend_options(target, options);
     let state =
         hew_compile::run_file_frontend_to_typecheck(&input_name, &frontend).map_err(|failure| {
-            compile::render_frontend_diagnostics(&failure.diagnostics)
-                .unwrap_or_else(|| fail(&failure.message))
+            compile::render_frontend_diagnostics(&failure.diagnostics).unwrap_or_else(|| {
+                emit_semantic_error("E_FRONTEND", &failure.message, DiagChannel::User)
+            })
         })?;
     compile::render_frontend_diagnostics(&state.diagnostics);
-    let checked = state
-        .typecheck_result
-        .tco
-        .as_ref()
-        .ok_or_else(|| fail("C export requires a type-checked program"))?;
+    let checked = state.typecheck_result.tco.as_ref().ok_or_else(|| {
+        emit_semantic_error(
+            "E_TYPECHECK_REQUIRED",
+            "C export requires a type-checked program",
+            DiagChannel::User,
+        )
+    })?;
     let session = hew_compile::Session::from_frontend_options(&frontend);
     let (semantic, declarations) = session
         .lower_host_program(&state.program, checked, &source_names)
-        .map_err(|error| fail(&error.to_string()))?;
+        .map_err(|error| render_session_error(error, &state.typecheck_result.sources))?;
     let physical = lower_session_to_physical(&semantic)?;
     let selected = declarations
         .iter()

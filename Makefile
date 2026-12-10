@@ -879,12 +879,19 @@ playground-manifest: wasm-capability
 playground-manifest-check: wasm-capability-check
 	$(PYTHON) scripts/gen-playground-manifest.py --check
 
-.PHONY: syntax-data syntax-data-check editor-syntax
+.PHONY: syntax-data syntax-data-check editor-syntax diagnostics-docs diagnostics-docs-check
 syntax-data: $(XTASK_PREREQ)
 	$(XTASK) syntax-data --write
 
 syntax-data-check: $(XTASK_PREREQ)
 	$(XTASK) syntax-data --check
+
+diagnostics-docs: $(XTASK_PREREQ) ## Generate: docs/diagnostics/README.md from compiler diagnostic enums
+	$(XTASK) diagnostics-docs --write
+
+LINT_GATES += diagnostics-docs-check
+diagnostics-docs-check: $(XTASK_PREREQ) ## Check: docs/diagnostics/README.md matches compiler diagnostic enums
+	$(XTASK) diagnostics-docs --check
 
 editor-syntax: syntax-data
 	node tools/downstream/generate-nano.mjs
@@ -929,9 +936,9 @@ release-checks: dependency-policy licenses-check test-install-version-resolution
 # Deterministic generated repository artifacts. Behavioral ratchets remain
 # owned by their named test targets; they are intentionally not re-recorded by
 # a generic command from observed compiler output.
-baselines: node-protocol editor-syntax sandbox-bytecode wasm-capability playground-manifest licenses cabi-surface
+baselines: node-protocol editor-syntax diagnostics-docs sandbox-bytecode wasm-capability playground-manifest licenses cabi-surface
 
-baselines-check: version-locks-check llvm-version-check node-protocol-check syntax-data-check sandbox-bytecode-check wasm-capability-check playground-manifest-check sandbox-fixtures-check licenses-check cabi-surface-check ## Check: verify deterministic generated artifacts are current
+baselines-check: version-locks-check llvm-version-check node-protocol-check syntax-data-check diagnostics-docs-check sandbox-bytecode-check wasm-capability-check playground-manifest-check sandbox-fixtures-check licenses-check cabi-surface-check ## Check: verify deterministic generated artifacts are current
 
 
 # Check every tracked lock containing a local workspace package.

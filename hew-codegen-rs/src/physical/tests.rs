@@ -1365,6 +1365,59 @@ fn build_info_record_survives_optimization_only_when_requested() {
 }
 
 #[test]
+fn functions_that_always_fail_stay_inside_the_symbol_table_range() {
+    // The optimizer infers `cold` for a body whose every path calls a cold
+    // fault constructor, and codegen would then move it to `.text.unlikely`,
+    // outside the consecutive ranges `__hew_symtab` records.
+    let triple = native_emission_triple();
+    let semantic = lower_source(
+        "fn fail(n: i64) -> i64 { panic(\"always\"); }\nfn main() -> i64 { fail(1) }\n",
+    );
+    let target = physical_target_for_triple(&triple).expect("target layout");
+    let verified = hew_mir::lower_physical_module(&semantic, target).expect("physical lowering");
+    let dir = tempfile::tempdir().expect("cold layout output directory");
+    let artefacts = emit_physical_object(
+        &verified,
+        &PhysicalEmitOptions {
+            module_name: "cold_layout",
+            out_dir: dir.path(),
+            target_triple: Some(&triple),
+            opt_level: OptLevel::O2,
+            emit_llvm: true,
+            address_sanitizer: false,
+            debug_source: None,
+            link_freestanding_wasm: false,
+            build_info: None,
+            debug_script_dir: None,
+        },
+    )
+    .expect("emit always-failing function");
+    let ir = std::fs::read_to_string(artefacts.ll_path.expect("retained LLVM IR"))
+        .expect("read LLVM IR");
+    assert!(
+        ir.contains("declare ptr @hew_fault_new_panic"),
+        "the fixture must panic through the runtime:\n{ir}"
+    );
+    for line in ir.lines().filter(|line| line.starts_with("define ")) {
+        let Some(group) = line.split_whitespace().find_map(|token| {
+            token
+                .strip_prefix('#')
+                .filter(|id| id.bytes().all(|byte| byte.is_ascii_digit()))
+        }) else {
+            continue;
+        };
+        let attributes = ir
+            .lines()
+            .find(|candidate| candidate.starts_with(&format!("attributes #{group} = ")))
+            .expect("attribute group");
+        assert!(
+            !attributes.contains(" cold "),
+            "definition kept an inferred cold attribute:\n{line}\n{attributes}"
+        );
+    }
+}
+
+#[test]
 fn scalar_push_appends_inline_and_reaches_runtime_only_to_grow_or_detach() {
     use std::cell::Cell;
     thread_local! {

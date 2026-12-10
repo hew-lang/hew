@@ -158,10 +158,21 @@ pub(super) fn capture_layout<'ctx>(
     builder
         .build_return(None)
         .map_err(|error| CodegenError::Llvm(format!("symtab end marker: {error}")))?;
-    Ok(module
+    let defined: Vec<_> = module
         .get_functions()
         .filter(|function| function.count_basic_blocks() > 0)
-        .collect())
+        .collect();
+    // Each entry spans from one function to the next, so every definition
+    // must stay in module order in one text section. Codegen moves a `cold`
+    // function to `.text.unlikely`, and the optimizer infers `cold` for a
+    // function whose every path calls a cold runtime export, such as a
+    // handler that always panics. Drop it so the layout holds; the runtime
+    // declarations keep theirs, which still place fault paths out of line.
+    let cold = inkwell::attributes::Attribute::get_named_enum_kind_id("cold");
+    for function in &defined {
+        function.remove_enum_attribute(AttributeLoc::Function, cold);
+    }
+    Ok(defined)
 }
 
 /// Emit `__hew_symtab` for the optimized callable layout. Each entry's start

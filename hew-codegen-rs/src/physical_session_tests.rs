@@ -52,6 +52,7 @@ fn native_session_places_host_retains_mutations_and_fault_occupancy() {
                 .args(["--compiler", "session-test", "--target", "native-test"])
                 .arg("--control")
                 .arg(listener.local_addr().unwrap().to_string())
+                .env(hew_live::CONTROL_TOKEN_ENV, "session-test-token")
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -64,6 +65,10 @@ fn native_session_places_host_retains_mutations_and_fault_occupancy() {
             .set_read_timeout(Some(std::time::Duration::from_secs(30)))
             .unwrap();
         let mut connection = BufReader::new(control);
+        // The worker proves it is the one this test started.
+        let mut token = String::new();
+        connection.read_line(&mut token).unwrap();
+        assert_eq!(token, "session-test-token\n");
         let mut frontend = LiveFrontend::new(
             directory.path().to_path_buf(),
             hew_compile::FrontendOptions::default(),

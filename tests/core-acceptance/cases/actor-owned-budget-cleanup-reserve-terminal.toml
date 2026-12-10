@@ -1,0 +1,11 @@
+[[case]]
+id = "actor-owned-budget-cleanup-reserve-terminal"
+intent = "A crash from a mailbox admission refusal, with no failing handler frame, runs its terminal cleanup inside the cleanup window: the state's close allocates beyond the limit."
+source = "cases/actor-owned-budget-cleanup-reserve-terminal.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads"]
+
+[case.expected]
+stdout = "close wide 1 100\nadmission refused\n"
+exit = 1

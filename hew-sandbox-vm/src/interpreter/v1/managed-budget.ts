@@ -7,6 +7,7 @@ import {
 } from "../values.js";
 import type { ManagedType } from "./package.js";
 import { cloneEncoding } from "./encoding-storage.js";
+import { CLEANUP_RESERVE_BYTES } from "./failure-limits.generated.js";
 
 const U64_MAX = 0xffffffffffffffffn;
 export class HeapExceeded extends Error {
@@ -487,6 +488,10 @@ export class ManagedBudget {
   private edges = new Map<ManagedRoot, Set<object>>();
   private retainedBytes = 0n;
   private dirty = false;
+  /** Fault origins whose cleanup has not settled; each opened the window. */
+  private readonly cleanupFaults = new Set<object>();
+  private terminalCleanup = false;
+  private cleanupEnded = false;
 
   constructor(
     readonly layouts: ManagedLayouts,
@@ -504,6 +509,35 @@ export class ManagedBudget {
       this.layouts.collect(root, allocations, substitution, stringGrowth);
     for (const root of extra) this.layouts.collect(root, allocations);
     return allocations;
+  }
+
+  /** The cap in force: the limit, raised by the one cleanup reserve while a
+   * fault's cleanup window is open. Further faults share it. */
+  get cap(): bigint {
+    const open =
+      !this.cleanupEnded &&
+      (this.cleanupFaults.size > 0 || this.terminalCleanup);
+    return open ? this.limit + CLEANUP_RESERVE_BYTES : this.limit;
+  }
+
+  /** A failure beginning to leave a frame this account charges. */
+  claimCleanupReserve(origin: object): void {
+    if (!this.cleanupEnded) this.cleanupFaults.add(origin);
+  }
+
+  /** Recovery settles these failures before its value exists. */
+  settleCleanup(origins: Iterable<object>): void {
+    for (const origin of origins) this.cleanupFaults.delete(origin);
+  }
+
+  /** A crashed incarnation's terminal cleanup runs inside the window. */
+  beginTerminalCleanup(): void {
+    this.terminalCleanup = true;
+  }
+
+  /** The end of terminal cleanup closes the window for good. */
+  endTerminalCleanup(): void {
+    this.cleanupEnded = true;
   }
 
   get liveBytes(): bigint {
@@ -587,14 +621,14 @@ export class ManagedBudget {
     this.refresh();
     let graph = this.graph(extra, this.nodes);
     if (graph.fresh) graph = this.graph([...this.roots, ...extra]);
-    if (graph.fresh && this.bytes(graph.nodes) > this.limit)
+    if (graph.fresh && this.bytes(graph.nodes) > this.cap)
       throw new HeapExceeded();
   }
 
   checkPayload(bytes: bigint, children: readonly ManagedRoot[]): void {
     const allocations = this.allocations(children);
     allocations.set({}, checked(bytes));
-    if (total(allocations) > this.limit) throw new HeapExceeded();
+    if (total(allocations) > this.cap) throw new HeapExceeded();
     this.changed();
   }
 
@@ -605,7 +639,7 @@ export class ManagedBudget {
         { value: before, type: this.layouts.type(before) },
         allocations,
       );
-    if (total(allocations) > this.limit) throw new HeapExceeded();
+    if (total(allocations) > this.cap) throw new HeapExceeded();
     this.changed();
   }
 
@@ -620,7 +654,7 @@ export class ManagedBudget {
         { value, type: this.layouts.type(value) },
         allocations,
       );
-    if (total(allocations) > this.limit) throw new HeapExceeded();
+    if (total(allocations) > this.cap) throw new HeapExceeded();
     this.changed();
   }
 
@@ -640,7 +674,7 @@ export class ManagedBudget {
     // its previous snapshot. Reconcile that ownership before committing any
     // new bytes; ordinary alias retains keep the existing child edges.
     if (graph.fresh) graph = this.graph([...this.roots, ...roots]);
-    if (graph.fresh && this.bytes(graph.nodes) > this.limit)
+    if (graph.fresh && this.bytes(graph.nodes) > this.cap)
       throw new HeapExceeded();
     this.nodes = graph.nodes;
     if (graph.fresh) this.retainedBytes = this.bytes(graph.nodes);

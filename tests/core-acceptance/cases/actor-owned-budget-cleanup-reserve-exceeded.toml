@@ -1,0 +1,11 @@
+[[case]]
+id = "actor-owned-budget-cleanup-reserve-exceeded"
+intent = "A close that allocates beyond the cleanup reserve fails as a secondary failure, and owners released after it still close."
+source = "cases/actor-owned-budget-cleanup-reserve-exceeded.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "big start 8\nclose 7\nerr Trapped: the handler faulted before replying\n"
+exit = 1

@@ -1,0 +1,81 @@
+// A handler that exhausts its account still runs its cleanup: the defer, the
+// local's close and the argument's close allocate from the cleanup reserve.
+// A panic at a full account is a fault like any other and opens the same
+// window. The crashed state's close runs in terminal cleanup.
+#[resource]
+type R {
+    id: i64;
+}
+
+impl R {
+    fn close(consume self) {
+        println(f"close {self.id}");
+    }
+}
+
+#[resource]
+type Wide {
+    id: i64;
+}
+
+impl Wide {
+    // More than the slack a failed growth can leave below the limit.
+    fn close(consume self) {
+        let text = "w".repeat(100);
+        println(f"close wide {self.id} {text.byte_len()}");
+    }
+}
+
+#[max_heap(64)]
+actor A {
+    var held: R;
+    var grow: Vec<i64>;
+
+    receive fn fill(arg: R) -> i64 {
+        let local = R { id: 2 };
+        defer {
+            println("defer handler");
+        }
+        for i in 0..100 {
+            grow.push(i);
+        }
+        grow.len()
+    }
+}
+
+#[max_heap(64)]
+actor P {
+    var grow: Vec<i64>;
+
+    receive fn fill_then_panic(arg: Wide) -> i64 {
+        let local = Wide { id: 6 };
+        let full = scope {
+            for i in 0..100 {
+                grow.push(i);
+            }
+            false
+        } handle failure { true };
+        if full {
+            panic("full account");
+        }
+        grow.len()
+    }
+}
+
+fn main() {
+    let a = spawn A { held: R { id: 1 }, grow: Vec.new() };
+    let first = a.fill(R { id: 4 });
+    stopped(a);
+    match first {
+        .Ok(v) => println(v),
+        .Err(e) => println(f"err {e}"),
+    }
+    let p = spawn P { grow: Vec.new() };
+    let second = p.fill_then_panic(Wide { id: 5 });
+    stopped(p);
+    match second {
+        .Ok(v) => println(v),
+        .Err(e) => println(f"err {e}"),
+    }
+    println("end main");
+}

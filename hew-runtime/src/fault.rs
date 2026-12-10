@@ -30,10 +30,24 @@ pub(crate) fn cancelled_by_shutdown(code: i32) -> bool {
 
 /// An opaque, uniquely owned logical fault wrapper. Diagnostic identity is
 /// shared across terminal observers so propagation never reports it twice.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct HewFault {
     primary: Arc<FaultDiagnostic>,
     secondary: Vec<Arc<FaultDiagnostic>>,
+    /// The cleanup window this failure opened in the account whose frame it
+    /// began in, held until recovery or disposal settles it.
+    reserve: Option<crate::owned_value_budget::CleanupReserve>,
+}
+
+/// A copy shares the diagnostics for another observer; it opens no window.
+impl Clone for HewFault {
+    fn clone(&self) -> Self {
+        Self {
+            primary: Arc::clone(&self.primary),
+            secondary: self.secondary.clone(),
+            reserve: None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -142,6 +156,16 @@ fn is_failure(code: i32) -> bool {
     code > 0
 }
 
+/// A failure beginning to leave a frame opens the cleanup window of the
+/// account that frame charges: the context's explicit owner, its task scope's,
+/// or its actor's. Completion markers are not failures and open none.
+fn cleanup_reserve(code: i32) -> Option<crate::owned_value_budget::CleanupReserve> {
+    if !is_failure(code) {
+        return None;
+    }
+    crate::owned_value_budget::current_owner()?.claim_cleanup_reserve()
+}
+
 impl HewFault {
     fn new(code: i32, message: Option<Box<str>>) -> Self {
         Self::new_with_assertion(code, message, None)
@@ -199,7 +223,18 @@ impl HewFault {
                 reported: Mutex::new(false),
             }),
             secondary: Vec::new(),
+            // A runtime-raised external fault belongs to no frame here.
+            reserve: if capture { cleanup_reserve(code) } else { None },
         }
+    }
+
+    /// A retained failure handed to an observer's frame leaves that frame
+    /// under the observer's cleanup window.
+    pub(crate) fn entering_frame(mut self) -> Self {
+        if self.reserve.is_none() {
+            self.reserve = cleanup_reserve(self.code());
+        }
+        self
     }
 
     pub(crate) fn with_message(code: i32, message: String) -> Self {
@@ -326,6 +361,10 @@ impl HewFault {
     pub(crate) fn append(&mut self, secondary: Self) {
         self.secondary.push(secondary.primary);
         self.secondary.extend(secondary.secondary);
+        // A cleanup failure under a cancellation keeps its window open.
+        if self.reserve.is_none() {
+            self.reserve = secondary.reserve;
+        }
     }
 
     fn diagnostics(&self) -> impl Iterator<Item = &FaultDiagnostic> {
@@ -744,6 +783,9 @@ pub unsafe extern "C" fn hew_fault_take_message(fault: *mut HewFault) -> *mut He
     // SAFETY: the caller transfers the unique fault allocation.
     let fault = unsafe { Box::from_raw(fault) };
     let text = fault.recovery_message();
+    // Recovery settles the fault: its cleanup window closes before the
+    // recovery value is charged, so the recovery body runs under the limit.
+    drop(fault);
     if text.is_empty() {
         return std::ptr::null_mut();
     }

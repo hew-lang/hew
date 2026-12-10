@@ -406,6 +406,9 @@ pub(crate) unsafe fn finish_native_terminal_after_terminate(actor: &HewActor) {
         // Terminal cleanup may hand the actor back to the scheduler to run its
         // crash hook, so the end is recorded before its state stops saying so.
         native.completion.begin(EndCause::Crash);
+        if let Some(owner) = &native.cleanup.value_owner {
+            owner.begin_terminal_cleanup();
+        }
     }
     // A pending timer owns a registered payload. Retire it before terminal
     // cleanup closes the inbox and waits for its remaining owners.
@@ -433,6 +436,9 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
     let Some(native) = &actor.native else {
         return;
     };
+    if let Some(owner) = &native.cleanup.value_owner {
+        owner.end_terminal_cleanup();
+    }
     let completion = native.completion.clone();
     let close_fault_code = completion
         .close_fault
@@ -783,7 +789,7 @@ pub unsafe extern "C" fn hew_actor_wait_take_fault(
     let fault = completion.fault.lock_or_recover().clone();
     fault.map_or_else(
         || crate::fault::hew_fault_new(code),
-        |fault| Box::into_raw(Box::new(fault)),
+        |fault| Box::into_raw(Box::new(fault.entering_frame())),
     )
 }
 

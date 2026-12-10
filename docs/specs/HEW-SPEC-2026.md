@@ -836,6 +836,22 @@ charge for the frame's physical slots. Values remain charged throughout their
 cleanup, including suspended cleanup. A restarted actor receives a fresh budget
 after the previous incarnation's terminal cleanup.
 
+**Cleanup reserve (normative).** Cleanup after a fault has a reserve of 512
+bytes, the same for every actor and every engine. The window opens when a
+failure of any kind begins to leave a frame that charges the budget (a task in a
+`scope` charges its actor's budget), or when the actor crashes. It closes when
+the failure is settled: recovered by `handle failure`, before the recovery value
+is created and the recovery body runs, or at the end of the incarnation's
+terminal cleanup. While it is open the budget admits up to `N + 512` bytes. The
+reserve is a cap, not a refill: further failures while it is open share it. An
+allocation beyond it faults with `HeapExceeded` as a secondary failure, and the
+remaining owners are still released. Outside the window the budget is `N`; an
+actor that leaves the window above `N` admits nothing more until it falls below
+`N`. Cleanup with no failure active is charged as usual: a `close` that exceeds
+the budget there faults with `HeapExceeded`, and the reserve then covers the
+rest of that cleanup. Cancellation and deadlines are not failures and open no
+window.
+
 An operation that would exceed the budget faults the owning actor with
 `ExitReason::HeapExceeded` and the `HEW_TRAP_HEAP_EXCEEDED` trap discriminator.
 Restart, escalation and `#[on(crash)]` observation follow ordinary supervision.

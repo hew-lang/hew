@@ -10,6 +10,12 @@
   compiled when unused, and otherwise failed with a mismatch such as
   ``expected `Vec<i64>`, found `Vec<i64>` `` or an internal compiler error.
 
+### Language and tooling
+
+- Cleanup after a fault in a `#[max_heap(N)]` actor has a 512-byte reserve,
+  so `defer` blocks and `close` methods run after `HeapExceeded` instead of
+  faulting on their first allocation.
+
 ### Documentation
 
 - The language specification, guide and reference now match the compiler on

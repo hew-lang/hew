@@ -1,0 +1,67 @@
+// A second fault while the cleanup window is open shares the one reserve: it
+// is a cap, not a refill. The first close holds most of the reserve when it
+// panics; the nested close needs more than is left and fails as a secondary
+// failure, and the owner released after them still closes.
+#[resource]
+type R {
+    id: i64;
+}
+
+impl R {
+    fn close(consume self) {
+        println(f"close {self.id}");
+    }
+}
+
+#[resource]
+type Second {
+    id: i64;
+}
+
+impl Second {
+    fn close(consume self) {
+        println("second start");
+        let more = "m".repeat(150);
+        println(f"second end {more.byte_len()}");
+    }
+}
+
+#[resource]
+type First {
+    id: i64;
+}
+
+impl First {
+    fn close(consume self) {
+        let held = "b".repeat(450);
+        let second = Second { id: self.id };
+        println("first holds");
+        if held.byte_len() == 450 {
+            panic("second fault");
+        }
+    }
+}
+
+#[max_heap(64)]
+actor A {
+    var grow: Vec<i64>;
+
+    receive fn fill() -> i64 {
+        let later = R { id: 3 };
+        let first = First { id: 2 };
+        for i in 0..100 {
+            grow.push(i);
+        }
+        grow.len()
+    }
+}
+
+fn main() {
+    let a = spawn A { grow: Vec.new() };
+    let result = a.fill();
+    stopped(a);
+    match result {
+        .Ok(v) => println(v),
+        .Err(e) => println(f"err {e}"),
+    }
+}

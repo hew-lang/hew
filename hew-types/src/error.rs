@@ -10,8 +10,11 @@ use std::fmt;
 
 /// Compute the Levenshtein (edit) distance between two strings.
 fn levenshtein(a: &str, b: &str) -> usize {
+    // Optimal string alignment: an adjacent transposition (`coutn` for
+    // `count`) is one edit, the most common typing slip.
     let (a, b) = (a.as_bytes(), b.as_bytes());
     let (m, n) = (a.len(), b.len());
+    let mut before: Vec<usize> = vec![0; n + 1];
     let mut prev: Vec<usize> = (0..=n).collect();
     let mut curr = vec![0; n + 1];
     for i in 1..=m {
@@ -19,7 +22,11 @@ fn levenshtein(a: &str, b: &str) -> usize {
         for j in 1..=n {
             let cost = usize::from(a[i - 1] != b[j - 1]);
             curr[j] = (prev[j] + 1).min(curr[j - 1] + 1).min(prev[j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                curr[j] = curr[j].min(before[j - 2] + 1);
+            }
         }
+        std::mem::swap(&mut before, &mut prev);
         std::mem::swap(&mut prev, &mut curr);
     }
     prev[n]
@@ -47,6 +54,95 @@ where
     matches.sort();
     matches.truncate(3);
     matches.into_iter().map(|(_, s)| s).collect()
+}
+
+/// Standard-library modules a newcomer reaches for by their short name,
+/// keyed by the name an import binds. Every path is checked against `std/`
+/// by a test, so a moved module fails the build instead of the hint.
+pub(crate) const COMMON_STD_MODULES: &[(&str, &str)] = &[
+    ("base64", "std.encoding.base64"),
+    ("csv", "std.encoding.csv"),
+    ("datetime", "std.time.datetime"),
+    ("deque", "std.deque"),
+    ("fmt", "std.fmt"),
+    ("fs", "std.fs"),
+    ("hex", "std.encoding.hex"),
+    ("io", "std.io"),
+    ("iter", "std.iter"),
+    ("json", "std.encoding.json"),
+    ("log", "std.log"),
+    ("math", "std.math"),
+    ("os", "std.os"),
+    ("path", "std.path"),
+    ("process", "std.process"),
+    ("random", "std.random"),
+    ("regex", "std.text.regex"),
+    ("sort", "std.sort"),
+    ("toml", "std.encoding.toml"),
+    ("uuid", "std.uuid"),
+    ("yaml", "std.encoding.yaml"),
+];
+
+/// The import path of a standard-library module bound as `name`, when
+/// `name` is one of [`COMMON_STD_MODULES`].
+#[must_use]
+pub fn unimported_std_module(name: &str) -> Option<&'static str> {
+    COMMON_STD_MODULES
+        .iter()
+        .find(|(short, _)| *short == name)
+        .map(|(_, path)| *path)
+}
+
+/// `n` followed by `noun`, pluralized in English: `1 argument`, `2 arguments`.
+#[must_use]
+pub fn count_of(n: usize, noun: &str) -> String {
+    if n == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{n} {noun}s")
+    }
+}
+
+/// `"was"` or `"were"` agreeing with a count of `n`.
+#[must_use]
+pub fn was_were(n: usize) -> &'static str {
+    if n == 1 {
+        "was"
+    } else {
+        "were"
+    }
+}
+
+/// The `= help:` lines for a diagnostic's suggestions. A suggestion with no
+/// whitespace is a replacement spelling, and a run of them becomes one
+/// ``did you mean `count`?`` line; any other suggestion is help prose and is
+/// shown as written.
+#[must_use]
+pub fn help_lines(suggestions: &[String]) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut spellings = Vec::new();
+    for suggestion in suggestions {
+        if suggestion.is_empty() || suggestion.chars().any(char::is_whitespace) {
+            lines.extend(did_you_mean(&std::mem::take(&mut spellings)));
+            lines.push(suggestion.clone());
+        } else {
+            spellings.push(suggestion.clone());
+        }
+    }
+    lines.extend(did_you_mean(&spellings));
+    lines
+}
+
+/// The help line offering replacement spellings, such as
+/// ``did you mean `count`?``, or `None` when there are none.
+#[must_use]
+pub fn did_you_mean(spellings: &[String]) -> Option<String> {
+    let quoted: Vec<String> = spellings.iter().map(|name| format!("`{name}`")).collect();
+    match quoted.as_slice() {
+        [] => None,
+        [only] => Some(format!("did you mean {only}?")),
+        [rest @ .., last] => Some(format!("did you mean {} or {last}?", rest.join(", "))),
+    }
 }
 
 /// Diagnostic severity level.
@@ -647,11 +743,20 @@ impl TypeError {
             span,
             format!(
                 "{type_kind} `{type_name}` is infinitely sized: {member_desc} contains \
-                 `{referenced_type}` by value; recursive value types are not supported \
-                 in v0.5"
+                 `{referenced_type}` by value"
             ),
         )
-        .with_suggestion("use a reference or other heap-owning indirection to break the cycle")
+        .with_suggestion(if type_kind == "enum" {
+            format!(
+                "declare it `indirect enum {type_name}` so its recursive variants are \
+                 stored behind a pointer"
+            )
+        } else {
+            format!(
+                "hold `{referenced_type}` in a heap-owning container, such as \
+                 `Vec<{referenced_type}>` or `Option<Rc<{referenced_type}>>`"
+            )
+        })
     }
 
     /// Create an or-pattern binding symmetry error.
@@ -695,7 +800,7 @@ impl TypeError {
 impl fmt::Display for TypeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.message)?;
-        for suggestion in &self.suggestions {
+        for suggestion in help_lines(&self.suggestions) {
             write!(f, "\n  help: {suggestion}")?;
         }
         Ok(())
@@ -2519,6 +2624,60 @@ mod tests {
         assert_eq!(levenshtein("colour", "color"), 1);
         // substitution
         assert_eq!(levenshtein("cat", "bat"), 1);
+        // adjacent transposition
+        assert_eq!(levenshtein("coutn", "count"), 1);
+        assert_eq!(levenshtein("recieve", "receive"), 1);
+    }
+
+    #[test]
+    fn common_std_modules_name_existing_modules() {
+        let std_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../std");
+        for (short, path) in COMMON_STD_MODULES {
+            let relative = path
+                .strip_prefix("std.")
+                .expect("std path")
+                .replace('.', "/");
+            let file = std_root.join(format!("{relative}.hew"));
+            let directory = std_root.join(&relative).join(format!("{short}.hew"));
+            assert!(
+                file.is_file() || directory.is_file(),
+                "{path} is not a standard-library module"
+            );
+            assert_eq!(
+                path.rsplit('.').next(),
+                Some(*short),
+                "{path} binds `{short}`"
+            );
+        }
+    }
+
+    #[test]
+    fn help_lines_group_spellings_and_keep_prose() {
+        let lines = help_lines(&[
+            "count".to_string(),
+            "counter".to_string(),
+            "declare the field with `var`".to_string(),
+        ]);
+        assert_eq!(
+            lines,
+            [
+                "did you mean `count` or `counter`?",
+                "declare the field with `var`"
+            ]
+        );
+    }
+
+    #[test]
+    fn did_you_mean_quotes_and_joins_spellings() {
+        assert_eq!(did_you_mean(&[]), None);
+        assert_eq!(
+            did_you_mean(&["count".to_string()]).as_deref(),
+            Some("did you mean `count`?")
+        );
+        assert_eq!(
+            did_you_mean(&["a".to_string(), "b".to_string(), "c".to_string()]).as_deref(),
+            Some("did you mean `a`, `b` or `c`?")
+        );
     }
 
     #[test]

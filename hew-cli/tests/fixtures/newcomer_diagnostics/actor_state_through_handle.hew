@@ -1,0 +1,8 @@
+actor Counter {
+    var count: i64 = 0;
+    receive fn inc() { count += 1; }
+}
+fn main() {
+    let c = spawn Counter;
+    println(c.count);
+}

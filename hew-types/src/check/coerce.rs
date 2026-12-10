@@ -538,12 +538,46 @@ impl Checker {
                 vec!["use closures with matching parameter and return types".to_string()],
             );
         } else if *expected != Ty::Error && *actual != Ty::Error {
-            self.report_error(
+            let help = self.unwrap_mismatch_help(expected, actual);
+            self.report_error_with_spelling_suggestions(
                 kind,
                 span,
+                None,
                 format!("type mismatch: expected `{expected_label}`, found `{actual_label}`"),
+                Vec::new(),
+                help.into_iter().collect(),
             );
         }
+    }
+
+    /// A `Result` or `Option` where its payload was expected: say how to get
+    /// at the payload, since the value cannot be used as one directly.
+    fn unwrap_mismatch_help(&self, expected: &Ty, actual: &Ty) -> Option<String> {
+        let expected = self.subst.resolve(expected);
+        let actual = self.subst.resolve(actual);
+        if let Some((ok, error)) = actual.as_result() {
+            if self.subst.resolve(ok) != expected {
+                return None;
+            }
+            let actor_call = matches!(
+                self.subst.resolve(error),
+                Ty::Named { head, .. } if head == crate::KnownDecl::ActorError.head()
+            );
+            let what = if actor_call {
+                "an actor call returns a `Result`, because the actor may fail before it replies"
+            } else {
+                "this is a `Result`"
+            };
+            return Some(format!(
+                "{what}; get the value with `match`, `?`, or `.expect(\"reason\")`"
+            ));
+        }
+        let payload = actual.as_option()?;
+        (self.subst.resolve(payload) == expected).then(|| {
+            "this is an `Option`; get the value with `match`, `?`, `??` with a default, \
+             or `.expect(\"reason\")`"
+                .to_string()
+        })
     }
 
     pub(super) fn expect_type(&mut self, expected: &Ty, actual: &Ty, span: &Span) {

@@ -367,8 +367,9 @@ impl Checker {
                 TypeErrorKind::ResultDropped,
                 span,
                 format!(
-                    "{}: discarded `Result` with error type `{error}`",
-                    TypeErrorKind::ResultDropped.as_kind_str()
+                    "{}: discarded `Result` with error type `{}`",
+                    TypeErrorKind::ResultDropped.as_kind_str(),
+                    error.user_facing()
                 ),
                 vec![
                     "handle it with `?`, `match` or `handle`, or discard it deliberately with \
@@ -2131,7 +2132,7 @@ impl Checker {
                             if let Some(field) = self
                                 .current_actor_fields
                                 .iter()
-                                .find(|f| f.name == name.name.as_str())
+                                .find(|f| f.name == name.name.as_str() && !f.is_mutable)
                             {
                                 let mut error = TypeError::immutable_field_assignment(
                                     span.clone(),

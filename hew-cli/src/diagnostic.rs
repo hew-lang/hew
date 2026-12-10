@@ -556,23 +556,14 @@ fn render_type_diagnostic_on_channel(
         emit_plain_diagnostic_line(&format!("{level}: {message}"));
         return;
     };
+    let help = hew_types::error::help_lines(&error.suggestions);
     match error.severity {
-        hew_types::error::Severity::Warning => render_warning(
-            source,
-            filename,
-            &error.span,
-            &message,
-            notes,
-            &error.suggestions,
-        ),
-        hew_types::error::Severity::Error => render_diagnostic(
-            source,
-            filename,
-            &error.span,
-            &message,
-            notes,
-            &error.suggestions,
-        ),
+        hew_types::error::Severity::Warning => {
+            render_warning(source, filename, &error.span, &message, notes, &help);
+        }
+        hew_types::error::Severity::Error => {
+            render_diagnostic(source, filename, &error.span, &message, notes, &help);
+        }
     }
 }
 

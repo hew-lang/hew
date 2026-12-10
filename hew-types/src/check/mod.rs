@@ -1825,6 +1825,24 @@ impl Checker {
                 )?
             };
         let entry = self.defs.declaration(occurrence)?;
+        if resolved_fn_sigs
+            .get(&entry)
+            .is_some_and(|signature| !signature.params.is_empty())
+        {
+            let mut error = TypeError::new(
+                TypeErrorKind::InvalidOperation,
+                span.clone(),
+                format!(
+                    "process entry `{}` must not take parameters",
+                    self.defs.display(entry)
+                ),
+            );
+            error = error.with_suggestion(
+                "read command-line arguments with `os.args()` after `import std.os;`".to_string(),
+            );
+            self.errors.push(error);
+            return None;
+        }
         let Some(return_type) = resolved_fn_sigs
             .get(&entry)
             .map(|signature| signature.return_type.clone())
@@ -3782,6 +3800,13 @@ impl Checker {
                 // A compiler-injected import carries an empty span; the
                 // programmer has no line to remove.
                 if import.span.is_empty() {
+                    continue;
+                }
+                // An import that was itself refused already has its error.
+                let refused = self.errors.iter().any(|error| {
+                    error.span == import.span && error.source_module == import.source_module
+                });
+                if refused {
                     continue;
                 }
                 if !self.scopes.import_used(import.site) {

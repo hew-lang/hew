@@ -2435,18 +2435,18 @@ impl fmt::Display for UserFacingTy<'_> {
 /// The `std.builtins` declarations are prelude-published, so their owner is
 /// never written in source and printing it makes a diagnostic unusable as the
 /// impl signature it asks for. `ActorError` additionally means
-/// `ActorError<Never>` when written bare, so an uninhabited error argument is
-/// elided rather than shown as `ActorError<Never>`.
+/// `ActorError<Never, Never>` when written bare, so trailing uninhabited
+/// arguments are elided rather than shown as `ActorError<Never, Never>`.
 fn source_spelling(ty: &Ty) -> Ty {
     let Ty::Named { head, args } = ty else {
         return ty.clone();
     };
     let mut args: Vec<Ty> = args.iter().map(source_spelling).collect();
     let never = crate::KnownDecl::Never.head();
-    if *head == crate::KnownDecl::ActorError.head()
-        && matches!(args.as_slice(), [Ty::Named { head, .. }] if *head == never)
-    {
-        args.clear();
+    if *head == crate::KnownDecl::ActorError.head() {
+        while matches!(args.last(), Some(Ty::Named { head, .. }) if *head == never) {
+            args.pop();
+        }
     }
     let head = match *head {
         TypeHead::Nominal(nominal) => {

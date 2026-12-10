@@ -1,0 +1,4 @@
+fn main() {
+    let x: Option<i64> = null;
+    let y = nil;
+}

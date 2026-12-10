@@ -788,6 +788,14 @@ impl Checker {
                     }
                 }
             }
+            // Both branches bind the same names, so the two "binds `x`" notes
+            // say nothing; the type or mutability notes carry the mismatch.
+            if error.notes.len() > 2 {
+                error.notes.drain(..2);
+                error.message =
+                    "or-pattern branches must give each name the same type and mutability"
+                        .to_string();
+            }
         }
         if let Some(module_name) = &self.current_module {
             error.source_module = Some(module_name.clone());

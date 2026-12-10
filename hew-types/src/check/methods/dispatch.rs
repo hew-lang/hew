@@ -2567,7 +2567,7 @@ impl Checker {
                 }
                 // `unwrap` said nothing about why the value had to be there;
                 // point at the surfaces that do.
-                let suggestions = if method == "unwrap"
+                let unwrap = method == "unwrap"
                     && matches!(
                         resolved,
                         Ty::Named {
@@ -2576,22 +2576,28 @@ impl Checker {
                             ),
                             ..
                         }
-                    ) {
-                    vec![
-                        "expect(\"reason\") to state why the value must be there".to_string(),
-                        "`?` to propagate the failure to the caller".to_string(),
-                        "`??` to supply a default".to_string(),
-                        "`handle` to recover".to_string(),
-                    ]
+                    );
+                let (spellings, help) = if unwrap {
+                    (
+                        Vec::new(),
+                        vec![
+                            "use `.expect(\"reason\")` to state why the value must be there"
+                                .to_string(),
+                            "use `?` to propagate the failure to the caller".to_string(),
+                            "use `??` to supply a default".to_string(),
+                            "use `handle` to recover".to_string(),
+                        ],
+                    )
                 } else {
-                    self.similar_methods(&resolved, method)
+                    (self.similar_methods(&resolved, method), Vec::new())
                 };
-                self.report_error_with_suggestions_at(
+                self.report_error_with_spelling_suggestions(
                     TypeErrorKind::UndefinedMethod,
                     span,
                     method_span,
                     format!("no method `{method}` on `{}`", resolved.user_facing()),
-                    suggestions,
+                    spellings,
+                    help,
                 );
                 Ty::Error
             }

@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/ternary.hew:3:21: error: expected `;`, found integer `1`
+ 3 |     let y = x > 1 ? 1 : 0;
+   |                     ^
+  = help: Hew has no `? :` operator; write `if condition { a } else { b }`

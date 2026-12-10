@@ -164,10 +164,20 @@ impl Checker {
             let (expr, sp) = arg.expr();
             self.synthesize(expr, sp);
         }
-        self.report_error(
+        let similar = self.method_spelling_hints(
+            receiver_ty,
+            if *receiver_ty == Ty::String {
+                super::collections::STRING_BUILTIN_METHODS
+            } else {
+                &[]
+            },
+            method,
+        );
+        self.report_error_with_suggestions(
             TypeErrorKind::UndefinedMethod,
             span,
             format!("no method `{method}` on {receiver_label}"),
+            similar,
         );
         Ty::Error
     }

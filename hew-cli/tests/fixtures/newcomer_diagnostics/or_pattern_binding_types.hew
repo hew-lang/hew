@@ -1,0 +1,7 @@
+enum E { A(i64); B(string); }
+fn f(e: E) -> i64 {
+    match e {
+        .A(x) | .B(x) => 1,
+    }
+}
+fn main() {}

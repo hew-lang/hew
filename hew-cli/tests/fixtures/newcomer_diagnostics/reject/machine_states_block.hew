@@ -1,0 +1,6 @@
+machine Door {
+    events { Open; Close; }
+    states { Closed; Opened; }
+    on Open: Closed => Opened;
+}
+fn main() {}

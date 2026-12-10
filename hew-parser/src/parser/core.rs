@@ -535,6 +535,19 @@ impl<'src> Parser<'src> {
         {
             return;
         }
+        // An unterminated string or character literal runs to the end of its
+        // line and takes any closing delimiters there with it, so whatever is
+        // still open at the end of the file follows from that one mistake.
+        if self.at_end()
+            && self.errors.iter().any(|earlier| {
+                earlier.message.starts_with("unterminated string literal")
+                    || earlier
+                        .message
+                        .starts_with("unterminated character literal")
+            })
+        {
+            return;
+        }
         self.errors.push(error);
     }
 
@@ -662,14 +675,64 @@ impl<'src> Parser<'src> {
         let expected = expected.into();
         let got = got.into();
         let message = format!("expected {expected}, found {got}");
+        let hint = self.foreign_syntax_hint().map(str::to_string);
         self.push_error(ParseError {
             fixes: Vec::new(),
             message,
             span,
-            hint: None,
+            hint,
             severity: Severity::Error,
             kind: ParseDiagnosticKind::UnexpectedToken { expected, got },
         });
+    }
+
+    /// Spellings carried over from other languages that leave the parser at
+    /// the current token: name the Hew form instead of only the token.
+    pub(crate) fn foreign_syntax_hint(&self) -> Option<&'static str> {
+        let previous = self
+            .pos
+            .checked_sub(1)
+            .and_then(|index| self.tokens.get(index))
+            .map(|(token, _)| token);
+        match (previous, self.peek()?) {
+            (_, Token::Identifier("and")) => Some("Hew writes logical and as `&&`"),
+            (_, Token::Identifier("or")) => Some("Hew writes logical or as `||`"),
+            (Some(Token::Identifier("not")), _) => {
+                Some("Hew negates a condition with `!`, as in `!done`")
+            }
+            (Some(Token::RightParen), Token::Colon) => {
+                Some("a function's return type follows `->`, as in `fn f(x: i64) -> i64`")
+            }
+            (Some(Token::Question), _)
+                if matches!(self.peek_at(self.pos + 1), Some(Token::Colon)) =>
+            {
+                Some("Hew has no `? :` operator; write `if condition { a } else { b }`")
+            }
+            (Some(Token::Plus), Token::Plus | Token::Semicolon)
+            | (Some(Token::Minus), Token::Minus | Token::Semicolon)
+                if self.previous_two_are_doubled_operator() =>
+            {
+                Some("Hew has no `++` or `--`; write `i += 1` or `i -= 1`")
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the two tokens before the current one are `++` or `--`.
+    fn previous_two_are_doubled_operator(&self) -> bool {
+        let at = |back: usize| {
+            self.pos
+                .checked_sub(back)
+                .and_then(|index| self.tokens.get(index))
+                .map(|(token, _)| token)
+        };
+        matches!(
+            (at(2), at(1), self.peek()),
+            (_, Some(Token::Plus), Some(Token::Plus))
+                | (_, Some(Token::Minus), Some(Token::Minus))
+                | (Some(Token::Plus), Some(Token::Plus), _)
+                | (Some(Token::Minus), Some(Token::Minus), _)
+        )
     }
 
     pub(crate) fn error_unexpected_token_with_hint(
@@ -750,7 +813,7 @@ impl<'src> Parser<'src> {
             fixes: Vec::new(),
             message: format!("expected expression, found {got}"),
             span,
-            hint: None,
+            hint: self.foreign_syntax_hint().map(str::to_string),
             severity: Severity::Error,
             kind: ParseDiagnosticKind::MissingExpression { got },
         });

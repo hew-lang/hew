@@ -1,0 +1,8 @@
+enum Colour { Red; Green; Blue; }
+fn code(c: Colour) -> i64 {
+    match c {
+        .Red => 1,
+        .Green => 2,
+    }
+}
+fn main() { println(code(.Red)); }

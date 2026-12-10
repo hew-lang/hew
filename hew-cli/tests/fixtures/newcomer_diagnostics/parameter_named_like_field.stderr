@@ -1,0 +1,8 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/parameter_named_like_field.hew:3:20: error: variable `count` shadows a binding in an outer scope
+ 3 |     receive fn set(count: i64) { count = count; }
+   |                    ^^^^^
+  = help: choose a different name, or prefix with underscore: `_count`
+hew-cli/tests/fixtures/newcomer_diagnostics/parameter_named_like_field.hew:3:34: error: cannot assign to immutable variable `count`
+ 3 |     receive fn set(count: i64) { count = count; }
+   |                                  ^^^^^^^^^^^^^
+  = help: consider changing this to `consume var count`

@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/misspelled_field.hew:4:13: error: no field `z` on type `Point`
+ 4 |     println(p.z);
+   |             ^^^
+  = help: did you mean `x` or `y`?

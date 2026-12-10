@@ -173,7 +173,7 @@ fn main() {
 #[test]
 fn fstring_preserves_every_authored_interpolant_as_a_subsumed_source() {
     let source = r#"
-        fn main(left: string, right: string) {
+        fn render(left: string, right: string) {
             let rendered: string = f"{left}:{right}";
         }
     "#;

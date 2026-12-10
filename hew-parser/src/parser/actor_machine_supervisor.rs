@@ -496,11 +496,31 @@ impl Parser<'_> {
                 has_default = true;
                 self.refuse_mark_after_body();
             } else {
-                self.error(
+                let span = self.peek_span();
+                let message =
                     "expected `events`, `emits`, `state`, `on`, or `default` in machine body"
-                        .to_string(),
-                );
+                        .to_string();
+                if self.peek_machine_kw("states") {
+                    self.error_at_with_hint(
+                        message,
+                        span.clone(),
+                        "declare each state on its own: `state Closed;` or `state Open { .. }`",
+                    );
+                } else {
+                    self.error(message);
+                }
+                // One report per unknown member: skip to the next member
+                // rather than refusing every token of the unknown one.
                 self.advance();
+                self.skip_to_body_member(span.start, |token| {
+                    matches!(token, Token::On | Token::State | Token::Event)
+                        || matches!(
+                            token,
+                            Token::Identifier(
+                                "events" | "emits" | "parallel" | "final" | "default" | "always"
+                            )
+                        )
+                });
             }
         }
 

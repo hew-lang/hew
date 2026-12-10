@@ -13,7 +13,7 @@ use http_body::{Frame, SizeHint};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::{oneshot, watch};
@@ -265,11 +265,16 @@ impl AsyncWrite for Socket {
 pub(super) async fn serve(stream: TcpStream, queue: Arc<Queue>, mut open: watch::Receiver<()>) {
     let _ = stream.set_nodelay(true);
     let wire = Arc::new(Wire::default());
+    // A client has the request deadline to send each request head, including
+    // the next one on a kept-alive connection, so an idle or trickling client
+    // cannot hold its connection open.
+    let head_timeout = queue.request_timeout();
     let service = service_fn(|request| respond(request, Arc::clone(&queue), Arc::clone(&wire)));
     let mut connection = pin!(hyper::server::conn::http1::Builder::new()
         // A client may shut down its sending side and still read the response.
         .half_close(true)
-        .header_read_timeout(None)
+        .timer(TokioTimer::new())
+        .header_read_timeout(head_timeout)
         .serve_connection(
             TokioIo::new(Socket {
                 stream,

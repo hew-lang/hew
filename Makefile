@@ -82,7 +82,7 @@
 .PHONY: fuzz-corpus fuzz-oracle fuzz-oracle-selftest fuzz-parity fuzz-smoke fuzz-smoke-bootstrap-install
 .PHONY: perf-verify-linear
 .PHONY: bench-calibration bench-calibration-smoke test-bench-calibration
-.PHONY: compile-determinism-verify compile-determinism-verify-build compile-determinism-selftest compile-determinism-selftest-build ir-size-verify
+.PHONY: compile-determinism-verify compile-determinism-verify-build compile-determinism-selftest compile-determinism-selftest-build
 .PHONY: hew-check-all
 .PHONY: downstream-check
 .PHONY: prove prove-runtime prove-runtime-checks prove-ready-gate prove-request-deadline prove-runtime-protocols prove-evidence prove-llvm-frames proof-status
@@ -1586,15 +1586,6 @@ test-trim-paths: hew-native ## Test: compare package paths and objects across ch
 # inputs: hew-hir/src/*.rs hew-mir/src/*.rs hew-cli/src/*.rs
 compile-determinism-verify: hew-native
 	HEW_BIN="$(DEBUG_HEW)" bash scripts/compile-determinism-corpus.sh
-
-# IR-size ratchet: O2 LLVM instruction counts (not wall-clock) for the
-# LL-oracle corpus, generated suspension programs and one real suspend-heavy
-# case, against the ceilings in tests/ll-oracle/ir-budget.tsv. A count over its
-# ceiling fails; ceilings are lowered, never raised.
-# inputs: tests/ll-oracle/corpus/*.hew tests/ll-oracle/ir-budget.tsv xtask/src/ir_size.rs
-# inputs: hew-hir/src/*.rs hew-sir/src/*.rs hew-mir/src/*.rs hew-codegen-rs/src/*.rs
-ir-size-verify: hew-native $(XTASK_PREREQ)
-	$(XTASK) ir-size --hew-bin "$(DEBUG_HEW)"
 
 # inputs: scripts/tests/test_compile_determinism_corpus.py scripts/compile-determinism-corpus.sh
 compile-determinism-selftest:

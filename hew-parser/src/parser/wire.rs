@@ -94,7 +94,7 @@ impl Parser<'_> {
                                      text key, set with `#[serial(key = \"..\")]` [E_SERIAL_LEGACY_SPELLING]"
                                 ),
                                 start..self.last_token_end,
-                                "`hew fmt --migrate` rewrites it",
+                                "write `#[serial(key = \"..\")]` on the field",
                                 ParseDiagnosticKind::LegacySerialSpelling,
                             );
                             if modifiers.legacy_key.is_none() {
@@ -163,7 +163,7 @@ impl Parser<'_> {
 
     /// The text-key case a type declares with `#[serial(case = "..")]`. A
     /// retired `#[json(..)]` or `#[yaml(..)]` is refused; the first one in
-    /// source order still supplies the case `hew fmt --migrate` writes.
+    /// source order still supplies the case, so later checks see it.
     pub(crate) fn parse_serial_case(&mut self, attrs: &[Attribute]) -> Option<NamingCase> {
         let mut case = None;
         let mut legacy = None;
@@ -206,7 +206,7 @@ impl Parser<'_> {
                             attr.name
                         ),
                         attr.span.clone(),
-                        "`hew fmt --migrate` rewrites it",
+                        "write `#[serial(case = \"..\")]` on the type",
                         ParseDiagnosticKind::LegacySerialSpelling,
                     );
                     if legacy.is_none() {

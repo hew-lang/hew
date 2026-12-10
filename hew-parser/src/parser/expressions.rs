@@ -2299,7 +2299,7 @@ impl Parser<'_> {
     }
 
     /// The retired parenthesised key list, `spawn A { k: v, x }`. It recovers to
-    /// the same keys the brace form carries, so `hew fmt --migrate` rewrites it.
+    /// the same keys the brace form carries, so later checks see them.
     fn parse_legacy_paren_keys(
         &mut self,
         head_start: usize,

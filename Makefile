@@ -29,7 +29,7 @@
 # ============================================================================
 
 .PHONY: all build bootstrap install-hooks help shell-script-lint test-install-version-resolution actionlint hew hew-debug hew-native shared-host-debug observe-functional-test observe-protocol-generate observe-protocol-check mqtt-broker-e2e libhew-link-race-test runtime stdlib wasm-runtime wasm wasm-capability wasm-capability-check playground-manifest playground-manifest-check sandbox-fixtures sandbox-fixtures-check sandbox-fixtures-record sandbox-vm-deps sandbox-vm-test sandbox-parity playground-check playground-wasi-check preflight ci-local-linux release licenses licenses-check dependency-policy release-checks baselines baselines-check
-.PHONY: test test-strict ratchet-accounting ratchet-accounting-nextest test-ratchet-accounting-runner test-cabi test-compiler-pipeline test-pkg-import test-package-install test-runtime-unit test-hew-ratchet test-o2-differential o2-differential-selftest test-release-lib-link asan tsan miri lint lint-rust structural-lint structural-lint-bootstrap-install test-ast-grep-contract stdlib-errno-gate hew-fmt-check hew-fmt-fidelity test-migrate-corpus test-build-harness core-acceptance
+.PHONY: test test-strict ratchet-accounting ratchet-accounting-nextest test-ratchet-accounting-runner test-cabi test-compiler-pipeline test-pkg-import test-package-install test-runtime-unit test-hew-ratchet test-o2-differential o2-differential-selftest test-release-lib-link asan tsan miri lint lint-rust structural-lint structural-lint-bootstrap-install test-ast-grep-contract stdlib-errno-gate hew-fmt-check hew-fmt-fidelity test-build-harness core-acceptance
 .PHONY: test-packaged-sdk
 .PHONY: stdlib-user-build-clean
 .PHONY: clean install uninstall test-cabi-surface cabi-surface cabi-surface-check
@@ -993,7 +993,7 @@ preflight: actionlint lint test-tooling ci-shard-1 ci-shard-2 ci-shard-3 ## Deve
 # run through core acceptance and safety.
 ci-shard-1: observe-functional-test test-cabi \
 	core-acceptance test-doc-examples test-pkg-import test-runtime-unit \
-	test-migrate-corpus o2-differential-selftest
+	o2-differential-selftest
 
 ci-shard-2: libhew-link-race-test test \
 	test-actor-leak-counterfactual \
@@ -1814,43 +1814,6 @@ hew-fmt-check: hew-native hew-fmt-fidelity ## Check: std/ and examples/ .hew fil
 	    | xargs -0 "$(DEBUG_HEW)" fmt --check \
 	    && echo "hew-fmt-check passed: all $$total .hew sources are formatted." \
 	    || { echo "error: unformatted .hew sources found — run 'find std examples -type f -name \"*.hew\" -print0 | xargs -0 hew fmt' to fix." >&2; exit 1; }
-
-# Exercise representative migration inputs in an isolated copy so the proof
-# never edits the checkout. The second pass must leave the first-pass snapshot
-# byte-identical.
-test-migrate-corpus: hew-native
-	@set -e; migration_root=$$(mktemp -d); migration_fixed=$$(mktemp -d); \
-	trap 'rm -rf "$$migration_root" "$$migration_fixed"' 0; \
-	cp -R tests/corpus/migrate/. "$$migration_root/"; \
-	for migration_input in "$$migration_root"/accept/*.input; do \
-		cp "$$migration_input" "$${migration_input%.input}.hew"; \
-	done; \
-	echo "1/6 migrate accepted representative sources"; \
-	"$(DEBUG_HEW)" fmt --migrate --root "$$migration_root/accept"; \
-	echo "2/6 compare exact migrated sources"; \
-	for migration_source in "$$migration_root"/accept/*.hew; do \
-		migration_expected="$${migration_source%.hew}.expected"; \
-		diff -u "$$migration_expected" "$$migration_source"; \
-	done; \
-	echo "3/6 require a source with no current spelling to fail loudly"; \
-	migration_refusal="$$migration_root/refusal.log"; \
-	if "$(DEBUG_HEW)" fmt --migrate --root "$$migration_root/reject" >"$$migration_refusal" 2>&1; then \
-		cat "$$migration_refusal"; \
-		echo "error: migration accepted the removed glob import" >&2; \
-		exit 1; \
-	fi; \
-	grep -F 'migration skipped' "$$migration_refusal" | grep -F 'removed_glob.hew'; \
-	diff -u tests/corpus/migrate/reject/removed_glob.hew "$$migration_root/reject/removed_glob.hew"; \
-	echo "4/6 prove the migrated sources type-check"; \
-	for migration_source in "$$migration_root"/accept/*.hew; do \
-		"$(DEBUG_HEW)" check "$$migration_source"; \
-	done; \
-	echo "5/6 require a byte-identical second migration pass"; \
-	cp -R "$$migration_root/accept/." "$$migration_fixed/"; \
-	"$(DEBUG_HEW)" fmt --migrate --root "$$migration_root/accept"; \
-	diff -ru "$$migration_fixed" "$$migration_root/accept"; \
-	echo "6/6 require check mode to recognize the fixed point"; \
-	"$(DEBUG_HEW)" fmt --migrate --check --root "$$migration_root/accept"
 
 # Repo-wide hew check sweep over all tracked .hew files (excluding intentional
 # reject fixtures).  Ratchets against tests/expected-failures.tsv (suite = corpus).

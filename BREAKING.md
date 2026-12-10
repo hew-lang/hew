@@ -82,6 +82,11 @@ Old spellings and layouts quoted below are history, not current guidance.
   completes at most 64 handshakes at once, each within 5 seconds. Peers that
   dial one node many times in parallel from one address may see some dials
   refused; the seed and reconnect loops retry them.
+- **`hew fmt --migrate` is removed**, together with its `--root` and
+  `--exclude` options. Retired spellings are still refused with an error that
+  names the current spelling, and `hew check --fix` applies the punctuation
+  fixes. Rewrite older sources by hand using the entries below for the release
+  they came from.
 
 ## Hew 0.12.0
 

@@ -1060,11 +1060,10 @@ pub enum TypeErrorKind {
     AmbiguousType,
     /// A bare variant expression: rejected since v0.6.0 in favour of the
     /// contextual (`.Variant`) or owner-qualified (`Type.Variant`) spelling.
-    /// Reported at warning severity only behind `hew fmt --migrate`, which
-    /// needs the checker's resolution to rewrite the source.
+    /// Always an error.
     BareVariantExpr,
-    /// A bare variant pattern remains accepted during the dotted-path
-    /// migration but should use contextual or owner-qualified spelling.
+    /// A bare variant pattern: rejected since v0.6.0 in favour of the
+    /// contextual (`.Variant`) spelling.
     BareVariantPattern,
     /// A leading-dot variant expression or pattern had no expected nominal
     /// type from which its owner could be selected.

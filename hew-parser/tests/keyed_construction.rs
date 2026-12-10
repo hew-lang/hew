@@ -128,12 +128,10 @@ fn every_legacy_spelling_recovers_to_the_brace_tree() {
     assert!(new.errors.is_empty(), "{:?}", new.errors);
     assert!(program_eq_ignoring_spans(&old.program, &new.program));
 
-    let migrated = hew_parser::fmt::migrate_syntax(&legacy).expect("legacy spellings migrate");
-    assert_eq!(migrated, current);
     assert_eq!(
-        hew_parser::fmt::migrate_syntax(&migrated).expect("second pass"),
-        migrated,
-        "migration is idempotent"
+        hew_parser::fmt::format_source(&legacy, &old.program),
+        current,
+        "the recovered tree prints in the current spelling"
     );
 }
 

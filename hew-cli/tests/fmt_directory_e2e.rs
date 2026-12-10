@@ -212,18 +212,3 @@ fn fmt_missing_and_empty_directory_inputs_are_actionable() {
         "Error: format directory `empty` contains no .hew source files\n",
     );
 }
-
-#[test]
-fn fmt_migrate_directory_input_points_to_root_mode() {
-    let tmp = support::tempdir();
-    let project = init_project(tmp.path());
-
-    let output = run_hew(&project, &["fmt", "--migrate", "."]);
-
-    assert_output(
-        &output,
-        1,
-        "",
-        "Error: directory migration input `.` requires `--root`; run `hew fmt --migrate --root .`\n",
-    );
-}

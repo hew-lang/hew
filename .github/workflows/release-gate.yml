@@ -352,7 +352,7 @@ jobs:
       - name: Run foundational compiled-Hew gates
         if: ${{ !cancelled() && steps.workspace-tests.outcome != 'skipped' }}
         run: |
-          make -k core-acceptance test-doc-examples test-hew-ratchet test-migrate-corpus
+          make -k core-acceptance test-doc-examples test-hew-ratchet
 
       - name: Run MQTT broker end-to-end oracle
         if: ${{ !cancelled() && steps.workspace-tests.outcome != 'skipped' }}

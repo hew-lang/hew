@@ -261,9 +261,9 @@ impl<'src> Parser<'src> {
             format!("{article} {what} declaration member ends with `;`"),
             span,
             if comma {
-                "replace `,` with `;`; run `hew fmt --migrate` to update punctuation"
+                "replace `,` with `;`; `hew check --fix` applies it"
             } else {
-                "insert `;` after the member; run `hew fmt --migrate` to update punctuation"
+                "insert `;` after the member; `hew check --fix` applies it"
             },
             ParseDiagnosticKind::MemberTerminator,
         );
@@ -284,7 +284,7 @@ impl<'src> Parser<'src> {
             self.error_at_with_kind_and_hint(
                 format!("`}}` ends this member; remove the `{mark}`"),
                 span,
-                "remove this separator; run `hew fmt --migrate` to update punctuation",
+                "remove this separator; `hew check --fix` applies it",
                 ParseDiagnosticKind::SeparatorAfterBody,
             );
             self.advance();

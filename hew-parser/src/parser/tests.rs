@@ -3409,8 +3409,8 @@ enum Command {
     assert_eq!(tags, [3, 7, 9]);
 }
 
-/// Retired serial spellings are refused with the kinds `hew fmt --migrate`
-/// rewrites; untagged wire variants receive ordinary automatic tags.
+/// Retired serial spellings are refused but recover their meaning; untagged
+/// wire variants receive ordinary automatic tags.
 #[test]
 fn legacy_serial_spellings_are_refused_and_implicit_tags_are_assigned() {
     let source = "\
@@ -3456,23 +3456,7 @@ enum Command {
         crate::ast::SerialField::of(attributes).key.as_deref(),
         Some("added_name")
     );
-    let migrated = crate::fmt::migrate_syntax(source).expect("migratable");
-    assert!(
-        migrated.contains("#[serial(case = \"kebab-case\")]"),
-        "{migrated}"
-    );
-    assert!(!migrated.contains("#[json"), "{migrated}");
-    assert!(
-        migrated.contains("#[serial(key = \"added_name\")]"),
-        "{migrated}"
-    );
-    assert!(
-        migrated.contains("Start;") && migrated.contains("Stop;"),
-        "{migrated}"
-    );
-    let reparsed = parse(&migrated);
-    assert!(reparsed.errors.is_empty());
-    let Item::TypeDecl(command) = &reparsed.program.items[1].0 else {
+    let Item::TypeDecl(command) = &result.program.items[1].0 else {
         panic!("expected command enum");
     };
     let tags: Vec<_> = command

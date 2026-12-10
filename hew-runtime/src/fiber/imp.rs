@@ -28,6 +28,8 @@ fn page_size() -> usize {
 struct Stack {
     base: *mut u8,
     guard: usize,
+    /// Sanitizer state the stack keeps from one run to the next.
+    kept: sanitizer::Kept,
 }
 
 impl Stack {
@@ -63,6 +65,7 @@ impl Stack {
         Self {
             base: base.cast(),
             guard,
+            kept: sanitizer::Kept::new(),
         }
     }
 
@@ -87,6 +90,7 @@ impl Stack {
 
 impl Drop for Stack {
     fn drop(&mut self) {
+        self.kept.discard(self.low());
         // SAFETY: `base` is this stack's whole mapping, and no frame lives on
         // a stack that has been released to the pool.
         unsafe { libc::munmap(self.base.cast(), STACK_BYTES + self.guard) };
@@ -116,9 +120,11 @@ fn give(stack: Stack) {
 // `hew_fiber_switch(save, to)` pushes the callee-saved state of the calling
 // ABI, stores the stack pointer in `*save`, loads `to` and pops the state
 // found there. A fresh stack is laid out so that its first switch "returns"
-// into `hew_fiber_trampoline`, which calls `entry(arg)`. The trampoline marks
-// its return address undefined, so unwinders and fault-frame capture stop at
-// the base of a pooled stack.
+// into `hew_fiber_trampoline`, which calls `entry(arg)` and then makes the
+// run's last switch, to the stack pointer `entry` returns. Every Rust frame
+// on the stack has returned by then, so a finished stack holds none. The
+// trampoline marks its return address undefined, so unwinders and
+// fault-frame capture stop at the base of a pooled stack.
 
 #[cfg(all(target_arch = "x86_64", target_vendor = "apple"))]
 macro_rules! sym {
@@ -175,6 +181,11 @@ std::arch::global_asm!(
     ".cfi_undefined rip",
     "mov rdi, r12",
     "call r13",
+    // The finished stack takes the switch's unused save.
+    "mov rsi, rax",
+    "sub rsp, 16",
+    "mov rdi, rsp",
+    concat!("call ", sym!("hew_fiber_switch")),
     "ud2",
     ".cfi_endproc",
 );
@@ -220,6 +231,11 @@ std::arch::global_asm!(
     ".cfi_undefined x30",
     "mov x0, x19",
     "blr x20",
+    // The finished stack takes the switch's unused save.
+    "mov x1, x0",
+    "sub sp, sp, #16",
+    "mov x0, sp",
+    concat!("bl ", sym!("hew_fiber_switch")),
     "brk #1",
     ".cfi_endproc",
 );
@@ -229,10 +245,12 @@ extern "C" {
     fn hew_fiber_trampoline();
 }
 
-type Entry = unsafe extern "C" fn(*mut u8) -> !;
+/// A run's body, returning the stack pointer its last switch goes to.
+type Entry = unsafe extern "C" fn(*mut u8) -> *mut u8;
 
 /// Lay out a fresh stack so that switching to the returned pointer calls
-/// `entry(arg)` from the trampoline.
+/// `entry(arg)` from the trampoline, which then switches to the stack
+/// pointer `entry` returns.
 ///
 /// # Safety
 /// `top` is the 16-byte-aligned top of a writable stack with room for the
@@ -319,7 +337,7 @@ thread_local! {
     static CURRENT: std::cell::Cell<*mut Header> = const { std::cell::Cell::new(ptr::null_mut()) };
 }
 
-unsafe extern "C" fn enter<F: FnOnce()>(arg: *mut u8) -> ! {
+unsafe extern "C" fn enter<F: FnOnce()>(arg: *mut u8) -> *mut u8 {
     // SAFETY: `arg` is the run at the top of this stack, which lives as long
     // as the stack does.
     let run = unsafe { &mut *arg.cast::<Run<F>>() };
@@ -330,12 +348,9 @@ unsafe extern "C" fn enter<F: FnOnce()>(arg: *mut u8) -> ! {
     }
     run.header.phase = Phase::Finished;
     run.header.sanitizer.leave_for_good();
-    let mut abandoned = ptr::null_mut();
-    // SAFETY: `back` is the suspended resumer's stack pointer. Nothing on
-    // this stack is used after the switch.
-    unsafe { hew_fiber_switch(&raw mut abandoned, run.header.back) };
-    // Nothing switches back to a finished stack.
-    std::process::abort();
+    // The trampoline switches to the suspended resumer; nothing switches
+    // back to a finished stack.
+    run.header.back
 }
 
 /// A turn that parked: its stack holds every frame of the turn, waiting to
@@ -368,7 +383,7 @@ pub(crate) enum Turn<'a> {
 
 /// Switch onto `header`'s stack (starting it at `start` if given) and
 /// return when the run finishes or parks.
-fn drive<'a>(stack: Stack, header: *mut Header, start: Option<*mut u8>) -> Turn<'a> {
+fn drive<'a>(mut stack: Stack, header: *mut Header, start: Option<*mut u8>) -> Turn<'a> {
     // SAFETY: the header lives at the top of `stack`, which this call owns.
     let run = unsafe { &mut *header };
     let to = match start {
@@ -382,7 +397,8 @@ fn drive<'a>(stack: Stack, header: *mut Header, start: Option<*mut u8>) -> Turn<
     // SAFETY: `to` is a prepared or parked stack pointer on `stack`. The run
     // switches back to `back` when it parks or finishes.
     unsafe { hew_fiber_switch(&raw mut run.back, to) };
-    run.sanitizer.returned(run.phase == Phase::Finished);
+    run.sanitizer
+        .returned(&mut stack, run.phase == Phase::Finished);
     CURRENT.with(|current| current.set(outer));
     saved.leave();
     match run.phase {
@@ -405,7 +421,7 @@ fn drive<'a>(stack: Stack, header: *mut Header, start: Option<*mut u8>) -> Turn<
 
 /// Start `body` on a pooled stack.
 fn start<'a, F: FnOnce() + 'a>(body: F, parkable: bool) -> Turn<'a> {
-    let stack = take();
+    let mut stack = take();
     let top = (stack.high() - std::mem::size_of::<Run<F>>())
         & !(std::mem::align_of::<Run<F>>().max(16) - 1);
     let run = top as *mut Run<F>;
@@ -419,7 +435,7 @@ fn start<'a, F: FnOnce() + 'a>(body: F, parkable: bool) -> Turn<'a> {
                 phase: Phase::Running,
                 parkable,
                 panic: None,
-                sanitizer: sanitizer::Fiber::new(),
+                sanitizer: sanitizer::Fiber::new(&mut stack),
             },
             body: Some(body),
         });
@@ -517,6 +533,43 @@ mod sanitizer {
         );
     }
 
+    /// The fake stack a pooled stack keeps between runs. Making one maps
+    /// memory, so a stack reuses its own rather than one per run; every frame
+    /// on it has returned by the time a run finishes.
+    pub(super) struct Kept(*mut c_void);
+
+    impl Kept {
+        pub(super) const fn new() -> Self {
+            Self(std::ptr::null_mut())
+        }
+
+        /// Destroy the kept fake stack before its stack is unmapped. `ASan`
+        /// destroys a fiber's fake stack when the fiber is left for good, so
+        /// its bookkeeping briefly enters the stack at `low` and leaves it
+        /// with a null slot; no frame changes stacks.
+        pub(super) fn discard(&mut self, low: usize) {
+            let fake = std::mem::replace(&mut self.0, std::ptr::null_mut());
+            if fake.is_null() {
+                return;
+            }
+            let mut own = std::ptr::null_mut();
+            let (mut bottom, mut size) = (std::ptr::null(), 0);
+            // SAFETY: a bookkeeping-only switch into the kept fake stack and
+            // straight back. No instrumented code runs between the calls,
+            // and the last one restores this thread's own fake stack.
+            unsafe {
+                __sanitizer_start_switch_fiber(
+                    &raw mut own,
+                    low as *const c_void,
+                    super::STACK_BYTES,
+                );
+                __sanitizer_finish_switch_fiber(fake, &raw mut bottom, &raw mut size);
+                __sanitizer_start_switch_fiber(std::ptr::null_mut(), bottom, size);
+                __sanitizer_finish_switch_fiber(own, std::ptr::null_mut(), std::ptr::null_mut());
+            }
+        }
+    }
+
     /// One run's fake stacks and the extent of the stack that drives it.
     pub(super) struct Fiber {
         driver_fake: *mut c_void,
@@ -525,10 +578,11 @@ mod sanitizer {
     }
 
     impl Fiber {
-        pub(super) fn new() -> Self {
+        /// A run on `stack`, which reuses the fake stack it kept.
+        pub(super) fn new(stack: &mut super::Stack) -> Self {
             Self {
                 driver_fake: std::ptr::null_mut(),
-                own_fake: std::ptr::null_mut(),
+                own_fake: std::mem::replace(&mut stack.kept, Kept::new()).0,
                 driver: (std::ptr::null(), 0),
             }
         }
@@ -550,12 +604,13 @@ mod sanitizer {
             let (mut bottom, mut size) = (std::ptr::null(), 0);
             // SAFETY: completes the switch, recording the driver's extent.
             unsafe {
-                __sanitizer_finish_switch_fiber(self.own_fake, &raw mut bottom, &raw mut size)
+                __sanitizer_finish_switch_fiber(self.own_fake, &raw mut bottom, &raw mut size);
             };
             self.driver = (bottom, size);
         }
 
-        /// Run side, before a park switches back to the driver.
+        /// Run side, before a park or the run's end switches back to the
+        /// driver.
         pub(super) fn leave(&mut self) {
             // SAFETY: announces the switch back, keeping this stack's fake frames.
             unsafe {
@@ -567,16 +622,13 @@ mod sanitizer {
             }
         }
 
-        /// Run side, before the final switch back.
         pub(super) fn leave_for_good(&mut self) {
-            // SAFETY: a null fake-stack slot tells ASan this stack is finished.
-            unsafe {
-                __sanitizer_start_switch_fiber(std::ptr::null_mut(), self.driver.0, self.driver.1);
-            }
+            self.leave();
         }
 
-        /// Driver side, after the switch back.
-        pub(super) fn returned(&mut self, _finished: bool) {
+        /// Driver side, after the switch back. A finished run hands its fake
+        /// stack to `stack` for the next run there.
+        pub(super) fn returned(&mut self, stack: &mut super::Stack, finished: bool) {
             // SAFETY: completes the switch back onto the driver's stack.
             unsafe {
                 __sanitizer_finish_switch_fiber(
@@ -584,6 +636,9 @@ mod sanitizer {
                     std::ptr::null_mut(),
                     std::ptr::null_mut(),
                 );
+            }
+            if finished {
+                stack.kept = Kept(std::mem::replace(&mut self.own_fake, std::ptr::null_mut()));
             }
         }
     }
@@ -600,14 +655,31 @@ mod sanitizer {
         fn __tsan_switch_to_fiber(fiber: *mut c_void, flags: u32);
     }
 
+    pub(super) struct Kept;
+
+    #[expect(
+        clippy::unused_self,
+        reason = "mirrors the ASan stack's method, which uses its state"
+    )]
+    impl Kept {
+        pub(super) const fn new() -> Self {
+            Self
+        }
+        pub(super) fn discard(&mut self, _low: usize) {}
+    }
+
     /// One run's TSan fiber and the fiber that drives it.
+    ///
+    /// TSan keeps a call stack per fiber, so a function must return on the
+    /// fiber it was entered on. The methods that switch fibers are inlined
+    /// into the frame that switches stacks, which stays on its own fiber.
     pub(super) struct Fiber {
         own: *mut c_void,
         driver: *mut c_void,
     }
 
     impl Fiber {
-        pub(super) fn new() -> Self {
+        pub(super) fn new(_stack: &mut super::Stack) -> Self {
             Self {
                 // SAFETY: TSan's fiber API; destroyed once the run finishes.
                 own: unsafe { __tsan_create_fiber(0) },
@@ -615,6 +687,7 @@ mod sanitizer {
             }
         }
 
+        #[inline(always)]
         pub(super) fn enter(&mut self, _stack: &super::Stack) {
             // SAFETY: switches TSan to the run's fiber before the stack switch.
             unsafe {
@@ -625,19 +698,25 @@ mod sanitizer {
 
         pub(super) fn arrived(&mut self) {}
 
+        #[inline(always)]
         pub(super) fn leave(&mut self) {
             // SAFETY: switches TSan back to the driver before the stack switch.
             unsafe { __tsan_switch_to_fiber(self.driver, 0) };
         }
 
-        pub(super) fn leave_for_good(&mut self) {
-            self.leave();
-        }
+        /// The run's own frames still return on its fiber; the driver
+        /// switches back once they have.
+        pub(super) fn leave_for_good(&mut self) {}
 
-        pub(super) fn returned(&mut self, finished: bool) {
+        #[inline(always)]
+        pub(super) fn returned(&mut self, _stack: &mut super::Stack, finished: bool) {
             if finished {
-                // SAFETY: the run's fiber has finished.
-                unsafe { __tsan_destroy_fiber(self.own) };
+                // SAFETY: back to the driver's fiber, then the run's fiber,
+                // which has finished, is destroyed.
+                unsafe {
+                    __tsan_switch_to_fiber(self.driver, 0);
+                    __tsan_destroy_fiber(self.own);
+                }
             }
         }
     }
@@ -645,6 +724,19 @@ mod sanitizer {
 
 #[cfg(not(any(hew_asan, hew_tsan)))]
 mod sanitizer {
+    pub(super) struct Kept;
+
+    #[expect(
+        clippy::unused_self,
+        reason = "mirrors the ASan stack's method, which uses its state"
+    )]
+    impl Kept {
+        pub(super) const fn new() -> Self {
+            Self
+        }
+        pub(super) fn discard(&mut self, _low: usize) {}
+    }
+
     pub(super) struct Fiber;
 
     #[expect(
@@ -652,14 +744,14 @@ mod sanitizer {
         reason = "mirrors the sanitizer fibers' methods, which use their state"
     )]
     impl Fiber {
-        pub(super) fn new() -> Self {
+        pub(super) fn new(_stack: &mut super::Stack) -> Self {
             Self
         }
         pub(super) fn enter(&mut self, _stack: &super::Stack) {}
         pub(super) fn arrived(&mut self) {}
         pub(super) fn leave(&mut self) {}
         pub(super) fn leave_for_good(&mut self) {}
-        pub(super) fn returned(&mut self, _finished: bool) {}
+        pub(super) fn returned(&mut self, _stack: &mut super::Stack, _finished: bool) {}
     }
 }
 
@@ -742,6 +834,32 @@ mod tests {
         })
         .join()
         .unwrap();
+    }
+
+    #[test]
+    fn a_reused_stack_carries_no_frames_from_its_last_run() {
+        // A larger body lands where the first run's frames were and must
+        // read cleanly.
+        assert_eq!(on_pooled_stack(|| 1), 1);
+        let big = std::hint::black_box([3_u8; 4096]);
+        let sum = on_pooled_stack(move || big.iter().map(|byte| u32::from(*byte)).sum::<u32>());
+        assert_eq!(sum, 3 * 4096);
+    }
+
+    #[test]
+    fn stacks_beyond_the_pool_depth_are_released() {
+        fn nest(depth: usize) -> usize {
+            let local = std::hint::black_box([depth; 8]);
+            if depth == 0 {
+                local[7]
+            } else {
+                on_pooled_stack(|| nest(depth - 1)) + local[0]
+            }
+        }
+        for _ in 0..3 {
+            assert_eq!(nest(POOL_DEPTH + 2), (0..=POOL_DEPTH + 2).sum::<usize>());
+            assert!(POOL.with(|pool| pool.borrow().len()) <= POOL_DEPTH);
+        }
     }
 
     #[test]

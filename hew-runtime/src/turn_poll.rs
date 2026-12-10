@@ -157,6 +157,33 @@ fn outside_critical_sections() -> bool {
         && !crate::actor_native::wait_graph::selecting()
 }
 
+/// An address inside the stack frame of the function that expands it: one
+/// byte above its stack pointer, so below its own CFA and above any callee's.
+/// A local's address will not do, since `AddressSanitizer` moves locals whose
+/// address escapes onto its heap-allocated fake stack. Zero on targets
+/// without a frame walk, where no span vouches for a frame.
+macro_rules! frame_address {
+    () => {{
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        let address = {
+            let sp: usize;
+            // SAFETY: reading the stack pointer does not access memory or
+            // change the stack, flags or any other machine state.
+            unsafe {
+                #[cfg(target_arch = "x86_64")]
+                std::arch::asm!("mov {}, rsp", out(reg) sp, options(nomem, nostack, preserves_flags));
+                #[cfg(target_arch = "aarch64")]
+                std::arch::asm!("mov {}, sp", out(reg) sp, options(nomem, nostack, preserves_flags));
+            }
+            sp + 1
+        };
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        let address = 0_usize;
+        address
+    }};
+}
+pub(crate) use frame_address;
+
 /// Frames a park inspects before it gives up. A deeper stack does not park.
 const PARK_FRAME_LIMIT: usize = 256;
 
@@ -245,22 +272,18 @@ fn cfa_shift() -> Option<usize> {
     static SHIFT: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
     *SHIFT.get_or_init(|| {
         #[inline(never)]
-        fn inner(anchor: &u8) -> Option<usize> {
+        fn inner(anchor: usize) -> Option<usize> {
             let mut pcs = [0_usize; 4];
             let mut cfas = [0_usize; 4];
             // Skip the capture: entry 0 is this frame, entry 1 the caller's.
             let count = crate::signal::capture_current_frames(1, &mut pcs, &mut cfas);
-            let anchor = std::ptr::from_ref(anchor) as usize;
             (0..2).find(|shift| {
                 count > shift + 1 && cfas[*shift] < anchor && anchor < cfas[shift + 1]
             })
         }
         #[inline(never)]
         fn outer() -> Option<usize> {
-            let anchor = 0_u8;
-            let shift = inner(std::hint::black_box(&anchor));
-            std::hint::black_box(&anchor);
-            shift
+            std::hint::black_box(inner(frame_address!()))
         }
         outer()
     })
@@ -288,8 +311,8 @@ thread_local! {
 }
 
 /// Lets a poll in the generated code a runtime call runs park the turn
-/// through that call. The caller opens it in its outermost frame, with an
-/// anchor that lives in that frame, and makes each call into generated code
+/// through that call. The caller opens it in its outermost frame, with that
+/// frame's [`frame_address`], and makes each call into generated code
 /// through [`ParkThrough::call`].
 pub(crate) struct ParkThrough {
     depth: usize,
@@ -297,8 +320,7 @@ pub(crate) struct ParkThrough {
 }
 
 impl ParkThrough {
-    pub(crate) fn open(anchor: &u8) -> Self {
-        let entry = std::ptr::from_ref(anchor) as usize;
+    pub(crate) fn open(entry: usize) -> Self {
         let depth = SPANS.with(|spans| {
             let mut spans = spans.borrow_mut();
             spans.push(Span { entry, call: 0 });
@@ -313,14 +335,11 @@ impl ParkThrough {
     /// Run `call`, which enters generated code.
     #[inline(never)]
     pub(crate) fn call<R>(&self, call: impl FnOnce() -> R) -> R {
-        let marker = 0_u8;
-        let marker = std::hint::black_box(&marker);
-        let address = std::ptr::from_ref(marker) as usize;
+        let address = frame_address!();
         let previous = SPANS
             .with(|spans| std::mem::replace(&mut spans.borrow_mut()[self.depth - 1].call, address));
         let result = call();
         SPANS.with(|spans| spans.borrow_mut()[self.depth - 1].call = previous);
-        std::hint::black_box(marker);
         result
     }
 }

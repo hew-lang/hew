@@ -2216,10 +2216,9 @@ fn fallible_chain_builds_results_without_budget_materialization() {
     let leaf = body("_leaf");
     assert!(!leaf.contains("@hew_budget_materialize_begin("), "{leaf}");
     assert!(!leaf.contains("@hew_budget_materialize_commit("), "{leaf}");
-    assert_eq!(
-        leaf.matches("call i32 @hew_budget_string_literal(").count(),
-        1
-    );
+    // The failure message is an immortal literal: no reservation or call.
+    assert!(!leaf.contains("@hew_budget_string_literal("), "{leaf}");
+    assert!(leaf.contains("@physical.string"), "{leaf}");
 }
 
 /// The operands a constant shutdown call passes to the runtime request, once

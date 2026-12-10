@@ -16,27 +16,12 @@ thread_local! {
     static INVALID: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
 }
 
-unsafe extern "C" fn literal(
-    state: *const c_void,
-    data: *const u8,
-    len: u32,
-    layout: *const c_void,
-    out: *mut *mut c_void,
-) -> i32 {
-    // SAFETY: generated literal calls supply valid UTF-8, a string layout and a
-    // writable result; the unbounded test owner never refuses.
-    let status = unsafe {
-        hew_runtime::owned_value_budget::materialize::hew_budget_string_literal(
-            state.cast(),
-            data,
-            len,
-            layout.cast(),
-            out.cast(),
-        )
-    };
-    assert_eq!(status, 0);
-    // SAFETY: the runtime just initialized this output slot.
-    let pointer = unsafe { out.read() };
+// Compiler literals are immortal and never counted, so the fields are built
+// by concatenation: each result is one fresh registered runtime reference.
+unsafe extern "C" fn concat(left: *const c_void, right: *const c_void) -> *mut c_void {
+    // SAFETY: generated code lends two live string operands.
+    let pointer =
+        unsafe { hew_runtime::string::hew_string_concat(left.cast(), right.cast()) }.cast();
     OWNERS.with_borrow_mut(|owners| {
         owners.insert(
             pointer as usize,
@@ -46,7 +31,7 @@ unsafe extern "C" fn literal(
             },
         );
     });
-    status
+    pointer
 }
 
 unsafe extern "C" fn copy(pointer: *const c_void) -> *mut c_void {
@@ -71,6 +56,10 @@ unsafe extern "C" fn copy(pointer: *const c_void) -> *mut c_void {
 }
 
 unsafe extern "C" fn drop_string(pointer: *mut c_void) {
+    // SAFETY: generated code releases only live strings.
+    if unsafe { hew_cabi::string::string_is_immortal(pointer.cast()) } {
+        return;
+    }
     let valid = OWNERS.with_borrow_mut(|owners| {
         let Some(owner) = owners
             .get_mut(&(pointer as usize))
@@ -118,9 +107,9 @@ unsafe extern "C" fn map_index(probe: *mut c_void, out: *mut c_void, status: *mu
 
 fn collection_module(map: bool) -> PhysicalModule {
     let setup = if map {
-        "var entries: HashMap<i64, Entry> = HashMap.new(); entries.insert(0, Entry { key: \"alpha\", value: \"omega\" });"
+        "var entries: HashMap<i64, Entry> = HashMap.new(); entries.insert(0, Entry { key: \"al\" + \"pha\", value: \"om\" + \"ega\" });"
     } else {
-        "var entries: Vec<Entry> = Vec.new(); entries.push(Entry { key: \"alpha\", value: \"omega\" });"
+        "var entries: Vec<Entry> = Vec.new(); entries.push(Entry { key: \"al\" + \"pha\", value: \"om\" + \"ega\" });"
     };
     physical(&format!(
         r"
@@ -184,7 +173,7 @@ fn run_index(map: bool, failed: bool) {
                 .set_linkage(Linkage::External);
             let engine = engine(&llvm, optimized);
             for (name, address) in [
-                ("hew_budget_string_literal", literal as *const () as usize),
+                ("hew_string_concat", concat as *const () as usize),
                 ("hew_string_clone", copy as *const () as usize),
                 ("hew_string_drop_managed", drop_string as *const () as usize),
             ] {

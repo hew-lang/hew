@@ -185,3 +185,45 @@ fn indexed_strings_resolve_full_and_partial_ascii_groups() {
         }
     }
 }
+
+#[test]
+fn immortal_literals_are_never_counted_freed_or_mutated() {
+    use super::{
+        string_append_str, string_is_immortal, HewString, HewStringHeader, STRING_IMMORTAL_REFCOUNT,
+    };
+    use core::sync::atomic::{AtomicU32, Ordering};
+
+    #[repr(C)]
+    struct Literal {
+        header: HewStringHeader,
+        bytes: [u8; 5],
+    }
+    static LITERAL: Literal = Literal {
+        header: HewStringHeader {
+            byte_len: 5,
+            capacity: 5,
+            scalar_len: 5,
+            rc: AtomicU32::new(STRING_IMMORTAL_REFCOUNT),
+        },
+        bytes: *b"hello",
+    };
+    let literal = core::ptr::from_ref(&LITERAL).cast::<HewString>().cast_mut();
+    // SAFETY: the static has the managed layout and outlives every handle.
+    unsafe {
+        assert!(string_is_immortal(literal));
+        assert_eq!(string_as_str(literal), "hello");
+        assert_eq!(string_retain(literal), literal);
+        string_release(literal);
+        string_release(literal);
+        assert_eq!(
+            LITERAL.header.rc.load(Ordering::Relaxed),
+            STRING_IMMORTAL_REFCOUNT
+        );
+        let appended = string_append_str(literal, " world");
+        assert_ne!(appended, literal);
+        assert!(!string_is_immortal(appended));
+        assert_eq!(string_as_str(appended), "hello world");
+        assert_eq!(string_as_str(literal), "hello");
+        string_release(appended);
+    }
+}

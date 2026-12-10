@@ -171,6 +171,14 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 let bytes = self.module.string_literals.get(literal).ok_or_else(|| {
                     CodegenError::FailClosed("checked string literal is absent".into())
                 })?;
+                // An immortal literal lives in the image and owns no heap
+                // storage, so it has nothing to reserve and cannot be refused.
+                if let Some(value) = self.static_string(bytes)? {
+                    self.builder
+                        .build_store(self.slots[dest.0 as usize], value)
+                        .llvm_ctx("store immortal string literal")?;
+                    return self.emit_edge(normal);
+                }
                 let (data, len) = self.literal_data(bytes.as_bytes())?;
                 let layout = self.managed_value_layout(&self.storage(*dest)?.ty)?;
                 let literal = get_or_declare_external(

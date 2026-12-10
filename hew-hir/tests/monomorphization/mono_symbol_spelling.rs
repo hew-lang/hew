@@ -4,7 +4,6 @@
 //! Distinct symbol classes remain disjoint for the same origin and arguments.
 
 use hew_hir::mono::{mangle_instantiation, ConstValue, SymbolClass};
-use hew_hir::monomorph::mangle as legacy_mangle;
 use hew_types::ResolvedTy;
 
 fn sample_resolved_tys() -> Vec<Vec<ResolvedTy>> {
@@ -57,25 +56,6 @@ fn sample_origin_names() -> &'static [&'static str] {
         "a",
         "very_long_function_name_with_many_words",
     ]
-}
-
-/// Every legacy `mangle(name, args)` output equals
-/// `mangle_instantiation(SymbolClass::Function, name, args, &[])` —
-/// byte-for-byte, for every name and type-arg vector in the sample
-/// fixture set.
-#[test]
-fn byte_compat_function_mono_mangle() {
-    for name in sample_origin_names() {
-        for type_args in sample_resolved_tys() {
-            let legacy = legacy_mangle(name, &type_args);
-            let parametric = mangle_instantiation(SymbolClass::Function, name, &type_args, &[]);
-            assert_eq!(
-                legacy, parametric,
-                "function-mono mangle drift for origin `{name}` with type_args `{type_args:?}`: \
-                 legacy=`{legacy}`, parametric=`{parametric}`",
-            );
-        }
-    }
 }
 
 /// `SymbolClass::Function` produces no class prefix and with no
@@ -172,7 +152,7 @@ fn const_args_segment_format() {
 //
 // These tests guard that `mangle_instantiation` runs origin names through
 // `hew_hir::sanitize_for_symbol` for every non-Function class, while
-// leaving `SymbolClass::Function` byte-identical to the legacy output.
+// leaving `SymbolClass::Function` origin names verbatim.
 //
 // The sanitizer turns any character that is not ASCII alphanumeric or `_`
 // into `_`.  Module-qualified names with `::` are the primary motivating
@@ -214,27 +194,17 @@ fn mangle_instantiation_enum_sanitizes_origin_name() {
     assert_eq!(out, "en$$core__option__Option$$i64");
 }
 
-/// Function class: origin names with `::` are preserved byte-for-byte,
-/// matching the legacy `mangle` output. This is a regression guard — any
-/// accidental sanitization of the Function class would break the 70-fixture
-/// byte-compat snapshot and would be caught here first.
+/// Function class: origin names with `::` are kept verbatim. Only the
+/// layout classes sanitize their origin name.
 #[test]
-fn mangle_instantiation_function_preserves_legacy_bytes() {
-    // A qualified name that contains `::` — sanitize would change it, but
-    // Function class must be exempt.
-    let new_path = mangle_instantiation(
+fn mangle_instantiation_function_keeps_qualified_origin() {
+    let symbol = mangle_instantiation(
         SymbolClass::Function,
         "module_qualified::fn_name",
         &[ResolvedTy::I64],
         &[],
     );
-    let legacy = legacy_mangle("module_qualified::fn_name", &[ResolvedTy::I64]);
-    assert_eq!(
-        new_path, legacy,
-        "Function class must not sanitize origin_name — legacy bytes must be preserved"
-    );
-    // Explicit spot-check: the `::` survives verbatim.
-    assert_eq!(new_path, "module_qualified::fn_name$$i64");
+    assert_eq!(symbol, "module_qualified::fn_name$$i64");
 }
 
 // ── end sanitize_for_symbol wiring tests ──────────────────────────────────

@@ -8,9 +8,8 @@
 //! class-tag derived from [`SymbolClass`]:
 //!
 //! - [`SymbolClass::Function`] (empty class prefix): `<name>$$<args>`.
-//!   With empty `const_args` it produces no additional suffix. The
-//!   legacy helper is a thin wrapper over this entry point, so both
-//!   paths always use the same current type-fragment encoding.
+//!   With empty `const_args` it produces no additional suffix.
+//!   [`crate::monomorph::mangle`] is a thin wrapper over this case.
 //! - All other [`SymbolClass`] variants prefix the symbol with
 //!   `<tag>$$` where `<tag>` is a short ASCII discriminator
 //!   (`mc` for machine, `ac` for actor, etc.). The prefix ensures two
@@ -25,13 +24,12 @@
 //! `$` cannot collide with any user-written Hew identifier; LLVM IR
 //! permits `$` in global symbol names.
 //!
-//! ## Reuse of the legacy rendering helper
+//! ## Shared type-argument rendering
 //!
 //! Per-`ResolvedTy` segment rendering is delegated to
-//! [`crate::monomorph::mangle_resolved_ty`], which the legacy
-//! [`crate::monomorph::mangle`] also uses — so individual type-arg
-//! fragments are identical between the two paths by construction. Only
-//! the surrounding prefix/separator scheme differs by symbol class.
+//! [`crate::monomorph::mangle_resolved_ty`], so type-arg fragments are
+//! spelled the same way for every symbol class. Only the surrounding
+//! prefix/separator scheme differs by class.
 
 use std::fmt::Write;
 
@@ -70,9 +68,8 @@ pub fn sanitize_for_symbol(s: &str) -> String {
 /// to distinct symbols.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SymbolClass {
-    /// Generic function monomorphisation. No class prefix is emitted —
-    /// the output is byte-compatible with the legacy
-    /// [`crate::monomorph::mangle`] helper.
+    /// Generic function monomorphisation. No class prefix is emitted and
+    /// the origin name is kept verbatim.
     Function,
     /// Generic record / `pub type` monomorphisation.
     Record,
@@ -154,11 +151,11 @@ pub fn mangle_const_value(value: &ConstValue) -> String {
 /// link-safe symbols. For example `My::Module::Foo` becomes
 /// `My__Module__Foo` in the final symbol.
 ///
-/// [`SymbolClass::Function`] deliberately **bypasses** sanitization to
-/// preserve byte-for-byte compatibility with the legacy
-/// [`crate::monomorph::mangle`] output (which never sanitized origin
-/// names). The 70-fixture byte-compat snapshot in
-/// `hew-hir/tests/mono_foundation_byte_compat.rs` guards this invariant.
+/// [`SymbolClass::Function`] deliberately **bypasses** sanitization: a
+/// function symbol keeps its origin name verbatim, because `hew-types`
+/// spells the same function instances independently and the two must
+/// agree. `hew-hir/tests/monomorphization/mono_symbol_spelling.rs`
+/// guards this invariant.
 ///
 /// # Panics (debug builds only)
 ///
@@ -187,8 +184,7 @@ pub fn mangle_instantiation(
     // For non-Function classes, sanitize the origin name so that
     // module-qualified names like `My::Module::Foo` do not produce
     // LLVM-unsafe `:` characters in the final symbol. Function class
-    // is deliberately exempted to preserve legacy byte compatibility
-    // (see doc comment above).
+    // is deliberately exempted (see doc comment above).
     let safe_origin: std::borrow::Cow<str> = if matches!(class, SymbolClass::Function) {
         std::borrow::Cow::Borrowed(origin_name)
     } else {

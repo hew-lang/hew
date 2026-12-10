@@ -13,13 +13,11 @@
 //!
 //! Policy (D574): rows get no per-row issues. A row cites an issue only when
 //! it needs a design decision or is a real defect; ledger-cleanup PRs carry
-//! `Fixes #N`. `ratchet issues` reports, informationally, cited issues that
-//! are closed and open `ratchet:` issues no row cites.
+//! `Fixes #N`.
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
@@ -74,7 +72,6 @@ pub(crate) struct Row {
     pub platforms: Vec<String>,
     pub id: String,
     pub expect: Expect,
-    pub issue: String,
     pub reason: String,
 }
 
@@ -125,7 +122,7 @@ pub(crate) fn parse_ledger(text: &str) -> Result<Vec<Row>> {
         let id = fields[2].to_string();
         let expect = Expect::parse(fields[3])
             .map_err(|err| format!("{LEDGER_PATH}:{}: {err}", index + 1))?;
-        let issue = fields[4].to_string();
+        let issue = fields[4];
         let valid_issue = issue
             .strip_prefix('#')
             .is_some_and(|number| !number.is_empty() && number.chars().all(|c| c.is_ascii_digit()));
@@ -165,7 +162,6 @@ pub(crate) fn parse_ledger(text: &str) -> Result<Vec<Row>> {
             platforms,
             id,
             expect,
-            issue,
             reason,
         });
     }
@@ -202,7 +198,6 @@ pub(crate) fn rows_for(root: &Path, suite: &str, platform: &str) -> Result<BTree
 pub(super) fn run(args: &[String]) -> Result<()> {
     match args.first().map(String::as_str) {
         Some("check") => run_check(&args[1..]),
-        Some("issues") => run_issues(&args[1..]),
         Some("rows") => run_rows(&args[1..]),
         Some("--help" | "-h") | None => {
             println!("{}", usage());
@@ -216,12 +211,11 @@ pub(super) fn run(args: &[String]) -> Result<()> {
 }
 
 fn usage() -> &'static str {
-    "usage: cargo run -p xtask -- ratchet <check|issues|rows> [options]\n\n\
+    "usage: cargo run -p xtask -- ratchet <check|rows> [options]\n\n\
      check --suite <nextest|hew-suite|corpus> --platform <p> --output <report.xml>\n\
        nextest:            --junit <raw.xml> --runner-exit <code> \\\n\
                             [--full-inventory <f> --selected-inventory <f>]\n\
        hew-suite | corpus: --results <file>   (lines: id<TAB>outcome[<TAB>code])\n\
-     issues                report closed cited issues and uncited open `ratchet:` issues\n\
      rows --suite <s> --platform <p>\n\
        print that suite's rows in the shape its shell/python driver already\n\
        parses: hew-suite prints '<id> <kind>', corpus prints '<path>[ <code>]'"
@@ -1146,91 +1140,6 @@ fn escape(value: &str) -> String {
         .replace('"', "&quot;")
 }
 
-// ── issues ─────────────────────────────────────────────────────────────
-
-#[derive(Deserialize)]
-struct GhIssue {
-    number: u64,
-    title: String,
-    state: String,
-}
-
-/// Informational ledger/issue report (D574): rows cite an issue only for a
-/// design decision or a real defect, so flag cited issues that are closed
-/// or missing, and open `ratchet:` issues no row cites. Never fails; a
-/// missing or unauthenticated `gh` skips the check with one line.
-fn run_issues(args: &[String]) -> Result<()> {
-    if !args.is_empty() {
-        return Err(format!("ratchet issues takes no options\n\n{}", usage()));
-    }
-    let root = crate::workspace_root()?;
-    let rows = load_ledger(&root)?;
-    let output = Command::new("gh")
-        .args([
-            "issue",
-            "list",
-            "-R",
-            "hew-lang/hew",
-            "--state",
-            "all",
-            "--limit",
-            "5000",
-            "--json",
-            "number,title,state",
-        ])
-        .output();
-    let json = match output {
-        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).into_owned(),
-        _ => {
-            println!("ratchet issues: gh is unavailable or unauthenticated, skipping");
-            return Ok(());
-        }
-    };
-    let issues: Vec<GhIssue> =
-        serde_json::from_str(&json).map_err(|err| format!("parse gh issue list: {err}"))?;
-    print!("{}", issue_report(&rows, &issues)?);
-    Ok(())
-}
-
-/// The report text for a ledger and the repository's issue list.
-fn issue_report(rows: &[Row], issues: &[GhIssue]) -> Result<String> {
-    let mut cited = std::collections::BTreeSet::new();
-    for row in rows {
-        let number: u64 = row.issue[1..]
-            .parse()
-            .map_err(|_| format!("{LEDGER_PATH}: malformed issue {:?}", row.issue))?;
-        cited.insert(number);
-    }
-    let mut report = String::new();
-    for number in &cited {
-        match issues.iter().find(|issue| issue.number == *number) {
-            Some(issue) if issue.state.eq_ignore_ascii_case("closed") => {
-                let _ = writeln!(report, "closed issue cited by a ratchet row: #{number}");
-            }
-            Some(_) => {}
-            None => {
-                let _ = writeln!(report, "issue cited by a ratchet row not found: #{number}");
-            }
-        }
-    }
-    for issue in issues {
-        if issue.state.eq_ignore_ascii_case("open")
-            && issue.title.starts_with("ratchet:")
-            && !cited.contains(&issue.number)
-        {
-            let _ = writeln!(
-                report,
-                "open ratchet issue cited by no row: #{} {}",
-                issue.number, issue.title
-            );
-        }
-    }
-    if report.is_empty() {
-        report.push_str("ratchet issues: ledger and issues agree\n");
-    }
-    Ok(report)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1248,7 +1157,6 @@ mod tests {
                 platforms: vec![platform.to_string()],
                 id: id.to_string(),
                 expect: Expect::parse(expect).unwrap(),
-                issue: "#1".to_string(),
                 reason: "tracked bug".to_string(),
             },
         );

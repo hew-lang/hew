@@ -1,0 +1,11 @@
+[[case]]
+id = "linear-abandon-actor-trap"
+intent = "A trap in a receive fn abandons its live linear argument, and the crashed actor's linear state field is abandoned as the actor stops."
+source = "cases/linear-abandon-actor-trap.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "rollback 2\nrollback 1\ntrapped true\n"
+exit = 1

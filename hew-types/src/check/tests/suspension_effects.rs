@@ -752,7 +752,11 @@ fn effect_origins_follow_callables_extracted_from_linear_values() {
 #[resource] type Ticket { id: i64; }
 impl Ticket { fn close(consume self) { sleep(1ms); } }
 #[linear] type Pack<T> { callback: T; }
-impl<T> Pack<T> { fn take(consume self) -> T { let Pack { callback } = self; callback } }
+impl<T> Pack<T> {
+    fn take(consume self) -> T { let Pack { callback } = self; callback }
+    #[on(abandon)]
+    fn void(consume self) {}
+}
 fn discard(consume pack: Pack<fn() -> i64>) { let callback = pack.take(); }
 fn pure() -> i64 { 1 }
 fn synchronous() { discard(Pack { callback: pure }); }

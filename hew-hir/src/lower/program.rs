@@ -2352,7 +2352,10 @@ pub fn lower_program(
         &lowered_type_declarations,
         ctx.display_facts.context(),
         &ctx.defs,
-        ctx.resource_close,
+        &ReleaseMethods {
+            close: ctx.resource_close,
+            abandon: ctx.linear_abandon,
+        },
         &mut ctx.type_classes,
         &mut ctx.diagnostics,
     );

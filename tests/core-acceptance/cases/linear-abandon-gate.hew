@@ -1,0 +1,51 @@
+#[linear]
+type Txn {
+    id: i64;
+    fail: bool;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+        if self.fail {
+            panic("commit failed");
+        }
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+actor Worker {
+    receive fn trap_live(id: i64) -> i64 {
+        let txn = Txn { id: id, fail: false };
+        if id > 0 {
+            panic("trap with a live transaction");
+        }
+        txn.commit();
+        0
+    }
+
+    receive fn trap_in_commit(id: i64) -> i64 {
+        let txn = Txn { id: id, fail: true };
+        txn.commit();
+        0
+    }
+}
+
+fn main() {
+    Txn { id: 1, fail: false }.commit();
+    Txn { id: 2, fail: false }.rollback();
+    let live = spawn Worker;
+    match live.trap_live(3) {
+        .Ok(value) => println(value),
+        .Err(_) => println("trapped 3"),
+    }
+    let inside = spawn Worker;
+    match inside.trap_in_commit(4) {
+        .Ok(value) => println(value),
+        .Err(_) => println("trapped 4"),
+    }
+}

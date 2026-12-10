@@ -1,0 +1,11 @@
+[[case]]
+id = "linear-abandon-interceptor"
+intent = "An interceptor's refusal and a fault holding a live `Call` both abandon the delivery, so its linear argument runs its abandonment action; a fault holding a live `Outcome` discards the response after the handler consumed the argument."
+source = "cases/linear-abandon-interceptor.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "rollback 1\nshut failed\nrollback 2\nearly failed\ncommit 3\nlate failed\n"
+exit = 1

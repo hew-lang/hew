@@ -1082,8 +1082,18 @@ pub enum TypeErrorKind {
     /// A generic `#[opaque]` type carries `#[resource]` or `#[linear]`, which
     /// has no per-instance release ABI.
     ResourceGenericUnsupported,
-    /// A `#[linear]` type declares no inherent `consume self` method.
-    LinearNoConsumingMethods,
+    /// A `#[linear]` type marks no inherent method `#[on(abandon)]`.
+    LinearMissingAbandon,
+    /// A `#[linear]` type marks more than one method `#[on(abandon)]`.
+    LinearDuplicateAbandon,
+    /// An `#[on(abandon)]` method is not `fn name(consume self)` returning unit.
+    AbandonSignature,
+    /// `#[on(abandon)]` sits somewhere other than an inherent method of a
+    /// `#[linear]` type.
+    AbandonNotLinear,
+    /// `#[linear]` marks an enum or an `#[opaque]` type; an abandonment
+    /// action releases only a record.
+    LinearNotRecord,
     /// A `#[resource]`/`#[linear]` value parameter of an `extern` fn or a
     /// bodyless trait method signature does not say `consume`.
     BoundaryResourceMustConsume,
@@ -1770,7 +1780,11 @@ impl TypeErrorKind {
             Self::ResourceMissingClose => "E_RESOURCE_MISSING_CLOSE",
             Self::ResourceCloseMustReturnUnit => "E_RESOURCE_CLOSE_MUST_RETURN_UNIT",
             Self::ResourceGenericUnsupported => "E_RESOURCE_GENERIC_UNSUPPORTED",
-            Self::LinearNoConsumingMethods => "E_LINEAR_NO_CONSUMING_METHODS",
+            Self::LinearMissingAbandon => "E_LINEAR_MISSING_ABANDON",
+            Self::LinearDuplicateAbandon => "E_LINEAR_DUPLICATE_ABANDON",
+            Self::AbandonSignature => "E_ABANDON_SIGNATURE",
+            Self::AbandonNotLinear => "E_ABANDON_NOT_LINEAR",
+            Self::LinearNotRecord => "E_LINEAR_NOT_RECORD",
             Self::BoundaryResourceMustConsume => "E_BOUNDARY_RESOURCE_MUST_CONSUME",
             Self::YieldOutsideGenerator => "YieldOutsideGenerator",
             Self::GenReturnSpelling => "E_GEN_RETURN_SPELLING",
@@ -1986,9 +2000,19 @@ impl TypeErrorKind {
             Self::ResourceGenericUnsupported => {
                 "Generic `#[opaque]` type declares `#[resource]` or `#[linear]` without a per-instance release ABI."
             }
-            Self::LinearNoConsumingMethods => {
-                "`#[linear]` type has no inherent `consume self` method."
+            Self::LinearMissingAbandon => {
+                "`#[linear]` type marks no inherent method `#[on(abandon)]`."
             }
+            Self::LinearDuplicateAbandon => {
+                "`#[linear]` type marks more than one method `#[on(abandon)]`."
+            }
+            Self::AbandonSignature => {
+                "`#[on(abandon)]` method is not `fn name(consume self)` with no other parameters and a unit return."
+            }
+            Self::AbandonNotLinear => {
+                "`#[on(abandon)]` is not on an inherent method of a `#[linear]` type."
+            }
+            Self::LinearNotRecord => "`#[linear]` marks an enum or an `#[opaque]` type; only a record can be linear.",
             Self::BoundaryResourceMustConsume => {
                 "`#[resource]` or `#[linear]` value parameter on an `extern` fn or bodyless trait method must say `consume`."
             }
@@ -2248,7 +2272,11 @@ impl TypeErrorKind {
             Self::ResourceMissingClose,
             Self::ResourceCloseMustReturnUnit,
             Self::ResourceGenericUnsupported,
-            Self::LinearNoConsumingMethods,
+            Self::LinearMissingAbandon,
+            Self::LinearDuplicateAbandon,
+            Self::AbandonSignature,
+            Self::AbandonNotLinear,
+            Self::LinearNotRecord,
             Self::BoundaryResourceMustConsume,
             Self::YieldOutsideGenerator,
             Self::GenReturnSpelling,
@@ -2806,9 +2834,16 @@ mod tests {
                 "E_RESOURCE_GENERIC_UNSUPPORTED",
             ),
             (
-                TypeErrorKind::LinearNoConsumingMethods,
-                "E_LINEAR_NO_CONSUMING_METHODS",
+                TypeErrorKind::LinearMissingAbandon,
+                "E_LINEAR_MISSING_ABANDON",
             ),
+            (
+                TypeErrorKind::LinearDuplicateAbandon,
+                "E_LINEAR_DUPLICATE_ABANDON",
+            ),
+            (TypeErrorKind::AbandonSignature, "E_ABANDON_SIGNATURE"),
+            (TypeErrorKind::AbandonNotLinear, "E_ABANDON_NOT_LINEAR"),
+            (TypeErrorKind::LinearNotRecord, "E_LINEAR_NOT_RECORD"),
         ];
 
         for (kind, expected) in cases {

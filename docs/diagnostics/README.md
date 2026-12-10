@@ -27,24 +27,25 @@ a limitation from a program's own `exit(3)` runs `hew check` first.
 
 ## SIR ownership and semantic session codes
 
-| Code                     | Channel    | Stage         | Meaning                                                                                                           |
-| ------------------------ | ---------- | ------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `E_OWN_CLOSE_RECEIVER`   | User       | `hew-sir`     | Opaque `close` body can finish without consuming its `consume self` receiver.                                     |
-| `E_OWN_CONSUME_BORROWED` | User       | `hew-sir`     | Consuming or moving a borrowed parameter, collection element, or non-owned place.                                 |
-| `InvalidOperation`       | User       | `hew-sir`     | Deferred cleanup body may suspend, ask, or run an `await` point.                                                  |
-| `E_OWN_GUARD_CONSUME`    | User       | `hew-sir`     | Consuming an owned value inside a match guard, where a failed guard would leave the binding empty.                |
-| `InvalidSend`            | User       | `hew-sir`     | Generator transfer retains a non-`Send` value across a suspension boundary.                                       |
-| `E_OWN_MUTATE_BORROWED`  | User       | `hew-sir`     | Mutating a borrowed parameter or place whose owner did not grant mutable access.                                  |
-| `E_OWN_PARTIAL_CONSUME`  | User       | `hew-sir`     | Moving a field or sub-place out of an owned aggregate without consuming or replacing the whole value.             |
-| `E_OWN_RECEIVER_HOLE`    | User       | `hew-sir`     | Leaving a `var self` receiver uninitialized across a step that may fail or exit.                                  |
-| `E_OWN_UNSETTLED_SEAT`   | User       | `hew-sir`     | Leaving an actor state field or persistent seat empty across a failure edge, suspension, or handler exit.         |
-| `E_OWN_UNSETTLED_LOCAL`  | User       | `hew-sir`     | Leaving a local place only conditionally initialized at a join, read, or cleanup boundary.                        |
-| `E_OWN_USE_AFTER_MOVE`   | User       | `hew-sir`     | Reading, borrowing, or moving an owned local place after a previous move.                                         |
-| `E_LIMIT_SPECIALIZATION` | Limitation | `hew-sir`     | Generic specialization or polymorphic recursion exceeded the finite instance, type-depth, or type-complexity cap. |
-| `E_MUST_CONSUME`         | User       | `hew-sir`     | Linear value remained unconsumed at a normal scope exit or overwrite.                                             |
-| `E_SOURCE_SELECTION`     | User       | `hew-compile` | Requested entry, host export, or live submission root could not be selected.                                      |
-| `E_SIR_ICE`              | Internal   | `hew-sir`     | Semantic lowering encountered an internal compiler invariant violation.                                           |
-| `E_SIR_VERIFY`           | Internal   | `hew-sir`     | Lowered SIR failed structural or semantic invariant verification.                                                 |
+| Code                      | Channel    | Stage         | Meaning                                                                                                           |
+| ------------------------- | ---------- | ------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `E_OWN_CLOSE_RECEIVER`    | User       | `hew-sir`     | Opaque `close` body can finish without consuming its `consume self` receiver.                                     |
+| `E_OWN_CONSUME_BORROWED`  | User       | `hew-sir`     | Consuming or moving a borrowed parameter, collection element, or non-owned place.                                 |
+| `InvalidOperation`        | User       | `hew-sir`     | Deferred cleanup body may suspend, ask, or run an `await` point.                                                  |
+| `E_OWN_GUARD_CONSUME`     | User       | `hew-sir`     | Consuming an owned value inside a match guard, where a failed guard would leave the binding empty.                |
+| `InvalidSend`             | User       | `hew-sir`     | Generator transfer retains a non-`Send` value across a suspension boundary.                                       |
+| `E_OWN_MUTATE_BORROWED`   | User       | `hew-sir`     | Mutating a borrowed parameter or place whose owner did not grant mutable access.                                  |
+| `E_OWN_PARTIAL_CONSUME`   | User       | `hew-sir`     | Moving a field or sub-place out of an owned aggregate without consuming or replacing the whole value.             |
+| `E_OWN_RECEIVER_HOLE`     | User       | `hew-sir`     | Leaving a `var self` receiver uninitialized across a step that may fail or exit.                                  |
+| `E_OWN_UNSETTLED_SEAT`    | User       | `hew-sir`     | Leaving an actor state field or persistent seat empty across a failure edge, suspension, or handler exit.         |
+| `E_OWN_UNSETTLED_LOCAL`   | User       | `hew-sir`     | Leaving a local place only conditionally initialized at a join, read, or cleanup boundary.                        |
+| `E_OWN_USE_AFTER_MOVE`    | User       | `hew-sir`     | Reading, borrowing, or moving an owned local place after a previous move.                                         |
+| `E_LIMIT_SPECIALIZATION`  | Limitation | `hew-sir`     | Generic specialization or polymorphic recursion exceeded the finite instance, type-depth, or type-complexity cap. |
+| `E_MUST_CONSUME`          | User       | `hew-sir`     | Linear value remained unconsumed at a normal scope exit or overwrite.                                             |
+| `E_RECEIVER_IN_CONTAINER` | User       | `hew-sir`     | Consuming method of a linear type releases its receiver inside a container that would abandon it.                 |
+| `E_SOURCE_SELECTION`      | User       | `hew-compile` | Requested entry, host export, or live submission root could not be selected.                                      |
+| `E_SIR_ICE`               | Internal   | `hew-sir`     | Semantic lowering encountered an internal compiler invariant violation.                                           |
+| `E_SIR_VERIFY`            | Internal   | `hew-sir`     | Lowered SIR failed structural or semantic invariant verification.                                                 |
 
 ## Frontend admission and module codes
 
@@ -208,7 +209,11 @@ a limitation from a program's own `exit(3)` runs `hew check` first.
 | `E_RESOURCE_MISSING_CLOSE`            | User       | `#[resource]` type has no inherent `close` method.                                                                     |
 | `E_RESOURCE_CLOSE_MUST_RETURN_UNIT`   | User       | `#[resource]` type's inherent `close` method declares a non-unit return type.                                          |
 | `E_RESOURCE_GENERIC_UNSUPPORTED`      | User       | Generic `#[opaque]` type declares `#[resource]` or `#[linear]` without a per-instance release ABI.                     |
-| `E_LINEAR_NO_CONSUMING_METHODS`       | User       | `#[linear]` type has no inherent `consume self` method.                                                                |
+| `E_LINEAR_MISSING_ABANDON`            | User       | `#[linear]` type marks no inherent method `#[on(abandon)]`.                                                            |
+| `E_LINEAR_DUPLICATE_ABANDON`          | User       | `#[linear]` type marks more than one method `#[on(abandon)]`.                                                          |
+| `E_ABANDON_SIGNATURE`                 | User       | `#[on(abandon)]` method is not `fn name(consume self)` with no other parameters and a unit return.                     |
+| `E_ABANDON_NOT_LINEAR`                | User       | `#[on(abandon)]` is not on an inherent method of a `#[linear]` type.                                                   |
+| `E_LINEAR_NOT_RECORD`                 | User       | `#[linear]` marks an enum or an `#[opaque]` type; only a record can be linear.                                         |
 | `E_BOUNDARY_RESOURCE_MUST_CONSUME`    | User       | `#[resource]` or `#[linear]` value parameter on an `extern` fn or bodyless trait method must say `consume`.            |
 | `YieldOutsideGenerator`               | User       | `yield` appeared outside a generator body.                                                                             |
 | `E_GEN_RETURN_SPELLING`               | User       | `gen fn` return type spelled `Generator<Y, R>` instead of the yield type `Y`.                                          |

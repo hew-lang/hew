@@ -490,6 +490,7 @@ impl SessionError {
             matches!(
                 diagnostic.kind,
                 hew_sir::SirDiagnosticKind::UnconsumedLinear { .. }
+                    | hew_sir::SirDiagnosticKind::ReceiverInContainer { .. }
                     | hew_sir::SirDiagnosticKind::InvalidGeneratorSend { .. }
             )
         }) {

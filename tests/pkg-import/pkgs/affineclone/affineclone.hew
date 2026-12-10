@@ -17,3 +17,8 @@ impl LinearTicket {
         self.id
     }
 }
+
+impl LinearTicket {
+    #[on(abandon)]
+    fn discard(consume self) {}
+}

@@ -1,0 +1,11 @@
+[[case]]
+id = "linear-abandon-select-loser"
+intent = "A `select` arm that loses to a timeout is cancelled, and its live linear local runs its abandonment action."
+source = "cases/linear-abandon-select-loser.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "rollback 1\ntimeout\nafter select\n"
+exit = 0

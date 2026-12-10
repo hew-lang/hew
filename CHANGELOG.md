@@ -9,6 +9,9 @@
 - A type written with the wrong number of type arguments is refused. It
   compiled when unused, and otherwise failed with a mismatch such as
   ``expected `Vec<i64>`, found `Vec<i64>` `` or an internal compiler error.
+- A `#[linear]` type marks one `#[on(abandon)]` method, which runs when a live
+  value is released by a fault, a cancellation or an undelivered message;
+  `abandon(value)` runs it explicitly.
 
 ### Documentation
 

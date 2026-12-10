@@ -1672,6 +1672,12 @@ pub enum SemOpKind {
     DestroyValue {
         value: Operand,
     },
+    /// `abandon %v` - the explicit `abandon(value)` builtin. Consumes the
+    /// obligation by the value's implicit release, which runs a linear
+    /// value's abandonment action; legal on a `Linear` value on every path.
+    Abandon {
+        value: Operand,
+    },
     /// `begin_borrow %v` - produces a `Guaranteed` value; the owner is not
     /// consumed inside the region.
     BeginBorrow {
@@ -1780,6 +1786,10 @@ impl SemOpKind {
     ///
     /// Panics only when an operation carries more operands than the
     /// module-local `u32` operand-slot range can represent.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per operation kind keeps every operand slot auditable"
+    )]
     pub fn visit_operands(&self, mut visit: impl FnMut(OperandSlot, &Operand)) {
         match self {
             Self::TaskInvoke { callee, args, .. } => {
@@ -1872,6 +1882,7 @@ impl SemOpKind {
             | Self::Move { source: value }
             | Self::Fork { source: value }
             | Self::DestroyValue { value }
+            | Self::Abandon { value }
             | Self::ArrayRepeat { value }
             | Self::BeginBorrow { owner: value }
             | Self::EndBorrow { borrow: value }
@@ -1889,6 +1900,10 @@ impl SemOpKind {
     ///
     /// Panics only when an operation carries more operands than the
     /// module-local `u32` operand-slot range can represent.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per operation kind keeps every operand slot auditable"
+    )]
     pub fn visit_operands_mut(&mut self, mut visit: impl FnMut(OperandSlot, &mut Operand)) {
         match self {
             Self::TaskInvoke { callee, args, .. } => {
@@ -1981,6 +1996,7 @@ impl SemOpKind {
             | Self::Move { source: value }
             | Self::Fork { source: value }
             | Self::DestroyValue { value }
+            | Self::Abandon { value }
             | Self::ArrayRepeat { value }
             | Self::BeginBorrow { owner: value }
             | Self::EndBorrow { borrow: value }
@@ -2044,6 +2060,7 @@ impl SemOpKind {
             | Self::ConstBytes(..)
             | Self::CopyValue { .. }
             | Self::DestroyValue { .. }
+            | Self::Abandon { .. }
             | Self::BeginBorrow { .. }
             | Self::EndBorrow { .. }
             | Self::Move { .. }
@@ -2095,6 +2112,7 @@ impl SemOpKind {
             | Self::DynMake { .. }
             | Self::CopyValue { .. }
             | Self::DestroyValue { .. }
+            | Self::Abandon { .. }
             | Self::BeginBorrow { .. }
             | Self::EndBorrow { .. }
             | Self::Move { .. }
@@ -2157,6 +2175,7 @@ impl SemOpKind {
                 | Self::CallableCoerce { .. }
                 | Self::DynMake { .. }
                 | Self::DestroyValue { .. }
+                | Self::Abandon { .. }
                 | Self::Move { .. }
                 | Self::Fork { .. }
                 | Self::AggregateMake { .. }

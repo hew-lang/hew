@@ -1,0 +1,55 @@
+#[linear]
+type Extra {
+    id: i64;
+}
+
+impl Extra {
+    #[on(abandon)]
+    fn void(consume self, reason: string) {}
+}
+
+#[linear]
+type Borrowed {
+    id: i64;
+}
+
+impl Borrowed {
+    #[on(abandon)]
+    fn void(self) {}
+
+    fn finish(consume self) {}
+}
+
+#[linear]
+type Valued {
+    id: i64;
+}
+
+impl Valued {
+    #[on(abandon)]
+    fn void(consume self) -> i64 {
+        self.id
+    }
+}
+
+#[linear]
+type Failing {
+    id: i64;
+}
+
+impl Failing {
+    #[on(abandon)]
+    fn void(consume self) fails string {}
+}
+
+#[linear]
+type Generic {
+    id: i64;
+}
+
+impl Generic {
+    #[on(abandon)]
+    fn void<T>(consume self) {}
+}
+
+fn main() {}

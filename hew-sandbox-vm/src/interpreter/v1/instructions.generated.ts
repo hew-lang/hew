@@ -272,6 +272,11 @@ export type FloatMethodOp =
   | "IsSignNegative";
 export type FunctionV1 = {
   actor_construction?: boolean;
+  /**
+   * A consuming method of a linear type: a release of its receiver
+   * inside the method releases the members, never the abandonment action.
+   */
+  finishes_receiver?: boolean;
   id: number;
   name: string;
   params: Array<ValueDef>;

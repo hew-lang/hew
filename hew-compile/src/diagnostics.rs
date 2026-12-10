@@ -780,6 +780,12 @@ pub const SESSION_DIAGNOSTIC_DOCS: &[DiagnosticCodeDoc] = &[
         summary: "Linear value remained unconsumed at a normal scope exit or overwrite.",
     },
     DiagnosticCodeDoc {
+        code: "E_RECEIVER_IN_CONTAINER",
+        channel: hew_types::error::DiagChannel::User,
+        stage: DiagnosticSource::Sir,
+        summary: "Consuming method of a linear type releases its receiver inside a container that would abandon it.",
+    },
+    DiagnosticCodeDoc {
         code: "E_SOURCE_SELECTION",
         channel: hew_types::error::DiagChannel::User,
         stage: DiagnosticSource::Frontend,
@@ -1109,6 +1115,33 @@ pub fn ownership_diagnostics_to_frontend(
                     Vec::new(),
                 )
             }
+            hew_sir::SirDiagnosticKind::ReceiverInContainer {
+                binding,
+                span,
+                source_origin,
+            } => {
+                let holder = binding.map_or_else(
+                    || "a container".to_string(),
+                    |binding| format!("`{binding}`"),
+                );
+                let message = format!(
+                    "this method consumes its receiver, but {holder} holds it where a fault \
+                     would release the container and abandon the receiver; keep the receiver \
+                     in a local or a tuple, or consume {holder} before anything can fail"
+                );
+                let located = sources
+                    .unit_source(&source_origin)
+                    .map(|(source, filename)| (span, source, filename));
+                FrontendDiagnostic::stage_message(
+                    "E_RECEIVER_IN_CONTAINER",
+                    hew_types::error::DiagChannel::User,
+                    DiagnosticSource::Sir,
+                    message,
+                    located,
+                    Vec::new(),
+                    Vec::new(),
+                )
+            }
             hew_sir::SirDiagnosticKind::UnconsumedLinear {
                 binding,
                 span,
@@ -1230,7 +1263,20 @@ mod session_error_totality_tests {
             ));
         }
 
-        // 2. SessionError::Ownership — UnconsumedLinear and InvalidGeneratorSend.
+        // 2. SessionError::Ownership — UnconsumedLinear, ReceiverInContainer
+        //    and InvalidGeneratorSend.
+        cases.push((
+            SessionError::Ownership(vec![SirDiagnostic {
+                function: "main".into(),
+                callable: None,
+                kind: SirDiagnosticKind::ReceiverInContainer {
+                    binding: Some("wrapped".into()),
+                    span: 16..26,
+                    source_origin: FunctionSourceOrigin::RootUnit,
+                },
+            }]),
+            Some(16..26),
+        ));
         cases.push((
             SessionError::Ownership(vec![SirDiagnostic {
                 function: "main".into(),

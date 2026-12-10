@@ -1,0 +1,22 @@
+[[case]]
+id = "linear-receiver-in-container"
+intent = "A consuming method that holds its receiver in an `Option`, a closure, or a binding that may hold another linear value where a call could fail is refused, because releasing that container would abandon the receiver the method is finishing."
+source = "cases/linear-receiver-in-container.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_RECEIVER_IN_CONTAINER"
+line = 12
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_RECEIVER_IN_CONTAINER"
+line = 20
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_RECEIVER_IN_CONTAINER"
+line = 26
+column = 13

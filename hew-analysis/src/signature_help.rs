@@ -279,6 +279,7 @@ mod tests {
             root_value_bindings: HashSet::new(),
             handle_bearing_structs: std::collections::HashSet::new(),
             resource_close: HashMap::new(),
+            linear_abandon: HashMap::new(),
             method_call_preserves_receiver_identity: HashSet::new(),
             opaque_resource_candidates: hew_types::check::OpaqueResourceCandidateGraph::default(),
             cycle_capable_actors: HashSet::new(),

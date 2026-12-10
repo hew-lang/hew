@@ -17,10 +17,25 @@ const RECEIVER: u8 = 1;
 const OTHER: u8 = 2;
 type Tree = BTreeMap<Vec<u32>, u8>;
 
+/// How a released owner holds a consuming method's receiver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReceiverHeld {
+    No,
+    /// The owner holds only other linear values.
+    Other,
+    /// The owner is the receiver, wherever it was moved.
+    Whole,
+    /// The receiver sits inside the owner, or only on some paths.
+    Inside,
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Origins {
     contents: BTreeMap<OwnerRoot, Tree>,
     tracks_opaque_receiver: bool,
+    /// A consuming method of a linear type follows its receiver into
+    /// closures, so a capture is seen as holding it.
+    tracks_terminal_receiver: bool,
 }
 
 fn select(tree: &Tree, path: &[u32]) -> Tree {
@@ -75,6 +90,7 @@ impl Origins {
                 })
                 .collect(),
             tracks_opaque_receiver: opaque_receiver.is_some(),
+            tracks_terminal_receiver: function.terminal_receiver.is_some(),
         }
     }
 
@@ -125,19 +141,21 @@ impl Origins {
         self.set(destination, before.value(source));
     }
 
-    fn path(plan: &PlacePlan, place: crate::PlaceId) -> Option<(OwnerRoot, Vec<u32>)> {
-        plan.projection(place).map(|projection| {
-            (
-                projection.root,
-                projection.path.iter().map(|step| step.field).collect(),
-            )
-        })
+    fn path(plan: &PlacePlan, place: crate::PlaceId) -> (OwnerRoot, Vec<u32>) {
+        // An unpartitioned local is its own root.
+        plan.projection(place).map_or_else(
+            || (OwnerRoot::Local(place), Vec::new()),
+            |projection| {
+                (
+                    projection.root,
+                    projection.path.iter().map(|step| step.field).collect(),
+                )
+            },
+        )
     }
 
     fn place(&self, plan: &PlacePlan, place: crate::PlaceId) -> Tree {
-        let Some((root, path)) = Self::path(plan, place) else {
-            return Tree::new();
-        };
+        let (root, path) = Self::path(plan, place);
         self.contents
             .get(&root)
             .map(|tree| select(tree, &path))
@@ -151,9 +169,7 @@ impl Origins {
         replacement: Tree,
         linear_places: &BTreeSet<crate::PlaceId>,
     ) {
-        let Some((root, prefix)) = Self::path(plan, place) else {
-            return;
-        };
+        let (root, prefix) = Self::path(plan, place);
         // Refine an opaque boundary origin using the already-checked content
         // partition before removing one field. Otherwise its ancestor taint
         // would survive even after its last linear child was consumed.
@@ -164,7 +180,7 @@ impl Origins {
                 .iter()
                 .filter(|leaf| self.tracks_opaque_receiver || linear_places.contains(leaf))
             {
-                let (_, path) = Self::path(plan, *leaf).expect("checked projected leaf");
+                let (_, path) = Self::path(plan, *leaf);
                 for (tail, origin) in select(&before, &path) {
                     let mut full = path.clone();
                     full.extend(tail);
@@ -189,7 +205,9 @@ impl Origins {
 
     pub(super) fn finishes_receiver(&self, kind: &SemOpKind, plan: &PlacePlan) -> bool {
         let tree = match kind {
-            SemOpKind::DestroyValue { value } => self.value(value.value),
+            SemOpKind::DestroyValue { value } | SemOpKind::Abandon { value } => {
+                self.value(value.value)
+            }
             SemOpKind::EndLifetime { place } => self.place(plan, *place),
             // Assignment is replacement, never a terminal method exit.
             _ => return false,
@@ -197,12 +215,32 @@ impl Origins {
         !tree.is_empty() && tree.values().all(|origin| *origin == RECEIVER)
     }
 
+    /// Where an owner holds the terminal receiver: as its whole content,
+    /// somewhere inside it, or not at all.
+    pub(super) fn receiver_held(&self, plan: &PlacePlan, base: crate::PlaceBase) -> ReceiverHeld {
+        let tree = match base {
+            crate::PlaceBase::Value(value) => self.value(value),
+            crate::PlaceBase::Place(place) => self.place(plan, place),
+        };
+        if tree.is_empty() {
+            ReceiverHeld::No
+        } else if !tree.values().any(|origin| origin & RECEIVER != 0) {
+            ReceiverHeld::Other
+        } else if tree.len() == 1 && tree.get(&Vec::new()) == Some(&RECEIVER) {
+            ReceiverHeld::Whole
+        } else {
+            ReceiverHeld::Inside
+        }
+    }
+
     pub(super) fn drops_opaque_receiver(&self, kind: &SemOpKind, plan: &PlacePlan) -> bool {
         if !self.tracks_opaque_receiver {
             return false;
         }
         let tree = match kind {
-            SemOpKind::DestroyValue { value } => self.value(value.value),
+            SemOpKind::DestroyValue { value } | SemOpKind::Abandon { value } => {
+                self.value(value.value)
+            }
             SemOpKind::EndLifetime { place } | SemOpKind::StoreAssign { place, .. } => {
                 self.place(plan, *place)
             }
@@ -228,7 +266,14 @@ impl Origins {
                     .is_some_and(|tree| tree.values().any(|origin| origin & RECEIVER != 0))
             })
         }) {
-            self.set(result, BTreeMap::from([(Vec::new(), RECEIVER)]));
+            // An opaque close follows the erased owner as the receiver
+            // itself; a linear receiver sits inside the erased container.
+            let path = if self.tracks_opaque_receiver {
+                Vec::new()
+            } else {
+                vec![0]
+            };
+            self.set(result, BTreeMap::from([(path, RECEIVER)]));
         }
     }
 
@@ -247,7 +292,9 @@ impl Origins {
             | SemOpKind::CallableCoerce { source, .. }
             | SemOpKind::GeneratorCoerce { source } => {
                 if let Some(result) = result.filter(|_| {
-                    self.tracks_opaque_receiver || matches!(op.kind, SemOpKind::Move { .. })
+                    self.tracks_opaque_receiver
+                        || self.tracks_terminal_receiver
+                        || matches!(op.kind, SemOpKind::Move { .. })
                 }) {
                     self.transfer_value(before, source.value, result);
                 }
@@ -255,10 +302,12 @@ impl Origins {
             SemOpKind::GeneratorMake { callable, .. }
             | SemOpKind::DynMake {
                 value: callable, ..
-            } if self.tracks_opaque_receiver => {
+            } if self.tracks_opaque_receiver || self.tracks_terminal_receiver => {
                 self.transfer_erased(before, result, std::slice::from_ref(callable));
             }
-            SemOpKind::ClosureMake { fields, .. } if self.tracks_opaque_receiver => {
+            SemOpKind::ClosureMake { fields, .. }
+                if self.tracks_opaque_receiver || self.tracks_terminal_receiver =>
+            {
                 self.transfer_erased(before, result, fields);
             }
             SemOpKind::TupleMake { elements }

@@ -1849,6 +1849,18 @@ impl Checker {
                 return None;
             }
             Some("start" | "stop" | "crash" | "link" | "down") => {}
+            Some("abandon") => {
+                self.errors.push(TypeError::new(
+                    TypeErrorKind::AbandonNotLinear,
+                    hook_attr.span.clone(),
+                    format!(
+                        "`#[on(abandon)]` on `{actor_name}.{method_name}` is not an actor \
+                         lifecycle hook; it marks the abandonment action of a `#[linear]` \
+                         type on an inherent `fn name(consume self)` method"
+                    ),
+                ));
+                return None;
+            }
             Some(unknown) => {
                 self.errors.push(TypeError::new(
                     TypeErrorKind::InvalidOperation,

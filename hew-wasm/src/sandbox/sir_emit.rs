@@ -1230,6 +1230,7 @@ impl<'m> Walker<'m> {
                 self.module.callables[function.callable.0 as usize].instance,
                 hew_sir::CallableInstance::ActorConstruction { .. }
             ),
+            finishes_receiver: function.terminal_receiver.is_some(),
             id,
             name: function.name.clone(),
             params: function
@@ -1365,10 +1366,12 @@ impl<'m> Walker<'m> {
                 dst: output()?,
                 source: operand(source),
             },
-            SemOpKind::DestroyValue { value } => wire::OpKind::DestroyValue {
-                dst: Some(dst),
-                value: operand(value),
-            },
+            SemOpKind::DestroyValue { value } | SemOpKind::Abandon { value } => {
+                wire::OpKind::DestroyValue {
+                    dst: Some(dst),
+                    value: operand(value),
+                }
+            }
             SemOpKind::BeginBorrow { owner } => wire::OpKind::BeginBorrow {
                 dst: output()?,
                 owner: operand(owner),

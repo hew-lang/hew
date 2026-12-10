@@ -1,0 +1,60 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+actor Store {
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        if call.handler_name() == "shut" {
+            return call.refuse("closed");
+        }
+        if call.handler_name() == "early" {
+            panic("before proceed");
+        }
+        let outcome = call.proceed();
+        panic("after proceed");
+    }
+
+    receive fn shut(consume txn: Txn) -> i64 {
+        txn.commit();
+        0
+    }
+
+    receive fn early(consume txn: Txn) -> i64 {
+        txn.commit();
+        1
+    }
+
+    receive fn late(consume txn: Txn) -> i64 {
+        txn.commit();
+        2
+    }
+}
+
+fn report(label: string, result: Result<i64, ActorError<Never, Never>>) {
+    match result {
+        .Ok(value) => println(f"{label} {value}"),
+        .Err(_) => println(f"{label} failed"),
+    }
+}
+
+fn main() {
+    let shut = spawn Store;
+    report("shut", shut.shut(Txn { id: 1 }));
+    let early = spawn Store;
+    report("early", early.early(Txn { id: 2 }));
+    let late = spawn Store;
+    report("late", late.late(Txn { id: 3 }));
+}

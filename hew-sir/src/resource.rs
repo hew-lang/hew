@@ -402,8 +402,15 @@ pub fn verify_resource_release(
     release: &ResourceRelease,
     facts: &TypeFacts,
 ) -> Result<(), String> {
-    if facts.class != ValueClass::AffineResource || facts.clone != CloneKind::None {
-        return Err("resource release requires affine ownership without a copy recipe".into());
+    // A `#[linear]` record's abandonment action releases it like a close.
+    let linear_record =
+        facts.class == ValueClass::Linear && matches!(release, ResourceRelease::RecordClose { .. });
+    if (facts.class != ValueClass::AffineResource && !linear_record)
+        || facts.clone != CloneKind::None
+    {
+        return Err(
+            "resource release requires affine or linear ownership without a copy recipe".into(),
+        );
     }
     if *release == ResourceRelease::ActorCall {
         return if matches!(ty, ResolvedTy::Named { head: hew_types::TypeHead::Builtin(hew_types::BuiltinType::ActorCall), args, .. }

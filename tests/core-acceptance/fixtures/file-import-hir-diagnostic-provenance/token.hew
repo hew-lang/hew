@@ -12,3 +12,8 @@ extern "C" {
     // disposition. HIR refuses this; the checker admits it.
     fn take_token(t: Token);
 }
+
+impl Token {
+    #[on(abandon)]
+    fn discard(consume self) {}
+}

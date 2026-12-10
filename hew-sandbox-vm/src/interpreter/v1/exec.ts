@@ -566,6 +566,9 @@ interface Activation {
   rcOwner: RcOwner | null;
   context: FrameContext;
   fn: FunctionV1;
+  /// The receiver a linear type's consuming method finishes: released
+  /// inside the method, it releases its members instead of being abandoned.
+  finishedReceiver?: object;
   block: BlockV1;
   opIndex: number;
   instruction?: OpV1 | TermV1;
@@ -1098,6 +1101,11 @@ class ExecutorV1 {
     if (!parentContext.turn) this.beginTurnContext(parentContext);
     parentContext.pollBudget ??= { remaining: 0 };
     if (mandatoryClose && args[0]) this.closingResources.add(args[0]);
+    const finishedReceiver =
+      fn.finishes_receiver && args[0] && !this.closingResources.has(args[0])
+        ? args[0]
+        : undefined;
+    if (finishedReceiver) this.closingResources.add(finishedReceiver);
     const executionContext = mandatoryClose
       ? {
           ...parentContext,
@@ -1159,6 +1167,7 @@ class ExecutorV1 {
           null),
       context: executionContext,
       fn,
+      finishedReceiver,
       block: this.blockAt(fn, fn.entry),
       opIndex: 0,
       env,
@@ -3945,6 +3954,9 @@ class ExecutorV1 {
   }
 
   private returnFrom(act: Activation, value: VmValue): void {
+    // A returned receiver is an ordinary linear value again.
+    if (act.finishedReceiver)
+      this.closingResources.delete(act.finishedReceiver);
     if (
       this.finishConsumedCallable(act, value, () => this.returnFrom(act, value))
     )

@@ -2070,6 +2070,10 @@ impl Builder<'_, '_> {
                 self.lower_sleep_until(expr, args)?;
                 Ok(None)
             }
+            CallTarget::Builtin { endpoint } if endpoint == "abandon" => {
+                self.lower_abandon(args)?;
+                Ok(None)
+            }
             CallTarget::Extern {
                 declaration,
                 endpoint,
@@ -2117,6 +2121,22 @@ impl Builder<'_, '_> {
             )
             .into()),
         }
+    }
+
+    /// `abandon(value)` takes its argument and releases it the way an
+    /// implicit release would: a resource closes and a linear value runs its
+    /// abandonment action. A copy value has nothing to release.
+    fn lower_abandon(&mut self, args: &[HirExpr]) -> Result<(), SirLoweringError> {
+        let [input] = args else {
+            return Err("`abandon` takes exactly one value".into());
+        };
+        let live_before: std::collections::HashSet<_> = self.owned_live.keys().copied().collect();
+        let value =
+            lower_initial_value_transfer(self, input, "abandoned value", OwnedBindingUse::Move)?;
+        if self.owned_live.contains_key(&value) && !live_before.contains(&value) {
+            self.emit_abandon(value)?;
+        }
+        Ok(())
     }
 
     pub(super) fn lower_actor_attachment_runtime(

@@ -34,6 +34,7 @@ impl Tx {
     fn commit(consume self) {
         println(f"commit {self.id} {self.label}");
     }
+    #[on(abandon)]
     fn rollback(consume self) {
         println(f"rollback {self.id} {self.label}");
     }

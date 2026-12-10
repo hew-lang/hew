@@ -1,0 +1,11 @@
+[[case]]
+id = "linear-abandon-terminate-queued"
+intent = "Terminating an actor abandons the linear argument of a message still queued in its mailbox and its linear state field."
+source = "cases/linear-abandon-terminate-queued.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "rollback 2\nrollback 1\nterminated\n"
+exit = 0

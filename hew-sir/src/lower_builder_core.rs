@@ -1260,6 +1260,23 @@ impl<'hir, 'service> Builder<'hir, 'service> {
     }
 
     pub(super) fn emit_destroy(&mut self, value: ValueId) -> Result<(), SirLoweringError> {
+        self.emit_release(SemOpKind::DestroyValue {
+            value: Operand { value },
+        })
+    }
+
+    /// The explicit `abandon(value)`: the value's implicit release.
+    pub(super) fn emit_abandon(&mut self, value: ValueId) -> Result<(), SirLoweringError> {
+        self.emit_release(SemOpKind::Abandon {
+            value: Operand { value },
+        })
+    }
+
+    fn emit_release(&mut self, kind: SemOpKind) -> Result<(), SirLoweringError> {
+        let (SemOpKind::DestroyValue { value } | SemOpKind::Abandon { value }) = &kind else {
+            return Err("a release names the value it consumes".into());
+        };
+        let value = value.value;
         if let Some(ty) = self.value_ty(value) {
             self.note_release_may_fault(&ty);
         }
@@ -1267,9 +1284,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         self.append_op(SemOp {
             id,
             results: Vec::new(),
-            kind: SemOpKind::DestroyValue {
-                value: Operand { value },
-            },
+            kind,
             provenance: self
                 .current_site
                 .map_or(Provenance::Synthesized, Provenance::Site),

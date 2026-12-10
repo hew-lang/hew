@@ -670,6 +670,7 @@ impl Checker {
                                             name: m.name.to_string(),
                                             is_inherent: false,
                                             span: span.clone(),
+                                            on_hook: None,
                                         }
                                     }),
                                     type_params: type_parameters,
@@ -1582,6 +1583,21 @@ impl Checker {
                 } else {
                     method.decl_span.clone()
                 },
+                on_hook: method
+                    .attributes
+                    .iter()
+                    .find(|attribute| attribute.name == "on")
+                    .map(|attribute| {
+                        (
+                            attribute
+                                .args
+                                .first()
+                                .map(hew_parser::ast::AttributeArg::as_str)
+                                .unwrap_or_default()
+                                .to_string(),
+                            attribute.span.clone(),
+                        )
+                    }),
             }),
             inferred_return: registered.inferred_return,
             param_defaults: registered.param_defaults.clone(),

@@ -57,6 +57,31 @@ Old spellings and layouts quoted below are history, not current guidance.
   `E_OWN_CLOSE_RECEIVER` at the receiver. It compiled before and leaked the
   handle on that path. Pass `self` to the foreign release function on every
   path.
+- **A `#[linear]` type names its abandonment action.** Each `#[linear]` type
+  marks one inherent `#[on(abandon)] fn name(consume self)` method returning
+  unit, or the declaration is refused with `E_LINEAR_MISSING_ABANDON`. The
+  method runs when a live value is released by a fault, a cancellation or an
+  undelivered message, where before such a value was released silently. Mark
+  the method that discards the value, usually `rollback`, `cancel` or
+  `discard`; a type with none gains `#[on(abandon)] fn discard(consume self) {}`.
+  `#[linear]` on an enum or an `#[opaque]` type is refused with
+  `E_LINEAR_NOT_RECORD`, and `#[on(..)]` on an impl method other than this one
+  with `E_ABANDON_NOT_LINEAR`. Normal exits still require a consuming call;
+  `abandon(value)` is the explicit way to discard a linear value there. A
+  consuming method that holds its own receiver in an `Option`, a record, a
+  closure or a binding that may hold another linear value, where a call could
+  fail, is refused with `E_RECEIVER_IN_CONTAINER`; keep the receiver in a local
+  or a tuple, or consume the container before the call.
+
+### Behaviour changes
+
+- **An implicitly released linear value runs its abandonment action.** A
+  trap, a cancelled task, a deadline, a losing `select` arm, actor
+  termination or restart, a message refused by an interceptor or never
+  delivered, and an abandoned generator now run the `#[on(abandon)]` method
+  of each live linear value they release, once, before its fields are
+  released. A fault inside one of the type's own consuming methods does not
+  abandon that receiver again.
 
 ## Hew 0.12.0
 

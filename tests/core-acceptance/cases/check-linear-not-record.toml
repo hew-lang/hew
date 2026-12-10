@@ -1,0 +1,19 @@
+[[case]]
+id = "check-linear-not-record"
+intent = "`#[linear]` applies only to record types: an enum or an `#[opaque]` type has no record release to run an abandonment action, so the marker is refused."
+source = "cases/check-linear-not-record.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_LINEAR_NOT_RECORD"
+line = 1
+column = 1
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_LINEAR_NOT_RECORD"
+line = 12
+column = 1

@@ -3122,6 +3122,7 @@ impl Checker {
                 .method_call_preserves_receiver_identity
                 .clone(),
             resource_close: self.resource_close.clone(),
+            linear_abandon: self.linear_abandon.clone(),
             source_extern_declarations: self.source_extern_declarations.clone(),
             pending_offloads: self.pending_offloads.clone(),
             current_module_direct_imports: self.current_module_direct_imports.clone(),
@@ -4303,6 +4304,7 @@ impl Checker {
                 &mut self.method_call_discharges_receiver,
             ),
             resource_close: std::mem::take(&mut self.resource_close),
+            linear_abandon: std::mem::take(&mut self.linear_abandon),
             method_call_preserves_receiver_identity: std::mem::take(
                 &mut self.method_call_preserves_receiver_identity,
             ),

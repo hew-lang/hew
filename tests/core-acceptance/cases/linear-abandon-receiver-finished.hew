@@ -1,0 +1,44 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+impl Txn {
+    fn wrap_and_fail(consume self) {
+        let pair = (self, "pair".to_upper());
+        println(pair.1);
+        panic("wrap failed");
+    }
+
+    fn give_up(consume self) {
+        abandon(self);
+    }
+}
+
+actor Worker {
+    receive fn wrap() -> i64 {
+        Txn { id: 1 }.wrap_and_fail();
+        0
+    }
+}
+
+fn main() {
+    Txn { id: 2 }.give_up();
+    println("gave up");
+    let worker = spawn Worker;
+    match worker.wrap() {
+        .Ok(_) => println("wrapped"),
+        .Err(_) => println("trapped"),
+    }
+}

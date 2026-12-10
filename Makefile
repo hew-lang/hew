@@ -1585,7 +1585,7 @@ test-package-install: hew-native ## Test: prove installed packages import and ex
 .PHONY: test-native-prebuilt-sqlite
 test-native-prebuilt-sqlite: hew-native ## Test: install signed SQLite without Cargo
 	@test -n "$(HEW_ECOSYSTEM_SOURCE)" || { echo "set HEW_ECOSYSTEM_SOURCE to the ecosystem checkout"; exit 2; }
-	HEW_BIN="$(DEBUG_DIR)/hew" HEW_ECOSYSTEM_SOURCE="$(HEW_ECOSYSTEM_SOURCE)" cargo test -p hew-pkg --test test_registry_wire_install native_prebuilt_sqlite_without_cargo -- --ignored --nocapture
+	HEW_BIN="$(abspath $(DEBUG_DIR)/hew)" HEW_ECOSYSTEM_SOURCE="$(abspath $(HEW_ECOSYSTEM_SOURCE))" cargo test -p hew-pkg --test test_registry_wire_install native_prebuilt_sqlite_without_cargo -- --ignored --nocapture
 
 .PHONY: test-trim-paths
 test-trim-paths: hew-native ## Test: compare package paths and objects across checkout roots
@@ -2209,10 +2209,3 @@ node-protocol: $(XTASK_PREREQ) ## Generate: checked internal node control bindin
 LINT_GATES += node-protocol-check
 node-protocol-check: $(XTASK_PREREQ) ## Check: internal node control bindings match checked Hew plans
 	$(XTASK) node-protocol --check
-
-# Timing experiments are opt-in: wall-clock performance is host dependent.
-.PHONY: profile-timers
-profile-timers: ## Measure: compare exact and millisecond timer policies on Linux
-	cargo run --release --locked --manifest-path tools/timer-profile/Cargo.toml -- kernel
-	cargo run --release --locked --manifest-path tools/timer-profile/Cargo.toml -- throughput
-	cargo run --release --locked --manifest-path tools/timer-profile/Cargo.toml -- latency

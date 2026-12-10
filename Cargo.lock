@@ -2074,6 +2074,7 @@ dependencies = [
  "clap_complete",
  "filetime",
  "finl_unicode",
+ "getrandom 0.3.4",
  "hew-analysis",
  "hew-cabi",
  "hew-codec",

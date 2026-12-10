@@ -7,5 +7,9 @@
 pub mod native;
 pub mod session;
 
+/// Environment variable carrying the secret a live worker presents as the
+/// first line of its control connection.
+pub const CONTROL_TOKEN_ENV: &str = "HEW_LIVE_CONTROL_TOKEN";
+
 #[cfg(feature = "component")]
 pub mod component;

@@ -45,6 +45,7 @@ hew-types = { path = "../hew-types" }
 hew-pkg = { path = "../hew-pkg" }
 clap.workspace = true
 clap_complete.workspace = true
+getrandom = "0.3"
 pulldown-cmark = "0.13.5"
 rustyline = "18"
 tempfile.workspace = true

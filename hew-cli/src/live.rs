@@ -36,6 +36,9 @@ impl Worker {
     fn start(executable: &Path, runtime: &Path, target: &str, timeout: Duration) -> Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let address = listener.local_addr()?;
+        // Any local process can connect to a loopback port, so the worker
+        // proves it is our child with a secret only its environment carries.
+        let token = control_token()?;
         let mut child = RunningChild(
             Command::new(executable)
                 .arg("--runtime")
@@ -43,21 +46,41 @@ impl Worker {
                 .args(["--compiler", hew_compile::VERSION, "--target", target])
                 .arg("--control")
                 .arg(address.to_string())
+                .env(hew_live::CONTROL_TOKEN_ENV, &token)
                 .stdin(Stdio::null())
                 .stdout(Stdio::inherit())
                 .stderr(Stdio::inherit())
                 .spawn()?,
         );
+        let deadline = std::time::Instant::now() + timeout;
+        let given_up = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (send, receive) = std::sync::mpsc::sync_channel(1);
+        let accepting = std::sync::Arc::clone(&given_up);
         let accepted = std::thread::Builder::new()
             .name("hew-live-connect".into())
-            .spawn(move || {
-                let _ = send.send(listener.accept());
+            .spawn(move || loop {
+                let connection = listener.accept();
+                if accepting.load(std::sync::atomic::Ordering::Acquire) {
+                    return;
+                }
+                match connection {
+                    Ok((stream, peer)) => {
+                        if presents_token(&stream, &token, deadline) {
+                            let _ = send.send(Ok((stream, peer)));
+                            return;
+                        }
+                    }
+                    Err(error) => {
+                        let _ = send.send(Err(error));
+                        return;
+                    }
+                }
             })?;
         let connected = receive.recv_timeout(timeout);
         if connected.is_err() {
             // End the one native wait before returning; no polling or retry.
             let _ = child.0.kill();
+            given_up.store(true, std::sync::atomic::Ordering::Release);
             let _ = TcpStream::connect(address);
         }
         accepted.join().map_err(|_| "live connection wait failed")?;
@@ -94,6 +117,44 @@ impl Worker {
             self.exchange(request)?[field].take(),
         )?)
     }
+}
+
+/// A fresh random secret, as hex, for one worker's control connection.
+fn control_token() -> Result<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|error| format!("live control token: {error}"))?;
+    Ok(bytes
+        .iter()
+        .fold(String::with_capacity(64), |mut hex, byte| {
+            use std::fmt::Write as _;
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        }))
+}
+
+/// Whether `stream`'s first line, read before `deadline`, is `token`.
+fn presents_token(stream: &TcpStream, token: &str, deadline: std::time::Instant) -> bool {
+    let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
+        return false;
+    };
+    if remaining.is_zero() || stream.set_read_timeout(Some(remaining)).is_err() {
+        return false;
+    }
+    let mut line = Vec::with_capacity(token.len() + 1);
+    // One byte longer than the token and its newline is enough to refuse.
+    let limit = u64::try_from(token.len() + 2).unwrap_or(u64::MAX);
+    let mut reader = BufReader::new(std::io::Read::take(stream, limit));
+    if reader.read_until(b'\n', &mut line).is_err() {
+        return false;
+    }
+    let presented = line.strip_suffix(b"\n").unwrap_or(&[]);
+    // Compare every byte, so timing does not reveal a matching prefix.
+    presented.len() == token.len()
+        && presented
+            .iter()
+            .zip(token.as_bytes())
+            .fold(0u8, |diff, (a, b)| diff | (a ^ b))
+            == 0
 }
 
 struct Authoring {
@@ -405,4 +466,50 @@ pub(crate) fn run(args: &crate::args::LiveArgs) -> Result<()> {
         }
     }
     authoring.finish("quit")
+}
+
+#[cfg(test)]
+mod control_tests {
+    use super::*;
+
+    fn pair() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        (client, listener.accept().unwrap().0)
+    }
+
+    fn soon() -> std::time::Instant {
+        std::time::Instant::now() + Duration::from_millis(300)
+    }
+
+    #[test]
+    fn control_tokens_are_fresh_hex() {
+        let (a, b) = (control_token().unwrap(), control_token().unwrap());
+        assert_eq!(a.len(), 64);
+        assert!(a.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn only_the_exact_token_is_accepted() {
+        let token = control_token().unwrap();
+        let (mut client, server) = pair();
+        writeln!(client, "{token}").unwrap();
+        assert!(presents_token(&server, &token, soon()));
+
+        for wrong in [String::new(), token[..63].to_owned(), format!("{token}0")] {
+            let (mut client, server) = pair();
+            writeln!(client, "{wrong}").unwrap();
+            assert!(!presents_token(&server, &token, soon()), "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn a_silent_connection_is_refused_at_the_deadline() {
+        let token = control_token().unwrap();
+        let (_client, server) = pair();
+        let started = std::time::Instant::now();
+        assert!(!presents_token(&server, &token, soon()));
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
 }

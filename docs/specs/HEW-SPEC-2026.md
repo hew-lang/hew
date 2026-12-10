@@ -3398,8 +3398,9 @@ Semantics:
    that reads it to its end consumes it, and an early exit from that loop
    leaves it to be consumed. A task with a linear result is linear as well:
    awaiting it or passing it to `abandon` consumes it. A `match` that takes
-   a payload in one arm consumes the scrutinee in an arm for a variant with
-   no payload too, since that variant holds nothing.
+   a linear payload in one arm consumes the scrutinee in every arm whose
+   variant holds no linear payload, such as `None`, since nothing is left
+   to consume.
 7. **`abandon(value)` releases now.** The prelude function
    `abandon<T>(consume value: T)` consumes any owned value and releases it
    immediately: linear values inside it run their action and resources close.

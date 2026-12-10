@@ -1120,8 +1120,8 @@ fn sir_user_diagnostic(
     )
 }
 
-fn unconsumed_linear_message(binding: Option<&str>) -> String {
-    match binding {
+fn unconsumed_linear_message(binding: Option<&str>, within: Option<&str>) -> String {
+    let message = match binding {
         None => "linear value must be consumed before this normal exit".to_string(),
         // The stream a `for` loop owns, left with unread elements by an
         // early exit.
@@ -1133,6 +1133,10 @@ fn unconsumed_linear_message(binding: Option<&str>) -> String {
         Some(binding) => {
             format!("linear value `{binding}` must be consumed before this normal exit")
         }
+    };
+    match within {
+        Some(within) => format!("{message} of `{within}`"),
+        None => message,
     }
 }
 
@@ -1215,11 +1219,12 @@ pub fn ownership_diagnostics_to_frontend(
             ),
             hew_sir::SirDiagnosticKind::UnconsumedLinear {
                 binding,
+                within,
                 span,
                 source_origin,
                 ..
             } => {
-                let message = unconsumed_linear_message(binding.as_deref());
+                let message = unconsumed_linear_message(binding.as_deref(), within.as_deref());
                 let located = sources
                     .unit_source(&source_origin)
                     .map(|(source, filename)| (span, source, filename));
@@ -1349,6 +1354,7 @@ mod session_error_totality_tests {
                 callable: None,
                 kind: SirDiagnosticKind::UnconsumedLinear {
                     binding: Some("token".into()),
+                    within: None,
                     span: 16..26,
                     source_origin: FunctionSourceOrigin::RootUnit,
                 },

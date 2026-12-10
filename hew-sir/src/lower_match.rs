@@ -877,9 +877,9 @@ impl Builder<'_, '_> {
     /// owned payloads it gives. Returns those payloads, or `None` when the
     /// arm leaves the place where it is.
     ///
-    /// When another arm takes the place, an arm for a variant with no
-    /// payload takes it as well: a linear value in that variant holds
-    /// nothing, and the match is its last use.
+    /// When another arm takes a linear scrutinee's place, an arm whose
+    /// variant holds no linear payload takes it as well: the match is the
+    /// value's last use, and that variant leaves nothing to consume.
     fn take_scrutinee_place(
         &mut self,
         plan: &MatchPlan,
@@ -887,10 +887,9 @@ impl Builder<'_, '_> {
         variant: Option<u32>,
         match_takes: bool,
     ) -> Result<Option<Vec<Option<BlockArg>>>, SirLoweringError> {
-        if !arm.takes_scrutinee || !self.arm_binds_owner(&plan.outer_bindings) {
-            if match_takes {
-                return self.take_empty_linear_variant(plan, arm, variant);
-            }
+        let binds_owner = arm.takes_scrutinee && self.arm_binds_owner(&plan.outer_bindings);
+        let settles = match_takes && self.variant_settles_linear(plan, arm, variant);
+        if !binds_owner && !settles {
             return Ok(None);
         }
         let Some(place) = plan.place else {
@@ -943,48 +942,29 @@ impl Builder<'_, '_> {
         Ok(Some(fields))
     }
 
-    /// Take a linear scrutinee's place for an arm whose variant carries no
-    /// payload, consuming the value it holds. `None` when the scrutinee is
-    /// not linear, the variant has a payload, or the place is not this
-    /// body's.
-    fn take_empty_linear_variant(
-        &mut self,
+    /// Whether this arm's variant of a linear scrutinee, held in a place
+    /// this body owns, carries no linear payload.
+    fn variant_settles_linear(
+        &self,
         plan: &MatchPlan,
         arm: &HirMatchArm,
         variant: Option<u32>,
-    ) -> Result<Option<Vec<Option<BlockArg>>>, SirLoweringError> {
-        let (Some(place), Some(variant), HirMatchArmPredicate::EnumVariant { .. }) =
-            (plan.place, variant, &arm.predicate)
-        else {
-            return Ok(None);
+    ) -> bool {
+        let rows = self.service.checked_facts.rows();
+        let linear = |ty: &hew_types::ResolvedTy| {
+            rows.get(&hew_types::TypeInstanceKey(ty.clone()))
+                .is_some_and(|row| row.class == hew_types::ValueClass::Linear)
         };
-        let MatchShape::Variant {
-            shape, descriptor, ..
-        } = &plan.shape
-        else {
-            return Ok(None);
+        let MatchShape::Variant { descriptor, .. } = &plan.shape else {
+            return false;
         };
-        let empty = usize::try_from(variant)
-            .ok()
-            .and_then(|index| descriptor.variants.get(index))
-            .is_some_and(|declared| declared.fields.is_empty());
-        let linear = self
-            .service
-            .checked_facts
-            .rows()
-            .get(&hew_types::TypeInstanceKey(plan.scrutinee_ty.clone()))
-            .is_some_and(|row| row.class == hew_types::ValueClass::Linear);
-        if !empty || !linear {
-            return Ok(None);
-        }
-        self.end_loans_since(plan.outer_loans)?;
-        let value = self.emit_typed(
-            plan.provenance.clone(),
-            &plan.scrutinee_ty,
-            SemOpKind::LoadTake { place },
-        )?;
-        self.emit_variant_destructure(*shape, variant, descriptor, value)?;
-        Ok(Some(Vec::new()))
+        plan.place.is_some()
+            && matches!(arm.predicate, HirMatchArmPredicate::EnumVariant { .. })
+            && linear(&plan.scrutinee_ty)
+            && variant
+                .and_then(|variant| usize::try_from(variant).ok())
+                .and_then(|index| descriptor.variants.get(index))
+                .is_some_and(|declared| !declared.fields.iter().any(|field| linear(&field.ty)))
     }
 
     /// Whether a nested enum pattern binds, at any depth, a payload with no

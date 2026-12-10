@@ -929,11 +929,10 @@ fn classify_uncached(
                 (ValueClass::CowValue, CloneKind::DeepCopy)
             }
             BuiltinType::Rc | BuiltinType::Weak => affine_retain,
-            // Closing a read half releases the elements it has not read, and
-            // dropping a pending call releases its result, so each holding
-            // linear values is consumed explicitly: read to its end, awaited
-            // or abandoned.
-            BuiltinType::Stream | BuiltinType::ActorCall => {
+            // Closing a read half releases the elements it has not read, so a
+            // stream of linear elements is consumed explicitly: read to its
+            // end or abandoned.
+            BuiltinType::Stream => {
                 if classify_all(args, decls, walk)?
                     .iter()
                     .any(|(class, _)| *class == ValueClass::Linear)
@@ -948,7 +947,8 @@ fn classify_uncached(
             | BuiltinType::Sink
             | BuiltinType::MonitorRef
             | BuiltinType::CancellationToken
-            | BuiltinType::Task => affine_none,
+            | BuiltinType::Task
+            | BuiltinType::ActorCall => affine_none,
             // Never the type of a value: `Iterator` is the std trait name, and
             // `ActorState`/`MachineState` are compiler-internal payload carriers.
             BuiltinType::Iterator | BuiltinType::ActorState | BuiltinType::MachineState => {

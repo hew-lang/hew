@@ -22,6 +22,9 @@ pub enum SirDiagnosticKind {
     /// A source linear owner remains at a normal scope exit or replacement.
     UnconsumedLinear {
         binding: Option<String>,
+        /// The instantiation the exit belongs to, for a generic body, such
+        /// as `Result<Txn, string>.ok`.
+        within: Option<String>,
         span: std::ops::Range<usize>,
         source_origin: crate::FunctionSourceOrigin,
     },
@@ -351,6 +354,30 @@ impl<'a> CallableContext<'a> {
             .and_then(|callable| callable.signature.params.get(index))
             .map(|param| param.passing)
     }
+}
+
+/// The source name of a generic body's instantiation: its receiver type and
+/// method, or its function name. `None` for a monomorphic body.
+fn generic_instance_name(
+    defs: &hew_types::DefTable,
+    function: &SemFunction,
+    callable: Option<&crate::SemCallable>,
+) -> Option<String> {
+    if !matches!(callable?.instance, crate::CallableInstance::Generic(_)) {
+        return None;
+    }
+    let name = defs.name(function.declaration);
+    let receiver = function
+        .params
+        .first()
+        .filter(|_| {
+            function
+                .bindings
+                .iter()
+                .any(|binding| binding.name == "self")
+        })
+        .map(|param| param.ty.user_facing().to_string());
+    Some(receiver.map_or_else(|| name.to_string(), |ty| format!("{ty}.{name}")))
 }
 
 fn verify_aggregate_shapes(module: &SemModule, diagnostics: &mut Vec<SirDiagnostic>) {
@@ -1872,6 +1899,7 @@ fn check_function_with_context(
                     if violation.obligation == crate::lifetime::Obligation::Linear {
                         SirDiagnosticKind::UnconsumedLinear {
                             binding: name,
+                            within: generic_instance_name(defs, function, callable),
                             span,
                             source_origin,
                         }

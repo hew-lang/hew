@@ -148,6 +148,10 @@ struct State {
     exit: u8,
     defers: crate::defer::Schedule,
     receiver_return: bool,
+    /// This path left an opaque close's entry safepoint on its overflow or
+    /// cancellation edge. The close has not started, and the receiver only
+    /// it can release is left behind rather than closed again.
+    unstarted_close: bool,
     linear_origins: super::linear::Origins,
     release_inputs: crate::defer::LocalReleaseInputs,
 }
@@ -506,28 +510,6 @@ pub(crate) fn verify(
         .own_close
         .filter(|receiver| receiver.release == ReleaseDisposition::MustConsume)
         .map(|receiver| receiver.value);
-    if opaque_receiver.is_some() {
-        let cancel = flow
-            .blocks
-            .get(&function.entry)
-            .and_then(|entry| match &entry.terminator {
-                SemTerminator::Safepoint {
-                    cancel: Some(cancel),
-                    ..
-                } => Some(cancel.target),
-                _ => None,
-            });
-        let mut pending: Vec<BlockId> = cancel.into_iter().collect();
-        while let Some(block) = pending.pop() {
-            if flow.entry_cancel.insert(block) {
-                if let Some(block) = flow.blocks.get(&block) {
-                    block
-                        .terminator
-                        .visit_successors(|edge| pending.push(edge.target));
-                }
-            }
-        }
-    }
     if !flow.blocks.contains_key(&function.entry) {
         return Analysis {
             violations: Vec::new(),
@@ -541,6 +523,7 @@ pub(crate) fn verify(
         exit: ORDINARY,
         defers: crate::defer::Schedule::default(),
         receiver_return: false,
+        unstarted_close: false,
         linear_origins: super::linear::Origins::default(),
         release_inputs: crate::defer::LocalReleaseInputs::default(),
         locals: Cells::new(flow.local_indices.len(), DEAD),
@@ -594,6 +577,15 @@ pub(crate) fn verify(
     // Availability is joined only within one active/parked fault alternative.
     // Otherwise an absent saved return on the body-fault path would poison the
     // no-fault continuation, or a refinement could incorrectly invent a value.
+    let unstarted = opaque_receiver
+        .and_then(|_| flow.blocks.get(&function.entry))
+        .and_then(|entry| match &entry.terminator {
+            SemTerminator::Safepoint {
+                cancel: Some(cancel),
+                ..
+            } => Some(cancel.target),
+            _ => None,
+        });
     let mut incoming = BTreeMap::from([(function.entry, vec![initial])]);
     let mut queue = VecDeque::from([function.entry]);
     let mut queued = BTreeSet::from([function.entry]);
@@ -608,6 +600,9 @@ pub(crate) fn verify(
                 &mut |_| {},
                 &mut lifetimes,
             ) {
+                if block == function.entry && Some(target) == unstarted {
+                    state.unstarted_close = true;
+                }
                 let alternatives = incoming.entry(target).or_default();
                 let incompatible = alternatives
                     .iter()
@@ -622,6 +617,7 @@ pub(crate) fn verify(
                 }
                 if let Some(previous) = alternatives.iter_mut().find(|old| {
                     old.receiver_return == state.receiver_return
+                        && old.unstarted_close == state.unstarted_close
                         && old.fault == state.fault
                         && old.exit == state.exit
                         && old.defers.same_faults(&state.defers)
@@ -870,10 +866,6 @@ struct Flow<'a> {
     /// destructure or borrow its receiver but never move it whole, so the
     /// value it abandons cannot be released again elsewhere.
     abandon_action: bool,
-    /// The blocks an opaque close's entry safepoint reaches on its overflow
-    /// or cancellation edge. Nothing has run yet, and the receiver the close
-    /// could not finish is not closed again there.
-    entry_cancel: BTreeSet<BlockId>,
 }
 
 impl<'a> Flow<'a> {
@@ -1198,7 +1190,6 @@ impl<'a> Flow<'a> {
             borrowed_captures,
             place_indices,
             abandon_action: false,
-            entry_cancel: BTreeSet::new(),
             projections,
         }
     }
@@ -2071,7 +2062,7 @@ impl<'a> Flow<'a> {
                 // before the operation's own effect on the partition.
                 let leaves = self.cleanup_leaves(&op.kind);
                 if lifetimes.unconsumed_close.is_none()
-                    && !self.entry_cancel.contains(&id)
+                    && !state.unstarted_close
                     && origins.drops_opaque_receiver(&op.kind, self.projections)
                 {
                     lifetimes.unconsumed_close = Some(op.id);
@@ -2081,25 +2072,23 @@ impl<'a> Flow<'a> {
                     id, &op.kind, leaves, cleanup, state, &origins, lifetimes, emit,
                 );
                 if let Some(leaves) = leaves {
-                    let left_behind = |leaf: &crate::PlaceId| {
-                        self.entry_cancel.contains(&id)
-                            && lifetimes.release_disposition(PlaceBase::Place(*leaf))
-                                == ReleaseDisposition::MustConsume
-                    };
                     let held: Vec<_> = leaves
                         .iter()
                         .map(|leaf| {
-                            let state = if left_behind(leaf) {
+                            let left_behind = state.unstarted_close
+                                && lifetimes.release_disposition(PlaceBase::Place(*leaf))
+                                    == ReleaseDisposition::MustConsume;
+                            let contents = if left_behind {
                                 DEAD
                             } else {
                                 state.places[self.place_indices[leaf]]
                             };
-                            (*leaf, state)
+                            (*leaf, contents)
                         })
                         .collect();
                     let entry = lifetimes.contents.entry(op.id).or_default();
-                    for (leaf, state) in held {
-                        *entry.entry(leaf).or_insert(0) |= state;
+                    for (leaf, contents) in held {
+                        *entry.entry(leaf).or_insert(0) |= contents;
                     }
                 }
                 let may_fault = leaves.map_or_else(

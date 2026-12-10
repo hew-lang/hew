@@ -40,13 +40,6 @@ impl Builder<'_, '_> {
         })?;
         if let Some(cancel) = cancel {
             self.current = cancel;
-            // An opaque close that overflows on entry cannot release its
-            // receiver: only this close can, so the handle is left behind.
-            if opaque_close {
-                if let Some(receiver) = self.params.first().map(|param| param.value) {
-                    self.owned_live.remove(&receiver);
-                }
-            }
             self.finish_fault_exit()?;
         }
         self.restore_control_state(&saved);

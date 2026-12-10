@@ -179,12 +179,18 @@ impl HewFault {
 
     /// A failure raised by the runtime outside a Hew handler. It has no
     /// originating Hew stack or source location to attribute to the actor.
-    pub(crate) fn external(code: i32, actor_id: u64, spawn_serial: u64) -> Self {
+    /// `dispatch` is the actor's registered dispatch address, which names its
+    /// type in the report.
+    pub(crate) fn external(code: i32, actor_id: u64, spawn_serial: u64, dispatch: usize) -> Self {
         let fault = Self::build(code, None, None, false);
         if let Some(record) = &fault.primary.record {
             let mut record = record.lock_or_recover();
             record.actor.id = actor_id;
             record.actor.spawn_serial = spawn_serial;
+            crate::failure_record::copy_name(
+                &mut record.actor.actor_type,
+                &crate::actor_names::type_name(dispatch),
+            );
             record.wall_time_ns = crate::failure_record::wall_time_ns();
             record.build = crate::failure_record::build_info();
         }
@@ -1423,6 +1429,28 @@ mod tests {
         let ordinary = HewFault::new(HEW_FAULT_CANCELLED, None);
         // SAFETY: a cancellation outside shutdown retains its failure outcome.
         assert_eq!(unsafe { hew_fault_report_entry(&raw const ordinary) }, 1);
+    }
+
+    #[test]
+    fn external_fault_names_the_actor_type() {
+        // A dispatch address no generated actor uses.
+        let dispatch = 0x5ea1_0001;
+        crate::actor_names::register_type_addr(dispatch, "Small".into());
+        let fault = HewFault::external(
+            crate::internal::types::HEW_TRAP_HEAP_EXCEEDED,
+            1,
+            1,
+            dispatch,
+        );
+        let mut report = Vec::new();
+        write_unreported(&fault, &mut report).unwrap();
+        let report = String::from_utf8(report).unwrap();
+        assert!(report.contains("hew:   in actor Small#"), "{report}");
+        let unnamed = HewFault::external(crate::internal::types::HEW_TRAP_HEAP_EXCEEDED, 1, 1, 0);
+        let mut report = Vec::new();
+        write_unreported(&unnamed, &mut report).unwrap();
+        let report = String::from_utf8(report).unwrap();
+        assert!(report.contains("hew:   in actor Actor#"), "{report}");
     }
 
     #[test]

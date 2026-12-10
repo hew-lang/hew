@@ -88,6 +88,7 @@ impl NativeActor {
         code: i32,
         actor_id: u64,
         spawn_serial: u64,
+        dispatch: usize,
     ) -> bool {
         let mut retained = self.fault.lock_or_recover();
         if pending
@@ -97,7 +98,7 @@ impl NativeActor {
             return false;
         }
         if code > 0 && retained.is_none() {
-            let fault = crate::fault::HewFault::external(code, actor_id, spawn_serial);
+            let fault = crate::fault::HewFault::external(code, actor_id, spawn_serial, dispatch);
             // Publish before the common breakpoint and before any losing
             // requester can obtain the retained snapshot.
             fault.raise();
@@ -825,7 +826,7 @@ mod tests {
                 let ready = Arc::clone(&ready);
                 std::thread::spawn(move || {
                     ready.wait();
-                    (code, native.claim_external_trap(&pending, code, 0, 0))
+                    (code, native.claim_external_trap(&pending, code, 0, 0, 0))
                 })
             })
             .collect();

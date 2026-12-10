@@ -12,6 +12,7 @@
 //! is identical with tracing ON vs OFF — supervisor observability is a
 //! read-only side effect that never perturbs control flow.
 
+#![cfg(feature = "profiler")]
 #![allow(
     clippy::undocumented_unsafe_blocks,
     reason = "Integration test — supervisor child-management FFI is inherently raw; SAFETY notes where load-bearing"

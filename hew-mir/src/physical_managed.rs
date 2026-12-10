@@ -22,10 +22,13 @@ impl FunctionLowerer<'_> {
             ));
         };
         let width = |ty: &ResolvedTy| {
-            hew_sir::managed_slot(self.module, ty)
-                .map(|slot| slot.bytes)
-                .map_err(|error| PhysicalError::new(format!("managed slot: {error:?}")))
+            self.managed_types
+                .get(ty)
+                .map(|row| row.slot_bytes)
+                .ok_or_else(|| PhysicalError::new(format!("no managed type descriptor for {ty:?}")))
         };
+        let output_width =
+            |recipe: Option<&PhysicalValueRecipe>| recipe.map_or(Ok(0), |recipe| width(&recipe.ty));
         let ty = |id: StorageId| &self.storage[id.0 as usize].ty;
         let input = |id: StorageId, copies, consume| PhysicalManagedInput {
             source: PhysicalManagedSource::Value(id),
@@ -199,8 +202,7 @@ impl FunctionLowerer<'_> {
                 ..
             } => (
                 *dest,
-                callable_slot_bytes
-                    .checked_add(yielded.managed_slot_bytes.max(returned.managed_slot_bytes)),
+                callable_slot_bytes.checked_add(width(&yielded.ty)?.max(width(&returned.ty)?)),
                 None,
                 moved(&[*callable]),
                 false,
@@ -213,8 +215,7 @@ impl FunctionLowerer<'_> {
                 ..
             } => (
                 *dest,
-                callable_slot_bytes
-                    .checked_add(output.as_ref().map_or(0, |row| row.managed_slot_bytes)),
+                callable_slot_bytes.checked_add(output_width(output.as_ref())?),
                 None,
                 moved(&[*callable]),
                 true,
@@ -238,8 +239,7 @@ impl FunctionLowerer<'_> {
                     .collect();
                 (
                     *dest,
-                    callable_slot_bytes
-                        .checked_add(output.as_ref().map_or(0, |row| row.managed_slot_bytes)),
+                    callable_slot_bytes.checked_add(output_width(output.as_ref())?),
                     None,
                     inputs,
                     true,
@@ -251,18 +251,19 @@ impl FunctionLowerer<'_> {
                 output,
                 member_slot_bytes,
                 ..
-            } => (
-                *dest,
-                u64::try_from(members.len())
-                    .ok()
-                    .and_then(|length| member_slot_bytes.checked_mul(length))
-                    .and_then(|bytes| {
-                        bytes.checked_add(output.as_ref().map_or(0, |row| row.managed_slot_bytes))
-                    }),
-                None,
-                moved(members),
-                true,
-            ),
+            } => {
+                let output_bytes = output_width(output.as_ref())?;
+                (
+                    *dest,
+                    u64::try_from(members.len())
+                        .ok()
+                        .and_then(|length| member_slot_bytes.checked_mul(length))
+                        .and_then(|bytes| bytes.checked_add(output_bytes)),
+                    None,
+                    moved(members),
+                    true,
+                )
+            }
             _ => {
                 return Err(PhysicalError::new(
                     "operation has no managed acquisition plan",

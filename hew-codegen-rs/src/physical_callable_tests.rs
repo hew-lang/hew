@@ -401,7 +401,6 @@ fn failed_nested_callable_clone_rolls_back_completed_fields_and_preserves_output
         .insert_layout(nested.clone(), target.layout(&nested).unwrap().clone());
     let nested_recipe = PhysicalValueRecipe {
         ty: nested.clone(),
-        managed_slot_bytes: hew_sir::managed_callable_carrier().bytes,
         own: OwnKind::Owned,
         clone: Some(CloneAction::Callable),
         destroy: Some(DestroyAction::Callable),
@@ -410,7 +409,7 @@ fn failed_nested_callable_clone_rolls_back_completed_fields_and_preserves_output
         nested.clone(),
         hew_mir::physical::PhysicalManagedType {
             id: hew_mir::physical::PhysicalManagedId(0),
-            slot_bytes: nested_recipe.managed_slot_bytes,
+            slot_bytes: hew_sir::managed_callable_carrier().bytes,
             shape: hew_sir::ManagedStorageShape::Callable { captures: None },
             recipe: nested_recipe,
         },
@@ -421,7 +420,6 @@ fn failed_nested_callable_clone_rolls_back_completed_fields_and_preserves_output
     let env = &mut physical.environment_glue[0];
     env.fields[1] = PhysicalValueRecipe {
         ty: nested.clone(),
-        managed_slot_bytes: 8,
         own: OwnKind::Owned,
         clone: Some(CloneAction::Callable),
         destroy: Some(DestroyAction::Callable),

@@ -1,0 +1,10 @@
+[[case]]
+id = "empty-actor-handle-cleanup"
+intent = "Moving an authored resource and consuming an actor handle leave empty local storage. Each resource closes once, through the returned owner or actor shutdown."
+source = "cases/empty-actor-handle-cleanup.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "close 2\n1\nclose 1\n"
+exit = 0

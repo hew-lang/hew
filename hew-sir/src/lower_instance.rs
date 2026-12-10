@@ -58,6 +58,7 @@ impl<'a> InstanceService<'a> {
             aggregate_shapes_by_type: HashMap::new(),
             variant_shapes: Vec::new(),
             variant_shapes_by_type: HashMap::new(),
+            release_effects: std::cell::RefCell::default(),
             completed_shape_closures: std::collections::HashSet::new(),
             string_literals: BTreeMap::new(),
             bytes_literals: BTreeMap::new(),
@@ -65,6 +66,60 @@ impl<'a> InstanceService<'a> {
             structural_display: BTreeMap::new(),
             wire_plans: HashMap::new(),
             hit_limit: false,
+        }
+    }
+
+    pub(super) fn release_properties(&self, ty: &ResolvedTy) -> crate::ReleaseProperties {
+        let mut known = self.release_effects.borrow_mut();
+        if let Some(&properties) = known.get(ty) {
+            return properties;
+        }
+        let properties = crate::resource::release_properties(
+            ty,
+            &known,
+            |ty| crate::resource::release_leaf(self.module, ty),
+            |ty, pending| {
+                if let Some(id) = self.aggregate_shapes_by_type.get(ty) {
+                    pending.extend(
+                        self.aggregate_shapes[id.0 as usize]
+                            .fields
+                            .iter()
+                            .map(|field| field.ty.clone()),
+                    );
+                }
+                if let Some(id) = self.variant_shapes_by_type.get(ty) {
+                    pending.extend(
+                        self.variant_shapes[id.0 as usize]
+                            .variants
+                            .iter()
+                            .flat_map(|variant| &variant.fields)
+                            .map(|field| field.ty.clone()),
+                    );
+                }
+            },
+        );
+        if self.completed_shape_closures.contains(ty) {
+            known.insert(ty.clone(), properties);
+        }
+        properties
+    }
+
+    pub(super) fn member_release_properties(&self, ty: &ResolvedTy) -> crate::ReleaseProperties {
+        if let Some(id) = self
+            .aggregate_shapes_by_type
+            .get(ty)
+            .filter(|_| crate::resource::record_resource_lifecycle(self.module, ty).is_some())
+        {
+            self.aggregate_shapes[id.0 as usize]
+                .fields
+                .iter()
+                .map(|field| self.release_properties(&field.ty))
+                .fold(
+                    crate::ReleaseProperties::default(),
+                    crate::ReleaseProperties::union,
+                )
+        } else {
+            self.release_properties(ty)
         }
     }
 
@@ -1919,24 +1974,18 @@ impl<'a> InstanceService<'a> {
             &mut self.checked_facts,
         )?;
         self.require_signature_shapes(&signature)?;
-        let symbol =
-            hew_hir::monomorph::function_monomorph_symbol(&template.symbol, &key.type_args);
-        if let Some(existing) = self
-            .table
-            .callables
-            .iter()
-            .find(|callable| callable.symbol == symbol)
-        {
-            return Err(format!(
-                "SIR generic instance `{}` would collide with callable {} despite a distinct semantic key",
-                symbol, existing.id.0
-            ).into());
-        }
         let id = CallableId(u32::try_from(self.table.callables.len()).map_err(|_| {
             SirLoweringError::from(
                 "SIR callable count exceeds the module-local ID range".to_string(),
             )
         })?);
+        let symbol = self
+            .table
+            .generic_templates
+            .iter()
+            .find(|header| header.id == key.template)
+            .expect("admitted generic template has a semantic header")
+            .instance_symbol(id);
         self.table.callables.push(SemCallable {
             id,
             function: template.function.id,
@@ -2026,14 +2075,39 @@ impl<'a> InstanceService<'a> {
     )]
     pub(super) fn into_module(mut self, debug: crate::SemDebugFacts) -> SemModule {
         self.project_callable_targets();
+        let generic_templates: Vec<SemGenericTemplate> =
+            std::mem::take(&mut self.table.generic_templates)
+                .into_iter()
+                .filter(|template| self.used_templates.contains(&template.id))
+                .map(|mut template| {
+                    template.unconstrained_parameters = self
+                        .callable_facts
+                        .unconstrained_parameters(template.id.declaration);
+                    template.send_parameters =
+                        self.callable_facts.send_parameters(template.id.declaration);
+                    template
+                })
+                .collect();
+        let type_facts = project_type_facts(
+            self.checked_facts.rows(),
+            &self.table.callables,
+            &generic_templates,
+            &self.functions,
+            &self.actors,
+            &self.aggregate_shapes,
+            &self.variant_shapes,
+            &self.vtables,
+            &self.value_capabilities,
+        );
+        // Publish in callable order, independently of body discovery order.
+        self.functions
+            .sort_unstable_by_key(|function| function.callable);
         let Self {
             module,
             table,
-            checked_facts,
             callable_facts,
             test_entries,
-            used_templates,
-            mut functions,
+            functions,
             closures,
             callable_specializations,
             actors,
@@ -2052,33 +2126,6 @@ impl<'a> InstanceService<'a> {
             .iter()
             .map(|literal| literal.pattern.clone())
             .collect();
-        let generic_templates: Vec<SemGenericTemplate> = table
-            .generic_templates
-            .into_iter()
-            .filter(|template| used_templates.contains(&template.id))
-            .map(|mut template| {
-                template.unconstrained_parameters =
-                    callable_facts.unconstrained_parameters(template.id.declaration);
-                template.send_parameters = callable_facts.send_parameters(template.id.declaration);
-                template
-            })
-            .collect();
-        // Bodies are produced in demand order, which depends on the entry's
-        // call graph. Publishing them in callable order instead keeps the
-        // module — and every dump taken from it — a function of the program,
-        // not of the traversal that discovered it.
-        functions.sort_unstable_by_key(|function| function.callable);
-        let type_facts = project_type_facts(
-            checked_facts.rows(),
-            &table.callables,
-            &generic_templates,
-            &functions,
-            &actors,
-            &aggregate_shapes,
-            &variant_shapes,
-            &vtables,
-            &value_capabilities,
-        );
         let mut resources: BTreeMap<ResolvedTy, crate::ResourceRelease> = type_facts
             .keys()
             .filter_map(|key| {
@@ -2129,7 +2176,7 @@ impl<'a> InstanceService<'a> {
                 resources.insert(key.0.clone(), release);
             }
         }
-        SemModule {
+        let mut semantic = SemModule {
             c_abi: callable_facts.checked.c_abi.clone(),
             coverage: crate::CoveragePlan::new(),
             structural_display,
@@ -2137,6 +2184,7 @@ impl<'a> InstanceService<'a> {
             actors,
             supervisors,
             resources,
+            release_effects: BTreeMap::new(),
             closures,
             callable_specializations,
             vtables,
@@ -2156,7 +2204,9 @@ impl<'a> InstanceService<'a> {
             value_capabilities,
             defs: std::sync::Arc::clone(&module.defs),
             offloads: self.offloads,
-        }
+        };
+        semantic.release_effects = semantic.derive_release_effects();
+        semantic
     }
 
     pub(super) fn callable_statuses(&self) -> Vec<(CallableId, SirLoweringStatus)> {

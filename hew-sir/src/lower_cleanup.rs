@@ -82,18 +82,12 @@ pub(super) struct DrainPlan {
     /// [`Builder::plan_scope_drain`].
     hoisted: Vec<ExitStep>,
     ran_defer: bool,
-    may_fault: bool,
 }
 
 impl Builder<'_, '_> {
     /// Whether releasing a value of `ty` can run an authored `close`.
     pub(super) fn release_may_fault(&self, ty: &ResolvedTy) -> bool {
-        crate::resource::release_may_fault(
-            &crate::resource::authored_close_in_hir(self.service.module),
-            &self.service.aggregate_shapes,
-            &self.service.variant_shapes,
-            ty,
-        )
+        self.service.release_properties(ty).may_fault
     }
 
     /// Join every task scope opened at or above `floor`, innermost first.
@@ -148,7 +142,6 @@ impl Builder<'_, '_> {
         let mut steps = Vec::new();
         let mut hoisted = Vec::new();
         let mut ran_defer = false;
-        let mut may_fault = false;
         let mut ran = Vec::new();
         if hoist {
             let named: BTreeSet<BindingId> = self
@@ -196,13 +189,9 @@ impl Builder<'_, '_> {
                 if let BindingTarget::Place(place) = self.source_bindings[declaration].target {
                     let decl = &self.places[place.0 as usize];
                     if self.is_handed_back_receiver(*binding) {
-                        may_fault |= self.release_may_fault(&decl.ty);
                         steps.push(ExitStep::HandBackReceiver(place));
-                    } else if decl.origin == PlaceOrigin::Local {
-                        may_fault |= self.release_may_fault(&decl.ty);
-                        if !hoisted_set.contains(&place) {
-                            steps.push(ExitStep::EndLifetime(place));
-                        }
+                    } else if decl.origin == PlaceOrigin::Local && !hoisted_set.contains(&place) {
+                        steps.push(ExitStep::EndLifetime(place));
                     }
                 }
             }
@@ -211,7 +200,6 @@ impl Builder<'_, '_> {
             steps,
             hoisted: hoisted.into_iter().map(ExitStep::EndLifetime).collect(),
             ran_defer,
-            may_fault,
         }
     }
 
@@ -404,13 +392,13 @@ impl Builder<'_, '_> {
         };
         let previous_drain = std::mem::replace(&mut self.drain, entry);
         for step in &plan.steps {
-            self.emit_exit_step(step, false)?;
-            if let ExitStep::EndLifetime(place) | ExitStep::HandBackReceiver(place) = step {
-                let ty = self.places[place.0 as usize].ty.clone();
-                if self.release_may_fault(&ty) {
+            if let ExitStep::EndLifetime(place) = step {
+                self.note_place_release_may_fault(*place);
+                if self.cleanup_may_fail {
                     self.drain = super::Drain::FaultPending;
                 }
             }
+            self.emit_exit_step(step, false)?;
         }
         let loan_floor = self
             .scope_loan_floors
@@ -420,7 +408,6 @@ impl Builder<'_, '_> {
             .min(self.scope_loans.len());
         self.scope_loans.truncate(loan_floor);
         self.drain = previous_drain;
-        self.cleanup_may_fail |= plan.may_fault;
         if plan.ran_defer || self.cleanup_may_fail {
             self.cleanup_may_fail = false;
             let normal = self.new_block(Vec::new());

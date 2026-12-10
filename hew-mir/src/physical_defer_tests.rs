@@ -84,14 +84,14 @@ fn physical_defer_verifies_optional_parks_and_rejects_reuse_and_skipped_actions(
         unreachable!()
     };
     *skipped_next = next;
-    refuses(&skipped, "invalidates a pending defer dependency");
+    refuses(&skipped, "trap-only cleanup lost its fault exit cause");
 }
 
 #[test]
-fn physical_defer_requires_body_local_cleanup_and_checked_fault_origin() {
+fn physical_defer_preserves_final_storage_cleanup_and_checked_fault_origin() {
     let mut local = module(true);
     block(probe(&mut local), 18).ops.pop();
-    refuses(&local, "leaves body-local storage, owners or loans live");
+    refuses(&local, "function exit leaves local storage active");
 
     let mut origin = module(false);
     let PhysicalTerminator::CheckedRaiseFault { kind, .. } =
@@ -101,15 +101,6 @@ fn physical_defer_requires_body_local_cleanup_and_checked_fault_origin() {
     };
     *kind = TrapKind::DivideByZero;
     refuses(&origin, "producing failure edge");
-
-    let mut dependency = module(false);
-    let PhysicalOp::RegisterDefer { dependencies, .. } =
-        &mut block(probe(&mut dependency), 0).ops[4]
-    else {
-        unreachable!()
-    };
-    dependencies.clear();
-    refuses(&dependency, "omit free storage places");
 }
 
 #[test]

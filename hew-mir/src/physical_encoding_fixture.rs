@@ -93,7 +93,7 @@ pub fn skeleton(params: Vec<ResolvedTy>, return_ty: ResolvedTy) -> sir::SemModul
         places: vec![],
         blocks: vec![],
     };
-    sir::SemModule {
+    let mut module = sir::SemModule {
         c_abi: hew_types::c_abi::SourceCAbi::default(),
         coverage: sir::CoveragePlan::default(),
         offloads: Vec::new(),
@@ -104,6 +104,7 @@ pub fn skeleton(params: Vec<ResolvedTy>, return_ty: ResolvedTy) -> sir::SemModul
         actors: Vec::new(),
         supervisors: Vec::new(),
         resources: BTreeMap::new(),
+        release_effects: BTreeMap::new(),
         closures: vec![],
         callable_specializations: Vec::new(),
         vtables: vec![],
@@ -120,7 +121,9 @@ pub fn skeleton(params: Vec<ResolvedTy>, return_ty: ResolvedTy) -> sir::SemModul
         type_facts: facts.rows().clone(),
         string_literals: BTreeMap::new(),
         bytes_literals: BTreeMap::new(),
-    }
+    };
+    module.release_effects = module.derive_release_effects();
+    module
 }
 
 #[expect(

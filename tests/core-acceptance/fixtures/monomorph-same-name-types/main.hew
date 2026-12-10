@@ -1,0 +1,12 @@
+import left;
+import right;
+
+fn identity<T>(value: T) -> T { value }
+
+fn main() {
+    let label = identity(left.Item { label: "left" });
+    let counted = identity(right.Item { count: 42, active: true });
+    println(label.label);
+    println(counted.count);
+    println(counted.active);
+}

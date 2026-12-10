@@ -427,6 +427,7 @@ fn counter_module(
         factory_body(&module, weak_once, invoke),
         counter_body(&module, mode, fault),
     ];
+    module.release_effects = module.derive_release_effects();
     assert!(
         sir::verify_module(&module).is_empty(),
         "{:?}",

@@ -620,9 +620,10 @@ impl InstanceService<'_> {
             .params
             .extend(method.type_params.iter().copied());
         substitution.args.extend(type_args.iter().cloned());
-        let symbol = hew_hir::monomorph::function_monomorph_symbol(
-            &format!("method_{}", method.name),
-            &type_args,
+        let symbol = format!(
+            "method_{}$instance${}",
+            method.name,
+            self.table.callables.len()
         );
         let body = self.register_actor_body(
             actor,

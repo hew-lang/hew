@@ -136,7 +136,9 @@ pub(crate) fn publish_requeue_entry(entry: SchedulerQueueEntry) {
 #[inline]
 pub(crate) fn has_runnable_work() -> bool {
     // The driver also runs programs that start no scheduler.
-    crate::driver::would_preempt() || crate::scheduler::has_runnable_work()
+    crate::driver::would_preempt()
+        || crate::scheduler::has_runnable_work()
+        || crate::turn_poll::parked_here()
 }
 
 /// A full send can no longer complete once the program's work has ended: a

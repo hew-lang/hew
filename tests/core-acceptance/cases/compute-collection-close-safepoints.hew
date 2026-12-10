@@ -1,0 +1,47 @@
+// A vector of resources released at the end of `held` closes each element
+// through the runtime release driver. The close's compute helper must still
+// yield to the queued peer, then complete exactly once despite cancellation
+// of its losing race operand.
+import std.stream;
+
+fn finish_work() {
+    var count = 0;
+    for _ in 0..40000 { count += 1; }
+    println(f"finished {count}");
+}
+
+#[resource]
+type Ticket {
+    label: string;
+    ready: stream.Sink<i64>;
+    peer_started: stream.Stream<i64>;
+}
+impl Ticket {
+    fn close(consume self) {
+        self.peer_started.recv().expect("peer started");
+        self.ready.send(1).expect("ready");
+        finish_work();
+        println("closed " + self.label);
+    }
+}
+
+fn held(consume ready: stream.Sink<i64>, consume peer_started: stream.Stream<i64>) -> i64 {
+    var tickets: Vec<Ticket> = [];
+    tickets.push(Ticket { label: "in a vector", ready: ready, peer_started: peer_started });
+    1
+}
+
+fn peer(consume ready: stream.Stream<i64>, consume started: stream.Sink<i64>) -> i64 {
+    started.send(1).expect("peer started");
+    ready.recv().expect("ready");
+    println("peer progressed");
+    ready.close();
+    started.close();
+    7
+}
+
+fn main() {
+    let (tx, rx): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
+    let (started_tx, started_rx): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
+    println(await race [held(tx, started_rx), peer(rx, started_tx)]);
+}

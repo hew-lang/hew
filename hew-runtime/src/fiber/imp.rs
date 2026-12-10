@@ -1,7 +1,6 @@
 //! Stack pool and context switch for x86-64 and `AArch64` Unix targets.
 
 use std::cell::RefCell;
-use std::mem::MaybeUninit;
 use std::panic::{self, AssertUnwindSafe};
 use std::ptr;
 
@@ -285,57 +284,199 @@ unsafe fn prepare(top: usize, entry: Entry, arg: *mut u8) -> *mut u8 {
     }
 }
 
-/// State shared between [`on_pooled_stack`] and the code it runs.
-struct Run<F, R> {
-    body: Option<F>,
-    result: MaybeUninit<std::thread::Result<R>>,
-    back: *mut u8,
+/// How far a run on a pooled stack has got.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Phase {
+    Running,
+    Parked,
+    Finished,
 }
 
-unsafe extern "C" fn enter<F: FnOnce() -> R, R>(arg: *mut u8) -> ! {
-    // SAFETY: `arg` is the `Run` that `on_pooled_stack` keeps alive until
-    // this function switches back for the last time.
-    let run = unsafe { &mut *arg.cast::<Run<F, R>>() };
-    sanitizer::arrived();
+/// Bookkeeping shared by a run and the code on its stack. It lives at the
+/// top of the run's stack, so it moves with a parked run at no cost.
+struct Header {
+    /// The resumer's stack pointer, saved by the switch onto the run.
+    back: *mut u8,
+    /// The run's own stack pointer while it is parked.
+    sp: *mut u8,
+    phase: Phase,
+    /// Whether code on this stack may park it.
+    parkable: bool,
+    /// A panic that escaped the body, resumed in whoever drove the last
+    /// switch.
+    panic: Option<Box<dyn std::any::Any + Send>>,
+    sanitizer: sanitizer::Fiber,
+}
+
+/// A run's header and body, placed at the top of its stack.
+struct Run<F> {
+    header: Header,
+    body: Option<F>,
+}
+
+thread_local! {
+    /// The innermost run on this thread, or null on the thread's own stack.
+    static CURRENT: std::cell::Cell<*mut Header> = const { std::cell::Cell::new(ptr::null_mut()) };
+}
+
+unsafe extern "C" fn enter<F: FnOnce()>(arg: *mut u8) -> ! {
+    // SAFETY: `arg` is the run at the top of this stack, which lives as long
+    // as the stack does.
+    let run = unsafe { &mut *arg.cast::<Run<F>>() };
+    run.header.sanitizer.arrived();
     let body = run.body.take().expect("a pooled stack runs its body once");
-    run.result
-        .write(panic::catch_unwind(AssertUnwindSafe(body)));
-    sanitizer::leave_for_good();
+    if let Err(payload) = panic::catch_unwind(AssertUnwindSafe(body)) {
+        run.header.panic = Some(payload);
+    }
+    run.header.phase = Phase::Finished;
+    run.header.sanitizer.leave_for_good();
     let mut abandoned = ptr::null_mut();
-    // SAFETY: `back` is the suspended caller's stack pointer. Nothing on this
-    // stack is used after the switch; the stack returns to the pool.
-    unsafe { hew_fiber_switch(&raw mut abandoned, run.back) };
+    // SAFETY: `back` is the suspended resumer's stack pointer. Nothing on
+    // this stack is used after the switch.
+    unsafe { hew_fiber_switch(&raw mut abandoned, run.header.back) };
     // Nothing switches back to a finished stack.
     std::process::abort();
 }
 
-/// Run `body` on a pooled stack and return its result.
+/// A turn that parked: its stack holds every frame of the turn, waiting to
+/// be resumed on the thread that parked it.
+pub(crate) struct ParkedTurn<'a> {
+    /// Never unmapped by a drop: a turn that is never resumed keeps its
+    /// stack, since values elsewhere may still point into its frames.
+    stack: std::mem::ManuallyDrop<Stack>,
+    header: *mut Header,
+    /// The run's body may borrow from the caller of [`run_turn`].
+    _body: std::marker::PhantomData<&'a mut ()>,
+}
+
+impl<'a> ParkedTurn<'a> {
+    /// Continue the turn from its park until it finishes or parks again.
+    pub(crate) fn resume(self) -> Turn<'a> {
+        drive(
+            std::mem::ManuallyDrop::into_inner(self.stack),
+            self.header,
+            None,
+        )
+    }
+}
+
+/// The outcome of driving a turn on a pooled stack.
+pub(crate) enum Turn<'a> {
+    Finished,
+    Parked(ParkedTurn<'a>),
+}
+
+/// Switch onto `header`'s stack (starting it at `start` if given) and
+/// return when the run finishes or parks.
+fn drive<'a>(stack: Stack, header: *mut Header, start: Option<*mut u8>) -> Turn<'a> {
+    // SAFETY: the header lives at the top of `stack`, which this call owns.
+    let run = unsafe { &mut *header };
+    let to = match start {
+        Some(start) => start,
+        None => run.sp,
+    };
+    run.phase = Phase::Running;
+    let saved = Handoff::enter(&stack);
+    let outer = CURRENT.with(|current| current.replace(header));
+    run.sanitizer.enter(&stack);
+    // SAFETY: `to` is a prepared or parked stack pointer on `stack`. The run
+    // switches back to `back` when it parks or finishes.
+    unsafe { hew_fiber_switch(&raw mut run.back, to) };
+    run.sanitizer.returned(run.phase == Phase::Finished);
+    CURRENT.with(|current| current.set(outer));
+    saved.leave();
+    match run.phase {
+        Phase::Parked => Turn::Parked(ParkedTurn {
+            stack: std::mem::ManuallyDrop::new(stack),
+            header,
+            _body: std::marker::PhantomData,
+        }),
+        Phase::Finished => {
+            let panic = run.panic.take();
+            give(stack);
+            if let Some(payload) = panic {
+                panic::resume_unwind(payload);
+            }
+            Turn::Finished
+        }
+        Phase::Running => unreachable!("a run switches back only to park or finish"),
+    }
+}
+
+/// Start `body` on a pooled stack.
+fn start<'a, F: FnOnce() + 'a>(body: F, parkable: bool) -> Turn<'a> {
+    let stack = take();
+    let top = (stack.high() - std::mem::size_of::<Run<F>>())
+        & !(std::mem::align_of::<Run<F>>().max(16) - 1);
+    let run = top as *mut Run<F>;
+    // SAFETY: `top` lies within the stack just taken and is aligned for a
+    // run; nothing else uses that memory.
+    unsafe {
+        run.write(Run {
+            header: Header {
+                back: ptr::null_mut(),
+                sp: ptr::null_mut(),
+                phase: Phase::Running,
+                parkable,
+                panic: None,
+                sanitizer: sanitizer::Fiber::new(),
+            },
+            body: Some(body),
+        });
+    }
+    let entry: Entry = enter::<F>;
+    // SAFETY: `top` is 16-byte aligned with the stack's usable memory below it.
+    let start = unsafe { prepare(top, entry, run.cast()) };
+    // SAFETY: the header is the run's first field.
+    drive(stack, unsafe { &raw mut (*run).header }, Some(start))
+}
+
+/// Run a scheduler turn on a pooled stack. A poll inside it may [`park`]
+/// the turn, which returns it here to be resumed later on this thread.
+///
+/// A panic in `body` unwinds out of whichever call drove the run last.
+pub(crate) fn run_turn<'a, F: FnOnce() + 'a>(body: F) -> Turn<'a> {
+    start(body, true)
+}
+
+/// Run `body` on a pooled stack and return its result. The run cannot
+/// park: a poll inside it only refreshes its budget.
 ///
 /// A panic in `body` is caught on the pooled stack and resumed here, so it
 /// unwinds through the caller's frames as if `body` had run in place.
 pub(crate) fn on_pooled_stack<F: FnOnce() -> R, R>(body: F) -> R {
-    let stack = take();
-    let mut run = Run {
-        body: Some(body),
-        result: MaybeUninit::uninit(),
-        back: ptr::null_mut(),
-    };
-    let entry: Entry = enter::<F, R>;
-    // SAFETY: `high()` is the 16-byte-aligned top of the stack just taken.
-    let start = unsafe { prepare(stack.high(), entry, (&raw mut run).cast()) };
-    let saved = Handoff::enter(&stack);
-    sanitizer::enter(&stack);
-    // SAFETY: `start` is a prepared stack. The entry function switches back
-    // to `run.back` exactly once, after storing the result.
-    unsafe { hew_fiber_switch(&raw mut run.back, start) };
-    sanitizer::returned();
-    saved.leave();
-    give(stack);
-    // SAFETY: the entry function wrote the result before switching back.
-    match unsafe { run.result.assume_init() } {
-        Ok(value) => value,
-        Err(payload) => panic::resume_unwind(payload),
+    let mut result = None;
+    match start(|| result = Some(body()), false) {
+        Turn::Finished => {}
+        Turn::Parked(_) => unreachable!("an unparkable run finished"),
     }
+    result.expect("a finished run stored its result")
+}
+
+/// Whether the innermost run on this thread may park.
+pub(crate) fn can_park() -> bool {
+    let header = CURRENT.with(std::cell::Cell::get);
+    // SAFETY: a current header lives at the top of the stack running now.
+    !header.is_null() && unsafe { (*header).parkable }
+}
+
+/// Park the innermost run: switch back to whoever drove it, and return
+/// once it is resumed. Returns `false` without switching when the run
+/// cannot park.
+pub(crate) fn park() -> bool {
+    if !can_park() {
+        return false;
+    }
+    let header = CURRENT.with(std::cell::Cell::get);
+    // SAFETY: as in `can_park`; this code runs on that run's stack.
+    let run = unsafe { &mut *header };
+    run.phase = Phase::Parked;
+    run.sanitizer.leave();
+    // SAFETY: `back` is the driver's suspended stack pointer; the driver
+    // switches back to `sp` to resume.
+    unsafe { hew_fiber_switch(&raw mut run.sp, run.back) };
+    run.sanitizer.arrived();
+    true
 }
 
 /// The thread's stack bookkeeping saved while it runs on a pooled stack.
@@ -361,7 +502,6 @@ impl Handoff {
 /// Fiber annotations for sanitizer builds, which track each stack's extent.
 #[cfg(hew_asan)]
 mod sanitizer {
-    use std::cell::Cell;
     use std::ffi::c_void;
 
     extern "C" {
@@ -377,58 +517,80 @@ mod sanitizer {
         );
     }
 
-    thread_local! {
-        /// The caller's fake stack, and the caller's stack extent as seen
-        /// from the pooled stack.
-        static FAKE: Cell<*mut c_void> = const { Cell::new(std::ptr::null_mut()) };
-        static CALLER: Cell<(*const c_void, usize)> = const { Cell::new((std::ptr::null(), 0)) };
+    /// One run's fake stacks and the extent of the stack that drives it.
+    pub(super) struct Fiber {
+        driver_fake: *mut c_void,
+        own_fake: *mut c_void,
+        driver: (*const c_void, usize),
     }
 
-    /// Caller side, before switching onto `stack`.
-    pub(super) fn enter(stack: &super::Stack) {
-        let mut fake = std::ptr::null_mut();
-        // SAFETY: announces the switch to the stack the next switch lands on.
-        unsafe {
-            __sanitizer_start_switch_fiber(
-                &raw mut fake,
-                stack.low() as *const c_void,
-                super::STACK_BYTES,
-            );
+    impl Fiber {
+        pub(super) fn new() -> Self {
+            Self {
+                driver_fake: std::ptr::null_mut(),
+                own_fake: std::ptr::null_mut(),
+                driver: (std::ptr::null(), 0),
+            }
         }
-        FAKE.with(|slot| slot.set(fake));
-    }
 
-    /// Pooled side, first thing after the switch.
-    pub(super) fn arrived() {
-        let mut bottom = std::ptr::null();
-        let mut size = 0;
-        // SAFETY: completes the switch, recording the caller's extent.
-        unsafe {
-            __sanitizer_finish_switch_fiber(std::ptr::null_mut(), &raw mut bottom, &raw mut size);
+        /// Driver side, before switching onto `stack`.
+        pub(super) fn enter(&mut self, stack: &super::Stack) {
+            // SAFETY: announces the switch to the stack the next switch lands on.
+            unsafe {
+                __sanitizer_start_switch_fiber(
+                    &raw mut self.driver_fake,
+                    stack.low() as *const c_void,
+                    super::STACK_BYTES,
+                );
+            }
         }
-        CALLER.with(|caller| caller.set((bottom, size)));
-    }
 
-    /// Pooled side, before the final switch back.
-    pub(super) fn leave_for_good() {
-        let (bottom, size) = CALLER.with(Cell::get);
-        // SAFETY: a null fake-stack slot tells ASan this stack is finished.
-        unsafe { __sanitizer_start_switch_fiber(std::ptr::null_mut(), bottom, size) };
-    }
+        /// Run side, first thing after a switch onto the run's stack.
+        pub(super) fn arrived(&mut self) {
+            let (mut bottom, mut size) = (std::ptr::null(), 0);
+            // SAFETY: completes the switch, recording the driver's extent.
+            unsafe {
+                __sanitizer_finish_switch_fiber(self.own_fake, &raw mut bottom, &raw mut size)
+            };
+            self.driver = (bottom, size);
+        }
 
-    /// Caller side, after the switch back.
-    pub(super) fn returned() {
-        let fake = FAKE.with(Cell::get);
-        // SAFETY: completes the switch back onto the caller's stack.
-        unsafe {
-            __sanitizer_finish_switch_fiber(fake, std::ptr::null_mut(), std::ptr::null_mut());
+        /// Run side, before a park switches back to the driver.
+        pub(super) fn leave(&mut self) {
+            // SAFETY: announces the switch back, keeping this stack's fake frames.
+            unsafe {
+                __sanitizer_start_switch_fiber(
+                    &raw mut self.own_fake,
+                    self.driver.0,
+                    self.driver.1,
+                );
+            }
+        }
+
+        /// Run side, before the final switch back.
+        pub(super) fn leave_for_good(&mut self) {
+            // SAFETY: a null fake-stack slot tells ASan this stack is finished.
+            unsafe {
+                __sanitizer_start_switch_fiber(std::ptr::null_mut(), self.driver.0, self.driver.1);
+            }
+        }
+
+        /// Driver side, after the switch back.
+        pub(super) fn returned(&mut self, _finished: bool) {
+            // SAFETY: completes the switch back onto the driver's stack.
+            unsafe {
+                __sanitizer_finish_switch_fiber(
+                    self.driver_fake,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                );
+            }
         }
     }
 }
 
 #[cfg(hew_tsan)]
 mod sanitizer {
-    use std::cell::Cell;
     use std::ffi::c_void;
 
     extern "C" {
@@ -438,44 +600,67 @@ mod sanitizer {
         fn __tsan_switch_to_fiber(fiber: *mut c_void, flags: u32);
     }
 
-    thread_local! {
-        static STATE: Cell<(*mut c_void, *mut c_void)> =
-            const { Cell::new((std::ptr::null_mut(), std::ptr::null_mut())) };
+    /// One run's TSan fiber and the fiber that drives it.
+    pub(super) struct Fiber {
+        own: *mut c_void,
+        driver: *mut c_void,
     }
 
-    pub(super) fn enter(_stack: &super::Stack) {
-        // SAFETY: TSan's fiber API; the new fiber is destroyed once its stack
-        // has switched back for the last time.
-        unsafe {
-            let caller = __tsan_get_current_fiber();
-            let fiber = __tsan_create_fiber(0);
-            STATE.with(|state| state.set((caller, fiber)));
-            __tsan_switch_to_fiber(fiber, 0);
+    impl Fiber {
+        pub(super) fn new() -> Self {
+            Self {
+                // SAFETY: TSan's fiber API; destroyed once the run finishes.
+                own: unsafe { __tsan_create_fiber(0) },
+                driver: std::ptr::null_mut(),
+            }
         }
-    }
 
-    pub(super) fn arrived() {}
+        pub(super) fn enter(&mut self, _stack: &super::Stack) {
+            // SAFETY: switches TSan to the run's fiber before the stack switch.
+            unsafe {
+                self.driver = __tsan_get_current_fiber();
+                __tsan_switch_to_fiber(self.own, 0);
+            }
+        }
 
-    pub(super) fn leave_for_good() {
-        let (caller, _) = STATE.with(Cell::get);
-        // SAFETY: switches TSan back to the caller's fiber before the stack
-        // switch that returns to it.
-        unsafe { __tsan_switch_to_fiber(caller, 0) };
-    }
+        pub(super) fn arrived(&mut self) {}
 
-    pub(super) fn returned() {
-        let (_, fiber) = STATE.with(Cell::get);
-        // SAFETY: the pooled stack's fiber has finished.
-        unsafe { __tsan_destroy_fiber(fiber) };
+        pub(super) fn leave(&mut self) {
+            // SAFETY: switches TSan back to the driver before the stack switch.
+            unsafe { __tsan_switch_to_fiber(self.driver, 0) };
+        }
+
+        pub(super) fn leave_for_good(&mut self) {
+            self.leave();
+        }
+
+        pub(super) fn returned(&mut self, finished: bool) {
+            if finished {
+                // SAFETY: the run's fiber has finished.
+                unsafe { __tsan_destroy_fiber(self.own) };
+            }
+        }
     }
 }
 
 #[cfg(not(any(hew_asan, hew_tsan)))]
 mod sanitizer {
-    pub(super) fn enter(_stack: &super::Stack) {}
-    pub(super) fn arrived() {}
-    pub(super) fn leave_for_good() {}
-    pub(super) fn returned() {}
+    pub(super) struct Fiber;
+
+    #[expect(
+        clippy::unused_self,
+        reason = "mirrors the sanitizer fibers' methods, which use their state"
+    )]
+    impl Fiber {
+        pub(super) fn new() -> Self {
+            Self
+        }
+        pub(super) fn enter(&mut self, _stack: &super::Stack) {}
+        pub(super) fn arrived(&mut self) {}
+        pub(super) fn leave(&mut self) {}
+        pub(super) fn leave_for_good(&mut self) {}
+        pub(super) fn returned(&mut self, _finished: bool) {}
+    }
 }
 
 #[cfg(test)]
@@ -571,5 +756,122 @@ mod tests {
             }
         }
         assert_eq!(on_pooled_stack(|| walk(10_000)), 10_000);
+    }
+}
+
+#[cfg(test)]
+mod park_tests {
+    use super::*;
+
+    fn finished(turn: &Turn<'_>) -> bool {
+        matches!(turn, Turn::Finished)
+    }
+
+    #[test]
+    fn a_parked_turn_keeps_its_frames_and_resumes_where_it_parked() {
+        let mut log = Vec::new();
+        let turn = run_turn(|| {
+            let local = std::hint::black_box([7_u64; 32]);
+            log.push(1);
+            assert!(park());
+            log.push(local[31]);
+            assert!(park());
+            log.push(3);
+        });
+        let Turn::Parked(parked) = turn else {
+            panic!("the turn parked")
+        };
+        let Turn::Parked(parked) = parked.resume() else {
+            panic!("the turn parked again")
+        };
+        assert!(finished(&parked.resume()));
+        assert_eq!(log, [1, 7, 3]);
+    }
+
+    #[test]
+    fn turns_interleave_on_one_thread() {
+        let order = RefCell::new(Vec::new());
+        let body = |name: char| {
+            let order = &order;
+            move || {
+                for step in 0..3 {
+                    order.borrow_mut().push((name, step));
+                    park();
+                }
+            }
+        };
+        let mut queue = std::collections::VecDeque::new();
+        for turn in [run_turn(body('a')), run_turn(body('b'))] {
+            if let Turn::Parked(parked) = turn {
+                queue.push_back(parked);
+            }
+        }
+        while let Some(parked) = queue.pop_front() {
+            if let Turn::Parked(parked) = parked.resume() {
+                queue.push_back(parked);
+            }
+        }
+        let order = order.into_inner();
+        assert_eq!(
+            order,
+            [('a', 0), ('b', 0), ('a', 1), ('b', 1), ('a', 2), ('b', 2)]
+        );
+    }
+
+    #[test]
+    fn only_a_turn_can_park() {
+        assert!(!park(), "the thread's own stack cannot park");
+        assert!(!on_pooled_stack(park), "a plain run cannot park");
+        let turn = run_turn(|| {
+            assert!(can_park());
+            assert!(!on_pooled_stack(can_park), "a nested plain run cannot park");
+            assert!(can_park(), "the turn can park again once it returns");
+        });
+        assert!(finished(&turn));
+    }
+
+    #[test]
+    fn stack_bookkeeping_follows_a_parked_turn() {
+        std::thread::spawn(|| {
+            thread_stack::register_current_thread(thread_stack::ThreadLabel::Other);
+            let outside = (thread_stack::current(), stack_limit::thread_slot_value());
+            let seen = RefCell::new(Vec::new());
+            let turn = run_turn(|| {
+                let first = (thread_stack::current(), stack_limit::thread_slot_value());
+                park();
+                let second = (thread_stack::current(), stack_limit::thread_slot_value());
+                seen.borrow_mut().extend([first, second]);
+            });
+            assert_eq!(
+                (thread_stack::current(), stack_limit::thread_slot_value()),
+                outside,
+                "a park restores the thread's own bookkeeping"
+            );
+            let Turn::Parked(parked) = turn else {
+                panic!("the turn parked")
+            };
+            // Another run uses the pool in between.
+            on_pooled_stack(|| ());
+            assert!(finished(&parked.resume()));
+            let seen = seen.into_inner();
+            assert_eq!(seen[0], seen[1], "a resumed turn sees its own stack again");
+            assert!(seen[0].0.contains(seen[0].1));
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn a_panic_after_a_park_unwinds_out_of_the_resume() {
+        let turn = run_turn(|| {
+            park();
+            panic!("after the park");
+        });
+        let Turn::Parked(parked) = turn else {
+            panic!("the turn parked")
+        };
+        let caught = panic::catch_unwind(AssertUnwindSafe(|| parked.resume()));
+        let payload = caught.err().expect("the panic reaches the resumer");
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"after the park"));
     }
 }

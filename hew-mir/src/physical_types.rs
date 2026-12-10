@@ -189,6 +189,21 @@ pub struct PhysicalVariantLayout {
     pub variants: Vec<PhysicalLayout>,
 }
 
+/// Whether the target `triple` runs turns on stacks the runtime switches.
+#[must_use]
+pub fn stackful_polls(triple: &str) -> bool {
+    let mut parts = triple.split('-');
+    let arch = parts.next().unwrap_or_default();
+    let rest: Vec<_> = parts.collect();
+    matches!(arch, "x86_64" | "aarch64" | "arm64")
+        && rest.iter().any(|part| {
+            part.starts_with("linux")
+                || part.starts_with("darwin")
+                || part.starts_with("macos")
+                || part.starts_with("freebsd")
+        })
+}
+
 /// Complete target authority used to create one physical module.
 ///
 /// The codegen crate constructs this from the active LLVM target machine and
@@ -201,13 +216,34 @@ pub struct PhysicalTarget {
     layouts: BTreeMap<TypeInstanceKey, PhysicalLayout>,
     variant_layouts: BTreeMap<TypeInstanceKey, PhysicalVariantLayout>,
     environment_layouts: BTreeMap<TypeInstanceKey, PhysicalLayout>,
+    stackful_polls: bool,
 }
 
 impl PhysicalTarget {
+    /// Whether a poll in an ordinary function parks the turn's stack, so
+    /// loops and recursion leave a function ordinary. The runtime switches
+    /// stacks on x86-64 and `AArch64` Linux, macOS and FreeBSD; other targets
+    /// compile polling functions as resumable coroutines.
+    #[must_use]
+    pub fn stackful_polls(&self) -> bool {
+        self.stackful_polls
+    }
+
+    /// Compile polling functions as resumable coroutines on any target, as
+    /// on a target whose runtime does not switch stacks. Tests use it to
+    /// exercise the coroutine machinery those targets rely on.
+    #[must_use]
+    pub fn with_stackless_polls(mut self) -> Self {
+        self.stackful_polls = false;
+        self
+    }
+
     #[must_use]
     pub fn new(triple: impl Into<String>, data_layout: impl Into<String>) -> Self {
+        let triple = triple.into();
         Self {
-            triple: triple.into(),
+            stackful_polls: stackful_polls(&triple),
+            triple,
             data_layout: data_layout.into(),
             layouts: BTreeMap::new(),
             variant_layouts: BTreeMap::new(),

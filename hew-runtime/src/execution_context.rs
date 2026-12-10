@@ -756,6 +756,27 @@ const _: () = {
     assert!(std::mem::align_of::<HewExecutionContext>() == 8);
 };
 
+/// The dispatch state of a turn that parks, which the thread hands to the
+/// next turn it runs clear (see [`crate::turn_poll`]).
+pub(crate) struct ParkedDispatch {
+    context: *mut HewExecutionContext,
+    swaps: Vec<ReplyChannelSwap>,
+}
+
+/// Take this thread's dispatch state for a turn about to park.
+pub(crate) fn take_for_park() -> ParkedDispatch {
+    ParkedDispatch {
+        context: set_current_context(ptr::null_mut()),
+        swaps: REPLY_CHANNEL_SWAP_STACK.with(|stack| std::mem::take(&mut *stack.borrow_mut())),
+    }
+}
+
+/// Give a resumed turn back the dispatch state it parked with.
+pub(crate) fn restore_after_park(parked: ParkedDispatch) {
+    let _ = set_current_context(parked.context);
+    REPLY_CHANNEL_SWAP_STACK.with(|stack| *stack.borrow_mut() = parked.swaps);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

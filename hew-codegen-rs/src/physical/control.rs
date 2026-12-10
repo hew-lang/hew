@@ -986,6 +986,8 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
     ) -> CodegenResult<()> {
         if let Some(frame) = &self.frame {
             self.free_handle("hew_coro_safepoint_suppress", frame.state)?;
+        } else {
+            self.adjust_poll_suppression(true)?;
         }
         let (park_fault, park_status) = self.fault_parks[&park];
         let fault = self
@@ -1014,6 +1016,32 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         self.emit_edge(body)
     }
 
+    /// A deferred region in an ordinary function runs to completion: its
+    /// polls, and those of the functions it calls, neither park nor cancel.
+    fn adjust_poll_suppression(&self, enter: bool) -> CodegenResult<()> {
+        let Some(slots) = super::coro::PollSlots::of(self.ctx, self.llvm)? else {
+            return Ok(());
+        };
+        let i32t = self.ctx.i32_type();
+        let slot = slots.field(&self.builder, super::coro::POLL_SUPPRESSED)?;
+        let count = self
+            .builder
+            .build_load(i32t, slot, "poll.suppressed")
+            .llvm_ctx("read poll suppression")?
+            .into_int_value();
+        let one = i32t.const_int(1, false);
+        let count = if enter {
+            self.builder.build_int_add(count, one, "poll.suppress")
+        } else {
+            self.builder.build_int_sub(count, one, "poll.release")
+        }
+        .llvm_ctx("adjust poll suppression")?;
+        self.builder
+            .build_store(slot, count)
+            .llvm_ctx("save poll suppression")?;
+        Ok(())
+    }
+
     fn clear_fault_pair(
         &self,
         fault: PointerValue<'ctx>,
@@ -1038,6 +1066,8 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
     ) -> CodegenResult<()> {
         if let Some(frame) = &self.frame {
             self.free_handle("hew_coro_safepoint_restore", frame.state)?;
+        } else {
+            self.adjust_poll_suppression(false)?;
         }
         let (park_fault, park_status) = self.fault_parks[&park];
         let pointer = self.ctx.ptr_type(AddressSpace::default());

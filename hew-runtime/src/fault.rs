@@ -1336,6 +1336,23 @@ fn write_unreported(fault: &HewFault, output: &mut impl Write) -> io::Result<()>
     Ok(())
 }
 
+/// Take the owning actor of the task on this thread, for a turn about to park.
+pub(crate) fn take_owner_for_park() -> ActorIncarnation {
+    OWNING_ACTOR.with(|cell| cell.replace(ActorIncarnation::NONE))
+}
+
+/// Give a resumed turn back the owning actor it parked with.
+pub(crate) fn restore_owner_after_park(owner: ActorIncarnation) {
+    OWNING_ACTOR.with(|cell| cell.set(owner));
+}
+
+/// Whether this thread is recording or releasing an actor crash, which a
+/// turn must finish before it parks.
+pub(crate) fn crash_in_progress() -> bool {
+    CRASH_RELEASING.with(std::cell::Cell::get) != 0
+        || CRASH_CAUSE.with(|cause| cause.try_borrow().map_or(true, |cause| cause.is_some()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

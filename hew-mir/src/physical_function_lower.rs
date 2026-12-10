@@ -1078,7 +1078,7 @@ impl FunctionLowerer<'_> {
             // recurse, so its bounded frame runs on the reserve below the
             // limit, as does an authored close, which has no cancellation exit.
             SemTerminator::Safepoint { resume, cancel }
-                if block.id == self.function.entry && !self.is_resumable =>
+                if block.id == self.function.entry && !self.is_resumable && !self.polls_entry =>
             {
                 let normal = self.lower_edge(resume)?;
                 Ok(match cancel {

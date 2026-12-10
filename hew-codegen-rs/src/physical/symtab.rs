@@ -187,16 +187,26 @@ pub(super) fn emit_symtab(
     let file_ids = table_file_ids(&physical.debug);
     let mut records = Vec::new();
     let mut bounds = Vec::new();
-    for (index, function) in defined.iter().enumerate() {
-        let Some(callable) = tagged_callable(*function) else {
-            continue;
-        };
-        let Some(name) = physical
-            .debug
-            .names
-            .get(&callable)
-            .filter(|name| !name.artificial)
-        else {
+    // The end marker bounds the last entry and has none of its own.
+    for (index, function) in defined.iter().enumerate().take(defined.len() - 1) {
+        let named = tagged_callable(*function).and_then(|callable| {
+            physical
+                .debug
+                .names
+                .get(&callable)
+                .filter(|name| !name.artificial)
+                .map(|name| (callable, name))
+        });
+        // Generated code with no source of its own still has an entry, with
+        // no name: the runtime tells it from runtime code when a turn parks,
+        // and reports and debuggers skip it.
+        let Some((callable, name)) = named else {
+            records.push(SymbolRecord {
+                name: "",
+                file_id: NO_FILE,
+                decl_line: 0,
+            });
+            bounds.push((*function, defined[index + 1]));
             continue;
         };
         let (file_id, decl_line) = physical

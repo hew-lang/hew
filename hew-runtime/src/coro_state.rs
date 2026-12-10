@@ -973,6 +973,15 @@ pub unsafe extern "C" fn hew_coro_safepoint_restore(state: *mut HewCoroState) {
     }
 }
 
+/// Whether polls in this invocation's deferred regions are suppressed.
+///
+/// # Safety
+/// `state` is a live invocation.
+pub(crate) unsafe fn suppressed(state: *const HewCoroState) -> bool {
+    // SAFETY: the caller keeps the invocation live.
+    unsafe { (*state).invocation.poll_suppression != 0 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

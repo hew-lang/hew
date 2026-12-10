@@ -387,6 +387,15 @@ pub(super) fn target_for_inventory(module: &SemModule) -> PhysicalTarget {
     .expect("test target inventory must realize")
 }
 
+/// The test target on an architecture whose runtime does not switch stacks,
+/// where polling functions stay resumable coroutines.
+pub(super) fn stackless_target_for_inventory(module: &SemModule) -> PhysicalTarget {
+    let mut scalars = super::TargetScalars::test_64();
+    scalars.triple = "riscv64gc-unknown-linux-gnu".to_owned();
+    super::realize_target_for_inventory(&scalars, &physical_type_inventory(module))
+        .expect("test target inventory must realize")
+}
+
 fn repo_root() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -452,7 +461,10 @@ fn main() {{
 "#
         );
         let semantic = lower_source(&source);
-        let physical = lower_physical_module(&semantic, target_for_inventory(&semantic)).unwrap();
+        // Only a coroutine frame has roots; where polls park the turn's
+        // stack, the loop leaves `main` ordinary.
+        let physical =
+            lower_physical_module(&semantic, stackless_target_for_inventory(&semantic)).unwrap();
         let module = physical.module();
         let function = module
             .functions
@@ -564,38 +576,59 @@ fn main() {
 }
 ",
     );
-    let physical = lower_physical_module(&semantic, target_for_inventory(&semantic))
-        .unwrap()
-        .into_unverified();
-    for (name, resumable) in [
-        ("leaf", false),
-        ("encode", false),
-        ("recursive", true),
-        ("looping", true),
-        ("deferred_loop", true),
-        ("suspending_close", true),
-    ] {
-        let callable = physical
-            .callables
-            .iter()
-            .find(|callable| physical.defs.path(callable.declaration) == name)
-            .unwrap();
-        assert_eq!(callable.is_resumable, resumable, "{name}");
-        let function = physical
-            .functions
-            .iter()
-            .find(|body| body.callable == callable.id)
-            .unwrap();
-        let entry = function
-            .blocks
-            .iter()
-            .find(|block| block.id == function.entry)
-            .unwrap();
-        assert_eq!(
-            matches!(entry.terminator, PhysicalTerminator::Safepoint { .. }),
-            resumable,
-            "{name}"
-        );
+    // (name, resumable where polls park the stack, resumable elsewhere,
+    // whether the entry polls where polls park the stack). A body that may
+    // run without bound, by looping or recursing, keeps its entry poll.
+    let cases = [
+        ("leaf", false, false, false),
+        ("encode", false, false, false),
+        ("recursive", false, true, true),
+        ("looping", false, true, true),
+        ("deferred_loop", false, true, true),
+        ("suspending_close", true, true, true),
+    ];
+    for stackful in [true, false] {
+        let target = if stackful {
+            target_for_inventory(&semantic)
+        } else {
+            stackless_target_for_inventory(&semantic)
+        };
+        assert_eq!(target.stackful_polls(), stackful);
+        let physical = lower_physical_module(&semantic, target)
+            .unwrap()
+            .into_unverified();
+        for (name, parked, coroutine, parked_entry_polls) in cases {
+            let resumable = if stackful { parked } else { coroutine };
+            let entry_polls = if stackful {
+                parked_entry_polls
+            } else {
+                coroutine
+            };
+            let callable = physical
+                .callables
+                .iter()
+                .find(|callable| physical.defs.path(callable.declaration) == name)
+                .unwrap();
+            assert_eq!(
+                callable.is_resumable, resumable,
+                "{name} stackful={stackful}"
+            );
+            let function = physical
+                .functions
+                .iter()
+                .find(|body| body.callable == callable.id)
+                .unwrap();
+            let entry = function
+                .blocks
+                .iter()
+                .find(|block| block.id == function.entry)
+                .unwrap();
+            assert_eq!(
+                matches!(entry.terminator, PhysicalTerminator::Safepoint { .. }),
+                entry_polls,
+                "{name} stackful={stackful}"
+            );
+        }
     }
 }
 

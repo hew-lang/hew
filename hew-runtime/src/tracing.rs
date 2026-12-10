@@ -2014,6 +2014,11 @@ pub(crate) fn tracing_test_guard() -> std::sync::MutexGuard<'static, ()> {
 
 // ── Tests ──────────────────────────────────────────────────────────────
 
+/// Whether a remote-sourced submission is in progress on this thread.
+pub(crate) fn remote_source_active() -> bool {
+    remote_trace_source_active()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

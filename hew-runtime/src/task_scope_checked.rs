@@ -10,7 +10,7 @@ use super::{
 };
 use crate::callable::HewCallableValue;
 #[path = "task_scope_executor.rs"]
-mod executor;
+pub(crate) mod executor;
 #[path = "task_scope_group.rs"]
 mod group;
 use crate::coro_state::{hew_coro_state_free, hew_coro_state_new, HewCoroState};

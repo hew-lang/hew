@@ -40,6 +40,17 @@
   variants never share a home slot in a table with at least as many slots.
   Native code and the sandbox compute the same hashes.
 
+### Changed
+
+- On x86_64 and aarch64 Linux, macOS and FreeBSD, a function whose only
+  suspension points are loop or recursion safepoints is compiled as an
+  ordinary function instead of a coroutine. When its turn has run long enough
+  and other work waits, the runtime parks the turn's pooled stack and resumes
+  it later, so fairness, cancellation and shutdown deadlines behave as before.
+  Optimized objects and IR shrink substantially, and recursive code runs much
+  faster (`fib(32)` drops from about 330 ms to about 25 ms).
+  WebAssembly keeps the coroutine lowering.
+
 ### Documentation
 
 - The language specification, guide and reference now match the compiler on

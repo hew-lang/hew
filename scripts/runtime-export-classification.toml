@@ -1819,6 +1819,7 @@ non-declarable = [
   "hew_coro_safepoint_budget",
   "hew_coro_safepoint_suppress",
   "hew_coro_safepoint_restore",
+  "hew_stackful_poll",
   "hew_coro_state_new",
   "hew_coro_state_resume_yield",
   "hew_fault_finish_cleanup",

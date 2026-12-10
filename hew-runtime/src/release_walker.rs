@@ -129,7 +129,7 @@ fn take_above(base: usize) -> Option<ReleaseItem> {
 }
 
 /// Whether a walk is already draining on this thread.
-fn walking() -> bool {
+pub(crate) fn walking() -> bool {
     DRAINS.with(|drains| drains.get() != 0)
 }
 
@@ -670,7 +670,24 @@ impl ReleaseDriver {
         let owner = self.value_owner.clone();
         // SAFETY: the release driver exclusively owns these cursor items and retains their descriptor and source storage.
         crate::owned_value_budget::with_value_owner(&owner, || unsafe {
-            self.poll_inner(parent, None)
+            self.poll_inner(parent, None, None)
+        })
+    }
+
+    /// As [`Self::poll`], where a poll in a callback may park the turn
+    /// through this driver.
+    ///
+    /// # Safety
+    /// As [`Self::poll`].
+    unsafe fn poll_through(
+        &mut self,
+        parent: *mut crate::coro_state::HewCoroState,
+        through: &crate::turn_poll::ParkThrough,
+    ) -> bool {
+        let owner = self.value_owner.clone();
+        // SAFETY: as in `poll`.
+        crate::owned_value_budget::with_value_owner(&owner, || unsafe {
+            self.poll_inner(parent, None, Some(through))
         })
     }
 
@@ -686,7 +703,7 @@ impl ReleaseDriver {
         let owner = self.value_owner.clone();
         // SAFETY: the release driver exclusively owns these cursor items and retains their descriptor and source storage.
         crate::owned_value_budget::with_value_owner(&owner, || unsafe {
-            self.poll_inner(parent, Some(actor))
+            self.poll_inner(parent, Some(actor), None)
         })
     }
 
@@ -694,10 +711,17 @@ impl ReleaseDriver {
         &mut self,
         parent: *mut crate::coro_state::HewCoroState,
         terminal_actor: Option<&crate::actor::HewActor>,
+        through: Option<&crate::turn_poll::ParkThrough>,
     ) -> bool {
         use crate::coro_state::{
             hew_coro_state_cleanup_child, hew_coro_state_free, hew_coro_state_set_cleanup_fault,
             hew_coro_state_status, CoroStatus,
+        };
+        // The driver holds no thread-bound state while a callback runs, so a
+        // poll there may park the turn through it.
+        let callback = |call: &mut dyn FnMut()| match through {
+            Some(through) => through.call(call),
+            None => call(),
         };
         // SAFETY: this owner serializes every callback and retains each slot
         // until its child frame has completed and been destroyed.
@@ -711,7 +735,8 @@ impl ReleaseDriver {
                         let _binding = terminal_actor.map(|actor| {
                             crate::actor_native::bind_checked_invocation(actor, self.state)
                         });
-                        crate::cont::hew_cont_resume(self.frame);
+                        let frame = self.frame;
+                        callback(&mut || crate::cont::hew_cont_resume(frame));
                     }
                     if hew_coro_state_status(self.state) == CoroStatus::Pending as i32 {
                         return false;
@@ -764,8 +789,11 @@ impl ReleaseDriver {
                         let _binding = terminal_actor.map(|actor| {
                             crate::actor_native::bind_checked_invocation(actor, self.state)
                         });
-                        self.frame =
-                            start(slot, (&raw mut self.child_fault).cast(), self.state.cast());
+                        let child_fault = (&raw mut self.child_fault).cast();
+                        let state = self.state.cast();
+                        let mut frame = ptr::null_mut();
+                        callback(&mut || frame = start(slot, child_fault, state));
+                        self.frame = frame;
                     }
                     if hew_coro_state_status(self.state) == CoroStatus::Pending as i32 {
                         return false;
@@ -811,8 +839,10 @@ pub unsafe extern "C" fn hew_release_driver_poll(
     driver: *mut c_void,
     parent: *mut crate::coro_state::HewCoroState,
 ) -> i32 {
+    let anchor = 0_u8;
+    let through = crate::turn_poll::ParkThrough::open(std::hint::black_box(&anchor));
     // SAFETY: generated cleanup exclusively owns the boxed driver.
-    i32::from(unsafe { (&mut *driver.cast::<ReleaseDriver>()).poll(parent) })
+    i32::from(unsafe { (&mut *driver.cast::<ReleaseDriver>()).poll_through(parent, &through) })
 }
 
 /// # Safety

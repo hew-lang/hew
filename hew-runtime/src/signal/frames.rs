@@ -13,7 +13,7 @@ use super::stack::StackBounds;
 use crate::failure_record::FailureRecord;
 
 #[cfg(unix)]
-pub(crate) use unwind::{capture, capture_current, warm_up};
+pub(crate) use unwind::{capture, capture_current, capture_current_frames, warm_up};
 
 /// Upper bound on frames visited; an 8 MiB stack of minimal frames holds
 /// fewer.
@@ -149,6 +149,8 @@ mod unwind {
     struct Here<'a> {
         skip: usize,
         out: &'a mut [usize],
+        /// Each frame's canonical frame address, when asked for.
+        cfas: Option<&'a mut [usize]>,
         len: usize,
     }
 
@@ -166,6 +168,10 @@ mod unwind {
             return URC_NO_REASON;
         }
         walk.out[walk.len] = ip;
+        if let Some(cfas) = walk.cfas.as_deref_mut() {
+            // SAFETY: as above.
+            cfas[walk.len] = unsafe { _Unwind_GetCFA(context) };
+        }
         walk.len += 1;
         URC_NO_REASON
     }
@@ -175,7 +181,33 @@ mod unwind {
     /// many were written.
     #[inline(never)]
     pub(crate) fn capture_current(skip: usize, out: &mut [usize]) -> usize {
-        let mut walk = Here { skip, out, len: 0 };
+        let mut walk = Here {
+            skip,
+            out,
+            cfas: None,
+            len: 0,
+        };
+        // SAFETY: `here` only uses the walk for the call's duration.
+        unsafe { _Unwind_Backtrace(here, (&raw mut walk).cast()) };
+        walk.len
+    }
+
+    /// As [`capture_current`], also writing each frame's canonical frame
+    /// address (the stack pointer at its call) into `cfas`, which is at
+    /// least as long as `out`.
+    #[inline(never)]
+    pub(crate) fn capture_current_frames(
+        skip: usize,
+        out: &mut [usize],
+        cfas: &mut [usize],
+    ) -> usize {
+        assert!(cfas.len() >= out.len());
+        let mut walk = Here {
+            skip,
+            out,
+            cfas: Some(cfas),
+            len: 0,
+        };
         // SAFETY: `here` only uses the walk for the call's duration.
         unsafe { _Unwind_Backtrace(here, (&raw mut walk).cast()) };
         walk.len

@@ -1,30 +1,75 @@
 //! Pooled stacks for running Hew code off the worker thread's own stack.
 //!
-//! [`on_pooled_stack`] switches the calling thread onto a stack taken from a
-//! per-thread pool, runs a closure there and switches back. The thread's
-//! stack-overflow bookkeeping follows it: the shared stack-limit slot that
-//! generated entry checks read, the runtime's soft and hard limits, and the
-//! bounds the fault handlers use to classify a guard-page fault. On return
-//! every one of them is restored, so code outside the closure sees no change.
+//! [`run_turn`] switches the calling thread onto a stack taken from a
+//! per-thread pool and runs a scheduler turn there. A poll inside the turn
+//! may [`park`] it: the thread switches back to the scheduler with every
+//! frame of the turn kept on its stack, and the scheduler later resumes the
+//! [`ParkedTurn`] on the same thread. [`on_pooled_stack`] runs a closure the
+//! same way but cannot park, and returns the closure's result.
 //!
-//! This is the substrate for stackful turns: once a turn runs on a stack of
-//! its own, a poll can park the turn by switching away instead of returning
-//! through every caller. Until then a pooled stack is held only for the
-//! duration of the closure.
+//! The thread's stack-overflow bookkeeping follows each switch: the shared
+//! stack-limit slot that generated entry checks read, the runtime's soft and
+//! hard limits, and the bounds the fault handlers use to classify a
+//! guard-page fault. When the thread switches back, every one of them is
+//! restored, so code outside the run sees no change.
 //!
-//! Each stack is an anonymous mapping of [`STACK_BYTES`] plus one guard page
+//! Each stack is an anonymous mapping of `STACK_BYTES` plus one guard page
 //! below it. Pages are committed by the kernel as the stack grows into them,
 //! so a stack costs only the memory its deepest call touched. Targets without
-//! a switch routine run the closure on the current stack.
+//! a switch routine run the closure on the current stack, and their turns
+//! never park.
 
 #[cfg(all(unix, not(miri), any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod imp;
 
 #[cfg(all(unix, not(miri), any(target_arch = "x86_64", target_arch = "aarch64")))]
-pub(crate) use imp::on_pooled_stack;
+pub(crate) use imp::{can_park, on_pooled_stack, park, run_turn, ParkedTurn, Turn};
 
-/// Run `body` on the current stack where no switch routine exists.
 #[cfg(not(all(unix, not(miri), any(target_arch = "x86_64", target_arch = "aarch64"))))]
-pub(crate) fn on_pooled_stack<R>(body: impl FnOnce() -> R) -> R {
-    body()
+mod imp {
+    /// A parked turn; none exists where turns cannot park.
+    pub(crate) enum ParkedTurn<'a> {
+        #[allow(dead_code, reason = "uninhabited on targets without a switch routine")]
+        Never(
+            std::convert::Infallible,
+            std::marker::PhantomData<&'a mut ()>,
+        ),
+    }
+
+    impl<'a> ParkedTurn<'a> {
+        pub(crate) fn resume(self) -> Turn<'a> {
+            match self {
+                Self::Never(never, _) => match never {},
+            }
+        }
+    }
+
+    /// The outcome of running a turn.
+    pub(crate) enum Turn<'a> {
+        Finished,
+        #[allow(dead_code, reason = "turns never park without a switch routine")]
+        Parked(ParkedTurn<'a>),
+    }
+
+    /// Run a turn on the current stack.
+    pub(crate) fn run_turn<'a, F: FnOnce() + 'a>(body: F) -> Turn<'a> {
+        body();
+        Turn::Finished
+    }
+
+    /// Run `body` on the current stack.
+    pub(crate) fn on_pooled_stack<R>(body: impl FnOnce() -> R) -> R {
+        body()
+    }
+
+    pub(crate) fn can_park() -> bool {
+        false
+    }
+
+    pub(crate) fn park() -> bool {
+        false
+    }
 }
+
+#[cfg(not(all(unix, not(miri), any(target_arch = "x86_64", target_arch = "aarch64"))))]
+pub(crate) use imp::{can_park, on_pooled_stack, park, run_turn, ParkedTurn, Turn};

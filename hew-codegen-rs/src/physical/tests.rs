@@ -1364,9 +1364,13 @@ fn build_info_record_survives_optimization_only_when_requested() {
     }
 }
 
+/// The IR of `source` with its polling functions compiled as coroutines, as
+/// on a target whose runtime does not switch stacks.
 fn emitted_ir(source: &str, opt_level: OptLevel) -> String {
     let triple = native_emission_triple();
-    let target = physical_target_for_triple(&triple).expect("target layout");
+    let target = physical_target_for_triple(&triple)
+        .expect("target layout")
+        .with_stackless_polls();
     let verified =
         hew_mir::lower_physical_module(&lower_source(source), target).expect("physical lowering");
     let dir = tempfile::tempdir().expect("IR output directory");
@@ -1532,7 +1536,8 @@ fn scalar_push_appends_inline_and_reaches_runtime_only_to_grow_or_detach() {
         &hew_mir::physical::physical_type_inventory(&semantic),
     )
     .unwrap();
-    let verified = hew_mir::lower_physical_module(&semantic, target).unwrap();
+    let verified =
+        hew_mir::lower_physical_module(&semantic, target.with_stackless_polls()).unwrap();
     for opt in [OptLevel::O0, OptLevel::O2] {
         let ctx = Context::create();
         let machine = crate::llvm::target_machine_for_triple_with_opt_level(&triple, opt).unwrap();
@@ -1677,7 +1682,8 @@ fn scalar_and_vector_loop_chunks_preserve_the_shared_budget_across_serial_calls(
         &hew_mir::physical::physical_type_inventory(&semantic),
     )
     .unwrap();
-    let verified = hew_mir::lower_physical_module(&semantic, target).unwrap();
+    let verified =
+        hew_mir::lower_physical_module(&semantic, target.with_stackless_polls()).unwrap();
     // One main entry, eight outer headers, and seven calls each taking one
     // entry plus four inner headers: 44 ticks, even when a chunk ends early.
     let ticks = 44;
@@ -1799,7 +1805,8 @@ fn loop_chunk_bodies_keep_a_local_symbol_in_the_object() {
         &hew_mir::physical::physical_type_inventory(&semantic),
     )
     .unwrap();
-    let verified = hew_mir::lower_physical_module(&semantic, target).unwrap();
+    let verified =
+        hew_mir::lower_physical_module(&semantic, target.with_stackless_polls()).unwrap();
     for opt_level in [OptLevel::O0, OptLevel::O2] {
         let dir = tempfile::tempdir().expect("loop chunk output directory");
         let artefacts = emit_physical_object(

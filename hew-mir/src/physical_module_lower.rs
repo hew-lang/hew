@@ -123,7 +123,8 @@ fn lower_physical_with_inventory(
         ids,
     } = build_glue(module, inventory)?;
 
-    let resumable = suspend::semantic_callables(checked);
+    let semantic = suspend::semantic_callables(checked, target.stackful_polls());
+    let resumable = semantic.resumable;
     let resumable_methods: BTreeSet<_> = module
         .vtables
         .iter()
@@ -223,6 +224,7 @@ fn lower_physical_with_inventory(
                 certificate,
                 &resumable_methods,
                 resumable.contains(&function.callable),
+                semantic.polled_entries.contains(&function.callable),
             )?;
             if let Some(attribution) = attribution {
                 debug.functions.insert(function.callable, attribution);
@@ -1108,6 +1110,9 @@ pub(crate) struct FunctionLowerer<'a> {
     pub(crate) module: &'a SemModule,
     pub(crate) resumable_methods: &'a BTreeSet<hew_types::DefId>,
     pub(crate) is_resumable: bool,
+    /// An ordinary function whose entry polls, because it may recurse
+    /// without bound and polls park the turn's stack.
+    pub(crate) polls_entry: bool,
     pub(crate) target: &'a PhysicalTarget,
     pub(crate) function: &'a SemFunction,
     pub(crate) glue_ids: &'a PhysicalGlueIds,
@@ -1135,11 +1140,15 @@ pub(crate) fn lower_function(
     certificate: &hew_sir::CheckedFunction,
     resumable_methods: &BTreeSet<hew_types::DefId>,
     is_resumable: bool,
+    polls_entry: bool,
 ) -> Result<(PhysicalFunction, Option<PhysicalDebugFunction>), PhysicalError> {
+    // An entry that a loop re-enters is that loop's poll as well.
+    let polls_entry = polls_entry || !certificate.cfg().predecessors_of(function.entry).is_empty();
     let mut lowerer = FunctionLowerer {
         module,
         resumable_methods,
         is_resumable,
+        polls_entry,
         target,
         function,
         glue_ids,

@@ -384,3 +384,13 @@ unsafe extern "C" fn release(context: *mut c_void) {
     // SAFETY: consume exactly one descriptor reference.
     unsafe { Arc::decrement_strong_count(context.cast::<TaskExecution>()) };
 }
+
+/// Take the task this thread polls, for a turn about to park.
+pub(crate) fn take_polling_task_for_park() -> (usize, usize) {
+    POLLING_TASK.replace((0, 0))
+}
+
+/// Give a resumed turn back the task it parked polling.
+pub(crate) fn restore_polling_task_after_park(task: (usize, usize)) {
+    POLLING_TASK.set(task);
+}

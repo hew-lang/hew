@@ -799,6 +799,11 @@ pub struct TypeFactService {
     context: TypeFactContext,
     rows: BTreeMap<TypeInstanceKey, TypeFacts>,
     classes: std::cell::RefCell<crate::value_class::Walk>,
+    /// Checker-selected value methods by receiver and capability. Lowering
+    /// asks for the same receivers once per specialization, and each answer
+    /// needs a full impl proof.
+    value_methods:
+        std::cell::RefCell<HashMap<(ResolvedTy, ValueCapability), Option<SelectedTraitMethod>>>,
 }
 
 impl crate::value_class::ClassDeclarations for TypeFactContext {
@@ -834,6 +839,7 @@ impl TypeFactService {
             context,
             rows,
             classes: std::cell::RefCell::default(),
+            value_methods: std::cell::RefCell::default(),
         }
     }
 
@@ -1264,7 +1270,7 @@ impl TypeFactService {
         calls: &mut Vec<(crate::DefId, Vec<ResolvedTy>)>,
     ) -> CapabilityResult {
         use crate::capability_walk::CapabilityVisit;
-        let method = self.context.select_value_method(ty, capability)?;
+        let method = self.select_value_method(ty, capability)?;
         let entry = match walk.enter(ty, capability, method.is_none()) {
             CapabilityVisit::Complete(result) => return result,
             CapabilityVisit::Recursive
@@ -1283,6 +1289,20 @@ impl TypeFactService {
         }
         walk.finish(entry, result.clone(), admitted);
         result
+    }
+
+    fn select_value_method(
+        &self,
+        ty: &ResolvedTy,
+        capability: ValueCapability,
+    ) -> Result<Option<SelectedTraitMethod>, ClassError> {
+        let key = (ty.clone(), capability);
+        if let Some(method) = self.value_methods.borrow().get(&key) {
+            return Ok(method.clone());
+        }
+        let method = self.context.select_value_method(ty, capability)?;
+        self.value_methods.borrow_mut().insert(key, method.clone());
+        Ok(method)
     }
 
     fn select_capability_uncached(

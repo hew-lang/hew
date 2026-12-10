@@ -123,8 +123,11 @@ fn native_prebuilt_sqlite_without_cargo() {
     };
     let sqlite_version = manifest_version(&sqlite);
     let sql_version = manifest_version(&source.path().join("db/sql"));
-    let package = tarball::pack(&sqlite, &[], &[]).unwrap();
-    let sql = tarball::pack(&source.path().join("db/sql"), &[], &[]).unwrap();
+    // Pack as publishing does, which leaves out the package's hew.lock, so the
+    // source checksum matches the one `hew native build` signed.
+    let publish_exclude = ["hew.lock".to_string()];
+    let package = tarball::pack(&sqlite, &publish_exclude, &[]).unwrap();
+    let sql = tarball::pack(&source.path().join("db/sql"), &publish_exclude, &[]).unwrap();
     let server = FixtureServer::new();
     let signers = Signers::new();
     signers.serve_keys(&server);

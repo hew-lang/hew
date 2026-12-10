@@ -93,20 +93,17 @@ only when it needs more than a simple command.
 
 ### Test suite overview
 
-| Suite             | Command                       | Scope                                                                                                                                                              | Speed  |
-| ----------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------ |
-| Rust ratchet      | `make test`                   | Rust tests compared with the known-failure set                                                                                                                     | medium |
-| Strict Rust       | `make test-strict`            | Selected Rust tests with no known-failure allowance                                                                                                                | medium |
-| Native acceptance | `make core-acceptance`        | Retained source/ABI cases with their specified outcomes at O0 and O2                                                                                               | medium |
-| Native safety     | `make core-safety`            | Instrumented ownership and lifecycle cases                                                                                                                         | medium |
-| Compiler pipeline | `make test-compiler-pipeline` | Lexer through CLI and package consumers                                                                                                                            | medium |
-| Runtime (no-net)  | `make test-runtime-unit`      | `hew-runtime` unit + integration tests, without QUIC/TLS/profiler stack (~3× faster compile)                                                                       | fast   |
-| Hew test files    | `make test-hew-ratchet`       | `tests/hew/` via `hew test`, ratcheted against `tests/expected-failures.tsv` (suite `hew-suite`)                                                                   | medium |
-| IR size           | `make ir-size-verify`         | O2 LLVM instruction counts for the LL-oracle corpus, generated suspension programs and a real suspend-heavy case, against `tests/ll-oracle/ir-budget.tsv` (manual) | fast   |
+| Suite             | Command                       | Scope                                                                                            | Speed  |
+| ----------------- | ----------------------------- | ------------------------------------------------------------------------------------------------ | ------ |
+| Rust ratchet      | `make test`                   | Rust tests compared with the known-failure set                                                   | medium |
+| Strict Rust       | `make test-strict`            | Selected Rust tests with no known-failure allowance                                              | medium |
+| Native acceptance | `make core-acceptance`        | Retained source/ABI cases with their specified outcomes at O0 and O2                             | medium |
+| Native safety     | `make core-safety`            | Instrumented ownership and lifecycle cases                                                       | medium |
+| Compiler pipeline | `make test-compiler-pipeline` | Lexer through CLI and package consumers                                                          | medium |
+| Runtime (no-net)  | `make test-runtime-unit`      | `hew-runtime` unit + integration tests, without QUIC/TLS/profiler stack (~3× faster compile)     | fast   |
+| Hew test files    | `make test-hew-ratchet`       | `tests/hew/` via `hew test`, ratcheted against `tests/expected-failures.tsv` (suite `hew-suite`) | medium |
 
 Use `test-runtime-unit` for no-network runtime iteration and `test-compiler-pipeline` for compiler iteration. Run `make test` before opening a PR.
-
-`make ir-size-verify` measures O2 instruction counts against `tests/ll-oracle/ir-budget.tsv`. It is not part of CI: run it when changing suspension or drop lowering, and refresh the rows with `cargo run -p xtask -- ir-size --propose`.
 
 ### Changing Hew syntax
 

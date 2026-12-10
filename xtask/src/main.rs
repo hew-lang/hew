@@ -7,7 +7,6 @@ use serde_json::Value;
 mod command;
 mod core_acceptance;
 mod diagnostics_docs;
-mod ir_size;
 mod node_protocol;
 mod ratchet;
 mod syntax_data;
@@ -55,7 +54,6 @@ fn run() -> Result<()> {
         }
         Some("ratchet") => ratchet::run(&args[1..]),
         Some("core-acceptance") => core_acceptance::run(&args[1..]),
-        Some("ir-size") => ir_size::run(&args[1..]),
         Some("sandbox-bytecode") => sandbox_bytecode(&args[1..]),
         Some("node-protocol") => node_protocol::run(&args[1..]),
         Some("syntax-data") => syntax_data::run(&args[1..]),
@@ -106,7 +104,6 @@ fn usage() -> String {
         "  sandbox-bytecode  write or check derived instruction bindings",
         "  ratchet           check|issues against the unified expected-failure ledger",
         "  core-acceptance   run audited native cases at O0 and O2",
-        "  ir-size           compare O2 LLVM instruction counts with ir-budget.tsv",
         "  runtime-declarations  write or check declaration-owned FFI metadata",
         "  syntax-data       write or check checker-owned primitive syntax metadata",
         "  diagnostics-docs  write or check generated docs/diagnostics/README.md tables",

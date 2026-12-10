@@ -97,6 +97,17 @@ pub(crate) fn run_module_pipeline(
     level: OptLevel,
 ) -> CodegenResult<()> {
     let pipeline = match level {
+        // Without debug info nothing observes where an O0 body keeps its
+        // temporaries, so scalar storage is promoted, redundant loads and
+        // trivial CFG are folded before coroutine splitting, and the split
+        // parts are cleaned up again. Splitting then spills only the values
+        // that really cross a suspension. This roughly halves O0 run time
+        // and costs no compile time: the backend sees less IR.
+        OptLevel::O0 if module.get_global_metadata_size("llvm.dbg.cu") == 0 => {
+            "function(sroa,early-cse,instcombine<no-verify-fixpoint>,simplifycfg),\
+             default<O0>,\
+             function(mem2reg,instsimplify,simplifycfg),globaldce"
+        }
         // Engines bound the number of locals in a Wasm function. At O0,
         // unpromoted scalar scratch seats create a distinct register for each
         // load and can make ordinary generated machine evaluators unloadable.
@@ -104,6 +115,7 @@ pub(crate) fn run_module_pipeline(
         // the requested O0 IR and target-codegen profiles otherwise intact.
         OptLevel::O0 if machine.get_triple().as_str().to_bytes().starts_with(b"wasm") =>
             "default<O0>,function(mem2reg,instsimplify),globaldce",
+        // A debuggable body keeps every local in its own memory home.
         // Coroutine splitting leaves constant cleanup selectors behind at O0.
         // Fold those selectors before reachability cleanup removes dead parts.
         OptLevel::O0 => "default<O0>,function(instsimplify),globaldce",

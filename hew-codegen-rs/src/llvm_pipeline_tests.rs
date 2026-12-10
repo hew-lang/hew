@@ -83,3 +83,50 @@ fn cleanup_selectors_preserve_dynamic_and_retained_roots_at_o0_o2() {
         }
     }
 }
+
+/// Without debug info an O0 body's scratch storage is promoted; with debug
+/// info every local keeps the memory home a debugger reads.
+#[test]
+fn o0_promotes_storage_only_without_debug_info() {
+    for debug in [false, true] {
+        let metadata = if debug {
+            r#"
+            !llvm.dbg.cu = !{!0}
+            !llvm.module.flags = !{!2}
+            !0 = distinct !DICompileUnit(language: DW_LANG_C, file: !1, emissionKind: FullDebug)
+            !1 = !DIFile(filename: "scratch.hew", directory: "/")
+            !2 = !{i32 2, !"Debug Info Version", i32 3}
+            "#
+        } else {
+            ""
+        };
+        let ir = CString::new(format!(
+            r"
+            define i64 @scratch(i64 %value) {{
+                %slot = alloca i64, align 8
+                store i64 %value, ptr %slot, align 8
+                %loaded = load i64, ptr %slot, align 8
+                %sum = add i64 %loaded, 1
+                ret i64 %sum
+            }}
+            {metadata}
+            "
+        ))
+        .unwrap();
+        let context = Context::create();
+        let module = context
+            .create_module_from_ir(MemoryBuffer::create_from_memory_range_copy(
+                ir.as_bytes_with_nul(),
+                "scratch",
+            ))
+            .unwrap();
+        let machine =
+            target_machine_for_triple_with_opt_level(&native_emission_triple(), OptLevel::O0)
+                .unwrap();
+        module.set_triple(&machine.get_triple());
+        module.set_data_layout(&machine.get_target_data().get_data_layout());
+        run_module_pipeline(&module, &machine, OptLevel::O0).unwrap();
+        let text = module.print_to_string().to_string();
+        assert_eq!(text.contains("alloca"), debug, "debug={debug}:\n{text}");
+    }
+}

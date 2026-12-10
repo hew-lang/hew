@@ -711,6 +711,29 @@ pub extern "C" fn hew_shutdown_request(within_ns: i64, code: i64, has_code: bool
 /// Runs on the thread that made the request: a handler, `main`, the native
 /// signal dispatcher, or the driver's process thread for a signal it was
 /// handed.
+/// Whether `main` ended by a trap or a panic.
+static ROOT_FAULTED: AtomicBool = AtomicBool::new(false);
+
+/// Record that `main` ended by a trap or a panic, after its report.
+pub(crate) fn note_root_fault() {
+    ROOT_FAULTED.store(true, Ordering::SeqCst);
+}
+
+/// A `main` that ended by a trap or a panic is a shutdown request
+/// (HEW-SPEC-2026 §5.9.2), bounded by `HEW_SHUTDOWN_WITHIN` or else due at
+/// once: the work it leaves is cut, idle actors stop in order, and the exit
+/// status already records the fault.
+pub(crate) fn request_if_root_failed() {
+    if !ROOT_FAULTED.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let within = crate::shutdown_signal::operator_within_or_now();
+    #[cfg(target_arch = "wasm32")]
+    let within = Duration::ZERO;
+    request(Origin::Program, Some(within));
+}
+
 pub(crate) fn request(origin: Origin, within: Option<Duration>) {
     let now = now_ns();
     let (first, replaced) = {

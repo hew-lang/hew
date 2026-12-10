@@ -1,0 +1,32 @@
+// A `main` that panics requests shutdown once its cleanup has run, with no
+// grace period: an actor still working is cut, an idle one runs its stop
+// hook, and the run exits 1 at once rather than after the hour-long nap.
+import std.stream;
+
+actor Slow {
+    receive fn nap(started: Sink<i64>) {
+        started.send(1).expect("started");
+        sleep(1h);
+        println("nap finished");
+    }
+}
+
+actor Idle {
+    receive fn ping() {}
+
+    #[on(stop)]
+    fn stopped() {
+        println("idle stopped");
+    }
+}
+
+fn main() {
+    let idle = spawn Idle;
+    idle.ping().expect("ping");
+    let slow = spawn Slow;
+    let (output, input): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let _ = mailbox(slow).nap(output);
+    input.recv().expect("napping");
+    defer println("main cleaned up");
+    panic("boom");
+}

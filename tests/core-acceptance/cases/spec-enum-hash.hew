@@ -1,0 +1,28 @@
+// Enums are Hash structurally when every payload is Hash, so they key maps and
+// sets like records (HEW-SPEC-2026 §3.6). A payload that is not Hash, here a
+// map, keeps its enum out, and a recursive (indirect) enum is not Hash.
+
+enum Color {
+    Red;
+    Green;
+}
+
+enum Ledger {
+    Closed;
+    Open(HashMap<string, i64>);
+}
+
+indirect enum Expr {
+    Lit(i64);
+    Add(Expr, Expr);
+}
+
+fn main() {
+    var colors: HashSet<Color> = HashSet.new();
+    colors.insert(.Red);
+    var options: HashMap<Option<i64>, i64> = HashMap.new();
+    options.insert(.Some(1), 1);
+    println(f"{colors.len()} {options.len()}");
+    let ledgers: HashSet<Ledger> = HashSet.new();
+    let exprs: HashSet<Expr> = HashSet.new();
+}

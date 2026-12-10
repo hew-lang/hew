@@ -1,0 +1,11 @@
+[[case]]
+id = "enum-hash-keys-wire"
+intent = "A wire record holding a HashMap keyed by a wire enum and a HashSet of Option<string> round-trips through CBOR and JSON with every key and element intact and found by value."
+source = "cases/enum-hash-keys-wire.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "2 2\n1\n2 2 true\n"
+exit = 0

@@ -1,0 +1,11 @@
+[[case]]
+id = "enum-hash-keys"
+intent = "Enums, Option and Result are HashMap keys and HashSet elements: fieldless enums, including one with more variants than a new table has slots, payload and generic enums, enums inside records, tuples and Vecs, an enum recursive through a Vec and a user Hash on an enum all insert, dedupe, look up and remove by value, and native and the sandbox iterate enum keys in the same slot order."
+source = "cases/enum-hash-keys.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "colors 3 3 1 1\nremoved 2 false true\nletters 20 true true\nletters 19 false true\nshapes 6\nfirst circle\nwide\nlabel\nmissing\norigin\nmissing\npairs 3 true false\noptions 3 4 1 false\nresults 3 true true false\npixels 2\npalette 2 3\nstrips 2\ndocuments 3 true false\ntags 3 true\nblue green red\norigin label circle rect\n"
+exit = 0

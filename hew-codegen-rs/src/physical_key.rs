@@ -275,12 +275,7 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
                 let layout = self.layout(&glue.ty)?;
                 self.fields(&layout.repr, &glue.fields, lhs, rhs)
             }
-            PhysicalValueMethod::Variant(id) => {
-                let rhs = rhs.ok_or_else(|| {
-                    CodegenError::FailClosed("variant comparison lacks its right operand".into())
-                })?;
-                self.variant(id, lhs, rhs)
-            }
+            PhysicalValueMethod::Variant(id) => self.variant(id, lhs, rhs),
             PhysicalValueMethod::Vector(id) => {
                 let glue = self.values().vector_glue(id)?;
                 self.vector(&glue.element.ty, lhs, rhs)
@@ -1037,6 +1032,20 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
         lhs: PointerValue<'ctx>,
         rhs: Option<PointerValue<'ctx>>,
     ) -> CodegenResult<()> {
+        let offset = self.parent.ctx.i64_type().const_int(FNV_OFFSET, false);
+        self.fields_from(repr, fields, lhs, rhs, offset)
+    }
+
+    /// Compare or hash `fields` in order. A hash starts from `seed`, so a
+    /// variant payload continues the state its tag began.
+    fn fields_from(
+        &self,
+        repr: &PhysicalRepr,
+        fields: &[PhysicalValueRecipe],
+        lhs: PointerValue<'ctx>,
+        rhs: Option<PointerValue<'ctx>>,
+        seed: IntValue<'ctx>,
+    ) -> CodegenResult<()> {
         if self.capability.is_ordering() {
             return self.ordering_fields(
                 repr,
@@ -1047,8 +1056,15 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
                 })?,
             );
         }
+        if fields.is_empty() {
+            return self.finish(if rhs.is_some() {
+                self.parent.ctx.bool_type().const_int(1, false)
+            } else {
+                seed
+            });
+        }
         let structure = llvm_type(self.parent.ctx, repr)?.into_struct_type();
-        let mut state = self.parent.ctx.i64_type().const_int(FNV_OFFSET, false);
+        let mut state = seed;
         let hash = if self.frame.is_some() && self.capability == ValueCapability::Hash {
             let slot = self.scratch(state.get_type().into(), "key.fields.hash")?;
             self.builder
@@ -1164,69 +1180,73 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
         ))
     }
 
+    /// Equality, ordering and hashing of a variant start from its tag. A hash
+    /// mixes the tag widened to 64 bits into the FNV offset, then the active
+    /// variant's payload fields in order. For a fieldless enum that is one
+    /// xor and one multiply: the odd FNV prime makes it a bijection on every
+    /// power-of-two width, so distinct tags take distinct home slots in any
+    /// table with at least as many slots as the enum has variants.
     fn variant(
         &self,
         id: PhysicalVariantId,
         lhs: PointerValue<'ctx>,
-        rhs: PointerValue<'ctx>,
+        rhs: Option<PointerValue<'ctx>>,
     ) -> CodegenResult<()> {
         let values = self.values();
         let glue = values.variant_glue(id)?;
         let layout = values.variant_layout(&glue.ty)?;
         if layout.is_indirect {
             return Err(CodegenError::FailClosed(
-                "indirect variant key equality is outside checker admission".into(),
+                "indirect variant key operations are outside checker admission".into(),
+            ));
+        }
+        if layout.variants.len() != glue.variants.len() {
+            return Err(CodegenError::FailClosed(
+                "variant recipe and layout disagree on the variant count".into(),
             ));
         }
         let object_ty = llvm_type(self.parent.ctx, &layout.object.repr)?.into_struct_type();
+        let tag_ty = object_ty
+            .get_field_type_at_index(0)
+            .ok_or_else(|| CodegenError::FailClosed("variant key has no tag".into()))?;
         let left_tag = self
             .builder
             .build_struct_gep(object_ty, lhs, 0, "key.variant.left.tag")
             .llvm_ctx("address variant tag")?;
-        let right_tag = self
-            .builder
-            .build_struct_gep(object_ty, rhs, 0, "key.variant.right.tag")
-            .llvm_ctx("address variant tag")?;
-        let tag_ty = object_ty
-            .get_field_type_at_index(0)
-            .ok_or_else(|| CodegenError::FailClosed("variant key has no tag".into()))?;
         let tag = self.load(tag_ty, left_tag)?.into_int_value();
-        let right_tag = self.load(tag_ty, right_tag)?.into_int_value();
-        if self.capability.is_ordering() {
-            let less = self
+        // A fieldless enum is decided by its tag alone: no payload dispatch.
+        let fieldless = !glue.variants.is_empty()
+            && glue
+                .variants
+                .iter()
+                .all(|variant| variant.fields.is_empty());
+        let seed = if let Some(rhs) = rhs {
+            let right_tag = self
                 .builder
-                .build_int_compare(IntPredicate::ULT, tag, right_tag, "order.variant.less")
-                .llvm_ctx("compare variant tags")?;
-            let check_greater = self.block("order.variant.check.greater");
-            let left_decides = self.block("order.variant.left.decides");
-            self.branch(less, left_decides, check_greater)?;
-            self.builder.position_at_end(left_decides);
-            self.finish(self.parent.ctx.bool_type().const_int(
-                u64::from(matches!(
-                    self.capability,
-                    ValueCapability::Less | ValueCapability::LessEqual
-                )),
-                false,
-            ))?;
-            self.builder.position_at_end(check_greater);
-            let greater = self
-                .builder
-                .build_int_compare(IntPredicate::UGT, tag, right_tag, "order.variant.greater")
-                .llvm_ctx("compare variant tags")?;
-            let equal = self.block("order.variant.equal");
-            let right_decides = self.block("order.variant.right.decides");
-            self.branch(greater, right_decides, equal)?;
-            self.builder.position_at_end(right_decides);
-            self.finish(self.parent.ctx.bool_type().const_int(
-                u64::from(matches!(
-                    self.capability,
-                    ValueCapability::Greater | ValueCapability::GreaterEqual
-                )),
-                false,
-            ))?;
-            self.builder.position_at_end(equal);
+                .build_struct_gep(object_ty, rhs, 0, "key.variant.right.tag")
+                .llvm_ctx("address variant tag")?;
+            let right_tag = self.load(tag_ty, right_tag)?.into_int_value();
+            if self.capability.is_ordering() {
+                self.variant_tag_order(tag, right_tag)?;
+            } else if fieldless {
+                return self.finish(self.equal(tag, right_tag)?);
+            } else {
+                self.continue_equal(self.equal(tag, right_tag)?)?;
+            }
+            self.parent.ctx.i64_type().const_zero()
         } else {
-            self.continue_equal(self.equal(tag, right_tag)?)?;
+            let wide = self
+                .builder
+                .build_int_z_extend_or_bit_cast(tag, self.parent.ctx.i64_type(), "key.variant.tag")
+                .llvm_ctx("widen variant tag")?;
+            self.mix(
+                self.parent.ctx.i64_type().const_int(FNV_OFFSET, false),
+                wide,
+            )?
+        };
+        if fieldless {
+            // Equal tags, or a hash already complete.
+            return self.fields_from(&layout.variants[0].repr, &[], lhs, rhs, seed);
         }
         let invalid = self.block("key.variant.invalid");
         let cases = glue
@@ -1242,18 +1262,61 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
             .collect::<Vec<_>>();
         self.builder
             .build_switch(tag, invalid, &cases)
-            .llvm_ctx("dispatch selected variant equality")?;
+            .llvm_ctx("dispatch selected variant operation")?;
         for (index, (_, block)) in cases.iter().enumerate() {
             self.builder.position_at_end(*block);
-            self.fields(
+            self.fields_from(
                 &layout.variants[index].repr,
                 &glue.variants[index].fields,
                 values.variant_payload_ptr(lhs, layout)?,
-                Some(values.variant_payload_ptr(rhs, layout)?),
+                rhs.map(|rhs| values.variant_payload_ptr(rhs, layout))
+                    .transpose()?,
+                seed,
             )?;
         }
         self.builder.position_at_end(invalid);
         values.emit_invalid_variant_tag()
+    }
+
+    /// Decide an ordering by unequal tags; fall through when they are equal.
+    fn variant_tag_order(
+        &self,
+        tag: IntValue<'ctx>,
+        right_tag: IntValue<'ctx>,
+    ) -> CodegenResult<()> {
+        let less = self
+            .builder
+            .build_int_compare(IntPredicate::ULT, tag, right_tag, "order.variant.less")
+            .llvm_ctx("compare variant tags")?;
+        let check_greater = self.block("order.variant.check.greater");
+        let left_decides = self.block("order.variant.left.decides");
+        self.branch(less, left_decides, check_greater)?;
+        self.builder.position_at_end(left_decides);
+        self.finish(self.parent.ctx.bool_type().const_int(
+            u64::from(matches!(
+                self.capability,
+                ValueCapability::Less | ValueCapability::LessEqual
+            )),
+            false,
+        ))?;
+        self.builder.position_at_end(check_greater);
+        let greater = self
+            .builder
+            .build_int_compare(IntPredicate::UGT, tag, right_tag, "order.variant.greater")
+            .llvm_ctx("compare variant tags")?;
+        let equal = self.block("order.variant.equal");
+        let right_decides = self.block("order.variant.right.decides");
+        self.branch(greater, right_decides, equal)?;
+        self.builder.position_at_end(right_decides);
+        self.finish(self.parent.ctx.bool_type().const_int(
+            u64::from(matches!(
+                self.capability,
+                ValueCapability::Greater | ValueCapability::GreaterEqual
+            )),
+            false,
+        ))?;
+        self.builder.position_at_end(equal);
+        Ok(())
     }
 
     fn length(&self, symbol: &str, handle: PointerValue<'ctx>) -> CodegenResult<IntValue<'ctx>> {

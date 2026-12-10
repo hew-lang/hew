@@ -2489,11 +2489,15 @@ by negating the reverse strict comparison.
   with no declaration. Two enum values are equal when they are the same variant
   and their payloads are equal: `.Circle(1.5) == .Circle(1.5)`, while
   `.Circle(1.5) != .Circle(2.0)` and no `Circle` equals a `Rect`.
-- Records are `Hash` structurally, field by field. Enums, `Option` and `Result`
-  included, are not `Hash` in edition 2026, with or without an `impl Hash`, so
-  neither an enum nor a record or tuple that holds one can be a `HashMap` key
-  or a `HashSet` element. Key such a map by a record or scalar that stands for
-  the variant.
+- Records and enums, `Option` and `Result` included, are `Hash` structurally
+  when every field and payload is `Hash`, so they can be `HashMap` keys and
+  `HashSet` elements. A record hashes its fields in declaration order. An enum
+  hashes its variant's tag first, then that variant's payload fields in order,
+  so equal values hash equally and `.Some(1)` and `.Ok(1)` stay distinct keys.
+  An enum without payloads hashes by its tag alone, which gives each variant
+  its own slot in any table with at least as many slots as variants. A
+  recursive (indirect) enum is neither `Eq` nor `Hash`. An explicit `impl Hash`
+  on a record or enum replaces the derived hash and must agree with its `Eq`.
 - `bytes` is ordinary data and carries `Eq` and `Hash` like `string` (D451):
   both are valid `HashMap` keys on their own, and a record or enum with a
   `bytes` field derives `Eq`/`Hash` over it structurally like any other field.

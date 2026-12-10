@@ -1,6 +1,7 @@
 //! Compile the presentation component with the same compiler libraries and ABI.
 //! The build graph is acyclic: these libraries do not depend on the CLI.
 
+use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use hew_codegen_rs::physical::{emit_host_object, HostExport, PhysicalEmitOptions};
@@ -59,10 +60,12 @@ fn embed_error_pages() {
     let mut table = String::from("&[\n");
     for (code, path) in &pages {
         println!("cargo:rerun-if-changed={}", path.display());
-        table.push_str(&format!(
-            "    ({code:?}, include_str!({:?})),\n",
+        writeln!(
+            table,
+            "    ({code:?}, include_str!({:?})),",
             path.display().to_string()
-        ));
+        )
+        .unwrap();
     }
     table.push_str("]\n");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());

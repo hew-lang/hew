@@ -7,6 +7,7 @@
 //! fixes. `make diagnostics-docs-check` keeps the set of pages equal to the set
 //! of codes the compiler can emit.
 
+use std::fmt::Write as _;
 use std::io::{IsTerminal as _, Write as _};
 
 /// Where the published reference lives. Each page is `<base>/<CODE>`.
@@ -104,7 +105,7 @@ fn similar(query: &str) -> Vec<&'static str> {
                 .then_some((distance.saturating_sub(shared * 4), candidate))
         })
         .collect();
-    scored.sort();
+    scored.sort_unstable();
     scored.into_iter().take(5).map(|(_, code)| code).collect()
 }
 
@@ -158,7 +159,7 @@ pub fn render_for_terminal(page: ErrorPage, colour: bool) -> String {
     if !out.ends_with("\n\n") {
         out.push('\n');
     }
-    out.push_str(&format!("Online: {}\n", page.url()));
+    let _ = writeln!(out, "Online: {}", page.url());
     out
 }
 
@@ -169,9 +170,9 @@ pub fn render_listing() -> String {
         "Every coded compiler error has a reference page. Run `hew explain <CODE>` to read one.\n\n",
     );
     for page in all() {
-        out.push_str(&format!("  {:<width$}  {}\n", page.code, page.summary()));
+        let _ = writeln!(out, "  {:<width$}  {}", page.code, page.summary());
     }
-    out.push_str(&format!("\nOnline: {REFERENCE_URL}\n"));
+    let _ = writeln!(out, "\nOnline: {REFERENCE_URL}");
     out
 }
 
@@ -181,21 +182,17 @@ pub fn cmd_explain(args: &crate::args::ExplainArgs) {
         show(&render_listing());
         return;
     };
-    match find(query) {
-        Some(page) => {
-            let colour = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
-            show(&render_for_terminal(page, colour));
+    let Some(page) = find(query) else {
+        eprintln!("error: no error code `{}`", normalize(query));
+        let suggestions = similar(query);
+        if !suggestions.is_empty() {
+            eprintln!("  = help: did you mean {}?", join_codes(&suggestions));
         }
-        None => {
-            eprintln!("error: no error code `{}`", normalize(query));
-            let suggestions = similar(query);
-            if !suggestions.is_empty() {
-                eprintln!("  = help: did you mean {}?", join_codes(&suggestions));
-            }
-            eprintln!("  = note: run `hew explain` to list every code");
-            std::process::exit(2);
-        }
-    }
+        eprintln!("  = note: run `hew explain` to list every code");
+        std::process::exit(2);
+    };
+    let colour = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+    show(&render_for_terminal(page, colour));
 }
 
 fn join_codes(codes: &[&str]) -> String {

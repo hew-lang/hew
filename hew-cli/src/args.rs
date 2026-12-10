@@ -68,7 +68,7 @@ pub enum Command {
     ///
     /// Every coded error (`error[E_...]`) has a reference page describing
     /// its cause and fixes. Without a code, list every code. The same pages
-    /// are published at https://docs.hew.sh/err/.
+    /// are published at <https://docs.hew.sh/err/>.
     Explain(ExplainArgs),
     /// Interactive REPL or evaluate expression.
     Eval(EvalArgs),

@@ -2,6 +2,7 @@
 
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 
 use crate::util::html_escape;
 
@@ -1107,10 +1108,11 @@ pub fn render_error_index(pages: &[(&str, String)]) -> String {
     for (code, summary) in pages {
         let search = html_escape(&format!("{code} {summary}"));
         let code = html_escape(code);
-        body.push_str(&format!(
-            "<li class=\"module-entry\" data-search=\"{search}\"><a class=\"module-link\" href=\"{code}.html\"><code>{code}</code></a><p>{}</p></li>\n",
+        let _ = writeln!(
+            body,
+            "<li class=\"module-entry\" data-search=\"{search}\"><a class=\"module-link\" href=\"{code}.html\"><code>{code}</code></a><p>{}</p></li>",
             link_error_pages(&markdown_inline(summary))
-        ));
+        );
     }
     body.push_str("</ul>\n");
     body
@@ -1194,9 +1196,10 @@ pub fn render_sidebar(
         } else {
             ""
         };
-        navigation.push_str(&format!(
-            "<a class=\"docs-home\" href=\"err/index.html\"{current}>Error codes</a>\n"
-        ));
+        let _ = writeln!(
+            navigation,
+            "<a class=\"docs-home\" href=\"err/index.html\"{current}>Error codes</a>"
+        );
     }
     if !guides.is_empty() {
         navigation.push_str(

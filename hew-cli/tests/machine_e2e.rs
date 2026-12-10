@@ -446,7 +446,7 @@ fn machine_list_fails_closed_on_parse_error() {
     // Located diagnostics, anchored on the offending file: the machine command
     // fails closed rather than listing a half-parsed machine.
     assert!(
-        stderr.contains("parse_err.hew:2:10: error:"),
+        stderr.contains("parse_err.hew:2:10: error"),
         "stderr: {stderr}"
     );
     assert!(

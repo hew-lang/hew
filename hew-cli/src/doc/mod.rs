@@ -449,11 +449,13 @@ fn write_error_reference_markdown(out: &std::path::Path) -> Result<(), String> {
         .map_err(|error| format!("{}: {error}", directory.display()))?;
     let mut index = String::from("# Error codes\n\n| Code | Meaning |\n| --- | --- |\n");
     for page in crate::error_pages::all() {
-        index.push_str(&format!(
-            "| [`{0}`]({0}.md) | {1} |\n",
+        use std::fmt::Write as _;
+        let _ = writeln!(
+            index,
+            "| [`{0}`]({0}.md) | {1} |",
             page.code,
             page.summary().replace('|', "\\|")
-        ));
+        );
         write_file(&directory.join(format!("{}.md", page.code)), page.source)?;
     }
     write_file(&directory.join("README.md"), &index)

@@ -14,7 +14,9 @@ fn main() -> i64 {
         return 1;
     }
     re.close();
-    let contents = fs.read("tests/vertical-slice/accept/std_panic_wrappers_success.hew").expect("the value is present");
+    fs.write("wrapper-input.txt", "present").expect("the file is written");
+    let contents = fs.read("wrapper-input.txt").expect("the value is present");
+    fs.delete("wrapper-input.txt").expect("the file is removed");
     if contents.len() == 0 {
         return 2;
     }

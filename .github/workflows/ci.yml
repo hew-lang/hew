@@ -306,6 +306,64 @@ jobs:
         run: nm -D --defined-only target/debug/libhew_native.so | grep -w hew_stack_limit
 
   # ─────────────────────────────────────────────────────────────────────────
+  # Pooled stacks under ASan. Turns, tasks and every root body switch onto
+  # pooled stacks, and ASan's view of each stack has to follow those switches
+  # and reuses. The full safety suite runs nightly; this runs the fiber unit
+  # tests and a few cases that start, park and finish turns, on every PR.
+  # ─────────────────────────────────────────────────────────────────────────
+  stack-switch-asan:
+    name: Pooled stacks under ASan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      SANITIZER_RUST_TARGET: x86_64-unknown-linux-gnu
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: ./.github/actions/llvm-version
+
+      - uses: ./.github/actions/setup-ubuntu-dns
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install llvm-${{ env.LLVM_MAJOR }} (symbolizer + clang for link step)
+        run: |
+          sudo mkdir -p /etc/apt/keyrings
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key \
+            | sudo tee /etc/apt/keyrings/llvm.asc >/dev/null
+          echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] http://apt.llvm.org/noble/ llvm-toolchain-noble-${{ env.LLVM_MAJOR }} main" \
+            | sudo tee /etc/apt/sources.list.d/llvm.list >/dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq llvm-${{ env.LLVM_MAJOR }} clang-${{ env.LLVM_MAJOR }} libpolly-${{ env.LLVM_MAJOR }}-dev
+          sudo update-alternatives --install /usr/bin/clang clang \
+            /usr/bin/clang-${{ env.LLVM_MAJOR }} 100
+
+      - uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master 2026-03-27
+        with:
+          toolchain: nightly
+
+      - uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: |
+            ~/.cargo/registry/
+            ~/.cargo/git/
+            target/core-safety/
+            target/sanitizer-runtime-asan/
+          key: stack-switch-asan-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: stack-switch-asan-${{ runner.os }}-
+
+      - name: Fiber unit tests under ASan
+        run: make asan ASAN_TEST_ARGS=--lib "ASAN_TEST_FILTER=fiber::"
+
+      - name: Turns that start, park and finish under ASan
+        run: >-
+          make core-safety CORE_ACCEPTANCE_ARGS="--match actor-call-
+          --match close-safepoints --match program-end-deadline"
+
+  # ─────────────────────────────────────────────────────────────────────────
   # Compiled-Hew suites — four stable O0/O2 hash partitions
   # ─────────────────────────────────────────────────────────────────────────
   compiled-hew-shards:
@@ -375,6 +433,7 @@ jobs:
         hew-corpus,
         sandbox-parity,
         shared-runtime-arm64,
+        stack-switch-asan,
         tooling,
       ]
     if: always()
@@ -512,10 +571,11 @@ jobs:
           HEW_CORPUS_RESULT: ${{ needs.hew-corpus.result }}
           SANDBOX_PARITY_RESULT: ${{ needs.sandbox-parity.result }}
           SHARED_RUNTIME_ARM64_RESULT: ${{ needs.shared-runtime-arm64.result }}
+          STACK_SWITCH_ASAN_RESULT: ${{ needs.stack-switch-asan.result }}
           TOOLING_RESULT: ${{ needs.tooling.result }}
         run: |
           status=0
-          for leg in ACCEPTANCE_RESULT DOC_EXAMPLES_RESULT NEXTEST_RESULT HEW_CORPUS_RESULT SANDBOX_PARITY_RESULT SHARED_RUNTIME_ARM64_RESULT TOOLING_RESULT; do
+          for leg in ACCEPTANCE_RESULT DOC_EXAMPLES_RESULT NEXTEST_RESULT HEW_CORPUS_RESULT SANDBOX_PARITY_RESULT SHARED_RUNTIME_ARM64_RESULT STACK_SWITCH_ASAN_RESULT TOOLING_RESULT; do
             result="${!leg}"
             if [ "$result" != success ]; then
               echo "::error::$leg is '$result' (expected success)"

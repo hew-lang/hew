@@ -9,7 +9,7 @@ import std.net.url;
 import std.encoding.xml;
 
 fn main() -> i64 {
-    let glob = match path.glob("tests/vertical-slice/accept/*.hew") {
+    let glob = match path.glob("*.hew") {
         .Ok(glob) => glob,
         .Err(error) => panic(to_string(error)),
     };

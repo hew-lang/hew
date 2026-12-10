@@ -180,6 +180,11 @@ name = "pool_allocation_accounting"
 harness = false
 required-features = ["profiler"]
 
+# Drains the export surface that only the profiler build carries.
+[[test]]
+name = "supervisor_trace_export_e2e"
+required-features = ["profiler"]
+
 [[bench]]
 name = "hashmap_layout_kernel"
 harness = false

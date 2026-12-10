@@ -567,8 +567,8 @@ interface Activation {
   context: FrameContext;
   fn: FunctionV1;
   /// The receiver a linear type's consuming method finishes. Released by
-  /// this frame, directly or inside a tuple, it releases its members instead
-  /// of being abandoned. Passed on, it is an ordinary linear value.
+  /// this frame, it releases its members instead of being abandoned. Passed
+  /// on or stored in another value, it is an ordinary linear value.
   finishedReceiver?: object;
   block: BlockV1;
   opIndex: number;
@@ -1783,8 +1783,9 @@ class ExecutorV1 {
     }
   }
 
-  /// A consuming method that passes its receiver on, alone or inside another
-  /// value, no longer protects it: a later release abandons it.
+  /// A consuming method that passes its receiver on or stores it in another
+  /// value, a tuple included, no longer protects it: a later release
+  /// abandons it.
   private passOn(act: Activation, value: VmValue): void {
     if (act.finishedReceiver && holds(value, act.finishedReceiver))
       act.finishedReceiver = undefined;
@@ -1913,13 +1914,19 @@ class ExecutorV1 {
           type: act.fn.places[op.place]?.managed_type ?? undefined,
         });
         return;
-      case "store.init":
-        writeRef(this.placeRef(act, op.place), this.stored(act, op.value));
+      case "store.init": {
+        const ref = this.placeRef(act, op.place);
+        const value = this.stored(act, op.value);
+        writeRef(ref, value);
         this.invalidate(act, op.value);
+        // A field of another value stores the receiver; a local cell holds it.
+        if (ref.kind !== "cell") this.passOn(act, value);
         return;
+      }
       case "store.assign": {
         const ref = this.placeRef(act, op.place);
         const replacement = this.stored(act, op.value);
+        if (ref.kind !== "cell") this.passOn(act, replacement);
         const previous = liveRef(ref) ? readRef(ref) : UNIT;
         const type = act.fn.places[op.place]?.managed_type;
         const cleanup =
@@ -1971,6 +1978,7 @@ class ExecutorV1 {
           fields: op.elements.map((id) => this.stored(act, id)),
         });
         op.elements.forEach((id) => this.invalidate(act, id));
+        this.passOn(act, this.read(act, op.dst));
         return;
       case "tuple.get":
         this.define(
@@ -1987,8 +1995,7 @@ class ExecutorV1 {
           fields: op.fields.map((id) => this.stored(act, id)),
         });
         op.fields.forEach((id) => this.invalidate(act, id));
-        // A tuple keeps the receiver in this frame; a record does not.
-        if (op.shape !== null) this.passOn(act, this.read(act, op.dst));
+        this.passOn(act, this.read(act, op.dst));
         return;
       case "aggregate.project_copy":
         this.define(

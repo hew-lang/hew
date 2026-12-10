@@ -15,10 +15,11 @@ impl Txn {
 }
 
 impl Txn {
-    fn wrap_and_fail(consume self) {
-        let pair = (self, "pair".to_upper());
-        println(pair.1);
-        panic("wrap failed");
+    fn move_and_fail(consume self) {
+        let moved = self;
+        println(f"moved {moved.id}");
+        panic("move failed");
+        moved.commit();
     }
 
     fn give_up(consume self) {
@@ -27,8 +28,8 @@ impl Txn {
 }
 
 actor Worker {
-    receive fn wrap() -> i64 {
-        Txn { id: 1 }.wrap_and_fail();
+    receive fn moved() -> i64 {
+        Txn { id: 1 }.move_and_fail();
         0
     }
 }
@@ -37,8 +38,8 @@ fn main() {
     Txn { id: 2 }.give_up();
     println("gave up");
     let worker = spawn Worker;
-    match worker.wrap() {
-        .Ok(_) => println("wrapped"),
+    match worker.moved() {
+        .Ok(_) => println("finished"),
         .Err(_) => println("trapped"),
     }
 }

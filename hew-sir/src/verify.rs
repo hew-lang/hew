@@ -25,9 +25,9 @@ pub enum SirDiagnosticKind {
         span: std::ops::Range<usize>,
         source_origin: crate::FunctionSourceOrigin,
     },
-    /// A consuming method of a linear type moves its receiver into a
-    /// container whose implicit release would abandon it.
-    ReceiverInContainer {
+    /// A consuming method of a linear type releases a binding that may hold
+    /// its receiver or another linear value.
+    ReceiverAmbiguous {
         binding: Option<String>,
         span: std::ops::Range<usize>,
         source_origin: crate::FunctionSourceOrigin,
@@ -1834,7 +1834,7 @@ fn check_function_with_context(
                             source_origin,
                         }
                     } else {
-                        SirDiagnosticKind::ReceiverInContainer {
+                        SirDiagnosticKind::ReceiverAmbiguous {
                             binding: name,
                             span,
                             source_origin,

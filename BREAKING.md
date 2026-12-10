@@ -68,10 +68,11 @@ Old spellings and layouts quoted below are history, not current guidance.
   `E_LINEAR_NOT_RECORD`, and `#[on(..)]` on an impl method other than this one
   with `E_ABANDON_NOT_LINEAR`. Normal exits still require a consuming call;
   `abandon(value)` is the explicit way to discard a linear value there. A
-  consuming method that holds its own receiver in an `Option`, a record, a
-  closure or a binding that may hold another linear value, where a call could
-  fail, is refused with `E_RECEIVER_IN_CONTAINER`; keep the receiver in a local
-  or a tuple, or consume the container before the call.
+  consuming method whose binding may hold either its receiver or another
+  linear value, where a call could fail, is refused with
+  `E_RECEIVER_AMBIGUOUS`; keep the two in separate bindings, or consume the
+  binding before the call. A receiver the method stores in another value, a
+  tuple included, or passes on is abandoned if a fault then releases it.
 
 ### Behaviour changes
 

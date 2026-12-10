@@ -1,11 +1,11 @@
 [[case]]
 id = "linear-abandon-receiver-cancelled"
-intent = "Cancelling a consuming method releases a receiver its frame still holds, alone or in a tuple, without abandoning it, and abandons one it pushed into a vector."
+intent = "Cancelling a consuming method releases a receiver its frame still holds without abandoning it, and abandons one it stored in a tuple or pushed into a vector."
 source = "cases/linear-abandon-receiver-cancelled.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
 engines = ["threads", "vm"]
 
 [case.expected]
-stdout = "deadline 1\nvalue -1\ndeadline 2\nvalue -1\nrollback 3\ndeadline 3\nvalue -1\n"
+stdout = "deadline 1\nvalue -1\nrollback 2\ndeadline 2\nvalue -1\nrollback 3\ndeadline 3\nvalue -1\n"
 exit = 0

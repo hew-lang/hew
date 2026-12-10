@@ -3339,19 +3339,19 @@ Semantics:
    action is never a silent substitute for a consuming call.
 5. **A consuming method finishes its receiver.** Inside a method that takes
    `consume self` of its own linear type, the receiver is already being
-   consumed. While the method's own frame holds the receiver, in `self`,
-   another local or a tuple, a fault or cancellation inside the method, the
-   abandonment action included, releases the receiver's fields without
-   abandoning it a second time; so does `abandon(self)` there. A receiver the
-   method passes on, as an argument (`finalize(self)`, `v.push(self)`), a
-   stored value or a return value, is an ordinary linear value from that
-   point: if a fault then releases it, in the method or in a callee, its
-   abandonment action runs. A container with its own release, such as an
-   `Option`, a record or a closure, would abandon a receiver inside it, so a
-   method whose own frame holds the receiver in such a container where it may
-   be released implicitly is refused with `E_RECEIVER_IN_CONTAINER`, as is a
-   binding that may hold either the receiver or another linear value there.
-   Other live linear values in the method are abandoned as usual.
+   consumed. While the method's own frame holds the receiver itself, in
+   `self` or another local it was moved to, a fault or cancellation inside
+   the method, the abandonment action included, releases the receiver's
+   fields without abandoning it a second time; so does `abandon(self)` there.
+   A receiver the method passes on, as an argument (`finalize(self)`,
+   `v.push(self)`) or a return value, or stores in any other value (a tuple,
+   an `Option` or other variant, a record, a closure or a vector), is an
+   ordinary linear value from that point: if a fault then releases it, in the
+   method or in a callee, its abandonment action runs. A binding that may
+   hold either the receiver or another linear value where it may be released
+   implicitly is refused with `E_RECEIVER_AMBIGUOUS`, since one release
+   cannot both spare the one and abandon the other. Other live linear values
+   in the method are abandoned as usual.
 6. **Aggregates release their members.** A `Vec`, `Option`, enum payload,
    tuple, record field or `move` closure capture that holds a linear value
    releases it by these rules when the container is implicitly released.

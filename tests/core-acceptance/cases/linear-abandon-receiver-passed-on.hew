@@ -14,6 +14,10 @@ impl Txn {
     }
 }
 
+type Holder {
+    txn: Txn;
+}
+
 fn finalize(consume txn: Txn) {
     println(f"finalizing {txn.id}");
     panic("finalize failed");
@@ -37,39 +41,76 @@ impl Txn {
         panic("list failed");
         abandon(listed);
     }
+
+    fn wrap(consume self) {
+        let wrapped = Option.Some(self);
+        println("wrapped");
+        panic("wrap failed");
+        abandon(wrapped);
+    }
+
+    fn hold(consume self) {
+        let holder = Holder { txn: self };
+        println("held");
+        panic("hold failed");
+        abandon(holder);
+    }
+
+    fn capture(consume self) {
+        let job = move || self.commit();
+        println("captured");
+        panic("capture failed");
+        job();
+    }
+
+    fn pair(consume self) {
+        let paired = (self, 7);
+        println(f"paired {paired.1}");
+        panic("pair failed");
+        abandon(paired);
+    }
+
+    fn assign(consume self) {
+        var slot = (Txn { id: 80 }, 8);
+        slot.0.commit();
+        slot.0 = self;
+        println(f"assigned {slot.1}");
+        panic("assign failed");
+        abandon(slot);
+    }
 }
 
 actor Worker {
-    receive fn hand_off() -> i64 {
-        Txn { id: 1 }.hand_off();
-        0
-    }
-
-    receive fn park() -> i64 {
-        Txn { id: 2 }.park();
-        0
-    }
-
-    receive fn list() -> i64 {
-        Txn { id: 3 }.list();
+    receive fn run(shape: i64) -> i64 {
+        if shape == 1 {
+            Txn { id: 1 }.hand_off();
+        } else if shape == 2 {
+            Txn { id: 2 }.park();
+        } else if shape == 3 {
+            Txn { id: 3 }.list();
+        } else if shape == 4 {
+            Txn { id: 4 }.wrap();
+        } else if shape == 5 {
+            Txn { id: 5 }.hold();
+        } else if shape == 6 {
+            Txn { id: 6 }.capture();
+        } else if shape == 7 {
+            Txn { id: 7 }.pair();
+        } else {
+            Txn { id: 8 }.assign();
+        }
         0
     }
 }
 
 fn main() {
-    let worker = spawn Worker;
-    match worker.hand_off() {
-        .Ok(_) => println("handed off"),
-        .Err(_) => println("hand-off trapped"),
-    }
-    let other = spawn Worker;
-    match other.park() {
-        .Ok(_) => println("parked"),
-        .Err(_) => println("park trapped"),
-    }
-    let third = spawn Worker;
-    match third.list() {
-        .Ok(_) => println("listed"),
-        .Err(_) => println("list trapped"),
+    var shape = 1;
+    while shape <= 8 {
+        let worker = spawn Worker;
+        match worker.run(shape) {
+            .Ok(_) => println(f"shape {shape} finished"),
+            .Err(_) => println(f"shape {shape} trapped"),
+        }
+        shape = shape + 1;
     }
 }

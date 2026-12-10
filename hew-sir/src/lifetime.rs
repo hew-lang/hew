@@ -28,9 +28,9 @@ pub(crate) enum Obligation {
     None,
     /// A linear owner is still live at a normal exit.
     Linear,
-    /// A consuming method's receiver sits in a container whose release
-    /// would abandon it.
-    ReceiverInContainer,
+    /// One owner may hold a consuming method's receiver or another linear
+    /// value, so its release cannot both spare the one and abandon the other.
+    ReceiverAmbiguous,
 }
 
 // A set of possible availability states. Joins union possibilities; a use
@@ -213,10 +213,10 @@ pub struct PlaceLifetimes {
     receiver_owners: BTreeSet<PlaceBase>,
     /// Owners an implicit release finds holding another linear value.
     other_owners: BTreeSet<PlaceBase>,
-    /// Owners an implicit release finds holding the receiver inside a
-    /// container, or joined with another value. Their release glue would
-    /// abandon the receiver, so the method is refused.
-    contained_owners: BTreeSet<PlaceBase>,
+    /// Owners an implicit release finds holding the receiver on some paths
+    /// and another linear value on others. One release cannot do both, so
+    /// the method is refused.
+    ambiguous_owners: BTreeSet<PlaceBase>,
     reachable: BTreeSet<BlockId>,
     /// Existing owners, loans and initialized scalars after a yielded value transfers.
     generator_residency: BTreeMap<BlockId, BTreeSet<PlaceBase>>,
@@ -239,7 +239,7 @@ impl PlaceLifetimes {
             unconsumed_close: None,
             receiver_owners: BTreeSet::new(),
             other_owners: BTreeSet::new(),
-            contained_owners: BTreeSet::new(),
+            ambiguous_owners: BTreeSet::new(),
             reachable: BTreeSet::new(),
             generator_residency: BTreeMap::new(),
         }
@@ -293,7 +293,7 @@ impl PlaceLifetimes {
                 own || receiver.release == ReleaseDisposition::Members
                     && self.receiver_owners.contains(&source)
                     && !self.other_owners.contains(&source)
-                    && !self.contained_owners.contains(&source)
+                    && !self.ambiguous_owners.contains(&source)
             })
             .map_or(ReleaseDisposition::Whole, |receiver| receiver.release)
     }
@@ -612,7 +612,7 @@ pub(crate) fn verify(
     lifetimes.unconsumed_close = None;
     lifetimes.receiver_owners.clear();
     lifetimes.other_owners.clear();
-    lifetimes.contained_owners.clear();
+    lifetimes.ambiguous_owners.clear();
     lifetimes.generator_residency.clear();
     lifetimes.reachable.extend(incoming.keys().copied());
     for (block, alternatives) in incoming {
@@ -632,12 +632,12 @@ pub(crate) fn verify(
         }
     }
     // One owner has one release recipe: it cannot release the receiver's
-    // members at one site and abandon another linear value at the next, and
-    // a container's glue cannot release a receiver nested inside it.
+    // members at one site or path and abandon another linear value at the
+    // next.
     let conflicted: BTreeSet<PlaceBase> = lifetimes
         .receiver_owners
         .intersection(&lifetimes.other_owners)
-        .chain(&lifetimes.contained_owners)
+        .chain(&lifetimes.ambiguous_owners)
         .copied()
         .collect();
     for owner in conflicted {
@@ -649,8 +649,8 @@ pub(crate) fn verify(
             block: function.entry,
             value,
             place,
-            obligation: Obligation::ReceiverInContainer,
-            reason: "a container holding the consuming method's receiver would abandon it",
+            obligation: Obligation::ReceiverAmbiguous,
+            reason: "an owner may hold the consuming method's receiver or another linear value",
         });
     }
     Analysis {
@@ -2271,7 +2271,8 @@ impl<'a> Flow<'a> {
     }
 
     /// Note which live released owners hold the consuming method's
-    /// receiver whole, inside a container, or not at all.
+    /// receiver itself, may hold it or another linear value, or hold
+    /// another linear value.
     fn record_receiver_owners(
         &self,
         kind: &SemOpKind,
@@ -2321,7 +2322,7 @@ impl<'a> Flow<'a> {
         for owner in owners {
             let owners = match origins.receiver_held(self.projections, owner) {
                 super::linear::ReceiverHeld::Whole => &mut lifetimes.receiver_owners,
-                super::linear::ReceiverHeld::Inside => &mut lifetimes.contained_owners,
+                super::linear::ReceiverHeld::Ambiguous => &mut lifetimes.ambiguous_owners,
                 super::linear::ReceiverHeld::Other => &mut lifetimes.other_owners,
                 super::linear::ReceiverHeld::No => continue,
             };

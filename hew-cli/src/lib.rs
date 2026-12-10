@@ -1991,6 +1991,11 @@ fn check_manifest(root: &Path) -> Result<(), i32> {
 
 fn cmd_check(a: &args::CheckArgs) {
     diagnostic_json::set_output_format(a.format.into());
+    // Every diagnostic in the checked file names it as the command line did,
+    // including those raised after a loader resolved it to an absolute path.
+    if let Some(input) = a.input.as_deref() {
+        diagnostic::set_root_input(input);
+    }
     run_with_json_diagnostic_flush(|| cmd_check_run(a));
 }
 

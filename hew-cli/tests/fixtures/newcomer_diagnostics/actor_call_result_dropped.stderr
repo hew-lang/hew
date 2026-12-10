@@ -1,4 +1,4 @@
-hew-cli/tests/fixtures/newcomer_diagnostics/actor_call_result_dropped.hew:6:5: error: E_RESULT_DROPPED: discarded `Result` with error type `ActorError`
+hew-cli/tests/fixtures/newcomer_diagnostics/actor_call_result_dropped.hew:6:5: error[E_RESULT_DROPPED]: discarded `Result` with error type `ActorError`
  6 |     l.log(1);
    |     ^^^^^^^^
   = help: handle it with `?`, `match` or `handle`, or discard it deliberately with `let _ = <expr>;`

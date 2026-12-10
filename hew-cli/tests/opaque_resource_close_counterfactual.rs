@@ -93,7 +93,7 @@ fn opaque_close_that_never_frees_is_rejected() {
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("json.hew:7:22: error: E_OWN_CLOSE_RECEIVER:")
+        stderr.contains("json.hew:7:22: error[E_OWN_CLOSE_RECEIVER]:")
             && stderr.contains("must consume its receiver on every path through its own `close`"),
         "expected the close-receiver refusal at the receiver:\n{}",
         describe_output(&output)

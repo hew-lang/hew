@@ -115,9 +115,36 @@ pub(crate) fn emit_plain_diagnostic_line(s: &str) {
     diag_println(&hew_compile::source_path_policy().display_text(s));
 }
 
+thread_local! {
+    /// The checked file, canonical and as written on the command line.
+    static ROOT_INPUT: RefCell<Option<(std::path::PathBuf, String)>> = const { RefCell::new(None) };
+}
+
+/// Name `input` as written wherever a diagnostic reaches it by its
+/// resolved absolute path.
+pub(crate) fn set_root_input(input: &std::path::Path) {
+    if input.is_absolute() {
+        return;
+    }
+    if let Ok(canonical) = std::fs::canonicalize(input) {
+        ROOT_INPUT.with(|root| {
+            *root.borrow_mut() = Some((canonical, input.display().to_string()));
+        });
+    }
+}
+
 pub(crate) fn display_filename(filename: &str) -> String {
     if filename.starts_with('<') && filename.ends_with('>') {
         return filename.to_string();
+    }
+    if let Some(written) = ROOT_INPUT.with(|root| {
+        root.borrow().as_ref().and_then(|(canonical, written)| {
+            let path = std::path::Path::new(filename);
+            (path.is_absolute() && std::fs::canonicalize(path).ok().as_ref() == Some(canonical))
+                .then(|| written.clone())
+        })
+    }) {
+        return written;
     }
     hew_compile::display_source_path(std::path::Path::new(filename))
         .display()
@@ -363,6 +390,40 @@ pub fn render_warning(
     );
 }
 
+/// Whether `word` has the shape of a stable diagnostic code, `E_` followed
+/// by upper-case letters, digits and underscores.
+fn is_diagnostic_code(word: &str) -> bool {
+    word.strip_prefix("E_").is_some_and(|rest| {
+        !rest.is_empty()
+            && rest
+                .bytes()
+                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+    })
+}
+
+/// Split a stable code out of a message that spells it inline, either as a
+/// leading `E_CODE: ` (after any channel prefix) or a trailing ` [E_CODE]`,
+/// so every coded diagnostic reads `error[E_CODE]: message`.
+fn split_inline_code(message: &str) -> Option<(&str, String)> {
+    if let Some(body) = message.strip_suffix(']') {
+        if let Some((text, code)) = body.rsplit_once(" [") {
+            if is_diagnostic_code(code) {
+                return Some((code, text.to_string()));
+            }
+        }
+    }
+    let channel_prefix = [
+        hew_types::error::DiagChannel::Limitation.prefix(),
+        hew_types::error::DiagChannel::Internal.prefix(),
+    ]
+    .into_iter()
+    .find(|prefix| message.starts_with(prefix))
+    .unwrap_or("");
+    let rest = &message[channel_prefix.len()..];
+    let (code, text) = rest.split_once(": ")?;
+    is_diagnostic_code(code).then(|| (code, format!("{channel_prefix}{text}")))
+}
+
 fn render_presentation(
     source: &str,
     filename: &str,
@@ -372,6 +433,14 @@ fn render_presentation(
     notes: &[DiagnosticNote<'_>],
     suggestions: &[String],
 ) {
+    let coded;
+    let (message, level) = match split_inline_code(message) {
+        Some((code, text)) if matches!(level, "error" | "warning") => {
+            coded = (text, format!("{level}[{code}]"));
+            (coded.0.as_str(), coded.1.as_str())
+        }
+        _ => (message, level),
+    };
     let rendered = renderer::render(
         &DiagnosticNote {
             source,
@@ -675,6 +744,30 @@ pub(crate) fn render_hir_diagnostic(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inline_codes_move_into_the_header() {
+        assert_eq!(
+            split_inline_code("E_RESULT_DROPPED: discarded `Result`"),
+            Some(("E_RESULT_DROPPED", "discarded `Result`".to_string()))
+        );
+        assert_eq!(
+            split_inline_code("methods belong in an impl block [E_TYPE_METHOD_IN_DECL]"),
+            Some((
+                "E_TYPE_METHOD_IN_DECL",
+                "methods belong in an impl block".to_string()
+            ))
+        );
+        assert_eq!(
+            split_inline_code("internal compiler error: E_SIR_ICE: lost a value"),
+            Some((
+                "E_SIR_ICE",
+                "internal compiler error: lost a value".to_string()
+            ))
+        );
+        assert_eq!(split_inline_code("type mismatch: expected `i64`"), None);
+        assert_eq!(split_inline_code("index [E_] out of range"), None);
+    }
 
     fn sample_type_error() -> hew_types::TypeError {
         hew_types::TypeError::new(

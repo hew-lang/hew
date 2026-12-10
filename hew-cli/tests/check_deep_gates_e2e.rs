@@ -616,7 +616,7 @@ fn check_ownership_error_renders_with_source_span() {
     );
     assert_only_source_artifact(dir.path());
     assert!(
-        stderr.contains("main.hew:17:13: error: E_OWN_CONSUME_BORROWED:"),
+        stderr.contains("main.hew:17:13: error[E_OWN_CONSUME_BORROWED]:"),
         "expected the ownership error at the insert in main.hew; got:\n{stderr}"
     );
     // A source excerpt with a caret underline, the same shape every other
@@ -647,7 +647,7 @@ fn check_ownership_error_renders_with_source_span() {
     );
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert!(
-        stderr.contains("main.hew:17:13: error: E_OWN_CONSUME_BORROWED:"),
+        stderr.contains("main.hew:17:13: error[E_OWN_CONSUME_BORROWED]:"),
         "expected build to report the same refusal at the insert; got:\n{stderr}"
     );
     assert_only_source_artifact(dir.path());

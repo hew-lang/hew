@@ -5,11 +5,3 @@ hew-cli/tests/fixtures/newcomer_diagnostics/foreign_type_names.hew:3:12: error: 
  3 |     let s: String = "a";
    |            ^^^^^^^
   = help: Hew's string type is `string`
-hew-cli/tests/fixtures/newcomer_diagnostics/foreign_type_names.hew:2:9: warning: unused variable `x`
- 2 |     let x: Int = 3;
-   |         ^
-  = help: prefix with underscore: `_x`
-hew-cli/tests/fixtures/newcomer_diagnostics/foreign_type_names.hew:3:9: warning: unused variable `s`
- 3 |     let s: String = "a";
-   |         ^
-  = help: prefix with underscore: `_s`

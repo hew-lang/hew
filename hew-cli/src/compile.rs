@@ -240,14 +240,29 @@ pub(crate) fn render_frontend_diagnostics(
                                 &notes,
                                 &help,
                             );
-                        } else if inner.stage == hew_compile::DiagnosticSource::Sir
-                            || inner.channel != DiagChannel::User
+                        } else if (inner.stage == hew_compile::DiagnosticSource::Sir
+                            || inner.channel != DiagChannel::User)
+                            && !inner.code.starts_with("E_")
                         {
+                            // A checker kind name (`InvalidOperation`) is not a
+                            // stable code; the message stands on its own.
                             crate::diagnostic::render_diagnostic(
                                 source,
                                 filename,
                                 &clamped,
-                                &format!("{prefix}{}: {}", inner.code, inner.message),
+                                &format!("{prefix}{}", inner.message),
+                                &notes,
+                                &help,
+                            );
+                        } else if inner.stage == hew_compile::DiagnosticSource::Sir
+                            || inner.channel != DiagChannel::User
+                        {
+                            crate::diagnostic::render_coded_diagnostic(
+                                source,
+                                filename,
+                                &clamped,
+                                &inner.code,
+                                &format!("{prefix}{}", inner.message),
                                 &notes,
                                 &help,
                             );

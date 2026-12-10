@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/vec_macro.hew:2:17: error: expected `(`, found `[`
+ 2 |     let v = vec![1, 2, 3];
+   |                 ^
+  = help: Hew has no `vec!`; a list literal is `[1, 2, 3]`, as in `let v: Vec<i64> = [1, 2, 3];`

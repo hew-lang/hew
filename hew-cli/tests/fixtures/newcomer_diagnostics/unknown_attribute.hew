@@ -1,0 +1,4 @@
+#[derive(Debug)]
+type Point { x: i64; y: i64; }
+
+fn main() {}

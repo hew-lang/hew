@@ -1686,7 +1686,9 @@ impl Parser<'_> {
                         }));
                         break;
                     }
-                    arms.push(self.parse_select_arm()?);
+                    if let super::patterns::ParsedSelectArm::Arm(arm) = self.parse_select_arm()? {
+                        arms.push(*arm);
+                    }
                 }
 
                 self.expect(&Token::RightBrace)?;

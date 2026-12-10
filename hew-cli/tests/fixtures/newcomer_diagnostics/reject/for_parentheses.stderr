@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/for_parentheses.hew:2:9: error: a `for` header takes no parentheses
+ 2 |     for (i in 0..3) {
+   |         ^^^^^^^^^^^
+  = help: drop the parentheses: `for i in 0..3 { .. }`

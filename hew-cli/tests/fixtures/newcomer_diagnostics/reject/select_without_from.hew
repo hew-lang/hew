@@ -1,0 +1,6 @@
+fn main() {
+    select {
+        x => println(x),
+        after 1s => println("timeout"),
+    }
+}

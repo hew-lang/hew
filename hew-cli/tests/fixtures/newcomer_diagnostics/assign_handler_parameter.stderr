@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/assign_handler_parameter.hew:4:9: error: cannot assign to immutable variable `amount`
+ 4 |         amount = amount * 2;
+   |         ^^^^^^^^^^^^^^^^^^^
+  = help: consider changing this to `var amount`

@@ -700,6 +700,14 @@ impl<'src> Parser<'src> {
             (Some(Token::Identifier("not")), _) => {
                 Some("Hew negates a condition with `!`, as in `!done`")
             }
+            (Some(Token::Bang), Token::LeftBracket)
+                if matches!(
+                    self.pos.checked_sub(2).and_then(|index| self.tokens.get(index)),
+                    Some((Token::Identifier("vec"), _))
+                ) =>
+            {
+                Some("Hew has no `vec!`; a list literal is `[1, 2, 3]`, as in `let v: Vec<i64> = [1, 2, 3];`")
+            }
             (Some(Token::RightParen), Token::Colon) => {
                 Some("a function's return type follows `->`, as in `fn f(x: i64) -> i64`")
             }

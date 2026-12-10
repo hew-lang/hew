@@ -126,13 +126,15 @@ impl Checker {
 
     /// Project the runtime binding of the already-selected method.
     fn record_bound_runtime_method(&mut self, signature: &FnSig, span: &Span) -> bool {
-        let Some(binding) = signature
-            .impl_method
-            .as_ref()
-            .and_then(|method| self.extern_table.runtime_family(method.declaration))
-        else {
+        let Some((declaration, binding)) = signature.impl_method.as_ref().and_then(|method| {
+            self.extern_table
+                .runtime_family(method.declaration)
+                .map(|binding| (method.declaration, binding))
+        }) else {
             return false;
         };
+        // The call reaches the method through its module's import.
+        self.note_impl_import_use(declaration);
         if let Ok(family) = binding {
             if matches!(
                 family,

@@ -33,11 +33,10 @@ fn rendered_check(relative: &Path) -> String {
         relative.display(),
         String::from_utf8_lossy(&output.stderr)
     );
-    // Some diagnostics name the file by its absolute path; the snapshot
-    // keeps the path as written, with `/` separators on every host.
+    // Diagnostics name the file as it was written on the command line; the
+    // snapshot spells it with `/` separators on every host.
     let written = relative.display().to_string();
     strip_ansi(&String::from_utf8_lossy(&output.stderr))
-        .replace(&repo_root().join(relative).display().to_string(), &written)
         .replace(&written, &written.replace('\\', "/"))
 }
 
@@ -83,4 +82,20 @@ fn newcomer_diagnostics_match_their_snapshots() {
         "diagnostic snapshots differ (rerun with HEW_BLESS_DIAGNOSTICS=1 to accept):\n\n{}",
         mismatches.join("\n")
     );
+}
+
+/// A method the runtime implements is still reached through its module's
+/// import: `peer.receive_service<A>()` is the only use of `import std.net`
+/// here, and the import must not be reported as unused.
+#[test]
+fn runtime_bound_method_call_uses_its_import() {
+    let output = Command::new(hew_binary())
+        .args(["check", "examples/distributed/kv_client.hew"])
+        .env("NO_COLOR", "1")
+        .current_dir(repo_root())
+        .output()
+        .expect("hew check must run");
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "{stderr}");
+    assert!(!stderr.contains("unused import"), "{stderr}");
 }

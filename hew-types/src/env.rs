@@ -337,6 +337,10 @@ impl BindingDeclaration {
 
 /// A binding in the type environment.
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is an independent fact the checker records about one binding"
+)]
 pub struct Binding {
     /// Stable checker-local identity for this lexical binding.
     pub id: TypeBindingId,
@@ -347,6 +351,9 @@ pub struct Binding {
     pub is_mutable: bool,
     /// Whether this parameter declaration transfers ownership to the callee.
     pub parameter_ownership: ParameterOwnership,
+    /// The parameter consumes without a written `consume`: a receive
+    /// handler owns its message, so the source spells mutability `var`.
+    pub consume_implied: bool,
     /// Parameter places definitely replaced by private values on this path.
     /// An empty path denotes replacement of the whole parameter binding.
     pub parameter_replacements: Vec<PlacePath>,
@@ -1318,6 +1325,7 @@ impl TypeEnv {
                 ty,
                 is_mutable,
                 parameter_ownership: ParameterOwnership::Borrow,
+                consume_implied: false,
                 parameter_replacements: Vec::new(),
                 borrowed_value: false,
                 is_moved: false,
@@ -1447,6 +1455,7 @@ impl TypeEnv {
                 ty,
                 is_mutable,
                 parameter_ownership: ParameterOwnership::Borrow,
+                consume_implied: false,
                 parameter_replacements: Vec::new(),
                 borrowed_value: false,
                 is_moved: false,
@@ -1493,6 +1502,19 @@ impl TypeEnv {
             span,
             BindingOrigin::Parameter,
         );
+    }
+
+    /// Record that a parameter consumes because its handler owns the
+    /// message, not because the source wrote `consume`.
+    pub fn set_parameter_consume_implied(&mut self, name: hew_parser::ast::Ident) {
+        if let Some(binding) = self
+            .scopes
+            .last_mut()
+            .and_then(|scope| scope.get_mut(&name))
+        {
+            binding.parameter_ownership = ParameterOwnership::Consume;
+            binding.consume_implied = true;
+        }
     }
 
     /// Preserve declared parameter ownership independently of local mutability.
@@ -1542,6 +1564,7 @@ impl TypeEnv {
                 ty,
                 is_mutable,
                 parameter_ownership: ParameterOwnership::Borrow,
+                consume_implied: false,
                 parameter_replacements: Vec::new(),
                 borrowed_value: false,
                 is_moved: false,

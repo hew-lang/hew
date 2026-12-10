@@ -3069,7 +3069,11 @@ impl Checker {
             // The receiving handler owns the delivered message. Its fields
             // may move out of an aggregate parameter just as they may from a
             // local owner; ordinary function parameters retain borrow semantics.
-            self.env.set_parameter_consume(p.name, true);
+            if p.is_consume {
+                self.env.set_parameter_consume(p.name, true);
+            } else {
+                self.env.set_parameter_consume_implied(p.name);
+            }
         }
 
         let declared_ret = if let Some(sig) = declaration.and_then(|id| self.fn_sigs.get(&id)) {

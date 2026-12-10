@@ -217,7 +217,7 @@ fn bare_variant_expression_is_rejected() {
         "a bare variant expression must not compile:\n{rendered}"
     );
     assert!(
-        rendered.contains("error: E_BARE_VARIANT_EXPR: bare variant `Absent`"),
+        rendered.contains("error[E_BARE_VARIANT_EXPR]: bare variant `Absent`"),
         "the refusal must keep the E_BARE_VARIANT_EXPR code:\n{rendered}"
     );
     assert!(
@@ -259,7 +259,7 @@ fn bare_variant_pattern_is_rejected() {
     let (ok, rendered) = check(dir.path(), "pattern.hew", BARE_PATTERN);
     assert!(!ok, "a bare variant pattern must not compile:\n{rendered}");
     assert!(
-        rendered.contains("error: E_BARE_VARIANT_PATTERN: bare variant pattern `Present`"),
+        rendered.contains("error[E_BARE_VARIANT_PATTERN]: bare variant pattern `Present`"),
         "the refusal must keep the E_BARE_VARIANT_PATTERN code:\n{rendered}"
     );
     assert!(
@@ -337,7 +337,7 @@ fn prelude_impl_diagnostics_name_the_selected_std_file() {
         .unwrap_or(shown);
     assert!(
         stderr.contains(&format!(
-            "{shown}:{line}:{column}: error: E_BARE_VARIANT_EXPR"
+            "{shown}:{line}:{column}: error[E_BARE_VARIANT_EXPR]"
         )),
         "the refusal must name the std file it came from:\n{stderr}"
     );
@@ -385,7 +385,7 @@ fn main() {
         assert!(rendered.contains(fix), "missing `{fix}`:\n{rendered}");
     }
     assert_eq!(
-        rendered.matches("error: E_BARE_VARIANT_EXPR").count(),
+        rendered.matches("error[E_BARE_VARIANT_EXPR]").count(),
         2,
         "the bare `Shut` and `Ajar` inside the machine are not refused:\n{rendered}"
     );
@@ -410,7 +410,7 @@ fn bare_builtin_variants_are_rejected_in_every_expression_position() {
         assert!(rendered.contains(fix), "missing `{fix}`:\n{rendered}");
     }
     assert_eq!(
-        rendered.matches("error: E_BARE_VARIANT_EXPR").count(),
+        rendered.matches("error[E_BARE_VARIANT_EXPR]").count(),
         7,
         "only the seven bare sites may be refused:\n{rendered}"
     );

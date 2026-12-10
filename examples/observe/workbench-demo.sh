@@ -3,7 +3,7 @@
 
 set -euo pipefail
 
-repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 workload="${repo_root}/examples/observe/recovery_workbench.hew"
 mode="${1:-run}"
 listen_addr="${HEW_OBSERVE_DEMO_ADDR:-127.0.0.1:6067}"
@@ -18,7 +18,7 @@ trace_after=""
 
 usage() {
     cat <<'USAGE'
-Usage: scripts/observe-workbench-demo.sh [run|snapshot|record-tui|replay]
+Usage: examples/observe/workbench-demo.sh [run|snapshot|record-tui|replay]
 
   run         Run the real Hew workload with hot profiling on 127.0.0.1:6067.
   snapshot    Run it and save one-second API snapshots plus program output.

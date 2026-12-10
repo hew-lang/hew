@@ -20,60 +20,16 @@
 # so there are no redundant copies and incremental builds just work.
 #
 # Usage:
-#   make              — build the native compiler and standard library
-#   make assemble     — also build debug tools, native cross archives and WASI
-#   make release      — build everything (release, optimized)
-#   make pre-release  — release + validate on all platforms before tagging
-#   make build-docs-reference — generate the versioned language/API reference
-#   make hew          — release-lib compiler + archive, staged at build/bin/hew
-#                       (build/bin/hew.exe on Windows)
-#   make hew-debug    — debug compiler + archive, staged at build/bin/hew-debug
-#   make hew-native   — compiler driver + native libhew archive for `hew build`
-#   make observe-functional-test — HTTP-backed functional observe harness
-#   make mqtt-broker-e2e       — real MQTT broker publish/delivery oracle
-#   make libhew-link-race-test   — real multi-process libhew.a bootstrap-race proof
-#   make runtime      — just libhew_runtime.a
-#   make stdlib       — all stdlib packages + combine into libhew.a
-#   make wasm-runtime — WASM runtime + wire JSON/YAML/TOML archives
-#   make stage-release-package — assemble a validated distributable tree
-#   make dev-dist    — package the current development build as a portable .tgz
-#   make wasm         — build hew-wasm (browser WASM via wasm-pack)
-#   make baselines                 — regenerate deterministic generated metadata
-#   make baselines-check           — verify deterministic generated metadata
-#   make wasm-capability-check     — verify manifest-owned generated outputs
-#   make playground-manifest-check — verify examples/playground/manifest.json freshness
-#   make sandbox-fixtures-check    — verify sandbox VM fixture sources compile
-#   make sandbox-fixtures-record   — regenerate fixture bytecode and golden traces
-#   make sandbox-vm-deps           — install hew-sandbox-vm npm deps (hash-stamped, idempotent)
-#   make sandbox-parity            — native hew run ↔ sandbox VM parity harness
-#   make playground-check          — browser analysis/execution tests + build hew-wasm
-#   make playground-wasi-check     — focused curated manifest WASI runtime preflight
-#   make release-checks            — validate release dependencies, notices and installer
-#   make licenses-check            — verify THIRD-PARTY-LICENSES is current
-#   make preflight                 — run every unconditional Linux gate, fail-fast
-#   make wasm-dist    — build + copy WASM to hew.sh and hew.run
-#   make test         — Rust workspace tests with the exact known-failure ratchet
-#   make test-strict  — Rust workspace tests; require every test to pass
-#   make macos-leak-oracle — ratcheted local leaks(1) + poisoned-allocator corpus
-#   make test-leak-oracle-selftest — fail-closed leak runner/harness counterfactuals
-#   make test-cabi         — C-ABI crate tests (narrow; excluded from the workspace run)
-#   make test-compiler-pipeline — compiler ladder + CLI pipeline tests (narrow)
-#   make test-package-install — hew install -> Hew import consumer proof
-#   make test-runtime-unit — hew-runtime tests without heavy QUIC/TLS/profiler stack (~3× faster)
-#   make asan         — run the nightly rust-runtime ASan test command locally
-#   make tsan         — run the nightly rust-runtime TSan test command locally
-#   make miri         — run the curated rust-runtime Miri allowlist locally
-#   make lint         — Rust lint, source contracts and Hew formatting
-#   make structural-lint — pinned ast-grep scan + compiler authority ratchets
-#   make hew-fmt-check — check that std/ and examples/ .hew files are formatted (part of lint)
-#   make hew-fmt-fidelity — prove every .hew file reprints faithfully through hew fmt (part of lint)
-#   make fuzz-corpus    — regenerate ignored cargo-fuzz corpora from current fixtures/examples
-#   make fuzz-parity    — native/WASI/sandbox-VM differential over generated programs
-#   make clean        — remove generated build and test artifacts
+#   make          — build the native compiler and standard library
+#   make help     — list every documented target, grouped by purpose
+#   make preflight — run the unconditional local branch gates before a PR
+#
+# Each documented target carries a `## Section: purpose` annotation on its rule
+# line; scripts/make-help.py renders them and refuses a malformed annotation.
 # ============================================================================
 
-.PHONY: all build bootstrap install-hooks help shell-script-lint test-install-version-resolution actionlint hew hew-debug hew-native shared-host-debug observe-functional-test observe-protocol-generate observe-protocol-check mqtt-broker-e2e libhew-link-race-test runtime stdlib wasm-runtime wasm wasm-capability wasm-capability-check playground-manifest playground-manifest-check sandbox-fixtures sandbox-fixtures-check sandbox-fixtures-record sandbox-vm-deps sandbox-vm-test sandbox-parity playground-check playground-wasi-check preflight ci-preflight ci-local-linux wasm-dist release licenses licenses-check dependency-policy release-checks baselines baselines-check
-.PHONY: test test-strict ratchet-accounting ratchet-accounting-nextest test-ratchet-accounting-runner macos-leak-oracle test-leak-oracle-selftest test-cabi test-compiler-pipeline test-pkg-import test-package-install test-runtime-unit test-hew-ratchet test-o2-differential o2-differential-selftest test-release-lib-link asan tsan miri lint lint-rust structural-lint structural-lint-bootstrap structural-lint-bootstrap-install test-ast-grep-contract stdlib-errno-gate hew-fmt-check hew-fmt-fidelity test-migrate-corpus test-build-harness core-acceptance
+.PHONY: all build bootstrap install-hooks help shell-script-lint test-install-version-resolution actionlint hew hew-debug hew-native shared-host-debug observe-functional-test observe-protocol-generate observe-protocol-check mqtt-broker-e2e libhew-link-race-test runtime stdlib wasm-runtime wasm wasm-capability wasm-capability-check playground-manifest playground-manifest-check sandbox-fixtures sandbox-fixtures-check sandbox-fixtures-record sandbox-vm-deps sandbox-vm-test sandbox-parity playground-check playground-wasi-check preflight ci-local-linux release licenses licenses-check dependency-policy release-checks baselines baselines-check
+.PHONY: test test-strict ratchet-accounting ratchet-accounting-nextest test-ratchet-accounting-runner macos-leak-oracle test-leak-oracle-selftest test-cabi test-compiler-pipeline test-pkg-import test-package-install test-runtime-unit test-hew-ratchet test-o2-differential o2-differential-selftest test-release-lib-link asan tsan miri lint lint-rust structural-lint structural-lint-bootstrap-install test-ast-grep-contract stdlib-errno-gate hew-fmt-check hew-fmt-fidelity test-migrate-corpus test-build-harness core-acceptance
 .PHONY: test-packaged-sdk
 .PHONY: stdlib-user-build-clean
 .PHONY: clean install uninstall test-cabi-surface cabi-surface cabi-surface-check
@@ -88,12 +44,12 @@
 .PHONY: prove prove-runtime prove-runtime-checks prove-ready-gate prove-request-deadline prove-runtime-protocols prove-evidence prove-llvm-frames proof-status
 .PHONY: prove-pipeline prove-periodic prove-reactor prove-one-shot prove-machines prove-machine-codegen check-vector-widths
 
-check-vector-widths: ## Execute actual vector runtime and compiled Hew on native and wasm32
+check-vector-widths: ## Prove: execute actual vector runtime and compiled Hew on native and wasm32
 	@python3 proofs/runtime_protocols/check_vector_widths.py
 
-prove: prove-runtime prove-llvm-frames prove-machines ## Verify runtime, emitted LLVM cleanup and machine selection
+prove: prove-runtime prove-llvm-frames prove-machines ## Prove: verify runtime, emitted LLVM cleanup and machine selection
 
-prove-runtime: ## Verify runtime rules and record evidence for this source tree
+prove-runtime: ## Prove: verify runtime rules and record evidence for this source tree
 	@python3 proofs/coverage.py --run runtime
 
 prove-runtime-checks: prove-ready-gate prove-request-deadline prove-runtime-protocols prove-evidence
@@ -101,14 +57,14 @@ prove-runtime-checks: prove-ready-gate prove-request-deadline prove-runtime-prot
 prove-evidence:
 	@python3 proofs/check_evidence.py
 
-prove-llvm-frames: ## Kernel-check frame cleanup in current O0/O2 LLVM output
+prove-llvm-frames: ## Prove: kernel-check frame cleanup in current O0/O2 LLVM output
 	@python3 proofs/coverage.py --run llvm
 
-proof-status: ## Explain rules, confidence, current evidence and remaining gaps
+proof-status: ## Prove: explain rules, confidence, current evidence and remaining gaps
 	@python3 proofs/coverage.py
 
 # Every check of a proof target runs; its recipe fails once they have.
-prove-ready-gate: ## Verify scheduled-work rules, implementation, races, and regression witnesses
+prove-ready-gate: ## Prove: verify scheduled-work rules, implementation, races, and regression witnesses
 	@status=0; \
 	python3 proofs/ready_gate/generate.py || status=1; \
 	kani proofs/ready_gate/check.rs --output-format terse -Z concrete-playback --concrete-playback print || status=1; \
@@ -116,43 +72,43 @@ prove-ready-gate: ## Verify scheduled-work rules, implementation, races, and reg
 	python3 proofs/ready_gate/check_mutations.py || status=1; \
 	exit $$status
 
-prove-request-deadline: ## Verify full-width deadline composition, arithmetic, and expiry
+prove-request-deadline: ## Prove: verify full-width deadline composition, arithmetic, and expiry
 	@status=0; \
 	kani proofs/request_deadline/check.rs --output-format terse -Z concrete-playback --concrete-playback print || status=1; \
 	python3 proofs/request_deadline/check_mutations.py || status=1; \
 	exit $$status
 
-prove-pipeline: hew-native wasm-runtime ## Check compiled timer, mailbox, restart and cleanup histories
+prove-pipeline: hew-native wasm-runtime ## Prove: check compiled timer, mailbox, restart and cleanup histories
 	@status=0; \
 	python3 proofs/runtime_protocols/run.py pipeline || status=1; \
 	cargo run --manifest-path proofs/runtime_protocols/Cargo.toml --locked --features pipeline --bin pipeline -- "$(abspath $(DEBUG_HEW))" || status=1; \
 	exit $$status
 
-prove-machines: ## Validate machine charts, dispatch, reaction progress and commit structure (Z3)
+prove-machines: ## Prove: validate machine charts, dispatch, reaction progress and commit structure (Z3)
 	HEW_MACHINE_MUTATIONS=1 HEW_MACHINE_PROOF_DIR="$(CURDIR)/proofs/target/machines" cargo run --locked -p hew-types --example verify_machines --features verify-machines
 
-prove-machine-codegen: hew-native wasm-runtime ## Compare actual machine outcomes across native/WASI and O0/O2
+prove-machine-codegen: hew-native wasm-runtime ## Prove: compare actual machine outcomes across native/WASI and O0/O2
 	HEW_MACHINE_PROOF_DIR="$(CURDIR)/proofs/target/machines" cargo run --locked -p hew-types --example verify_machines --features verify-machines -- --compiler "$(abspath $(DEBUG_HEW))"
 
-prove-one-shot: ## Verify production one-shot custody, consuming dispatch and terminal states
+prove-one-shot: ## Prove: verify production one-shot custody, consuming dispatch and terminal states
 	@status=0; \
 	python3 proofs/runtime_protocols/run.py one_shot || status=1; \
 	python3 proofs/runtime_protocols/check_mutations.py --feature one_shot || status=1; \
 	exit $$status
 
-prove-periodic: ## Check production periodic timer publication, cancellation and cadence
+prove-periodic: ## Prove: check production periodic timer publication, cancellation and cadence
 	@status=0; \
 	python3 proofs/runtime_protocols/run.py periodic || status=1; \
 	python3 proofs/runtime_protocols/check_mutations.py --feature periodic_loom || status=1; \
 	exit $$status
 
-prove-reactor: ## Check production reactor parking, virtual-time behavior, and defect witnesses
+prove-reactor: ## Prove: check production reactor parking, virtual-time behavior, and defect witnesses
 	@status=0; \
 	python3 proofs/runtime_protocols/run.py reactor || status=1; \
 	python3 proofs/runtime_protocols/check_mutations.py --feature reactor_loom || status=1; \
 	exit $$status
 
-prove-runtime-protocols: ## Verify production runtime contracts and bounded concurrent models
+prove-runtime-protocols: ## Prove: verify production runtime contracts and bounded concurrent models
 	@status=0; \
 	python3 proofs/runtime_protocols/run.py || status=1; \
 	python3 proofs/runtime_protocols/check_mutations.py || status=1; \
@@ -251,7 +207,7 @@ MAKEFILE_ROOT := $(abspath $(dir $(firstword $(MAKEFILE_LIST))))
 # input. Keep shared targets tied to the checkout selected by this invocation.
 # Only release/packaging goals track working-tree dirty state via git status so
 # ordinary dev builds avoid dirty/clean rebuild churn between cargo and make.
-HEW_BUILD_TRACK_DIRTY ?= $(if $(filter release release-cli release-host release-smoke-artifacts assemble-release dev-dist pre-release test-release-lib-link live-release-artifacts live-sdk-release stage-release-package install,$(MAKECMDGOALS)),1,0)
+HEW_BUILD_TRACK_DIRTY ?= $(if $(filter release release-host release-smoke-artifacts assemble-release dev-dist pre-release test-release-lib-link live-release-artifacts live-sdk-release stage-release-package install,$(MAKECMDGOALS)),1,0)
 include $(dir $(firstword $(MAKEFILE_LIST)))scripts/build-source-identity.mk
 
 # Cargo profile directory names.
@@ -558,9 +514,6 @@ hew-debug: hew-native ## Build: build and stage the debug compiler
 	@echo "compiler path: $(DEBUG_HEW)"
 	@test -f "$(DEBUG_HEW)"
 
-check-frontend: ## Develop: type-check the compiler and shared frontend consumers
-	cargo check -p hew-cli
-
 LSP_PROTOCOL_ARGS ?=
 test-lsp-protocol: ## Test: drive the language server over its stdio protocol
 	cargo test -p hew-cli --test lsp_protocol $(LSP_PROTOCOL_ARGS)
@@ -571,10 +524,8 @@ test-debugger: require-host-cargo-target ## Test: run live debugger fixtures wit
 	cargo build -p hew-runtime -p hew-lib -p hew-cli --profile debugger $(CARGO_TARGET_FLAG)
 	$(TEST_RUN_ENV) cargo nextest run --profile ci --cargo-profile debugger -p hew-cli --test dwarf_debugger_locals_e2e $(DEBUGGER_TEST_ARGS)
 
-.PHONY: hew-cli-debug xtask-debug xtask-tool
-hew-cli-debug: shared-host-debug
-	@:
 
+.PHONY: xtask-debug xtask-tool
 xtask-debug:
 	cargo build -p xtask $(CARGO_TARGET_FLAG)
 
@@ -602,10 +553,6 @@ test-live-host: live-host ## Test: execute persistent submissions through the na
 
 test-live-authoring: hew-native live-host ## Test: exercise persistent source authoring and recovery
 	$(TEST_RUN_ENV) cargo nextest run --profile ci -p hew-cli --test live
-
-.PHONY: test-eval-lines
-test-eval-lines: hew-native ## Test: compile-once streaming line evaluation and diagnostics
-	$(TEST_RUN_ENV) cargo nextest run --profile ci -p hew-cli --test eval_lines
 
 test-live-places: hew-native live-host ## Test: preserve compiler-owned slots across native submissions
 	$(TEST_RUN_ENV) cargo nextest run --profile ci -p hew-codegen-rs -p hew-compile --lib -E 'test(native_session_places) | test(live_retained_type)'
@@ -705,16 +652,16 @@ test-live-code-ownership: hew-native ## Test: retain native code through typed o
 # Human-facing compiler alias. The shared host transaction is also the
 # inventory builder for the CLI, libhew and runtime archives, preventing Cargo
 # feature-set churn between separate package invocations.
-hew-native: shared-host-debug
+hew-native: shared-host-debug ## Build: compiler driver and native libhew archive for `hew build`
 	@:
 
-observe-functional-test: hew-native
+observe-functional-test: hew-native ## Test: HTTP-backed functional Observe harness
 	$(TEST_RUN_ENV) cargo test -p hew-observe --test functional -- --ignored --nocapture
 
 # Opt-in real-client proof for the advertised pure-Hew MQTT broker. Mosquitto
 # clients are an explicit external prerequisite, so this is not folded into the
 # hermetic workspace test lane.
-mqtt-broker-e2e: hew-native
+mqtt-broker-e2e: hew-native ## Test: real MQTT broker publish and delivery oracle
 	HEW_BIN="$(DEBUG_DIR)/hew" scripts/mqtt-broker-e2e.sh
 
 # Real multi-process proof that test-run calls to
@@ -725,11 +672,11 @@ mqtt-broker-e2e: hew-native
 # hew-testutil/tests/libhew_link_race.rs) because it repeatedly shells real
 # cargo/hew subprocesses; run explicitly here instead, same convention as
 # observe-functional-test above.
-libhew-link-race-test: hew-native
+libhew-link-race-test: hew-native ## Test: multi-process libhew.a bootstrap-race proof
 	$(TEST_RUN_ENV) cargo test -p hew-testutil --test libhew_link_race -- --ignored --nocapture --test-threads=1
 
 # Build the runtime static library (debug)
-runtime:
+runtime: ## Build: just libhew_runtime.a
 	cargo build -p hew-runtime $(CARGO_TARGET_FLAG)
 
 # Build libhew.a — the combined runtime + stdlib static library.
@@ -856,7 +803,7 @@ dev-dist: assemble-release ## Release: package the current development build as 
 	tar -C "$$stage_root" -czf "$$archive" "$$package"; \
 	printf 'Created %s\nInstall with: sudo mkdir -p /opt/hew && sudo tar -xzf %s -C /opt/hew --strip-components=1\n' "$$archive" "$$archive"
 
-wasm-runtime: wasm-runtime-debug
+wasm-runtime: wasm-runtime-debug ## Build: WASM runtime and wire JSON/YAML/TOML archives
 
 # Build the hew-wasm browser compiler package (requires wasm-pack).
 # no-install uses an existing wasm-bindgen CLI in managed build environments.
@@ -874,7 +821,7 @@ wasm-capability:
 	cargo run -p hew-capability-gen
 
 # Verify the generated checker, playground, and matrix consumers are current.
-wasm-capability-check:
+wasm-capability-check: ## Check: verify manifest-owned generated outputs
 	cargo run -p hew-capability-gen -- --check
 
 # Regenerate the curated playground manifest consumed by downstream browser tooling.
@@ -882,7 +829,7 @@ playground-manifest: wasm-capability
 	$(PYTHON) scripts/gen-playground-manifest.py
 
 # Verify the checked-in playground manifest is current.
-playground-manifest-check: wasm-capability-check
+playground-manifest-check: wasm-capability-check ## Check: verify examples/playground/manifest.json is current
 	$(PYTHON) scripts/gen-playground-manifest.py --check
 
 .PHONY: syntax-data syntax-data-check editor-syntax diagnostics-docs diagnostics-docs-check
@@ -908,13 +855,13 @@ editor-syntax: syntax-data
 sandbox-fixtures: $(XTASK_PREREQ)
 	$(XTASK) sandbox-fixtures
 
-sandbox-fixtures-check: $(XTASK_PREREQ)
+sandbox-fixtures-check: $(XTASK_PREREQ) ## Check: verify sandbox VM fixture sources compile
 	$(XTASK) sandbox-fixtures --check
 
 # Regenerate fixture bytecode and its golden trace by running the VM. Goldens
 # are never hand-edited; a review reads the trace family sequence and the final
 # state. The recorder runs bridged calls with the browser WebAssembly package.
-sandbox-fixtures-record: sandbox-vm-deps $(XTASK_PREREQ) $(if $(strip $(HEW_WASM_MODULE)),,wasm)
+sandbox-fixtures-record: sandbox-vm-deps $(XTASK_PREREQ) $(if $(strip $(HEW_WASM_MODULE)),,wasm) ## Generate: regenerate sandbox fixture bytecode and golden traces
 	npm --prefix hew-sandbox-vm run build
 	$(XTASK) sandbox-fixtures --record
 
@@ -932,7 +879,7 @@ licenses:
 	mv "$$notice" THIRD-PARTY-LICENSES
 
 # Verify the notices for the exact locked dependency graph before publishing.
-licenses-check:
+licenses-check: ## Check: verify THIRD-PARTY-LICENSES is current
 	scripts/check-licenses-fresh.sh
 
 release-checks: dependency-policy licenses-check test-install-version-resolution test-install-archive ## Release: validate dependency policy, notices and installer
@@ -942,7 +889,7 @@ release-checks: dependency-policy licenses-check test-install-version-resolution
 # Deterministic generated repository artifacts. Behavioral ratchets remain
 # owned by their named test targets; they are intentionally not re-recorded by
 # a generic command from observed compiler output.
-baselines: node-protocol editor-syntax diagnostics-docs sandbox-bytecode wasm-capability playground-manifest licenses cabi-surface
+baselines: node-protocol editor-syntax diagnostics-docs sandbox-bytecode wasm-capability playground-manifest licenses cabi-surface ## Generate: regenerate all deterministic generated metadata
 
 baselines-check: version-locks-check llvm-version-check node-protocol-check syntax-data-check diagnostics-docs-check sandbox-bytecode-check wasm-capability-check playground-manifest-check sandbox-fixtures-check licenses-check cabi-surface-check ## Check: verify deterministic generated artifacts are current
 
@@ -963,7 +910,7 @@ LINT_GATES += llvm-version-check
 # Install hew-sandbox-vm's npm dependencies, skipping the install when
 # node_modules already matches package-lock.json (hash-stamped). Split out
 # from sandbox-parity as its own reusable prerequisite.
-sandbox-vm-deps:
+sandbox-vm-deps: ## Build: install hew-sandbox-vm npm dependencies (hash-stamped)
 	@set -e; \
 	lock_hash=$$($(PYTHON) -c 'import hashlib, pathlib; print(hashlib.sha256(pathlib.Path("hew-sandbox-vm/package-lock.json").read_bytes()).hexdigest())'); \
 	stamp=hew-sandbox-vm/node_modules/.package-lock.sha256; \
@@ -995,7 +942,7 @@ PLAYGROUND_CHECK_TESTS := \
 SANDBOX_PARITY_SKIP_PLAYGROUND ?= 0
 SANDBOX_PARITY_ARGS ?= $(if $(filter 1,$(SANDBOX_PARITY_SKIP_PLAYGROUND)),$(addprefix --test ,$(filter-out $(PLAYGROUND_CHECK_TESTS),$(basename $(notdir $(wildcard hew-wasm/tests/*.rs))))),)
 SANDBOX_PARITY_RUNNER ?= cargo test -p hew-wasm
-sandbox-parity: hew-native sandbox-vm-deps $(if $(strip $(HEW_WASM_MODULE)),,wasm)
+sandbox-parity: hew-native sandbox-vm-deps $(if $(strip $(HEW_WASM_MODULE)),,wasm) ## Test: native `hew run` against sandbox VM parity harness
 	npm --prefix hew-sandbox-vm run build
 	$(TEST_RUN_ENV) $(SANDBOX_PARITY_RUNNER) $(SANDBOX_PARITY_ARGS)
 ifeq ($(strip $(SANDBOX_PARITY_SKIP_PLAYGROUND)),1)
@@ -1011,7 +958,7 @@ playground-check: playground-manifest-check sandbox-vm-deps ## Build: test and b
 	node --test hew-wasm/tests/project_wasm.mjs
 
 # Focused curated playground WASI runtime preflight.
-playground-wasi-check: wasm-runtime hew-native
+playground-wasi-check: wasm-runtime hew-native ## Test: curated playground manifest under the WASI runtime
 	$(TEST_RUN_ENV) cargo test -p hew-cli --test wasi_run_e2e checked_tasks_select_and_scope_cleanup_run_under_wasi -- --exact
 	$(TEST_RUN_ENV) cargo test -p hew-cli --test wasi_run_e2e actor_periodic_timer_reaches_quiescence_on_native_and_wasi -- --exact
 	$(TEST_RUN_ENV) cargo test -p hew-cli --test wasi_run_e2e curated_playground_examples_run_under_wasi -- --exact
@@ -1029,10 +976,6 @@ wasi-actor-lifecycle-check: wasm-runtime hew-native ## Test: native and WASI act
 # actionlint cannot rescue a workflow that is too malformed to start.
 .NOTPARALLEL: preflight
 preflight: actionlint lint test-tooling ci-shard-1 ci-shard-2 ci-shard-3 ## Develop: run unconditional local branch gates
-	@:
-
-# Compatibility alias for automation that used the older name.
-ci-preflight: preflight
 	@:
 
 .PHONY: ci-shard-1 ci-shard-2 ci-shard-3 test-tooling lint-rust lint-source
@@ -1071,17 +1014,17 @@ ci-shard-3: mqtt-broker-e2e sandbox-vm-test sandbox-parity \
 # HEW_CI_LLVM_PREFIX for byte-faithful parity against CI's upstream LLVM tarball.
 STEP ?= all
 
-ci-local-linux:
+ci-local-linux: ## Develop: run the Linux CI job on a native Linux host over ssh (CI_LINUX_HOST=...)
 	@test -n "$(CI_LINUX_HOST)" || { echo "error: set CI_LINUX_HOST=<user@host> (a native x86_64 Linux box)"; exit 2; }
 	STEP="$(STEP)" CI_LINUX_HOST="$(CI_LINUX_HOST)" scripts/ci-local-linux.sh
 
-fuzz-corpus:
+fuzz-corpus: ## Develop: regenerate ignored cargo-fuzz corpora from fixtures and examples
 	scripts/fuzz/hydrate-corpus.sh
 
 # Explicit replay of raw libFuzzer inputs. Stable regression programs run in
 # core-acceptance; arbitrary fuzz inputs use bounded process isolation here.
 FUZZ_CORPUS_DIR ?= hew-parser/fuzz/corpus
-fuzz-oracle: hew-native
+fuzz-oracle: hew-native ## Develop: run the fuzz corpus through the compiler oracle
 	$(PYTHON) scripts/fuzz/run-oracle.py --hew "$(DEBUG_HEW)" --corpus "$(FUZZ_CORPUS_DIR)" --timeout 30
 
 fuzz-oracle-selftest:
@@ -1096,7 +1039,7 @@ FUZZ_PARITY_SEEDS ?= 0..1000
 FUZZ_PARITY_SOURCE ?= --seeds $(FUZZ_PARITY_SEEDS)
 FUZZ_PARITY_ENGINES ?= native-O0,native-O2,wasi,vm
 FUZZ_PARITY_ARGS ?=
-fuzz-parity: hew-native sandbox-vm-deps $(if $(findstring wasi,$(FUZZ_PARITY_ENGINES)),wasm-runtime) $(if $(strip $(HEW_WASM_MODULE)),,wasm)
+fuzz-parity: hew-native sandbox-vm-deps $(if $(findstring wasi,$(FUZZ_PARITY_ENGINES)),wasm-runtime) $(if $(strip $(HEW_WASM_MODULE)),,wasm) ## Develop: native/WASI/sandbox-VM differential over generated programs
 	npm --prefix hew-sandbox-vm run build
 	cargo build -p hew-parity-gen --bin parity_gen
 	$(PYTHON) scripts/fuzz/run-parity.py --hew "$(DEBUG_HEW)" --generator "$(DEBUG_DIR)/parity_gen" \
@@ -1185,23 +1128,6 @@ install-hooks:
 	echo "Dispatcher status:"; \
 	printf '%b\n' "$$dispatcher_summary"
 
-# Downstream repo roots (sibling directories of hew/).
-# Derive from the common git directory (already computed above) rather than
-# $(CURDIR), which points to the worktree's own filesystem location and yields
-# the wrong parent when `make -C <worktree>` is invoked from an out-of-tree path.
-HEW_SH  ?= $(patsubst %/,%,$(dir $(COMMON_GIT_DIR)))/../hew.sh
-HEW_RUN ?= $(patsubst %/,%,$(dir $(COMMON_GIT_DIR)))/../hew.run
-
-# Build hew-wasm and distribute to downstream repos
-wasm-dist: wasm
-	@echo "==> Distributing hew-wasm to hew.sh"
-	cp $(CURDIR)/hew-wasm/pkg/hew_wasm.js      $(HEW_SH)/src/lib/wasm/hew_wasm.js
-	cp $(CURDIR)/hew-wasm/pkg/hew_wasm_bg.wasm $(HEW_SH)/public/wasm/hew_wasm_bg.wasm
-	@echo "==> Distributing hew-wasm to hew.run"
-	cp $(CURDIR)/hew-wasm/pkg/hew_wasm.js      $(HEW_RUN)/src/lib/wasm/hew_wasm.js
-	cp $(CURDIR)/hew-wasm/pkg/hew_wasm_bg.wasm $(HEW_RUN)/static/wasm/hew_wasm_bg.wasm
-	@echo "==> Done. Commit in hew.sh and hew.run."
-
 # Build the native debug artifacts requested by `make assemble` in one Cargo graph.
 # Individual targets remain separate for focused development builds, but running
 # their Cargo commands concurrently through `assemble` just serializes on the
@@ -1260,10 +1186,7 @@ assemble: require-host-cargo-target | hew assemble-host-debug libhew-cross-relea
 
 # Host release product. Other release gates and scripts consume this target
 # instead of repeating its Cargo package/profile selection.
-.PHONY: release-cli release-host release-smoke-artifacts
-release-cli: require-host-cargo-target
-	cargo build -p hew-cli --release $(CARGO_TARGET_FLAG)
-
+.PHONY: release-host release-smoke-artifacts
 release-host: require-host-cargo-target
 	cargo build -p hew-cli --release $(CARGO_TARGET_FLAG)
 	$(RELEASE_LIB_BUILD) "$(RELEASE_LIBHEW)" -- cargo build -p hew-lib --profile release-lib $(CARGO_TARGET_FLAG)
@@ -1439,7 +1362,7 @@ test-ratchet-accounting-runner: ## Test: accounting runner executes all families
 # binary, and the absence of ffi_link_e2e's real allocator slope probe. It runs
 # ignored tests too, so a newly ignored memory verdict cannot disappear behind
 # a green nextest summary.
-macos-leak-oracle: test-leak-oracle-selftest hew-native
+macos-leak-oracle: test-leak-oracle-selftest hew-native ## Test: ratcheted leaks(1) and poisoned-allocator corpus (macOS)
 	$(TEST_RUN_ENV) scripts/macos-leak-oracle.sh
 
 # Platform-independent teeth for the leak harness and the runner's inventory
@@ -1451,7 +1374,7 @@ test-leak-oracle-scripts: hew-native
 	scripts/tests/test_macos_leak_oracle_runner.sh
 	HEW_BIN="$(DEBUG_HEW)" scripts/tests/test_actor_leak_oracle_counterfactual.sh
 
-test-leak-oracle-selftest: hew-native test-leak-oracle-scripts
+test-leak-oracle-selftest: hew-native test-leak-oracle-scripts ## Test: fail-closed leak runner and harness counterfactuals
 	$(TEST_RUN_ENV) cargo nextest run --profile ci -p hew-cli --test leak_harness_fail_closed
 
 # The C-ABI crate, run on its own.
@@ -1463,7 +1386,7 @@ test-leak-oracle-selftest: hew-native test-leak-oracle-scripts
 # the crate afterwards, so the FFI ownership contract's own tests executed on
 # developer machines only. This target is that missing half; every job carrying
 # an `--exclude hew-cabi` runs it.
-test-cabi:
+test-cabi: ## Test: C-ABI crate tests (excluded from the workspace run)
 	$(TEST_RUN_ENV) cargo nextest run --profile ci-cabi -p hew-cabi
 
 # Build the combined runtime+stdlib static lib and the WASM runtime before
@@ -1475,13 +1398,7 @@ test-cabi:
 # (libhew_runtime.a for wasm32-wasip1) is needed by wasm32-wasi eval tests
 # even when they are expected to fail before codegen (the linker search runs
 # before the fast typecheck path reports its diagnostic).
-# Source/native publication policy uses the in-process loopback registry; it
-# does not need compiler/runtime or sandbox artefacts.
-.PHONY: test-package-publish
-test-package-publish:
-	$(TEST_RUN_ENV) cargo nextest run --profile ci --no-fail-fast -p hew-pkg --lib --test test_publish
-
-test-compiler-pipeline: test-artifacts
+test-compiler-pipeline: test-artifacts ## Test: lexer through CLI and package consumers
 	$(TEST_RUN_ENV) cargo nextest run --profile ci \
 		-p hew-lexer \
 		-p hew-parser \
@@ -1587,10 +1504,6 @@ test-native-prebuilt-sqlite: hew-native ## Test: install signed SQLite without C
 	@test -n "$(HEW_ECOSYSTEM_SOURCE)" || { echo "set HEW_ECOSYSTEM_SOURCE to the ecosystem checkout"; exit 2; }
 	HEW_BIN="$(DEBUG_DIR)/hew" HEW_ECOSYSTEM_SOURCE="$(HEW_ECOSYSTEM_SOURCE)" cargo test -p hew-pkg --test test_registry_wire_install native_prebuilt_sqlite_without_cargo -- --ignored --nocapture
 
-.PHONY: test-trim-paths
-test-trim-paths: hew-native ## Test: compare package paths and objects across checkout roots
-	$(TEST_RUN_ENV) HEW_BIN="$(DEBUG_HEW)" cargo test -p hew-cli --test native_manifest_e2e trimmed_package_paths_are_stable_across_roots -- --nocapture
-
 # Repeated-compile determinism over the LL-oracle corpus: the same input
 # compiled several times must produce the same exit status, the same
 # physical MIR dump, and byte-identical stderr.
@@ -1625,7 +1538,7 @@ bench-calibration-smoke: ## Test: execute the calibration workloads with checked
 	$(MAKE) -C examples/benchmarks/calibration smoke HEW="$(abspath $(HEW_BIN))" ARGS="$(BENCH_CALIBRATION_ARGS)"
 
 test-bench-calibration: ## Test: reject invalid calibration measurements and failed commands
-	$(MAKE) -C examples/benchmarks/calibration check
+	$(MAKE) -C examples/benchmarks/calibration check PYTHON="$(PYTHON)"
 
 # Fast hew-runtime target: runs lib unit tests and all integration tests without the heavy
 # QUIC/TLS/profiler feature stack (quinn, rustls, rcgen, ring, hyper). Noise (snow) is
@@ -1634,7 +1547,7 @@ test-bench-calibration: ## Test: reject invalid calibration measurements and fai
 # Profiler allocator tests in transport.rs are skipped (they require feature = "profiler").
 # Run `cargo test -p hew-runtime` for the full suite including QUIC, TLS, and profiler paths.
 RUNTIME_TEST_ARGS ?=
-test-runtime-unit:
+test-runtime-unit: ## Test: hew-runtime tests without the QUIC/TLS/profiler stack
 	CARGO_TARGET_DIR="$(RUNTIME_UNIT_TARGET_DIR)" $(TEST_RUN_ENV) cargo nextest run --profile ci --no-fail-fast -p hew-runtime --no-default-features $(RUNTIME_TEST_ARGS)
 
 # Ratcheted wrappers for the Hew-language test suites.
@@ -1747,7 +1660,7 @@ ASAN_SYMBOLIZER ?= $(shell ls /usr/lib/llvm-*/bin/llvm-symbolizer 2>/dev/null | 
 ASAN_TEST_FILTER ?=
 ASAN_LSAN_OPTIONS ?= suppressions=lsan.supp
 ASAN_TEST_ARGS ?= --lib
-asan:
+asan: ## Test: the nightly Rust runtime ASan command
 	CARGO_TARGET_DIR=$(RUNTIME_ASAN_TARGET_DIR) \
 	RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes -Cunsafe-allow-abi-mismatch=sanitizer" \
 	ASAN_OPTIONS="detect_leaks=1:use_sigaltstack=0" \
@@ -1761,7 +1674,7 @@ asan:
 # TSAN_TEST_FILTER for libtest name filters.
 TSAN_TEST_ARGS ?= --lib
 TSAN_TEST_FILTER ?=
-tsan:
+tsan: ## Test: the nightly Rust runtime TSan command
 	@if [ "$(UNAME_SM)" = "Darwin arm64" ]; then \
 		echo "tsan: skipped on darwin-arm64 (not supported by this local target)"; \
 	else \
@@ -1798,7 +1711,7 @@ tsan:
 # The filters select module test names.
 MIRI_TOOLCHAIN ?= nightly
 MIRI_ALLOWLIST := send_ptr:: rc:: arc:: bytes:: vecdeque:: vec:: cont:: mailbox:: reply_channel:: await_cancel:: read_slot:: string:: hashmap:: blocking_pool:: link:: hashset:: iter:: random:: layout_intrinsics::
-miri:
+miri: ## Test: the curated Rust runtime Miri allowlist
 	CARGO_TARGET_DIR=$(RUNTIME_MIRI_TARGET_DIR) \
 	MIRIFLAGS="-Zmiri-disable-isolation" \
 	cargo +$(MIRI_TOOLCHAIN) miri test \
@@ -1831,11 +1744,9 @@ lint-rust: ## Check: check Rust formatting, run Clippy and compile the proof hos
 # install: the scan belongs to the structural-lint recipe
 # below, so provisioning a consumer never re-runs the lint gate.
 LINT_GATES += structural-lint
-.NOTPARALLEL: structural-lint structural-lint-bootstrap
+.NOTPARALLEL: structural-lint structural-lint-bootstrap-install
 structural-lint: structural-lint-bootstrap-install ## Check: run the pinned ast-grep rules
 	scripts/ast-grep-lint.sh
-
-structural-lint-bootstrap: structural-lint-bootstrap-install
 
 structural-lint-bootstrap-install:
 	scripts/ast-grep-lint.sh --bootstrap --install-only
@@ -1860,7 +1771,7 @@ test-commit-msg-lint: ## Test: verify commit-message style and public-hygiene li
 
 # These Hew-compiler-free behaviour tests have their own CI result. Source lint
 # still validates the real ABI/symbol inputs; these prove checker failures.
-test-tooling: test-build-harness test-build-version test-cabi-surface test-extern-string-abi test-architecture-contracts test-commit-msg-lint test-ast-grep-contract test-ast-grep-rules ## Test: verify build tooling and ABI checker behaviour
+test-tooling: test-build-harness test-build-version test-cabi-surface test-extern-string-abi test-architecture-contracts test-commit-msg-lint test-ast-grep-contract test-ast-grep-rules test-bench-calibration ## Test: verify build tooling and ABI checker behaviour
 
 # Focused behaviour tests for the Hew JUnit transaction, shell discovery,
 # and compiled-Hew report aggregation. None needs a built compiler.
@@ -1902,7 +1813,7 @@ hew-fmt-fidelity: ## Check: prove every .hew source reprints faithfully through 
 
 # Check that std/ and examples/ .hew sources are formatted.
 # Run `find std examples -type f -name "*.hew" -print0 | xargs -0 hew fmt` to fix.
-hew-fmt-check: hew-native hew-fmt-fidelity
+hew-fmt-check: hew-native hew-fmt-fidelity ## Check: std/ and examples/ .hew files are formatted
 	@echo "==> hew-fmt-check: checking std/ and examples/ .hew sources"
 	@total=$$(find std examples -type f -name "*.hew" | wc -l | tr -d ' '); \
 	bash scripts/lib/corpus-nonempty.sh hew-fmt-check-files "$$total" || exit 1; \
@@ -2163,7 +2074,7 @@ install: require-host-cargo-target ## Develop: install the release toolchain und
 	@echo "      export PATH=\"$(PREFIX)/bin:\$$PATH\""
 
 
-uninstall:
+uninstall: ## Release: remove a toolchain installed by `make install`
 	$(call require_absolute_install_root)
 	@install_root="$(DESTDIR)$(PREFIX)"; \
 	if [ -z "$$install_root" ]; then \
@@ -2209,10 +2120,3 @@ node-protocol: $(XTASK_PREREQ) ## Generate: checked internal node control bindin
 LINT_GATES += node-protocol-check
 node-protocol-check: $(XTASK_PREREQ) ## Check: internal node control bindings match checked Hew plans
 	$(XTASK) node-protocol --check
-
-# Timing experiments are opt-in: wall-clock performance is host dependent.
-.PHONY: profile-timers
-profile-timers: ## Measure: compare exact and millisecond timer policies on Linux
-	cargo run --release --locked --manifest-path tools/timer-profile/Cargo.toml -- kernel
-	cargo run --release --locked --manifest-path tools/timer-profile/Cargo.toml -- throughput
-	cargo run --release --locked --manifest-path tools/timer-profile/Cargo.toml -- latency

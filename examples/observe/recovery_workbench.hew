@@ -9,7 +9,7 @@
 //   HEW_PPROF=:6067 HEW_OBSERVE=hot \
 //     hew run --profile examples/observe/recovery_workbench.hew
 //
-// Or use scripts/observe-workbench-demo.sh, which also supports API snapshots
+// Or use examples/observe/workbench-demo.sh, which also supports API snapshots
 // and terminal recording. The sleeps deliberately leave each phase visible to
 // the profiler's one-second sampler. The full run takes about 17 seconds.
 

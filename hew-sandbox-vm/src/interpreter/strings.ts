@@ -10,6 +10,9 @@ interface StringStorage {
   scalarLength: number;
   offsets: number[] | null;
   owners: number;
+  /** A compiler literal: never counted, charged or written, like the
+   * native image constant whose owner count is immortal. */
+  immortal: boolean;
 }
 
 function scalarWidth(first: number): number {
@@ -40,6 +43,7 @@ function newStorage(bytes: Uint8Array, capacity = bytes.length): StringStorage {
     scalarLength: scalars,
     offsets: scalars === bytes.length ? null : [],
     owners: 1,
+    immortal: false,
   };
   if (storage.offsets) indexStorage(storage, 0, 0);
   return storage;
@@ -56,6 +60,14 @@ export class IndexedString {
 
   static fromText(text: string): IndexedString {
     return new IndexedString(newStorage(ENCODER.encode(text)));
+  }
+
+  /** A literal shares its storage with every evaluation; growth copies it. */
+  static literal(text: string): IndexedString {
+    const storage = newStorage(ENCODER.encode(text));
+    storage.immortal = true;
+    storage.owners = 2;
+    return new IndexedString(storage);
   }
 
   private live(): StringStorage {
@@ -78,7 +90,10 @@ export class IndexedString {
   /** The same UTF-8 backing retained by clones; indexing metadata is excluded. */
   managedStorage(): { identity: object; capacity: number } {
     const storage = this.live();
-    return { identity: storage, capacity: storage.bytes.length };
+    return {
+      identity: storage,
+      capacity: storage.immortal ? 0 : storage.bytes.length,
+    };
   }
 
   encoded(): Uint8Array {
@@ -88,13 +103,13 @@ export class IndexedString {
 
   clone(): IndexedString {
     const storage = this.live();
-    storage.owners++;
+    if (!storage.immortal) storage.owners++;
     return new IndexedString(storage);
   }
 
   release(): void {
     if (this.storage) {
-      this.storage.owners--;
+      if (!this.storage.immortal) this.storage.owners--;
       this.storage = null;
     }
   }
@@ -208,7 +223,7 @@ export class IndexedString {
     if (storage.owners !== 1 || capacity !== storage.bytes.length)
       this.prepareGrowth?.(capacity, storage.owners !== 1);
     if (storage.owners !== 1) {
-      storage.owners--;
+      if (!storage.immortal) storage.owners--;
       storage = newStorage(this.encoded(), capacity);
       this.storage = storage;
     } else if (capacity !== storage.bytes.length) {
@@ -232,4 +247,9 @@ export class IndexedString {
 
 export function stringValue(value: string): IndexedString {
   return IndexedString.fromText(value);
+}
+
+/** An empty literal is an ordinary empty string, as native null is. */
+export function literalValue(value: string): IndexedString {
+  return value ? IndexedString.literal(value) : IndexedString.fromText(value);
 }

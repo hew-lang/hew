@@ -760,7 +760,10 @@ unsafe fn prepare_string_append(
     // SAFETY: the checked caller retains its immutable input until reservation.
     let (capacity, unique) = unsafe { hew_cabi::string::string_append_plan(value, added) }
         .ok_or(hew_cabi::managed::HEAP_EXCEEDED)?;
-    let old = if value.is_null() {
+    // An immortal literal owns no heap storage, so the append charges only
+    // its fresh copy.
+    // SAFETY: the same original handle remains initialized.
+    let old = if value.is_null() || unsafe { hew_cabi::string::string_is_immortal(value) } {
         None
     } else {
         Some(ManagedStorage {
@@ -1020,7 +1023,8 @@ pub unsafe extern "C" fn hew_string_drop(s: *mut HewString) {
 /// `s` is an initialized owned string charged to the current incarnation.
 #[no_mangle]
 pub unsafe extern "C" fn hew_string_drop_managed(s: *mut HewString) {
-    if !s.is_null() {
+    // SAFETY: the caller transfers a live string; an immortal one is uncharged.
+    if !s.is_null() && !unsafe { hew_cabi::string::string_is_immortal(s) } {
         if let Some(owner) = crate::owned_value_budget::current_owner() {
             // SAFETY: the source owner retains this exact string backing.
             let bytes = unsafe { hew_cabi::string::string_payload_capacity(s) } as u64;

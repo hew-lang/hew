@@ -57,13 +57,13 @@ actor Full {
     }
 }
 
-// The reason literal adds its four payload bytes once, wherever it moves.
+// The reason adds its four payload bytes once, wherever it moves.
 #[max_heap(44)]
 actor Failing {
     var text: string;
 
     receive fn fail() {
-        let reason = "deep";
+        let reason = "de" + "ep";
         match outer(-1, reason) {
             .Ok(_) => println(-1),
             .Err(message) => match labelled(message) {
@@ -79,7 +79,7 @@ actor Short {
     var text: string;
 
     receive fn fail() {
-        let reason = "deep";
+        let reason = "de" + "ep";
         match outer(-1, reason) {
             .Ok(_) => println(-1),
             .Err(message) => println(message.len()),
@@ -88,7 +88,8 @@ actor Short {
 }
 
 fn main() -> i64 {
-    let payload = "0123456789abcdef0123456789abcdef";
+    // Concatenation builds heap strings; a literal would live in the image.
+    let payload = "0123456789abcdef" + "0123456789abcdef";
     let full = spawn Full { text: payload };
     println(full.succeed().expect("direct variants charge nothing"));
     match full.tree() {

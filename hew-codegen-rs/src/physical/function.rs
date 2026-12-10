@@ -1249,6 +1249,9 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 let bytes = self.module.string_literals.get(id).ok_or_else(|| {
                     CodegenError::FailClosed(format!("missing physical string literal {}", id.0))
                 })?;
+                if let Some(literal) = self.static_string(bytes)? {
+                    return self.store(dest, literal.into());
+                }
                 self.emit_literal(dest, bytes.as_bytes(), "hew_string_literal_new")
             }
             PhysicalConst::LiteralBytes(id) => {
@@ -1285,6 +1288,75 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             global.as_pointer_value(),
             self.ctx.i32_type().const_int(u64::from(len), false),
         ))
+    }
+
+    /// An immortal managed string holding `text`, laid out exactly as the
+    /// runtime allocates one, in read-only image memory. Its owner count is
+    /// `STRING_IMMORTAL_REFCOUNT`, so retain and release never write it,
+    /// append copies it, and budget accounting charges nothing for it.
+    ///
+    /// The empty string is the canonical null. None for an image that can be
+    /// unloaded while its values live on (a hew-live generation), where a
+    /// pointer into the image would dangle.
+    pub(super) fn static_string(&self, text: &str) -> CodegenResult<Option<PointerValue<'ctx>>> {
+        if text.is_empty() {
+            return Ok(Some(
+                self.ctx.ptr_type(AddressSpace::default()).const_null(),
+            ));
+        }
+        if self
+            .llvm
+            .get_global(hew_cabi::live::SYMBOL_CODE_OWNER)
+            .is_some()
+        {
+            return Ok(None);
+        }
+        let word = self.ctx.ptr_sized_int_type(self.target_data, None);
+        let word_bytes = self.target_data.get_abi_size(&word);
+        let header_ty = self.ctx.struct_type(
+            &[
+                word.into(),
+                word.into(),
+                word.into(),
+                self.ctx.i32_type().into(),
+            ],
+            false,
+        );
+        let byte_len = text.len() as u64;
+        let scalar_len = text.chars().count() as u64;
+        let header = header_ty.const_named_struct(&[
+            word.const_int(byte_len, false).into(),
+            word.const_int(byte_len, false).into(),
+            word.const_int(scalar_len, false).into(),
+            self.ctx
+                .i32_type()
+                .const_int(u64::from(hew_cabi::string::STRING_IMMORTAL_REFCOUNT), false)
+                .into(),
+        ]);
+        let bytes = self.ctx.const_string(text.as_bytes(), false);
+        let mut fields = vec![header.into(), bytes.into()];
+        if scalar_len != byte_len {
+            // A non-ASCII string keeps the byte offset of every 32nd scalar in
+            // a word table at the word-aligned end of its byte capacity.
+            const INDEX_STRIDE: usize = 32;
+            let mut table = vec![word.const_zero(); text.len().div_ceil(INDEX_STRIDE)];
+            for (scalar, (offset, _)) in text.char_indices().enumerate() {
+                if scalar % INDEX_STRIDE == 0 {
+                    table[scalar / INDEX_STRIDE] = word.const_int(offset as u64, false);
+                }
+            }
+            fields.push(word.const_array(&table).into());
+        }
+        let value = self.ctx.const_struct(&fields, false);
+        let global = self
+            .llvm
+            .add_global(value.get_type(), None, "physical.string");
+        global.set_linkage(Linkage::Private);
+        global.set_unnamed_addr(true);
+        global.set_initializer(&value);
+        global.set_constant(true);
+        global.set_alignment(u32::try_from(word_bytes).unwrap_or(8));
+        Ok(Some(global.as_pointer_value()))
     }
 
     fn emit_literal(&self, dest: StorageId, bytes: &[u8], symbol: &str) -> CodegenResult<()> {

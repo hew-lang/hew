@@ -38,6 +38,7 @@ import {
   vectorItems,
   vectorLength,
   vectorElement,
+  literalValue,
   stringValue,
   toJsonValue,
   type VmValue,
@@ -1858,7 +1859,7 @@ class ExecutorV1 {
         this.define(act, op.dst, { kind: "i64", value: BigInt(op.nanos) });
         return;
       case "const.str":
-        this.define(act, op.dst, stringValue(this.pkg.strings[op.str] ?? ""));
+        this.define(act, op.dst, literalValue(this.pkg.strings[op.str] ?? ""));
         return;
       case "const.bytes":
         this.define(act, op.dst, bytesValue(this.pkg.bytes[op.bytes] ?? []));
@@ -3287,7 +3288,7 @@ class ExecutorV1 {
     let value: VmValue;
     switch (op.op) {
       case "const.str":
-        value = stringValue(this.pkg.strings[op.str] ?? "");
+        value = literalValue(this.pkg.strings[op.str] ?? "");
         break;
       case "const.bytes":
         value = bytesValue(this.pkg.bytes[op.bytes] ?? []);

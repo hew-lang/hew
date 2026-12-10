@@ -72,8 +72,9 @@ actor SmallAppend {
 
 // Owned Vec<string> copies allocate exactly len slots and retain the strings.
 // The local outer and inner capacity4 backings cost64. The stored inner
-// copy and get result each allocate one string slot8; text4 is shared.
-#[max_heap(84)]
+// copy and get result each allocate one string slot8. The literal lives in
+// the program image and costs nothing: 64 + 8 + 8 =80.
+#[max_heap(80)]
 actor Copy {
     receive fn read() -> i64 {
         var inner: Vec<string> = Vec.new();
@@ -90,7 +91,7 @@ actor Copy {
     }
 }
 
-#[max_heap(83)]
+#[max_heap(79)]
 actor SmallCopy {
     receive fn read() -> i64 {
         var inner: Vec<string> = Vec.new();

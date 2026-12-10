@@ -1,7 +1,7 @@
 import type { CompiledRegex, JsonValue } from "./types.js";
 import { IndexedString, stringValue } from "./strings.js";
 import { cloneEncoding } from "./v1/encoding-storage.js";
-export { stringValue } from "./strings.js";
+export { literalValue, stringValue } from "./strings.js";
 
 /** One creator-owned membership list; payload destruction uses the ordinary VM release path. */
 export interface RcOwner {

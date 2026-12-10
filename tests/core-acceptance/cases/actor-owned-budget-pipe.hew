@@ -20,7 +20,8 @@ actor Small {
 fn main() -> i64 {
     let (sink, input): (stream.Sink<string>, stream.Stream<string>) = stream.pipe(1).expect("pipe");
     let reader = spawn Reader { input };
-    let retained = "retain";
+    // Concatenation builds a heap string; a literal would live in the image.
+    let retained = "ret" + "ain";
     sink.send(retained).expect("accepted");
     match reader.read() {
         .Ok(n) => println(n),

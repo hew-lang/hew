@@ -78,6 +78,8 @@ actor DecodeSmall {
 }
 
 fn main() -> i64 {
+    // Concatenation builds a heap string; a literal would live in the image.
+    let source = "0123456789abcdef" + "0123456789abcdef";
     let number = spawn NumberEnough;
     number.format().expect("format fits");
     stop(number);
@@ -89,22 +91,22 @@ fn main() -> i64 {
     }
     stopped(small_number);
 
-    let slice = spawn SliceEnough { text: "0123456789abcdef0123456789abcdef" };
+    let slice = spawn SliceEnough { text: source };
     slice.slice().expect("slice fits");
     stop(slice);
     stopped(slice);
-    let small_slice = spawn SliceSmall { text: "0123456789abcdef0123456789abcdef" };
+    let small_slice = spawn SliceSmall { text: source };
     match small_slice.slice() {
         .Err(.Trapped(_)) => println("string slice limit"),
         _ => return 3,
     }
     stopped(small_slice);
 
-    let optional = spawn OptionalEnough { text: "0123456789abcdef0123456789abcdef" };
+    let optional = spawn OptionalEnough { text: source };
     optional.slice().expect("optional slice fits");
     stop(optional);
     stopped(optional);
-    let small_optional = spawn OptionalSmall { text: "0123456789abcdef0123456789abcdef" };
+    let small_optional = spawn OptionalSmall { text: source };
     match small_optional.slice() {
         .Err(.Trapped(_)) => println("optional slice limit"),
         _ => return 4,

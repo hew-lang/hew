@@ -52,6 +52,25 @@ pub const fn string_debug_header_size(pointer_bytes: u64) -> Option<u64> {
 }
 
 const MAX_REFCOUNT: u32 = u32::MAX / 2;
+
+/// Owner count of a string that is never freed or written: a compiler-emitted
+/// literal in read-only image memory. Retain and release leave it untouched,
+/// and append copies it like any other shared string. A counted string aborts
+/// at [`MAX_REFCOUNT`] long before it could reach this value.
+pub const STRING_IMMORTAL_REFCOUNT: u32 = u32::MAX;
+
+/// Whether `value` is an immortal literal rather than a counted allocation.
+/// Immortal strings own no heap storage, so budget accounting skips them.
+///
+/// # Safety
+///
+/// `value` must be null or a live managed string handle.
+#[must_use]
+pub unsafe fn string_is_immortal(value: *const HewString) -> bool {
+    // SAFETY: the caller supplies a live managed allocation.
+    !value.is_null()
+        && unsafe { (*header(value)).rc.load(Ordering::Relaxed) } == STRING_IMMORTAL_REFCOUNT
+}
 const INDEX_STRIDE: usize = 32;
 
 // Non-ASCII allocations keep a byte offset for every INDEX_STRIDE-th scalar
@@ -737,6 +756,9 @@ pub unsafe fn string_retain(value: *const HewString) -> *mut HewString {
     }
     // SAFETY: the caller supplies a live managed allocation.
     let rc = unsafe { &(*header(value)).rc };
+    if rc.load(Ordering::Relaxed) == STRING_IMMORTAL_REFCOUNT {
+        return value.cast_mut();
+    }
     let old = rc.fetch_add(1, Ordering::Relaxed);
     if old > MAX_REFCOUNT {
         std::process::abort();
@@ -758,6 +780,9 @@ pub unsafe fn string_release(value: *mut HewString) {
     }
     // SAFETY: the caller supplies a live managed allocation.
     let rc = unsafe { &(*header(value)).rc };
+    if rc.load(Ordering::Relaxed) == STRING_IMMORTAL_REFCOUNT {
+        return;
+    }
     match rc.fetch_sub(1, Ordering::Release) {
         1 => {
             fence(Ordering::Acquire);

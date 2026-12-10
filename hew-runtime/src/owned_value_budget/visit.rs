@@ -82,7 +82,8 @@ pub unsafe extern "C" fn hew_managed_visit_string(
     // SAFETY: the descriptor supplies the concrete string slot.
     unsafe {
         let value = slot.cast::<*const hew_cabi::string::HewString>().read();
-        if value.is_null() {
+        // Null and immortal literals own no heap storage.
+        if value.is_null() || hew_cabi::string::string_is_immortal(value) {
             return 0;
         }
         match storage(

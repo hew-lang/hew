@@ -9,8 +9,9 @@ actor Worker {
         return error 9;
     }
 
+    // Concatenation builds a heap string; a literal would live in the image.
     receive fn text() -> string {
-        "seven"
+        "sev" + "en"
     }
 }
 

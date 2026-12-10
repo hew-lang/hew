@@ -1,0 +1,59 @@
+//! Behavioural tests for string literals, which live in the program image.
+
+const LONG: string = "héllo wörld ✓ ünïcödé ŝtring with more than thirty-two scalars ok";
+
+fn pass_through(text: string) -> string {
+    text
+}
+
+actor Echo {
+    receive fn echo(text: string) -> string {
+        text + "!"
+    }
+}
+
+#[test]
+fn test_literal_reads_its_ascii_bytes() {
+    let text = "hello";
+    assert(text.len() == 5);
+    assert(text[1] == 'e');
+    assert(text == "hel" + "lo");
+}
+
+#[test]
+fn test_literal_indexes_scalars_past_the_first_index_stride() {
+    assert(LONG.len() == 65);
+    assert(LONG[1] == 'é');
+    assert(LONG[12] == '✓');
+    assert(LONG[34] == 'm');
+    assert(LONG[64] == 'k');
+    assert(LONG.find("thirty") == .Some(44));
+}
+
+#[test]
+fn test_appending_to_a_literal_copies_it() {
+    let base = "abc";
+    var grown = base;
+    grown = grown + "def";
+    grown.push('g');
+    assert(grown == "abcdefg");
+    assert(base == "abc");
+    assert(pass_through(base) == "abc");
+}
+
+#[test]
+fn test_literal_survives_being_shared_and_dropped_repeatedly() {
+    var copies: Vec<string> = Vec.new();
+    for _ in 0..100 {
+        copies.push(pass_through("shared"));
+    }
+    assert(copies.len() == 100);
+    assert(copies[99] == "shared");
+}
+
+#[test]
+fn test_literal_crosses_an_actor_boundary() {
+    let echo = spawn Echo;
+    let reply = echo.echo("ping").expect("echo replies");
+    assert(reply == "ping!");
+}

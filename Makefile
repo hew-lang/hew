@@ -1548,6 +1548,21 @@ core-safety: core-safety-build $(XTASK_PREREQ) ## Test: run native ownership cas
 		--hew-bin "$(abspath $(CORE_SAFETY_TARGET_DIR))/$(SANITIZER_RUST_TARGET)/debug/hew" \
 		--compile-timeout-seconds $(CORE_SAFETY_COMPILE_TIMEOUT) $(CORE_ACCEPTANCE_ARGS)
 
+# Race stress: run each matching case many times under ASan/LSan, with twice
+# as many jobs as cores so the runtime meets busy, varied schedules. A row that
+# fails on any run fails the case, and the report names the failing runs and
+# how many failed. STRESS_MATCH holds case-id substrings, space-separated.
+STRESS_MATCH ?= supervisor actor link monitor
+STRESS_REPEAT ?= 50
+STRESS_JOBS ?= $(shell echo $$(( $$(nproc) * 2 )))
+.PHONY: core-safety-stress
+core-safety-stress: core-safety-build $(XTASK_PREREQ) ## Test: repeat runtime cases under ASan/LSan to catch races
+	ASAN_SYMBOLIZER_PATH="$(ASAN_SYMBOLIZER)" $(XTASK) core-acceptance --suite safety --kind run \
+		--hew-bin "$(abspath $(CORE_SAFETY_TARGET_DIR))/$(SANITIZER_RUST_TARGET)/debug/hew" \
+		--compile-timeout-seconds $(CORE_SAFETY_COMPILE_TIMEOUT) \
+		$(foreach part,$(STRESS_MATCH),--match $(part)) --repeat $(STRESS_REPEAT) \
+		--jobs $(STRESS_JOBS) $(CORE_ACCEPTANCE_ARGS)
+
 .PHONY: test-host-safety
 test-host-safety: core-safety-build ## Test: instrument compiled Hew, C/C++ clients and Rust host runtime
 	python3 tests/host/run.py \

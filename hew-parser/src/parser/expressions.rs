@@ -103,10 +103,13 @@ impl Parser<'_> {
 
     fn record_init_suffix_allowed(&mut self, expr: &Expr) -> bool {
         let explicit_generic = matches!(expr, Expr::GenericApplySuffix { .. });
-        let eligible = matches!(
-            expr,
-            Expr::ContextVariant(_) | Expr::GenericApplySuffix { .. } | Expr::QualifiedAssoc(_)
-        );
+        // A context variant takes one record: `.c{}{}` must not let the second
+        // brace group replace the first.
+        let eligible = match expr {
+            Expr::ContextVariant(context) => context.record.is_none(),
+            Expr::GenericApplySuffix { .. } | Expr::QualifiedAssoc(_) => true,
+            _ => false,
+        };
         eligible
             && (explicit_generic || !self.no_struct_literal())
             && self.peek() == Some(&Token::LeftBrace)
@@ -414,6 +417,7 @@ impl Parser<'_> {
             }
             if self.record_init_suffix_allowed(&lhs.0) {
                 lhs = self.parse_record_init_postfix(lhs)?;
+                lhs.1.start = start;
                 continue;
             }
 
@@ -421,14 +425,17 @@ impl Parser<'_> {
             match self.peek() {
                 Some(Token::Dot) => {
                     lhs = self.parse_dot_postfix(lhs)?;
+                    lhs.1.start = start;
                     continue;
                 }
                 Some(Token::LeftParen) => {
                     lhs = self.parse_call_postfix(lhs)?;
+                    lhs.1.start = start;
                     continue;
                 }
                 Some(Token::LeftBracket) => {
                     lhs = self.parse_index_postfix(lhs)?;
+                    lhs.1.start = start;
                     continue;
                 }
                 Some(Token::Question) => {
@@ -442,6 +449,7 @@ impl Parser<'_> {
                 }
                 Some(Token::QuestionDot) => {
                     lhs = self.parse_optional_chain(lhs)?;
+                    lhs.1.start = start;
                     continue;
                 }
                 Some(Token::As) => {
@@ -453,13 +461,12 @@ impl Parser<'_> {
                     self.advance();
                     let ty = self.parse_type()?;
                     let end = ty.1.end;
-                    let expr_start = lhs.1.start;
                     lhs = (
                         Expr::Cast {
                             expr: Chain::new(lhs),
                             ty,
                         },
-                        expr_start..end,
+                        start..end,
                     );
                     continue;
                 }
@@ -498,6 +505,7 @@ impl Parser<'_> {
             // parser state if the subsequent type parse reports an error.
             if self.generic_apply_suffix_commits() {
                 lhs = self.parse_generic_apply_postfix(lhs)?;
+                lhs.1.start = start;
                 continue;
             }
 
@@ -1356,7 +1364,12 @@ impl Parser<'_> {
                     }
                     self.advance(); // consume `|`
 
-                    let params = self.try_parse_lambda_params().unwrap_or_default();
+                    // `| |` is an empty list, as it is for a closure.
+                    let params = if self.peek() == Some(&Token::Pipe) {
+                        Vec::new()
+                    } else {
+                        self.try_parse_lambda_params().unwrap_or_default()
+                    };
 
                     self.expect(&Token::Pipe)?;
                     params

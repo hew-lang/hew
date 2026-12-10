@@ -279,6 +279,10 @@ struct Options {
     partition: Option<(usize, usize)>,
     /// Print each selected execution instead of running it.
     list: bool,
+    /// Keep only cases whose id contains one of these; empty keeps all.
+    matching: Vec<String>,
+    /// Execute each run row this many times per profile, compiling once.
+    repeat: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -329,6 +333,14 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         }
         applicable
     });
+    if !options.matching.is_empty() {
+        selected.retain(|case| {
+            options
+                .matching
+                .iter()
+                .any(|part| case.id.contains(part.as_str()))
+        });
+    }
     if selected.is_empty() {
         return Err(format!(
             "no selected core acceptance cases apply to {platform}"
@@ -338,7 +350,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         selected = partition_cases(selected, partition);
     }
     if options.list {
-        list_rows(&selected);
+        list_rows(&selected, options.repeat);
         return Ok(());
     }
     let fingerprint = compiler_fingerprint(&options.hew_bin)?;
@@ -358,10 +370,11 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         std::env::consts::ARCH,
     );
     println!(
-        "core-acceptance suite={} selected={} jobs={} build=prebuilt",
+        "core-acceptance suite={} selected={} jobs={} repeat={} build=prebuilt",
         options.suite,
         selected.len(),
         options.jobs,
+        options.repeat,
     );
 
     let runner = Runner {
@@ -383,7 +396,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
 /// Print one line per execution the selection would make, then the counts:
 /// a run case executes each of its rows at O0 and at O2, and a check case
 /// runs once.
-fn list_rows(selected: &[&Case]) {
+fn list_rows(selected: &[&Case], repeat: usize) {
     let mut executions = 0;
     for case in selected {
         if case.kind == CaseKind::Run {
@@ -395,7 +408,7 @@ fn list_rows(selected: &[&Case]) {
                         profile.label(),
                         row.label()
                     );
-                    executions += 1;
+                    executions += repeat;
                 }
             }
         } else {
@@ -571,6 +584,8 @@ fn parse_options(args: &[String]) -> Result<Options> {
     let mut jobs = None;
     let mut partition = None;
     let mut list = false;
+    let mut matching = Vec::new();
+    let mut repeat = 1;
     let mut index = 0;
 
     while index < args.len() {
@@ -593,16 +608,7 @@ fn parse_options(args: &[String]) -> Result<Options> {
                     }
                 }
             }
-            "--jobs" => {
-                let value = required_value(args, &mut index, "--jobs")?;
-                let requested: usize = value
-                    .parse()
-                    .map_err(|_| format!("--jobs must be a positive integer, got {value:?}"))?;
-                if requested == 0 {
-                    return Err("--jobs must be positive".to_string());
-                }
-                jobs = Some(requested);
-            }
+            "--jobs" => jobs = Some(positive_value(args, &mut index, "--jobs")?),
             "--timeout-seconds" => {
                 let value = required_value(args, &mut index, "--timeout-seconds")?;
                 timeout_seconds = Some(value.parse().map_err(|_| {
@@ -620,6 +626,10 @@ fn parse_options(args: &[String]) -> Result<Options> {
                 partition = Some(parse_partition(value)?);
             }
             "--list" => list = true,
+            "--match" => {
+                matching.push(required_value(args, &mut index, "--match")?.to_string());
+            }
+            "--repeat" => repeat = positive_value(args, &mut index, "--repeat")?,
             "--help" | "-h" => return Err("--help must be used on its own".to_string()),
             _ => {
                 return Err(format!(
@@ -662,7 +672,19 @@ fn parse_options(args: &[String]) -> Result<Options> {
         jobs,
         partition,
         list,
+        matching,
+        repeat,
     })
+}
+
+/// The value after `flag`, which must be a positive integer.
+fn positive_value(args: &[String], index: &mut usize, flag: &str) -> Result<usize> {
+    let value = required_value(args, index, flag)?;
+    value
+        .parse()
+        .ok()
+        .filter(|count| *count > 0)
+        .ok_or_else(|| format!("{flag} must be a positive integer, got {value:?}"))
 }
 
 /// Parse `k/n`: a 0-based shard index and a positive total shard count.
@@ -709,6 +731,9 @@ fn partition_cases(selected: Vec<&Case>, partition: (usize, usize)) -> Vec<&Case
 const MAX_DEFAULT_JOBS: usize = 16;
 const MAX_SAFETY_DEFAULT_JOBS: usize = 8;
 
+/// Failed runs of one row a `--repeat` run details before it only counts.
+const MAX_DETAILED_REPEAT_FAILURES: usize = 3;
+
 fn default_jobs() -> usize {
     default_jobs_capped(MAX_DEFAULT_JOBS)
 }
@@ -740,6 +765,8 @@ fn usage() -> String {
         "  --compile-timeout-seconds N           compiler process deadline (default: 120)",
         "  --partition K/N                       run only shard K of N (0-based, stable by id)",
         "  --list                                print the selected executions and their count, run nothing",
+        "  --match TEXT                          keep only cases whose id contains TEXT (repeatable)",
+        "  --repeat N                            execute each run row N times per profile, compiling once",
     ]
     .join("\n")
 }
@@ -1244,10 +1271,49 @@ impl Runner<'_> {
             return false;
         };
         let mut passed = true;
-        for (index, row) in case.rows().iter().enumerate() {
-            passed &= self.execute(case, profile, &binary, (index, row), log);
+        for row in case.rows().iter().enumerate() {
+            passed &= self.execute_repeated(case, profile, &binary, row, log);
         }
         passed
+    }
+
+    /// Execute one row `--repeat` times and pass only if every run passes.
+    fn execute_repeated(
+        &self,
+        case: &Case,
+        profile: Profile,
+        binary: &Path,
+        (index, row): (usize, &Row),
+        log: &mut String,
+    ) -> bool {
+        let repeat = self.options.repeat;
+        let mut failures = 0;
+        for run in 1..=repeat {
+            let label = if repeat == 1 {
+                row.label()
+            } else {
+                format!("{} run={run}/{repeat}", row.label())
+            };
+            let mut detail = String::new();
+            if !self.execute(case, profile, binary, (index, row), &label, &mut detail) {
+                failures += 1;
+                // A failure that recurs on every run would otherwise
+                // bury the report: detail the first few, count the rest.
+                if failures <= MAX_DETAILED_REPEAT_FAILURES {
+                    log.push_str(&detail);
+                }
+            }
+        }
+        if repeat > 1 && failures > 0 {
+            let _ = writeln!(
+                log,
+                "STRESS {} profile={} {} failed={failures}/{repeat}",
+                case.id,
+                profile.label(),
+                row.label()
+            );
+        }
+        failures == 0
     }
 
     fn timeout(&self, case: &Case) -> Duration {
@@ -1376,6 +1442,13 @@ impl Runner<'_> {
             .join(&case.id)
             .join(profile.label())
             .join(format!("inputs-{row}"));
+        // A repeated run starts from the fixtures, not from what the run
+        // before it wrote.
+        match fs::remove_dir_all(&destination) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("clear fixture directory: {error}")),
+        }
         fs::create_dir_all(&destination)
             .map_err(|err| format!("create fixture directory: {err}"))?;
         for entry in fs::read_dir(&source)
@@ -1404,6 +1477,7 @@ impl Runner<'_> {
         profile: Profile,
         binary: &Path,
         (index, row): (usize, &Row),
+        row_label: &str,
         log: &mut String,
     ) -> bool {
         let mut command = Command::new(binary);
@@ -1417,7 +1491,7 @@ impl Runner<'_> {
         if let Some(schedule) = &row.schedule {
             command.env(DETERMINISTIC_VARIABLE, schedule);
         }
-        let profile_label = format!("{} {}", profile.label(), row.label());
+        let profile_label = format!("{} {row_label}", profile.label());
         let working_dir = match self.prepare_inputs(case, profile, index) {
             Ok(directory) => directory,
             Err(err) => {
@@ -1795,6 +1869,8 @@ mod tests {
             jobs: 1,
             partition: None,
             list: false,
+            matching: Vec::new(),
+            repeat: 1,
             hew_bin: directory.path().join("hew"),
             timeout_seconds: None,
             compile_timeout_seconds: 120,
@@ -1834,6 +1910,61 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn repeat_reports_which_runs_of_a_row_failed() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let binary = directory.path().join("flaky");
+        let counter = directory.path().join("runs");
+        // Every third run exits 1: runs 3 and 6 of 7 fail.
+        fs::write(
+            &binary,
+            format!(
+                "#!/bin/sh\necho x >> '{}'\n[ $(($(wc -l < '{}') % 3)) -ne 0 ]\n",
+                counter.display(),
+                counter.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        let case = manifest().cases.remove(0);
+        let options = Options {
+            suite: "acceptance".to_string(),
+            cases: Vec::new(),
+            kinds: Vec::new(),
+            jobs: 1,
+            partition: None,
+            list: false,
+            matching: Vec::new(),
+            repeat: 7,
+            hew_bin: binary.clone(),
+            timeout_seconds: None,
+            compile_timeout_seconds: 120,
+        };
+        let runner = Runner {
+            options: &options,
+            root: directory.path(),
+            run_dir: directory.path(),
+            instrumentation_request: "none",
+        };
+        let mut log = String::new();
+        let passed =
+            runner.execute_repeated(&case, Profile::O0, &binary, (0, &case.rows()[0]), &mut log);
+        assert!(!passed);
+        let failed_runs: Vec<&str> = log
+            .lines()
+            .filter(|line| line.starts_with("FAIL "))
+            .filter_map(|line| {
+                line.split_whitespace()
+                    .find(|word| word.starts_with("run="))
+            })
+            .collect();
+        assert_eq!(failed_runs, ["run=3/7", "run=6/7"]);
+        assert!(log.contains("failed=2/7"), "{log}");
+        assert_eq!(fs::read_to_string(&counter).unwrap().lines().count(), 7);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn sanitizer_report_fails_even_when_exit_matches_the_program() {
         use std::os::unix::fs::PermissionsExt;
         let directory = tempfile::tempdir().unwrap();
@@ -1849,6 +1980,8 @@ mod tests {
             jobs: 1,
             partition: None,
             list: false,
+            matching: Vec::new(),
+            repeat: 1,
             hew_bin: binary.clone(),
             timeout_seconds: None,
             compile_timeout_seconds: 120,
@@ -1875,6 +2008,7 @@ mod tests {
                     Profile::O0,
                     &binary,
                     (0, &case.rows()[0]),
+                    &case.rows()[0].label(),
                     &mut String::new()
                 ),
                 accepted
@@ -2493,6 +2627,8 @@ exit 1
             jobs: 1,
             partition: None,
             list: false,
+            matching: Vec::new(),
+            repeat: 1,
             hew_bin: fake_hew,
             timeout_seconds: None,
             compile_timeout_seconds: 30,
@@ -2558,6 +2694,8 @@ exit 1
             jobs: 1,
             partition: None,
             list: false,
+            matching: Vec::new(),
+            repeat: 1,
             hew_bin: fake_hew,
             timeout_seconds: None,
             compile_timeout_seconds: 120,
@@ -2724,6 +2862,8 @@ exit 1
             jobs: 1,
             partition: None,
             list: false,
+            matching: Vec::new(),
+            repeat: 1,
             hew_bin: directory.path().join("hew"),
             timeout_seconds: None,
             compile_timeout_seconds: 120,

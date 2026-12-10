@@ -1007,3 +1007,90 @@ fn main() {}
     let formatted = format_source(source, &parse(source).program);
     assert_eq!(formatted, source, "a formatted supervisor changes");
 }
+
+#[test]
+fn numeric_fields_stay_apart_from_the_digits_before_them() {
+    // `0.8` and `t.0.1` would lex the field into a float literal.
+    for source in [
+        "const I: c = 0.\n8;",
+        "const I: c = t.0.\n1;",
+        "const I: c = 0x1.2;",
+        "const I: c = t.0.1;",
+        "const I: c = (t.0).1;",
+        "const I: c = 0.lo;",
+    ] {
+        assert_faithful(source);
+    }
+}
+
+#[test]
+fn a_postfix_operand_keeps_parentheses_that_hold_a_comment() {
+    for source in [
+        "const I: c = (/**/a).b;",
+        "const I: c = (/**/a)[0];",
+        "const I: c = (/**/a)(1);",
+        "const I: c = (/**/a) as i64;",
+        "fn f() { (/**/a).b(); }",
+    ] {
+        assert_faithful(source);
+    }
+}
+
+#[test]
+fn record_base_comments_keep_their_place() {
+    for source in [
+        "const I: c = || u {//\n..a};",
+        "fn f() { let x = P { /* c */ ..a, b: 2 }; }",
+        "fn f() { let x = P { b: 1, /* t */ ..a }; }",
+        "fn f() { let x = P {\n    b: 1,\n    // base\n    ..a,\n}; }",
+    ] {
+        assert_faithful(source);
+    }
+}
+
+#[test]
+fn a_range_before_a_leading_dot_operand_stays_two_dots() {
+    for source in [
+        "const I: c = ..\t.o;",
+        "const I: c = a.. .o;",
+        "const I: c = ..=.o.p;",
+    ] {
+        assert_faithful(source);
+    }
+}
+
+#[test]
+fn array_lengths_keep_their_written_radix() {
+    for source in [
+        "impl [W; 07] {}",
+        "const X: [i64; 0o17] = y;",
+        "fn f(a: [[i64; 0x2]; 1_000]) {}",
+    ] {
+        assert_faithful(source);
+    }
+}
+
+#[test]
+fn a_numeric_field_split_from_a_float_stays_apart_from_its_receiver() {
+    assert_faithful("const i: c = 6.\r4.9;\n");
+    assert_faithful("const i: c = 6.\n4.9;\n");
+}
+
+#[test]
+fn a_comment_after_a_field_dot_stays_after_it() {
+    assert_faithful("const i: c = (t.//\n4.4);\n");
+    assert_faithful("fn f() { x./* c */y; }\n");
+}
+
+#[test]
+fn comments_between_empty_closure_pipes_stay_between_them() {
+    assert_faithful("const i: c = (|||/**/|o);\n");
+    assert_faithful("const i: c = |\n|/**/y;\n");
+    assert_faithful("fn f() { let a = actor |/* none */| { 1 }; }\n");
+}
+
+#[test]
+fn a_comment_before_a_closure_parameter_stays_before_it() {
+    assert_faithful("const i: c = (|||/**/y|l);\n");
+    assert_faithful("fn f() { let g = |a, /* b */ consume b| a; }\n");
+}

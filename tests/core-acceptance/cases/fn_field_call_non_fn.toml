@@ -9,4 +9,4 @@ kind = "reject"
 [[case.expected.diagnostics]]
 code = "Mismatch"
 line = 12
-column = 6
+column = 5

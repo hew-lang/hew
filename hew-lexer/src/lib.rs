@@ -5,6 +5,7 @@
 //! generation.
 
 use logos::Logos;
+use std::collections::HashMap;
 
 pub mod symbol;
 
@@ -312,37 +313,13 @@ fn char_body_end(bytes: &[u8], start: usize) -> Result<usize, usize> {
 
 fn interpolated_string<'s>(lex: &mut logos::Lexer<'s, Token<'s>>) -> Result<&'s str, LexError> {
     let bytes = lex.remainder().as_bytes();
-    if let Some(end) = interpolated_body_end(bytes, 0) {
+    if let Some(end) = InterpolationScan::new(bytes).body_end(0) {
         lex.bump(end);
         Ok(lex.slice())
     } else {
         lex.bump(bytes.len());
         Err(LexError::UnterminatedString)
     }
-}
-
-/// The index just past the `"` that closes an `f"..."` body starting at
-/// `start`, or `None` when the input ends first. The parser refuses `{{`
-/// and names it; when no `}` closes it, the `{{` is read as text so the
-/// literal still ends at its own `"`.
-fn interpolated_body_end(bytes: &[u8], start: usize) -> Option<usize> {
-    let mut i = start;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\\' => i += 2,
-            b'{' => {
-                let end = interpolation_end(bytes, i + 1);
-                i = if end == bytes.len() && bytes.get(i + 1) == Some(&b'{') {
-                    i + 2
-                } else {
-                    end + 1
-                };
-            }
-            b'"' => return Some(i + 1),
-            _ => i += 1,
-        }
-    }
-    None
 }
 
 /// Where the expression of an `f"..."` interpolation ends: the index of the
@@ -354,45 +331,114 @@ fn interpolated_body_end(bytes: &[u8], start: usize) -> Option<usize> {
 /// both find interpolations with this scan.
 #[must_use]
 pub fn interpolation_end(bytes: &[u8], start: usize) -> usize {
-    let mut depth: usize = 1;
-    let mut i = start;
-    while i < bytes.len() {
-        // A literal prefix is a prefix only where a token starts.
-        let token_start = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
-        match bytes[i] {
-            b'\\' => i += 2,
-            b'{' => {
-                depth += 1;
-                i += 1;
-            }
-            b'}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return i;
-                }
-                i += 1;
-            }
-            b'/' if bytes.get(i + 1) == Some(&b'/') => {
-                i = bytes[i..]
-                    .iter()
-                    .position(|&byte| byte == b'\n')
-                    .map_or(bytes.len(), |line_end| i + line_end);
-            }
-            b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                i = block_comment_end(bytes, i + 2).unwrap_or(bytes.len());
-            }
-            b'r' if token_start && bytes.get(i + 1) == Some(&b'"') => {
-                i = skip_quoted(bytes, i + 1, b'"', false);
-            }
-            b'f' if token_start && bytes.get(i + 1) == Some(&b'"') => {
-                i = interpolated_body_end(bytes, i + 2).unwrap_or(bytes.len());
-            }
-            b'\'' => i = char_body_end(bytes, i + 1).unwrap_or_else(|stop| stop),
-            b'"' => i = skip_quoted(bytes, i, b'"', true),
-            _ => i += 1,
+    InterpolationScan::new(bytes).interpolation_end(start)
+}
+
+/// The scans behind `f"..."` bodies and their interpolations.
+///
+/// An unclosed `{{` is read as text and the scan resumes after it, so the
+/// same nested body or interpolation can be asked for again from an outer
+/// retry. Each answer depends only on its start, so it is kept: without
+/// that, nested unclosed `f"{{` bodies rescan the rest of the input once per
+/// retry at every level, which is exponential in the nesting.
+struct InterpolationScan<'b> {
+    bytes: &'b [u8],
+    bodies: HashMap<usize, Option<usize>>,
+    interpolations: HashMap<usize, usize>,
+}
+
+impl<'b> InterpolationScan<'b> {
+    fn new(bytes: &'b [u8]) -> Self {
+        Self {
+            bytes,
+            bodies: HashMap::new(),
+            interpolations: HashMap::new(),
         }
     }
-    bytes.len()
+
+    /// The index just past the `"` that closes an `f"..."` body starting at
+    /// `start`, or `None` when the input ends first. The parser refuses `{{`
+    /// and names it; when no `}` closes it, the `{{` is read as text so the
+    /// literal still ends at its own `"`.
+    fn body_end(&mut self, start: usize) -> Option<usize> {
+        if let Some(&end) = self.bodies.get(&start) {
+            return end;
+        }
+        let bytes = self.bytes;
+        let mut i = start;
+        let mut end = None;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'\\' => i += 2,
+                b'{' => {
+                    let close = self.interpolation_end(i + 1);
+                    i = if close == bytes.len() && bytes.get(i + 1) == Some(&b'{') {
+                        i + 2
+                    } else {
+                        close + 1
+                    };
+                }
+                b'"' => {
+                    end = Some(i + 1);
+                    break;
+                }
+                _ => i += 1,
+            }
+        }
+        self.bodies.insert(start, end);
+        end
+    }
+
+    /// See [`interpolation_end`].
+    fn interpolation_end(&mut self, start: usize) -> usize {
+        if let Some(&end) = self.interpolations.get(&start) {
+            return end;
+        }
+        let bytes = self.bytes;
+        let mut depth: usize = 1;
+        let mut i = start;
+        let mut end = bytes.len();
+        while i < bytes.len() {
+            // A literal prefix is a prefix only where a token starts.
+            let token_start =
+                i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+            match bytes[i] {
+                b'\\' => i += 2,
+                b'{' => {
+                    depth += 1;
+                    i += 1;
+                }
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = i;
+                        break;
+                    }
+                    i += 1;
+                }
+                b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                    i = bytes[i..]
+                        .iter()
+                        .position(|&byte| byte == b'\n')
+                        .map_or(bytes.len(), |line_end| i + line_end);
+                }
+                b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                    i = block_comment_end(bytes, i + 2).unwrap_or(bytes.len());
+                }
+                b'r' if token_start && bytes.get(i + 1) == Some(&b'"') => {
+                    i = skip_quoted(bytes, i + 1, b'"', false);
+                }
+                b'f' if token_start && bytes.get(i + 1) == Some(&b'"') => {
+                    i = self.body_end(i + 2).unwrap_or(bytes.len());
+                }
+                b'\'' => i = char_body_end(bytes, i + 1).unwrap_or_else(|stop| stop),
+                b'"' => i = skip_quoted(bytes, i, b'"', true),
+                _ => i += 1,
+            }
+        }
+        self.interpolations.insert(start, end);
+        end
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1462,6 +1508,17 @@ mod tests {
                 Token::Identifier("x"),
             ]
         );
+    }
+
+    #[test]
+    fn nested_unclosed_interpolations_scan_each_start_once() {
+        // Each unclosed `{{` once rescanned the rest of the input at every
+        // nesting level; twenty levels never finished.
+        let level = r#"f"{{{{n{{{{"#;
+        let source = format!("{}\"", level.repeat(20));
+        let tokens = lex(&source);
+        assert!(!tokens.is_empty());
+        assert_eq!(tokens.last().map(|(_, span)| span.end), Some(source.len()));
     }
 
     #[test]

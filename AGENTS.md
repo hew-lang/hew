@@ -1,0 +1,161 @@
+# Hew — Agent Instructions
+
+The Hew compiler, runtime, standard library, package manager and language
+server, in one Cargo workspace driven by a Makefile. Mechanical rules live in
+`make lint` (`make structural-lint`, `make architecture-contracts`,
+`scripts/check-commit-msg.py`); this file holds the judgment, authority and
+facts those checks cannot enforce, and the short path to a working change.
+[CONTRIBUTING.md](CONTRIBUTING.md) has the full contribution rules and
+`make help` lists every target.
+
+## Judgment
+
+- **Decision split & posture:** The user owns language feel, surface design,
+  and tradeoffs (bring complete examples, an alternative, and a recommendation;
+  silence is not approval). You own implementation and validation within
+  approved scope. Pre-1.0: prefer compiler inference/automatic cleanup over
+  manual bookkeeping; fix in-scope defects you locate rather than deferring
+  them; delete superseded code in the same change.
+- **Validation & parity:** Language-behaviour changes require execution proof.
+  Sandbox parity means successful compilation and matching execution, not
+  matching refusals or skips. Report exact revision, scope, and platform tested;
+  never call CI green from a subset.
+- **Multi-agent & host safety:** Never run `git checkout --`, `git restore`,
+  `git reset --hard`, `git clean`, or `git stash drop` on files you did not
+  modify; never `git add -f`. Never set repo-local `core.hooksPath` (hooks are
+  managed externally).
+- **Conventions:** Use Canadian Press English (`colour`, `behaviour`,
+  `neighbour`, `centre`, `-ize`) in commits, PRs, docs, comments, and tests.
+- **References:** `docs/specs/HEW-SPEC-2026.md`, `docs/diagrams.md`,
+  `docs/internal/engineering-invariants.md`.
+
+## Environment
+
+On Ubuntu 24.04 (x86_64 or arm64), `scripts/dev-setup.sh` installs the whole
+toolchain from the repository's pins: LLVM (`llvm-version.env`), Rust
+(`rust-toolchain.toml`), and wasm-pack, Binaryen, wasmtime, cargo-nextest,
+ShellCheck, actionlint and Node.js (`tools/toolchain.env`). It takes about
+five minutes, verifies every download, and skips whatever is already
+installed. Open a new shell afterwards, or `. /etc/profile.d/hew-dev.sh`.
+`scripts/dev-setup.sh --check` reports what is missing.
+
+The same setup is published as the `ghcr.io/hew-lang/hew-dev` image and used
+by `.devcontainer/`:
+
+```sh
+docker run --rm -it -v "$PWD:/work" -w /work ghcr.io/hew-lang/hew-dev make all
+```
+
+Debugger tests need ptrace: give a container `--cap-add=SYS_PTRACE`.
+
+## Map
+
+The compiler pipeline, in order:
+
+| Crate | Role |
+| --- | --- |
+| `hew-lexer`, `hew-parser` | Tokens and AST. The grammar authority; `tree-sitter-hew` mirrors it. |
+| `hew-expand` | Declarative macro expansion |
+| `hew-types` | Type checker; most user-facing diagnostics come from here |
+| `hew-hir` | Resolved HIR |
+| `hew-sir` | Value-oriented semantic SSA; ownership and resource effects |
+| `hew-mir` | Verified physical MIR |
+| `hew-codegen-rs` | LLVM object emission (inkwell) |
+| `hew-compile` | Runs the frontend pipeline |
+| `hew-cli` | The `hew` binary: build, run, test, fmt, eval, pkg, lsp |
+
+Runtime and libraries: `hew-runtime` (actor runtime, also built for WASI),
+`hew-std` and `std/` (standard library: `.hew` sources plus Rust FFI),
+`hew-lib` (runtime and std as one native archive, `libhew.a`), `hew-cabi`
+(C ABI), `hew-codec` (serialization formats). Tooling: `hew-pkg`, `hew-lsp`,
+`hew-analysis`, `hew-observe`, `hew-live`, `hew-wasm` and `hew-sandbox-vm`
+(the browser playground), `xtask`.
+
+Specifications live in `docs/specs/` (the language is
+`HEW-SPEC-2026.md`), the guide in `docs/hew-language-guide.md`, and
+generated diagnostics documentation in `docs/diagnostics/`.
+
+## Inner loop
+
+Cargo builds individual crates; the Makefile owns complete artifacts and
+gates. Start narrow and widen:
+
+```sh
+cargo nextest run -p hew-types              # one crate
+cargo nextest run -p hew-types -E 'test(name_fragment)'
+make hew-native                             # debug compiler, runtime and std
+target/debug/hew check file.hew             # type-check only; needs no libhew.a
+target/debug/hew run file.hew
+make test-compiler-pipeline                 # lexer through CLI
+make test-runtime-unit                      # runtime without QUIC/TLS (fast)
+make core-acceptance                        # native acceptance cases, O0 and O2
+make test-hew-ratchet                       # tests/hew/ through `hew test`
+make lint                                   # rustfmt, Clippy, source contracts, hew fmt
+make test                                   # whole workspace, ratcheted
+make preflight                              # the local equivalent of Linux CI
+```
+
+`make test` and the other ratcheted suites compare against
+`tests/expected-failures.tsv`, one ledger for nextest, core-acceptance,
+hew-suite and corpus. An unlisted failure fails the run. A listed test that
+now passes is reported for cleanup: delete its row. Do not add a row to make
+a new failure pass.
+
+Regenerate checked-in outputs with their Make targets rather than by hand:
+`make baselines`, `make diagnostics-docs`, `make sandbox-fixtures-record`,
+`make observe-protocol-generate`, `make node-protocol`,
+`make sandbox-bytecode`. Each has a `-check` counterpart that CI runs.
+
+## Changes that carry obligations
+
+- **Syntax:** update `tree-sitter-hew` in the same PR and bump
+  `tools/downstream/tree-sitter.lock`; see CONTRIBUTING's "Changing Hew
+  syntax".
+- **Runtime behaviour:** native and WASI coverage, or a typed disposition in
+  `wasm-capability-manifest.toml` with a negative test
+  ([engineering invariants](docs/internal/engineering-invariants.md)).
+- **New runtime exports:** classify them in
+  `scripts/runtime-export-classification.toml`.
+- **Breaking changes:** anything that can stop an existing program, package,
+  build, C embedder or peer from working gets an entry under `## Unreleased`
+  in [BREAKING.md](BREAKING.md) (Source, Behaviour, or Native/ABI/wire) and a
+  line under `### Changed (breaking)` in [CHANGELOG.md](CHANGELOG.md).
+  Adding a variant to a public enum counts.
+- **Diagnostics:** wording is user-facing; update the spec and guide where
+  they quote it, and keep `make spec-tables-check` passing.
+- **Toolchain pins:** edit `llvm-version.env`, `rust-toolchain.toml` or
+  `tools/toolchain.env`; `make llvm-version-check` and
+  `scripts/check-toolchain-pins.py` catch restatements that disagree.
+
+## Commits and pull requests
+
+Commit messages and PR titles follow [COMMIT_STYLE.md](COMMIT_STYLE.md):
+`type(scope): imperative summary`, at most 72 characters, a rationale-first
+body. `scripts/check-commit-msg.py` enforces it in CI on every PR commit and
+the PR title (the squash-merge header). It rejects AI attribution trailers
+(`Co-Authored-By` lines naming a model or bot), model names, `.claude/`
+references and personal paths. Check a branch before pushing:
+
+```sh
+python3 scripts/check-commit-msg.py --range origin/main..HEAD
+```
+
+PR bodies follow `.github/pull_request_template.md` (Why, What, Test) and the
+same hygiene. `main` requires a pull request, signed commits and passing
+checks; PRs are squash-merged.
+
+## CI
+
+`ci.yml` gates every pull request. The required checks are `Clippy & format`
+and `Build & test (Linux)`, the aggregate of the Linux build, nextest,
+acceptance, documentation-example, corpus and sandbox-parity jobs. Nightly
+workflows (sanitizers, coverage, FreeBSD, ratchet accounting on three
+platforms, formal verification) run on main only; `dev-image.yml` rebuilds
+the dev image when a pin changes.
+
+## Releases
+
+[docs/release-runbook.md](docs/release-runbook.md) is the procedure. At a
+release, `## Unreleased` in BREAKING.md becomes `## Hew X.Y.Z` (or says there
+is nothing to migrate) and `docs/releases/vX.Y.Z.md` is written; the release
+workflow refuses a tag without them.

@@ -5,7 +5,10 @@ Thank you for your interest in contributing to Hew! This document covers how to 
 ## Getting Started
 
 1. Fork and clone the repository
-2. Install the [prerequisites](README.md#prerequisites), including Python 3.12 or newer
+2. Install the [prerequisites](README.md#prerequisites), including Python 3.12 or newer.
+   On Ubuntu 24.04, `scripts/dev-setup.sh` installs all of them; the
+   `.devcontainer/` image has them preinstalled. [AGENTS.md](AGENTS.md) is a
+   short guide to the repository and its inner loop.
 3. Build from source: `make`
 4. Run the tests: `make test`
 

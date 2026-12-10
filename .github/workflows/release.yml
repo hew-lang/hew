@@ -1199,7 +1199,7 @@ jobs:
           key: release-npm-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: release-npm-${{ runner.os }}-
 
-      - name: Install wasm-pack v0.13.1 and Binaryen 117
+      - name: Install wasm-pack and Binaryen
         uses: ./.github/actions/setup-wasm-pack
 
       - name: Setup Node.js

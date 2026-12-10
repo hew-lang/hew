@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Download, checksum-verify, and extract the Binaryen release used by
-# wasm-pack v0.13.1 on Linux x86_64.
+# wasm-pack on Linux x86_64 (versions in tools/toolchain.env).
 #
 # The caller wraps this complete immutable-download unit in retry-download.sh,
 # so every attempt fetches fresh bytes and verifies them before extraction.

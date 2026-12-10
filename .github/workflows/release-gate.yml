@@ -367,7 +367,7 @@ jobs:
       # check: manifest freshness, analysis and source-to-VM execution tests,
       # and the wasm-pack release build. Scoped to x86_64 to avoid
       # multiplying wasm-pack installs across aarch64/macOS/Windows lanes.
-      - name: Install wasm-pack v0.13.1 and Binaryen 117 (browser-analysis gate)
+      - name: Install wasm-pack and Binaryen (browser-analysis gate)
         if: ${{ !cancelled() && steps.workspace-tests.outcome != 'skipped' }}
         uses: ./.github/actions/setup-wasm-pack
 

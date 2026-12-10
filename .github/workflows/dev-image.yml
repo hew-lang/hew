@@ -1,0 +1,136 @@
+name: Dev image
+
+# Builds ghcr.io/hew-lang/hew-dev, the development image defined in
+# .devcontainer/ and installed by scripts/dev-setup.sh. A pull request that
+# touches a pin or the setup builds the image for both architectures and
+# proves the compiler builds and runs inside it; a push to main also
+# publishes it.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - llvm-version.env
+      - rust-toolchain.toml
+      - tools/toolchain.env
+      - scripts/dev-setup.sh
+      - .devcontainer/**
+      - .github/workflows/dev-image.yml
+  pull_request:
+    paths:
+      - llvm-version.env
+      - rust-toolchain.toml
+      - tools/toolchain.env
+      - scripts/dev-setup.sh
+      - scripts/check-toolchain-pins.py
+      - .devcontainer/**
+      - .github/workflows/dev-image.yml
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/hew-lang/hew-dev
+  # Publish from main only; pull requests build and test.
+  PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+
+jobs:
+  build:
+    name: Dev image (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            os: ubuntu-24.04
+          - arch: arm64
+            os: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+
+      - uses: ./.github/actions/setup-ubuntu-dns
+
+      - name: Check workflow pins against tools/toolchain.env
+        run: python3 scripts/check-toolchain-pins.py
+
+      - name: Build image
+        run: |
+          docker build -f .devcontainer/Dockerfile \
+            --build-arg REVISION="${GITHUB_SHA}" -t hew-dev:ci .
+          docker image ls hew-dev:ci
+
+      # The image is only useful if the whole toolchain works together:
+      # llvm-sys links the pruned LLVM, the runtime archive builds, a
+      # compiled program links and runs, the WASI target links with wasm-ld
+      # and runs in wasmtime, and gdb can trace a process.
+      - name: Build and run Hew inside the image
+        run: |
+          docker run --rm --cap-add=SYS_PTRACE -v "${PWD}:/work" -w /work hew-dev:ci bash -euo pipefail -c '
+            scripts/dev-setup.sh --check
+            make all
+            printf "fn main() {\n    println(\"hello from the dev image\");\n}\n" > /tmp/hello.hew
+            target/debug/hew run /tmp/hello.hew | grep -q "hello from the dev image"
+            make wasm-runtime
+            target/debug/hew build --target wasm32-wasi /tmp/hello.hew -o /tmp/hello.wasm
+            wasmtime /tmp/hello.wasm | grep -q "hello from the dev image"
+            gdb -batch -ex run /bin/true
+          '
+
+      - name: Log in to GHCR
+        if: env.PUBLISH == 'true'
+        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Push architecture image
+        if: env.PUBLISH == 'true'
+        run: |
+          tag="${IMAGE}:sha-${GITHUB_SHA::12}-${{ matrix.arch }}"
+          docker tag hew-dev:ci "${tag}"
+          docker push "${tag}"
+
+  publish:
+    name: Publish multi-arch dev image
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      # Tags: latest, the commit, and the toolchain it carries, so a
+      # consumer can pin either a revision or an LLVM/Rust pair.
+      - name: Create multi-arch tags
+        run: |
+          set -euo pipefail
+          . ./llvm-version.env
+          rust="$(awk -F'"' '/^[[:space:]]*channel[[:space:]]*=/ { print $2; exit }' rust-toolchain.toml)"
+          sha="sha-${GITHUB_SHA::12}"
+          docker buildx imagetools create \
+            -t "${IMAGE}:latest" \
+            -t "${IMAGE}:${sha}" \
+            -t "${IMAGE}:llvm-${LLVM_VERSION}-rust-${rust}" \
+            "${IMAGE}:${sha}-amd64" "${IMAGE}:${sha}-arm64"
+          docker buildx imagetools inspect "${IMAGE}:${sha}"

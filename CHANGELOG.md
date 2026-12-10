@@ -15,6 +15,8 @@
 - The package cache is read only from its per-registry directories under
   `~/.hew/packages/.registries/`; packages cached by older releases directly
   under `~/.hew/packages/` are no longer used.
+- `set_partition_policy` returns an error in `main` and test bodies, as it
+  already did in plain functions there; call it from an actor handler.
 - `hew fmt --migrate`, `--root` and `--exclude` are removed. Retired spellings
   are still refused with the current spelling in the error.
 

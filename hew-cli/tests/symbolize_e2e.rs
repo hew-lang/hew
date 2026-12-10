@@ -289,7 +289,7 @@ fn optimized_debug_build_resolves_inlined_source_frames() {
     let src = dir.path().join("inline.hew");
     std::fs::write(
         &src,
-        "fn twice(x: i64) -> i64 { x * 2 }\nfn main() { for x in 0..8 { println(twice(x)); } }\n",
+        "fn square(x: i64) -> i64 { x * x }\nfn main() { for x in 0..8 { println(square(x)); } }\n",
     )
     .expect("write source");
     let binary = hew_testutil::compiled_binary_path(dir.path(), "inline");
@@ -305,8 +305,9 @@ fn optimized_debug_build_resolves_inlined_source_frames() {
         "{}",
         String::from_utf8_lossy(&build.stderr)
     );
-    // Find an actual instruction inside an inlined `twice` body. LLVM may
-    // place it in either coroutine part and its address is target-dependent.
+    // Find an actual instruction inside an inlined `square` body; its address
+    // is target-dependent. A multiply by a variable survives the optimizer,
+    // where `x * 2` would be strength-reduced into the loop counter.
     let data = std::fs::read(&binary).expect("read optimized image");
     let image = object::File::parse(&*data).expect("parse optimized image");
     let symbols = hew_symbolize::Symbolizer::open(&binary).expect("open debug information");
@@ -315,7 +316,7 @@ fn optimized_debug_build_resolves_inlined_source_frames() {
         .filter(|symbol| {
             symbol
                 .name()
-                .is_ok_and(|name| name.contains("__hew_main_body$resume"))
+                .is_ok_and(|name| name.starts_with("__hew_main_body"))
         })
         .flat_map(|symbol| symbol.address()..symbol.address() + symbol.size().clamp(1024, 8192))
         .find(|&pc| {
@@ -326,13 +327,13 @@ fn optimized_debug_build_resolves_inlined_source_frames() {
                 return_address: false,
             };
             let locations = symbols.symbolize(&frame).expect("symbolize instruction");
-            locations.first().and_then(|at| at.function.as_deref()) == Some("twice")
+            locations.first().and_then(|at| at.function.as_deref()) == Some("square")
                 && locations
                     .iter()
                     .skip(1)
                     .any(|at| at.function.as_deref() == Some("main"))
         })
-        .expect("optimized image contains twice inlined into main");
+        .expect("optimized image contains square inlined into main");
     let output = symbolize(&binary, &[format!("{address:#x}")]);
     assert!(
         output.status.success(),
@@ -340,7 +341,7 @@ fn optimized_debug_build_resolves_inlined_source_frames() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("twice at "), "{stdout}");
+    assert!(stdout.contains("square at "), "{stdout}");
     assert!(stdout.contains("(inlined)"), "{stdout}");
     assert!(stdout.contains("main at "), "{stdout}");
 }

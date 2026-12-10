@@ -70,19 +70,17 @@ jobs:
           docker image ls hew-dev:ci
 
       # The image is only useful if the whole toolchain works together:
-      # llvm-sys links the pruned LLVM, the runtime archive builds, a
-      # compiled program links and runs, the WASI target links with wasm-ld
-      # and runs in wasmtime, and gdb can trace a process.
+      # llvm-sys links the pruned LLVM, the native and WASI runtime archives
+      # build, a compiled program links and runs natively and (through
+      # wasm-ld and wasmtime) as WASI, and gdb can trace a process.
       - name: Build and run Hew inside the image
         run: |
           docker run --rm --cap-add=SYS_PTRACE -v "${PWD}:/work" -w /work hew-dev:ci bash -euo pipefail -c '
             scripts/dev-setup.sh --check
-            make all
+            make hew-native wasm-runtime
             printf "fn main() {\n    println(\"hello from the dev image\");\n}\n" > /tmp/hello.hew
-            target/debug/hew run /tmp/hello.hew | grep -q "hello from the dev image"
-            make wasm-runtime
-            target/debug/hew build --target wasm32-wasi /tmp/hello.hew -o /tmp/hello.wasm
-            wasmtime /tmp/hello.wasm | grep -q "hello from the dev image"
+            target/debug/hew run /tmp/hello.hew | grep -F "hello from the dev image"
+            target/debug/hew run --target wasm32-wasi /tmp/hello.hew | grep -F "hello from the dev image"
             gdb -batch -ex run /bin/true
           '
 

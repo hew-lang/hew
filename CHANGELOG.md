@@ -15,9 +15,10 @@
 - A linear value is never released implicitly on a normal exit. Consuming
   methods, closes and abandonment actions consume each linear field of their
   receiver; an abandonment action cannot move `self` whole
-  (`E_ABANDON_MOVES_SELF`); assigning or clearing linear elements of a `Vec`,
-  array or `HashMap` is refused (`E_OWN_ELEMENT_RELEASE`); and streams and
-  tasks holding linear values are linear themselves.
+  (`E_ABANDON_MOVES_SELF`); assigning, inserting or clearing linear elements
+  of a `Vec`, array or `HashMap` is refused (`E_OWN_ELEMENT_RELEASE`); a
+  linear type cannot be a map key or set element; and streams and tasks
+  holding linear values are linear themselves.
 - `abandon(self)` inside an ordinary consuming method runs the abandonment
   action, and trait-impl consuming methods protect their receiver on a fault
   like inherent ones. Unbounded recursion through an abandonment action or a
@@ -47,6 +48,9 @@
 
 ### Added
 
+- `HashMap.replace(key, value)` stores a value and returns the one it
+  displaces as an `Option`, for any value type; it is how a map of linear
+  values is filled.
 - Enums, `Option` and `Result` are `Hash` when every payload is, so they can
   be `HashMap` keys and `HashSet` elements, alone or inside records, tuples
   and `Vec`s. A hash mixes the variant's tag, then its payload fields; an

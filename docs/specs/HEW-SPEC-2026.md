@@ -3392,9 +3392,14 @@ Semantics:
    Normal exits treat the container as linear: it must be consumed, taken
    apart, or passed to `abandon`. A container operation that would release a
    linear element on a normal path is refused with `E_OWN_ELEMENT_RELEASE`:
-   assigning a `Vec` or fixed-array element, `Vec.clear()` and
-   `HashMap.clear()`. `pop`, `remove` and `swap` hand the elements back
-   instead. A `Stream` of linear elements is itself linear; a `for` loop
+   assigning a `Vec` or fixed-array element, `Vec.clear()`,
+   `HashMap.clear()`, and `HashMap.insert`, `m[k] = v` or a map literal
+   whose value type is linear. `pop`, `remove` and `swap` hand the elements
+   back instead, and `HashMap.replace(key, value)` stores a value and returns
+   the one it displaces as an `Option`. A linear type is never a `HashMap` key
+   or `HashSet` element, since an equal key would be released: the type is
+   refused where it is written, and a generic instantiation that stores one
+   is refused with `E_OWN_ELEMENT_RELEASE`. A `Stream` of linear elements is itself linear; a `for` loop
    that reads it to its end consumes it, and an early exit from that loop
    leaves it to be consumed. A task with a linear result is linear as well:
    awaiting it or passing it to `abandon` consumes it. A `match` that takes
@@ -5023,7 +5028,9 @@ and sets have no hash and no ordering, so neither is a map key or set element.
 **HashMap value ownership.** Keys must satisfy `Hash` and `Eq` as well as the
 supported layout contract. Values need a release contract. `get` may borrow a
 clone-free value, and `remove` transfers it; operations that return independent
-copies require a clone contract. A map containing an affine value cannot be
+copies require a clone contract. `insert` releases the value a present key
+held, while `replace(key, value) -> Option<V>` returns it, so a map of linear
+values is filled with `replace`. A map containing an affine value cannot be
 implicitly copied. Admission is checked per operation, not by a fixed list of
 scalar value types.
 

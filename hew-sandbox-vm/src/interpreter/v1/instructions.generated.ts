@@ -395,6 +395,7 @@ export type MapValueOp =
   | "GetBorrow"
   | "ContainsKey"
   | "Insert"
+  | "InsertVacant"
   | "Remove"
   | "Clear"
   | "Keys"

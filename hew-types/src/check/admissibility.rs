@@ -1074,6 +1074,26 @@ impl Checker {
         collection: &str,
         span: &Span,
     ) -> bool {
+        // Inserting an equal key or element releases the one it displaces,
+        // and a set hands no element back, so a value that must be consumed
+        // cannot be a key at all.
+        if matches!(self.element_value_facts(ty), Ok((ValueClass::Linear, _))) {
+            let role = if collection == "Set" {
+                "an element of a `HashSet`"
+            } else {
+                "a `HashMap` key"
+            };
+            let message = format!(
+                "`{}` is linear and cannot be {role}: an equal entry would release it \
+                 implicitly; key the collection by an identifier and keep the linear \
+                 value in a `HashMap` value or a `Vec`",
+                ty.user_facing()
+            );
+            if !self.errors.iter().any(|error| error.message == message) {
+                self.report_error(TypeErrorKind::InvalidOperation, span, message);
+            }
+            return false;
+        }
         let mut missing = Vec::new();
         for marker in [MarkerTrait::Hash, MarkerTrait::Eq] {
             if !self.collection_key_marker_available(ty, marker) {

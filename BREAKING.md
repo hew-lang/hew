@@ -83,7 +83,11 @@ Old spellings and layouts quoted below are history, not current guidance.
   or `abandon`, which is refused with `E_ABANDON_MOVES_SELF`. Assigning a
   `Vec` or fixed-array element, `Vec.clear()` and `HashMap.clear()` on linear
   elements are refused with `E_OWN_ELEMENT_RELEASE`; take the elements out
-  with `pop`, `swap` or `remove`, which return them. A `Stream` of linear
+  with `pop`, `swap` or `remove`, which return them. `HashMap.insert`,
+  `m[k] = v` and map literals with a linear value type are refused too; use
+  `HashMap.replace(key, value)`, which returns the displaced value as an
+  `Option`. A linear type can no longer be a `HashMap` key or `HashSet`
+  element; key the collection by an identifier instead. A `Stream` of linear
   elements is itself linear: read it to its end with `for`, or `abandon` it.
   A task forked with a linear result is linear too: `await` it or `abandon`
   it.

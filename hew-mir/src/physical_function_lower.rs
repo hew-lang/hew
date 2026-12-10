@@ -1565,7 +1565,7 @@ impl FunctionLowerer<'_> {
                 result: self.variant_id(&value.ty)?,
             },
             MapValueOp::ContainsKey => PhysicalMapOp::ContainsKey,
-            MapValueOp::Insert => PhysicalMapOp::Insert,
+            MapValueOp::Insert | MapValueOp::InsertVacant => PhysicalMapOp::Insert,
             MapValueOp::Remove => {
                 let ResolvedTy::Tuple(fields) = &value.ty else {
                     return Err(PhysicalError::new(

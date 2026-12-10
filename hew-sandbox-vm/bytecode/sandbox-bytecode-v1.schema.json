@@ -1632,6 +1632,11 @@
           "const": "GetBorrow",
           "description": "`m.get(k)` where the value has no clone: `Some` carries a loan of the\nslot the map still owns, readable for the length of the receiver's\nloan, and an absent key still reads `None`.",
           "type": "string"
+        },
+        {
+          "const": "InsertVacant",
+          "description": "Insert into a slot the caller has just emptied, so no value is\ndisplaced. Physically the same operation as `Insert`.",
+          "type": "string"
         }
       ]
     },

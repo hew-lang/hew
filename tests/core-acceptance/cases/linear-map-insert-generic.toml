@@ -1,0 +1,13 @@
+[[case]]
+id = "linear-map-insert-generic"
+intent = "A generic body that inserts into a map is refused for the instantiation whose value type is linear."
+source = "cases/linear-map-insert-generic.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_ELEMENT_RELEASE"
+line = 19
+column = 5

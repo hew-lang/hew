@@ -1,48 +1,79 @@
 //! Collection operations that release elements inside the runtime call.
 //!
-//! Assigning a vector or array element releases the element it replaces, and
-//! clearing a vector or map releases every element. A linear element may be
+//! Assigning a vector or array element or inserting a map value releases the
+//! value it replaces, clearing a vector or map releases every element, and a
+//! map key or set element equal to one already present is released when it
+//! is stored or removed. A linear element may be
 //! released implicitly only on a fault or cancellation edge, so each such
 //! operation on a linear element type is refused where it is called, after
 //! specialization, with the way to take the elements out instead.
 
 use std::collections::BTreeMap;
 
-use hew_types::runtime_call::{ArrayValueOp, MapValueOp, VecValueOp};
+use hew_types::runtime_call::{ArrayValueOp, MapValueOp, SetValueOp, VecValueOp};
 use hew_types::{BuiltinType, ResolvedTy, RuntimeCallFamily, TypeHead, ValueClass};
 
 use crate::{CallableId, SemModule, SemTerminator, SirSourceRefusal};
 
-/// The element types an operation releases, and how to take them out.
-fn released(family: RuntimeCallFamily, receiver: &ResolvedTy) -> Option<(Vec<&ResolvedTy>, Help)> {
-    match (family, receiver) {
-        (
-            RuntimeCallFamily::Vector(op @ (VecValueOp::Set | VecValueOp::Clear)),
-            ResolvedTy::Named {
-                head: TypeHead::Builtin(BuiltinType::Vec),
-                args,
-                ..
-            },
-        ) => Some((
-            args.iter().collect(),
-            if op == VecValueOp::Set {
+/// The element types an operation releases implicitly, each with how to take
+/// it out instead.
+fn released(family: RuntimeCallFamily, receiver: &ResolvedTy) -> Vec<(&ResolvedTy, Help)> {
+    let builtin_args = |builtin| match receiver {
+        ResolvedTy::Named {
+            head: TypeHead::Builtin(head),
+            args,
+            ..
+        } if *head == builtin => Some(args),
+        _ => None,
+    };
+    match family {
+        RuntimeCallFamily::Vector(op @ (VecValueOp::Set | VecValueOp::Clear)) => {
+            let help = if op == VecValueOp::Set {
                 Help::VecAssign
             } else {
                 Help::VecClear
-            },
-        )),
-        (RuntimeCallFamily::Array(ArrayValueOp::Set), ResolvedTy::Array(element, _)) => {
-            Some((vec![element.as_ref()], Help::ArrayAssign))
+            };
+            builtin_args(BuiltinType::Vec)
+                .map(|args| args.iter().map(|arg| (arg, help)).collect())
+                .unwrap_or_default()
         }
-        (
-            RuntimeCallFamily::Map(MapValueOp::Clear),
-            ResolvedTy::Named {
-                head: TypeHead::Builtin(BuiltinType::HashMap),
-                args,
-                ..
-            },
-        ) => Some((args.iter().collect(), Help::MapClear)),
-        _ => None,
+        RuntimeCallFamily::Array(ArrayValueOp::Set) => match receiver {
+            ResolvedTy::Array(element, _) => vec![(element.as_ref(), Help::ArrayAssign)],
+            _ => Vec::new(),
+        },
+        // A key equal to a present one is released by every map operation
+        // that stores, removes or clears keys.
+        RuntimeCallFamily::Map(op) => {
+            let Some(args) = builtin_args(BuiltinType::HashMap) else {
+                return Vec::new();
+            };
+            let mut released = Vec::new();
+            if matches!(
+                op,
+                MapValueOp::Insert
+                    | MapValueOp::InsertVacant
+                    | MapValueOp::Remove
+                    | MapValueOp::Clear
+            ) {
+                released.extend(args.first().map(|key| (key, Help::Key)));
+            }
+            match op {
+                MapValueOp::Insert => {
+                    released.extend(args.get(1).map(|value| (value, Help::MapInsert)));
+                }
+                MapValueOp::Clear => {
+                    released.extend(args.get(1).map(|value| (value, Help::MapClear)));
+                }
+                _ => {}
+            }
+            released
+        }
+        RuntimeCallFamily::Set(SetValueOp::Insert | SetValueOp::Remove | SetValueOp::Clear) => {
+            builtin_args(BuiltinType::HashSet)
+                .map(|args| args.iter().map(|arg| (arg, Help::Key)).collect())
+                .unwrap_or_default()
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -51,7 +82,9 @@ enum Help {
     VecAssign,
     VecClear,
     ArrayAssign,
+    MapInsert,
     MapClear,
+    Key,
 }
 
 impl Help {
@@ -62,9 +95,15 @@ impl Help {
                     "assigning an element of `{receiver}` releases the linear element it replaces"
                 )
             }
+            Self::MapInsert => {
+                format!("inserting into `{receiver}` releases the linear value a present key holds")
+            }
             Self::VecClear | Self::MapClear => {
                 format!("clearing `{receiver}` releases its linear elements")
             }
+            Self::Key => format!(
+                "`{receiver}` keys by a linear type, and an equal key would be released implicitly"
+            ),
         }
     }
 
@@ -79,7 +118,13 @@ impl Help {
             Self::ArrayAssign => {
                 "hold replaceable linear elements in a `Vec`, whose `swap` and `pop` hand them back"
             }
+            Self::MapInsert => {
+                "use `m.replace(key, value)`, which returns the value it displaces as an `Option`"
+            }
             Self::MapClear => "take each value out with `m.remove(key)`, which returns it",
+            Self::Key => {
+                "key the collection by an identifier and keep the linear value in a `HashMap` value or a `Vec`"
+            }
         }
     }
 }
@@ -113,12 +158,12 @@ pub(crate) fn refusals(
             let Some(receiver) = types.get(&receiver.operand.value).copied() else {
                 continue;
             };
-            let Some((elements, help)) = released(*family, receiver) else {
+            let Some(help) = released(*family, receiver)
+                .into_iter()
+                .find_map(|(element, help)| linear(element).then_some(help))
+            else {
                 continue;
             };
-            if !elements.into_iter().any(linear) {
-                continue;
-            }
             let site = match &block.terminator_provenance {
                 crate::Provenance::Site(site) => Some(*site),
                 crate::Provenance::Derived(sites) => sites.first().copied(),

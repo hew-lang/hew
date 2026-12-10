@@ -1334,6 +1334,12 @@ const schema19 = {
             "`m.get(k)` where the value has no clone: `Some` carries a loan of the\nslot the map still owns, readable for the length of the receiver's\nloan, and an absent key still reads `None`.",
           type: "string",
         },
+        {
+          const: "InsertVacant",
+          description:
+            "Insert into a slot the caller has just emptied, so no value is\ndisplaced. Physically the same operation as `Insert`.",
+          type: "string",
+        },
       ],
     },
     MathIntrinsic: {
@@ -59389,6 +59395,12 @@ const schema100 = {
         "`m.get(k)` where the value has no clone: `Some` carries a loan of the\nslot the map still owns, readable for the length of the receiver's\nloan, and an absent key still reads `None`.",
       type: "string",
     },
+    {
+      const: "InsertVacant",
+      description:
+        "Insert into a slot the caller has just emptied, so no value is\ndisplaced. Physically the same operation as `Insert`.",
+      type: "string",
+    },
   ],
 };
 function validate302(
@@ -59503,9 +59515,50 @@ function validate302(
       valid0 = true;
       passing0 = 1;
     }
+    const _errs5 = errors;
+    if (typeof data !== "string") {
+      const err4 = {
+        instancePath,
+        schemaPath: "#/oneOf/2/type",
+        keyword: "type",
+        params: { type: "string" },
+        message: "must be string",
+      };
+      if (vErrors === null) {
+        vErrors = [err4];
+      } else {
+        vErrors.push(err4);
+      }
+      errors++;
+    }
+    if ("InsertVacant" !== data) {
+      const err5 = {
+        instancePath,
+        schemaPath: "#/oneOf/2/const",
+        keyword: "const",
+        params: { allowedValue: "InsertVacant" },
+        message: "must be equal to constant",
+      };
+      if (vErrors === null) {
+        vErrors = [err5];
+      } else {
+        vErrors.push(err5);
+      }
+      errors++;
+    }
+    var _valid0 = _errs5 === errors;
+    if (_valid0 && valid0) {
+      valid0 = false;
+      passing0 = [passing0, 2];
+    } else {
+      if (_valid0) {
+        valid0 = true;
+        passing0 = 2;
+      }
+    }
   }
   if (!valid0) {
-    const err4 = {
+    const err6 = {
       instancePath,
       schemaPath: "#/oneOf",
       keyword: "oneOf",
@@ -59513,9 +59566,9 @@ function validate302(
       message: "must match exactly one schema in oneOf",
     };
     if (vErrors === null) {
-      vErrors = [err4];
+      vErrors = [err6];
     } else {
-      vErrors.push(err4);
+      vErrors.push(err6);
     }
     errors++;
     validate302.errors = vErrors;

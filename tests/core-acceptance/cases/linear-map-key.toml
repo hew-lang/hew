@@ -1,0 +1,13 @@
+[[case]]
+id = "linear-map-key"
+intent = "A linear type cannot be a `HashMap` key: an equal key would release it implicitly."
+source = "cases/linear-map-key.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "InvalidOperation"
+line = 18
+column = 12

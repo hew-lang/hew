@@ -8195,6 +8195,35 @@ impl RuntimeCallFamily {
                 physical: RuntimePhysicalForm::Map,
                 c_return: RuntimeCReturn::Storage,
             },
+            Self::Map(MapValueOp::InsertVacant) => RuntimeOpRow {
+                authority: RuntimeAuthority::Value,
+                symbol: "map.value.insert_vacant",
+                contract: Some(RuntimeSemanticContract {
+                    arguments: &[
+                        A {
+                            ty: K::Receiver(BuiltinType::HashMap),
+                            effect: E::Move,
+                        },
+                        A {
+                            ty: K::TypeArgument(0),
+                            effect: E::Borrow,
+                        },
+                        A {
+                            ty: K::TypeArgument(1),
+                            effect: E::Value,
+                        },
+                    ],
+                    result: R::UpdatedReceiver(K::Receiver(BuiltinType::HashMap)),
+                    failures: &[
+                        RuntimeLogicalFailure::CallbackFault,
+                        RuntimeLogicalFailure::HeapExceeded,
+                    ],
+                }),
+                staging: RuntimeStaging::Declared,
+                abi_shape: RuntimeCallAbiShape::Other,
+                physical: RuntimePhysicalForm::Map,
+                c_return: RuntimeCReturn::Storage,
+            },
             Self::Map(MapValueOp::Remove) => RuntimeOpRow {
                 authority: RuntimeAuthority::Value,
                 symbol: "map.value.remove",

@@ -464,7 +464,12 @@ impl RuntimeCallFamily {
             Self::RcSet
                 | Self::Vector(VecValueOp::Set | VecValueOp::Clear)
                 | Self::Array(ArrayValueOp::Set)
-                | Self::Map(MapValueOp::Insert | MapValueOp::Remove | MapValueOp::Clear)
+                | Self::Map(
+                    MapValueOp::Insert
+                        | MapValueOp::InsertVacant
+                        | MapValueOp::Remove
+                        | MapValueOp::Clear,
+                )
                 | Self::Set(SetValueOp::Insert | SetValueOp::Remove | SetValueOp::Clear)
         )
     }

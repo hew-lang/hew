@@ -16,7 +16,9 @@ impl Txn {
 
 fn main() {
     var m: HashMap<i64, Txn> = HashMap.new();
-    m.insert(1, Txn { id: 1 });
+    if let .Some(old) = m.replace(1, Txn { id: 1 }) {
+        old.commit();
+    }
     m.clear();
     abandon(m);
 }

@@ -9,5 +9,5 @@ kind = "check"
 [[case.expected.diagnostics]]
 severity = "error"
 code = "E_OWN_ELEMENT_RELEASE"
-line = 20
+line = 22
 column = 5

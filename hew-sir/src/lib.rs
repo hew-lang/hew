@@ -56,7 +56,7 @@ pub use lower::{
     lower_module_with_roots, LoweredModule, SirLoweringDemand, SirLoweringStatus,
     SirRootSelectionError, SirSourceRefusal, SirSourceStatus,
 };
-pub use lower_error::{SirLoweringError, SirOwnershipError, SirRefusalNote};
+pub use lower_error::{SirLoweringError, SirOwnershipError, SirRefusalDetail, SirRefusalNote};
 pub use managed_storage::{
     managed_array_payload, managed_callable_carrier, managed_generator_payload, managed_slot,
     managed_slot_is_plain, managed_storage_shape, managed_variant_payload, ManagedHandleKind,

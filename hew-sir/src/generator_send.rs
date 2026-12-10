@@ -749,6 +749,7 @@ pub(crate) fn check_module(
             Some((producer.origin.clone()?, producer.generator_type.clone()?))
         });
         SirSourceRefusal {
+            help: Vec::new(),
             kind: SirOwnershipError::InvalidGeneratorSend,
             message,
             span: Some(site.span.clone()),

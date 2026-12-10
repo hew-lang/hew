@@ -50,7 +50,7 @@ impl Builder<'_, '_> {
                     owner.user_facing(),
                 ),
                 span: Some(expression.span.clone()),
-                step: None,
+                detail: None,
             });
         }
         Ok(())

@@ -633,6 +633,7 @@ pub(crate) fn close_body_refusals(
             Some((
                 function.callable,
                 crate::SirSourceRefusal {
+                    help: Vec::new(),
                     kind: crate::SirOwnershipError::CloseReceiver,
                     message: format!(
                         "`{}` must consume its receiver on every path through its own `close`",

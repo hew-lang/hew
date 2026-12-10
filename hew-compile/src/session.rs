@@ -826,7 +826,7 @@ mod session_completion_tests {
                 kind: hew_sir::SirOwnershipError::ConsumeBorrowed,
                 message: "deliberate ownership refusal".into(),
                 span: None,
-                step: None,
+                detail: None,
             },
             span: None,
             source: hew_sir::FunctionSourceOrigin::Unknown,
@@ -838,6 +838,7 @@ mod session_completion_tests {
         assert_eq!(
             refusals,
             [hew_sir::SirSourceRefusal {
+                help: Vec::new(),
                 kind: hew_sir::SirOwnershipError::ConsumeBorrowed,
                 message: "deliberate ownership refusal".into(),
                 span: None,

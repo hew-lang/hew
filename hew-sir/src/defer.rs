@@ -425,6 +425,7 @@ pub(crate) fn source_refusals(
                 refusals.push((
                     function.callable,
                     crate::SirSourceRefusal {
+                        help: Vec::new(),
                         kind: crate::SirOwnershipError::DeferredSuspend,
                         message: format!("a deferred body cannot suspend: {}", suspension.reason),
                         span: Some(span),

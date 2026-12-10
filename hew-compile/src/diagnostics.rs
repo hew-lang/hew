@@ -977,23 +977,39 @@ pub fn session_error_to_frontend(
             Vec::new(),
         )],
         crate::SessionError::Lowering { error, site, .. } => {
-            let (channel, code, message, ownership_span, ownership_step) = match error {
-                SirLoweringError::Internal(message) => {
-                    (DiagChannel::Internal, "E_SIR_ICE", message, None, None)
-                }
+            let (channel, code, message, ownership_span, ownership_step, help) = match error {
+                SirLoweringError::Internal(message) => (
+                    DiagChannel::Internal,
+                    "E_SIR_ICE",
+                    message,
+                    None,
+                    None,
+                    Vec::new(),
+                ),
                 SirLoweringError::Limit(message) => (
                     DiagChannel::Limitation,
                     "E_LIMIT_SPECIALIZATION",
                     message,
                     None,
                     None,
+                    Vec::new(),
                 ),
                 SirLoweringError::Ownership {
                     kind,
                     message,
                     span,
-                    step,
-                } => (DiagChannel::User, kind.code(), message, span, step),
+                    detail,
+                } => {
+                    let detail = detail.map(|detail| *detail).unwrap_or_default();
+                    (
+                        DiagChannel::User,
+                        kind.code(),
+                        message,
+                        span,
+                        detail.step,
+                        detail.help,
+                    )
+                }
             };
             let located = site.and_then(|site| {
                 let (source, filename) = sources.unit_source(&site.source)?;
@@ -1016,7 +1032,7 @@ pub fn session_error_to_frontend(
                 message,
                 located,
                 notes,
-                Vec::new(),
+                help,
             )]
         }
     }
@@ -1064,7 +1080,7 @@ pub fn refusals_to_frontend(
                 refusal.message,
                 located,
                 notes,
-                Vec::new(),
+                refusal.help,
             )
         })
         .collect()
@@ -1243,6 +1259,7 @@ mod session_error_totality_tests {
         for &kind in SirOwnershipError::ALL {
             cases.push((
                 SessionError::Refusals(vec![SirSourceRefusal {
+                    help: Vec::new(),
                     kind,
                     message: format!("refusal for {}", kind.code()),
                     source: FunctionSourceOrigin::RootUnit,
@@ -1287,7 +1304,10 @@ mod session_error_totality_tests {
                         kind,
                         message: format!("lowering ownership {}", kind.code()),
                         span: Some(16..26),
-                        step: Some(Box::new(step.clone())),
+                        detail: hew_sir::SirRefusalDetail::step(
+                            step.span.clone(),
+                            step.message.clone(),
+                        ),
                     },
                     site: Some(root_site.clone()),
                 },

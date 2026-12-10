@@ -205,6 +205,8 @@ pub struct SirSourceRefusal {
     pub span: Option<Span>,
     /// A second place the refusal names, in the same file.
     pub step: Option<crate::SirRefusalNote>,
+    /// Source rewrites the analysis would accept.
+    pub help: Vec<String>,
     /// The concrete generator declaration and instance that caused a Send refusal.
     pub generator: Option<(crate::SourceSite, ResolvedTy)>,
     pub source: FunctionSourceOrigin,
@@ -219,7 +221,7 @@ impl SirSourceRefusal {
                 SirLoweringError::Ownership {
                     kind,
                     message,
-                    step,
+                    detail,
                     ..
                 },
             span,
@@ -232,7 +234,11 @@ impl SirSourceRefusal {
             kind: *kind,
             message: message.clone(),
             span: span.clone(),
-            step: step.as_deref().cloned(),
+            step: detail.as_ref().and_then(|detail| detail.step.clone()),
+            help: detail
+                .as_ref()
+                .map(|detail| detail.help.clone())
+                .unwrap_or_default(),
             generator: None,
             source: source.clone(),
         })
@@ -1954,7 +1960,7 @@ fn lower_initial_value_transfer(
             kind: crate::SirOwnershipError::ConsumeBorrowed,
             message: format!("{context} requires an owned value, but this value is borrowed"),
             span: Some(expr.span.clone()),
-            step: None,
+            detail: None,
         });
     }
     builder.current_span = outer;

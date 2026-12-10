@@ -444,6 +444,6 @@ fn borrowed_transfer() -> SirLoweringError {
         message: "a borrowed value cannot cross an owning boundary without an independent copy"
             .into(),
         span: None,
-        step: None,
+        detail: None,
     }
 }

@@ -1058,7 +1058,7 @@ fn refusal(source: &str) -> (hew_sir::SirOwnershipError, String, Option<String>)
     let lowered = lower_module(&hir.module, &checked);
     let mut refusals = lowered.callable_statuses.iter().filter_map(|(_, status)| {
         let SirLoweringStatus::Failed {
-            reason: hew_sir::SirLoweringError::Ownership { kind, step, .. },
+            reason: hew_sir::SirLoweringError::Ownership { kind, detail, .. },
             span: Some(span),
             ..
         } = status
@@ -1068,7 +1068,9 @@ fn refusal(source: &str) -> (hew_sir::SirOwnershipError, String, Option<String>)
         Some((
             *kind,
             source[span.clone()].to_string(),
-            step.as_deref()
+            detail
+                .as_ref()
+                .and_then(|detail| detail.step.as_ref())
                 .map(|note| source[note.span.clone()].to_string()),
         ))
     });

@@ -434,7 +434,7 @@ impl Builder<'_, '_> {
                      `{name}` to transfer ownership"
                 ),
                 span: Some(target.span.clone()),
-                step: None,
+                detail: None,
             });
         }
         Ok(place)

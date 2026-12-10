@@ -98,6 +98,25 @@ pub struct SirRefusalNote {
     pub message: String,
 }
 
+/// What an ownership refusal names beyond its own span: a second place, and
+/// source rewrites the analysis would accept.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SirRefusalDetail {
+    pub step: Option<SirRefusalNote>,
+    pub help: Vec<String>,
+}
+
+impl SirRefusalDetail {
+    /// A refusal that labels one more place.
+    #[must_use]
+    pub fn step(span: hew_parser::ast::Span, message: String) -> Option<Box<Self>> {
+        Some(Box::new(Self {
+            step: Some(SirRefusalNote { span, message }),
+            help: Vec::new(),
+        }))
+    }
+}
+
 /// The producer's classification survives every lowering call and the driver
 /// boundary. Drivers must not recover a category from diagnostic text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,12 +124,12 @@ pub enum SirLoweringError {
     /// Checked HIR or an intermediate semantic contract is incomplete.
     Internal(String),
     /// SIR's ownership facts reject the source operation at `span`, when
-    /// the step is known. `step` labels a second place the refusal names.
+    /// the step is known. `detail` carries what the refusal names beyond it.
     Ownership {
         kind: SirOwnershipError,
         message: String,
         span: Option<hew_parser::ast::Span>,
-        step: Option<Box<SirRefusalNote>>,
+        detail: Option<Box<SirRefusalDetail>>,
     },
     /// A finite compiler resource budget was exhausted.
     Limit(String),
@@ -123,12 +142,12 @@ impl SirLoweringError {
         match self {
             Self::Internal(_) => Self::Internal(message),
             Self::Ownership {
-                kind, span, step, ..
+                kind, span, detail, ..
             } => Self::Ownership {
                 kind,
                 message,
                 span,
-                step,
+                detail,
             },
             Self::Limit(_) => Self::Limit(message),
         }

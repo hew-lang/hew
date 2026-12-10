@@ -1199,8 +1199,10 @@ fn main() -> i64 {
 /// record is heap-copied into the coro env and the generator outlives the call
 /// that built it. A captured value whose type has no copy operation therefore
 /// has to be moved in, and a borrowed parameter has nothing to move. SIR
-/// refuses the capture at its use, so the programmer reads a span rather than
-/// an internal verification failure (#3377). Accepted twins:
+/// refuses the capture at its use, so the programmer reads a span and both
+/// rewrites rather than an internal verification failure (#3377). A bare
+/// `fn(..)` carries no copy operation, so `fn[clone]` is offered beside
+/// `consume`. Accepted twins:
 /// `gen_fn_consume_borrowed_param` (`consume f`) and `gen_fn_null_env_fn_values`
 /// (the `fn[clone]` spelling).
 #[test]
@@ -1213,10 +1215,18 @@ fn check_gen_fn_borrowed_fn_param_fails_closed() {
             && combined.contains("capture `f` is borrowed and has no independent copy"),
         "expected the generator capture refusal at the captured use; got: {combined}"
     );
+    assert!(
+        combined.contains(
+            "declare the parameter `consume f: fn(i64) -> i64` to move it into the generator"
+        ) && combined
+            .contains("or declare it `f: fn[clone](i64) -> i64` so the generator can copy it"),
+        "expected both rewrites for a callable capture; got: {combined}"
+    );
 }
 
 /// The same rule through the `gen { }` block surface and a `#[resource]`
-/// parameter, which has no copy operation either.
+/// parameter, which has no copy operation either. A resource has no cloneable
+/// spelling, so `consume` is the only rewrite offered.
 #[test]
 fn check_gen_block_borrowed_resource_capture_fails_closed() {
     require_codegen();
@@ -1228,6 +1238,11 @@ fn check_gen_block_borrowed_resource_capture_fails_closed() {
             "gen_block_borrowed_resource_capture.hew:15:17: error: E_OWN_CONSUME_BORROWED:"
         ) && combined.contains("capture `t` is borrowed and has no independent copy"),
         "expected the resource capture refusal at the captured use; got: {combined}"
+    );
+    assert!(
+        combined.contains("declare the parameter `consume t: Token` to move it into the generator")
+            && !combined.contains("fn[clone]"),
+        "expected only the consume rewrite for a resource capture; got: {combined}"
     );
 }
 
@@ -1498,6 +1513,7 @@ fn check_closure_ownership_rejects_fail_closed() {
             &[
                 "closure_borrowed_element_store.hew:15:16: error: E_OWN_CONSUME_BORROWED:",
                 "`first` is borrowed here",
+                "`first` borrows here; its owner keeps the value",
             ],
             &[],
         ),

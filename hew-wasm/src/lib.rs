@@ -2539,7 +2539,7 @@ mod tests {
         use hew_hir::{HirDiagnostic, HirDiagnosticKind};
         use hew_sir::{
             FunctionSourceOrigin, SirDiagnostic, SirDiagnosticKind, SirLoweringError,
-            SirOwnershipError, SirRefusalNote, SirSourceRefusal, SourceSite,
+            SirOwnershipError, SirRefusalDetail, SirRefusalNote, SirSourceRefusal, SourceSite,
         };
 
         let source = "fn main() {\n    let x = 1;\n}\n";
@@ -2576,6 +2576,7 @@ mod tests {
         }]));
         for &kind in SirOwnershipError::ALL {
             errors.push(SessionError::Refusals(vec![SirSourceRefusal {
+                help: Vec::new(),
                 kind,
                 message: format!("refusal for {}", kind.code()),
                 source: FunctionSourceOrigin::RootUnit,
@@ -2589,7 +2590,7 @@ mod tests {
                     kind,
                     message: format!("lowering ownership {}", kind.code()),
                     span: Some(16..26),
-                    step: Some(Box::new(step.clone())),
+                    detail: SirRefusalDetail::step(16..21, "value moved here".into()),
                 },
                 site: Some(root_site.clone()),
             });

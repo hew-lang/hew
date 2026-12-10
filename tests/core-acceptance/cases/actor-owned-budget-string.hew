@@ -22,11 +22,13 @@ actor Small {
 }
 
 fn main() -> i64 {
-    let enough = spawn Enough { text: "0123456789abcdef" };
+    // Concatenation builds a heap string; a literal would live in the image.
+    let initial = "01234567" + "89abcdef";
+    let enough = spawn Enough { text: initial };
     println(enough.grow().expect("string growth fits"));
     stop(enough);
     stopped(enough);
-    let small = spawn Small { text: "0123456789abcdef" };
+    let small = spawn Small { text: initial };
     match small.grow() {
         .Err(.Trapped(_)) => println("string limit"),
         _ => return 2,

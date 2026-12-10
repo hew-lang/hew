@@ -1,0 +1,40 @@
+#[resource]
+type Token {
+    id: i64;
+}
+
+impl Token {
+    fn close(consume self) {}
+}
+
+fn _take(consume token: Token) {
+    println(token.id);
+}
+
+fn _from_match(option: Option<Token>) {
+    match option {
+        .Some(token) if token.id >= 0 => _take(token),
+        .Some(_) | .None => {}
+    }
+}
+
+fn _from_loop(items: Vec<Option<Token>>) {
+    for option in items {
+        match option {
+            .Some(token) if token.id >= 0 => _take(token),
+            .Some(_) | .None => {}
+        }
+    }
+}
+
+type Boxed {
+    option: Option<Token>;
+}
+
+fn _from_if_let(boxed: Boxed) {
+    if let .Some(token) = boxed.option {
+        _take(token);
+    }
+}
+
+fn main() {}

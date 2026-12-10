@@ -1297,20 +1297,6 @@ impl Checker {
         }
     }
 
-    /// Pattern binding — the single authority on which pattern identifiers are
-    /// binders (introduce a name) versus constructors (introduce none). Every
-    /// consumer that needs that decision routes through the env delta this
-    /// records, never a private re-derivation.
-    ///
-    /// The top-level call snapshots the innermost scope, runs the binding via
-    /// [`Self::bind_pattern_inner`], then records the set of names introduced
-    /// (keyed by the pattern span) into `pattern_bound_names`. A constructor
-    /// identifier binds nothing, so it never appears in that set — which is why
-    /// the borrowed-Rc escape scanner can shadow exactly the real binders
-    /// (`shadow_pattern_bindings`) without duplicating the resolution logic.
-    /// Nested sub-pattern binds re-enter through `bind_pattern` but the
-    /// `bind_pattern_recording` guard keeps them part of the one top-level
-    /// delta.
     /// Check a range pattern: each bound as a literal pattern of the
     /// scrutinee type, which must be an integer or `char`, and a range that
     /// holds at least one value.
@@ -1425,36 +1411,9 @@ impl Checker {
     }
 
     fn bind_pattern_node(&mut self, pattern: &Pattern, ty: &Ty, is_mutable: bool, span: &Span) {
-        if self.bind_pattern_recording {
-            // Nested sub-pattern: its binders belong to the top-level delta
-            // already being recorded by an enclosing call.
-            hew_parser::stack::ensure_sufficient_stack(|| {
-                self.bind_pattern_inner(pattern, ty, is_mutable, span);
-            });
-            return;
-        }
-        self.bind_pattern_recording = true;
-        let before: HashSet<Ident> = self
-            .env
-            .current_scope_bindings()
-            .map(|(name, _)| name)
-            .collect();
-        self.bind_pattern_inner(pattern, ty, is_mutable, span);
-        let bound: Vec<String> = self
-            .env
-            .current_scope_bindings()
-            .filter(|(name, _)| !before.contains(name))
-            .map(|(name, _)| name.to_string())
-            .collect();
-        self.bind_pattern_recording = false;
-        let key = super::types::SpanKey::in_module(span, self.current_module_idx);
-        if bound.is_empty() {
-            // A pure-constructor pattern (e.g. `Red | Green`) binds nothing;
-            // ensure no stale entry survives for this span.
-            self.pattern_bound_names.remove(&key);
-        } else {
-            self.pattern_bound_names.insert(key, bound);
-        }
+        hew_parser::stack::ensure_sufficient_stack(|| {
+            self.bind_pattern_inner(pattern, ty, is_mutable, span);
+        });
     }
 
     /// Pattern binding
@@ -2275,8 +2234,8 @@ impl Checker {
                 ConditionItem::Let { pattern, expr } => {
                     let scrutinee_ty = self.synthesize(&expr.0, &expr.1);
                     let place = self.expr_place(&expr.0);
-                    let loan = self.collection_borrow_origin(&expr.0, &expr.1);
-                    self.record_scrutinee_take(expr, &scrutinee_ty, loan.as_ref());
+                    let loan = self.reads_affine_loan(&expr.0, &expr.1);
+                    self.record_scrutinee_take(expr, &scrutinee_ty, loan);
                     failures.push(self.env.ownership_snapshot());
                     self.bind_scrutinee_pattern(pattern, &scrutinee_ty, false, place, loan);
                     // Record the pattern resolution so HIR lowering consumes the

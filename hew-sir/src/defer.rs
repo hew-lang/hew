@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    BlockId, DeferId, DeferScopeId, FaultParkId, PlaceId, SemFunction, SemOpKind, SemTerminator,
-    ValueId,
+    BlockId, CallableId, CheckedFunction, DeferId, DeferScopeId, FaultParkId, OpId, PlaceId,
+    PlaceLifetimes, SemFunction, SemOp, SemOpKind, SemTerminator, ValueId,
 };
 
 #[derive(Debug)]
@@ -146,21 +146,9 @@ pub(crate) fn plan(function: &SemFunction) -> Result<Plan, &'static str> {
                 // Divergence is not escape: a body that calls a `Never`-typed
                 // function never returns control, so it owes no finish.
                 SemTerminator::Unreachable => diverged = true,
-                SemTerminator::Suspend {
-                    kind:
-                        crate::SuspendKind::StreamSend { park: false }
-                        | crate::SuspendKind::StreamNext { park: false },
-                    ..
-                } => {
-                    block
-                        .terminator
-                        .visit_successors(|edge| pending.push(edge.target));
-                }
                 SemTerminator::Return { .. }
                 | SemTerminator::ResumeUnwind { .. }
-                | SemTerminator::Trap { .. }
-                | SemTerminator::Suspend { .. }
-                | SemTerminator::Safepoint { .. } => {
+                | SemTerminator::Trap { .. } => {
                     return Err("defer body escapes without its matching finish");
                 }
                 _ => block
@@ -319,61 +307,390 @@ impl Schedule {
     }
 }
 
-/// Follow calls made during a defer, including callbacks reached through an
-/// ordinary callee. A checked synchronous callable type bounds open targets.
-pub(crate) fn verify_calls(
+pub(crate) struct Suspension {
+    pub block: BlockId,
+    pub provenance: crate::Provenance,
+    pub reason: &'static str,
+}
+
+pub(crate) fn has_actions(function: &SemFunction) -> bool {
+    function.blocks.iter().any(|block| {
+        matches!(
+            block.terminator,
+            SemTerminator::EnterDefer { defer: Some(_), .. }
+        )
+    })
+}
+
+/// Check each reachable step of an authored deferred action. Its automatic
+/// scope drain can release the action's locals. A call executed by the action
+/// must be synchronous through its own ordinary cleanup.
+pub(crate) fn suspensions(
     module: &crate::SemModule,
     function: &SemFunction,
-) -> Result<(), &'static str> {
-    let plan = plan(function)?;
-    if plan.regions.is_empty() {
-        return Ok(());
+    checked: &BTreeMap<CallableId, CheckedFunction>,
+) -> Vec<Suspension> {
+    if !has_actions(function) {
+        return Vec::new();
     }
+    let (Ok(plan), Some(facts)) = (plan(function), checked.get(&function.callable)) else {
+        return Vec::new();
+    };
     let body_blocks: BTreeSet<_> = plan
         .regions
-        .values()
-        .flat_map(|r| r.blocks.iter().copied())
+        .iter()
+        .filter(|(entry, _)| {
+            function.blocks.get(entry.0 as usize).is_some_and(|block| {
+                matches!(
+                    block.terminator,
+                    SemTerminator::EnterDefer { defer: Some(_), .. }
+                )
+            })
+        })
+        .flat_map(|(_, region)| region.blocks.iter().copied())
         .collect();
-    let mut callees = Vec::new();
-    let mut seen = BTreeSet::new();
     let types = function.value_types();
-    for block in &function.blocks {
-        if body_blocks.contains(&block.id) {
-            deferred_callees(module, &block.terminator, &types, &mut callees)?;
+    let functions = module.function_index();
+    let mut effects = BTreeMap::new();
+    let lifetimes = facts.place_lifetimes();
+    let releases = ReleaseInputs::new(function, lifetimes);
+    let mut refusals = Vec::new();
+    for block in function
+        .blocks
+        .iter()
+        .filter(|block| body_blocks.contains(&block.id) && lifetimes.is_reachable(block.id))
+    {
+        let mut callees = Vec::new();
+        if let Some(reason) = deferred_callees(module, &block.terminator, &types, &mut callees)
+            .err()
+            .or_else(|| {
+                suspension_through_calls(module, checked, &functions, &mut effects, callees)
+            })
+        {
+            refusals.push(Suspension {
+                block: block.id,
+                provenance: block.terminator_provenance.clone(),
+                reason,
+            });
+        }
+        for op in block.operations() {
+            if !matches!(
+                op.kind,
+                SemOpKind::StoreAssign { .. } | SemOpKind::DestroyValue { .. }
+            ) || lifetimes.cleanup(op.id) == Some(crate::CleanupMode::Trap)
+            {
+                continue;
+            }
+            let mut callees = Vec::new();
+            if releases.callees(module, &types, op, true, &mut callees)
+                || suspension_through_calls(module, checked, &functions, &mut effects, callees)
+                    .is_some()
+            {
+                refusals.push(Suspension {
+                    block: block.id,
+                    provenance: op.provenance.clone(),
+                    reason: "release may suspend",
+                });
+            }
         }
     }
-    let functions = module.function_index();
+    refusals
+}
+
+pub(crate) fn source_refusals(
+    module: &crate::SemModule,
+    debug: &crate::SemDebugFacts,
+    checked: &BTreeMap<CallableId, CheckedFunction>,
+) -> Vec<(CallableId, crate::SirSourceRefusal)> {
+    let mut refusals = Vec::new();
+    for function in &module.functions {
+        let mut spans = BTreeSet::new();
+        for suspension in suspensions(module, function, checked) {
+            let block = &function.blocks[suspension.block.0 as usize];
+            let source_span = |provenance: &crate::Provenance| {
+                let site = match provenance {
+                    crate::Provenance::Site(site) => *site,
+                    crate::Provenance::Derived(sites) => *sites.first()?,
+                    crate::Provenance::Synthesized => return None,
+                };
+                debug
+                    .coverage_sites
+                    .get(&site)
+                    .map(|source| source.span.clone())
+            };
+            let span = source_span(&suspension.provenance)
+                .or_else(|| source_span(&block.terminator_provenance))
+                .unwrap_or_else(|| function.span.clone());
+            if spans.insert((span.start, span.end)) {
+                refusals.push((
+                    function.callable,
+                    crate::SirSourceRefusal {
+                        help: Vec::new(),
+                        kind: crate::SirOwnershipError::DeferredSuspend,
+                        message: format!("a deferred body cannot suspend: {}", suspension.reason),
+                        span: Some(span),
+                        step: None,
+                        generator: None,
+                        source: function.source_origin.clone(),
+                    },
+                ));
+            }
+        }
+    }
+    refusals
+}
+
+type LocalEffect = Result<Vec<CallableId>, &'static str>;
+
+/// Follow the concrete call graph, visiting recursive bodies only once for
+/// each deferred step. Cache only direct effects, so cycles cannot turn a
+/// partially examined body into a proof of synchrony.
+fn suspension_through_calls(
+    module: &crate::SemModule,
+    checked: &BTreeMap<CallableId, CheckedFunction>,
+    functions: &crate::SemFunctionIndex<'_>,
+    effects: &mut BTreeMap<CallableId, LocalEffect>,
+    mut callees: Vec<CallableId>,
+) -> Option<&'static str> {
+    let mut seen = BTreeSet::new();
     while let Some(callee) = callees.pop() {
         if !seen.insert(callee) {
             continue;
         }
-        let body = functions
-            .function(callee)
-            .ok_or("defer call has no proven non-suspending body")?;
-        let types = body.value_types();
-        let mut pending = vec![body.entry];
-        let mut visited = BTreeSet::new();
-        while let Some(id) = pending.pop() {
-            if !visited.insert(id) {
-                continue;
-            }
-            let block = body
-                .blocks
-                .iter()
-                .find(|block| block.id == id)
-                .ok_or("defer call has no reachable block")?;
-            // Structural polls are suppressed throughout a deferred invocation.
-            if let SemTerminator::Safepoint { resume, .. } = &block.terminator {
-                pending.push(resume.target);
-            } else {
-                deferred_callees(module, &block.terminator, &types, &mut callees)?;
-                block
-                    .terminator
-                    .visit_successors(|edge| pending.push(edge.target));
-            }
+        match effects.entry(callee).or_insert_with(|| {
+            let body = functions
+                .function(callee)
+                .ok_or("defer call has no proven non-suspending body")?;
+            let facts = checked
+                .get(&callee)
+                .ok_or("defer call has no checked lifetime facts")?;
+            body_effect(module, body, facts.place_lifetimes())
+        }) {
+            Ok(calls) => callees.extend(calls.iter().copied()),
+            Err(reason) => return Some(reason),
         }
     }
-    Ok(())
+    None
+}
+
+fn body_effect(
+    module: &crate::SemModule,
+    function: &SemFunction,
+    lifetimes: &PlaceLifetimes,
+) -> LocalEffect {
+    let types = function.value_types();
+    let releases = ReleaseInputs::new(function, lifetimes);
+    let mut callees = Vec::new();
+    let mut pending = vec![function.entry];
+    let mut visited = BTreeSet::new();
+    while let Some(id) = pending.pop() {
+        if !lifetimes.is_reachable(id) || !visited.insert(id) {
+            continue;
+        }
+        let block = function
+            .blocks
+            .get(id.0 as usize)
+            .ok_or("defer call has no reachable block")?;
+        for op in block.operations() {
+            // Fault drains run when an operation fails, including allocation
+            // before a transfer commits. Reclaiming those values belongs to
+            // fault propagation, just as a defer's own scope drain does.
+            if lifetimes.cleanup(op.id) != Some(crate::CleanupMode::Trap)
+                && releases.callees(module, &types, op, false, &mut callees)
+            {
+                return Err("a called body releases a value whose cleanup may suspend");
+            }
+        }
+        // Structural polls are suppressed throughout a deferred invocation.
+        if let SemTerminator::Safepoint { resume, .. } = &block.terminator {
+            pending.push(resume.target);
+        } else {
+            deferred_callees(module, &block.terminator, &types, &mut callees)?;
+            block
+                .terminator
+                .visit_successors(|edge| pending.push(edge.target));
+        }
+    }
+    Ok(callees)
+}
+
+/// Values reaching a local erased owner on the verified lifetime paths.
+/// Stores replace the set. Only control-flow joins union alternative stores.
+#[derive(Clone, Default)]
+pub(super) struct LocalReleaseInputs(BTreeMap<PlaceId, BTreeSet<ValueId>>);
+
+impl LocalReleaseInputs {
+    pub(super) fn tracks(ty: &hew_types::ResolvedTy) -> bool {
+        use hew_types::ResolvedTy;
+        matches!(
+            ty,
+            ResolvedTy::Function { .. }
+                | ResolvedTy::Closure { .. }
+                | ResolvedTy::GenericCallable { .. }
+                | ResolvedTy::TraitObject { .. }
+        )
+    }
+
+    pub(super) fn join(&mut self, other: &Self) -> bool {
+        let mut changed = false;
+        for (place, inputs) in &other.0 {
+            let stored = self.0.entry(*place).or_default();
+            let before = stored.len();
+            stored.extend(inputs);
+            changed |= stored.len() != before;
+        }
+        changed
+    }
+
+    pub(super) fn operation(
+        &mut self,
+        op: &SemOp,
+        tracked: &BTreeSet<PlaceId>,
+        at_use: &mut BTreeMap<OpId, BTreeSet<ValueId>>,
+    ) {
+        let (SemOpKind::StoreInit { place, .. }
+        | SemOpKind::StoreAssign { place, .. }
+        | SemOpKind::EndLifetime { place }
+        | SemOpKind::LoadBorrow { place }
+        | SemOpKind::LoadCopy { place }
+        | SemOpKind::LoadTake { place }) = op.kind
+        else {
+            return;
+        };
+        if !tracked.contains(&place) {
+            return;
+        }
+        if !matches!(op.kind, SemOpKind::StoreInit { .. }) {
+            // A replacement releases exactly the contents before its store.
+            if let Some(inputs) = self.0.get(&place) {
+                at_use.entry(op.id).or_default().extend(inputs);
+            }
+        }
+        match &op.kind {
+            SemOpKind::StoreInit { value, .. } | SemOpKind::StoreAssign { value, .. } => {
+                self.0.insert(place, BTreeSet::from([value.value]));
+            }
+            SemOpKind::EndLifetime { .. } | SemOpKind::LoadTake { .. } => {
+                self.0.remove(&place);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Inputs preserved by an SSA transfer or stored in a freshly constructed
+/// environment. An erased callable still drops its actual captures when those
+/// inputs are known. An open origin uses the type's release contract.
+struct ReleaseInputs<'a> {
+    function: &'a SemFunction,
+    lifetimes: &'a PlaceLifetimes,
+    values: BTreeMap<ValueId, Vec<ValueId>>,
+}
+
+impl<'a> ReleaseInputs<'a> {
+    fn new(function: &'a SemFunction, lifetimes: &'a PlaceLifetimes) -> Self {
+        let mut values = BTreeMap::<_, Vec<_>>::new();
+        for block in function
+            .blocks
+            .iter()
+            .filter(|block| lifetimes.is_reachable(block.id))
+        {
+            for op in block.operations() {
+                let [result] = op.results.as_slice() else {
+                    continue;
+                };
+                let inputs = match &op.kind {
+                    SemOpKind::FunctionMake { .. } => Vec::new(),
+                    SemOpKind::ClosureMake { fields, .. } => {
+                        fields.iter().map(|field| field.value).collect()
+                    }
+                    SemOpKind::CallableCoerce { source, .. }
+                    | SemOpKind::CopyValue { source }
+                    | SemOpKind::Move { source }
+                    | SemOpKind::BeginBorrow { owner: source }
+                    | SemOpKind::DynMake { value: source, .. } => vec![source.value],
+                    SemOpKind::LoadBorrow { .. }
+                    | SemOpKind::LoadCopy { .. }
+                    | SemOpKind::LoadTake { .. } => {
+                        let Some(inputs) = lifetimes.local_release_inputs(op.id) else {
+                            continue;
+                        };
+                        inputs.iter().copied().collect()
+                    }
+                    _ => continue,
+                };
+                values.entry(result.id).or_default().extend(inputs);
+            }
+            block.terminator.visit_successors(|edge| {
+                if let Some(target) = function.blocks.get(edge.target.0 as usize) {
+                    for (arg, source) in target.args.iter().zip(&edge.args) {
+                        values.entry(arg.value).or_default().push(source.value);
+                    }
+                }
+            });
+        }
+        Self {
+            function,
+            lifetimes,
+            values,
+        }
+    }
+
+    fn callees(
+        &self,
+        module: &crate::SemModule,
+        types: &BTreeMap<ValueId, &hew_types::ResolvedTy>,
+        operation: &crate::SemOp,
+        action: bool,
+        callees: &mut Vec<CallableId>,
+    ) -> bool {
+        use hew_types::ResolvedTy;
+        let mut visit = |ty: &ResolvedTy, disposition| {
+            let (intrinsic, dependencies) =
+                crate::semantic_release_dependencies(module, ty, disposition);
+            callees.extend(dependencies);
+            intrinsic
+        };
+        self.lifetimes
+            .visit_released_types(self.function, types, operation, |ty, release| {
+                // These runtime owners close admission and run their terminal
+                // drain as part of the action's cleanup, just like its scope
+                // drain. A callee that drops one still has a release effect.
+                if action
+                    && matches!(operation.kind, SemOpKind::DestroyValue { .. })
+                    && matches!(
+                        module.resources.get(ty),
+                        Some(crate::ResourceRelease::Stream | crate::ResourceRelease::Sink)
+                    )
+                {
+                    return false;
+                }
+                if !LocalReleaseInputs::tracks(ty) {
+                    return visit(ty, release);
+                }
+                let mut pending = if let SemOpKind::DestroyValue { value } = &operation.kind {
+                    vec![value.value]
+                } else if let Some(inputs) = self.lifetimes.local_release_inputs(operation.id) {
+                    inputs.iter().copied().collect()
+                } else {
+                    return visit(ty, release);
+                };
+                let mut seen = BTreeSet::new();
+                let mut intrinsic = false;
+                while let Some(value) = pending.pop() {
+                    if seen.insert(value) {
+                        if let Some(inputs) = self.values.get(&value) {
+                            pending.extend(inputs);
+                        } else {
+                            intrinsic |= types
+                                .get(&value)
+                                .is_none_or(|ty| visit(ty, crate::ReleaseDisposition::Whole));
+                        }
+                    }
+                }
+                intrinsic
+            })
+    }
 }
 
 fn deferred_callees(
@@ -382,7 +699,7 @@ fn deferred_callees(
     types: &BTreeMap<ValueId, &hew_types::ResolvedTy>,
     callees: &mut Vec<crate::CallableId>,
 ) -> Result<(), &'static str> {
-    let mut capability_callees = |ty, capability| -> Result<(), &'static str> {
+    let capability_callees = |callees: &mut Vec<_>, ty, capability| -> Result<(), &'static str> {
         callees.extend(
             crate::value_capability_callees(module, ty, capability)
                 .map_err(|_| "defer value call has no proven selected capability")?,
@@ -391,16 +708,21 @@ fn deferred_callees(
     };
     match term {
         SemTerminator::Call { callee, .. } => callees.push(*callee),
-        SemTerminator::ValueCall { ty, capability, .. } => capability_callees(ty, *capability)?,
-        SemTerminator::DynCall { method, .. } => {
-            callees.extend(
-                module
-                    .vtables
-                    .iter()
-                    .flat_map(|table| &table.slots)
-                    .filter(|slot| slot.method == *method)
-                    .map(|slot| slot.callee),
-            );
+        SemTerminator::ValueCall { ty, capability, .. } => {
+            capability_callees(callees, ty, *capability)?;
+        }
+        SemTerminator::DynCall { method, effect, .. } => {
+            if *effect == hew_types::check::SlotEffect::Suspends {
+                return Err("the dynamic method is declared fn[suspends]");
+            }
+            for slot in module
+                .vtables
+                .iter()
+                .flat_map(|table| &table.slots)
+                .filter(|slot| slot.method == *method)
+            {
+                callees.push(slot.callee);
+            }
         }
         SemTerminator::IndirectCall {
             targets, callee, ..
@@ -423,7 +745,11 @@ fn deferred_callees(
                 .get(1)
                 .and_then(|input| types.get(&input.operand.value))
                 .ok_or("defer send has no element type")?;
-            let (unbounded, cleanup) = crate::semantic_release_dependencies(module, element, None);
+            let (unbounded, cleanup) = crate::semantic_release_dependencies(
+                module,
+                element,
+                crate::ReleaseDisposition::Whole,
+            );
             if unbounded {
                 return Err("defer send has unproven element release effects");
             }
@@ -432,34 +758,85 @@ fn deferred_callees(
         SemTerminator::Suspend { .. } => {
             return Err("defer call has unproven or suspending effects")
         }
+        SemTerminator::Safepoint { .. } => return Err("a deferred body cannot park"),
+        SemTerminator::ActorCall { operation, .. } => match operation {
+            crate::ActorOperation::Submit { .. } if operation.may_suspend() => {
+                return Err("waiting for mailbox capacity may suspend")
+            }
+            crate::ActorOperation::LocalObservation { .. } if operation.may_suspend() => {
+                return Err("linking or monitoring a remote actor waits for its acknowledgement")
+            }
+            _ if operation.may_suspend() => return Err("the actor operation may suspend"),
+            crate::ActorOperation::Spawn(id) => {
+                let actor = module
+                    .actors
+                    .get(id.0 as usize)
+                    .ok_or("defer spawn lacks its actor")?;
+                callees.extend(actor.init.iter().chain(&actor.start).copied());
+            }
+            _ => {}
+        },
         SemTerminator::RtCall { family, args, .. } => {
-            let contract = family
-                .semantic_contract()
-                .ok_or("defer call has unproven or suspending effects")?;
-            if family.is_async_suspending().is_some() {
-                return Err("defer call has unproven or suspending effects");
-            }
-            if contract
-                .failures
-                .contains(&hew_types::RuntimeLogicalFailure::CallbackFault)
-            {
-                let capabilities = family.value_callback_capabilities();
-                let Some((_, [element, ..])) = args
-                    .first()
-                    .and_then(|arg| types.get(&arg.operand.value))
-                    .and_then(|ty| hew_types::runtime_call::collection_type_arguments(ty))
-                else {
-                    return Err("defer call has unproven or suspending effects");
-                };
-                if capabilities.is_empty() {
-                    return Err("defer call has unproven or suspending effects");
-                }
-                for capability in capabilities {
-                    capability_callees(element, *capability)?;
-                }
-            }
+            runtime_callees(module, *family, args, types, callees)?;
         }
         _ => {}
+    }
+    Ok(())
+}
+
+fn runtime_callees(
+    module: &crate::SemModule,
+    family: hew_types::RuntimeCallFamily,
+    args: &[crate::BoundaryOperand],
+    types: &BTreeMap<ValueId, &hew_types::ResolvedTy>,
+    callees: &mut Vec<CallableId>,
+) -> Result<(), &'static str> {
+    let contract = family
+        .semantic_contract()
+        .ok_or("defer call has unproven or suspending effects")?;
+    if family.is_async_suspending().is_some() {
+        return Err("defer call has unproven or suspending effects");
+    }
+    if family.releases_receiver_contents() {
+        let ty = args
+            .first()
+            .and_then(|arg| types.get(&arg.operand.value))
+            .ok_or("defer release has no typed receiver")?;
+        let (intrinsic, cleanup) =
+            crate::semantic_release_dependencies(module, ty, crate::ReleaseDisposition::Whole);
+        if intrinsic {
+            return Err("release may suspend");
+        }
+        callees.extend(cleanup);
+    }
+    if contract
+        .failures
+        .contains(&hew_types::RuntimeLogicalFailure::CallbackFault)
+    {
+        let capabilities = family.value_callback_capabilities();
+        let Some((_, [element, ..])) = args
+            .first()
+            .and_then(|arg| types.get(&arg.operand.value))
+            .and_then(|ty| hew_types::runtime_call::collection_type_arguments(ty))
+        else {
+            return Err("defer call has unproven or suspending effects");
+        };
+        if capabilities.is_empty() {
+            return Err("defer call has unproven or suspending effects");
+        }
+        for capability in capabilities {
+            callees.extend(
+                crate::value_capability_callees(module, element, *capability)
+                    .map_err(|_| "defer value call has no proven selected capability")?,
+            );
+        }
+    }
+    if family == hew_types::RuntimeCallFamily::StructuralFormat {
+        let ty = args
+            .first()
+            .and_then(|arg| types.get(&arg.operand.value))
+            .ok_or("defer formatting has no typed operand")?;
+        callees.extend(module.structural_format_callees(ty)?);
     }
     Ok(())
 }

@@ -1,0 +1,13 @@
+[[case]]
+id = "opaque-close-receiver-path-refused"
+intent = "An authored opaque close that leaves its receiver owned on one path receives one spanned SIR ownership diagnostic at check time."
+source = "cases/opaque-close-receiver-path-refused.hew"
+kind = "check"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_CLOSE_RECEIVER"
+line = 12
+column = 22

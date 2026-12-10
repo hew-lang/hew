@@ -62,7 +62,7 @@ impl Checker {
             || binding.is_moved
             || binding.released_at.is_some()
             || binding.init_state == InitState::Unassigned
-            || binding.collection_borrow.is_some()
+            || binding.borrowed_value
         {
             return None;
         }
@@ -182,7 +182,7 @@ impl Checker {
                 binding.is_moved
                     || binding.init_state == InitState::Unassigned
                     || binding.released_at.is_some()
-                    || binding.collection_borrow.is_some()
+                    || binding.borrowed_value
                     || (binding.is_param()
                         && binding.parameter_ownership == crate::env::ParameterOwnership::Borrow
                         && !binding

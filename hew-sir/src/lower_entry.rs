@@ -240,6 +240,8 @@ impl Builder<'_, '_> {
                     },
                     slot: *slot,
                     method: *method,
+                    effect: hew_types::check::SlotEffect::Plain,
+                    site: None,
                 },
                 crate::SemSignature {
                     failure_domain: hew_types::CallableFailureDomain::HewFault,

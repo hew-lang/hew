@@ -282,7 +282,7 @@ impl Builder<'_, '_> {
                         kind: SirOwnershipError::ConsumeBorrowed,
                         message: "call argument names an ended loan".into(),
                         span: None,
-                        step: None,
+                        detail: None,
                     });
                 }
                 return Ok(Operand { value });
@@ -477,7 +477,8 @@ impl Builder<'_, '_> {
         let ty = self.ty(&expr.ty);
         self.service.require_type_facts(&ty)?;
         let affine = self.service.checked_facts.rows()[&TypeInstanceKey(ty)].clone
-            == hew_types::CloneKind::None;
+            == hew_types::CloneKind::None
+            || self.opaque_projection_owner(expr).is_some();
         let operand = if !later_arguments_are_stable && !affine {
             Ok(Operand {
                 value: lower_initial_value_transfer(
@@ -618,10 +619,10 @@ impl Builder<'_, '_> {
                 .get(binding)
                 .is_some_and(|target| matches!(target, BindingTarget::Value(value) if self.value_own_kind(*value) == Some(OwnKind::Guaranteed)))
             {
-                return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: "a borrowed aggregate field cannot be consumed; acquire an owned aggregate and destructure it first".into(), span: None, step: None });
+                return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: "a borrowed aggregate field cannot be consumed; acquire an owned aggregate and destructure it first".into(), span: None, detail: None });
             }
         }
-        Err(SirLoweringError::Ownership { kind: SirOwnershipError::PartialConsume, message: "a live aggregate field cannot be consumed; destructure the aggregate into owning bindings before calling the once field".into(), span: None, step: None })
+        Err(SirLoweringError::Ownership { kind: SirOwnershipError::PartialConsume, message: "a live aggregate field cannot be consumed; destructure the aggregate into owning bindings before calling the once field".into(), span: None, detail: None })
     }
 
     /// A state field the body cannot publish back leaves as a copy, so the seat
@@ -740,7 +741,7 @@ impl Builder<'_, '_> {
                 kind: SirOwnershipError::ConsumeBorrowed,
                 message: "projected consumption requires an owned aggregate".into(),
                 span: None,
-                step: None,
+                detail: None,
             });
         }
         for (ty, shape, field) in projections.into_iter().rev() {
@@ -757,6 +758,14 @@ impl Builder<'_, '_> {
     /// values copy when needed; affine values transfer their existing owner.
     /// The acquired value stays live for argument-failure cleanup until entry.
     pub(super) fn lower_consuming_value(
+        &mut self,
+        argument: &HirExpr,
+    ) -> Result<ValueId, SirLoweringError> {
+        self.lower_consuming_value_inner(argument)
+            .map_err(|error| error.at_transfer(&argument.span))
+    }
+
+    fn lower_consuming_value_inner(
         &mut self,
         argument: &HirExpr,
     ) -> Result<ValueId, SirLoweringError> {
@@ -785,7 +794,7 @@ impl Builder<'_, '_> {
         value: ValueId,
     ) -> Result<ValueId, SirLoweringError> {
         if self.value_own_kind(value) != Some(OwnKind::Owned) {
-            return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: "a consuming argument requires an owned value; declare the forwarding parameter consume".into(), span: None, step: None });
+            return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: "a consuming argument requires an owned value; declare the forwarding parameter consume".into(), span: None, detail: None });
         }
         self.owned_live.remove(&value);
         self.emit(
@@ -817,7 +826,7 @@ impl Builder<'_, '_> {
                             "consuming a captured argument requires an owning capture transfer"
                                 .into(),
                         span: None,
-                        step: None,
+                        detail: None,
                     });
                 }
             }
@@ -960,6 +969,7 @@ impl Builder<'_, '_> {
             hew_types::DynReceiver::BorrowMut => crate::BoundaryDecision::BorrowMut,
             hew_types::DynReceiver::Borrow => crate::BoundaryDecision::Borrow,
         };
+        let effect = layout_slot.effect;
         let value = if decision == crate::BoundaryDecision::Move {
             self.lower_consuming_value(receiver)?
         } else {
@@ -996,6 +1006,8 @@ impl Builder<'_, '_> {
                 },
                 slot: *slot,
                 method: *method,
+                effect,
+                site: Some(expr.site),
             },
             dispatch,
             lowered_args,
@@ -1887,6 +1899,11 @@ impl Builder<'_, '_> {
                     .insert((self.callable.id, id), key.clone());
             }
         }
+        self.current_site = match &callee {
+            PreparedCallee::Direct { site, .. } | PreparedCallee::Dyn { site, .. } => *site,
+            PreparedCallee::Indirect { site, .. } => Some(*site),
+        }
+        .or(self.current_site);
         self.set_terminator(
             callee.invoke(
                 id,
@@ -2226,6 +2243,7 @@ impl Builder<'_, '_> {
             } else {
                 self.lower_consuming_value(owner)?
             };
+            self.current_site = Some(expr.site);
             self.emit_destroy(value)?;
             return Ok(None);
         }
@@ -2255,6 +2273,7 @@ impl Builder<'_, '_> {
             let value = self
                 .lower_read_operand(target, "actor observation target")?
                 .value;
+            self.current_site = Some(expr.site);
             return self.emit_actor_call(operation, signature, vec![value]);
         }
 
@@ -2474,6 +2493,9 @@ impl Builder<'_, '_> {
                 continue;
             }
             let arg = args[index];
+            if contract.arguments[index].effect == RuntimeArgumentEffect::Value {
+                self.require_projection_transfer(arg)?;
+            }
             let loan_floor = loans.len();
             let (value, decision) = if source_types[index] == parameter_types[index] {
                 match effect {
@@ -2756,6 +2778,7 @@ impl Builder<'_, '_> {
         }
 
         self.record_send_arguments_at(&expr.span, &lowered_args);
+        self.current_site = Some(expr.site);
         if semantic_result_ty == Some(ResolvedTy::Never) {
             if !contract.failures.is_empty() {
                 return Err(format!(
@@ -3173,6 +3196,12 @@ impl Builder<'_, '_> {
         let order = evaluation_sequence(evaluation_order, args.len());
         for (position, &index) in order.iter().enumerate() {
             let (arg, decision) = (&args[index], &decisions[index]);
+            if signature.params[index].ownership == hew_types::ParameterOwnership::Consume {
+                // A marker-free opaque handle is ABI-copyable even across a
+                // consuming extern boundary. Its enclosing resource may still
+                // be the sole owner of the handle.
+                self.require_projection_transfer(arg)?;
+            }
             let loan_floor = loans.len();
             let value = if *decision == crate::BoundaryDecision::Move {
                 self.lower_consuming_value(arg)?
@@ -3401,7 +3430,7 @@ fn borrowed_state_error() -> SirLoweringError {
                   the method after the loop or read ends"
             .to_string(),
         span: None,
-        step: None,
+        detail: None,
     }
 }
 
@@ -3413,7 +3442,7 @@ fn aliased_argument_error() -> SirLoweringError {
                   does not change"
             .to_string(),
         span: None,
-        step: None,
+        detail: None,
     }
 }
 
@@ -3424,6 +3453,6 @@ fn borrowed_collection_error() -> SirLoweringError {
                   so it cannot be mutated or drained until that loop or read ends"
             .to_string(),
         span: None,
-        step: None,
+        detail: None,
     }
 }

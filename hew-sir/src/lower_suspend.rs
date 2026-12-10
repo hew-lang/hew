@@ -87,6 +87,7 @@ impl Builder<'_, '_> {
         let normal = self.new_block(Vec::new());
         let cancel = self.new_block(Vec::new());
         let unwind = self.new_block(Vec::new());
+        self.current_site = Some(expression.site);
         self.set_terminator(SemTerminator::Suspend {
             kind,
             inputs: vec![BoundaryOperand {

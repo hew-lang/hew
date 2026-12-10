@@ -471,6 +471,24 @@ impl Builder<'_, '_> {
         !self.defer_bodies.is_empty()
     }
 
+    pub(super) fn require_task_boundary_outside_defer(
+        &self,
+        span: &hew_parser::ast::Span,
+        operation: &str,
+    ) -> Result<(), SirLoweringError> {
+        if self.in_deferred_body() {
+            return Err(SirLoweringError::Ownership {
+                kind: crate::SirOwnershipError::DeferredSuspend,
+                message: format!(
+                    "a deferred body cannot suspend: {operation} requires a task scope"
+                ),
+                span: Some(span.clone()),
+                detail: None,
+            });
+        }
+        Ok(())
+    }
+
     pub(super) fn seat_state(&self) -> SeatState {
         self.seats.clone()
     }
@@ -547,7 +565,7 @@ impl Builder<'_, '_> {
             kind: crate::SirOwnershipError::UseAfterMove,
             message,
             span,
-            step: None,
+            detail: None,
         }
     }
 
@@ -714,11 +732,9 @@ impl Builder<'_, '_> {
         let (span, step, refused) = match use_ {
             UnsettledUse::Use => (
                 None,
-                site.map(|site| {
-                    Box::new(crate::SirRefusalNote {
-                        span: site.step.0..site.step.1,
-                        message: format!("this step can fail while {name} is empty"),
-                    })
+                site.map(|site| crate::SirRefusalNote {
+                    span: site.step.0..site.step.1,
+                    message: format!("this step can fail while {name} is empty"),
                 }),
                 format!(
                     "{name} may be empty here: the step marked below can fail while it is \
@@ -733,17 +749,15 @@ impl Builder<'_, '_> {
                 };
                 (
                     site.map(|site| site.step.0..site.step.1),
-                    boundary.map(|boundary| {
-                        Box::new(crate::SirRefusalNote {
-                            span: boundary.span.0..boundary.span.1,
-                            message: match boundary.kind {
-                                FaultBoundaryKind::Recovered => "the failure is recovered here",
-                                FaultBoundaryKind::Deferred => {
-                                    "this deferred action runs after the failure"
-                                }
+                    boundary.map(|boundary| crate::SirRefusalNote {
+                        span: boundary.span.0..boundary.span.1,
+                        message: match boundary.kind {
+                            FaultBoundaryKind::Recovered => "the failure is recovered here",
+                            FaultBoundaryKind::Deferred => {
+                                "this deferred action runs after the failure"
                             }
-                            .to_string(),
-                        })
+                        }
+                        .to_string(),
                     }),
                     format!(
                         "{name} is empty when this step fails, and {continues} lets the body \
@@ -755,7 +769,12 @@ impl Builder<'_, '_> {
         SirLoweringError::Ownership {
             kind,
             span,
-            step,
+            detail: step.map(|step| {
+                Box::new(crate::SirRefusalDetail {
+                    step: Some(step),
+                    help: Vec::new(),
+                })
+            }),
             message: format!(
                 "{refused}; {}, assign it again in the `handle` block, or use {name} before \
                  that action runs",
@@ -1013,7 +1032,7 @@ impl Builder<'_, '_> {
                  replacement to `{name}` before anything that can fail"
             ),
             span: self.failing_step.clone(),
-            step: None,
+            detail: None,
         }
     }
 

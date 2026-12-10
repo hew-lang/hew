@@ -34,6 +34,56 @@ impl PhysicalCleanup {
     }
 }
 
+/// The release actions code generation can actually run at a certified site.
+/// A partition releases its live leaves and uses the whole action only when
+/// there is no partition.
+pub(super) fn release_actions<'a>(
+    function: &'a PhysicalFunction,
+    operation: &'a super::PhysicalOp,
+) -> impl Iterator<Item = DestroyAction> + 'a {
+    use super::PhysicalOp;
+    let release = match operation {
+        PhysicalOp::Destroy {
+            source,
+            action,
+            cleanup,
+        } => Some((*source, *action, cleanup)),
+        PhysicalOp::StorageDead {
+            storage,
+            destroy,
+            cleanup,
+        } => destroy.map(|action| (*storage, action, cleanup)),
+        PhysicalOp::Assign {
+            dest,
+            destroy_old,
+            cleanup,
+            ..
+        } => destroy_old.map(|action| (*dest, action, cleanup)),
+        _ => None,
+    };
+    let partition = release.and_then(|(source, _, cleanup)| {
+        function
+            .place_storage
+            .get(&source)
+            .map(|place| (place, cleanup))
+    });
+    let whole = release
+        .filter(|_| partition.is_none())
+        .and_then(|(source, action, cleanup)| {
+            (cleanup.leaf(source) != Some(hew_sir::LeafContents::Absent)).then_some(action)
+        });
+    partition
+        .into_iter()
+        .flat_map(|(place, cleanup)| {
+            place.leaves.iter().filter_map(|leaf| {
+                leaf.recipe
+                    .destroy
+                    .filter(|_| cleanup.leaf(leaf.storage) != Some(hew_sir::LeafContents::Absent))
+            })
+        })
+        .chain(whole)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PhysicalAggregateStep {
     pub glue: PhysicalAggregateId,
@@ -75,21 +125,15 @@ impl FunctionLowerer<'_> {
             .unwrap_or_default()
         {
             let id = self.place(place)?;
-            let ty = &self.storage[id.0 as usize].ty;
-            // An authored opaque handle's own `close` is its only release, so
-            // contents still held at a cleanup inside that body would have to
-            // re-enter it. SIR's certificate is the evidence: refuse rather
-            // than emit the re-entry or drop a foreign handle silently.
             if state != hew_sir::LeafContents::Absent
-                && matches!(
-                    self.own_close_body_of(ty),
-                    Some(hew_sir::ResourceRelease::OpaqueClose { .. })
-                )
+                && self
+                    .lifetimes
+                    .release_disposition(hew_sir::PlaceBase::Place(place))
+                    == hew_sir::ReleaseDisposition::MustConsume
             {
-                return Err(PhysicalError::new(format!(
-                    "`{}` must consume its receiver on every path of its own `close`",
-                    ty.user_facing()
-                )));
+                return Err(PhysicalError::new(
+                    "physical cleanup contradicts the SIR opaque close certificate",
+                ));
             }
             contents.insert(id, state);
         }
@@ -106,12 +150,14 @@ impl FunctionLowerer<'_> {
     pub(super) fn optional_destroy(
         &self,
         id: StorageId,
+        place: hew_sir::PlaceId,
     ) -> Result<Option<DestroyAction>, PhysicalError> {
         let slot = &self.storage[id.0 as usize];
         if slot.own == OwnKind::None {
             Ok(None)
         } else {
-            self.destroy_action(&slot.ty).map(Some)
+            self.destroy_action(id, hew_sir::PlaceBase::Place(place))
+                .map(Some)
         }
     }
 
@@ -142,6 +188,7 @@ impl FunctionLowerer<'_> {
             places
                 .iter()
                 .map(|place| {
+                    let storage = self.place(*place)?;
                     let projection = self.projections.projection(*place).ok_or_else(|| {
                         PhysicalError::new("aggregate leaf lacks its SIR projection recipe")
                     })?;
@@ -155,14 +202,11 @@ impl FunctionLowerer<'_> {
                     recipe.destroy = if projection.recipe.own == OwnKind::Owned
                         && (projection.path.is_empty() || !self.released_whole(projection.root)?)
                     {
-                        Some(self.destroy_action(&projection.recipe.ty)?)
+                        Some(self.destroy_action(storage, hew_sir::PlaceBase::Place(*place))?)
                     } else {
                         None
                     };
-                    Ok(PhysicalPlaceLeaf {
-                        storage: self.place(*place)?,
-                        recipe,
-                    })
+                    Ok(PhysicalPlaceLeaf { storage, recipe })
                 })
                 .collect::<Result<Vec<_>, PhysicalError>>()
         };

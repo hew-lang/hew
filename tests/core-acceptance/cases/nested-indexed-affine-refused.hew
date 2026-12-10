@@ -15,8 +15,14 @@ type Row {
     values: Vec<string>;
 }
 
-fn main() {
+fn _assign_field() {
     var rows = [Row { ticket: Ticket { name: "ticket" }, count: 1, values: [] }];
     rows[0].count = 2;
+}
+
+fn _mutate_field() {
+    var rows = [Row { ticket: Ticket { name: "ticket" }, count: 1, values: [] }];
     rows[0].values.push("borrowed");
 }
+
+fn main() {}

@@ -611,6 +611,44 @@ pub(crate) fn analyze_module_lifetimes(
     functions
 }
 
+/// Report one opaque receiver refusal per authored close body.
+pub(crate) fn close_body_refusals(
+    module: &SemModule,
+    checked: &BTreeMap<CallableId, CheckedFunction>,
+) -> Vec<(CallableId, crate::SirSourceRefusal)> {
+    module
+        .functions
+        .iter()
+        .filter_map(|function| {
+            checked
+                .get(&function.callable)?
+                .place_lifetimes()
+                .unconsumed_close()?;
+            let receiver = function.params.first()?;
+            let span = function
+                .bindings
+                .first()
+                .filter(|binding| !binding.span.is_empty())
+                .map_or_else(|| function.span.clone(), |binding| binding.span.clone());
+            Some((
+                function.callable,
+                crate::SirSourceRefusal {
+                    help: Vec::new(),
+                    kind: crate::SirOwnershipError::CloseReceiver,
+                    message: format!(
+                        "`{}` must consume its receiver on every path through its own `close`",
+                        receiver.ty.user_facing()
+                    ),
+                    span: Some(span),
+                    step: None,
+                    generator: None,
+                    source: function.source_origin.clone(),
+                },
+            ))
+        })
+        .collect()
+}
+
 /// Every published dispatch table names one exact implementation per slot,
 /// and each implementation's signature is the slot's signature with the
 /// concrete receiver restored. A table whose slot disagrees with its body
@@ -820,14 +858,6 @@ pub fn check_module(module: &SemModule) -> Result<CheckedModule<'_>, Vec<SirDiag
     let mut declarations = HashSet::new();
     for function in &module.functions {
         verify_required_value_capabilities(module, function, &mut diagnostics);
-        if let Err(reason) = crate::defer::verify_calls(module, function) {
-            diagnostics.push(diag(
-                function,
-                SirDiagnosticKind::InvalidTerminator {
-                    reason: reason.into(),
-                },
-            ));
-        }
         if !names.insert(function.name.clone()) {
             diagnostics.push(diag(
                 function,
@@ -860,6 +890,9 @@ pub fn check_module(module: &SemModule) -> Result<CheckedModule<'_>, Vec<SirDiag
         if let Some(analysis) = analysis {
             functions.insert(function.callable, analysis);
         }
+    }
+    for function in &module.functions {
+        check_deferred_calls(module, function, &functions, &mut diagnostics);
     }
     if diagnostics.is_empty() {
         diagnostics.extend(crate::generator_send::verify(module, &functions));
@@ -1063,6 +1096,26 @@ fn verify_required_value_capabilities(
     }
 }
 
+fn check_deferred_calls(
+    module: &SemModule,
+    function: &SemFunction,
+    checked: &BTreeMap<CallableId, CheckedFunction>,
+    diagnostics: &mut Vec<SirDiagnostic>,
+) {
+    diagnostics.extend(
+        crate::defer::suspensions(module, function, checked)
+            .into_iter()
+            .map(|suspension| {
+                diag(
+                    function,
+                    SirDiagnosticKind::InvalidTerminator {
+                        reason: suspension.reason.into(),
+                    },
+                )
+            }),
+    );
+}
+
 /// Verify one function against the resolved callable table in `module`.
 ///
 /// Use this at an inter-IR boundary that can receive direct calls.  The
@@ -1073,13 +1126,13 @@ pub fn verify_function_in_module(module: &SemModule, function: &SemFunction) -> 
     let mut diagnostics = Vec::new();
     let callables = verify_callable_table(module, &mut diagnostics);
     verify_required_value_capabilities(module, function, &mut diagnostics);
-    if let Err(reason) = crate::defer::verify_calls(module, function) {
-        diagnostics.push(diag(
+    if crate::defer::has_actions(function) {
+        check_deferred_calls(
+            module,
             function,
-            SirDiagnosticKind::InvalidTerminator {
-                reason: reason.into(),
-            },
-        ));
+            &analyze_module_lifetimes(module),
+            &mut diagnostics,
+        );
     }
     diagnostics.extend(verify_function_with_context(
         &module.defs,
@@ -1113,13 +1166,13 @@ pub fn place_lifetimes(
     let mut diagnostics = Vec::new();
     let callables = verify_callable_table(module, &mut diagnostics);
     verify_required_value_capabilities(module, function, &mut diagnostics);
-    if let Err(reason) = crate::defer::verify_calls(module, function) {
-        diagnostics.push(diag(
+    if crate::defer::has_actions(function) {
+        check_deferred_calls(
+            module,
             function,
-            SirDiagnosticKind::InvalidTerminator {
-                reason: reason.into(),
-            },
-        ));
+            &analyze_module_lifetimes(module),
+            &mut diagnostics,
+        );
     }
     let (function_diagnostics, lifetimes) = check_function_with_context(
         &module.defs,
@@ -1722,6 +1775,7 @@ fn check_function_with_context(
             facts,
             aggregate_shapes,
             cleanup_suffixes,
+            resources,
             &|ty| {
                 crate::resource::release_may_fault(
                     &crate::resource::authored_close_in_module(resources),
@@ -1731,6 +1785,14 @@ fn check_function_with_context(
                 )
             },
         );
+        if let Some(operation) = analysis.lifetimes.unconsumed_close() {
+            invalid_operation(
+                function,
+                operation,
+                "opaque close cleanup still holds its own receiver".into(),
+                &mut diagnostics,
+            );
+        }
         diagnostics.extend(analysis.violations.into_iter().map(|violation| {
             if violation.linear_obligation {
                 let binding = violation
@@ -2944,6 +3006,7 @@ fn verify_dyn_call(
         receiver,
         slot,
         method,
+        effect,
         signature,
         args,
         result,
@@ -2964,6 +3027,16 @@ fn verify_dyn_call(
         );
     }
     verify_dyn_boundary(receiver, *slot, *method, signature, types, facts, context)?;
+    if let Some(context) = context {
+        let ty = &types[&receiver.operand.value];
+        if context
+            .vtables_for(ty)
+            .filter_map(|table| table.slots.get(*slot as usize))
+            .any(|published| published.effect != *effect)
+        {
+            return Err("dynamic dispatch effect differs from the declared slot".into());
+        }
+    }
     if args.len() != signature.params.len() {
         return Err("dynamic dispatch argument count differs from its signature".to_string());
     }

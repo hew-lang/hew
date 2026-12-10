@@ -488,30 +488,6 @@ pub(crate) fn restore_member_opacity(
     }
 }
 
-/// The §6.3 replacement for `Ty::is_copy` and the `implements_marker(Copy)`
-/// disjunct beside it: a value carries no ownership obligation exactly when its
-/// §1.1 class is `BitCopy` or `View`.
-///
-/// `View` is included so an extern `Pointer` keeps the Copy verdict
-/// `Ty::is_copy` gave it. A type the class rule refuses fails closed as owning.
-pub(crate) fn class_is_non_owning(
-    ty: &Ty,
-    declarations: &dyn crate::value_class::ClassDeclarations,
-) -> bool {
-    // A type the boundary cannot render is a checker-internal state - a leaked
-    // error, an unresolved inference variable, an unresolved associated
-    // projection - and carries an obligation until something proves it does
-    // not. There is no "unresolved therefore Copy" verdict.
-    let Ok(resolved) = ResolvedTy::from_ty(&ty.materialize_literal_defaults()) else {
-        return false;
-    };
-    let context = crate::value_class::ClassContext::new(declarations);
-    matches!(
-        crate::value_class::ValueClass::of_ty(&resolved, &context),
-        Ok(crate::value_class::ValueClass::BitCopy | crate::value_class::ValueClass::View)
-    )
-}
-
 /// Whether a declaration walk rooted at `ty` reaches no cycle.
 ///
 /// Walks that expand members without memoizing concrete instances, such as
@@ -860,12 +836,6 @@ impl Checker {
     /// The §1.1 declaration lookup backed by this checker's tables.
     pub(crate) fn class_declarations(&self) -> CheckerClassDeclarations<'_> {
         CheckerClassDeclarations { checker: self }
-    }
-
-    /// Whether a checker-internal type carries no ownership obligation, per
-    /// the §1.1 class table.
-    pub(crate) fn ty_is_non_owning(&self, ty: &Ty) -> bool {
-        class_is_non_owning(ty, &self.class_declarations())
     }
 
     pub(super) fn record_root_value_binding(&mut self, name: &str) {
@@ -3326,8 +3296,6 @@ impl Checker {
             call_graph: self.call_graph.clone(),
             current_function: self.current_function.clone(),
             in_for_binding: self.in_for_binding.clone(),
-            pattern_bound_names: self.pattern_bound_names.clone(),
-            bind_pattern_recording: self.bind_pattern_recording.clone(),
             pending_pattern_plans: self.pending_pattern_plans.clone(),
             invalid_pattern_plan_spans: self.invalid_pattern_plan_spans.clone(),
             in_receive_fn: self.in_receive_fn.clone(),

@@ -66,7 +66,6 @@ enum Pending {
         iterator: crate::DefId,
         into_iterator: crate::DefId,
         item: Ty,
-        deferred: bool,
     },
     Extern {
         owner: String,
@@ -379,7 +378,6 @@ impl Checker {
                 iterator,
                 into_iterator,
                 item: item.clone(),
-                deferred: self.deferred_body.is_some(),
             },
         );
         Some(item)
@@ -512,19 +510,14 @@ impl Checker {
                     iterator,
                     into_iterator,
                     item,
-                    deferred,
                 } => {
                     let selected = checker
                         .subst
                         .resolve(&receiver)
                         .materialize_literal_defaults();
-                    if let Some(actual) = checker.record_iterator_plan(
-                        &selected,
-                        iterator,
-                        into_iterator,
-                        &span,
-                        deferred,
-                    ) {
+                    if let Some(actual) =
+                        checker.record_iterator_plan(&selected, iterator, into_iterator, &span)
+                    {
                         checker.expect_type(&item, &actual, &span);
                     } else {
                         checker.report_error(

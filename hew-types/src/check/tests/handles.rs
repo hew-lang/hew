@@ -312,123 +312,6 @@ fn checker_handle_rewrite_requires_exact_receiver_owner() {
     ));
 }
 
-/// Direct `return self.field` — the existing check; must still fire after the
-/// bind-then-return refactor.
-#[test]
-fn direct_handle_field_return_is_rejected() {
-    let output = check_source_with_handle(
-        r"type PatternWrapper {
-    pattern: regex.Pattern;
-}
-
-impl PatternWrapper {
-    fn get_pattern(self) -> regex.Pattern {
-        self.pattern
-    }
-}
-",
-        "regex.Pattern",
-    );
-    assert!(
-        output
-            .errors
-            .iter()
-            .any(|e| e.kind == TypeErrorKind::InvalidOperation
-                && e.message.contains("pattern")
-                && e.message.contains("double-free")),
-        "direct return of owned handle field must be rejected; got: {:?}",
-        output.errors
-    );
-}
-
-/// `let p = wrapper.pattern; p` — the bind-then-return bypass from issue #1315 sub-2.
-#[test]
-fn bind_then_return_handle_field_is_rejected() {
-    let output = check_source_with_handle(
-        r"type PatternWrapper {
-    pattern: regex.Pattern;
-}
-
-impl PatternWrapper {
-    fn get_pattern(self) -> regex.Pattern {
-        let p = self.pattern;
-        p
-    }
-}
-",
-        "regex.Pattern",
-    );
-    assert!(
-        output
-            .errors
-            .iter()
-            .any(|e| e.kind == TypeErrorKind::InvalidOperation
-                && e.message.contains("pattern")
-                && e.message.contains("double-free")),
-        "let-binding alias of owned handle field must be rejected; got: {:?}",
-        output.errors
-    );
-}
-
-/// Diagnostic message for bind-then-return must name the binding so the user
-/// can locate the alias.
-#[test]
-fn bind_then_return_diagnostic_names_binding() {
-    let output = check_source_with_handle(
-        r"type PatternWrapper {
-    pattern: regex.Pattern;
-}
-
-impl PatternWrapper {
-    fn extract(self) -> regex.Pattern {
-        let p = self.pattern;
-        p
-    }
-}
-",
-        "regex.Pattern",
-    );
-    let msg = output
-        .errors
-        .iter()
-        .find(|e| e.kind == TypeErrorKind::InvalidOperation)
-        .map_or("", |e| e.message.as_str());
-    assert!(
-        msg.contains("via let-binding `p`"),
-        "error message must identify the binding name; got: {msg:?}"
-    );
-}
-
-/// `let p = wrapper.pattern; printDebug(p); return p` — intermediate use
-/// does not suppress the diagnostic.
-#[test]
-fn bind_then_return_with_intermediate_use_is_rejected() {
-    let output = check_source_with_handle(
-        r"type PatternWrapper {
-    pattern: regex.Pattern;
-}
-
-impl PatternWrapper {
-    fn get_pattern(self) -> regex.Pattern {
-        let p = self.pattern;
-        println(p);
-        p
-    }
-}
-",
-        "regex.Pattern",
-    );
-    assert!(
-        output
-            .errors
-            .iter()
-            .any(|e| e.kind == TypeErrorKind::InvalidOperation
-                && e.message.contains("double-free")),
-        "alias with intermediate use must still be rejected; got: {:?}",
-        output.errors
-    );
-}
-
 /// A method that returns a non-handle field must not trigger the diagnostic.
 #[test]
 fn non_handle_field_return_is_allowed() {
@@ -447,9 +330,7 @@ impl PatternWrapper {
         "regex.Pattern",
     );
     assert!(
-        output.errors.iter().all(
-            |e| e.kind != TypeErrorKind::InvalidOperation || !e.message.contains("double-free")
-        ),
+        output.errors.is_empty(),
         "returning a non-handle field must not be rejected; got: {:?}",
         output.errors
     );
@@ -474,9 +355,7 @@ impl PatternWrapper {
         "regex.Pattern",
     );
     assert!(
-        output.errors.iter().all(
-            |e| e.kind != TypeErrorKind::InvalidOperation || !e.message.contains("double-free")
-        ),
+        output.errors.is_empty(),
         "returning a non-field binding must not be rejected; got: {:?}",
         output.errors
     );

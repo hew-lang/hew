@@ -190,11 +190,13 @@ pub struct LoweredModule {
     /// nothing reaches. Their bodies are lowered only to be refused; nothing
     /// else from them reaches the module.
     pub unreached_refusals: Vec<SirSourceRefusal>,
+    /// Source refusals from the lifetime and effect analysis of reached bodies.
+    pub lifetime_refusals: Vec<SirSourceRefusal>,
     /// Typed generator `Send` refusals from reached bodies in this module.
     pub generator_send_refusals: Vec<SirSourceRefusal>,
 }
 
-/// An `E_OWN_*` refusal of one source construct.
+/// A typed refusal of one source construct from semantic lowering or analysis.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SirSourceRefusal {
     pub kind: crate::SirOwnershipError,
@@ -203,6 +205,8 @@ pub struct SirSourceRefusal {
     pub span: Option<Span>,
     /// A second place the refusal names, in the same file.
     pub step: Option<crate::SirRefusalNote>,
+    /// Source rewrites the analysis would accept.
+    pub help: Vec<String>,
     /// The concrete generator declaration and instance that caused a Send refusal.
     pub generator: Option<(crate::SourceSite, ResolvedTy)>,
     pub source: FunctionSourceOrigin,
@@ -217,7 +221,7 @@ impl SirSourceRefusal {
                 SirLoweringError::Ownership {
                     kind,
                     message,
-                    step,
+                    detail,
                     ..
                 },
             span,
@@ -230,7 +234,11 @@ impl SirSourceRefusal {
             kind: *kind,
             message: message.clone(),
             span: span.clone(),
-            step: step.as_deref().cloned(),
+            step: detail.as_ref().and_then(|detail| detail.step.clone()),
+            help: detail
+                .as_ref()
+                .map(|detail| detail.help.clone())
+                .unwrap_or_default(),
             generator: None,
             source: source.clone(),
         })
@@ -340,15 +348,20 @@ pub fn lower_analyzed_module_with_roots(
     service.request_roots(roots)?;
     service.request_entry();
     service.lower_pending();
+    let debug = crate::SemDebugFacts::project(analysis);
     let unreached_refusals = if service.hit_limit {
         Vec::new()
     } else {
-        sweep_unreached_bodies(module, facts, &service)
+        sweep_unreached_bodies(module, facts, &service, &debug)
     };
     let send_demands = std::mem::take(&mut service.generator_send_demands);
-    let mut lowered = service.finish(crate::SemDebugFacts::project(analysis));
-    if !send_demands.is_empty() {
+    let mut lowered = service.finish(debug);
+    if !send_demands.is_empty() || has_lifetime_refusal_candidates(&lowered.module) {
         let checked = crate::verify::analyze_module_lifetimes(&lowered.module);
+        lowered.lifetime_refusals =
+            lifetime_refusals(&lowered.module, &lowered.module.debug, &checked)
+                .map(|(_, refusal)| refusal)
+                .collect();
         let send = crate::generator_send::check_module(&lowered.module, &checked, &send_demands);
         for (closure, site) in send.producer_sites {
             lowered.module.closures[closure.0 as usize]
@@ -361,6 +374,24 @@ pub fn lower_analyzed_module_with_roots(
     Ok(lowered)
 }
 
+fn has_lifetime_refusal_candidates(module: &SemModule) -> bool {
+    module
+        .resources
+        .values()
+        .any(|release| matches!(release, crate::ResourceRelease::OpaqueClose { .. }))
+        || module.functions.iter().any(crate::defer::has_actions)
+}
+
+fn lifetime_refusals(
+    module: &SemModule,
+    debug: &crate::SemDebugFacts,
+    checked: &BTreeMap<CallableId, crate::CheckedFunction>,
+) -> impl Iterator<Item = (CallableId, SirSourceRefusal)> {
+    crate::verify::close_body_refusals(module, checked)
+        .into_iter()
+        .chain(crate::defer::source_refusals(module, debug, checked))
+}
+
 /// Lower the program's own non-generic bodies that `ordinary` did not reach,
 /// and its actors no spawn reached, in a separate service, and keep only
 /// their ownership refusals. An ownership rule holds for every body the
@@ -370,6 +401,7 @@ fn sweep_unreached_bodies(
     module: &HirModule,
     facts: &TypeCheckOutput,
     ordinary: &InstanceService<'_>,
+    debug: &crate::SemDebugFacts,
 ) -> Vec<SirSourceRefusal> {
     let defs = &module.defs;
     let own = |declaration: DefId| {
@@ -445,9 +477,14 @@ fn sweep_unreached_bodies(
         .into_iter()
         .filter(|demand| unreached_callables.contains(&demand.owner))
         .collect();
-    if !send_demands.is_empty() {
-        let sweep_module = sweep.into_module(crate::SemDebugFacts::default());
+    let sweep_module = sweep.into_module(crate::SemDebugFacts::default());
+    if !send_demands.is_empty() || has_lifetime_refusal_candidates(&sweep_module) {
         let checked = crate::verify::analyze_module_lifetimes(&sweep_module);
+        refusals.extend(
+            lifetime_refusals(&sweep_module, debug, &checked)
+                .filter(|(callable, _)| unreached_callables.contains(callable))
+                .map(|(_, refusal)| refusal),
+        );
         refusals.extend(
             crate::generator_send::check_module(&sweep_module, &checked, &send_demands).refusals,
         );
@@ -476,6 +513,7 @@ impl InstanceService<'_> {
             statuses,
             callable_statuses,
             unreached_refusals: Vec::new(),
+            lifetime_refusals: Vec::new(),
             generator_send_refusals: Vec::new(),
         }
     }
@@ -1786,9 +1824,8 @@ fn is_opaque_handle(facts: &TypeFactService, ty: &ResolvedTy) -> bool {
             ..
         }
     ) && facts
-        .rows()
-        .get(&hew_types::TypeInstanceKey(ty.clone()))
-        .is_some_and(|row| row.class == hew_types::ValueClass::BitCopy)
+        .classify(ty)
+        .is_ok_and(|(class, _)| class == hew_types::ValueClass::BitCopy)
 }
 
 /// Opaque owners enter ordinary value flow only through an audited lifecycle:
@@ -1911,7 +1948,21 @@ fn lower_initial_value_transfer(
     binding_use: OwnedBindingUse,
 ) -> Result<ValueId, SirLoweringError> {
     let outer = builder.current_span.replace(expr.span.clone());
-    let value = transfer_initial_value(builder, expr, context, binding_use)?;
+    if binding_use != OwnedBindingUse::Probe {
+        builder.require_projection_transfer(expr)?;
+    }
+    let value = transfer_initial_value(builder, expr, context, binding_use)
+        .map_err(|error| error.at_transfer(&expr.span))?;
+    if matches!(binding_use, OwnedBindingUse::Return | OwnedBindingUse::Move)
+        && builder.value_own_kind(value) == Some(OwnKind::Guaranteed)
+    {
+        return Err(SirLoweringError::Ownership {
+            kind: crate::SirOwnershipError::ConsumeBorrowed,
+            message: format!("{context} requires an owned value, but this value is borrowed"),
+            span: Some(expr.span.clone()),
+            detail: None,
+        });
+    }
     builder.current_span = outer;
     Ok(value)
 }
@@ -2018,6 +2069,8 @@ enum PreparedCallee {
         receiver: crate::BoundaryOperand,
         slot: u32,
         method: hew_types::DefId,
+        effect: hew_types::check::SlotEffect,
+        site: Option<hew_hir::SiteId>,
     },
 }
 
@@ -2075,11 +2128,14 @@ impl PreparedCallee {
                 receiver,
                 slot,
                 method,
+                effect,
+                ..
             } => SemTerminator::DynCall {
                 id,
                 receiver,
                 slot,
                 method,
+                effect,
                 signature,
                 args,
                 result,

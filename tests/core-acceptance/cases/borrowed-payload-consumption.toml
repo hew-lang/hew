@@ -1,0 +1,25 @@
+[[case]]
+id = "borrowed-payload-consumption"
+intent = "SIR refuses each borrowed payload consume once, even in unreachable monomorphic bodies."
+source = "cases/borrowed-payload-consumption.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "E_OWN_CONSUME_BORROWED"
+severity = "error"
+line = 16
+column = 48
+
+[[case.expected.diagnostics]]
+code = "E_OWN_CONSUME_BORROWED"
+severity = "error"
+line = 24
+column = 52
+
+[[case.expected.diagnostics]]
+code = "E_OWN_CONSUME_BORROWED"
+severity = "error"
+line = 36
+column = 15

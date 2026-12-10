@@ -642,11 +642,16 @@ impl ReleaseGraph for crate::SemModule {
 pub fn semantic_release_dependencies(
     module: &impl ReleaseGraph,
     ty: &ResolvedTy,
-    body: Option<crate::CallableId>,
+    disposition: crate::ReleaseDisposition,
 ) -> (bool, std::collections::BTreeSet<crate::CallableId>) {
     use hew_types::BuiltinType;
     use std::collections::BTreeSet;
-    let mut pending = vec![ty.clone()];
+    let mut pending = Vec::new();
+    match disposition {
+        crate::ReleaseDisposition::Whole => pending.push(ty.clone()),
+        crate::ReleaseDisposition::Members => module.extend_release_fields(ty, &mut pending),
+        crate::ReleaseDisposition::MustConsume => {}
+    }
     let mut seen = BTreeSet::new();
     let mut callees = BTreeSet::new();
     let mut intrinsic = false;
@@ -654,9 +659,7 @@ pub fn semantic_release_dependencies(
         if !seen.insert(ty.clone()) {
             continue;
         }
-        let release = module.resource_release(&ty);
-        let own_record_close = matches!(release, Some(ResourceRelease::RecordClose { close, .. }) if Some(*close) == body);
-        if let Some(release) = release.filter(|_| !own_record_close) {
+        if let Some(release) = module.resource_release(&ty) {
             match release {
                 ResourceRelease::RecordClose { close, .. }
                 | ResourceRelease::OpaqueClose { close, .. } => {

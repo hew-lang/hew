@@ -1,0 +1,19 @@
+[[case]]
+id = "defer-callable-replacement-refused"
+intent = "A factory called by defer cannot replace a closure whose displaced capture has a suspending close."
+source = "cases/defer-callable-replacement-refused.hew"
+kind = "check"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "InvalidOperation"
+line = 36
+column = 18
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "InvalidOperation"
+line = 37
+column = 23

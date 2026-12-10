@@ -1,0 +1,10 @@
+[[case]]
+id = "resource-handle-projection-copies"
+intent = "Indexing a copyable scalar and reading a generic field with an unused handle parameter both succeed through a resource."
+source = "cases/resource-handle-projection-copies.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "7\n3\n"
+exit = 0

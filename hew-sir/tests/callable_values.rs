@@ -600,7 +600,17 @@ fn mixed_borrowed_and_replaced_parameters_are_not_silently_joined() {
                 .unwrap()
                 .status;
             assert!(
-                matches!(status, hew_sir::SirLoweringStatus::Failed { reason, .. } if reason.message() == "lexical place identity changed across a control-flow edge"),
+                matches!(
+                    status,
+                    hew_sir::SirLoweringStatus::Failed {
+                        reason: hew_sir::SirLoweringError::Ownership {
+                            kind: hew_sir::SirOwnershipError::ConsumeBorrowed,
+                            ..
+                        },
+                        span: Some(span),
+                        ..
+                    } if &source[span.clone()] == "cb"
+                ),
                 "{body}: {status:?}"
             );
         }

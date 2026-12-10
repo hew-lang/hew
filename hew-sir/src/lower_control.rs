@@ -146,6 +146,7 @@ impl Builder<'_, '_> {
         kind: SemOpKind,
     ) -> Result<ValueId, SirLoweringError> {
         self.emit_typed(Provenance::Site(expr.site), &self.ty(&expr.ty), kind)
+            .map_err(|error| error.at_transfer(&expr.span))
     }
 
     pub(super) fn emit_typed(
@@ -225,6 +226,7 @@ impl Builder<'_, '_> {
     }
 
     fn emit_materialization(&mut self, operation: SemOp) -> Result<ValueId, SirLoweringError> {
+        self.require_owned_operands(&operation.kind)?;
         let result = operation.results[0].clone();
         let continuation = self.fresh_value();
         let normal = self.new_block(vec![BlockArg {
@@ -357,6 +359,7 @@ impl Builder<'_, '_> {
     }
 
     pub(super) fn append_op(&mut self, op: crate::SemOp) -> Result<(), SirLoweringError> {
+        self.require_owned_operands(&op.kind)?;
         self.track_place_operation(&op.kind)?;
         let block = self.current;
         let index = self.current_block().ops.len();
@@ -365,6 +368,19 @@ impl Builder<'_, '_> {
                 .insert(value.id, super::ValueSite::Result(block, index, result));
         }
         self.current_block_mut().append_op(op)
+    }
+
+    fn require_owned_operands(&self, kind: &SemOpKind) -> Result<(), SirLoweringError> {
+        if crate::lifetime::operation_consumes_operands(kind) {
+            let mut borrowed = false;
+            kind.visit_operands(|_, operand| {
+                borrowed |= self.value_own_kind(operand.value) == Some(OwnKind::Guaranteed);
+            });
+            if borrowed {
+                return Err(borrowed_transfer());
+            }
+        }
+        Ok(())
     }
     pub(super) fn current_block(&self) -> &PendingBlock {
         &self.blocks[self.current.0 as usize]
@@ -376,6 +392,19 @@ impl Builder<'_, '_> {
         self.current_block().is_open()
     }
     pub(super) fn set_terminator(&mut self, term: SemTerminator) -> Result<(), SirLoweringError> {
+        let mut borrowed = false;
+        term.visit_boundary_operands(|_, operand| {
+            if matches!(
+                operand.decision,
+                crate::BoundaryDecision::Move
+                    | crate::BoundaryDecision::Snapshot(crate::SnapshotDecision::Transfer)
+            ) {
+                borrowed |= self.value_own_kind(operand.operand.value) == Some(OwnKind::Guaranteed);
+            }
+        });
+        if borrowed {
+            return Err(borrowed_transfer());
+        }
         // The last expression visited is the source point this terminator
         // belongs to: a `Return` is sealed after its operand is lowered, and a
         // call terminator after its arguments, so the most recent leaf is the
@@ -406,5 +435,15 @@ impl Builder<'_, '_> {
         }
         block.terminator = Some(term);
         Ok(())
+    }
+}
+
+fn borrowed_transfer() -> SirLoweringError {
+    SirLoweringError::Ownership {
+        kind: crate::SirOwnershipError::ConsumeBorrowed,
+        message: "a borrowed value cannot cross an owning boundary without an independent copy"
+            .into(),
+        span: None,
+        detail: None,
     }
 }

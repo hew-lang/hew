@@ -1,0 +1,30 @@
+#[resource]
+type Token {
+    id: i64;
+}
+
+impl Token {
+    fn close(consume self) {
+        sleep(1ms);
+        println(f"close {self.id}");
+    }
+}
+
+fn plain() -> i64 {
+    0
+}
+
+fn make() -> fn() -> i64 {
+    var f: fn() -> i64 = plain;
+    let token = Token { id: 3 };
+    f = move || token.id;
+    f
+}
+
+fn main() {
+    defer {
+        let _f = make();
+        println("made closure");
+    }
+    println("body");
+}

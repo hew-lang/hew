@@ -253,6 +253,7 @@ fn assert_five_surface_parity(
     expected_channel: &str,
     expected_stage: &str,
     expected_exit: i32,
+    expected_help: &[&str],
 ) {
     let started = Instant::now();
     let (_dir, path) = write_fixture(source);
@@ -283,6 +284,16 @@ fn assert_five_surface_parity(
     let expected_span: Range<usize> = start_byte..end_byte;
     let start_line = json_diag["span"]["start_line"].as_u64().unwrap();
     let start_col = json_diag["span"]["start_col"].as_u64().unwrap();
+    let carries_help = |help: &Value| {
+        expected_help.iter().all(|line| {
+            help.as_array()
+                .is_some_and(|lines| lines.iter().any(|l| l == line))
+        })
+    };
+    assert!(
+        carries_help(&json_diag["help"]),
+        "{fixture_name}: CLI JSON must carry help {expected_help:?}; got {json_diag}"
+    );
 
     // 2. CLI text
     let text_output = run(&["check", path.to_str().unwrap()]);
@@ -314,6 +325,12 @@ fn assert_five_surface_parity(
             "{fixture_name}: user channel must carry no channel prefix; got:\n{stderr}"
         );
     }
+    for line in expected_help {
+        assert!(
+            stderr.contains(&format!("= help: {line}")),
+            "{fixture_name}: CLI text must render help `{line}`; got:\n{stderr}"
+        );
+    }
     if expected_stage == "hew-hir" || expected_stage == "hew-sir" {
         assert!(
             stderr.contains(expected_code),
@@ -343,6 +360,11 @@ fn assert_five_surface_parity(
         }),
         "{fixture_name}: LSP range disagrees with CLI span"
     );
+    let lsp_message = lsp_diag["message"].as_str().unwrap_or_default();
+    assert!(
+        expected_help.iter().all(|line| lsp_message.contains(line)),
+        "{fixture_name}: LSP message must carry help {expected_help:?}; got {lsp_message:?}"
+    );
 
     // 4. WASM playground (`hew_wasm::analyze`) & WASM sandbox (`compile_to_sandbox_bytecode`)
     let expected_phase = wasm_phase_for_stage(expected_stage);
@@ -364,6 +386,10 @@ fn assert_five_surface_parity(
         expected_span,
         "{fixture_name}: WASM playground span disagrees with CLI span"
     );
+    assert!(
+        carries_help(&pg_diag["suggestions"]),
+        "{fixture_name}: WASM playground must carry help {expected_help:?}; got {pg_diag}"
+    );
 
     let sb = hew_wasm::sandbox::compile_to_sandbox_bytecode(source, None)
         .expect("sandbox compile should return diagnostics rather than error");
@@ -384,6 +410,13 @@ fn assert_five_surface_parity(
         sb_diag.start_offset..sb_diag.end_offset,
         expected_span,
         "{fixture_name}: WASM sandbox span disagrees with CLI span"
+    );
+    assert!(
+        expected_help
+            .iter()
+            .all(|line| sb_diag.suggestions.iter().any(|help| help == line)),
+        "{fixture_name}: WASM sandbox must carry help {expected_help:?}; got {:?}",
+        sb_diag.suggestions
     );
 
     // 5. Live frontend (`hew_compile::live::frontend::LiveFrontend`)
@@ -437,6 +470,16 @@ fn assert_five_surface_parity(
         Some(expected_span),
         "{fixture_name}: LiveFrontend span disagrees with CLI span"
     );
+    let live_help = match &live_diag.kind {
+        hew_compile::FrontendDiagnosticKind::Message(message) => message.help.as_slice(),
+        _ => &[],
+    };
+    assert!(
+        expected_help
+            .iter()
+            .all(|line| live_help.iter().any(|help| help == line)),
+        "{fixture_name}: LiveFrontend must carry help {expected_help:?}; got {live_help:?}"
+    );
 
     assert!(
         started.elapsed() < Duration::from_secs(30),
@@ -458,6 +501,7 @@ fn f1_limit_checker_reports_identical_limitation_across_all_five_surfaces() {
         "limitation",
         "hew-types",
         3,
+        &[],
     );
 }
 
@@ -473,6 +517,7 @@ fn f1_limit_sir_reports_identical_limitation_across_all_five_surfaces() {
         "limitation",
         "hew-sir",
         3,
+        &[],
     );
 }
 
@@ -526,6 +571,29 @@ fn sir_ownership_refusal_reports_identical_diagnostic_across_all_five_surfaces()
         "user",
         "hew-sir",
         1,
+        &[],
+    );
+}
+
+/// A generator owns its captures, so a borrowed `fn` parameter it reads has
+/// nothing to move in. Every surface carries both accepted rewrites.
+#[test]
+fn sir_capture_refusal_carries_its_help_across_all_five_surfaces() {
+    let decls = "pub gen fn mapped(n: i64, f: fn(i64) -> i64) -> i64 {\n    var i = 0;\n    while i < n {\n        yield f(i);\n        i = i + 1;\n    }\n}\npub fn total(k: i64) -> i64 {\n    var sum = 0;\n    for v in mapped(3, |x: i64| x * k) { sum = sum + v; }\n    sum\n}\n";
+    let source = format!("{decls}fn main() {{ println(total(2)); }}\n");
+    assert_five_surface_parity(
+        "E_OWN_CONSUME_BORROWED capture",
+        &source,
+        decls,
+        Some("println(total(2));"),
+        "E_OWN_CONSUME_BORROWED",
+        "user",
+        "hew-sir",
+        1,
+        &[
+            "declare the parameter `consume f: fn(i64) -> i64` to move it into the generator",
+            "or declare it `f: fn[clone](i64) -> i64` so the generator can copy it",
+        ],
     );
 }
 
@@ -541,6 +609,7 @@ fn checker_const_cycle_reports_identical_diagnostic_across_all_five_surfaces() {
         "user",
         "hew-types",
         1,
+        &[],
     );
 }
 

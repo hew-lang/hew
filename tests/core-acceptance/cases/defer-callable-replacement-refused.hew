@@ -1,0 +1,39 @@
+#[resource]
+type Token {
+    id: i64;
+}
+
+impl Token {
+    fn close(consume self) {
+        sleep(1ms);
+        println(self.id);
+    }
+}
+
+fn plain() -> i64 {
+    0
+}
+
+fn make() -> fn() -> i64 {
+    let token = Token { id: 3 };
+    var f: fn() -> i64 = move || token.id;
+    f = plain;
+    f
+}
+
+fn replace_after_branch(flag: bool) -> fn() -> i64 {
+    var f: fn() -> i64 = plain;
+    if flag {
+        let token = Token { id: 4 };
+        f = move || token.id;
+    }
+    f = plain;
+    f
+}
+
+fn main() {
+    defer {
+        let _f = make();
+        let _joined = replace_after_branch(true);
+    }
+}

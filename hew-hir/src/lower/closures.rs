@@ -69,6 +69,7 @@ impl LowerCtx<'_> {
                 captures.push(HirGenCapture {
                     binding,
                     name: fact.name,
+                    use_span: fact.use_span,
                     ty,
                     acquisition: fact.acquisition,
                     access: fact.access,
@@ -327,6 +328,7 @@ impl LowerCtx<'_> {
             captures.push(HirClosureCapture {
                 binding,
                 name: fact.name,
+                use_span: fact.use_span,
                 ty,
                 acquisition: fact.acquisition,
                 access: fact.access,

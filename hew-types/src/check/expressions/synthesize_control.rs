@@ -25,6 +25,20 @@ use hew_parser::ast::{Ident, Path};
 use std::collections::VecDeque;
 
 impl Checker {
+    /// Whether `owner` is a machine whose own generated body is being
+    /// checked, the one place its state names are written bare.
+    pub(super) fn machine_state_is_bare_here(&self, owner: &str) -> bool {
+        let is_machine = self.lookup_declaration(owner).is_some_and(|def| {
+            self.defs.declaration_kind_by_path(self.defs.path(def))
+                == Some(crate::DeclarationKind::Machine)
+        });
+        is_machine
+            && self.machine_body_owner.as_deref().is_some_and(|current| {
+                super::calls::variant_owner_spelling(current)
+                    == super::calls::variant_owner_spelling(owner)
+            })
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "struct-variant checking threads the surface label, resolved nominal, fields, and labels together"
@@ -226,20 +240,11 @@ impl Checker {
 
                 self.check_fork_transfer(expr, span, &lambda_ty);
 
-                // Ordinary parameters are borrowed at Hew call boundaries.
-                // Value snapshots acquire an independent child owner; an affine
-                // borrowed parameter or explicit view cannot escape that way.
+                // A foreign view has no owner the task can acquire.
                 let capture_key = SpanKey::in_module(span, self.current_module_idx);
                 if let Some(captures) = self.closure_capture_facts.get(&capture_key).cloned() {
                     for capture in captures {
-                        let capture_is_copy = self.ty_is_non_owning(&capture.ty);
-                        let borrowed_parameter = !capture_is_copy
-                            && capture.acquisition == crate::ClosureCaptureAcquisition::Move
-                            && self.env.lookup_ref(Ident::new(&capture.name)).is_some_and(
-                                |binding| binding.id == capture.binding_id && binding.is_param(),
-                            );
-                        let borrowed_view = matches!(capture.ty, Ty::Borrow { .. });
-                        if borrowed_parameter || borrowed_view {
+                        if matches!(capture.ty, Ty::Borrow { .. }) {
                             self.errors.push(TypeError::new(
                                 TypeErrorKind::ForkBorrowCapture {
                                     binding: capture.name.clone(),

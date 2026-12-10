@@ -16,29 +16,6 @@ fn check_source_with_stdlib(source: &str) -> TypeCheckOutput {
 }
 
 #[test]
-fn nonblocking_sends_in_defer_check_the_instantiated_payload_release() {
-    let source = r#"
-        import std.stream;
-        #[resource]
-        type Waiter { index: i64; }
-        impl Waiter { fn close(consume self) { sleep(1ms); } }
-        fn put<T>(output: Sink<T>, consume value: T) {
-            defer { let _ = output.try_send(value); }
-        }
-        fn main() {
-            let (output, _input): (Sink<Waiter>, Stream<Waiter>) = stream.pipe(2).expect("pipe");
-            put(output, Waiter { index: 1 });
-        }
-    "#;
-    let output = check_source_with_stdlib(source);
-    let [error] = output.errors.as_slice() else {
-        panic!("{:?}", output.errors)
-    };
-    assert_eq!(&source[error.span.clone()], "output.try_send(value)");
-    assert_eq!(error.kind, TypeErrorKind::InvalidOperation);
-}
-
-#[test]
 fn pipe_send_only_consumes_elements_without_an_available_copy() {
     let source =
         include_str!("../../../../tests/core-acceptance/cases/stream-send-consumes-on-failure.hew");
@@ -2756,17 +2733,6 @@ fn builtin_option_extractors_copy_ordinary_borrowed_receivers() {
         "#,
     );
     assert!(output.errors.is_empty(), "{:#?}", output.errors);
-    let output = check_source(
-        "#[resource] type Token { id: i64; } impl Token { fn close(consume self) {} } fn take(value: Option<Token>) -> Token { value.expect(\"present\") }",
-    );
-    assert!(
-        output
-            .errors
-            .iter()
-            .any(|error| error.kind == TypeErrorKind::OwnConsumeBorrowed),
-        "{:#?}",
-        output.errors
-    );
 }
 
 #[test]

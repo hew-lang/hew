@@ -317,7 +317,7 @@ impl FunctionLowerer<'_> {
                 let source = self.value(value.value)?;
                 one(PhysicalOp::Destroy {
                     source,
-                    action: self.destroy_action(&self.storage[source.0 as usize].ty)?,
+                    action: self.destroy_action(source, hew_sir::PlaceBase::Value(value.value))?,
                     cleanup: self.cleanup_recipe(operation.id, site, source)?,
                 })
             }
@@ -539,7 +539,7 @@ impl FunctionLowerer<'_> {
                 one(PhysicalOp::Assign {
                     dest,
                     source,
-                    destroy_old: self.optional_destroy(dest)?,
+                    destroy_old: self.optional_destroy(dest, *place)?,
                     cleanup: self.cleanup_recipe(operation.id, site, dest)?,
                 })
             }
@@ -548,7 +548,7 @@ impl FunctionLowerer<'_> {
                 let storage = self.place(*place)?;
                 one(PhysicalOp::StorageDead {
                     storage,
-                    destroy: self.optional_destroy(storage)?,
+                    destroy: self.optional_destroy(storage, *place)?,
                     cleanup: self.cleanup_recipe(operation.id, site, storage)?,
                 })
             }
@@ -1463,28 +1463,13 @@ impl FunctionLowerer<'_> {
         })
     }
 
-    /// The release this body *is*, when the body being lowered is the exact
-    /// `close` that releases `ty`. Selecting that release again would re-enter
-    /// `close`.
-    pub(super) fn own_close_body_of(&self, ty: &ResolvedTy) -> Option<&hew_sir::ResourceRelease> {
-        let release = self.module.resources.get(ty)?;
-        let close = match release {
-            hew_sir::ResourceRelease::RecordClose { close, .. }
-            | hew_sir::ResourceRelease::OpaqueClose { close, .. } => *close,
-            _ => return None,
-        };
-        (close == self.function.callable).then_some(release)
-    }
-
-    pub(crate) fn destroy_action(&self, ty: &ResolvedTy) -> Result<DestroyAction, PhysicalError> {
-        // A record resource's members drop directly inside its own close. An
-        // authored opaque handle has no members and no release but the close
-        // already running; `cleanup_recipe` proves no cleanup site in that
-        // body still holds one, so the ordinary recipe below never runs there.
-        if matches!(
-            self.own_close_body_of(ty),
-            Some(hew_sir::ResourceRelease::RecordClose { .. })
-        ) {
+    pub(crate) fn destroy_action(
+        &self,
+        storage: StorageId,
+        source: hew_sir::PlaceBase,
+    ) -> Result<DestroyAction, PhysicalError> {
+        let ty = &self.storage[storage.0 as usize].ty;
+        if self.lifetimes.release_disposition(source) == hew_sir::ReleaseDisposition::Members {
             return self
                 .glue_ids
                 .aggregates
@@ -1493,7 +1478,7 @@ impl FunctionLowerer<'_> {
                 .map(DestroyAction::Aggregate)
                 .ok_or_else(|| {
                     PhysicalError::new(format!(
-                        "record resource `{}` has no member glue for its own close body",
+                        "SIR member-wise release of `{}` has no physical aggregate glue",
                         ty.user_facing()
                     ))
                 });

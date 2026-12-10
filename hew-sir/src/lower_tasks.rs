@@ -179,6 +179,7 @@ impl Builder<'_, '_> {
         members: &[HirExpr],
         _result_lifetime: hew_hir::HirTaskScopeResult,
     ) -> Result<ValueId, SirLoweringError> {
+        self.require_task_boundary_outside_defer(&expression.span, "race")?;
         let ResolvedTy::Task(_) = self.ty(&expression.ty) else {
             return Err("race result must be a Task".into());
         };
@@ -222,6 +223,10 @@ impl Builder<'_, '_> {
                 .lower_scoped_block(body, OwnedBindingUse::Return)
                 .map(|result| result.map(|result| result.value));
         }
+        if let Some(duration) = duration {
+            let span = self.current_span.as_ref().unwrap_or(&duration.span);
+            self.require_task_boundary_outside_defer(span, "a deadline")?;
+        }
         let duration = duration
             .map(|duration| self.lower_expr(duration).map(|value| Operand { value }))
             .transpose()?;
@@ -256,6 +261,7 @@ impl Builder<'_, '_> {
         captures: &[hew_hir::HirClosureCapture],
         _result_lifetime: hew_hir::HirTaskScopeResult,
     ) -> Result<ValueId, SirLoweringError> {
+        self.require_task_boundary_outside_defer(&expression.span, "fork")?;
         let ResolvedTy::Task(output) = self.ty(&expression.ty) else {
             return Err("fork body must produce a checked Task".into());
         };

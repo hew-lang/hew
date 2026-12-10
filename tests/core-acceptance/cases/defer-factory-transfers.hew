@@ -1,0 +1,42 @@
+#[resource]
+type Token {
+    id: i64;
+}
+
+impl Token {
+    fn close(consume self) {
+        sleep(1ms);
+        println(f"close {self.id}");
+    }
+}
+
+fn token() -> Token {
+    let value = Token { id: 1 };
+    value
+}
+
+fn generator() -> Generator<i64, ()> {
+    let value = Token { id: 2 };
+    gen { yield value.id; }
+}
+
+fn closure() -> fn() -> i64 {
+    let value = Token { id: 3 };
+    move || value.id
+}
+
+fn main() {
+    defer {
+        let _closure = closure();
+        println("made closure");
+    }
+    defer {
+        let _generator = generator();
+        println("made generator");
+    }
+    defer {
+        let _token = token();
+        println("made token");
+    }
+    println("body");
+}

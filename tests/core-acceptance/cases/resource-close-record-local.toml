@@ -1,0 +1,10 @@
+[[case]]
+id = "resource-close-record-local"
+intent = "A record close releases its receiver's members and runs the authored close for a fresh local of the same type. Both close bodies free a real handle."
+source = "cases/resource-close-record-local.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "2\n1\n"
+exit = 0

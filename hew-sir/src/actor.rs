@@ -870,6 +870,25 @@ pub enum ActorOperation {
 }
 
 impl ActorOperation {
+    /// Whether the boundary can park its invocation. Linking or monitoring an
+    /// admitted remote actor waits for the peer's acknowledgement, and a value
+    /// of a local actor type can name one, so both observations may suspend.
+    #[must_use]
+    pub const fn may_suspend(&self) -> bool {
+        match self {
+            Self::AwaitStopped(_)
+            | Self::AwaitRestarted(_)
+            | Self::StreamStart { .. }
+            | Self::SupervisorSpawn(_)
+            | Self::LocalObservation {
+                kind: LocalObservationKind::Link | LocalObservationKind::Monitor,
+                ..
+            } => true,
+            Self::Submit { policy, .. } => policy.may_suspend(),
+            _ => false,
+        }
+    }
+
     /// These boundaries publish their typed result before discharging retained
     /// payloads. A cleanup fault therefore belongs to the normal successor,
     /// which first acquires the result and then dispatches cleanup.

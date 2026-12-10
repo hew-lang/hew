@@ -23,10 +23,5 @@ column = 21
 
 [[case.expected.diagnostics]]
 code = "InvalidOperation"
-line = 40
-column = 21
-
-[[case.expected.diagnostics]]
-code = "InvalidOperation"
 line = 51
 column = 20

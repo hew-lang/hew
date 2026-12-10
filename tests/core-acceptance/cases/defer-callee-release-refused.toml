@@ -1,0 +1,12 @@
+[[case]]
+id = "defer-callee-release-refused"
+intent = "The demanded generic defer calls a body whose scope cleanup invokes a suspending resource close. Check attributes the refusal to the call in the deferred action."
+source = "cases/defer-callee-release-refused.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 16
+column = 13

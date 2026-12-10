@@ -6,7 +6,9 @@
     clippy::wildcard_imports,
     reason = "chunk files share the parent module's import header"
 )]
-use super::super::admissibility::StructuralTypeWalk;
+use super::super::admissibility::{
+    builtin_carries_handle_contents, StructuralDemand, StructuralTypeWalk,
+};
 use super::super::branch_join::BranchArmExit;
 use super::super::coerce::{cast_is_valid, common_integer_type, common_numeric_type};
 #[allow(
@@ -58,46 +60,40 @@ impl Checker {
         ty: &Ty,
     ) {
         if !self.registry.implements_marker(ty, MarkerTrait::Copy)
-            || self.reads_resource_handle_field(expr)
+            || self.close_receiver_handle_transfer(expr)
         {
             self.mark_expr_moved(expr, span);
         }
     }
 
-    /// Whether `expr` reads a value carrying an `#[opaque]` handle out of a
-    /// `#[resource]` record (D528). The handle itself classes as a bit copy so
-    /// FFI calls can borrow it, but the enclosing resource's `close` releases
-    /// it: reading it out by value anywhere but that `close` - directly, in a
-    /// plain record below the resource or inside an `Option` - would leave two
-    /// owners of one handle, so such a read is a transfer and the
-    /// partial-consume rule decides it.
-    pub(in crate::check) fn reads_resource_handle_field(&self, expr: &Expr) -> bool {
-        self.expr_place(expr)
-            .is_some_and(|(root, path)| self.resource_handle_owner(root, &path).is_some())
-    }
-
-    /// The depth of the nearest `#[resource]` record on `path` whose `close`
-    /// releases a handle the selected value carries.
-    pub(super) fn resource_handle_owner(
-        &self,
-        root: hew_parser::ast::Ident,
-        path: &[String],
-    ) -> Option<usize> {
-        let binding = self.env.lookup_ref(root)?;
+    /// A raw handle under the owning receiver's close uses the receiver's
+    /// move history, even though its bits cross the foreign call as a pointer.
+    pub(in crate::check) fn close_receiver_handle_transfer(&self, expr: &Expr) -> bool {
+        let Some((root, path)) = self.expr_place(expr) else {
+            return false;
+        };
+        let Some(binding) = self.env.lookup_ref(root) else {
+            return false;
+        };
         let mut parent = self.subst.resolve(&binding.ty);
-        let mut owner = None;
-        for (depth, step) in path.iter().enumerate() {
-            if matches!(&parent, Ty::Named { head, .. } if head.nominal().is_some_and(|id| self.registry.is_resource(id)))
-            {
-                owner = Some(depth);
-            }
-            let selected = match &parent {
-                Ty::Tuple(items) => items.get(step.parse::<usize>().ok()?).cloned(),
-                _ => self.project_named_field(&parent, step),
-            };
-            parent = self.subst.resolve(&selected?);
+        if path.is_empty()
+            || !binding.is_receiver()
+            || !self.resource_close_owns_self_field(root.name.as_str(), &parent)
+        {
+            return false;
         }
-        owner.filter(|_| self.carries_resource_handle(&parent))
+        for (depth, field) in path.iter().enumerate() {
+            let selected = if depth == 0 {
+                self.project_named_field(&parent, field)
+            } else {
+                self.independent_record_or_tuple_field(&parent, field)
+            };
+            let Some(selected) = selected else {
+                return false;
+            };
+            parent = self.subst.resolve(&selected);
+        }
+        self.carries_resource_handle(&parent)
     }
 
     /// Whether a value of `ty` holds a marker-free `#[opaque]` handle that is
@@ -111,11 +107,10 @@ impl Checker {
             return false;
         }
         if walk.growing(ty) {
-            if let Ty::Named { args, .. } = ty {
-                return args
-                    .iter()
-                    .any(|arg| self.carries_resource_handle_on_graph(arg, walk));
-            }
+            return walk
+                .demanded_arguments(self, ty, StructuralDemand::ResourceHandle)
+                .iter()
+                .any(|arg| self.carries_resource_handle_on_graph(arg, walk));
         }
         walk.active.push(ty.clone());
         let found = (|| match ty {
@@ -142,10 +137,10 @@ impl Checker {
                 {
                     return true;
                 }
-                if args.iter().any(|arg| {
-                    self.carries_resource_handle_on_graph(&self.subst.resolve(arg), walk)
-                }) {
-                    return true;
+                if head.builtin().is_some_and(builtin_carries_handle_contents) {
+                    return args.iter().any(|arg| {
+                        self.carries_resource_handle_on_graph(&self.subst.resolve(arg), walk)
+                    });
                 }
                 let Some(members) = self.registry.member_types(*head) else {
                     return false;
@@ -163,6 +158,7 @@ impl Checker {
             Ty::Tuple(elements) => elements
                 .iter()
                 .any(|element| self.carries_resource_handle_on_graph(element, walk)),
+            Ty::Array(_, 0) => false,
             Ty::Array(element, _) | Ty::Slice(element) => {
                 self.carries_resource_handle_on_graph(element, walk)
             }
@@ -208,15 +204,13 @@ impl Checker {
         let Some((root, path)) = self.expr_place(expr) else {
             return;
         };
-        if self.reject_borrowed_consumption(expr, span) {
+        if self.reject_prepared_task_access(root, &path, span, TypeErrorKind::OwnMutateBorrowed)
+            || !self.tracks_place_transfer(root, &path)
+            || !self.tracks_partial_transfer(root, &path)
+        {
             return;
         }
         if !path.is_empty() {
-            if self.reject_borrowed_consumption(expr, span)
-                || self.reject_partial_place_consumption(root, &path, span)
-            {
-                return;
-            }
             self.move_place(root, path, span);
             return;
         }
@@ -275,68 +269,30 @@ impl Checker {
         error
     }
 
-    /// A selected field may move only when every enclosing value supports
-    /// independent field ownership. The selected value's own cleanup contract
-    /// does not prevent moving that entire value out of its plain parent.
-    pub(in crate::check) fn reject_partial_place_consumption(
-        &mut self,
+    /// A place partition records transfers only where it has independent
+    /// fields. SIR checks consumes that would split a whole owner.
+    pub(in crate::check) fn tracks_partial_transfer(
+        &self,
         root: hew_parser::ast::Ident,
         path: &[String],
-        span: &Span,
     ) -> bool {
         let Some(binding) = self.env.lookup_ref(root) else {
             return false;
         };
         let mut parent = self.subst.resolve(&binding.ty);
         for (depth, field) in path.iter().enumerate() {
-            if depth == 0 && self.resource_close_owns_self_field(root.name.as_str(), &parent) {
-                let Some(selected) = self.project_named_field(&parent, field) else {
-                    return false;
+            let selected =
+                if depth == 0 && self.resource_close_owns_self_field(root.name.as_str(), &parent) {
+                    self.project_named_field(&parent, field)
+                } else {
+                    self.independent_record_or_tuple_field(&parent, field)
                 };
-                parent = self.subst.resolve(&selected);
-                continue;
-            }
-            let Some(selected) = self.independent_record_or_tuple_field(&parent, field) else {
-                if self.resource_handle_owner(root, path) == Some(depth) {
-                    let record = Self::render_place(root, &path[..depth]);
-                    let handed_out = Self::render_place(Ident::new(field), &path[depth + 1..]);
-                    let resource = parent.user_facing().to_string();
-                    let short = parent
-                        .type_name()
-                        .and_then(|name| name.rsplit('.').next())
-                        .unwrap_or_default()
-                        .to_string();
-                    self.report_error_with_suggestions(
-                        TypeErrorKind::OwnPartialConsume,
-                        span,
-                        format!(
-                            "cannot read `{}` by value: `{resource}` releases the `#[opaque]` \
-                             handle it carries in its `close`, so outside `close` it cannot be \
-                             copied or moved out",
-                            Self::render_place(root, path),
-                        ),
-                        vec![format!(
-                            "destructure the resource to hand the handle out without running \
-                             `close`: `let {short} {{ {field} }} = {record}; {handed_out}`"
-                        )],
-                    );
-                    return true;
-                }
-                self.report_error_with_suggestions(
-                    TypeErrorKind::OwnPartialConsume,
-                    span,
-                    format!(
-                        "cannot consume `{}` separately: enclosing type `{}` must remain whole",
-                        Self::render_place(root, path),
-                        parent.user_facing(),
-                    ),
-                    vec!["transfer the enclosing value whole to a consuming operation".to_string()],
-                );
-                return true;
+            let Some(selected) = selected else {
+                return false;
             };
             parent = self.subst.resolve(&selected);
         }
-        false
+        true
     }
 
     pub(in crate::check) fn project_named_field(&self, parent: &Ty, field: &str) -> Option<Ty> {
@@ -426,14 +382,6 @@ impl Checker {
     pub(in crate::check) fn reject_invalid_writable_projection(&mut self, target: &Spanned<Expr>) {
         let mut parent = target;
         loop {
-            if self
-                .borrowed_element_index_reads
-                .contains(&SpanKey::in_module(&parent.1, self.current_module_idx))
-            {
-                self.report_error(TypeErrorKind::OwnConsumeBorrowed, &parent.1,
-                    "cannot update through a borrowed affine collection element; indexed writeback requires a semantic copy".into());
-                return;
-            }
             match &parent.0 {
                 Expr::FieldAccess { object, field } => {
                     if matches!(field.0.name.as_str(), "start" | "end")
@@ -939,85 +887,5 @@ impl Checker {
             error = error.with_source_module(source_module.clone());
         }
         self.errors.push(error);
-    }
-
-    /// Reject escaping a borrowed affine-handle parameter without `.clone()`.
-    /// Under borrow-on-call semantics the callee does not own its Rc/Weak
-    /// parameters, so returning or embedding one would mint an owner without
-    /// incrementing the matching reference count.
-    pub(in crate::check) fn warn_affine_param_escape(&mut self, fd: &FnDecl) {
-        // Collect dangerous params: those with explicit Rc<_>/Weak<_> types.
-        //
-        // NOTE: generic type params (e.g. `x: T`) are NOT flagged here because
-        // the danger only materialises when `T` is instantiated with `Rc<U>` at
-        // a call site.  Definition-site checking would reject all generic
-        // identity patterns (`fn id<T>(x: T) -> T { x }`) which are safe for
-        // non-Rc types.  Call-site / monomorphisation-time checking is deferred
-        // to a future slice.
-        let dangerous_params: DangerousRcScope = fd
-            .params
-            .iter()
-            .filter_map(|p| {
-                let binding = self.env.lookup_ref(p.name)?;
-                let ty = self.subst.resolve(&binding.ty);
-                if matches!(
-                    ty,
-                    Ty::Named {
-                        head: crate::TypeHead::Builtin(BuiltinType::Rc | BuiltinType::Weak),
-                        ..
-                    }
-                ) {
-                    return Some((p.name.to_string(), Some(p.name.to_string())));
-                }
-                None
-            })
-            .collect();
-        if dangerous_params.is_empty() {
-            return;
-        }
-        let mut scopes = vec![dangerous_params];
-        self.scan_block_for_rc_param_return(&fd.body, &mut scopes);
-    }
-
-    /// Reject consuming a non-Copy by-value parameter into Rc-owned storage.
-    /// A parameter is a borrow at the Hew call boundary; only an explicit
-    /// clone or a freshly constructed value is an owned source.
-    pub(in crate::check) fn reject_borrowed_parameter_consumption(
-        &mut self,
-        expr: &Expr,
-        span: &Span,
-        operation: &str,
-    ) {
-        let Expr::Ident(name) = expr else {
-            return;
-        };
-        let Some(binding) = self.env.lookup_ref(*name) else {
-            return;
-        };
-        let is_parameter = binding.is_param();
-        let ty = self.subst.resolve(&binding.ty);
-        if !is_parameter || self.registry.implements_marker(&ty, MarkerTrait::Copy) {
-            return;
-        }
-        self.errors.push(TypeError {
-            fixes: Vec::new(),
-            severity: crate::error::Severity::Error,
-            kind: TypeErrorKind::BorrowedParamReturn,
-            span: span.clone(),
-            message: format!(
-                "`{operation}` cannot consume borrowed parameter `{name}` of type `{}`",
-                ty.user_facing()
-            ),
-            notes: vec![(
-                span.clone(),
-                "by-value function parameters are borrowed; the caller retains ownership"
-                    .to_string(),
-                self.current_module.clone(),
-            )],
-            suggestions: vec![format!(
-                "use `{name}.clone()` to materialize an owned replacement"
-            )],
-            source_module: self.current_module.clone(),
-        });
     }
 }

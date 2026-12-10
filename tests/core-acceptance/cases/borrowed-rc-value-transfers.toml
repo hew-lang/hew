@@ -1,0 +1,10 @@
+[[case]]
+id = "borrowed-rc-value-transfers"
+intent = "Returning and embedding borrowed strong and weak references retains independent owners. Rc.new and Rc.set keep borrowed copyable payloads live in the caller."
+source = "cases/borrowed-rc-value-transfers.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "3\ntrue\n1\n2\ntrue\nSHARED PAYLOAD\nREPLACEMENT PAYLOAD\n"
+exit = 0

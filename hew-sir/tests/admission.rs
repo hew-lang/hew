@@ -2,7 +2,10 @@
 //! discarded consumed values, module constants and value clones.
 
 use hew_hir::{lower_program_host_target, ResolutionCtx};
-use hew_sir::{lower_module, verify_module, SemFunction, SemOpKind, SirLoweringStatus};
+use hew_sir::{
+    lower_module, verify_module, BindingTarget, PlaceBase, ReleaseDisposition, SemFunction,
+    SemOpKind, SirLoweringStatus,
+};
 use hew_types::{module_registry::ModuleRegistry, Checker};
 
 fn lower_source(source: &str) -> hew_sir::LoweredModule {
@@ -79,6 +82,28 @@ fn generic_resource_release_requires_its_exact_consuming_close_instance() {
         })
         .collect();
     assert_eq!(resources.len(), 2);
+    let module = hew_sir::check_module(&lowered.module).expect("generic close bodies verify");
+    for (ty, close) in &resources {
+        let function = lowered
+            .module
+            .functions
+            .iter()
+            .find(|function| function.callable == *close)
+            .expect("the exact generic close has a body");
+        let receiver = &function.params[0];
+        assert_eq!(&receiver.ty, ty);
+        let BindingTarget::Place(seat) = function.bindings[0].target else {
+            panic!("the consuming receiver lives in a local place");
+        };
+        let lifetimes = module.function(*close).unwrap().place_lifetimes();
+        for source in [PlaceBase::Value(receiver.value), PlaceBase::Place(seat)] {
+            assert_eq!(
+                lifetimes.release_disposition(source),
+                ReleaseDisposition::Members,
+                "the receiver of the exact close instance for {ty:?} releases its members"
+            );
+        }
+    }
     for mutation in 0..3 {
         let mut module = lowered.module.clone();
         match mutation {
@@ -103,6 +128,91 @@ fn generic_resource_release_requires_its_exact_consuming_close_instance() {
             diagnostic.kind,
             hew_sir::SirDiagnosticKind::InvalidResourceType { .. }
         )));
+    }
+}
+
+#[test]
+fn opaque_close_must_discharge_the_receiver_on_normal_and_fault_exits() {
+    for (body, discharges) in [
+        ("unsafe { hew_deque_free(self) };", true),
+        (
+            "unsafe { hew_deque_free(self) }; let _fresh = unsafe { hew_deque_new() };",
+            true,
+        ),
+        (
+            "let fresh = unsafe { hew_deque_new() }; unsafe { hew_deque_free(fresh) };",
+            false,
+        ),
+        (
+            "let free_it = true; if free_it { unsafe { hew_deque_free(self) }; }",
+            false,
+        ),
+        (
+            "let owned = self; let first = true;
+             if first { unsafe { hew_deque_free(owned) }; }
+             else { unsafe { hew_deque_free(owned) }; }",
+            true,
+        ),
+        (
+            "let safe = true; if safe { panic(\"fault first\"); }
+             unsafe { hew_deque_free(self) };",
+            false,
+        ),
+        (
+            "unsafe { hew_deque_free(self) }; panic(\"fault after\");",
+            true,
+        ),
+        (
+            "let _guard = { let moved = Guard { id: 7 }; moved };
+             unsafe { hew_deque_free(self) };",
+            true,
+        ),
+        ("let _wrapped = (self, 1);", false),
+        ("let _wrapped = [self];", false),
+        ("let _wrapped: Option<Handle> = .Some(self);", false),
+        (
+            "let _dropper = move || { unsafe { hew_deque_free(self) }; };",
+            false,
+        ),
+        (
+            "let pair = (self, 1); let (owned, _) = pair;
+             unsafe { hew_deque_free(owned) };",
+            true,
+        ),
+        (
+            "let _empty: Option<Handle> = .None; unsafe { hew_deque_free(self) };",
+            true,
+        ),
+    ] {
+        let lowered = lower_source(&format!(
+            r#"
+            extern "C" {{
+                fn hew_deque_new() -> Handle;
+                fn hew_deque_free(consume handle: Handle);
+            }}
+            #[resource]
+            #[opaque]
+            type Handle {{}}
+            #[resource]
+            type Guard {{ id: i64; }}
+            impl Guard {{ fn close(consume self) {{}} }}
+            impl Handle {{ fn close(consume self) {{ {body} }} }}
+            fn main() {{ let _handle = unsafe {{ hew_deque_new() }}; }}
+            "#,
+        ));
+        let diagnostics = verify_module(&lowered.module);
+        if discharges {
+            assert!(diagnostics.is_empty(), "{body}: {diagnostics:?}");
+        } else {
+            assert!(
+                diagnostics.iter().any(|diagnostic| matches!(
+                    &diagnostic.kind,
+                    hew_sir::SirDiagnosticKind::InvalidOperation { reason, .. }
+                        if reason.contains("opaque close cleanup")
+                )),
+                "{body}: {diagnostics:?}"
+            );
+        }
     }
 }
 

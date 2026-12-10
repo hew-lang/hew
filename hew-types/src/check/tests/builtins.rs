@@ -212,8 +212,6 @@ fn test_receive_gen_fn_returns_stream() {
 
 #[test]
 fn typecheck_generic_call_with_explicit_type_args() {
-    // This test exercises generic type-arg resolution, not Rc safety.
-    // The BorrowedParamReturn diagnostic on `identity` is expected and filtered.
     let source = concat!(
         "fn identity<T>(x: T) -> T { x }\n",
         "fn main() {\n",
@@ -231,18 +229,15 @@ fn typecheck_generic_call_with_explicit_type_args() {
     );
     let mut checker = Checker::new(ModuleRegistry::new(vec![]));
     let output = checker.check_program(&result.program);
-    let unexpected: Vec<_> = output
-        .errors
-        .iter()
-        .filter(|e| !matches!(e.kind, TypeErrorKind::BorrowedParamReturn))
-        .collect();
-    assert!(unexpected.is_empty(), "unexpected errors: {unexpected:?}");
+    assert!(
+        output.errors.is_empty(),
+        "unexpected errors: {:?}",
+        output.errors
+    );
 }
 
 #[test]
 fn typecheck_generic_call_with_inferred_type_args() {
-    // This test exercises generic type-arg resolution, not Rc safety.
-    // The BorrowedParamReturn diagnostic on `identity` is expected and filtered.
     let source = concat!(
         "fn identity<T>(x: T) -> T { x }\n",
         "fn main() {\n",
@@ -260,12 +255,11 @@ fn typecheck_generic_call_with_inferred_type_args() {
     );
     let mut checker = Checker::new(ModuleRegistry::new(vec![]));
     let output = checker.check_program(&result.program);
-    let unexpected: Vec<_> = output
-        .errors
-        .iter()
-        .filter(|e| !matches!(e.kind, TypeErrorKind::BorrowedParamReturn))
-        .collect();
-    assert!(unexpected.is_empty(), "unexpected errors: {unexpected:?}");
+    assert!(
+        output.errors.is_empty(),
+        "unexpected errors: {:?}",
+        output.errors
+    );
     assert!(
         output
             .call_type_args

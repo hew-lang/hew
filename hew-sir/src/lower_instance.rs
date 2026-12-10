@@ -834,6 +834,7 @@ impl<'a> InstanceService<'a> {
             slots.push(crate::SemVtableSlot {
                 slot,
                 method: layout_slot.method,
+                effect: layout_slot.effect,
                 callee,
                 receiver: receiver_passing,
                 signature: SemSignature {

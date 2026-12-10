@@ -7,13 +7,13 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::path::PathBuf;
 
-use hew_parser::ast::{Item, Program, TraitItem};
+use hew_parser::ast::Program;
 use hew_types::check::dispatch::CallTarget;
 use hew_types::check::SpanKey;
 use hew_types::env::TypeBindingId;
 use hew_types::{
-    CallableCandidate, DeclarationKind, DeclarationOccurrence, DefId, IndirectCallCandidates,
-    NominalId, ResolvedTy, Ty, TypeCheckOutput,
+    CallableCandidate, DeclarationKind, DefId, IndirectCallCandidates, NominalId, ResolvedTy, Ty,
+    TypeCheckOutput,
 };
 
 use crate::{
@@ -993,67 +993,6 @@ fn refused_endpoint(symbol: &str, admission: &HostAdmission) -> Option<&'static 
     operations.iter().find(|entry| entry.identity == symbol)
 }
 
-fn source_item<'a>(
-    program: &'a Program,
-    indices: &hew_parser::module::FileSpanIndices,
-    module_idx: u32,
-    item_span: &Range<usize>,
-) -> Option<&'a Item> {
-    if let Some(graph) = &program.module_graph {
-        for (module_path, module) in &graph.modules {
-            for (item_index, (item, span)) in module.items.iter().enumerate() {
-                if indices.item_index(module_path, item_index) == Some(module_idx)
-                    && span.start <= item_span.start
-                    && item_span.end <= span.end
-                {
-                    return Some(item);
-                }
-            }
-        }
-    }
-    (module_idx == 0)
-        .then(|| {
-            program
-                .items
-                .iter()
-                .find(|(_, span)| span.start <= item_span.start && item_span.end <= span.end)
-                .map(|(item, _)| item)
-        })
-        .flatten()
-}
-
-fn body_span(item: &Item, site: DeclarationOccurrence) -> Option<Range<usize>> {
-    let ordinal = usize::try_from(site.ordinal()).ok()?;
-    let span = match (site.kind(), item) {
-        (DeclarationKind::Function, Item::Function(function)) => &function.fn_span,
-        (DeclarationKind::ImplMethod, Item::Impl(block)) => &block.methods.get(ordinal)?.fn_span,
-        (DeclarationKind::TraitMethod, Item::Trait(decl)) => {
-            let method = decl
-                .items
-                .iter()
-                .filter_map(|item| match item {
-                    TraitItem::Method(method) => Some(method),
-                    TraitItem::AssociatedType { .. } => None,
-                })
-                .nth(ordinal)?;
-            method.body.as_ref()?;
-            &method.span
-        }
-        (DeclarationKind::ActorMethod, Item::Actor(actor)) => &actor.methods.get(ordinal)?.fn_span,
-        (DeclarationKind::ActorInit, Item::Actor(actor)) => &actor.init.as_ref()?.span,
-        (DeclarationKind::Actor, Item::Actor(_))
-        | (DeclarationKind::Supervisor, Item::Supervisor(_)) => return Some(site.span()),
-        (DeclarationKind::SupervisorMethod, Item::Supervisor(supervisor)) => {
-            &supervisor.methods.get(ordinal)?.fn_span
-        }
-        (DeclarationKind::ActorReceive, Item::Actor(actor)) => {
-            &actor.receive_fns.get(ordinal)?.span
-        }
-        _ => return None,
-    };
-    (!span.is_empty()).then(|| span.clone())
-}
-
 fn module_index(output: &TypeCheckOutput, id: DefId) -> Option<u32> {
     let module = output.defs.site(id)?.module()?;
     if Some(module) == output.defs.root_module() {
@@ -1068,49 +1007,12 @@ fn module_index(output: &TypeCheckOutput, id: DefId) -> Option<u32> {
     reason = "call graph construction joins the checker's complementary call ledgers"
 )]
 fn call_graph(
-    program: &Program,
     output: &TypeCheckOutput,
     generating: bool,
     confined: bool,
     stdlib_roots: &[PathBuf],
 ) -> HashMap<CallableNode, Vec<CallEdge>> {
-    let bodies: Vec<_> = output
-        .defs
-        .declarations()
-        .filter_map(|(site, id)| {
-            let index = module_index(output, id)?;
-            let item = source_item(program, &output.file_span_indices, index, &site.span())?;
-            Some((id, index, body_span(item, site)?))
-        })
-        .collect();
-    let owner_for = |span: &SpanKey| {
-        if let Some(owner) = output.suspension_effects.call_owners.get(span) {
-            return Some(owner.clone());
-        }
-        if confined {
-            return None;
-        }
-        if let Some(closure) = output
-            .closure_escape_facts
-            .keys()
-            .filter(|closure| {
-                closure.module_idx == span.module_idx
-                    && closure.start <= span.start
-                    && span.end <= closure.end
-                    && (closure.start != span.start || closure.end != span.end)
-            })
-            .min_by_key(|closure| closure.end - closure.start)
-        {
-            return Some(CallableNode::Closure(closure.clone()));
-        }
-        bodies
-            .iter()
-            .filter(|(_, index, body)| {
-                *index == span.module_idx && body.start <= span.start && span.end <= body.end
-            })
-            .min_by_key(|(_, _, body)| body.end - body.start)
-            .map(|(id, _, _)| CallableNode::Declaration(*id))
-    };
+    let owner_for = |span: &SpanKey| output.suspension_effects.call_owners.get(span).cloned();
     let mut edges: HashMap<CallableNode, Vec<CallEdge>> = HashMap::new();
     for (span, target) in &output.direct_call_targets {
         let owner = owner_for(span);
@@ -1746,7 +1648,7 @@ fn check_profile(
     }
     let generating = !confined && matches!(options.host_admission, HostAdmission::Generate);
     let stdlib_roots = configured_stdlib_roots(options);
-    let graph = call_graph(program, output, generating, confined, &stdlib_roots);
+    let graph = call_graph(output, generating, confined, &stdlib_roots);
     let roots = if confined {
         confined_roots(output, &graph, &stdlib_roots)
     } else {
@@ -2833,6 +2735,8 @@ fn check_profile(
 mod tests {
     use super::*;
     use crate::{check_file, FrontendDiagnosticKind};
+    use hew_parser::ast::Item;
+    use hew_types::DeclarationOccurrence;
 
     #[test]
     fn generator_admits_files_arguments_and_seeded_services() {
@@ -3203,6 +3107,42 @@ fn main() { launch(); }
     fn unused_closure_does_not_admit_its_host_operation() {
         let source = "import std.io;\nfn main() { let unused = || io.read_line().expect(\"standard I/O\") ?? \"\"; println(\"safe\"); }";
         check_source(source, HostAdmission::ProcessEntry).unwrap();
+    }
+
+    #[test]
+    fn implicit_default_call_belongs_to_the_inner_closure() {
+        let source = r#"
+import std.io;
+
+fn read_status() -> i64 {
+    let _ = io.read_line().expect("standard I/O");
+    1
+}
+
+fn status(value: i64 = read_status()) -> i64 { value }
+
+fn main() {
+    let outer = || {
+        let inner = || status();
+        0
+    };
+    println(outer());
+}
+"#;
+        // The omitted argument adds a call site with a synthetic span. Its
+        // default provider is reached only when the inner closure is called.
+        let invoked = source.replace("        0\n", "        inner()\n");
+        for (admission, code) in [
+            (HostAdmission::Generate, "E_GENERATE_HOST_OPERATION"),
+            (
+                HostAdmission::ProcessEntry,
+                "E_DETERMINISTIC_HOST_OPERATION",
+            ),
+        ] {
+            check_source(source, admission.clone()).expect("inner closure is never invoked");
+            let failure = check_source(&invoked, admission).expect_err("inner closure reads stdin");
+            assert_eq!(failure.matches(code).count(), 1, "{failure}");
+        }
     }
 
     #[test]

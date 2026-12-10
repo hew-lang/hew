@@ -745,7 +745,6 @@ impl Checker {
                     let (expr, arg_span) = arg.expr();
                     let arg_ty = self.synthesize(expr, arg_span);
                     self.expect_type(&inner_ty, &arg_ty, arg_span);
-                    self.reject_borrowed_parameter_consumption(expr, arg_span, "Rc.set");
                 }
                 record(self, RcIntrinsicOp::Set);
                 Ty::Unit

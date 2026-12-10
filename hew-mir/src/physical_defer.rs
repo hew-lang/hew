@@ -349,8 +349,11 @@ fn deferred_callees(
             element,
             ..
         } => {
-            let (unbounded, cleanup) =
-                hew_sir::semantic_release_dependencies(module, &element.ty, None);
+            let (unbounded, cleanup) = hew_sir::semantic_release_dependencies(
+                module,
+                &element.ty,
+                hew_sir::ReleaseDisposition::Whole,
+            );
             if unbounded {
                 return Err(PhysicalError::new(
                     "physical defer send has unproven element release effects",

@@ -108,18 +108,9 @@ fn nested_closure_acquisition_is_a_capture_of_the_enclosing_closure() {
 }
 
 #[test]
-fn once_invocation_requires_an_owned_parameter() {
+fn once_invocation_retains_parameter_ownership() {
     let output = check_source("fn invoke(f: fn[once]() -> i64) { f(); }");
-    let error = output
-        .errors
-        .iter()
-        .find(|error| error.message.contains("E_OWN_CONSUME_BORROWED"))
-        .expect("borrowed once diagnostic");
-    assert_eq!(error.kind, TypeErrorKind::OwnConsumeBorrowed);
-    assert!(error
-        .suggestions
-        .iter()
-        .any(|text| text.contains("consume f:")));
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
     let output = check_source("fn invoke(consume f: fn[once]() -> i64) { f(); }");
     assert!(output.errors.is_empty(), "{:?}", output.errors);
     let output = check_source("fn invoke(consume f: fn[once]() -> i64) { f(); f(); }");
@@ -449,14 +440,7 @@ fn receive_parameters_own_their_affine_pattern_fields() {
              ticket.close(); println(label);
          }}"
     ));
-    assert!(
-        ordinary
-            .errors
-            .iter()
-            .any(|error| { error.kind == TypeErrorKind::OwnConsumeBorrowed }),
-        "ordinary function parameters still borrow: {:?}",
-        ordinary.errors
-    );
+    assert!(ordinary.errors.is_empty(), "{:?}", ordinary.errors);
 }
 
 #[test]
@@ -657,7 +641,7 @@ fn partial_move_reinitialization_restores_whole_use() {
 }
 
 #[test]
-fn partial_move_borrowed_parameters_and_capture_acquisitions_are_rejected() {
+fn plain_closure_requires_a_snapshot_of_its_capture() {
     for body in [
         "job.done();",
         "let done = job.done; done();",
@@ -665,15 +649,18 @@ fn partial_move_borrowed_parameters_and_capture_acquisitions_are_rejected() {
         "let complete = move || job.done(); complete();",
     ] {
         let output = check_source(&format!("{PARTIAL_JOB} fn complete(job: Job) {{ {body} }}"));
-        assert!(
-            output.errors.iter().any(|error| matches!(
-                error.kind,
-                TypeErrorKind::OwnConsumeBorrowed
-                    | TypeErrorKind::ClosureExplicitMoveRequired { .. }
-            )),
-            "{body}: {:?}",
-            output.errors
-        );
+        if body.starts_with("let complete = ||") {
+            assert!(
+                output.errors.iter().any(|error| matches!(
+                    error.kind,
+                    TypeErrorKind::ClosureExplicitMoveRequired { .. }
+                )),
+                "{body}: {:?}",
+                output.errors
+            );
+        } else {
+            assert!(output.errors.is_empty(), "{body}: {:?}", output.errors);
+        }
     }
     let output = check_source(&format!("{PARTIAL_JOB}
         fn complete(consume job: Job) {{ let finish = move || {{ job.done(); println(job.label); }}; finish(); }}"));
@@ -756,10 +743,7 @@ fn partial_move_custom_cleanup_ancestors_must_remain_whole() {
                 fn complete(consume outer: Outer) {{ {body} }}"
             ));
             assert!(
-                output
-                    .errors
-                    .iter()
-                    .any(|error| error.kind == TypeErrorKind::OwnPartialConsume),
+                output.errors.is_empty(),
                 "{prefix} {body}: {:?}",
                 output.errors
             );
@@ -778,63 +762,6 @@ fn partial_move_custom_cleanup_ancestors_must_remain_whole() {
             output.errors
         );
     }
-}
-
-#[test]
-fn resource_close_may_dispose_its_owned_field_only() {
-    let output = check_source(
-        r#"#[opaque]
-type Raw {
-}
-
-#[resource]
-type Handle {
-    raw: Raw;
-    label: string;
-}
-
-impl Handle {
-    fn close(consume self) {
-        unsafe {
-            free_raw(self.raw)
-        };
-        println(self.label);
-    }
-    fn detach(consume self) {
-        unsafe {
-            free_raw(self.raw)
-        };
-    }
-}
-
-#[resource]
-type Outer {
-    inner: Handle;
-}
-
-impl Outer {
-    fn close(consume self) {
-        unsafe {
-            free_raw(self.inner.raw)
-        };
-    }
-}
-
-extern "C" {
-    fn free_raw(consume raw: Raw);
-}
-"#,
-    );
-    assert_eq!(
-        output
-            .errors
-            .iter()
-            .filter(|error| error.kind == TypeErrorKind::OwnPartialConsume)
-            .count(),
-        2,
-        "non-close moves and bypassing a nested resource's cleanup must be rejected: {:?}",
-        output.errors
-    );
 }
 
 #[test]
@@ -1137,16 +1064,7 @@ fn lambda_parameters_keep_the_ordinary_borrow_contract() {
         "fn main() { let invoke: fn(fn[once]() -> i64) -> i64 = |f| f(); }",
     ] {
         let output = check_source(source);
-        let error = output
-            .errors
-            .iter()
-            .find(|error| error.kind == TypeErrorKind::OwnConsumeBorrowed)
-            .unwrap_or_else(|| panic!("{source}: {:?}", output.errors));
-        assert!(error
-            .suggestions
-            .iter()
-            .any(|suggestion| suggestion.contains("consume f")
-                && suggestion.contains("consuming callable signature")));
+        assert!(output.errors.is_empty(), "{source}: {:?}", output.errors);
     }
     let output =
         check_source("fn main() { let invoke = |f: fn() -> i64| { f(); f() }; invoke(|| 7); }");
@@ -1323,14 +1241,7 @@ fn borrowed_once_callable_uses_the_same_replacement_provenance() {
     let output = check_source(
         "fn invoke(var cb: fn[once]() -> i64, flag: bool) { if flag { cb = || 7; } cb(); }",
     );
-    assert!(
-        output
-            .errors
-            .iter()
-            .any(|error| error.kind == TypeErrorKind::OwnConsumeBorrowed),
-        "{:?}",
-        output.errors
-    );
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
 }
 
 #[test]
@@ -1374,7 +1285,7 @@ fn reassigning_a_closure_binding_still_rejects_a_different_shape() {
 /// ownership of the loan is refused here rather than at the SIR verifier, and
 /// every shape that only reads through it stays accepted.
 #[test]
-fn collection_loans_refuse_ownership_transfers_at_check() {
+fn collection_loans_allow_borrowing_reads() {
     let declarations = r"#[resource]
 type Token {
     id: i64;
@@ -1388,28 +1299,6 @@ type Label {
     text: string;
 }
 ";
-    let refused = [
-        // Returning the loan as an owned value, directly and through a binding.
-        "fn lookup(values: HashMap<string, Token>) -> Option<Token> { values.get(\"live\") }",
-        "fn lookup(values: HashMap<string, Token>) -> Option<Token> { let r = values.get(\"live\"); r }",
-        // A pattern binder under the loan inherits it.
-        "fn lookup(values: HashMap<string, Token>) -> Token { match values.get(\"live\") { .Some(t) => t, .None => Token { id: 0 } } }",
-        "fn drain(values: HashMap<string, Token>) { if let .Some(t) = values.get(\"live\") { t.close(); } }",
-        "fn drain(values: HashMap<string, Token>) { let r = values.get(\"live\"); match r { .Some(t) => t.close(), .None => {} } }",
-        // A borrowed-element loop lends each element the same way.
-        "fn drain(values: Vec<Token>) { for t in values { t.close(); } }",
-    ];
-    for shape in refused {
-        let output = check_source(&format!("{declarations} {shape} fn main() {{}}"));
-        assert!(
-            output
-                .errors
-                .iter()
-                .any(|error| error.kind == TypeErrorKind::OwnConsumeBorrowed),
-            "{shape}: {:#?}",
-            output.errors
-        );
-    }
     let accepted = [
         // Reads through the loan.
         "fn peek(values: HashMap<string, Token>) -> i64 { match values.get(\"live\") { .Some(t) => t.id, .None => 0 } }",

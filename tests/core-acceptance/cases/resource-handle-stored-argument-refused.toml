@@ -1,0 +1,19 @@
+[[case]]
+id = "resource-handle-stored-argument-refused"
+intent = "A resource protects an opaque handle stored in an instantiated generic field."
+source = "cases/resource-handle-stored-argument-refused.hew"
+kind = "check"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "warning"
+code = "dead_code"
+line = 26
+column = 1
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_PARTIAL_CONSUME"
+line = 27
+column = 5

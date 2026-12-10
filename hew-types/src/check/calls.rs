@@ -1766,8 +1766,9 @@ impl Checker {
     /// from a callee name or a linker symbol.
     pub(super) fn record_direct_call_target(&mut self, span: &Span, target: CallTarget) {
         self.check_source_call_target(span, &target);
-        self.direct_call_targets
-            .insert(SpanKey::in_module(span, self.current_module_idx), target);
+        let key = SpanKey::in_module(span, self.current_module_idx);
+        self.record_expression_owner(&key);
+        self.direct_call_targets.insert(key, target);
     }
 
     /// Recover a compiler intrinsic only through the exact declaration mapping
@@ -2899,13 +2900,12 @@ impl Checker {
                 CallTarget::Runtime(crate::runtime_call::RuntimeCallFamily::RcNew)
             ) {
                 if let (Some(payload_ty), Some(arg)) = (applied_sig.params.first(), args.first()) {
-                    let (arg_expr, arg_span) = arg.expr();
+                    let (_, arg_span) = arg.expr();
                     let resolved_payload = self
                         .subst
                         .resolve(payload_ty)
                         .materialize_literal_defaults();
                     self.validate_rc_payload_type(&resolved_payload, arg_span);
-                    self.reject_borrowed_parameter_consumption(arg_expr, arg_span, "Rc.new");
                     let payload_ty = payload_ty.clone();
                     self.record_typed_rewrite(span, &[payload_ty], |types| {
                         let [payload_ty] = types.try_into().expect("one payload type");

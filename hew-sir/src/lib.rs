@@ -50,13 +50,13 @@ pub use capability::{
 pub use coverage::{CoverageCounter, CoveragePlan};
 pub use debug::{SemDebugFacts, SemDebugScope, SemSourceSite, ROOT_FILE};
 pub use dump::{dump_lowering, dump_sir};
-pub use lifetime::{CleanupMode, LeafContents, PlaceLifetimes};
+pub use lifetime::{CleanupMode, LeafContents, PlaceLifetimes, ReleaseDisposition};
 pub use lower::{
     lower_analyzed_module_with_roots, lower_module, lower_module_with_demand,
     lower_module_with_roots, LoweredModule, SirLoweringDemand, SirLoweringStatus,
     SirRootSelectionError, SirSourceRefusal, SirSourceStatus,
 };
-pub use lower_error::{SirLoweringError, SirOwnershipError, SirRefusalNote};
+pub use lower_error::{SirLoweringError, SirOwnershipError, SirRefusalDetail, SirRefusalNote};
 pub use managed_storage::{
     managed_array_payload, managed_callable_carrier, managed_generator_payload, managed_slot,
     managed_slot_is_plain, managed_storage_shape, managed_variant_payload, ManagedHandleKind,

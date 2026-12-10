@@ -1,0 +1,31 @@
+[[case]]
+id = "resource-handle-index-refused"
+intent = "Indexing a vector or fixed array cannot transfer an opaque handle out of the resource that releases it."
+source = "cases/resource-handle-index-refused.hew"
+kind = "check"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "warning"
+code = "dead_code"
+line = 24
+column = 1
+
+[[case.expected.diagnostics]]
+severity = "warning"
+code = "dead_code"
+line = 28
+column = 1
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_PARTIAL_CONSUME"
+line = 25
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_PARTIAL_CONSUME"
+line = 29
+column = 5

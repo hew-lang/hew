@@ -1,0 +1,41 @@
+fn retain(value: Rc<i64>) -> Rc<i64> {
+    value
+}
+
+fn retain_weak(value: Weak<i64>) -> Weak<i64> {
+    value
+}
+
+fn wrap(value: Rc<i64>) -> Option<Rc<i64>> {
+    .Some(value)
+}
+
+fn allocate(value: string) -> Rc<string> {
+    Rc.new(value)
+}
+
+fn replace(slot: Rc<string>, value: string) {
+    slot.set(value);
+}
+
+fn main() {
+    let first = Rc.new(42);
+    {
+        let second = retain(first);
+        let wrapped = wrap(first);
+        println(second.strong_count());
+        println(wrapped.is_some());
+    }
+    println(first.strong_count());
+    let weak = first.downgrade();
+    let copy = retain_weak(weak);
+    println(first.weak_count());
+    println(copy.upgrade().is_some());
+
+    let text = "shared payload".to_upper();
+    let slot = allocate(text);
+    let next = "replacement payload".to_upper();
+    replace(slot, next);
+    println(text);
+    println(next);
+}

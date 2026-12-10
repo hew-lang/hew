@@ -4,9 +4,9 @@
 // has to be moved in — and a borrowed parameter has nothing to move.
 //
 // A bare `fn(..)` carries no copy operation: the compiler cannot tell a null-env
-// function reference from a closure holding a heap env box. The remedies the
-// diagnostic names are `consume f` (move the value into the generator) or the
-// cloneable `fn[clone](..)` spelling (see accept/gen_fn_null_env_fn_values.hew).
+// function reference from a closure holding a heap env box. The accepted forms
+// are `consume f` (move the value into the generator) or the cloneable
+// `fn[clone](..)` spelling (see accept/gen_fn_null_env_fn_values.hew).
 gen fn mapped(n: i64, f: fn(i64) -> i64) -> i64 {
     var i = 0;
     while i < n {

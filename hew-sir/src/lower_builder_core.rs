@@ -605,17 +605,113 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             if self.ended_loans.contains(&source) {
                 return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: format!(
                     "`{name}` borrows a collection that was since mutated or drained; the loan ended there and cannot be read again"
-                ), span: None, step: None });
+                ), span: None, detail: None });
             }
             return Ok(Some(source));
         }
         self.require_selected_binding(binding, source)?;
         if self.value_own_kind(source) != Some(OwnKind::Owned) {
-            return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: format!(
-                "`{name}` is borrowed here; a value with no copy operation transfers only from an owning binding"
-            ), span: None, step: None });
+            return Err(self.borrowed_transfer(binding, source));
         }
         Ok(None)
+    }
+
+    /// Refuse a transfer out of a binding that only borrows its value.
+    fn borrowed_transfer(&self, binding: BindingId, source: ValueId) -> SirLoweringError {
+        let name = &self.source_bindings[self.binding_declarations[&binding]].name;
+        let detail = self
+            .value_ty(source)
+            .and_then(|ty| self.borrowed_binding_remedy(binding, source, &ty, None));
+        SirLoweringError::Ownership {
+            kind: SirOwnershipError::ConsumeBorrowed,
+            message: format!(
+                "`{name}` is borrowed here; a value with no copy operation transfers only from an owning binding"
+            ),
+            span: None,
+            detail,
+        }
+    }
+
+    /// How to own a borrowed binding's value. A borrowed parameter becomes
+    /// owned by declaring it `consume`, and a plain function value can also
+    /// promise a copy with `fn[clone]`. Any other borrowed binding names a
+    /// value its owner keeps, so the refusal points at where it was borrowed.
+    /// `holder` names the closure or generator a capture moves into.
+    pub(super) fn borrowed_binding_remedy(
+        &self,
+        binding: BindingId,
+        source: ValueId,
+        ty: &ResolvedTy,
+        holder: Option<&str>,
+    ) -> Option<Box<crate::SirRefusalDetail>> {
+        let declared = self
+            .binding_declarations
+            .get(&binding)
+            .and_then(|&declaration| self.source_bindings.get(declaration))?;
+        let name = &declared.name;
+        if !self.params.iter().any(|param| param.value == source) {
+            // A `let` binder spans its own name. A pattern binder records its
+            // whole arm, which would not point at the loan.
+            if declared.span.len() != name.len() {
+                return None;
+            }
+            return crate::SirRefusalDetail::step(
+                declared.span.clone(),
+                format!("`{name}` borrows here; its owner keeps the value"),
+            );
+        }
+        let (moved, copied) = holder.map_or_else(
+            || {
+                (
+                    "so this function owns it".to_string(),
+                    "so it can be copied".to_string(),
+                )
+            },
+            |holder| {
+                (
+                    format!("to move it into the {holder}"),
+                    format!("so the {holder} can copy it"),
+                )
+            },
+        );
+        // Spell the parameter as declared: a generic instance names its type
+        // parameter, and only a `Clone` bound on the declaration promises
+        // every instance a copy.
+        let declared_ty = self
+            .function
+            .params
+            .iter()
+            .find(|param| param.id == binding)
+            .map_or(ty, |param| &param.ty);
+        let mut help = vec![format!(
+            "declare the parameter `consume {name}: {}` {moved}",
+            declared_ty.user_facing()
+        )];
+        if let ResolvedTy::TypeParam { .. } = declared_ty {
+            help.push(format!(
+                "or bound the declaration `{}: Clone` {copied}",
+                declared_ty.user_facing()
+            ));
+        } else if let ResolvedTy::Function {
+            capabilities,
+            params,
+            ret,
+        } = ty
+        {
+            let cloneable = ResolvedTy::Function {
+                capabilities: hew_types::CallableCapabilities {
+                    clone: true,
+                    ..*capabilities
+                },
+                params: params.clone(),
+                ret: ret.clone(),
+            };
+            help.push(format!(
+                "or declare it `{name}: {}` {copied}",
+                cloneable.user_facing()
+            ));
+        }
+        Some(Box::new(crate::SirRefusalDetail { step: None, help }))
     }
 
     /// A match that only probes a copy-less state field reads it through a
@@ -708,7 +804,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                                             message: "capture transfer requires consuming access"
                                                 .into(),
                                             span: None,
-                                            step: None,
+                                            detail: None,
                                         });
                                     }
                                     take = false;
@@ -840,6 +936,8 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             if self.target_ty(target)? != ty {
                 return Err("closure acquisition changes its captured binding type".into());
             }
+            let cloneable = self.service.checked_facts.rows()[&TypeInstanceKey(ty.clone())].clone
+                != hew_types::CloneKind::None;
             let value = match target {
                 BindingTarget::Place(place) => {
                     if take {
@@ -863,6 +961,31 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                     if take && self.value_own_kind(source) == Some(OwnKind::Owned) {
                         source
                     } else if owned {
+                        if !cloneable && self.value_own_kind(source) == Some(OwnKind::Guaranteed) {
+                            let holder = if self.service.closures[closure.0 as usize]
+                                .generator_type
+                                .is_some()
+                            {
+                                "generator"
+                            } else {
+                                "closure"
+                            };
+                            let detail = self.borrowed_binding_remedy(
+                                capture.binding,
+                                source,
+                                &ty,
+                                Some(holder),
+                            );
+                            return Err(SirLoweringError::Ownership {
+                                kind: SirOwnershipError::ConsumeBorrowed,
+                                message: format!(
+                                    "capture `{}` is borrowed and has no independent copy; transfer an owned value into the environment",
+                                    capture.name,
+                                ),
+                                span: Some(capture.use_span.clone()),
+                                detail,
+                            });
+                        }
                         self.emit_typed(
                             provenance,
                             &ty,
@@ -965,9 +1088,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                 if !self.argument_receiver_loans.contains(&value) {
                     return Ok(());
                 }
-                return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: format!(
-                    "`{name}` is borrowed here; a value with no copy operation transfers only from an owning binding"
-                ), span: None, step: None });
+                return Err(self.borrowed_transfer(binding, value));
             }
             return Err(SirLoweringError::Ownership {
                 kind: SirOwnershipError::GuardConsume,
@@ -975,7 +1096,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                 "match guard consumes pattern binding `{name}`; a guard can only read its bindings"
             ),
                 span: None,
-                step: None,
+                detail: None,
             });
         }
         Ok(())
@@ -1149,7 +1270,9 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             kind: SemOpKind::DestroyValue {
                 value: Operand { value },
             },
-            provenance: Provenance::Synthesized,
+            provenance: self
+                .current_site
+                .map_or(Provenance::Synthesized, Provenance::Site),
         })?;
         self.ops += 1;
         self.owned_live.remove(&value);
@@ -1295,7 +1418,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
 
     /// Every predecessor of a join must expose the same declarations and live
     /// temporaries.
-    fn check_join_predecessors(states: &[ControlState]) -> Result<(), SirLoweringError> {
+    fn check_join_predecessors(&self, states: &[ControlState]) -> Result<(), SirLoweringError> {
         let first = &states[0];
         let keys = first.bindings.keys().copied().collect::<BTreeSet<_>>();
         if states.iter().any(|state| {
@@ -1328,6 +1451,21 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                     .iter()
                     .any(|state| state.bindings[binding] != first.bindings[binding])
             {
+                if states.iter().any(|state| {
+                    matches!(state.bindings[binding], BindingTarget::Value(value)
+                        if self.value_own_kind(value) == Some(OwnKind::Guaranteed))
+                }) {
+                    let declaration = &self.source_bindings[first.binding_declarations[binding]];
+                    return Err(SirLoweringError::Ownership {
+                        kind: SirOwnershipError::ConsumeBorrowed,
+                        message: format!(
+                            "`{}` remains borrowed on an incoming path; assign its owning replacement on every path that reaches the join",
+                            declaration.name,
+                        ),
+                        span: Some(declaration.span.clone()),
+                        detail: None,
+                    });
+                }
                 return Err("lexical place identity changed across a control-flow edge".into());
             }
         }
@@ -1346,7 +1484,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         if edge_args.len() != states.len() {
             return Err("control-flow join has inconsistent edge metadata".into());
         }
-        Self::check_join_predecessors(&states)?;
+        self.check_join_predecessors(&states)?;
         let seats = super::deferred::SeatState::meet(
             &states
                 .iter()

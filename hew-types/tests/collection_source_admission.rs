@@ -351,7 +351,10 @@ fn key_hash_override_does_not_invent_eq_or_resource_copy() {
             "Token",
         ),
         ("type Key<T> {\n    value: T;\n}\n", "Key<fn(i64) -> i64>"),
-        ("enum Choice {\n    A;\n    B;\n}\n", "Choice"),
+        (
+            "indirect enum Tree {\n    Leaf;\n    Node(Tree, Tree);\n}\n",
+            "Tree",
+        ),
     ] {
         for collection in [format!("HashMap<{key}, i64>"), format!("HashSet<{key}>")] {
             let source = format!("{declarations} fn inspect(values: {collection}) -> i64 {{ values.len() }} fn main() {{}}");

@@ -1828,10 +1828,12 @@ fn worker_loop(id: usize, rt: WorkerRuntimePtr, local: &WorkDeque) {
                 if std::mem::take(&mut leaving_idle) {
                     wake_peer_if_work_remains(sched);
                 }
-                match work {
+                // Hew code runs on a pooled stack, the substrate a turn
+                // needs to park without returning through its callers.
+                crate::fiber::on_pooled_stack(|| match work {
                     Work::Task(task) => task.poll(),
                     Work::Actor(actor) => activate_queued_actor(actor),
-                }
+                });
                 continue;
             }
         }

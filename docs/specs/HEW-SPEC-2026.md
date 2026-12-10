@@ -922,11 +922,13 @@ function:
   with its thread's stack limit, which lies 256 KiB above the lowest usable
   address of the stack. A function that calls nothing cannot recurse; its
   frame, like the failing call's cleanup and the failure report, uses the
-  space reserved below the limit. Every thread that runs Hew code has a
-  16 MiB stack: scheduler workers are created with it, Linux and FreeBSD let
-  the main thread grow to it by raising the process's soft stack limit (a lower
-  hard limit caps it), and macOS and Windows executables link it in. Lowering
-  the limit, for example with `ulimit -Hs`, lowers the depth available.
+  space reserved below the limit. Hew code runs on a 16 MiB stack. On Linux,
+  macOS and FreeBSD on x86-64 and AArch64, each scheduler turn and the body of
+  `main` run on a stack of that size taken from a per-thread pool, whatever the
+  size of the thread's own stack. Elsewhere, scheduler workers are created with
+  it, Linux and FreeBSD let the main thread grow to it by raising the process's
+  soft stack limit (a lower hard limit caps it, as `ulimit -Hs` does), and
+  Windows executables link it in.
 - **WASI.** The same functions perform the same check against the module's
   1 MiB linear-memory stack, where every checked frame occupies at least 16
   bytes so that recursion always reaches the limit. `hew run` lets the engine

@@ -5,8 +5,18 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(hew_sanitized)");
     // Sanitizer builds must see every frame release reach the allocator, so
     // the frame cache stays out of their way.
-    if std::env::var_os("CARGO_CFG_SANITIZE").is_some() {
+    println!("cargo:rustc-check-cfg=cfg(hew_asan)");
+    println!("cargo:rustc-check-cfg=cfg(hew_tsan)");
+    if let Ok(sanitizers) = std::env::var("CARGO_CFG_SANITIZE") {
         println!("cargo:rustc-cfg=hew_sanitized");
+        // Pooled stacks announce each switch to the sanitizer in use.
+        for sanitizer in sanitizers.split(',') {
+            match sanitizer {
+                "address" => println!("cargo:rustc-cfg=hew_asan"),
+                "thread" => println!("cargo:rustc-cfg=hew_tsan"),
+                _ => {}
+            }
+        }
     }
     println!("cargo:rerun-if-env-changed=LLVM_SYS_231_PREFIX");
     println!("cargo:rerun-if-changed=src/coro_llvm.cpp");

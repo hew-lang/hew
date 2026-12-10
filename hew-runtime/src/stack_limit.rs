@@ -27,9 +27,9 @@ const SOFT_RESERVE: usize = crate::platform::executor::STACK_SOFT_RESERVE;
 /// fault itself.
 const HARD_RESERVE: usize = crate::platform::executor::STACK_HARD_RESERVE;
 
-/// Stack every thread that runs Hew code gets, sized so 10,000 nested calls of
-/// an ordinary function fit at O0 (HEW-SPEC-2026 §2.2): scheduler workers are
-/// spawned with it, and the main thread grows to it. `AddressSanitizer` redzones
+/// Stack Hew code runs on, sized so 10,000 nested calls of an ordinary
+/// function fit at O0 (HEW-SPEC-2026 §2.2): each pooled stack (`fiber`) has
+/// it, scheduler workers are spawned with it, and the main thread grows to it. `AddressSanitizer` redzones
 /// roughly double an O0 frame, so instrumented builds get twice the stack to
 /// keep the same floor.
 #[cfg(all(not(target_arch = "wasm32"), not(hew_sanitized)))]
@@ -134,6 +134,56 @@ pub unsafe extern "C" fn hew_stack_check(slot: *mut usize, sp: usize) -> i32 {
     i32::from(sp < limits.hard)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+extern "C" {
+    /// The calling thread's limit slot, defined in `stack_limit.c`.
+    fn hew_stack_limit_slot() -> *mut usize;
+}
+
+/// The thread's limit state while it runs Hew code on another stack.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy)]
+pub(crate) struct SavedLimits {
+    limits: Option<Limits>,
+    unwinding: bool,
+    slot: usize,
+}
+
+/// Point the thread's limits and the shared slot at a stack whose lowest
+/// usable address is `low`, returning what to restore on the way back.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn enter_stack(low: usize) -> SavedLimits {
+    let limits = Limits {
+        soft: low.saturating_add(SOFT_RESERVE),
+        hard: low.saturating_add(HARD_RESERVE),
+    };
+    // SAFETY: the accessor returns the calling thread's live slot.
+    let slot = unsafe { hew_stack_limit_slot() };
+    SavedLimits {
+        limits: LIMITS.with(|cell| cell.replace(Some(limits))),
+        unwinding: UNWINDING.with(|cell| cell.replace(false)),
+        // SAFETY: the slot is live for the thread's lifetime.
+        slot: unsafe { slot.replace(limits.soft) },
+    }
+}
+
+/// Restore the limits saved by [`enter_stack`] once the thread is back on
+/// the stack it left.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn leave_stack(saved: SavedLimits) {
+    LIMITS.with(|cell| cell.set(saved.limits));
+    UNWINDING.with(|cell| cell.set(saved.unwinding));
+    // SAFETY: the accessor returns the calling thread's live slot.
+    unsafe { hew_stack_limit_slot().write(saved.slot) };
+}
+
+/// The value in the calling thread's shared slot.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn thread_slot_value() -> usize {
+    // SAFETY: the accessor returns the calling thread's live slot.
+    unsafe { hew_stack_limit_slot().read() }
+}
+
 /// Restore the soft limit once a `StackOverflow` unwind has finished on this
 /// thread. Called where no Hew frame is live on the calling thread (between
 /// scheduler jobs and process-root polls), so every frame that ran on the
@@ -176,9 +226,6 @@ mod tests {
 
     #[test]
     fn each_thread_has_its_own_shared_slot() {
-        extern "C" {
-            fn hew_stack_limit_slot() -> *mut usize;
-        }
         // SAFETY: the accessor returns the calling thread's slot address.
         let here = unsafe { hew_stack_limit_slot() } as usize;
         let there = std::thread::spawn(|| {

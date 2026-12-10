@@ -1,10 +1,9 @@
 //! Per-thread stack bounds and stack-overflow classification.
 //!
-//! Hew coroutines are stackless LLVM coroutines: a resumed frame runs on the
-//! stack of the thread that resumes it. The thread stack is therefore the only
-//! stack whose guard region a fault can hit, on every target. Each thread that
-//! runs Hew code records its bounds once, outside any handler; the fault
-//! handlers only read the const-initialized thread-local.
+//! Each thread that runs Hew code records its bounds once, outside any
+//! handler; the fault handlers only read the const-initialized thread-local.
+//! A thread that moves onto a pooled stack (`fiber`) swaps in that stack's
+//! bounds for as long as it runs there.
 
 use std::cell::Cell;
 
@@ -111,6 +110,14 @@ pub(crate) fn register_current_thread(label: ThreadLabel) {
     if let Some(bounds) = os::query_current() {
         BOUNDS.with(|slot| slot.set(bounds));
     }
+}
+
+/// Record that the calling thread now runs on the stack `bounds`, returning
+/// the bounds it replaces. Fault handlers classify a guard fault against
+/// whichever stack the thread is on.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn replace_current(bounds: StackBounds) -> StackBounds {
+    BOUNDS.with(|slot| slot.replace(bounds))
 }
 
 #[cfg(test)]

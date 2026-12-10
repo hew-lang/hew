@@ -620,6 +620,7 @@ pub mod crash;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod deque;
 pub mod fault;
+pub(crate) mod fiber;
 pub mod host_api;
 pub mod host_call;
 pub mod host_value;

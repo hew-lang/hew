@@ -1274,8 +1274,9 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
     pub(super) fn emit_stack_check(&self, overflow: &PhysicalEdge) -> CodegenResult<()> {
         let pointer = self.ctx.ptr_type(AddressSpace::default());
         let word = self.ctx.ptr_sized_int_type(self.target_data, None);
-        let slot = stack_limit_slot(self.llvm, word);
-        let frame = if self.module.target.triple.starts_with("wasm32") {
+        let wasm = self.module.target.triple.starts_with("wasm32");
+        let slot = stack_limit_slot(self.llvm, word, wasm);
+        let frame = if wasm {
             // A wasm function keeps most locals off the linear-memory stack, so
             // its stack pointer need not move between nested calls. A marker
             // slot gives every checked frame a footprint there, so recursion

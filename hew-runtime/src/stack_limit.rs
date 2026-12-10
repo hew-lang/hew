@@ -1,20 +1,21 @@
 //! Stack-exhaustion limit behind the entry check generated for every Hew
 //! function (HEW-SPEC-2026 §2.2).
 //!
-//! Generated code owns one thread-local limit slot, initialized to
-//! `usize::MAX`. Each function entry compares its frame address with the
+//! The runtime defines one thread-local limit slot (`hew_stack_limit`, in
+//! `stack_limit.c`), initialized to `usize::MAX`, which every native image a
+//! thread runs reads. Each function entry compares its frame address with the
 //! slot and calls [`hew_stack_check`] only when the address is below it. The
 //! first call on a thread therefore always lands here, and this module
 //! replaces the sentinel with the thread's real limit; every thread that runs
-//! Hew code is covered without the runtime enumerating them.
+//! Hew code is covered without the runtime enumerating them. A wasm module
+//! keeps a slot of its own.
 //!
 //! The limit sits [`SOFT_RESERVE`] bytes above the lowest usable stack
 //! address. A frame below it fails with `StackOverflow` and starts an unwind,
-//! during which cleanup may use frames down to [`HARD_RESERVE`]. Each loaded
-//! image has its own limit slot, so the unwind state belongs to the thread;
-//! every slot keeps the soft limit and the runtime retains no image pointer.
-//! The soft limit applies again once no Hew frame is live ([`rearm`]). A frame
-//! below the hard limit still fails, preserving room to return that fault.
+//! during which cleanup may use frames down to [`HARD_RESERVE`]. The unwind
+//! state belongs to the thread, and the slot keeps the soft limit. The soft
+//! limit applies again once no Hew frame is live ([`rearm`]). A frame below
+//! the hard limit still fails, preserving room to return that fault.
 
 use std::cell::Cell;
 
@@ -108,12 +109,12 @@ fn limits() -> Option<Limits> {
 
 /// Settle a frame whose address `sp` is below the value in `slot`.
 ///
-/// Returns nonzero when the frame must fail with `StackOverflow`. Each image's
-/// slot keeps the soft limit; thread-owned unwind state allows cleanup across
-/// images to use the same reserve. An unknown stack clears this image's slot.
+/// Returns nonzero when the frame must fail with `StackOverflow`. The slot
+/// keeps the soft limit; thread-owned unwind state allows cleanup to use the
+/// reserve. An unknown stack clears the slot.
 ///
 /// # Safety
-/// `slot` is the calling thread's generated limit slot.
+/// `slot` is the calling thread's limit slot.
 #[cold]
 #[no_mangle]
 pub unsafe extern "C" fn hew_stack_check(slot: *mut usize, sp: usize) -> i32 {
@@ -171,6 +172,26 @@ mod tests {
         })
         .join()
         .unwrap();
+    }
+
+    #[test]
+    fn each_thread_has_its_own_shared_slot() {
+        extern "C" {
+            fn hew_stack_limit_slot() -> *mut usize;
+        }
+        // SAFETY: the accessor returns the calling thread's slot address.
+        let here = unsafe { hew_stack_limit_slot() } as usize;
+        let there = std::thread::spawn(|| {
+            // SAFETY: as above, on the spawned thread.
+            let slot = unsafe { hew_stack_limit_slot() };
+            // SAFETY: the slot is live for the thread's lifetime.
+            let fresh = unsafe { slot.read() };
+            assert_eq!(fresh, usize::MAX, "a fresh slot holds the sentinel");
+            slot as usize
+        })
+        .join()
+        .unwrap();
+        assert_ne!(here, there);
     }
 
     #[test]

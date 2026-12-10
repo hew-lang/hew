@@ -271,19 +271,35 @@ pub(super) fn trap_code(kind: TrapKind) -> i32 {
 
 /// The thread's stack limit, read by every function's entry check. It starts
 /// at the all-ones sentinel so each thread's first check asks the runtime.
+///
+/// Native images read the runtime's one slot per thread, so the runtime can
+/// retarget every image's checks when the thread changes stacks. A wasm
+/// module is a single image and keeps a slot of its own.
 pub(super) fn stack_limit_slot<'ctx>(
     module: &Module<'ctx>,
     word: inkwell::types::IntType<'ctx>,
+    wasm: bool,
 ) -> inkwell::values::GlobalValue<'ctx> {
-    const NAME: &str = "__hew_stack_limit";
-    module.get_global(NAME).unwrap_or_else(|| {
-        let slot = module.add_global(word, None, NAME);
-        slot.set_linkage(Linkage::Internal);
+    let name = if wasm {
+        WASM_STACK_LIMIT
+    } else {
+        hew_cabi::STACK_LIMIT_SYMBOL
+    };
+    module.get_global(name).unwrap_or_else(|| {
+        let slot = module.add_global(word, None, name);
         slot.set_thread_local(true);
-        slot.set_initializer(&word.const_all_ones());
+        if wasm {
+            slot.set_linkage(Linkage::Internal);
+            slot.set_initializer(&word.const_all_ones());
+        } else {
+            slot.set_linkage(Linkage::External);
+        }
         slot
     })
 }
+
+/// The wasm module's own stack-limit slot.
+pub(super) const WASM_STACK_LIMIT: &str = "__hew_stack_limit";
 
 /// The defining image's code-owner slot, or null outside live code.
 pub(super) fn code_owner_slot<'ctx>(

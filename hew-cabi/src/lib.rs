@@ -33,3 +33,8 @@ pub mod vec;
 /// The shadow stack must leave room above the runtime's recovery reserve.
 /// Placing it first keeps a downward overflow away from static data.
 pub const WASM_SHADOW_STACK_LINK_ARGS: [&str; 3] = ["-z", "stack-size=1048576", "--stack-first"];
+
+/// The runtime's per-thread stack limit that every native Hew function's
+/// entry check reads (HEW-SPEC-2026 §2.2). Defined by the runtime, shared by
+/// every image a thread runs.
+pub const STACK_LIMIT_SYMBOL: &str = "hew_stack_limit";

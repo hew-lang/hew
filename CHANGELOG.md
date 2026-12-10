@@ -12,6 +12,11 @@
 - The `std.net.http` server closes a client that does not send a request
   head within the request timeout (30 seconds by default), including an idle
   kept-alive connection, and serves at most 1024 clients at once.
+- The package cache is read only from its per-registry directories under
+  `~/.hew/packages/.registries/`; packages cached by older releases directly
+  under `~/.hew/packages/` are no longer used.
+- `hew fmt --migrate`, `--root` and `--exclude` are removed. Retired spellings
+  are still refused with the current spelling in the error.
 
 ### Security
 

@@ -4392,9 +4392,16 @@ fn verify_operation_shape(
             };
             let valid = match op {
                 hew_parser::ast::BinaryOp::And | hew_parser::ast::BinaryOp::Or => false,
-                hew_parser::ast::BinaryOp::Equal
-                | hew_parser::ast::BinaryOp::NotEqual
-                | hew_parser::ast::BinaryOp::Less
+                hew_parser::ast::BinaryOp::Equal | hew_parser::ast::BinaryOp::NotEqual => {
+                    lhs_ty == rhs_ty
+                        && result.ty == ResolvedTy::Bool
+                        && (lhs_ty.is_numeric()
+                            || matches!(
+                                lhs_ty,
+                                ResolvedTy::Bool | ResolvedTy::Char | ResolvedTy::Duration
+                            ))
+                }
+                hew_parser::ast::BinaryOp::Less
                 | hew_parser::ast::BinaryOp::LessEqual
                 | hew_parser::ast::BinaryOp::Greater
                 | hew_parser::ast::BinaryOp::GreaterEqual => {
@@ -4439,6 +4446,10 @@ fn verify_operation_shape(
                         if lhs_ty.is_integer() =>
                     {
                         format!("checked integer `{op}` must use a CheckedBinary terminator")
+                    }
+                    hew_parser::ast::BinaryOp::Equal | hew_parser::ast::BinaryOp::NotEqual => {
+                        "binary equality requires two scalar operands of the same type and a bool result"
+                            .to_string()
                     }
                     _ => format!(
                         "binary `{op}` has incompatible `{}`, `{}` -> `{}` types",
@@ -6761,14 +6772,17 @@ fn uses_in_terminator(term: &SemTerminator) -> Vec<(ValueId, bool)> {
 }
 
 #[cfg(test)]
-mod cfg_discard_safety_tests {
-    use super::{verify_cfg_discard_safety, CfgDiscardSafetyReason, SirDiagnosticKind};
+mod operation_tests {
+    use super::{
+        verify_cfg_discard_safety, verify_function, CfgDiscardSafetyReason, SirDiagnosticKind,
+    };
     use crate::ownership::OwnKind;
     use crate::{
         BlockArg, BlockId, CallableId, Edge, FunctionSourceOrigin, OpId, Operand, Provenance,
-        SemBlock, SemFunction, SemOp, SemOpKind, SemTerminator, UseSite, ValueId,
+        SemBlock, SemFunction, SemOp, SemOpKind, SemTerminator, UseSite, ValueDef, ValueId,
     };
     use hew_hir::ItemId;
+    use hew_parser::ast::BinaryOp;
     use hew_types::{DefId, ResolvedTy};
 
     fn operand(value: u32) -> Operand {
@@ -6790,6 +6804,56 @@ mod cfg_discard_safety_tests {
             ty,
             own: OwnKind::None,
         }
+    }
+
+    #[test]
+    fn verifier_rejects_non_scalar_binary_equality() {
+        let function = SemFunction {
+            id: ItemId(0),
+            callable: CallableId(0),
+            declaration: DefId::for_test("bad_equality"),
+            name: "bad_equality".to_string(),
+            span: 0..0,
+            source_origin: FunctionSourceOrigin::Unknown,
+            terminal_receiver: None,
+            params: vec![param(
+                0,
+                ResolvedTy::Tuple(vec![ResolvedTy::I64, ResolvedTy::I64]),
+            )],
+            return_ty: ResolvedTy::Bool,
+            entry: BlockId(0),
+            blocks: vec![SemBlock {
+                terminator_provenance: Provenance::Synthesized,
+                id: BlockId(0),
+                args: Vec::new(),
+                ops: vec![SemOp {
+                    id: OpId(0),
+                    results: vec![ValueDef {
+                        id: ValueId(1),
+                        ty: ResolvedTy::Bool,
+                        own: OwnKind::None,
+                    }],
+                    kind: SemOpKind::Binary {
+                        op: BinaryOp::Equal,
+                        lhs: operand(0),
+                        rhs: operand(0),
+                    },
+                    provenance: Provenance::Synthesized,
+                }],
+                terminator: SemTerminator::Return {
+                    value: Some(returned(1)),
+                },
+            }],
+            places: Vec::new(),
+            bindings: Vec::new(),
+        };
+
+        let diagnostics = verify_function(&function);
+        assert!(diagnostics.iter().any(|diagnostic| matches!(
+            &diagnostic.kind,
+            SirDiagnosticKind::InvalidOperation { reason, .. }
+                if reason.contains("binary equality requires two scalar operands")
+        )));
     }
 
     /// A discarded block whose ops discharge an ownership obligation is unsafe

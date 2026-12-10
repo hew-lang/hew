@@ -8,6 +8,39 @@ use hew_sir::{ReleaseProperties, TypeReleaseEffects};
 use hew_types::ResolvedTy;
 use std::collections::BTreeMap;
 
+/// The physical order of indexed fields in aggregate and actor storage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldReleaseOrder {
+    ReverseDeclaration,
+}
+
+pub const FIELD_RELEASE_ORDER: FieldReleaseOrder = FieldReleaseOrder::ReverseDeclaration;
+
+/// Arrays and vectors use the runtime's forward cursor over initialized slots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SequenceReleaseOrder {
+    Forward,
+}
+
+pub const SEQUENCE_RELEASE_ORDER: SequenceReleaseOrder = SequenceReleaseOrder::Forward;
+
+/// Ordered field projections, retaining their original storage indices.
+pub fn release_field_indices(count: usize) -> impl Iterator<Item = usize> {
+    match FIELD_RELEASE_ORDER {
+        FieldReleaseOrder::ReverseDeclaration => (0..count).rev(),
+    }
+}
+
+/// Iterate the actual destroy actions in release order.
+pub fn release_fields(
+    fields: &[PhysicalValueRecipe],
+) -> impl Iterator<Item = (usize, &PhysicalValueRecipe, DestroyAction)> {
+    release_field_indices(fields.len()).filter_map(|index| {
+        let field = &fields[index];
+        field.destroy.map(|action| (index, field, action))
+    })
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Effects {
     semantic: ReleaseProperties,

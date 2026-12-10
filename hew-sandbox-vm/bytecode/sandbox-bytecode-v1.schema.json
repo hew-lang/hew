@@ -835,12 +835,27 @@
       "required": ["fallback", "keys"],
       "type": "object"
     },
+    "CoalesceEquality": {
+      "enum": ["integer", "bool", "string"],
+      "type": "string"
+    },
     "CoalesceFallback": {
       "enum": ["drop_new", "drop_old", "fail"],
       "type": "string"
     },
     "CoalesceKey": {
       "properties": {
+        "equality": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CoalesceEquality"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Legacy v1 keys omit the operation and use scalar value equality."
+        },
         "message": {
           "format": "uint32",
           "maximum": 4294967295,
@@ -1421,6 +1436,16 @@
               "const": "aggregate",
               "type": "string"
             },
+            "release": {
+              "description": "Field projections in physical release order.",
+              "items": {
+                "format": "uint32",
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": ["array", "null"]
+            },
             "shape": {
               "description": "The canonical record shape when this layout represents a record.",
               "format": "uint32",
@@ -1455,6 +1480,19 @@
             },
             "payload_bytes": {
               "type": "string"
+            },
+            "release": {
+              "description": "One ordered release recipe per tag.",
+              "items": {
+                "items": {
+                  "format": "uint32",
+                  "maximum": 4294967295,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "type": ["array", "null"]
             },
             "shape": {
               "format": "uint32",
@@ -3653,6 +3691,23 @@
       "description": "Selected primitive print representation. Physical lowering carries this\nchoice and the newline flag to the runtime's tagged print ABI.",
       "enum": ["I32", "I64", "U8", "U32", "U64", "F64", "Bool", "Str"],
       "type": "string"
+    },
+    "ReleaseDirection": {
+      "description": "How the walker enumerates live storage when its length is dynamic.",
+      "enum": ["forward", "reverse"],
+      "type": "string"
+    },
+    "ReleaseOrder": {
+      "properties": {
+        "elements": {
+          "$ref": "#/$defs/ReleaseDirection"
+        },
+        "fields": {
+          "$ref": "#/$defs/ReleaseDirection"
+        }
+      },
+      "required": ["fields", "elements"],
+      "type": "object"
     },
     "RequestShapes": {
       "properties": {
@@ -9299,6 +9354,17 @@
         "type": "string"
       },
       "type": "array"
+    },
+    "release_order": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ReleaseOrder"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Physical traversal of repeated slots and VM-owned boundary groups."
     },
     "resources": {
       "default": [],

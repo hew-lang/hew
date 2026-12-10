@@ -82,8 +82,9 @@ fn actor_coalesce(
     let keys = source
         .handlers
         .iter()
-        .filter_map(|member| member.coalesce_key.map(|param| (member, param)))
-        .map(|(member, param)| {
+        .filter_map(|member| member.coalesce_key.map(|key| (member, key)))
+        .map(|(member, key)| {
+            let param = key.param;
             let handler = handlers
                 .iter()
                 .find(|handler| handler.declaration == member.declaration)
@@ -96,6 +97,7 @@ fn actor_coalesce(
             Ok(crate::SemCoalesceKey {
                 message: handler.message_id,
                 param,
+                equality: key.equality,
             })
         })
         .collect::<Result<Vec<_>, SirLoweringError>>()?;

@@ -166,8 +166,16 @@ export type ClosureShape = {
   fields: number;
 };
 export type Coalesce = { fallback: CoalesceFallback; keys: Array<CoalesceKey> };
+export type CoalesceEquality = "integer" | "bool" | "string";
 export type CoalesceFallback = "drop_new" | "drop_old" | "fail";
-export type CoalesceKey = { message: number; param: number };
+export type CoalesceKey = {
+  message: number;
+  param: number;
+  /**
+   * Legacy v1 keys omit the operation and use scalar value equality.
+   */
+  equality?: CoalesceEquality | null;
+};
 export type CodecDirection = "encode" | "decode" | "test_input";
 export type CodecKey = { name: string; tag: number | null; flags: number };
 export type CodecNode =
@@ -352,6 +360,10 @@ export type ManagedType = {
        */
       shape?: number | null;
       fields: Array<number>;
+      /**
+       * Field projections in physical release order.
+       */
+      release?: Array<number> | null;
     }
   | {
       kind: "variant";
@@ -359,6 +371,10 @@ export type ManagedType = {
       indirect: boolean;
       payload_bytes: string;
       cases: Array<Array<number>>;
+      /**
+       * One ordered release recipe per tag.
+       */
+      release?: Array<Array<number>> | null;
     }
   | { kind: "callable"; captures: Array<number> | null }
   | {
@@ -630,6 +646,10 @@ export type PackageV1 = {
    * Compiler-authored language accounting layouts; widths are never host sizes.
    */
   managed_types?: Array<ManagedType>;
+  /**
+   * Physical traversal of repeated slots and VM-owned boundary groups.
+   */
+  release_order?: ReleaseOrder | null;
   codecs?: Array<string>;
   structural_render?: Array<StructuralRecipe>;
   resources?: Array<Resource>;
@@ -693,6 +713,11 @@ export type PrintKind =
   | "F64"
   | "Bool"
   | "Str";
+export type ReleaseDirection = "forward" | "reverse";
+export type ReleaseOrder = {
+  fields: ReleaseDirection;
+  elements: ReleaseDirection;
+};
 export type RequestShapes = {
   failure: number | null;
   reason: number | null;
@@ -1447,6 +1472,10 @@ export type VtableSlot = {
   receiver: BoundaryDecision;
   receiver_handback?: boolean;
 };
+export const DEFAULT_RELEASE_ORDER = {
+  fields: "reverse",
+  elements: "forward",
+} as const;
 type RuntimeIdentity<T> = T extends string
   ? { family: T; detail?: null }
   : { [K in keyof T]: { family: K; detail: T[K] } }[keyof T];

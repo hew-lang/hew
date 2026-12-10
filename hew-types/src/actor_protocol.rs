@@ -64,12 +64,37 @@ pub struct ActorProtocolDescriptor {
     pub handlers: Vec<ActorHandlerDescriptor>,
 }
 
+/// The equality operation selected for a mailbox key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoalesceEq {
+    Integer,
+    Bool,
+    String,
+}
+
+impl CoalesceEq {
+    pub(crate) fn for_type(ty: &crate::Ty) -> Option<Self> {
+        match ty {
+            crate::Ty::Bool => Some(Self::Bool),
+            crate::Ty::String => Some(Self::String),
+            _ if ty.is_integer() && !ty.is_integer_literal() => Some(Self::Integer),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CoalesceKey {
+    pub param: u32,
+    pub equality: CoalesceEq,
+}
+
 /// One handler's descriptor: local dispatch index plus the signature/symbol
 /// shape consumers need to issue a call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActorHandlerDescriptor {
     /// Index of the checked coalescing key in `param_tys`, when declared.
-    pub coalesce_key: Option<u32>,
+    pub coalesce_key: Option<CoalesceKey>,
     /// The handler's `receive fn` declaration.
     pub declaration: crate::DefId,
     /// Surface name (`"increment"`).

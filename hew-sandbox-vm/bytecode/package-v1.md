@@ -4,9 +4,8 @@
 verified ownership SIR (`hew_sir::SemModule`, produced by
 `hew_compile::Session::lower_hir_module`), not a lowering of the AST.
 
-The compiler decides. The VM executes. For compiler-produced packages, every semantic fact was proved by
-SIR verification; the VM must never re-derive one from a type, a name or a
-symbol spelling.
+The compiler decides. The VM executes. The package carries verified SIR
+semantics and MIR's physical release order.
 
 ## What the VM owes the package
 
@@ -92,6 +91,20 @@ returns.
 
 A package with no entry (a library compilation) omits `entry`; the VM rejects
 it at load rather than choosing a function to run.
+
+### Physical release and coalescing
+
+The ordered `release` lists on aggregate and variant managed types contain
+storage indices. Each variant tag has its own list. The VM retains its
+position in the recipe through a suspending or faulting child release.
+`release_order` supplies the traversal of live sequence elements and of
+boundary groups that have no managed type. Older v1 packages use the same
+default order from the compiler's generated bindings.
+
+Each newly emitted coalescing key carries its handler, parameter index and
+`equality` operation (`integer`, `bool` or `string`). String keys compare
+their contents. Legacy keys without an operation compare their primitive
+values.
 
 ### Literal pools
 

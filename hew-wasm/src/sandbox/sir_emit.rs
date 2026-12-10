@@ -255,6 +255,7 @@ impl<'m> Walker<'m> {
                             .aggregate_shape_for_type(ty)
                             .map(|shape| shape.id.0),
                         fields: children(&fields)?,
+                        release: Some(release_fields(fields.len())),
                     },
                     S::Variant {
                         indirect,
@@ -271,6 +272,12 @@ impl<'m> Walker<'m> {
                             .0,
                         indirect,
                         payload_bytes: payload_bytes.to_string(),
+                        release: Some(
+                            cases
+                                .iter()
+                                .map(|fields| release_fields(fields.len()))
+                                .collect(),
+                        ),
                         cases: cases
                             .iter()
                             .map(|fields| children(fields))
@@ -711,6 +718,7 @@ impl<'m> Walker<'m> {
 
         Ok(Package {
             managed_types,
+            release_order: Some(ReleaseOrder::default()),
             codecs: self.codecs.clone(),
             structural_render: self.structural_render()?,
             resources: self.resources()?,
@@ -961,6 +969,7 @@ impl<'m> Walker<'m> {
                             .map(|key| CoalesceKey {
                                 message: key.message,
                                 param: key.param,
+                                equality: Some(coalesce_equality(key.equality)),
                             })
                             .collect(),
                     }),
@@ -2320,6 +2329,13 @@ fn place_decl(
     })
 }
 
+/// Field positions in MIR release order, so both backends close children alike.
+fn release_fields(count: usize) -> Vec<u32> {
+    hew_mir::physical::release_field_indices(count)
+        .map(table_index)
+        .collect()
+}
+
 /// A table position as the package's id type.
 ///
 /// SIR indexes its own tables with `u32`, so a module that overflows this has
@@ -2520,6 +2536,15 @@ const fn actor_overflow(overflow: hew_sir::SemActorOverflow) -> ActorOverflow {
         hew_sir::SemActorOverflow::DropOld => ActorOverflow::DropOld,
         hew_sir::SemActorOverflow::Fail => ActorOverflow::Fail,
         hew_sir::SemActorOverflow::Coalesce => ActorOverflow::Coalesce,
+    }
+}
+
+const fn coalesce_equality(equality: hew_mir::physical::CoalesceEq) -> CoalesceEquality {
+    use hew_mir::physical::CoalesceEq;
+    match equality {
+        CoalesceEq::Integer => CoalesceEquality::Integer,
+        CoalesceEq::Bool => CoalesceEquality::Bool,
+        CoalesceEq::String => CoalesceEquality::String,
     }
 }
 

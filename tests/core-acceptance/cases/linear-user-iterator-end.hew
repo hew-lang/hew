@@ -1,0 +1,35 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+type Batch {
+    items: Vec<Txn>;
+}
+
+impl Iterator for Batch {
+    type Item = Txn;
+    fn next(var self) -> Option<Txn> {
+        if self.items.is_empty() { .None } else { .Some(self.items.pop()) }
+    }
+}
+
+fn main() {
+    var items: Vec<Txn> = Vec.new();
+    items.push(Txn { id: 1 });
+    for t in Batch { items: items } {
+        t.commit();
+    }
+    println("end");
+}

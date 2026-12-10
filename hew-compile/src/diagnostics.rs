@@ -1123,11 +1123,12 @@ fn sir_user_diagnostic(
 fn unconsumed_linear_message(binding: Option<&str>, within: Option<&str>) -> String {
     let message = match binding {
         None => "linear value must be consumed before this normal exit".to_string(),
-        // The stream a `for` loop owns, left with unread elements by an
-        // early exit.
+        // The stream or iterator a `for` loop owns, left with unread
+        // elements by an early exit.
         Some(binding) if binding.starts_with("__hew_for_iter_") => {
-            "the stream this `for` loop reads still holds linear elements at this exit; \
-             read it to its end or abandon it"
+            "the stream or iterator this `for` loop reads may still hold linear elements \
+             at this exit; read a stream, generator or `Vec` iterator to its end, or call \
+             `next` on another iterator and consume it after the loop"
                 .to_string()
         }
         Some(binding) => {

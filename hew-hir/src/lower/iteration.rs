@@ -752,7 +752,15 @@ impl LowerCtx<'_> {
             span: iterable.1.clone(),
         };
 
-        let finishes_stream = matches!(plan.kind, Kind::Stream);
+        // A stream, or a `Vec` cursor, that reports its end holds nothing
+        // more, so the loop settles it there; one left by `break` may still
+        // hold linear elements and must be consumed by its owner's code. A
+        // user iterator's `None` proves nothing about what it still holds.
+        let settles_at_end = match &plan.kind {
+            Kind::Stream => true,
+            Kind::Iterator(_) => iter_ty.is_builtin(hew_types::BuiltinType::VecIter),
+            _ => false,
+        };
         let next_expr = match plan.kind {
             Kind::Iterator(iterator) => {
                 let receiver = self.make_binding_ref(
@@ -872,10 +880,7 @@ impl LowerCtx<'_> {
             IntentKind::Read,
             span.clone(),
         );
-        // A stream read to its end holds nothing, so the loop finishes it
-        // explicitly; a stream of linear elements left by `break` still
-        // holds unread elements and must be consumed by its owner's code.
-        let none_body = if finishes_stream {
+        let none_body = if settles_at_end {
             let finished = self.abandon_binding(&iter_binding, &iterable.1);
             let statement = HirStmt {
                 node: self.ids.node(),
@@ -955,9 +960,9 @@ impl LowerCtx<'_> {
             ResolvedTy::Unit,
             span.clone(),
         );
-        // A stream loop leaves only through its exits, each of which settles
-        // the stream; a `while true` would add an exit that keeps it.
-        let kind = if finishes_stream {
+        // A settling loop leaves only through its exits, each of which
+        // settles the cursor; a `while true` would add an exit that keeps it.
+        let kind = if settles_at_end {
             HirExprKind::Loop {
                 label: label.cloned(),
                 body: loop_body,

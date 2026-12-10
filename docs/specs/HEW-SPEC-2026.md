@@ -3405,7 +3405,12 @@ Semantics:
    into `fails dyn Error`, is refused with `E_OWN_LINEAR_ERASURE`, in each
    generic instantiation too. A `Stream` of linear elements is itself linear; a `for` loop
    that reads it to its end consumes it, and an early exit from that loop
-   leaves it to be consumed. A task with a linear result is linear as well:
+   leaves it to be consumed. The same holds for `for item in v.into_iter()`
+   over a `Vec` of linear elements: the cursor is settled when it reports its
+   end, and `break`, `return` or `?` out of the loop is refused while it may
+   still hold elements. A user-written iterator's `None` proves nothing about
+   what it still holds, so a `for` loop over a linear one is refused; drive
+   it with `next` and consume it after the loop. A task with a linear result is linear as well:
    awaiting it or passing it to `abandon` consumes it. A `match` that takes
    a linear payload in one arm consumes the scrutinee in every arm whose
    variant holds no linear payload, such as `None`, since nothing is left

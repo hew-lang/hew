@@ -94,6 +94,9 @@
 
 ### Fixed
 
+- `for item in v.into_iter()` over a `Vec` of linear elements compiles when
+  the loop reads every element; it was refused with `E_MUST_CONSUME` on the
+  loop's hidden cursor.
 - A call or waiting send inside `scope within` that is still waiting when the
   deadline passes cancels the scope, whose `handle failure` sees `.Deadline`.
   The call's own copy of the deadline could expire first and resume the body

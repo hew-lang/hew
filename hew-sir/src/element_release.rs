@@ -113,7 +113,7 @@ impl Help {
                 "take the old element out first: `v.push(new); v.swap(i, v.len() - 1); let old = v.pop();`"
             }
             Self::VecClear => {
-                "take each element out with `v.pop()`, or consume the vector with `for item in v`"
+                "take each element out with `v.pop()`, or consume the vector with `for item in v.into_iter()`"
             }
             Self::ArrayAssign => {
                 "hold replaceable linear elements in a `Vec`, whose `swap` and `pop` hand them back"

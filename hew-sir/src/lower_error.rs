@@ -15,6 +15,19 @@ pub enum SirOwnershipError {
 }
 
 impl SirOwnershipError {
+    /// Every SIR ownership refusal variant, in declaration order.
+    pub const ALL: &'static [Self] = &[
+        Self::ConsumeBorrowed,
+        Self::GuardConsume,
+        Self::InvalidGeneratorSend,
+        Self::MutateBorrowed,
+        Self::PartialConsume,
+        Self::ReceiverHole,
+        Self::UnsettledSeat,
+        Self::UnsettledLocal,
+        Self::UseAfterMove,
+    ];
+
     #[must_use]
     pub const fn code(self) -> &'static str {
         match self {
@@ -27,6 +40,40 @@ impl SirOwnershipError {
             Self::UnsettledSeat => "E_OWN_UNSETTLED_SEAT",
             Self::UnsettledLocal => "E_OWN_UNSETTLED_LOCAL",
             Self::UseAfterMove => "E_OWN_USE_AFTER_MOVE",
+        }
+    }
+
+    /// One-line reference description for generated diagnostic documentation.
+    #[must_use]
+    pub const fn doc_summary(self) -> &'static str {
+        match self {
+            Self::ConsumeBorrowed => {
+                "Consuming or moving a borrowed parameter, collection element, or non-owned place."
+            }
+            Self::GuardConsume => {
+                "Consuming an owned value inside a match guard, where a failed guard would leave the binding empty."
+            }
+            Self::InvalidGeneratorSend => {
+                "Generator transfer retains a non-`Send` value across a suspension boundary."
+            }
+            Self::MutateBorrowed => {
+                "Mutating a borrowed parameter or place whose owner did not grant mutable access."
+            }
+            Self::PartialConsume => {
+                "Moving a field or sub-place out of an owned aggregate without consuming or replacing the whole value."
+            }
+            Self::ReceiverHole => {
+                "Leaving a `var self` receiver uninitialized across a step that may fail or exit."
+            }
+            Self::UnsettledSeat => {
+                "Leaving an actor state field or persistent seat empty across a failure edge, suspension, or handler exit."
+            }
+            Self::UnsettledLocal => {
+                "Leaving a local place only conditionally initialized at a join, read, or cleanup boundary."
+            }
+            Self::UseAfterMove => {
+                "Reading, borrowing, or moving an owned local place after a previous move."
+            }
         }
     }
 }

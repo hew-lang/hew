@@ -5,6 +5,13 @@
 // receiver's state and its largest reply; one byte short refuses the reply,
 // at each size and from either replier. A budgeted replier pays for a reply
 // of each size, and has room for the next once the receiver has it.
+//
+// The round-trip requests carry no arguments. An argument is charged to the
+// receiver until the handler first suspends or returns, and a handler whose
+// replies are already waiting may never suspend, so an argument would make
+// the exact budgets below depend on scheduling.
+const ROUNDS: i64 = 1000;
+
 type One {
     a: i64;
 }
@@ -76,9 +83,9 @@ actor ShortSourceThree {
 actor Sink {
     let source: Source;
 
-    receive fn round_trips(count: i64) -> i64 {
+    receive fn round_trips() -> i64 {
         var total = 0;
-        for _ in 0..count {
+        for _ in 0..ROUNDS {
             let one = source.one().expect("8-byte reply");
             let two = source.two().expect("16-byte reply");
             let three = source.three().expect("24-byte reply");
@@ -118,9 +125,9 @@ actor ShortThree {
 actor OpenSink {
     let source: MeteredSource;
 
-    receive fn round_trips(count: i64) -> i64 {
+    receive fn round_trips() -> i64 {
         var total = 0;
-        for _ in 0..count {
+        for _ in 0..ROUNDS {
             let one = source.one().expect("8-byte reply");
             let two = source.two().expect("16-byte reply");
             let three = source.three().expect("24-byte reply");
@@ -135,9 +142,9 @@ actor OpenSink {
 actor MeteredSink {
     let source: MeteredSource;
 
-    receive fn round_trips(count: i64) -> i64 {
+    receive fn round_trips() -> i64 {
         var total = 0;
-        for _ in 0..count {
+        for _ in 0..ROUNDS {
             let one = source.one().expect("8-byte reply");
             let two = source.two().expect("16-byte reply");
             let three = source.three().expect("24-byte reply");
@@ -187,7 +194,7 @@ fn heap_exceeded(result: Result<i64, ActorError>) -> bool {
 fn main() -> i64 {
     let source = spawn Source;
     let sink = spawn Sink { source: source };
-    println(sink.round_trips(1000).expect("every reply is charged, then released"));
+    println(sink.round_trips().expect("every reply is charged, then released"));
     stop(sink);
     stopped(sink);
     let short_one = spawn ShortOne { source: source };
@@ -204,11 +211,11 @@ fn main() -> i64 {
     stopped(short_three);
     let metered = spawn MeteredSource;
     let open = spawn OpenSink { source: metered };
-    println(open.round_trips(1000).expect("the replier's account is released on each reply"));
+    println(open.round_trips().expect("the replier's account is released on each reply"));
     stop(open);
     stopped(open);
     let metered_sink = spawn MeteredSink { source: metered };
-    println(metered_sink.round_trips(1000).expect("both accounts are released on each reply"));
+    println(metered_sink.round_trips().expect("both accounts are released on each reply"));
     stop(metered_sink);
     stopped(metered_sink);
     let metered_one = spawn ShortMeteredOne { source: metered };

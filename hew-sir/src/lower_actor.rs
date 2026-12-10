@@ -130,6 +130,10 @@ impl InstanceService<'_> {
         self.require_actor_intercepted(ty, exact, &[])
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "generic actor admission checks specialization bounds before type-fact materialization"
+    )]
     pub(super) fn require_actor_intercepted(
         &mut self,
         ty: &ResolvedTy,
@@ -177,6 +181,24 @@ impl InstanceService<'_> {
         };
         let ty = &handle_ty;
         let substitution = actor_substitution(&self.module.defs, &source, ty)?;
+        if !substitution.args.is_empty() {
+            let actor_name = self.module.defs.path(source.declaration);
+            for argument in &substitution.args {
+                super::check_type_specialization_bounds(argument, actor_name)?;
+            }
+            let generic_actors = self
+                .actors
+                .iter()
+                .filter(|actor| {
+                    matches!(&actor.handle_ty, ResolvedTy::Named { args, .. } if !args.is_empty())
+                })
+                .count();
+            if generic_actors >= SIR_GENERIC_INSTANCE_CAP {
+                return Err(SirLoweringError::Limit(format!(
+                    "SIR generic actor specialization cap ({SIR_GENERIC_INSTANCE_CAP}) exceeded while specializing `{actor_name}`; refuse unbounded semantic specialization"
+                )));
+            }
+        }
         for argument in &substitution.args {
             self.require_type_facts(argument)?;
         }
@@ -561,18 +583,8 @@ impl InstanceService<'_> {
             )
             .into());
         }
-        for (index, argument) in type_args.iter().enumerate() {
-            if !is_supported_instance_type_arg(self.module, &self.checked_facts, argument) {
-                return Err(format!(
-                    "generic actor method `{name}` type argument {index} is `{}`; SIR generic \
-                     instances require a concrete semantic value contract",
-                    argument.user_facing()
-                )
-                .into());
-            }
-            if !matches!(argument, ResolvedTy::Unit | ResolvedTy::Never) {
-                self.require_type_facts(argument)?;
-            }
+        for argument in &type_args {
+            super::check_type_specialization_bounds(argument, name)?;
         }
         let instances = self
             .table
@@ -590,6 +602,19 @@ impl InstanceService<'_> {
                 "SIR generic instance cap ({SIR_GENERIC_INSTANCE_CAP}) exceeded while specializing \
                  `{name}`; refuse unbounded semantic specialization"
             )));
+        }
+        for (index, argument) in type_args.iter().enumerate() {
+            if !is_supported_instance_type_arg(self.module, &self.checked_facts, argument) {
+                return Err(format!(
+                    "generic actor method `{name}` type argument {index} is `{}`; SIR generic \
+                     instances require a concrete semantic value contract",
+                    argument.user_facing()
+                )
+                .into());
+            }
+            if !matches!(argument, ResolvedTy::Unit | ResolvedTy::Never) {
+                self.require_type_facts(argument)?;
+            }
         }
         substitution
             .params

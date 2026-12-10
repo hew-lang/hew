@@ -27,7 +27,11 @@ jobs:
   build-and-test:
     name: Build & test (FreeBSD x86_64)
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    # Everything runs inside an emulated guest. Setup, the build and nextest
+    # take 80-110 minutes and core acceptance (about 3,400 case runs) another
+    # 60-80, so a 180-minute limit cut four of the seven runs from Dec 2 to
+    # Dec 8 off inside core acceptance. A hosted job may run for six hours.
+    timeout-minutes: 300
 
     steps:
       - name: Checkout code

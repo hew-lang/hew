@@ -121,15 +121,7 @@ pub(super) fn lowering(
     state: &State,
 ) -> Error {
     let message = error.to_string();
-    let diagnostics = match error {
-        crate::SessionError::Hir(diagnostics) => {
-            crate::hir_diagnostics_to_frontend(diagnostics, sources)
-        }
-        crate::SessionError::Ownership(diagnostics) => {
-            crate::ownership_diagnostics_to_frontend(diagnostics, sources)
-        }
-        error => return Error::Lowering(error),
-    };
+    let diagnostics = crate::session_error_to_frontend(error, sources);
     Error::Frontend(remap(
         FrontendFailure {
             message,

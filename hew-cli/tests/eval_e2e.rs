@@ -3201,12 +3201,17 @@ fn repl_no_side_effect_duplication() {
     // Use a unique path under the project tmp area (never /tmp).
     let dir = support::tempdir();
     let file_path = dir.path().join("eval_dup_regression.txt");
-    let file_path_str = file_path.to_str().expect("path is valid UTF-8");
+    // A Windows path's separators are escapes inside a Hew string literal.
+    let file_path_str = file_path
+        .to_str()
+        .expect("path is valid UTF-8")
+        .replace('\\', "\\\\");
 
     // Two evals: one that appends, one that doesn't.  If binding replay were
     // still live the append would fire a second time during the `1 + 1` eval.
-    let input =
-        format!("import std.fs;\nlet _rc = fs.append(\"{file_path_str}\", \"x\");\n1 + 1\n:quit\n");
+    let input = format!(
+        "import std.fs;\nlet _rc = fs.append(\"{file_path_str}\", \"x\").expect(\"append\");\n1 + 1\n:quit\n"
+    );
     let output = run_eval_with_stdin(&["eval"], &input);
 
     assert!(

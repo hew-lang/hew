@@ -284,20 +284,14 @@ function Stage-ReleaseToolchain {
     New-Item -ItemType Directory -Path $StageBin -Force | Out-Null
     New-Item -ItemType Directory -Path $StageLib -Force | Out-Null
 
-    foreach ($binary in @("hew", "hew-lsp", "hew-observe")) {
-        $source = Join-Path $InnerDir "bin/${binary}.exe"
-        $destinationName = "${binary}.exe"
-        if (-not (Test-Path -LiteralPath $source)) {
-            $source = Join-Path $InnerDir "bin/${binary}"
-            $destinationName = $binary
-        }
-        if (-not (Test-Path -LiteralPath $source)) {
-            if ($binary -eq "hew") {
-                throw "Release archive is missing required binary: ${binary}"
-            }
-            continue
-        }
-        Copy-Item -LiteralPath $source -Destination (Join-Path $StageBin $destinationName) -Force
+    $binSource = Join-Path $InnerDir "bin"
+    if (-not (Test-Path -LiteralPath (Join-Path $binSource "hew.exe")) -and
+        -not (Test-Path -LiteralPath (Join-Path $binSource "hew"))) {
+        throw "Release archive is missing required binary: hew"
+    }
+    # Install every executable the archive ships, not only hew.
+    foreach ($item in Get-ChildItem -LiteralPath $binSource -File -Force) {
+        Copy-Item -LiteralPath $item.FullName -Destination (Join-Path $StageBin $item.Name) -Force
     }
 
     $libSource = Join-Path $InnerDir "lib"

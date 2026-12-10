@@ -231,9 +231,74 @@ impl Admission {
     }
 }
 
+/// A peer-enrollment check for `fuzz_wire_frames`: one cluster authority and
+/// one enrolled credential, both fixed.
+#[cfg(any(test, feature = "fuzzing"))]
+pub(crate) mod fuzzing {
+    use super::{member, signed_bytes, Admission, ClusterEnrollment, PeerCredential};
+    use ed25519_dalek::{Signer, SigningKey};
+    use hew_codec::Format;
+
+    fn authority() -> SigningKey {
+        SigningKey::from_bytes(&[7; 32])
+    }
+
+    fn enrolled(credential: &PeerCredential) -> Vec<u8> {
+        let signing = authority();
+        let member = member(credential).encode(Format::Cbor);
+        let signature = signing.sign(&signed_bytes(&member)).to_bytes().to_vec();
+        ClusterEnrollment {
+            authority: signing.verifying_key().to_bytes().to_vec(),
+            member,
+            signature,
+        }
+        .encode(Format::Cbor)
+    }
+
+    fn local() -> Admission {
+        Admission::from_bytes(&enrolled(&PeerCredential::NoiseKey([1; 32])))
+            .expect("fixture enrollment is valid")
+    }
+
+    fn peer() -> PeerCredential {
+        PeerCredential::NoiseKey([2; 32])
+    }
+
+    /// A peer's enrollment is accepted only when the authority signed exactly
+    /// the authenticated credential's member record.
+    pub(crate) fn check_peer_enrollment(bytes: &[u8]) {
+        if local().verify_peer(bytes, &peer()).is_err() {
+            return;
+        }
+        let accepted =
+            ClusterEnrollment::decode(Format::Cbor, bytes).expect("accepted enrollment decodes");
+        assert_eq!(
+            accepted.member,
+            member(&peer()).encode(Format::Cbor),
+            "an enrollment the authority never signed was accepted"
+        );
+    }
+
+    pub(crate) fn peer_enrollment_seeds() -> Vec<Vec<u8>> {
+        vec![
+            enrolled(&peer()),
+            enrolled(&PeerCredential::Spki(vec![3; 44])),
+        ]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fuzz_enrollment_check_holds_on_its_seeds_and_truncations() {
+        for seed in fuzzing::peer_enrollment_seeds() {
+            for end in 0..=seed.len() {
+                fuzzing::check_peer_enrollment(&seed[..end]);
+            }
+        }
+    }
 
     #[test]
     fn common_root_admits_existing_credentials_and_rejects_substitution_or_forgery() {

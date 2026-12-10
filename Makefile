@@ -35,7 +35,7 @@
 .PHONY: clean install uninstall test-cabi-surface cabi-surface cabi-surface-check
 .PHONY: assemble assemble-release stage-release-package dev-dist pre-release windows-release-candidate build-docs-reference
 .PHONY: coverage coverage-runtime
-.PHONY: fuzz-corpus fuzz-oracle fuzz-oracle-selftest fuzz-parity fuzz-smoke fuzz-smoke-bootstrap-install
+.PHONY: fuzz-corpus fuzz-oracle fuzz-oracle-selftest fuzz-parity fuzz-seeds-check fuzz-smoke fuzz-smoke-bootstrap-install
 .PHONY: perf-verify-linear
 .PHONY: bench-calibration bench-calibration-smoke test-bench-calibration
 .PHONY: compile-determinism-verify compile-determinism-verify-build compile-determinism-selftest compile-determinism-selftest-build
@@ -1057,6 +1057,11 @@ fuzz-smoke-bootstrap-install:
 
 fuzz-smoke: fuzz-smoke-bootstrap-install
 	FUZZ_SMOKE_MAX_TOTAL_TIME="$(FUZZ_SMOKE_MAX_TOTAL_TIME)" bash scripts/fuzz/run-smoke.sh
+
+# The runtime fuzz seeds come from the runtime's own encoders. Rewrite them
+# with HEW_FUZZ_WRITE_SEEDS=1 after a wire change.
+fuzz-seeds-check: ## Check: runtime fuzz seeds and dictionaries match the encoders
+	cargo test --manifest-path hew-runtime/fuzz/Cargo.toml --test seeds
 
 bootstrap: install-hooks
 

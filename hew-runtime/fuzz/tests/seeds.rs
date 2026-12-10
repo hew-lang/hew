@@ -82,3 +82,23 @@ fn seeds_match_the_encoders() {
     sync("fuzz_wire_frames", &wire_frame_seeds());
     sync("fuzz_control_handler", &control_handler_seeds());
 }
+
+/// Every decoder holds its property on its own seeds and on each seed
+/// truncated at every length and with each byte flipped, so a broken
+/// decoder fails here before the fuzzer finds it.
+#[test]
+fn every_decoder_holds_on_its_seeds_and_their_mutations() {
+    for decoder in DECODERS {
+        for seed in (decoder.seeds)() {
+            (decoder.check)(&seed);
+            for len in 0..seed.len() {
+                (decoder.check)(&seed[..len]);
+            }
+            for index in 0..seed.len() {
+                let mut flipped = seed.clone();
+                flipped[index] ^= 0xff;
+                (decoder.check)(&flipped);
+            }
+        }
+    }
+}

@@ -111,6 +111,10 @@ jobs:
         if: ${{ !cancelled() && steps.lint-tools.outcome == 'success' }}
         run: make hew-fmt-check
 
+      - name: Runtime fuzz seeds
+        if: ${{ !cancelled() && steps.lint-tools.outcome == 'success' }}
+        run: make fuzz-seeds-check
+
   tooling:
     name: Build tooling and checker tests
     runs-on: ubuntu-24.04

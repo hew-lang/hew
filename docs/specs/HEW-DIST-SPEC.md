@@ -247,6 +247,13 @@ connection; there is no plaintext retry and no nonce reuse. One sealed TCP frame
 carries at most 65 519 bytes. A dial that is refused returns
 `Err(NodeError.Config)` from `Node.connect`.
 
+An inbound connection is untrusted until admission completes, and it cannot
+hold resources other peers need. A TCP connection has 2 seconds to dial and
+authenticate. A node authenticates at most 16 inbound connections at once and
+at most 4 from one IPv4 address or IPv6 /64; it closes a further connection
+from that source at accept. A quic-mesh node completes at most 64 inbound
+handshakes at once, each within 5 seconds, and refuses further attempts.
+
 ## 4. Protocol-version 12 handshake
 
 Version 12 adds checked relay-open, byte-chunk and close controls. An admitted

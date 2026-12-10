@@ -9,6 +9,21 @@
 - A type written with the wrong number of type arguments is refused. It
   compiled when unused, and otherwise failed with a mismatch such as
   ``expected `Vec<i64>`, found `Vec<i64>` `` or an internal compiler error.
+- The `std.net.http` server closes a client that does not send a request
+  head within the request timeout (30 seconds by default), including an idle
+  kept-alive connection, and serves at most 1024 clients at once.
+
+### Security
+
+- A quic-mesh node completes inbound handshakes concurrently, each within
+  5 seconds. One client that stalled its handshake blocked every other peer
+  from connecting for 30 seconds.
+- A TCP node authenticates at most four inbound connections at once from one
+  address. Idle connections from one source could hold every admission slot
+  and keep enrolled peers out.
+- `hew tool live` accepts only the worker it started on its control
+  connection. Another local process could connect first and receive the
+  session's commands.
 
 ### Documentation
 

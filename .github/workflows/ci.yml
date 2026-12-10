@@ -525,12 +525,12 @@ jobs:
         with:
           repository: hew-lang/ecosystem
           ref: 3ebf71f4166ff8a71fdc43d27c2e20b6cb85f4df
-          path: ${{ runner.temp }}/ecosystem
+          path: target/ecosystem
           persist-credentials: false
       - name: Run package integration
         if: ${{ !cancelled() && steps.native_bundle.outcome == 'success' && matrix.shard == 0 }}
         env:
-          HEW_ECOSYSTEM_SOURCE: ${{ runner.temp }}/ecosystem
+          HEW_ECOSYSTEM_SOURCE: ${{ github.workspace }}/target/ecosystem
         run: make -k -o hew-native test-pkg-import test-package-install test-native-prebuilt-sqlite
       - name: Run determinism and stdlib integrations
         if: ${{ !cancelled() && steps.native_bundle.outcome == 'success' && matrix.shard == 1 }}

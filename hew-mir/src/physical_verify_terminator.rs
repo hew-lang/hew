@@ -1774,6 +1774,30 @@ pub(crate) fn verify_terminator(
                     ));
                 }
             }
+            // The result-out slot is written while the callee may still read
+            // its arguments, so codegen declares it `noalias`: it must not
+            // share memory with any argument slot, including through an
+            // aggregate root.
+            if let Some(result) = result {
+                let root = |id: StorageId| {
+                    function
+                        .place_storage
+                        .get(&id)
+                        .map_or(id, |place| place.root)
+                };
+                let result_root = root(*result);
+                if args.iter().any(|argument| {
+                    let (ArgumentTransfer::Borrow(id)
+                    | ArgumentTransfer::BorrowMut(id)
+                    | ArgumentTransfer::Move(id)
+                    | ArgumentTransfer::Clone { source: id, .. }) = argument;
+                    root(*id) == result_root
+                }) {
+                    return Err(PhysicalError::new(
+                        "physical call result storage overlaps an argument",
+                    ));
+                }
+            }
             match (&callee.return_ty, result) {
                 (ResolvedTy::Unit | ResolvedTy::Never, None) => {}
                 (ResolvedTy::Unit | ResolvedTy::Never, Some(_)) | (_, None) => {

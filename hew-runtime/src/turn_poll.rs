@@ -270,8 +270,12 @@ fn cfa_shift() -> Option<usize> {
 }
 
 /// The stack pointer of the frame this is inlined into: an address in that
-/// frame, wherever the compiler or a sanitizer places its locals. ASan, for
-/// one, moves address-taken locals onto a heap-allocated fake stack.
+/// frame, wherever the compiler or a sanitizer places its locals. `ASan`,
+/// for one, moves address-taken locals onto a heap-allocated fake stack.
+#[expect(
+    clippy::inline_always,
+    reason = "the register read must happen in the caller's frame"
+)]
 #[inline(always)]
 fn stack_pointer() -> usize {
     let sp: usize;
@@ -321,6 +325,10 @@ impl ParkThrough {
     /// Open the span in the calling frame, which must be the outermost frame
     /// of the runtime call: inlined, the stack pointer read here is that
     /// frame's.
+    #[expect(
+        clippy::inline_always,
+        reason = "the span's entry must be the caller's stack pointer"
+    )]
     #[inline(always)]
     pub(crate) fn open() -> Self {
         let entry = stack_pointer();

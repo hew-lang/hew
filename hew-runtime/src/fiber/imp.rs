@@ -707,7 +707,7 @@ mod tests {
         assert_eq!(first, second);
     }
 
-    /// A finished run never returns from its entry frame, so under ASan
+    /// A finished run never returns from its entry frame, so under `ASan`
     /// that frame's redzones stay poisoned. A later, larger run places its
     /// header over them and must still start clean.
     #[test]

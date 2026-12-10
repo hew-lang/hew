@@ -87,7 +87,10 @@ Old spellings and layouts quoted below are history, not current guidance.
   `m[k] = v` and map literals with a linear value type are refused too; use
   `HashMap.replace(key, value)`, which returns the displaced value as an
   `Option`. A linear type can no longer be a `HashMap` key or `HashSet`
-  element; key the collection by an identifier instead. A `Stream` of linear
+  element; key the collection by an identifier instead. A linear value can
+  no longer be erased into a `dyn Trait`, including an error raised into
+  `fails dyn Error`, which is refused with `E_OWN_LINEAR_ERASURE`; keep the
+  concrete type. A `Stream` of linear
   elements is itself linear: read it to its end with `for`, or `abandon` it.
   A task forked with a linear result is linear too: `await` it or `abandon`
   it.

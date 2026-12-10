@@ -858,6 +858,26 @@ impl Builder<'_, '_> {
             )
             .into());
         }
+        // A trait object's drop slot releases what it holds, so it cannot
+        // carry a linear value's obligation to an explicit consuming call.
+        if self
+            .service
+            .checked_facts
+            .rows()
+            .get(&hew_types::TypeInstanceKey(concrete_ty.clone()))
+            .is_some_and(|row| row.class == hew_types::ValueClass::Linear)
+        {
+            return Err(SirLoweringError::Ownership {
+                kind: SirOwnershipError::LinearErasure,
+                message: format!(
+                    "`{}` is linear and cannot become `{}`: a trait object would release it without a consuming call",
+                    concrete_ty.user_facing(),
+                    dyn_ty.user_facing()
+                ),
+                span: Some(value.span.clone()),
+                detail: None,
+            });
+        }
         // A bit-copy concrete value carries no obligation to transfer; the
         // box holds its bits and the table's drop slot has nothing to run.
         let source =

@@ -3399,7 +3399,11 @@ Semantics:
    the one it displaces as an `Option`. A linear type is never a `HashMap` key
    or `HashSet` element, since an equal key would be released: the type is
    refused where it is written, and a generic instantiation that stores one
-   is refused with `E_OWN_ELEMENT_RELEASE`. A `Stream` of linear elements is itself linear; a `for` loop
+   is refused with `E_OWN_ELEMENT_RELEASE`. A linear value never becomes a
+   trait object, whose drop would release it: erasing one into `dyn Trait`
+   at a binding, argument, return, collection element, or an error raised
+   into `fails dyn Error`, is refused with `E_OWN_LINEAR_ERASURE`, in each
+   generic instantiation too. A `Stream` of linear elements is itself linear; a `for` loop
    that reads it to its end consumes it, and an early exit from that loop
    leaves it to be consumed. A task with a linear result is linear as well:
    awaiting it or passing it to `abandon` consumes it. A `match` that takes

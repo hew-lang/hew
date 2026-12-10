@@ -9,6 +9,7 @@ pub enum SirOwnershipError {
     GuardConsume,
     InvalidGeneratorSend,
     LinearElementRelease,
+    LinearErasure,
     MutateBorrowed,
     PartialConsume,
     ReceiverHole,
@@ -26,6 +27,7 @@ impl SirOwnershipError {
         Self::GuardConsume,
         Self::InvalidGeneratorSend,
         Self::LinearElementRelease,
+        Self::LinearErasure,
         Self::MutateBorrowed,
         Self::PartialConsume,
         Self::ReceiverHole,
@@ -43,6 +45,7 @@ impl SirOwnershipError {
             Self::GuardConsume => "E_OWN_GUARD_CONSUME",
             Self::InvalidGeneratorSend => "InvalidSend",
             Self::LinearElementRelease => "E_OWN_ELEMENT_RELEASE",
+            Self::LinearErasure => "E_OWN_LINEAR_ERASURE",
             Self::MutateBorrowed => "E_OWN_MUTATE_BORROWED",
             Self::PartialConsume => "E_OWN_PARTIAL_CONSUME",
             Self::ReceiverHole => "E_OWN_RECEIVER_HOLE",
@@ -73,6 +76,9 @@ impl SirOwnershipError {
             }
             Self::LinearElementRelease => {
                 "Assigning or clearing collection elements of a linear type, which would release them implicitly."
+            }
+            Self::LinearErasure => {
+                "Erasing a linear value into a trait object, whose drop would release it implicitly."
             }
             Self::MutateBorrowed => {
                 "Mutating a borrowed parameter or place whose owner did not grant mutable access."

@@ -177,7 +177,11 @@ def signature_text(row, definitions, split_arguments, balanced_end):
         "Pointer": "p",
     }
     shape = "".join(encoded[ty] for ty in types)
-    flags = ("u" if row["unwind"] else "") + ("n" if ret == "!" else "")
+    flags = (
+        ("u" if row["unwind"] else "")
+        + ("n" if ret == "!" else "")
+        + ("c" if row["cold"] else "")
+    )
     if result == "Unsupported":
         matching = [
             module

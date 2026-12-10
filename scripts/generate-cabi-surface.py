@@ -406,15 +406,17 @@ def function_source() -> dict[str, dict[str, dict[str, Any]]]:
         re.DOTALL,
     )
     attribute_pattern = re.compile(rf"{comment}|(?P<attr>{outer_attr})", re.DOTALL)
-    candidates: list[tuple[Path, str, int, str, str, str, list[str], bool]] = []
+    candidates: list[tuple[Path, str, int, str, str, str, list[str], bool, bool]] = []
     for path, source in sources:
         for match in direct_pattern.finditer(source):
             cfgs = []
             exports = []
+            cold = False
             for attr in attribute_pattern.finditer(match.group("attrs")):
                 if attr.group("attr") is None:
                     continue
                 body = attr.group()[2:-1].strip()
+                cold |= body == "cold"
                 if body.startswith("cfg("):
                     cfgs.append(body)
                 if body in NO_MANGLE_ATTRIBUTES:
@@ -446,6 +448,7 @@ def function_source() -> dict[str, dict[str, dict[str, Any]]]:
                     raw_signature,
                     targets,
                     match.group("abi") == "C-unwind",
+                    cold,
                 )
             )
     for path, source, offset, symbol, signature, unwind in macro_signatures(sources):
@@ -459,6 +462,7 @@ def function_source() -> dict[str, dict[str, dict[str, Any]]]:
                 signature,
                 declaration_targets(path, source, offset),
                 unwind,
+                False,
             )
         )
 
@@ -471,6 +475,7 @@ def function_source() -> dict[str, dict[str, dict[str, Any]]]:
         raw_signature,
         targets,
         unwind,
+        cold,
     ) in candidates:
         source_location = f"{path.relative_to(ROOT)}:{line_at(source, offset)}"
         nul, extent = nul_and_extent(raw_signature)
@@ -481,11 +486,12 @@ def function_source() -> dict[str, dict[str, dict[str, Any]]]:
                 "nul": nul,
                 "extent": extent,
                 "unwind": unwind,
+                "cold": cold,
             }
             existing = functions[target].get(symbol)
             if existing is not None and any(
                 existing[field] != row[field]
-                for field in ("signature", "nul", "extent", "unwind")
+                for field in ("signature", "nul", "extent", "unwind", "cold")
             ):
                 raise ValueError(
                     f"{symbol} has conflicting {target} source declarations: "

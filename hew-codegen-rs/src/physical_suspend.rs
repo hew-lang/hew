@@ -426,13 +426,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 false,
             ),
         )?;
-        poll.add_attribute(
-            inkwell::attributes::AttributeLoc::Function,
-            self.ctx.create_enum_attribute(
-                inkwell::attributes::Attribute::get_named_enum_kind_id("cold"),
-                0,
-            ),
-        );
         let status = call_value(
             &self.builder,
             poll,

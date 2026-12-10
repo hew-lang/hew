@@ -38,6 +38,8 @@ const ABI_ATTRIBUTES: &[&str] = &[
 enum Abi {
     // Parameter carriers followed by the return carrier. Lower-case c/s
     // are signed, upper-case C/S unsigned, and w is a target-sized word.
+    // The flags string marks an `extern "C-unwind"` export (u), one that
+    // never returns (n), and one the runtime declares `#[cold]` (c).
     Scalar(&'static str, &'static str),
     RecordResult(&'static str, &'static str, &'static CRecord),
 }
@@ -47,6 +49,7 @@ struct Signature<'ctx> {
     widen: Vec<Option<Widen>>,
     nounwind: bool,
     noreturn: bool,
+    cold: bool,
     sret: Option<(BasicTypeEnum<'ctx>, u32)>,
 }
 
@@ -141,6 +144,7 @@ fn signature<'ctx>(
         widen,
         nounwind: !flags.contains('u'),
         noreturn: flags.contains('n'),
+        cold: flags.contains('c'),
         sret,
     }))
 }
@@ -150,8 +154,12 @@ fn physical_error(error: hew_mir::physical::PhysicalError) -> CodegenError {
 }
 
 impl Signature<'_> {
-    fn flags(&self) -> [(&'static str, bool); 2] {
-        [("nounwind", self.nounwind), ("noreturn", self.noreturn)]
+    fn flags(&self) -> [(&'static str, bool); 3] {
+        [
+            ("nounwind", self.nounwind),
+            ("noreturn", self.noreturn),
+            ("cold", self.cold),
+        ]
     }
 
     fn check(&self, function: FunctionValue<'_>) -> CodegenResult<()> {
@@ -564,6 +572,33 @@ mod tests {
                 .verify()
                 .unwrap_or_else(|error| panic!("{triple}: {error}"));
         }
+    }
+
+    #[test]
+    fn cold_runtime_exports_are_declared_cold() {
+        let ctx = Context::create();
+        let module = target_module(&ctx, "x86_64-unknown-linux-gnu");
+        let cold = Attribute::get_named_enum_kind_id("cold");
+        let fault = declare(&ctx, &module, "hew_fault_new").unwrap();
+        let site = declare(&ctx, &module, "hew_fault_set_site_in_image").unwrap();
+        let print = declare(&ctx, &module, "hew_print_value").unwrap();
+        verify_imports(&ctx, &module).unwrap();
+        assert!(fault
+            .get_enum_attribute(AttributeLoc::Function, cold)
+            .is_some());
+        assert!(site
+            .get_enum_attribute(AttributeLoc::Function, cold)
+            .is_some());
+        assert!(print
+            .get_enum_attribute(AttributeLoc::Function, cold)
+            .is_none());
+
+        print.add_attribute(AttributeLoc::Function, ctx.create_enum_attribute(cold, 0));
+        let error = verify_imports(&ctx, &module).unwrap_err().to_string();
+        assert!(
+            error.contains("hew_print_value") && error.contains("cold"),
+            "{error}"
+        );
     }
 
     #[test]

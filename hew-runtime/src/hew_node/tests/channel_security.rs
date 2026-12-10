@@ -339,3 +339,60 @@ fn tcp_connect_reports_publication_refusal() {
         assert_eq!(hew_node_stop(node_b.as_ptr()), 0);
     }
 }
+
+/// Open `count` connections from `source` to `port` that never send a byte.
+fn idle_connections(source: std::net::IpAddr, port: u16, count: usize) -> Vec<TcpStream> {
+    (0..count)
+        .filter_map(|_| {
+            let socket = socket2::Socket::new(
+                socket2::Domain::IPV4,
+                socket2::Type::STREAM,
+                Some(socket2::Protocol::TCP),
+            )
+            .ok()?;
+            socket
+                .bind(&std::net::SocketAddr::new(source, 0).into())
+                .ok()?;
+            socket
+                .connect(&std::net::SocketAddr::from(([127, 0, 0, 1], port)).into())
+                .ok()?;
+            Some(socket.into())
+        })
+        .collect()
+}
+
+/// Unauthenticated connections that never speak cannot keep an enrolled
+/// peer from joining: one source holds only a few admission slots.
+#[test]
+#[cfg(target_os = "linux")]
+fn tcp_idle_unauthenticated_connections_do_not_starve_admission() {
+    let _guard = crate::runtime_test_guard();
+    let dir = tempfile::tempdir().expect("key directory");
+    let (a, a_path) = mint_identity(dir.path(), "a.key");
+    let (b, b_path) = mint_identity(dir.path(), "b.key");
+    let (a_pub, b_pub) = (a.public(), b.public());
+    let (node_a, _) = start_tcp_node_pinning(730, a, &a_path, &[(731, b_pub)]);
+    let (node_b, port_b) = start_tcp_node_pinning(731, b, &b_path, &[(730, a_pub)]);
+
+    // Another local address stands in for a remote attacker.
+    let attacker: std::net::IpAddr = [127, 0, 0, 2].into();
+    let idle = idle_connections(attacker, port_b, 64);
+    assert!(!idle.is_empty(), "attacker connections opened");
+    thread::sleep(Duration::from_millis(100));
+
+    let target = CString::new(format!("127.0.0.1:{port_b}")).expect("connect target");
+    // SAFETY: both nodes are live and started.
+    let rc = unsafe { hew_node_connect(node_a.as_ptr(), target.as_ptr()) };
+    assert_eq!(
+        rc,
+        0,
+        "an enrolled peer is admitted while idle connections wait: {}",
+        last_error()
+    );
+    drop(idle);
+    // SAFETY: both nodes are live and started.
+    unsafe {
+        assert_eq!(hew_node_stop(node_a.as_ptr()), 0);
+        assert_eq!(hew_node_stop(node_b.as_ptr()), 0);
+    }
+}

@@ -125,6 +125,23 @@ jobs:
         with:
           python-version: "3.12"
 
+      # A squash merge keeps every commit message, and takes the pull request
+      # title as its header when there is more than one commit, so both land in
+      # main's history. COMMIT_STYLE.md governs them.
+      - name: Commit messages follow COMMIT_STYLE.md
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          commits="$RUNNER_TEMP/pr-commits.json"
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/commits?per_page=100" >"$commits"
+          status=0
+          python scripts/check-commit-msg.py --title "$PR_TITLE" || status=1
+          python scripts/check-commit-msg.py --pr-commits "$commits" || status=1
+          exit "$status"
+
       - name: Install ShellCheck
         uses: taiki-e/install-action@7a79fe8c3a13344501c80d99cae481c1c9085912 # v2.81.10
         with:
@@ -517,9 +534,21 @@ jobs:
         run: bash scripts/ci-install-compiled-hew.sh "${{ runner.temp }}/compiled-hew-download/compiled-hew-linux.tar.gz"
       - name: Run core acceptance partition
         run: make -o hew-native core-acceptance CORE_ACCEPTANCE_ARGS="--partition ${{ matrix.shard }}/4"
+      # Pinned: the SQLite prebuilt test builds this ecosystem revision's
+      # db/sqlite against this checkout's hew-cabi. Bump it deliberately.
+      - name: Check out the ecosystem for the SQLite prebuilt test
+        if: matrix.shard == 0
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          repository: hew-lang/ecosystem
+          ref: 3ebf71f4166ff8a71fdc43d27c2e20b6cb85f4df
+          path: target/ecosystem
+          persist-credentials: false
       - name: Run package integration
         if: ${{ !cancelled() && steps.native_bundle.outcome == 'success' && matrix.shard == 0 }}
-        run: make -k -o hew-native test-pkg-import test-package-install
+        env:
+          HEW_ECOSYSTEM_SOURCE: ${{ github.workspace }}/target/ecosystem
+        run: make -k -o hew-native test-pkg-import test-package-install test-native-prebuilt-sqlite
       - name: Run determinism and stdlib integrations
         if: ${{ !cancelled() && steps.native_bundle.outcome == 'success' && matrix.shard == 1 }}
         run: make -k -o hew-native compile-determinism-verify stdlib-user-build-clean stdlib-errno-gate

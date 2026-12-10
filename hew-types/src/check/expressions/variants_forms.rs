@@ -449,12 +449,25 @@ else needs `impl Display for {rendered}`)"
                 } else {
                     format!("undefined variable `{name}`")
                 };
-                self.report_error_with_suggestions_at(
+                let mut help = Vec::new();
+                if matches!(name, "null" | "nil" | "None" | "undefined") {
+                    help.push(
+                        "Hew has no null value; an absent value is `Option`'s `.None`, \
+                         as in `let x: Option<i64> = .None;`"
+                            .to_string(),
+                    );
+                } else if let Some(module) = crate::error::unimported_std_module(name) {
+                    help.push(format!(
+                        "`{name}` is a standard-library module; import it with `import {module};`"
+                    ));
+                }
+                self.report_error_with_spelling_suggestions(
                     TypeErrorKind::UndefinedVariable,
                     span,
                     Some(span),
                     message,
-                    similar,
+                    if help.is_empty() { similar } else { Vec::new() },
+                    help,
                 );
             }
             Ty::Error

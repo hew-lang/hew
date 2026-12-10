@@ -48,6 +48,17 @@ def test_make_help_renders_the_current_target_index() -> None:
     )
     assert "make all " in result.stdout, result.stdout
     assert "make hew-debug " in result.stdout, result.stdout
+    assert "make prove-runtime " in result.stdout, result.stdout
+
+
+def test_make_help_refuses_an_annotation_without_a_section() -> None:
+    make_help = load("make_help", ROOT / "scripts" / "make-help.py")
+    try:
+        make_help.entries("all: ## Build: everything\nstray: ## no section here\n")
+    except ValueError as error:
+        assert "Makefile:2" in str(error), error
+    else:
+        raise AssertionError("an annotation without a section was accepted")
 
 
 def test_sandbox_parity_complement_covers_all_hew_wasm_tests() -> None:

@@ -57,7 +57,9 @@ trait ServerMethods {
     /// request ends the wait, and refuses later ones, with `Cancelled`.
     fn accept(self) -> Request fails net.NetError;
 
-    /// Set a positive per-request body read deadline.
+    /// Set how long a client has to send each request head, and then its
+    /// body. A connection that misses the deadline is closed. The default is
+    /// 30 seconds and applies to connections opened after the call.
     fn set_request_timeout(self, timeout: duration) fails net.NetError;
 }
 
@@ -91,7 +93,7 @@ impl ServerMethods for Server {
             return error last_error();
         }
     }
-    /// Set a positive per-request body read deadline.
+    /// Set how long a client has to send each request head, and then its body.
     fn set_request_timeout(self, timeout: duration) fails net.NetError {
         if timeout <= 0ns {
             return error net.NetError.InvalidArgument("HTTP request timeout must be positive");

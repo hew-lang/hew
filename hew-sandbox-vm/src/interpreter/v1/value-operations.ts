@@ -184,7 +184,9 @@ export function* selectedValue(
   let fields: VmValue[];
   let others: VmValue[] = [];
   let selections: ValueComponentCapabilities[];
-  let vectorHashLength: number | undefined;
+  // A vector hash starts from its length and an enum hash from its tag, each
+  // mixed into the FNV offset before the components, exactly as native does.
+  let hashPrefix: bigint | undefined;
   if (left.kind === "record") {
     fields = left.fields;
     selections = components;
@@ -194,17 +196,17 @@ export function* selectedValue(
       others = right.fields;
     }
   } else if (left.kind === "enum") {
-    if (hash)
-      throw new Error(
-        "derived enum Hash is outside the checked capability domain",
-      );
-    if (right?.kind !== "enum") return boolean(false);
-    if (ordering && left.tag !== right.tag)
-      return orderingResult(ordering, left.tag < right.tag ? -1 : 1);
-    if (left.tag !== right.tag) return boolean(false);
     fields = left.payload;
-    others = right.payload;
     selections = plan.variants?.[left.tag] ?? [];
+    if (hash) {
+      hashPrefix = BigInt(left.tag);
+    } else {
+      if (right?.kind !== "enum") return boolean(false);
+      if (ordering && left.tag !== right.tag)
+        return orderingResult(ordering, left.tag < right.tag ? -1 : 1);
+      if (left.tag !== right.tag) return boolean(false);
+      others = right.payload;
+    }
   } else if (left.kind === "vector") {
     fields = vectorItems(left);
     if (hash) {
@@ -214,7 +216,7 @@ export function* selectedValue(
           "derived vector Hash lacks its checked element selection",
         );
       selections = fields.map(() => elementSelection);
-      vectorHashLength = fields.length;
+      hashPrefix = BigInt(fields.length);
     } else {
       if (
         right?.kind !== "vector" ||
@@ -231,9 +233,7 @@ export function* selectedValue(
     return scalarOrdering(left, right, plan.ty, ordering!);
   }
   let state =
-    vectorHashLength === undefined
-      ? FNV_OFFSET
-      : mix(FNV_OFFSET, BigInt(vectorHashLength));
+    hashPrefix === undefined ? FNV_OFFSET : mix(FNV_OFFSET, hashPrefix);
   for (const [at, field] of fields.entries()) {
     const selection = selections[at];
     if (!selection)

@@ -1,0 +1,2 @@
+type Node { next: Node; v: i64; }
+fn main() {}

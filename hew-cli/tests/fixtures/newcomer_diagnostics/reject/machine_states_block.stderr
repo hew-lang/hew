@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/machine_states_block.hew:3:5: error: expected `events`, `emits`, `state`, `on`, or `default` in machine body
+ 3 |     states { Closed; Opened; }
+   |     ^^^^^^
+  = help: declare each state on its own: `state Closed;` or `state Open { .. }`

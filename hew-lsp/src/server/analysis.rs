@@ -628,9 +628,9 @@ fn type_lsp_diagnostic<'a>(
             error.message.clone()
         } else {
             format!(
-                "{}\n\nDid you mean: {}",
+                "{}\n\n{}",
                 error.message,
-                error.suggestions.join(", ")
+                hew_types::error::help_lines(&error.suggestions).join("\n")
             )
         },
         related_information: type_related_information(error, note_sources, target, sources),

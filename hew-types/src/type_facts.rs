@@ -1336,6 +1336,7 @@ impl TypeFactService {
                                     definition.kind,
                                     crate::check::TypeDefKind::Struct
                                         | crate::check::TypeDefKind::Record
+                                        | crate::check::TypeDefKind::Enum
                                 )
                         })
                     }
@@ -1672,6 +1673,21 @@ impl TypeFactService {
                     }
                     self.members_have_capability(args, ValueCapability::Hash, walk, calls)
                 }
+                // Hashed tag first, then the active variant's payload, exactly
+                // as a declared enum.
+                crate::BuiltinType::Option | crate::BuiltinType::Result => {
+                    let arity = if *builtin == crate::BuiltinType::Result {
+                        2
+                    } else {
+                        1
+                    };
+                    if args.len() != arity {
+                        return Err(ClassError::UnknownDeclaration {
+                            name: ty.user_facing().to_string(),
+                        });
+                    }
+                    self.members_have_capability(args, ValueCapability::Hash, walk, calls)
+                }
                 _ => Ok(false),
             },
             ResolvedTy::Named { head, args, .. } => {
@@ -1700,7 +1716,9 @@ impl TypeFactService {
                     || definition.is_indirect
                     || !matches!(
                         definition.kind,
-                        crate::check::TypeDefKind::Struct | crate::check::TypeDefKind::Record
+                        crate::check::TypeDefKind::Struct
+                            | crate::check::TypeDefKind::Record
+                            | crate::check::TypeDefKind::Enum
                     )
                     || head
                         .nominal()

@@ -9,7 +9,17 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SECTION_ORDER = ("Build", "Generate", "Check", "Test", "Measure", "Release", "Develop")
+SECTION_ORDER = (
+    "Build",
+    "Generate",
+    "Check",
+    "Test",
+    "Prove",
+    "Measure",
+    "Release",
+    "Develop",
+)
+TARGET_COMMENT_RE = re.compile(r"^[A-Za-z0-9_.%/-]+\s*:[^#=]*##")
 ANNOTATION_RE = re.compile(
     r"^(?P<target>[A-Za-z0-9_.%/-]+)\s*:[^#]*"
     r"##\s*(?P<section>[^:]+):\s*(?P<purpose>.*\S)\s*$"
@@ -23,6 +33,10 @@ def entries(makefile: str) -> list[tuple[str, str, str]]:
     for number, line in enumerate(makefile.splitlines(), start=1):
         match = ANNOTATION_RE.match(line)
         if match is None:
+            if TARGET_COMMENT_RE.match(line):
+                raise ValueError(
+                    f"Makefile:{number}: help annotation needs `## Section: purpose`"
+                )
             continue
         section = match.group("section").strip()
         target = match.group("target")

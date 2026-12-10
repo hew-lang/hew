@@ -152,7 +152,7 @@ fn test_non_exhaustive_option_match() {
         .expect("expected NonExhaustiveMatch error for Option");
     assert_eq!(err.severity, Severity::Error);
     assert_eq!(err.message, "non-exhaustive match: missing None");
-    assert_eq!(err.suggestions, vec!["None"]);
+    assert_eq!(err.suggestions, vec!["add the arm `.None => ...`"]);
 }
 
 #[test]
@@ -176,11 +176,11 @@ fn label(packet: Packet) -> i64 {
         .iter()
         .find(|e| e.kind == TypeErrorKind::NonExhaustiveMatch)
         .expect("expected NonExhaustiveMatch error for Packet");
-    // A struct variant's suggestion names its fields, so the editor quick fix
-    // inserts an arm the programmer can fill in rather than a `..` sketch.
+    // A struct variant's suggestion names its fields, so the arm it shows
+    // can be filled in rather than a `..` sketch.
     assert_eq!(
         err.suggestions,
-        vec!["Named { count: _ }".to_string(), "Value(_)".to_string()]
+        vec!["add the arms `.Named { count: _ } => ...` and `.Value(_) => ...`".to_string()]
     );
 }
 

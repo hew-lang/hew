@@ -251,7 +251,7 @@ fn sample() -> Choice {
 #[test]
 fn method_call_with_rewrite_produces_hir_call() {
     let source = r"
-        fn main(a: Sink<i64>) -> i64 {
+        fn finish_sink(a: Sink<i64>) -> i64 {
             a.finish();
             return 0;
         }
@@ -278,13 +278,13 @@ fn method_call_with_rewrite_produces_hir_call() {
         .iter()
         .find_map(|item| {
             if let hew_hir::HirItem::Function(f) = item {
-                if f.name == "main" {
+                if f.name == "finish_sink" {
                     return Some(f);
                 }
             }
             None
         })
-        .expect("main function must be present");
+        .expect("finish_sink function must be present");
 
     // The body should contain a statement whose expr is a Call with callee
     // name `hew_sink_finish`.
@@ -404,7 +404,7 @@ fn rewrite_to_function_preserves_return_type() {
 #[test]
 fn method_call_without_rewrite_fails_closed() {
     let source = r"
-        fn main(a: Sink<i64>) -> i64 {
+        fn finish_sink(a: Sink<i64>) -> i64 {
             a.finish();
             return 0;
         }

@@ -1096,10 +1096,12 @@ impl Checker {
             let (expr, sp) = arg.expr();
             self.synthesize(expr, sp);
         }
-        self.report_error(
+        let similar = self.method_spelling_hints(&receiver, kind.builtin_method_names(), method);
+        self.report_error_with_suggestions(
             TypeErrorKind::UndefinedMethod,
             span,
             format!("no method `{method}` on {}", kind.name()),
+            similar,
         );
         Ty::Error
     }
@@ -1702,12 +1704,17 @@ impl Checker {
                     }
                     _ => Vec::new(),
                 };
+                let spellings = if iter_help.is_empty() {
+                    self.method_spelling_hints(&receiver, VEC_BUILTIN_METHODS, method)
+                } else {
+                    Vec::new()
+                };
                 self.report_error_with_spelling_suggestions(
                     TypeErrorKind::UndefinedMethod,
                     span,
                     None,
                     format!("no method `{method}` on Vec"),
-                    Vec::new(),
+                    spellings,
                     iter_help,
                 );
                 Ty::Error
@@ -1715,4 +1722,48 @@ impl Checker {
         };
         result
     }
+
+    /// Spellings to offer for an unknown method; `builtin` names the methods
+    /// the receiver has without a source declaration. Offers close misspellings of the
+    /// receiver's methods, or the Hew name of a method another language
+    /// spells differently (`len` for `length`).
+    pub(in crate::check) fn method_spelling_hints(
+        &mut self,
+        receiver: &Ty,
+        builtin: &[&str],
+        method: &str,
+    ) -> Vec<String> {
+        let similar = self.similar_methods(receiver, method);
+        if !similar.is_empty() {
+            return similar;
+        }
+        let Some(alias) = super::named_method_resolution::foreign_method_alias(method) else {
+            return Vec::new();
+        };
+        let exists = builtin.contains(&alias)
+            || !matches!(
+                self.select_method(receiver, alias),
+                crate::check::dispatch_table::MethodSelection::Missing
+            );
+        if exists {
+            vec![alias.to_string()]
+        } else {
+            Vec::new()
+        }
+    }
 }
+
+/// `Vec` methods the checker implements without a source declaration.
+const VEC_BUILTIN_METHODS: &[&str] = &["len", "push", "contains", "is_empty"];
+
+/// `string` methods offered when another language's spelling is used.
+pub(in crate::check) const STRING_BUILTIN_METHODS: &[&str] = &[
+    "len",
+    "contains",
+    "starts_with",
+    "ends_with",
+    "find",
+    "trim",
+    "to_upper",
+    "to_lower",
+];

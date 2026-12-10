@@ -1,0 +1,6 @@
+fn main() {
+    var v: Vec<i64> = Vec.new();
+    v.add(1);
+    println(v.size());
+    println(v.lenn());
+}

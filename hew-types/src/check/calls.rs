@@ -418,9 +418,10 @@ impl Checker {
                         TypeErrorKind::ArityMismatch,
                         &arg.expr().1,
                         format!(
-                            "{arity_context} takes {} argument(s) but {} were supplied",
-                            param_names.len(),
-                            args.len()
+                            "{arity_context} takes {} but {} {} supplied",
+                            crate::error::count_of(param_names.len(), "argument"),
+                            args.len(),
+                            crate::error::was_were(args.len())
                         ),
                     );
                     None

@@ -2026,14 +2026,24 @@ impl Checker {
                 {
                     Ty::Bytes // bytes concatenation into a fresh buffer
                 } else {
-                    self.report_error(
+                    let help = (matches!(op, BinaryOp::Add)
+                        && (left_resolved == Ty::String) != (right_resolved == Ty::String))
+                        .then(|| {
+                            "`+` joins two strings; to put a value into text, \
+                             interpolate it: `f\"total: {value}\"`"
+                                .to_string()
+                        });
+                    self.report_error_with_spelling_suggestions(
                         TypeErrorKind::BinaryOperandTypes,
                         left.span(),
+                        None,
                         format!(
                             "cannot apply `{op}` to `{}` and `{}`",
                             left_resolved.user_facing(),
                             right_resolved.user_facing()
                         ),
+                        Vec::new(),
+                        help.into_iter().collect(),
                     );
                     Ty::Error
                 }

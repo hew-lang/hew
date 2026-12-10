@@ -694,7 +694,15 @@ fn selected_vector_hash_and_equality_walk_live_elements_and_active_fields() {
             &physical,
             "variant_eq",
             ValueCapability::Eq,
-            |emitter, lhs, rhs| emitter.variant(variant, lhs, rhs.unwrap()),
+            |emitter, lhs, rhs| emitter.variant(variant, lhs, rhs),
+        );
+        let llvm = add_recipe_callback(
+            &ctx,
+            llvm,
+            &physical,
+            "variant_hash",
+            ValueCapability::Hash,
+            |emitter, lhs, rhs| emitter.variant(variant, lhs, rhs),
         );
         llvm.verify().unwrap();
         let engine = engine(&llvm, optimized);
@@ -704,6 +712,8 @@ fn selected_vector_hash_and_equality_walk_live_elements_and_active_fields() {
         let vec_hash = unsafe { engine.get_function::<HashCallback>("vector_hash").unwrap() };
         // SAFETY: the wrapper consumes the exact Option slot representation.
         let variant_eq = unsafe { engine.get_function::<EqCallback>("variant_eq").unwrap() };
+        // SAFETY: the wrapper consumes the exact Option slot representation.
+        let variant_hash = unsafe { engine.get_function::<HashCallback>("variant_hash").unwrap() };
         let layout = hew_runtime::vec::HewValueLayout {
             code_owner: core::ptr::null(),
             managed: core::ptr::null(),
@@ -753,6 +763,85 @@ fn selected_vector_hash_and_equality_walk_live_elements_and_active_fields() {
         assert!(!equal(&variant_eq, &[0u64, 3], &[0u64, 4]));
         assert!(!equal(&variant_eq, &[0u64, 3], &[1u64, 3]));
         assert!(equal(&variant_eq, &[1u64, 3], &[1u64, 99]));
+        // The tag is mixed first, then the active arm's payload. Bytes past the
+        // one-byte tag and an inactive payload never reach the hash.
+        let mix = |state: u64, value: u64| (state ^ value).wrapping_mul(FNV_PRIME);
+        assert_eq!(hash(&variant_hash, &[0u64, 3]), mix(mix(FNV_OFFSET, 0), 3));
+        assert_eq!(
+            hash(&variant_hash, &[0xaaaa_aaaa_aaaa_aa00u64, 3]),
+            hash(&variant_hash, &[0u64, 3])
+        );
+        assert_ne!(
+            hash(&variant_hash, &[0u64, 3]),
+            hash(&variant_hash, &[0u64, 4])
+        );
+        assert_eq!(hash(&variant_hash, &[1u64, 3]), mix(FNV_OFFSET, 1));
+        assert_eq!(
+            hash(&variant_hash, &[1u64, 3]),
+            hash(&variant_hash, &[1u64, 99])
+        );
+    }
+}
+
+#[test]
+fn fieldless_enum_keys_hash_and_compare_by_tag_alone() {
+    for optimized in [false, true] {
+        let physical = physical(
+            r"
+        enum Color { Red; Green; Blue; }
+        fn main() { let values: HashSet<Color> = HashSet.new(); }
+    ",
+        );
+        let color = ResolvedTy::named_head(
+            hew_types::TypeHead::of_declaration(
+                &physical.defs,
+                physical
+                    .defs
+                    .lookup_path("Color")
+                    .map(hew_types::NominalId::of_declaration)
+                    .unwrap(),
+            ),
+            vec![],
+        );
+        let ctx = Context::create();
+        let llvm = llvm(&ctx, &physical);
+        // No payload dispatch: neither callback branches on the tag.
+        for capability in [ValueCapability::Hash, ValueCapability::Eq] {
+            let function = llvm
+                .get_function(&selected_symbol(&physical, &color, capability))
+                .unwrap();
+            assert_eq!(function.count_basic_blocks(), 2, "{capability:?}");
+        }
+        let engine = engine(&llvm, optimized);
+        let (hash_fn, eq_fn) = callbacks(&engine, &physical, &color);
+        let mix = |state: u64, value: u64| (state ^ value).wrapping_mul(FNV_PRIME);
+        for tag in 0u8..3 {
+            assert_eq!(hash(&hash_fn, &tag), mix(FNV_OFFSET, u64::from(tag)));
+            for other in 0u8..3 {
+                assert_eq!(equal(&eq_fn, &tag, &other), tag == other);
+            }
+        }
+    }
+}
+
+/// A fieldless enum's hash, `(FNV_OFFSET ^ tag) * FNV_PRIME`, is a bijection
+/// on the low `k` bits of the tag for every `k`: xor with a constant is, and
+/// so is multiplication by an odd number modulo `2^k`. Distinct tags below a
+/// power-of-two capacity therefore take distinct home slots, so lookups in a
+/// table at least as large as the enum never collide.
+#[test]
+fn fieldless_enum_tags_take_distinct_home_slots() {
+    use hew_cabi::hash_policy::home_slot;
+    assert_eq!(FNV_PRIME % 2, 1);
+    let mut cap = hew_cabi::hash_policy::INITIAL_CAPACITY;
+    while cap <= 1 << 12 {
+        let mut seen = vec![false; cap];
+        for tag in 0..cap as u64 {
+            let slot = home_slot((FNV_OFFSET ^ tag).wrapping_mul(FNV_PRIME), cap);
+            assert!(!seen[slot], "tag {tag} collides at capacity {cap}");
+            seen[slot] = true;
+        }
+        cap *= 2;
     }
 }
 

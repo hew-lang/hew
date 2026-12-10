@@ -1,0 +1,5 @@
+actor Counter {
+    var count: i64 = 0;
+    receive fn set(count: i64) { count = count; }
+}
+fn main() {}

@@ -265,6 +265,21 @@ impl SocketSlots {
         }
     }
 
+    /// The remote address of connection `id`, without duplicating its socket.
+    fn peer_addr(&self, id: c_int) -> Option<SocketAddr> {
+        let idx = usize::try_from(id).ok()?;
+        self.conns
+            .read(|conns| {
+                conns
+                    .get(idx)
+                    .and_then(Option::as_ref)
+                    .and_then(|sock| sock.peer_addr().ok())
+            })
+            .ok()
+            .flatten()
+            .and_then(|addr| addr.as_socket())
+    }
+
     fn get_conn(&self, id: c_int) -> Result<Option<Socket>, ConnLookupError> {
         if id < 0 {
             return Ok(None);
@@ -837,16 +852,47 @@ pub(crate) unsafe fn hew_transport_cancel_io(transport: *mut HewTransport) {
     }
 }
 
-/// Classify a connection's remote endpoint for per-connection posture
-/// selection (issue #2652).
+/// A connection's remote socket address, dispatched by ops identity
+/// (mirroring `hew_transport_is_quic_mesh`), never a vtable change:
+/// - TCP ops ⇒ the stored socket's `peer_addr()`.
+/// - quic-mesh ops ⇒ the live `PeerConn::remote_address()`.
+/// - any other / stub / null ⇒ `None`.
 ///
-/// Dispatched by ops-identity (mirroring `hew_transport_is_quic_mesh`'s
-/// `std::ptr::eq(t.ops, …_OPS)`), never a vtable change:
-/// - TCP ops ⇒ the stored socket's `peer_addr()` loopback classification.
-/// - quic-mesh ops ⇒ the live `PeerConn::remote_address()` classification
-///   (dispatched inside `hew-runtime/src/quic_mesh.rs`).
-/// - any other / stub / null ⇒ [`RemoteIpClass::Unknown`], which
-///   the admission path treats as strict, fail-closed.
+/// # Safety
+///
+/// `transport` must be null or a valid pointer for the duration of this call.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) unsafe fn hew_transport_conn_remote_addr(
+    transport: *mut HewTransport,
+    conn_id: c_int,
+) -> Option<SocketAddr> {
+    if transport.is_null() {
+        return None;
+    }
+    // SAFETY: caller guarantees `transport` is valid for this call.
+    let t = unsafe { &*transport };
+    if std::ptr::eq(t.ops, &raw const TCP_OPS) && !t.r#impl.is_null() {
+        // SAFETY: the TCP ops check guarantees the impl pointer is a TcpTransport.
+        let tcp = unsafe { &*t.r#impl.cast::<TcpTransport>() };
+        return tcp.slots.peer_addr(conn_id);
+    }
+    #[cfg(feature = "quic")]
+    {
+        // SAFETY: `transport` is valid per the caller contract.
+        if unsafe { crate::quic_mesh::hew_transport_is_quic_mesh(transport) } {
+            // SAFETY: the mesh ops check inside the accessor guards the impl cast.
+            return unsafe {
+                crate::quic_mesh::hew_quic_mesh_transport_conn_remote_addr(transport, conn_id)
+            };
+        }
+    }
+    None
+}
+
+/// Classify a connection's remote endpoint for per-connection posture
+/// selection (issue #2652). A connection whose address is unavailable is
+/// [`RemoteIpClass::Unknown`](crate::peer_binding::RemoteIpClass::Unknown),
+/// which the admission path treats as strict, fail-closed.
 ///
 /// # Safety
 ///
@@ -856,35 +902,11 @@ pub(crate) unsafe fn hew_transport_conn_remote_ip_class(
     transport: *mut HewTransport,
     conn_id: c_int,
 ) -> crate::peer_binding::RemoteIpClass {
-    use crate::peer_binding::RemoteIpClass;
-    if transport.is_null() {
-        return RemoteIpClass::Unknown;
-    }
-    // SAFETY: caller guarantees `transport` is valid for this call.
-    let t = unsafe { &*transport };
-    if std::ptr::eq(t.ops, &raw const TCP_OPS) && !t.r#impl.is_null() {
-        // SAFETY: the TCP ops check guarantees the impl pointer is a TcpTransport.
-        let tcp = unsafe { &*t.r#impl.cast::<TcpTransport>() };
-        return match tcp.slots.get_conn(conn_id) {
-            Ok(Some(sock)) => sock
-                .peer_addr()
-                .ok()
-                .and_then(|addr| addr.as_socket())
-                .map_or(RemoteIpClass::Unknown, classify_remote_socket_addr),
-            _ => RemoteIpClass::Unknown,
-        };
-    }
-    #[cfg(feature = "quic")]
-    {
-        // SAFETY: `transport` is valid per the caller contract.
-        if unsafe { crate::quic_mesh::hew_transport_is_quic_mesh(transport) } {
-            // SAFETY: the mesh ops check inside the accessor guards the impl cast.
-            return unsafe {
-                crate::quic_mesh::hew_quic_mesh_transport_conn_remote_ip_class(transport, conn_id)
-            };
-        }
-    }
-    RemoteIpClass::Unknown
+    // SAFETY: forwarded caller contract.
+    unsafe { hew_transport_conn_remote_addr(transport, conn_id) }.map_or(
+        crate::peer_binding::RemoteIpClass::Unknown,
+        classify_remote_socket_addr,
+    )
 }
 
 /// Classify a resolved socket address as loopback vs routable.

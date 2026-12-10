@@ -1,0 +1,9 @@
+actor Counter {
+    var count: i64 = 0;
+    receive fn total() -> i64 { count }
+}
+fn main() {
+    let c = spawn Counter;
+    let t: i64 = c.total();
+    println(t);
+}

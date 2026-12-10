@@ -9,14 +9,38 @@
 - A type written with the wrong number of type arguments is refused. It
   compiled when unused, and otherwise failed with a mismatch such as
   ``expected `Vec<i64>`, found `Vec<i64>` `` or an internal compiler error.
+- The `std.net.http` server closes a client that does not send a request
+  head within the request timeout (30 seconds by default), including an idle
+  kept-alive connection, and serves at most 1024 clients at once.
+
+### Security
+
+- A quic-mesh node completes inbound handshakes concurrently, each within
+  5 seconds. One client that stalled its handshake blocked every other peer
+  from connecting for 30 seconds.
+- A TCP node authenticates at most four inbound connections at once from one
+  address. Idle connections from one source could hold every admission slot
+  and keep enrolled peers out.
+- `hew tool live` accepts only the worker it started on its control
+  connection. Another local process could connect first and receive the
+  session's commands.
+
+### Added
+
+- Enums, `Option` and `Result` are `Hash` when every payload is, so they can
+  be `HashMap` keys and `HashSet` elements, alone or inside records, tuples
+  and `Vec`s. A hash mixes the variant's tag, then its payload fields; an
+  `impl Hash` on an enum now replaces the derived hash. A fieldless enum's
+  hash and equality compile to a tag read with no payload dispatch, and its
+  variants never share a home slot in a table with at least as many slots.
+  Native code and the sandbox compute the same hashes.
 
 ### Documentation
 
 - The language specification, guide and reference now match the compiler on
   message payloads (closures, generators and lambda actor handles are local
   payloads when their captures are `Send`; `#[opaque]` handles never are),
-  enum hashing (enums are not `Hash` in edition 2026), `HashSet` element
-  types, field reads through `Rc`, and the keyword tables. Six diagnostic
+  `HashSet` element types, field reads through `Rc`, and the keyword tables. Six diagnostic
   codes the specification named but no compiler emits are gone, and
   `make spec-tables-check` keeps the keyword tables and every cited code
   in step with the compiler.

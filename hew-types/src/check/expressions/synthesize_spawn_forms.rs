@@ -272,6 +272,62 @@ impl Checker {
         self.field_of_resolved_value(&resolved, field, field_span, span)
     }
 
+    /// An actor handle exposes handlers, never state: another actor's fields
+    /// are read by asking it. Name the handler to call when one has the field's
+    /// name, and otherwise show the handler that would return the field.
+    fn report_actor_state_read_through_handle(
+        &mut self,
+        handle: &Ty,
+        head: &crate::TypeHead,
+        field: &str,
+        field_span: Option<&Span>,
+        span: &Span,
+    ) {
+        let actor = head.registry_key().to_string();
+        let definition = self.head_type_def(*head).cloned();
+        let handler = self
+            .actor_member(*head, field, crate::DeclarationKind::ActorReceive)
+            .is_some();
+        let state = definition
+            .as_ref()
+            .and_then(|definition| definition.fields.get(field).cloned());
+        let (message, help) = if handler {
+            (
+                format!("`{field}` is a handler of actor `{actor}`, not a field"),
+                format!("call it with parentheses, `.{field}(...)`; the call returns a `Result`"),
+            )
+        } else if let Some(field_ty) = state {
+            (
+                format!("cannot read state field `{field}` of actor `{actor}` through its handle"),
+                format!(
+                    "an actor's state is private to its own handlers; add one that returns it, \
+                     such as `receive fn {field}() -> {} {{ {field} }}`, and call that",
+                    field_ty.user_facing()
+                ),
+            )
+        } else {
+            // A near-miss of a state field is still a field the caller cannot
+            // read here, so only handler spellings are offered.
+            let similar = self.similar_methods(handle, field);
+            self.report_error_with_suggestions_at(
+                TypeErrorKind::UndefinedField,
+                span,
+                field_span,
+                format!("actor `{actor}` has no handler or field `{field}`"),
+                similar,
+            );
+            return;
+        };
+        self.report_error_with_spelling_suggestions(
+            TypeErrorKind::UndefinedField,
+            span,
+            None,
+            message,
+            Vec::new(),
+            vec![help],
+        );
+    }
+
     #[allow(
         clippy::too_many_lines,
         reason = "supplies tuple, builtin, nominal and supervisor field semantics"
@@ -420,6 +476,12 @@ impl Checker {
                         );
                         return Ty::Error;
                     }
+                }
+                if head.is_actor() {
+                    self.report_actor_state_read_through_handle(
+                        resolved, head, field, field_span, span,
+                    );
+                    return Ty::Error;
                 }
                 if let Some(td) = self.head_type_def(*head).cloned() {
                     if let Some(field_ty) = td.fields.get(field) {

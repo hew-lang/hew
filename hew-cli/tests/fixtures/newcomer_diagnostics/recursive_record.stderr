@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/recursive_record.hew:1:1: error: type `Node` is infinitely sized: field `next` contains `Node` by value
+ 1 | type Node { next: Node; v: i64; }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: hold `Node` in a heap-owning container, such as `Vec<Node>` or `Option<Rc<Node>>`

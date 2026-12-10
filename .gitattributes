@@ -54,3 +54,6 @@
 /vendor/pulldown-cmark/tests/suite/*.rs text eol=lf whitespace=-blank-at-eol
 # The LLVM pin is sourced by sh and appended to $GITHUB_ENV on Windows runners.
 llvm-version.env text eol=lf
+
+# Newcomer diagnostic snapshots are compared byte-for-byte with LF output.
+/hew-cli/tests/fixtures/newcomer_diagnostics/**/*.stderr text eol=lf

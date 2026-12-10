@@ -1,7 +1,7 @@
 # Structural lint rules
 
 The repository uses pinned ast-grep rules for Rust and Hew, configured in
-`sgconfig.yml`. Run `make structural-lint-bootstrap` once to acquire the pinned
+`sgconfig.yml`. Run `make structural-lint-bootstrap-install` once to acquire the pinned
 tool and grammar, then run `make structural-lint` for subsequent scans.
 Error-severity findings fail the gate; other severities are advisory.
 

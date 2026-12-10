@@ -122,6 +122,87 @@ impl Admitted {
 /// connection-attempt budget, so a full set holds the accept loop at most that.
 const MAX_INBOUND_ADMISSIONS: usize = 16;
 
+/// Inbound admissions one source network may hold at once. A source that
+/// opens more is closed at accept, so connections that never authenticate
+/// cannot keep other peers from being admitted.
+const MAX_INBOUND_ADMISSIONS_PER_SOURCE: usize = 4;
+
+/// The network an inbound connection comes from: an IPv4 address, or an IPv6
+/// /64, since one host can hold a whole /64.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum SourceKey {
+    V4(std::net::Ipv4Addr),
+    V6(u64),
+}
+
+impl SourceKey {
+    fn of(ip: std::net::IpAddr) -> Self {
+        match ip {
+            std::net::IpAddr::V4(v4) => Self::V4(v4),
+            std::net::IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+                Some(v4) => Self::V4(v4),
+                None => Self::V6(u64::try_from(v6.to_bits() >> 64).unwrap_or(u64::MAX)),
+            },
+        }
+    }
+}
+
+/// Inbound admissions in progress per source network.
+pub(super) struct InboundSources(
+    crate::lifetime::poison_safe::PoisonSafe<std::collections::HashMap<SourceKey, usize>>,
+);
+
+impl std::fmt::Debug for InboundSources {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InboundSources").finish_non_exhaustive()
+    }
+}
+
+impl Default for InboundSources {
+    fn default() -> Self {
+        Self(crate::lifetime::poison_safe::PoisonSafe::new(
+            std::collections::HashMap::new(),
+        ))
+    }
+}
+
+/// One source's admission slot, released when the admission ends.
+struct SourceSlot {
+    sources: Arc<InboundSources>,
+    key: SourceKey,
+}
+
+impl SourceSlot {
+    fn claim(manager: &HewConnMgr, key: SourceKey) -> Option<Self> {
+        let claimed = manager.inbound_sources.0.access(|sources| {
+            let held = sources.entry(key).or_insert(0);
+            if *held >= MAX_INBOUND_ADMISSIONS_PER_SOURCE {
+                false
+            } else {
+                *held += 1;
+                true
+            }
+        });
+        claimed.then(|| Self {
+            sources: Arc::clone(&manager.inbound_sources),
+            key,
+        })
+    }
+}
+
+impl Drop for SourceSlot {
+    fn drop(&mut self) {
+        self.sources.0.access(|sources| {
+            if let Some(held) = sources.get_mut(&self.key) {
+                *held -= 1;
+                if *held == 0 {
+                    sources.remove(&self.key);
+                }
+            }
+        });
+    }
+}
+
 /// Admit an accepted connection on a tracked worker under the
 /// connection-attempt budget. A peer whose path dies mid-handshake can then
 /// neither hold the accept loop nor delay other peers' admissions.
@@ -136,6 +217,25 @@ pub(crate) unsafe fn spawn_inbound_admission(mgr: *mut HewConnMgr, conn_id: c_in
     // The admission begins at accept, before any wait for a worker, so a busy
     // node still sees a dial that crossed its own as overlapping it.
     let start = AdmissionStart::now(manager, ConnectionOrigin::Accepted);
+    // SAFETY: the manager pins its transport; `conn_id` is a live accepted handle.
+    let source =
+        unsafe { crate::transport::hew_transport_conn_remote_addr(manager.transport, conn_id) }
+            .map(|addr| SourceKey::of(addr.ip()));
+    let source_slot = match source {
+        Some(key) => {
+            let Some(slot) = SourceSlot::claim(manager, key) else {
+                tracing::warn!(
+                    limit = MAX_INBOUND_ADMISSIONS_PER_SOURCE,
+                    "node admission: too many connections authenticating from one source; closing"
+                );
+                // SAFETY: admission owns this unpublished transport handle.
+                unsafe { close_transport_conn(manager.transport, conn_id) };
+                return;
+            };
+            Some(slot)
+        }
+        None => None,
+    };
     manager
         .inbound_admissions
         .wait_below(MAX_INBOUND_ADMISSIONS);
@@ -143,6 +243,7 @@ pub(crate) unsafe fn spawn_inbound_admission(mgr: *mut HewConnMgr, conn_id: c_in
     let send = SendConnMgr(mgr);
     let spawned = track_worker(manager, "hew-inbound-admission", move || {
         let _admission = admission;
+        let _source_slot = source_slot;
         let send = send;
         with_connection_attempt_deadline(|| {
             // SAFETY: the tracked worker pins the manager; admission owns `conn_id`.

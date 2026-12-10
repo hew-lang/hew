@@ -64,6 +64,14 @@ fn run(args: &Args) -> Result<()> {
     // Commands are never retried by this worker.
     let mut control = TcpStream::connect(args.control)?;
     control.set_nodelay(true)?;
+    // Prove to the parent that this is the worker it started; other local
+    // processes can reach its loopback listener too.
+    let token = std::env::var(hew_live::CONTROL_TOKEN_ENV)
+        .map_err(|_| format!("{} is not set", hew_live::CONTROL_TOKEN_ENV))?;
+    std::env::remove_var(hew_live::CONTROL_TOKEN_ENV);
+    control.write_all(token.as_bytes())?;
+    control.write_all(b"\n")?;
+    control.flush()?;
     let reader = BufReader::new(control.try_clone()?);
     // SAFETY: the trusted local worker links no static runtime and is launched
     // by the same-build compiler with private prepared artefacts.

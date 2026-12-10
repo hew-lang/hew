@@ -386,11 +386,10 @@ the opposite architecture is included when its multiarch sysroot is installed;
 macOS uses its ARM64 host archive. The same non-LTO
 cross archive is reused by tests, assembly, installation, and packaging.
 
-See the [Makefile](Makefile) header for all targets.
+Run `make help` to list every documented target.
 
-The standard pre-PR gate runs the same Make-owned lint and test groups as Linux CI
-and fails fast after the first failed command. `make ci-preflight` remains as a
-compatibility alias for the same gate.
+The standard pre-PR gate, `make preflight`, runs the same Make-owned lint and
+test groups as Linux CI and fails fast after the first failed command.
 
 ### Browser / Playground Validation
 

@@ -24,6 +24,13 @@ fn main() {
         .flag(if msvc { "/EHsc" } else { "-fexceptions" })
         .compile("hew_coro_llvm");
 
+    // The per-thread stack limit generated code reads on function entry.
+    println!("cargo:rerun-if-changed=src/stack_limit.c");
+    cc::Build::new()
+        .compiler(clang.clone())
+        .file("src/stack_limit.c")
+        .compile("hew_stack_limit");
+
     // Weak references to the compiler's debug tables.
     println!("cargo:rerun-if-changed=src/debug_tables.c");
     let mut debug_tables = cc::Build::new();

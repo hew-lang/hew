@@ -1,0 +1,5 @@
+fn main() {
+    let n = 3;
+    let s = "n=" + n;
+    println(s);
+}

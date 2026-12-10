@@ -1472,7 +1472,10 @@ fn classify(t: (bool, bool)) -> i64 {
         missing.message,
         "non-exhaustive match: missing (false, true)"
     );
-    assert_eq!(missing.suggestions, vec!["(false, true)".to_string()]);
+    assert_eq!(
+        missing.suggestions,
+        vec!["add the arm `(false, true) => ...`".to_string()]
+    );
 }
 
 /// A wildcard arm covers every remaining tuple value.

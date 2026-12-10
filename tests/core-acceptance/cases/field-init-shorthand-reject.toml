@@ -47,9 +47,3 @@ severity = "warning"
 code = "UnusedVariable"
 line = 23
 column = 9
-
-[[case.expected.diagnostics]]
-severity = "warning"
-code = "UnusedVariable"
-line = 16
-column = 9

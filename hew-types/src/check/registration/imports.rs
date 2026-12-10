@@ -563,6 +563,74 @@ impl Checker {
         valid
     }
 
+    /// A name selected in `import m.{ name }` must be declared by `m`.
+    /// Otherwise the selection binds nothing, and the mistake would surface
+    /// only as an unused import and an unknown name at its first use.
+    fn reject_unknown_selected_names(&mut self, decl: &ImportDecl, span: &Span) {
+        let (Some(ImportSpec::Names(names)), Some(items)) = (&decl.spec, &decl.resolved_items)
+        else {
+            return;
+        };
+        let mut declared: Vec<&str> = Vec::new();
+        for (item, _) in items.iter() {
+            match item {
+                Item::Function(item) => declared.push(item.name.name.as_str()),
+                Item::Const(item) => declared.push(item.name.name.as_str()),
+                Item::TypeDecl(item) => {
+                    declared.push(item.name.name.as_str());
+                    declared.extend(item.body.iter().filter_map(|member| match member {
+                        TypeBodyItem::Variant(variant) => Some(variant.name.name.as_str()),
+                        TypeBodyItem::Field { .. } => None,
+                    }));
+                }
+                Item::TypeAlias(item) => declared.push(item.name.name.as_str()),
+                Item::Trait(item) => declared.push(item.name.name.as_str()),
+                Item::Actor(item) => declared.push(item.name.name.as_str()),
+                Item::Supervisor(item) => declared.push(item.name.name.as_str()),
+                // Composite states nest names this flat scan does not
+                // reach; stay silent rather than guess.
+                Item::Machine(item) if !item.composite_groups.is_empty() => return,
+                Item::Machine(item) => {
+                    declared.push(item.name.name.as_str());
+                    declared.extend(item.states.iter().map(|state| state.name.name.as_str()));
+                    declared.extend(
+                        item.events
+                            .iter()
+                            .chain(&item.emits)
+                            .map(|event| event.name.name.as_str()),
+                    );
+                }
+                Item::Record(item) => declared.push(item.name.name.as_str()),
+                Item::Macro(item) => declared.push(item.name.name.as_str()),
+                Item::ExternBlock(block) => {
+                    declared.extend(block.functions.iter().map(|f| f.name.name.as_str()));
+                }
+                // An `import` inside the module may re-publish names this
+                // check cannot see; stay silent rather than guess.
+                Item::Import(_) | Item::MacroCall(_) => return,
+                Item::Impl(_) => {}
+            }
+        }
+        let module = decl.path.to_string();
+        for selected in names {
+            let name = selected.name.name.as_str();
+            if name == "self"
+                || declared.contains(&name)
+                || crate::lookup_builtin_type(name).is_some()
+                || crate::lookup_builtin_type(&format!("{module}.{name}")).is_some()
+            {
+                continue;
+            }
+            let similar = crate::error::find_similar(name, declared.iter().copied());
+            self.report_error_with_suggestions(
+                TypeErrorKind::UnresolvedImport,
+                span,
+                format!("module `{module}` has no item named `{name}`"),
+                similar,
+            );
+        }
+    }
+
     /// Register an import's publications and bind it in the importing
     /// file's scope once its module identity is minted.
     pub(in crate::check) fn register_import(
@@ -570,6 +638,9 @@ impl Checker {
         decl: &ImportDecl,
         import_span: Option<&Span>,
     ) {
+        if let Some(span) = import_span {
+            self.reject_unknown_selected_names(decl, span);
+        }
         let importer = self.scope_site().map(|site| site.file);
         let target = self.register_import_publications(decl, import_span);
         if let Some(file) = importer {

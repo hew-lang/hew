@@ -6,10 +6,13 @@ use inkwell::{execution_engine::ExecutionEngine, module::Module};
 /// stack-limit slot as an ordinary global at zero, which no frame is below.
 /// Native executables exercise the check itself.
 pub(super) fn disable_stack_check_for_jit(llvm: &Module<'_>) {
-    if let Some(slot) = llvm.get_global("__hew_stack_limit") {
-        slot.set_thread_local(false);
-        let word = slot.get_value_type().into_int_type();
-        slot.set_initializer(&word.const_zero());
+    for name in [hew_cabi::STACK_LIMIT_SYMBOL, "__hew_stack_limit"] {
+        if let Some(slot) = llvm.get_global(name) {
+            slot.set_thread_local(false);
+            slot.set_linkage(inkwell::module::Linkage::Internal);
+            let word = slot.get_value_type().into_int_type();
+            slot.set_initializer(&word.const_zero());
+        }
     }
 }
 

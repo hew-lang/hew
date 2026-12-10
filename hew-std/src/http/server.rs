@@ -5,9 +5,11 @@
 //! A request and its response belong to the program from the accept on, so
 //! closing the server ends neither.
 //!
-//! Request bodies are fail-closed by a conservative 30s read deadline by
-//! default so slow trickle-feed clients cannot hold the server indefinitely.
-//! Use [`hew_http_server_set_request_timeout_ms`] to tune that deadline.
+//! A client has a 30s deadline by default to send each request head, and the
+//! same again for its body, so idle and trickle-feed clients cannot hold the
+//! server. Use [`hew_http_server_set_request_timeout_ms`] to tune it. A server
+//! serves at most [`MAX_CONNECTIONS`] clients at once; further clients wait in
+//! the listen backlog.
 
 use super::headers_vec::{string_pair_elem_layout, HewStringPair};
 use super::runtime::record_failure;
@@ -86,6 +88,8 @@ pub unsafe extern "C" fn hew_http_server_port(srv: *const HewHttpServer) -> i32 
 
 const MAX_BODY_SIZE: i64 = 10 * 1024 * 1024;
 const DEFAULT_REQUEST_BODY_TIMEOUT_MS: i64 = 30_000;
+/// Client connections one server serves at once.
+const MAX_CONNECTIONS: usize = 1024;
 
 /// Opaque HTTP server handle.
 pub struct HewHttpServer {
@@ -224,6 +228,13 @@ impl Queue {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The deadline a client has to send a request head, and then its body.
+    fn request_timeout(&self) -> Duration {
+        Duration::from_millis(
+            u64::try_from(self.request_body_timeout_ms.load(Ordering::Relaxed)).unwrap_or(0),
+        )
+    }
+
     fn push(self: &Arc<Self>, arrival: Arrival) {
         self.admit(arrival, false);
     }
@@ -338,7 +349,18 @@ async fn admit(
     queue: &Arc<Queue>,
     mut open: watch::Receiver<()>,
 ) {
+    let connections = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
     loop {
+        // At the connection limit, leave further clients in the listen backlog
+        // until one leaves.
+        let permit = tokio::select! {
+            biased;
+            _ = open.changed() => return,
+            permit = Arc::clone(&connections).acquire_owned() => match permit {
+                Ok(permit) => permit,
+                Err(_) => return,
+            },
+        };
         let accepted = tokio::select! {
             biased;
             _ = open.changed() => return,
@@ -346,7 +368,11 @@ async fn admit(
         };
         match accepted {
             Ok((stream, _)) => {
-                tokio::spawn(connection::serve(stream, Arc::clone(queue), open.clone()));
+                let (queue, open) = (Arc::clone(queue), open.clone());
+                tokio::spawn(async move {
+                    connection::serve(stream, queue, open).await;
+                    drop(permit);
+                });
             }
             // The client left before it was admitted.
             Err(error) if error.kind() == io::ErrorKind::ConnectionAborted => {}

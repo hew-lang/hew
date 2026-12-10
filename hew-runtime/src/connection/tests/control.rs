@@ -30,6 +30,7 @@ fn link_controls_from_wrong_authenticated_peer_are_rejected() {
         seed_identities: PoisonSafe::new(Vec::new()),
         reader_lifecycle: Arc::new(ReaderLifecycle::default()),
         inbound_admissions: Arc::new(ReaderLifecycle::default()),
+        inbound_sources: Arc::default(),
         next_publication_token: AtomicU64::new(1),
         gossip_in: AtomicU64::new(0),
         gossip_out: Arc::new(AtomicU64::new(0)),
@@ -37,10 +38,7 @@ fn link_controls_from_wrong_authenticated_peer_are_rejected() {
         local_identity: None,
         local_session_incarnation: None,
         auth: PeerAuthSnapshot::unconfigured(),
-        claims: (
-            std::sync::Mutex::new(std::collections::HashMap::new()),
-            std::sync::Condvar::new(),
-        ),
+        claims: Default::default(),
         pending_registry_flush: PoisonSafe::new(HashMap::new()),
         pending_registry_flush_count: AtomicUsize::new(0),
     };

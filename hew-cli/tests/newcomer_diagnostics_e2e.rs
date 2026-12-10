@@ -1,0 +1,86 @@
+//! Snapshot tests for the diagnostics a newcomer meets first.
+//!
+//! Each `tests/fixtures/newcomer_diagnostics/<name>.hew` (or `reject/<name>.hew`
+//! for a source that does not parse) holds one common mistake, and
+//! `<name>.stderr` holds the complete `hew check` output for it: message,
+//! span, notes and help. A change to any of them shows up here as a
+//! diff to review rather than as a silent regression.
+//!
+//! To accept new output after an intended wording change, run with
+//! `HEW_BLESS_DIAGNOSTICS=1` and review the rewritten `.stderr` files.
+
+mod support;
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use support::{hew_binary, repo_root, strip_ansi};
+
+const FIXTURES: &str = "hew-cli/tests/fixtures/newcomer_diagnostics";
+
+fn rendered_check(relative: &Path) -> String {
+    let output = Command::new(hew_binary())
+        .args(["check", relative.to_str().expect("fixture path is UTF-8")])
+        .env("NO_COLOR", "1")
+        .current_dir(repo_root())
+        .output()
+        .expect("hew check must run");
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{} must be refused with a user error:\n{}",
+        relative.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // Some diagnostics name the file by its absolute path; the snapshot
+    // keeps the path as written, with `/` separators on every host.
+    let written = relative.display().to_string();
+    strip_ansi(&String::from_utf8_lossy(&output.stderr))
+        .replace(&repo_root().join(relative).display().to_string(), &written)
+        .replace(&written, &written.replace('\\', "/"))
+}
+
+#[test]
+fn newcomer_diagnostics_match_their_snapshots() {
+    let bless = std::env::var_os("HEW_BLESS_DIAGNOSTICS").is_some();
+    // Fixtures that do not parse live under `reject/`, which keeps them out of
+    // the formatter's corpus.
+    let directory = repo_root().join(FIXTURES);
+    let mut sources: Vec<_> = [directory.clone(), directory.join("reject")]
+        .iter()
+        .flat_map(|directory| fs::read_dir(directory).expect("read fixture directory"))
+        .map(|entry| entry.expect("fixture entry").path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "hew"))
+        .collect();
+    sources.sort();
+    assert!(!sources.is_empty(), "no fixtures in {FIXTURES}");
+
+    let mut mismatches = Vec::new();
+    for source in sources {
+        let relative = source
+            .strip_prefix(repo_root())
+            .expect("fixture lies under the repository")
+            .to_path_buf();
+        let actual = rendered_check(&relative);
+        let snapshot = source.with_extension("stderr");
+        if bless {
+            fs::write(&snapshot, &actual).expect("write snapshot");
+            continue;
+        }
+        let expected = fs::read_to_string(&snapshot).unwrap_or_else(|_| {
+            panic!(
+                "missing snapshot {}; run with HEW_BLESS_DIAGNOSTICS=1 to create it",
+                snapshot.display()
+            )
+        });
+        if expected != actual {
+            mismatches.push(format!("--- {}\n+++ actual\n{actual}", snapshot.display()));
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "diagnostic snapshots differ (rerun with HEW_BLESS_DIAGNOSTICS=1 to accept):\n\n{}",
+        mismatches.join("\n")
+    );
+}

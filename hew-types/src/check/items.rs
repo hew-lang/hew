@@ -1414,7 +1414,22 @@ impl Checker {
         } else {
             Some(&expected_ret)
         };
+        let body_errors = self.errors.len();
         let actual = self.check_function_block(fd, block_expected);
+        if let Some((
+            Expr::If {
+                else_block: None, ..
+            },
+            tail_span,
+        )) = fd.body.trailing_expr.as_deref()
+        {
+            if let Some(error) = self.errors[body_errors..].iter_mut().find(|error| {
+                error.span == *tail_span
+                    && matches!(&error.kind, TypeErrorKind::Mismatch { actual, .. } if actual == "()")
+            }) {
+                error.suggestions.push(IF_WITHOUT_ELSE_HELP.to_string());
+            }
+        }
         if !Self::arm_skips_join(&actual) {
             self.record_receiver_output(false);
         }
@@ -1443,6 +1458,7 @@ impl Checker {
             && !empty_builtin_self_stub
             && !matches!(self.subst.resolve(&expected_ret), Ty::Error)
         {
+            let reported = self.errors.len();
             self.expect_type(
                 &expected_ret,
                 &actual,
@@ -1451,6 +1467,11 @@ impl Checker {
                     .last()
                     .map_or(fd.decl_span.clone(), |(_, s)| s.clone())),
             );
+            if self.errors.len() > reported && matches!(self.subst.resolve(&actual), Ty::Unit) {
+                if let Some(help) = missing_tail_value_help(fd) {
+                    self.errors[reported].suggestions.push(help);
+                }
+            }
         }
 
         // Diagnostic-only stack-allocation hint pass — runs unconditionally on
@@ -3406,6 +3427,60 @@ fn machine_body_owner(fd: &FnDecl, fn_name: &str) -> Option<String> {
     )
     .then(|| fn_name.split_once("::").map(|(owner, _)| owner.to_string()))
     .flatten()
+}
+
+const IF_WITHOUT_ELSE_HELP: &str = "an `if` without `else` produces `()` when its condition \
+     is false; add an `else` branch, or end the function with a value or `return`";
+
+/// Why a body whose declared result is not `()` produced `()`: the shape of
+/// its last statement says which fix applies.
+fn missing_tail_value_help(fd: &FnDecl) -> Option<String> {
+    let (last, _) = fd.body.stmts.last()?;
+    let help = match last {
+        Stmt::If {
+            else_block: None, ..
+        }
+        | Stmt::IfLet {
+            else_body: None, ..
+        }
+        | Stmt::Expression((
+            Expr::If {
+                else_block: None, ..
+            },
+            _,
+        )) => IF_WITHOUT_ELSE_HELP,
+        Stmt::Expression((
+            Expr::Binary { .. }
+            | Expr::Unary { .. }
+            | Expr::Clone(_)
+            | Expr::Literal(_)
+            | Expr::Ident(_)
+            | Expr::Tuple(_)
+            | Expr::Array(_)
+            | Expr::Call { .. }
+            | Expr::MethodCall { .. }
+            | Expr::FieldAccess { .. }
+            | Expr::Index { .. }
+            | Expr::Cast { .. },
+            _,
+        )) => "the `;` after the last expression discards its value; remove the `;` to return it",
+        Stmt::If { .. }
+        | Stmt::IfLet { .. }
+        | Stmt::Match { .. }
+        | Stmt::Loop { .. }
+        | Stmt::For { .. }
+        | Stmt::While { .. }
+        | Stmt::WhileLet { .. }
+        | Stmt::Let { .. }
+        | Stmt::Var { .. }
+        | Stmt::Assign { .. }
+        | Stmt::Defer { .. }
+        | Stmt::Expression(_) => {
+            "the function ends without producing a value; end it with the value to return"
+        }
+        Stmt::Break { .. } | Stmt::Continue { .. } | Stmt::Return(_) => return None,
+    };
+    Some(help.to_string())
 }
 
 #[cfg(test)]

@@ -13,6 +13,10 @@
 
 use std::path::Path;
 
+/// The runtime's per-thread stack limit, read by generated code
+/// (`hew_cabi::STACK_LIMIT_SYMBOL`).
+const STACK_LIMIT: &str = "hew_stack_limit";
+
 fn main() {
     let version = std::env::var("CARGO_PKG_VERSION").expect("Cargo supplies the package version");
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").expect("Cargo supplies the target OS");
@@ -23,11 +27,25 @@ fn main() {
         "linux" | "freebsd" => {
             let soname = format!("libhew.so.{version}");
             println!("cargo:rustc-link-arg-cdylib=-Wl,-soname,{soname}");
+            // Rust exports only its own items, but generated code also reads
+            // the runtime's C-defined thread-local stack limit. The linker
+            // merges this anonymous version script with rustc's.
+            let script = out.join("exports.map");
+            std::fs::write(&script, format!("{{\n  global: {STACK_LIMIT};\n}};\n"))
+                .expect("write the runtime's extra export list");
+            println!("cargo:rustc-link-arg-cdylib=-Wl,--undefined={STACK_LIMIT}");
+            println!(
+                "cargo:rustc-link-arg-cdylib=-Wl,--version-script={}",
+                script.display()
+            );
             link_versioned_name(profile, "libhew_native.so", &soname);
         }
         "macos" => {
             let name = format!("libhew.{version}.dylib");
             println!("cargo:rustc-link-arg-cdylib=-Wl,-install_name,@rpath/{name}");
+            // Export the runtime's C-defined stack limit beside rustc's list.
+            println!("cargo:rustc-link-arg-cdylib=-Wl,-u,_{STACK_LIMIT}");
+            println!("cargo:rustc-link-arg-cdylib=-Wl,-exported_symbol,_{STACK_LIMIT}");
             // Mach-O records numeric versions only; a pre-release keeps its
             // release number (0.12.0-rc1 -> 0.12.0). Each release is its own
             // install name, so the compatibility version is the release itself.

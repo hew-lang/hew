@@ -630,9 +630,9 @@ pub(super) fn begin<'ctx>(
 }
 
 impl<'ctx> Frame<'ctx> {
-    /// Keep authored instructions and their fault attribution in the named
-    /// resume body when LLVM inlines the placement ramp into its parent.
-    /// The ramp enters the first segment immediately on the current thread.
+    /// Suspend at entry so the authored body lives only in the resume part,
+    /// with its fault attribution, and is not copied into the ramp. The ramp
+    /// enters the first segment immediately on the current thread.
     pub(super) fn start_in_resume_body(
         &self,
         ctx: &'ctx Context,

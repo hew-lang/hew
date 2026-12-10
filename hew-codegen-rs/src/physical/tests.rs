@@ -1364,6 +1364,56 @@ fn build_info_record_survives_optimization_only_when_requested() {
     }
 }
 
+fn emitted_ir(source: &str, opt_level: OptLevel) -> String {
+    let triple = native_emission_triple();
+    let target = physical_target_for_triple(&triple).expect("target layout");
+    let verified =
+        hew_mir::lower_physical_module(&lower_source(source), target).expect("physical lowering");
+    let dir = tempfile::tempdir().expect("IR output directory");
+    let artefacts = emit_physical_object(
+        &verified,
+        &PhysicalEmitOptions {
+            module_name: "emitted_ir",
+            out_dir: dir.path(),
+            target_triple: Some(&triple),
+            opt_level,
+            emit_llvm: true,
+            address_sanitizer: false,
+            debug_source: None,
+            link_freestanding_wasm: false,
+            build_info: None,
+            debug_script_dir: None,
+        },
+    )
+    .expect("emit module");
+    std::fs::read_to_string(artefacts.ll_path.expect("retained LLVM IR")).expect("read LLVM IR")
+}
+
+#[test]
+fn resumable_bodies_are_not_copied_into_their_ramps() {
+    let source = "fn total(n: i64) -> i64 {\n    var sum = 0;\n    var i = 0;\n    while i < n { sum = sum + i; i = i + 1; }\n    sum\n}\nfn main() -> i64 { total(10) }\n";
+    for opt_level in [OptLevel::O0, OptLevel::O2] {
+        let ir = emitted_ir(source, opt_level);
+        let mut polling = Vec::new();
+        for definition in ir.split("\ndefine ").skip(1) {
+            let body = &definition[..definition.find("\n}\n").expect("definition end")];
+            if body.contains("@hew_coro_safepoint(") {
+                polling.push(body.lines().next().expect("signature"));
+            }
+        }
+        assert!(
+            !polling.is_empty(),
+            "{opt_level:?}: the loop lost its safepoint:\n{ir}"
+        );
+        for signature in polling {
+            assert!(
+                signature.contains("$resume."),
+                "{opt_level:?}: the loop body was emitted outside the resume part: {signature}"
+            );
+        }
+    }
+}
+
 #[test]
 fn functions_that_always_fail_stay_inside_the_symbol_table_range() {
     // The optimizer infers `cold` for a body whose every path calls a cold

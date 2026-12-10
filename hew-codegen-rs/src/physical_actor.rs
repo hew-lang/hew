@@ -189,6 +189,33 @@ fn actor_value_release<'ctx>(
 }
 
 impl<'ctx> ModuleEmitter<'ctx, '_> {
+    /// The fault site of the handler body's return, where a refused reply is
+    /// located. A body with several returns takes the last in source order.
+    fn handler_return_site(&self, handler: &SemActorHandler) -> Option<u32> {
+        let function = self
+            .module
+            .functions
+            .iter()
+            .find(|function| function.callable == handler.callable)?;
+        let attribution = self.module.debug.functions.get(&handler.callable)?;
+        let offset = function
+            .blocks
+            .iter()
+            .filter(|block| matches!(block.terminator, PhysicalTerminator::Return { .. }))
+            .filter_map(|block| {
+                let index = u32::try_from(block.ops.len())
+                    .expect("verified physical operation count fits a u32 index");
+                attribution.sites.get(&(block.id, index)).copied()
+            })
+            .max()?;
+        self.module
+            .debug
+            .fault_site_id(hew_mir::physical::SemSourceSite {
+                file: attribution.file,
+                offset,
+            })
+    }
+
     #[allow(
         clippy::too_many_arguments,
         reason = "reply emission needs the handler ABI and its enclosing cleanup frame"
@@ -295,6 +322,9 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 .into()],
             "reply.quota.fault",
         )?;
+        if let Some(site) = self.handler_return_site(handler) {
+            control::attach_fault_site(self.ctx, &self.llvm, builder, fault, site)?;
+        }
         builder
             .build_store(fault_slot, fault)
             .llvm_ctx("retain failed reply preflight")?;

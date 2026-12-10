@@ -1,0 +1,31 @@
+// A `defer` keeps 100 bytes allocated inside a cleanup window, so the account
+// leaves the window above its limit. The handler's `i64` reply needs storage,
+// so the account refuses it with HeapExceeded.
+#[max_heap(64)]
+actor A {
+    var keep: Vec<string>;
+
+    receive fn count() -> i64 {
+        scope {
+            defer {
+                keep.push("k".repeat(100));
+            }
+            panic("open the window");
+        } handle failure {};
+        keep.len()
+    }
+}
+
+fn main() {
+    let a = spawn A { keep: Vec.new() };
+    match a.count() {
+        .Ok(n) => println(f"replied {n}"),
+        .Err(.Trapped(info)) => {
+            match info.kind {
+                .HeapExceeded => println("refused: HeapExceeded"),
+                _ => println("refused: another kind"),
+            }
+        }
+        .Err(e) => println(f"err {e}"),
+    }
+}

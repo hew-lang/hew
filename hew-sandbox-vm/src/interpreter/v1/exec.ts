@@ -4015,14 +4015,15 @@ class ExecutorV1 {
             });
         } catch (error) {
           if (!(error instanceof HeapExceeded)) throw error;
+          // The refusal carries the returning handler's frames.
+          const refused: Fault = { kind: "trap", trap: "heap_exceeded" };
+          this.captureFault(act, refused);
           this.closeValueAsync(
             value,
             error.message,
             (fault) => {
               for (const lease of act.managedInputs.splice(0)) lease.release();
-              act.context.failed(
-                combineFaults({ kind: "trap", trap: "heap_exceeded" }, fault)!,
-              );
+              act.context.failed(combineFaults(refused, fault)!);
             },
             act.context.actor,
             act.rcOwner,

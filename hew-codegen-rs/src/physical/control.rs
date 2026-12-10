@@ -935,48 +935,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 "site.fault",
             )
             .llvm_ctx("load fault for source site")?;
-        let attach = get_or_declare_external(
-            self.llvm,
-            "hew_fault_set_site_in_image",
-            self.ctx.void_type().fn_type(
-                &[
-                    self.ctx.ptr_type(AddressSpace::default()).into(),
-                    self.ctx.i32_type().into(),
-                    self.ctx.ptr_type(AddressSpace::default()).into(),
-                    self.ctx.ptr_type(AddressSpace::default()).into(),
-                    self.ctx.ptr_type(AddressSpace::default()).into(),
-                ],
-                false,
-            ),
-        )?;
-        self.builder
-            .build_call(
-                attach,
-                &[
-                    fault.into(),
-                    self.ctx.i32_type().const_int(u64::from(site), false).into(),
-                    self.llvm
-                        .get_global(hew_debug_abi::FILE_TABLE_SYMBOL)
-                        .expect("source tables emitted before functions")
-                        .as_pointer_value()
-                        .into(),
-                    self.llvm
-                        .get_global(hew_debug_abi::SITE_TABLE_SYMBOL)
-                        .expect("source tables emitted before functions")
-                        .as_pointer_value()
-                        .into(),
-                    self.llvm
-                        .get_global(hew_debug_abi::SYMTAB_SYMBOL)
-                        .map_or_else(
-                            || self.ctx.ptr_type(AddressSpace::default()).const_null(),
-                            |table| table.as_pointer_value(),
-                        )
-                        .into(),
-                ],
-                "fault.site",
-            )
-            .llvm_ctx("attach source site to fault")?;
-        Ok(())
+        attach_fault_site(self.ctx, self.llvm, &self.builder, fault, site)
     }
 
     fn emit_enter_defer(
@@ -1475,4 +1434,52 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             .llvm_ctx("transfer active fault to caller")?;
         self.emit_finish(status)
     }
+}
+
+/// Record fault-site id `site` on `fault`, resolved against this image's
+/// source tables.
+pub(super) fn attach_fault_site<'ctx>(
+    ctx: &'ctx Context,
+    llvm: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    fault: BasicValueEnum<'ctx>,
+    site: u32,
+) -> CodegenResult<()> {
+    let ptr = ctx.ptr_type(AddressSpace::default());
+    let attach = get_or_declare_external(
+        llvm,
+        "hew_fault_set_site_in_image",
+        ctx.void_type().fn_type(
+            &[
+                ptr.into(),
+                ctx.i32_type().into(),
+                ptr.into(),
+                ptr.into(),
+                ptr.into(),
+            ],
+            false,
+        ),
+    )?;
+    builder
+        .build_call(
+            attach,
+            &[
+                fault.into(),
+                ctx.i32_type().const_int(u64::from(site), false).into(),
+                llvm.get_global(hew_debug_abi::FILE_TABLE_SYMBOL)
+                    .expect("source tables emitted before functions")
+                    .as_pointer_value()
+                    .into(),
+                llvm.get_global(hew_debug_abi::SITE_TABLE_SYMBOL)
+                    .expect("source tables emitted before functions")
+                    .as_pointer_value()
+                    .into(),
+                llvm.get_global(hew_debug_abi::SYMTAB_SYMBOL)
+                    .map_or_else(|| ptr.const_null(), |table| table.as_pointer_value())
+                    .into(),
+            ],
+            "fault.site",
+        )
+        .llvm_ctx("attach source site to fault")?;
+    Ok(())
 }

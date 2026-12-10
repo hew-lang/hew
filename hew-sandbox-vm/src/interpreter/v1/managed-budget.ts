@@ -549,6 +549,13 @@ export class ManagedBudget {
     this.dirty = true;
   }
 
+  /** Whether `next` live bytes exceed the cap in force. A request that adds no
+   * bytes is admitted: an account above its cap refuses new storage, not work
+   * that allocates nothing. */
+  private refuses(next: bigint): boolean {
+    return next > this.cap && next > this.liveBytes;
+  }
+
   private bytes(nodes: ReadonlyMap<object, RetainedStorage>): bigint {
     let bytes = 0n;
     for (const node of nodes.values()) bytes = checked(bytes + node.bytes);
@@ -621,14 +628,14 @@ export class ManagedBudget {
     this.refresh();
     let graph = this.graph(extra, this.nodes);
     if (graph.fresh) graph = this.graph([...this.roots, ...extra]);
-    if (graph.fresh && this.bytes(graph.nodes) > this.cap)
+    if (graph.fresh && this.refuses(this.bytes(graph.nodes)))
       throw new HeapExceeded();
   }
 
   checkPayload(bytes: bigint, children: readonly ManagedRoot[]): void {
     const allocations = this.allocations(children);
     allocations.set({}, checked(bytes));
-    if (total(allocations) > this.cap) throw new HeapExceeded();
+    if (this.refuses(total(allocations))) throw new HeapExceeded();
     this.changed();
   }
 
@@ -639,7 +646,7 @@ export class ManagedBudget {
         { value: before, type: this.layouts.type(before) },
         allocations,
       );
-    if (total(allocations) > this.cap) throw new HeapExceeded();
+    if (this.refuses(total(allocations))) throw new HeapExceeded();
     this.changed();
   }
 
@@ -654,7 +661,7 @@ export class ManagedBudget {
         { value, type: this.layouts.type(value) },
         allocations,
       );
-    if (total(allocations) > this.cap) throw new HeapExceeded();
+    if (this.refuses(total(allocations))) throw new HeapExceeded();
     this.changed();
   }
 
@@ -674,7 +681,7 @@ export class ManagedBudget {
     // its previous snapshot. Reconcile that ownership before committing any
     // new bytes; ordinary alias retains keep the existing child edges.
     if (graph.fresh) graph = this.graph([...this.roots, ...roots]);
-    if (graph.fresh && this.bytes(graph.nodes) > this.cap)
+    if (graph.fresh && this.refuses(this.bytes(graph.nodes)))
       throw new HeapExceeded();
     this.nodes = graph.nodes;
     if (graph.fresh) this.retainedBytes = this.bytes(graph.nodes);

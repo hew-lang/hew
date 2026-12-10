@@ -579,10 +579,11 @@ pub(crate) fn check_and_pack_with_dependencies(
 }
 
 /// Pack the same source membership used by publish checks and uploads.
-pub(crate) fn pack(
-    root: &Path,
-    m: &manifest::HewManifest,
-) -> Result<tarball::PackResult, PublishError> {
+///
+/// # Errors
+///
+/// Returns an invalid-package error when the snapshot cannot be packed.
+pub fn pack(root: &Path, m: &manifest::HewManifest) -> Result<tarball::PackResult, PublishError> {
     let mut exclude = m.package.exclude.clone().unwrap_or_default();
     exclude.push(crate::project::LOCK_FILE.to_string());
     let include = m.package.include.as_deref().unwrap_or_default();

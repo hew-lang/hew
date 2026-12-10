@@ -506,16 +506,24 @@ fn main() {
 
 #[test]
 fn crash_info_degrades_without_recursing_at_the_heap_limit() {
+    // The crash hook runs inside the cleanup window, so its `CrashInfo` may use
+    // the 512-byte reserve above the limit. The deferred spill keeps most of
+    // that reserve, leaving room for the diagnostic but not its trace.
     require_codegen();
     let dir = tempdir();
     let input = dir.path().join("heap-failure.hew");
     std::fs::write(&input, r#"#[max_heap(48)]
 actor Buffer {
     var values: Vec<i64> = Vec.new();
+    var spill: string = "";
     receive fn fill() { for i in 0..4 { values.push(i); } }
-    receive fn exceed() { values.push(4); }
+    receive fn exceed() {
+        defer { spill = "s".repeat(460); }
+        values.push(4);
+    }
     #[on(crash)]
     fn crashed(info: CrashInfo) -> CrashAction {
+        assert(spill.byte_len() == 460);
         assert(match info.kind { .HeapExceeded => true, _ => false });
         assert(match info.trap { .Some(.HeapExceeded) => true, _ => false });
         assert(match info.trace { .None => true, _ => false });
@@ -539,28 +547,30 @@ fn main() {
     println("hook gave up");
 }
 "#).unwrap();
-    let binary = hew_testutil::compiled_binary_path(dir.path(), "heap-failure");
-    let mut build = Command::new(hew_binary());
-    build
-        .args(["build", "-g"])
-        .arg(&input)
-        .arg("-o")
-        .arg(&binary);
-    let output = run_bounded_command(build, "build heap failure");
-    assert!(output.status.success(), "{}", describe_output(&output));
-    let mut run = Command::new(binary);
-    run.env("HEW_WORKERS", "1").env("HEW_BACKTRACE", "1");
-    let output = run_bounded_command(run, "run heap failure");
-    assert_eq!(
-        output.status.code(),
-        Some(1),
-        "{}",
-        describe_output(&output)
-    );
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "hook gave up\n");
-    let diagnostic = String::from_utf8_lossy(&output.stderr);
-    assert!(diagnostic.contains("HeapExceeded"), "{diagnostic}");
-    assert!(!diagnostic.contains("secondary failure"), "{diagnostic}");
+    for opt in ["0", "2"] {
+        let binary = hew_testutil::compiled_binary_path(dir.path(), &format!("heap-failure-{opt}"));
+        let mut build = Command::new(hew_binary());
+        build
+            .args(["build", "-g", "--opt-level", opt])
+            .arg(&input)
+            .arg("-o")
+            .arg(&binary);
+        let output = run_bounded_command(build, format!("build heap failure O{opt}"));
+        assert!(output.status.success(), "{}", describe_output(&output));
+        let mut run = Command::new(binary);
+        run.env("HEW_WORKERS", "1").env("HEW_BACKTRACE", "1");
+        let output = run_bounded_command(run, format!("run heap failure O{opt}"));
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{}",
+            describe_output(&output)
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "hook gave up\n");
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert!(diagnostic.contains("HeapExceeded"), "{diagnostic}");
+        assert!(!diagnostic.contains("secondary failure"), "{diagnostic}");
+    }
 }
 
 #[test]

@@ -28,8 +28,12 @@ fn main() {
             let soname = format!("libhew.so.{version}");
             println!("cargo:rustc-link-arg-cdylib=-Wl,-soname,{soname}");
             // Rust exports only its own items, but generated code also reads
-            // the runtime's C-defined thread-local stack limit. The linker
-            // merges this anonymous version script with rustc's.
+            // the runtime's C-defined thread-local stack limit. LLD and mold
+            // merge this anonymous version script with rustc's; GNU ld refuses
+            // a second anonymous script, so Linux links with Rust's own LLD.
+            if target_os == "linux" {
+                use_rust_lld();
+            }
             let script = out.join("exports.map");
             std::fs::write(&script, format!("{{\n  global: {STACK_LIMIT};\n}};\n"))
                 .expect("write the runtime's extra export list");
@@ -55,6 +59,36 @@ fn main() {
             link_versioned_name(profile, "libhew_native.dylib", &name);
         }
         _ => {}
+    }
+}
+
+/// Link with the LLD that ships with the Rust toolchain, as rustc itself does
+/// on x86-64 Linux, so the version scripts merge whatever the system linker
+/// is. A toolchain without it keeps the system linker.
+fn use_rust_lld() {
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let host = std::env::var("HOST").expect("Cargo supplies the host triple");
+    let Some(sysroot) = std::process::Command::new(rustc)
+        .args(["--print", "sysroot"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+    else {
+        return;
+    };
+    let gcc_ld = Path::new(sysroot.trim())
+        .join("lib/rustlib")
+        .join(host)
+        .join("bin/gcc-ld");
+    if gcc_ld.join("ld.lld").is_file() {
+        println!("cargo:rustc-link-arg-cdylib=-B{}", gcc_ld.display());
+        println!("cargo:rustc-link-arg-cdylib=-fuse-ld=lld");
+    } else {
+        println!(
+            "cargo:warning=no Rust LLD at {}; GNU ld cannot export the runtime's stack limit",
+            gcc_ld.display()
+        );
     }
 }
 

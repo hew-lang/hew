@@ -3,6 +3,8 @@
 use super::*;
 use hew_mir::physical::debug_names::C_ENTRY_DEBUG_NAME;
 
+/// Unit tests call individual bodies through a JIT by symbol, the way a
+/// host image does, so their modules keep every body external.
 #[cfg(test)]
 pub(super) fn build_module<'ctx>(
     ctx: &'ctx Context,
@@ -10,7 +12,7 @@ pub(super) fn build_module<'ctx>(
     name: &str,
     machine: &TargetMachine,
 ) -> CodegenResult<Module<'ctx>> {
-    build_module_with_host(ctx, physical, name, machine, None, None)
+    assemble_module(ctx, physical, name, machine, None, None, false)
 }
 
 pub(super) fn build_module_with_host<'ctx>(
@@ -20,6 +22,18 @@ pub(super) fn build_module_with_host<'ctx>(
     machine: &TargetMachine,
     host: Option<&HostExport<'_>>,
     debug_source: Option<DebugSource<'_>>,
+) -> CodegenResult<Module<'ctx>> {
+    assemble_module(ctx, physical, name, machine, host, debug_source, true)
+}
+
+fn assemble_module<'ctx>(
+    ctx: &'ctx Context,
+    physical: &PhysicalModule,
+    name: &str,
+    machine: &TargetMachine,
+    host: Option<&HostExport<'_>>,
+    debug_source: Option<DebugSource<'_>>,
+    closed: bool,
 ) -> CodegenResult<Module<'ctx>> {
     let triple = machine.get_triple();
     let triple_text = triple.as_str().to_string_lossy();
@@ -64,7 +78,14 @@ pub(super) fn build_module_with_host<'ctx>(
     // Fault sites must refer to this module's tables, including for embedded
     // modules whose tables are private to their image.
     symtab::emit_source_tables(&emitter.llvm, physical, debug_source.is_some());
-    emitter.declare_functions()?;
+    // An executable or test image is the whole program: nothing outside
+    // this module calls its Hew bodies by symbol, so they are internal and
+    // LLVM may drop, specialize and rewrite them freely. A host or live
+    // image is linked against later generations that refer to its bodies.
+    let whole_program = closed
+        && host.is_none()
+        && (physical.entry_callable.is_some() || !physical.test_entries.is_empty());
+    emitter.declare_functions(whole_program)?;
     emitter.emit_managed_descriptors()?;
     emitter.emit_regex_lifecycle()?;
     emitter.emit_collection_value_descriptors()?;
@@ -779,7 +800,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         Ok(function.as_global_value().as_pointer_value())
     }
 
-    pub(super) fn declare_functions(&mut self) -> CodegenResult<()> {
+    pub(super) fn declare_functions(&mut self, whole_program: bool) -> CodegenResult<()> {
         let ptr = self.ctx.ptr_type(AddressSpace::default());
         for callable in &self.module.callables {
             if callable.failure_domain != hew_types::CallableFailureDomain::HewFault {
@@ -803,7 +824,13 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             params.push(ptr.into());
             let function_type = self.ctx.i32_type().fn_type(&params, false);
             let symbol = emitted_symbol(self.module, callable);
-            let function = self.llvm.add_function(&symbol, function_type, None);
+            // The entry body is called from the C entry by its own symbol.
+            let internal = whole_program && self.module.entry_callable != Some(callable.id);
+            let function = self.llvm.add_function(
+                &symbol,
+                function_type,
+                internal.then_some(Linkage::Internal),
+            );
             self.functions.insert(callable.id, function);
             if callable.is_resumable {
                 params.push(ptr.into());

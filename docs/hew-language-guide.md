@@ -5827,11 +5827,14 @@ fn main() {
 }
 ```
 
-Create one authority with `hew node authority --key authority.key`, obtain each
-node's credential with `hew node identity --key node.key`, and issue its file
-with `hew node admit --authority authority.key --credential HEX --output node.enrollment`.
-For mesh identities, add `--transport quic-mesh` to identity and admit. Install
-each enrolment alongside its matching key; keep the authority key with the operator.
+Create one authority with `hew node authority --key authority.key`. For a node
+whose key you hold, `hew node admit --authority authority.key --key node.key
+--output node.enrollment` creates the key if needed and issues its enrolment.
+For a node that keeps its key elsewhere, run `hew node identity --key node.key`
+there and enrol the printed credential with `--credential HEX` in place of
+`--key`. For mesh identities, add `--transport quic-mesh` to identity and admit.
+Install each enrolment alongside its matching key; keep the authority key with
+the operator.
 `std.net.quic` remains a separate socket API.
 
 `Node.set_transport`, `Node.load_keys`, and `Node.allow_peer` are gone: each

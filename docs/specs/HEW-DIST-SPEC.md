@@ -188,8 +188,10 @@ Use `hew node identity --key node.key --transport tcp` to load or create a
 persistent identity and print its public credential alone. `tcp` is the default;
 `quic-mesh` prints the TLS SPKI credential. The command reuses the node's secure
 identity storage without starting a node or changing session state. Paste this
-credential into `hew node admit` to obtain its cluster enrolment. Admission
-allocates internal routing aliases separately from identity.
+credential into `hew node admit --credential` to obtain its cluster enrolment,
+or pass the key file itself with `hew node admit --key node.key` when the
+authority and the key are on the same machine. Admission allocates internal
+routing aliases separately from identity.
 
 No field is inert. `Node.start` loads or creates the stable credential named by
 `key` for the transport named by `transport`, validates the enrolment named by
@@ -867,9 +869,12 @@ these surfaces. There is no wasm networking shim and no success-shaped fallback.
 An operator creates one cluster authority with `hew node authority --key authority.key`,
 loads each public credential with `hew node identity --key node.key`, and issues
 an enrolment with `hew node admit --authority authority.key --credential HEX
---output node.enrollment`. Add `--transport quic-mesh` to both identity and admit
-for mesh nodes. The authority key remains with the operator. Each node installs
-its own identity and enrolment; peers authenticate under that same root.
+--output node.enrollment`. Where the operator holds the node's key, one command
+creates the key and its enrolment: `hew node admit --authority authority.key
+--key node.key --output node.enrollment`. Add `--transport quic-mesh` to both
+identity and admit for mesh nodes. The authority key remains with the operator.
+Each node installs its own identity and enrolment; peers authenticate under that
+same root.
 
 ```hew,no_run
 import std.os;

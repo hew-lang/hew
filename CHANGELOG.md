@@ -26,6 +26,10 @@
   `E_*` code as its `code`, matching the terminal's `error[E_*]` header,
   instead of a broader kind such as `InvalidOperation`; the message no longer
   repeats the code.
+- A `main` that panics or traps stops the program: actors still working are
+  cut and reported, idle ones run their stop hooks, and the run exits 1.
+  Before, it kept running until every actor finished. `HEW_SHUTDOWN_WITHIN`
+  gives that work time to finish.
 
 ### Security
 
@@ -65,6 +69,14 @@
   Optimized objects and IR shrink substantially, and recursive code runs much
   faster (`fib(32)` drops from about 330 ms to about 25 ms).
   WebAssembly keeps the coroutine lowering.
+
+### Fixed
+
+- A call or waiting send inside `scope within` that is still waiting when the
+  deadline passes cancels the scope, whose `handle failure` sees `.Deadline`.
+  The call's own copy of the deadline could expire first and resume the body
+  with `Err(TimedOut)`, so `.expect(...)` there panicked about once in a
+  thousand rounds instead of reaching the handler.
 
 ### Documentation
 

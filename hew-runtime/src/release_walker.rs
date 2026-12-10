@@ -839,8 +839,7 @@ pub unsafe extern "C" fn hew_release_driver_poll(
     driver: *mut c_void,
     parent: *mut crate::coro_state::HewCoroState,
 ) -> i32 {
-    let anchor = 0_u8;
-    let through = crate::turn_poll::ParkThrough::open(std::hint::black_box(&anchor));
+    let through = crate::turn_poll::ParkThrough::open();
     // SAFETY: generated cleanup exclusively owns the boxed driver.
     i32::from(unsafe { (&mut *driver.cast::<ReleaseDriver>()).poll_through(parent, &through) })
 }

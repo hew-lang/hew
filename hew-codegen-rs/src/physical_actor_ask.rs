@@ -21,6 +21,56 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         .into_int_value())
     }
 
+    /// Branch from a ready call to `cancelled` when it expired because its
+    /// caller's own scope deadline passed, and to `ready` otherwise.
+    ///
+    /// A call inherits the deadline of its enclosing `scope within`, and the
+    /// call's timer and the scope's are separate. When that deadline passes
+    /// between the cancellation check and the poll, the call reports its own
+    /// expiry; the scope's cancellation is the outcome the deadline means.
+    pub(super) fn route_call_expiry(
+        &self,
+        status: IntValue<'ctx>,
+        state: PointerValue<'ctx>,
+        cancelled: inkwell::basic_block::BasicBlock<'ctx>,
+        ready: inkwell::basic_block::BasicBlock<'ctx>,
+    ) -> CodegenResult<()> {
+        let i32_ty = self.ctx.i32_type();
+        let expired = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                status,
+                i32_ty.const_int(
+                    hew_runtime::internal::types::AskError::Timeout as u64,
+                    false,
+                ),
+                "call.expired",
+            )
+            .llvm_ctx("inspect call expiry")?;
+        let recheck = self
+            .ctx
+            .append_basic_block(self.value, "call.expired.scope");
+        self.builder
+            .build_conditional_branch(expired, recheck, ready)
+            .llvm_ctx("select call expiry")?;
+        self.builder.position_at_end(recheck);
+        let cancelling = self.state_value("hew_coro_state_is_cancelled", state)?;
+        let cancelling = self
+            .builder
+            .build_int_compare(
+                IntPredicate::NE,
+                cancelling,
+                i32_ty.const_zero(),
+                "call.expired.cancelled",
+            )
+            .llvm_ctx("inspect expiry cancellation")?;
+        self.builder
+            .build_conditional_branch(cancelling, cancelled, ready)
+            .llvm_ctx("let the scope deadline cancel its call")?;
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments, reason = "exact actor suspension contract")]
     pub(in crate::physical) fn emit_actor_ask(
         &self,
@@ -84,16 +134,19 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .llvm_ctx("select completion cancellation")?;
         self.builder.position_at_end(inspect);
         let status = self.state_value("hew_actor_call_poll", operation)?;
+        let ready = self.ctx.append_basic_block(self.value, "ask.ready");
         self.builder
             .build_switch(
                 status,
-                completed,
+                ready,
                 &[
                     (self.ctx.i32_type().const_all_ones(), pending),
                     (self.ctx.i32_type().const_int((-2_i64) as u64, true), failed),
                 ],
             )
             .llvm_ctx("inspect completion readiness")?;
+        self.builder.position_at_end(ready);
+        self.route_call_expiry(status, frame.state, cancelled, completed)?;
         self.builder.position_at_end(pending);
         self.check_actor_wait_cycle(wait_edge, cycle)?;
         frame.suspend(

@@ -2097,11 +2097,13 @@ mod tests {
             EVENT_STREAM_CLOSED
         );
 
+        // Disconnect only once the server has seen its stream close, so the
+        // server's events arrive in a fixed order.
+        barrier.wait();
         // SAFETY: conn_ptr and client_ep_ptr are valid.
         assert_eq!(unsafe { hew_quic_conn_disconnect(conn_ptr) }, 0);
         // SAFETY: client_ep_ptr is valid.
         unsafe { hew_quic_endpoint_close(client_ep_ptr) };
-        barrier.wait();
 
         server_thread.join().expect("server thread must not panic");
     }

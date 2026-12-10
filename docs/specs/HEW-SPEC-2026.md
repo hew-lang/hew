@@ -7245,7 +7245,8 @@ that a SIGINT requested ends by SIGINT after Stop, whatever `final` is
 
 **Three ways to end differ.** Returning from `main` completes its structured
 task lifetime and cleanup, and the program then runs until its work is done
-(§5.9). `shutdown` requests an orderly stop of the work that remains, with an
+(§5.9). A `main` that ends by a trap or panic also completes its cleanup, then
+requests shutdown with no grace period (§5.9.2). `shutdown` requests an orderly stop of the work that remains, with an
 optional deadline and status. `exit(code)` terminates immediately: it does not
 run lexical cleanup, deferred actions, child draining or actor stop hooks. Use
 orderly return or `shutdown` when that cleanup is required. Hardware faults
@@ -7322,7 +7323,8 @@ supervisor recovers what it supervises, and nothing else.
 ### 5.9 Program End and Shutdown (normative)
 
 A Hew program runs until its work is done. Returning from `main` ends the root
-task; it is not a request to stop. Nothing has a default time limit.
+task; it is not a request to stop. A `main` that fails by a trap or panic is
+one (§5.9.2). Nothing else has a default time limit.
 
 #### 5.9.1 Work and the end of a program
 
@@ -7400,6 +7402,33 @@ and loses queued work. A termination signal with no subscriber is the same
 request as `shutdown()` (§5.9.6). Returning from `main` is not a request: the
 program ends when it is done, and a request that arrives earlier or later
 leaves that rule alone.
+
+**A failed `main` is a request.** When `main` ends by a trap or `panic()`, the
+runtime requests shutdown after `main`'s own cleanup has run, as
+`shutdown(within: 0s)` would, or within `HEW_SHUTDOWN_WITHIN` when the operator
+set it (§5.9.6). Work still running is cut and reported, idle actors run their
+`#[on(stop)]` hooks, and supervisors stop in order. The process exits 1 under
+§5.8 unless the program already chose a non-zero code. A `main` that returns,
+including one that returns `Err`, makes no request.
+
+```hew,no_run
+actor Slow {
+    receive fn nap() {
+        sleep(1h);
+    }
+}
+
+fn main() {
+    let slow = spawn Slow;
+    let _ = mailbox(slow).nap();
+    panic("boom");
+}
+// stderr:
+//   hew: failure: UserPanic (212) at main.hew:10:11: boom
+//   hew: shutdown deadline (0s) reached; cancelled 1 actor
+//   hew:   Slow#1 handler nap: sleeping, wakes in 59m
+// exit 1, at once
+```
 
 #### 5.9.3 Phases of a request
 

@@ -77,6 +77,15 @@ Old spellings and layouts quoted below are history, not current guidance.
   Scripts that match on `code` should match the `E_*` code; diagnostics
   without one keep their kind, such as `Mismatch`. `hew explain <CODE>`
   describes each code.
+- **A `main` that panics or traps stops the program.** The runtime now
+  requests shutdown once `main`'s cleanup has run, with no grace period:
+  actors still working are cut and listed in a report, idle actors run their
+  `#[on(stop)]` hooks, and the process exits 1. Before, the program kept
+  running until every actor had finished its work, which for a server meant
+  never. A program that should let its actors finish after `main` fails sets
+  `HEW_SHUTDOWN_WITHIN` (for example `HEW_SHUTDOWN_WITHIN=30s`), or handles
+  the failure in `main` and returns normally. A `main` that returns, `Err`
+  included, still waits for its actors.
 - **The package cache reads only per-registry directories.** `hew install`,
   `hew list` and `hew tree` look for cached packages only under
   `~/.hew/packages/.registries/<registry>/`. Packages cached directly under

@@ -1,6 +1,9 @@
 // A pool supervisor with no restart budget gives up on the member that
 // crashes, naming the member by its place in the pool and the supervisor by
 // its `simple_one_for_one` strategy, and the crash stays unrecovered.
+// `main` waits for the pool to stop itself: the give-up is what stops it, so
+// the line is always written. Stopping the pool from `main` instead would race
+// the pool's ruling on the crash.
 actor Worker {
     receive fn fail() {
         panic("pool member failed");
@@ -23,6 +26,5 @@ fn main() {
     let _ = member.fail();
     restarted(member);
     println(f"the member stays down: {member.ping().is_err()}");
-    stop(pool);
     stopped(pool);
 }

@@ -2252,6 +2252,11 @@ in `accept`, `recv` or `io.read_line` is also work, so a server stays up until
 something asks it to stop. An actor waiting for messages and an `#[every]`
 handler between ticks are not work.
 
+A `main` that fails is different. When `main` panics or traps, its own cleanup
+runs and then the program stops at once: work still running is cut and
+reported, idle actors run their stop hooks, and the run exits 1. Set
+`HEW_SHUTDOWN_WITHIN` to give that work time to finish first.
+
 `shutdown` asks a program that still has work to stop. `shutdown()` finishes
 what was accepted and exits. `shutdown(within: 25s)` gives that work 25 seconds
 and then cancels it, `main` included: the run exits 1 and writes a report of

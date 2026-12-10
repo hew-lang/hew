@@ -1432,8 +1432,33 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         } else {
             None
         };
+        // A body that declares a `noalias` result receives a fresh slot: this
+        // adapter's own `result_out` comes from an erased caller that may
+        // also reach it through an argument.
+        let private_result = match body_return_layout {
+            Some(layout)
+                if dual_result.is_none()
+                    && staged_result.is_none()
+                    && !body.is_resumable
+                    && self.functions[&body.id].get_linkage() == Linkage::Internal =>
+            {
+                Some((
+                    builder
+                        .build_alloca(llvm_type(self.ctx, &layout.repr)?, "invoke.result.private")
+                        .llvm_ctx("allocate a private body result")?,
+                    layout,
+                ))
+            }
+            _ => None,
+        };
         if body_return_layout.is_some() {
-            arguments.push(dual_result.or(staged_result).unwrap_or(result_out).into());
+            arguments.push(
+                dual_result
+                    .or(staged_result)
+                    .or(private_result.map(|(slot, _)| slot))
+                    .unwrap_or(result_out)
+                    .into(),
+            );
         }
         arguments.push(fault_out.into());
         if transfers_receiver && body.is_resumable {
@@ -1464,13 +1489,47 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 child_frame,
             )?
         } else {
-            suspend::call_value(
+            let status = suspend::call_value(
                 &builder,
                 self.functions[&body.id],
                 &arguments,
                 "invoke.status",
             )?
-            .into_int_value()
+            .into_int_value();
+            if let Some((slot, layout)) = private_result {
+                // A faulted body leaves the slot unwritten, and the caller's
+                // storage keeps whatever it held.
+                let succeeded = builder
+                    .build_int_compare(
+                        IntPredicate::EQ,
+                        status,
+                        self.ctx.i32_type().const_zero(),
+                        "invoke.private.succeeded",
+                    )
+                    .llvm_ctx("test the body outcome")?;
+                let publish = self
+                    .ctx
+                    .append_basic_block(function, "invoke.private.publish");
+                let done = self.ctx.append_basic_block(function, "invoke.private.done");
+                builder
+                    .build_conditional_branch(succeeded, publish, done)
+                    .llvm_ctx("publish the private result only on success")?;
+                builder.position_at_end(publish);
+                builder
+                    .build_memcpy(
+                        result_out,
+                        layout.align,
+                        slot,
+                        layout.align,
+                        self.ctx.i64_type().const_int(layout.size, false),
+                    )
+                    .llvm_ctx("publish the private body result")?;
+                builder
+                    .build_unconditional_branch(done)
+                    .llvm_ctx("finish private result publication")?;
+                builder.position_at_end(done);
+            }
+            status
         };
         let status = if let Some((update, recipe, output)) = mutable {
             self.finish_prepared_receiver(

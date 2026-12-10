@@ -3922,3 +3922,39 @@ fn physical_managed_type_identities_must_be_unique() {
     rows.next().expect("fixture has multiple managed types").id = first;
     assert!(verify_physical_module(&physical).is_err());
 }
+
+#[test]
+fn call_result_storage_cannot_overlap_an_argument() {
+    let semantic = lower_source(
+        "fn next(value: (i64, i64)) -> (i64, i64) { (value.1, value.0) }\n\
+         fn main() { let pair = next((1, 2)); println(pair.0); }\n",
+    );
+    let verified = lower_physical_module(&semantic, target_for_inventory(&semantic))
+        .expect("call with an argument lowers");
+    let mut overlapping = verified.into_unverified();
+    let overlapped = overlapping
+        .functions
+        .iter_mut()
+        .flat_map(|function| function.blocks.iter_mut())
+        .find_map(|block| match &mut block.terminator {
+            PhysicalTerminator::Call {
+                args,
+                result: Some(result),
+                ..
+            } if !args.is_empty() => {
+                let (ArgumentTransfer::Borrow(id)
+                | ArgumentTransfer::BorrowMut(id)
+                | ArgumentTransfer::Move(id)
+                | ArgumentTransfer::Clone { source: id, .. }) = args[0];
+                *result = id;
+                Some(())
+            }
+            _ => None,
+        });
+    assert!(overlapped.is_some(), "fixture has a call with an argument");
+    let error = verify_physical_module(&overlapping).expect_err("overlap must be refused");
+    assert!(
+        error.to_string().contains("overlaps an argument"),
+        "{error}"
+    );
+}

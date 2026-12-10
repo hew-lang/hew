@@ -105,8 +105,6 @@ pub(crate) struct VerifiedCacheEntry {
 /// ```text
 /// ~/.hew/packages/.registries/{sha256(registry-id)}/{package}/{version}/hew.toml
 /// ```
-/// The legacy unnamespaced layout is consulted only by explicit offline
-/// default-registry resolution and is migrated before a new lockfile is used.
 #[derive(Debug)]
 pub struct Registry {
     root: PathBuf,
@@ -127,20 +125,6 @@ impl Registry {
     #[must_use]
     pub fn with_root(root: PathBuf) -> Self {
         Self { root }
-    }
-
-    /// Return the directory for a specific package name and version.
-    ///
-    /// Dotted package names are valid directory names. For example
-    /// `ecosystem.db.postgres` at `1.0.0` returns
-    /// `<root>/ecosystem.db.postgres/1.0.0`.
-    #[must_use]
-    pub fn package_dir(&self, name: &str, version: &str) -> PathBuf {
-        self.package_dir_checked(name, version).unwrap_or_else(|_| {
-            self.root
-                .join(name)
-                .join(format!(".{version}.invalid-generation-pointer"))
-        })
     }
 
     /// Return the active package generation for a canonical registry identity.
@@ -174,20 +158,6 @@ impl Registry {
         )
     }
 
-    pub(crate) fn package_dir_checked(
-        &self,
-        name: &str,
-        version: &str,
-    ) -> std::io::Result<PathBuf> {
-        crate::atomic_fs::resolve_published_dir(&self.package_slot(name, version))
-    }
-
-    /// Return the stable logical slot used to publish a package generation.
-    #[must_use]
-    pub(crate) fn package_slot(&self, name: &str, version: &str) -> PathBuf {
-        self.root.join(name).join(version)
-    }
-
     /// Return the source-namespaced logical package slot.
     #[must_use]
     pub(crate) fn package_slot_for(&self, registry: &str, name: &str, version: &str) -> PathBuf {
@@ -205,13 +175,6 @@ impl Registry {
             write!(&mut namespace, "{byte:02x}").expect("writing to a String cannot fail");
         }
         self.root.join(".registries").join(namespace)
-    }
-
-    /// Return `true` if `name@version` is present in the registry.
-    #[must_use]
-    pub fn is_installed(&self, name: &str, version: &str) -> bool {
-        self.package_dir_checked(name, version)
-            .is_ok_and(|path| is_package_dir(&path))
     }
 
     pub(crate) fn verified_online_cache_entry(
@@ -418,21 +381,13 @@ impl Registry {
         &self.root
     }
 
-    /// List all packages installed in the registry.
+    /// List all packages installed in the registry, across every registry
+    /// namespace under `.registries/`.
     ///
-    /// A directory is considered an installed package version when it contains
-    /// a `hew.toml` file.  The path relative to the registry root determines
-    /// the name (all but the last segment joined with dots) and version (the
-    /// last segment).
-    ///
-    /// Walks both the legacy unnamespaced layout and every per-registry
-    /// namespace under `.registries/` (each treated as its own root, since
-    /// the namespace segment is a checksum, not a package-name component).
-    ///
-    /// A package migrated from the legacy layout (`pin_offline_registry_packages`
-    /// copies rather than moves) can exist in both places at once; the
-    /// namespaced copy is the current one, so it wins deduplication by
-    /// `(name, version)`.
+    /// A directory is an installed package version when it contains a
+    /// `hew.toml` file. Within a namespace, the path relative to the namespace
+    /// root determines the name (all but the last segment joined with dots)
+    /// and version (the last segment).
     #[must_use]
     pub fn list_packages(&self) -> Vec<InstalledPackage> {
         let mut packages = Vec::new();
@@ -444,17 +399,6 @@ impl Registry {
                 }
             }
         }
-        let mut seen: std::collections::BTreeSet<(String, String)> = packages
-            .iter()
-            .map(|package| (package.name.clone(), package.version.clone()))
-            .collect();
-        let mut legacy = Vec::new();
-        let _ = collect_packages(&self.root, &self.root, &mut legacy);
-        for package in legacy {
-            if seen.insert((package.name.clone(), package.version.clone())) {
-                packages.push(package);
-            }
-        }
         packages
             .into_iter()
             .map(PinnedInstalledPackage::into_installed)
@@ -462,31 +406,11 @@ impl Registry {
     }
 
     /// List packages cached for one canonical registry identity.
-    ///
-    /// `include_legacy` is reserved for explicit offline compatibility with the
-    /// default registry. Online, named, and locked callers must pass `false`.
     #[must_use]
-    pub fn list_packages_for(&self, registry: &str, include_legacy: bool) -> Vec<InstalledPackage> {
+    pub fn list_packages_for(&self, registry: &str) -> Vec<InstalledPackage> {
         let source_root = self.source_root(registry);
         let mut packages = Vec::new();
         let _ = collect_packages(&source_root, &source_root, &mut packages);
-        if include_legacy {
-            // The legacy walk never descends into `.registries` itself
-            // (`collect_packages` skips dot-prefixed subdirectories), so this
-            // filter only guards against a package the legacy walk's own
-            // root somehow resolves back under `.registries`. It must apply
-            // to the legacy entries alone: filtering the combined list would
-            // also discard the namespaced entries the first walk just found.
-            let mut legacy = Vec::new();
-            let _ = collect_packages(&self.root, &self.root, &mut legacy);
-            legacy.retain(|package| {
-                package
-                    .path
-                    .strip_prefix(self.root.join(".registries"))
-                    .is_err()
-            });
-            packages.extend(legacy);
-        }
         packages
             .into_iter()
             .map(PinnedInstalledPackage::into_installed)
@@ -496,24 +420,10 @@ impl Registry {
     pub(crate) fn try_list_packages_for(
         &self,
         registry: &str,
-        include_legacy: bool,
     ) -> std::io::Result<Vec<PinnedInstalledPackage>> {
         let source_root = self.source_root(registry);
         let mut packages = Vec::new();
         collect_packages(&source_root, &source_root, &mut packages)?;
-        if include_legacy {
-            // See `list_packages_for`: the retain must scope to the legacy
-            // entries only, or it strips the namespaced entries just found.
-            let mut legacy = Vec::new();
-            collect_packages(&self.root, &self.root, &mut legacy)?;
-            legacy.retain(|package| {
-                package
-                    .path
-                    .strip_prefix(self.root.join(".registries"))
-                    .is_err()
-            });
-            packages.extend(legacy);
-        }
         Ok(packages)
     }
 }
@@ -622,20 +532,28 @@ fn is_package_dir(path: &Path) -> bool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn package_dir_simple_name() {
-        let dir = tempfile::tempdir().unwrap();
-        let reg = Registry::with_root(dir.path().to_path_buf());
-        let p = reg.package_dir("myapp", "0.1.0");
-        assert_eq!(p, dir.path().join("myapp").join("0.1.0"));
+    fn write_manifest(dir: &Path, name: &str, version: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(
+            dir.join("hew.toml"),
+            format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\n"),
+        )
+        .unwrap();
     }
 
     #[test]
-    fn package_dir_namespaced() {
+    fn package_dir_for_lives_under_the_registry_namespace() {
         let dir = tempfile::tempdir().unwrap();
         let reg = Registry::with_root(dir.path().to_path_buf());
-        let p = reg.package_dir("ecosystem.db.postgres", "1.0.0");
-        assert_eq!(p, dir.path().join("ecosystem.db.postgres").join("1.0.0"));
+        let identity = crate::config::default_registry_identity();
+        let p = reg.package_dir_for(&identity, "ecosystem.db.postgres", "1.0.0");
+        assert_eq!(
+            p,
+            reg.source_root(&identity)
+                .join("ecosystem.db.postgres")
+                .join("1.0.0")
+        );
+        assert!(p.starts_with(dir.path().join(".registries")));
     }
 
     #[test]
@@ -649,49 +567,10 @@ mod tests {
             reg.package_slot_for(second, "foo", "1.0.0")
         );
 
-        let package = reg.package_dir_for(first, "foo", "1.0.0");
-        std::fs::create_dir_all(&package).unwrap();
-        std::fs::write(
-            package.join("hew.toml"),
-            "[package]\nname = \"foo\"\nversion = \"1.0.0\"\n",
-        )
-        .unwrap();
-        assert_eq!(reg.list_packages_for(first, false).len(), 1);
-        assert!(reg.list_packages_for(second, false).is_empty());
-    }
-
-    /// A namespaced package must still be listed when `include_legacy` is
-    /// requested. Regression test: the legacy-compatibility retain filter
-    /// used to run over the combined (namespaced + legacy) list instead of
-    /// the legacy entries alone, so it discarded every namespaced entry
-    /// whenever `include_legacy` was `true` (hew-lang/hew#3233's `--offline`
-    /// symptom — `pin_offline_registry_packages` always calls with
-    /// `include_legacy: true` for the default registry).
-    #[test]
-    fn namespaced_package_is_listed_with_include_legacy() {
-        let dir = tempfile::tempdir().unwrap();
-        let reg = Registry::with_root(dir.path().to_path_buf());
-        let identity = crate::config::default_registry_identity();
-        let package = reg.package_dir_for(&identity, "foo", "1.0.0");
-        std::fs::create_dir_all(&package).unwrap();
-        std::fs::write(
-            package.join("hew.toml"),
-            "[package]\nname = \"foo\"\nversion = \"1.0.0\"\n",
-        )
-        .unwrap();
-
-        let found = reg.list_packages_for(&identity, true);
-        assert_eq!(
-            found.len(),
-            1,
-            "namespaced entry must survive the legacy merge"
-        );
-        assert_eq!(found[0].name, "foo");
-
-        let found = reg
-            .try_list_packages_for(&identity, true)
-            .expect("legacy-inclusive listing must succeed");
-        assert_eq!(found.len(), 1);
+        write_manifest(&reg.package_dir_for(first, "foo", "1.0.0"), "foo", "1.0.0");
+        assert_eq!(reg.list_packages_for(first).len(), 1);
+        assert!(reg.list_packages_for(second).is_empty());
+        assert_eq!(reg.try_list_packages_for(first).unwrap().len(), 1);
     }
 
     #[test]
@@ -702,96 +581,52 @@ mod tests {
     }
 
     #[test]
-    fn list_packages_finds_installed() {
+    fn list_packages_spans_every_registry() {
         let dir = tempfile::tempdir().unwrap();
         let reg = Registry::with_root(dir.path().to_path_buf());
-
-        let pkg_dir = reg.package_dir("std.net.http", "1.0.0");
-        std::fs::create_dir_all(&pkg_dir).unwrap();
-        std::fs::write(
-            pkg_dir.join("hew.toml"),
-            "[package]\nname = \"std.net.http\"\nversion = \"1.0.0\"\n",
-        )
-        .unwrap();
-
-        let pkgs = reg.list_packages();
-        assert_eq!(pkgs.len(), 1);
-        assert_eq!(pkgs[0].name, "std.net.http");
-        assert_eq!(pkgs[0].version, "1.0.0");
-    }
-
-    #[test]
-    fn list_packages_multiple() {
-        let dir = tempfile::tempdir().unwrap();
-        let reg = Registry::with_root(dir.path().to_path_buf());
-
-        for (name, ver) in [
-            ("std.net.http", "1.0.0"),
-            ("ecosystem.db.postgres", "2.1.0"),
-        ] {
-            let pkg_dir = reg.package_dir(name, ver);
-            std::fs::create_dir_all(&pkg_dir).unwrap();
-            std::fs::write(
-                pkg_dir.join("hew.toml"),
-                format!("[package]\nname = \"{name}\"\nversion = \"{ver}\"\n"),
-            )
-            .unwrap();
-        }
+        let identity = crate::config::default_registry_identity();
+        write_manifest(
+            &reg.package_dir_for(&identity, "std.net.http", "1.0.0"),
+            "std.net.http",
+            "1.0.0",
+        );
+        write_manifest(
+            &reg.package_dir_for(
+                "https://registry-b.example/api/v1",
+                "ecosystem.db.postgres",
+                "2.1.0",
+            ),
+            "ecosystem.db.postgres",
+            "2.1.0",
+        );
 
         let mut pkgs = reg.list_packages();
         pkgs.sort_by(|a, b| a.name.cmp(&b.name));
         assert_eq!(pkgs.len(), 2);
         assert_eq!(pkgs[0].name, "ecosystem.db.postgres");
+        assert_eq!(pkgs[0].version, "2.1.0");
         assert_eq!(pkgs[1].name, "std.net.http");
+        assert_eq!(pkgs[1].version, "1.0.0");
     }
 
-    /// A package migrated from the legacy layout is copied, not moved
-    /// (`pin_offline_registry_packages`), so the same `name@version` can
-    /// exist under both the legacy root and its namespaced slot at once.
-    /// `list_packages()` must report it once, not twice.
     #[test]
-    fn list_packages_dedupes_a_package_present_in_both_layouts() {
+    fn list_packages_ignores_directories_outside_a_registry_namespace() {
         let dir = tempfile::tempdir().unwrap();
         let reg = Registry::with_root(dir.path().to_path_buf());
-        let identity = crate::config::default_registry_identity();
-
-        for pkg_dir in [
-            reg.package_dir("foo", "1.0.0"),
-            reg.package_dir_for(&identity, "foo", "1.0.0"),
-        ] {
-            std::fs::create_dir_all(&pkg_dir).unwrap();
-            std::fs::write(
-                pkg_dir.join("hew.toml"),
-                "[package]\nname = \"foo\"\nversion = \"1.0.0\"\n",
-            )
-            .unwrap();
-        }
-
-        let pkgs = reg.list_packages();
-        assert_eq!(
-            pkgs.len(),
-            1,
-            "the same name@version present in both layouts must be listed once"
-        );
-        assert_eq!(pkgs[0].name, "foo");
-        assert_eq!(
-            pkgs[0].path,
-            reg.package_dir_for(&identity, "foo", "1.0.0"),
-            "the namespaced copy is the current one and must win"
-        );
+        write_manifest(&dir.path().join("foo").join("1.0.0"), "foo", "1.0.0");
+        assert!(reg.list_packages().is_empty());
+        assert!(reg
+            .list_packages_for(&crate::config::default_registry_identity())
+            .is_empty());
     }
 
     #[test]
     fn list_packages_reports_only_active_published_generation() {
         let dir = tempfile::tempdir().unwrap();
         let reg = Registry::with_root(dir.path().to_path_buf());
-        let slot = reg.package_slot("foo", "1.0.0");
-        std::fs::create_dir_all(&slot).unwrap();
-        std::fs::write(
-            slot.join("hew.toml"),
-            "[package]\nname = \"foo\"\nversion = \"1.0.0\"\n",
-        )
-        .unwrap();
+        let identity = crate::config::default_registry_identity();
+        let slot = reg.package_slot_for(&identity, "foo", "1.0.0");
+        write_manifest(&slot, "foo", "1.0.0");
 
         let staged = crate::atomic_fs::StagedDir::new(&slot).unwrap();
         std::fs::write(
@@ -802,64 +637,42 @@ mod tests {
         std::fs::write(staged.path().join("generation"), "new").unwrap();
         staged.publish(&slot).unwrap();
 
+        let active = reg.package_dir_for(&identity, "foo", "1.0.0");
         assert_eq!(
-            std::fs::read_to_string(reg.package_dir("foo", "1.0.0").join("generation")).unwrap(),
+            std::fs::read_to_string(active.join("generation")).unwrap(),
             "new"
         );
         let packages = reg.list_packages();
         assert_eq!(packages.len(), 1);
         assert_eq!(packages[0].name, "foo");
         assert_eq!(packages[0].version, "1.0.0");
-        assert_eq!(packages[0].path, reg.package_dir("foo", "1.0.0"));
+        assert_eq!(packages[0].path, active);
     }
 
     #[test]
-    fn corrupt_pointer_does_not_revive_valid_legacy_package() {
+    fn corrupt_pointer_does_not_revive_a_direct_package_directory() {
         let dir = tempfile::tempdir().unwrap();
         let reg = Registry::with_root(dir.path().to_path_buf());
-        let legacy = reg.package_slot("foo", "1.0.0");
-        std::fs::create_dir_all(&legacy).unwrap();
-        std::fs::write(
-            legacy.join("hew.toml"),
-            "[package]\nname = \"foo\"\nversion = \"1.0.0\"\n",
-        )
-        .unwrap();
-        std::fs::write(legacy.with_file_name(".1.0.0.current"), [0xff, 0xfe]).unwrap();
+        let identity = crate::config::default_registry_identity();
+        let direct = reg.package_slot_for(&identity, "foo", "1.0.0");
+        write_manifest(&direct, "foo", "1.0.0");
+        std::fs::write(direct.with_file_name(".1.0.0.current"), [0xff, 0xfe]).unwrap();
 
-        assert!(!reg.is_installed("foo", "1.0.0"));
-        assert_ne!(reg.package_dir("foo", "1.0.0"), legacy);
+        assert!(reg
+            .package_dir_for_checked(&identity, "foo", "1.0.0")
+            .is_err());
+        assert_ne!(reg.package_dir_for(&identity, "foo", "1.0.0"), direct);
         assert!(reg.list_packages().is_empty());
     }
 
     #[test]
-    fn is_installed_returns_false_when_absent() {
+    fn list_packages_skips_incomplete_directory() {
         let dir = tempfile::tempdir().unwrap();
         let reg = Registry::with_root(dir.path().to_path_buf());
-        assert!(!reg.is_installed("std.net.http", "1.0.0"));
-    }
-
-    #[test]
-    fn is_installed_returns_true_when_present() {
-        let dir = tempfile::tempdir().unwrap();
-        let reg = Registry::with_root(dir.path().to_path_buf());
-        let pkg_dir = reg.package_dir("std.net.http", "1.0.0");
-        std::fs::create_dir_all(&pkg_dir).unwrap();
-        std::fs::write(
-            pkg_dir.join("hew.toml"),
-            "[package]\nname = \"std.net.http\"\nversion = \"1.0.0\"\n",
-        )
-        .unwrap();
-        assert!(reg.is_installed("std.net.http", "1.0.0"));
-    }
-
-    #[test]
-    fn is_installed_returns_false_for_incomplete_directory() {
-        let dir = tempfile::tempdir().unwrap();
-        let reg = Registry::with_root(dir.path().to_path_buf());
-        let pkg_dir = reg.package_dir("std.net.http", "1.0.0");
+        let identity = crate::config::default_registry_identity();
+        let pkg_dir = reg.package_dir_for(&identity, "std.net.http", "1.0.0");
         std::fs::create_dir_all(&pkg_dir).unwrap();
         std::fs::write(pkg_dir.join("partial.marker"), "incomplete").unwrap();
-        assert!(!reg.is_installed("std.net.http", "1.0.0"));
         assert!(reg.list_packages().is_empty());
     }
 

@@ -40,7 +40,7 @@ fn write_cached_package(cache: &Path, name: &str, version: &str) -> PathBuf {
 }
 
 /// Seed a verified cache through the same local-publication path users invoke.
-/// Untrusted legacy cache tests keep using `write_cached_package` directly.
+/// Tests of untrusted cache directories use `write_cached_package` directly.
 fn publish_fixture(home: &Path, package: &Path) {
     let manifest_path = package.join("hew.toml");
     let mut manifest: toml::Value =
@@ -607,9 +607,9 @@ fn pkg_concurrent_repair_downloads_and_publishes_once() {
     std::fs::create_dir_all(&second_project).unwrap();
     write_manifest(&first_project, "foo = \"0.2.1\"\n");
     write_manifest(&second_project, "foo = \"0.2.1\"\n");
-    let legacy = write_cached_package(&cache, "foo", "0.2.1");
-    std::fs::write(legacy.join("foo.hew"), "pub fn answer() -> i64 { 7 }\n").unwrap();
-    std::fs::write(legacy.join("partial.marker"), "untrusted legacy cache").unwrap();
+    let stray = write_cached_package(&cache, "foo", "0.2.1");
+    std::fs::write(stray.join("foo.hew"), "pub fn answer() -> i64 { 7 }\n").unwrap();
+    std::fs::write(stray.join("partial.marker"), "untrusted stray cache").unwrap();
     let packed = package_tarball(root.path());
     let registry_checksum = packed.checksum.clone();
     let registry = start_repair_registry(packed.data, packed.checksum);
@@ -685,8 +685,8 @@ fn pkg_concurrent_repair_downloads_and_publishes_once() {
         "pub fn answer() -> i64 { 42 }\n"
     );
     assert_ne!(
-        active, legacy,
-        "online resolution must not revive legacy cache"
+        active, stray,
+        "online resolution must not read a directory outside the registry namespace"
     );
     let active_name = active.file_name().unwrap().to_string_lossy();
     assert!(
@@ -709,13 +709,13 @@ fn pkg_concurrent_repair_downloads_and_publishes_once() {
         "both projects must lock the checksum of the one active verified generation"
     );
     assert_eq!(
-        std::fs::read_to_string(legacy.join("foo.hew")).unwrap(),
+        std::fs::read_to_string(stray.join("foo.hew")).unwrap(),
         "pub fn answer() -> i64 { 7 }\n",
-        "publishing a namespaced generation must not mutate the untrusted legacy entry"
+        "publishing a namespaced generation must not mutate the untrusted stray entry"
     );
     assert!(
-        legacy.join("partial.marker").is_file(),
-        "the untrusted legacy entry must neither be resurrected nor replaced"
+        stray.join("partial.marker").is_file(),
+        "the untrusted stray entry must neither be resurrected nor replaced"
     );
 
     let generation_prefix = ".0.2.1.generation-";

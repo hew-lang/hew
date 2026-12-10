@@ -58,6 +58,16 @@ Old spellings and layouts quoted below are history, not current guidance.
   handle on that path. Pass `self` to the foreign release function on every
   path.
 
+### Behaviour changes
+
+- **The package cache reads only per-registry directories.** `hew install`,
+  `hew list` and `hew tree` look for cached packages only under
+  `~/.hew/packages/.registries/<registry>/`. Packages cached directly under
+  `~/.hew/packages/<name>/<version>/` by releases before per-registry caching
+  are no longer read or copied forward by `hew install --offline`. Run
+  `hew install` once while online to fetch them into the current layout, then
+  delete the old directories.
+
 ## Hew 0.12.0
 
 ### Source changes

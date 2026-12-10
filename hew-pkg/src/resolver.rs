@@ -600,7 +600,6 @@ struct ResolverPass<'a> {
     root: &'a Path,
     /// The root package's name, the requester of its direct dependencies.
     root_name: &'a str,
-    allow_legacy_default: bool,
     pinned_registry_paths: Option<&'a BTreeMap<(String, String, String), PathBuf>>,
     available_versions: BTreeMap<(String, String), Vec<semver::Version>>,
     package_states: BTreeMap<String, PackageState>,
@@ -611,29 +610,17 @@ struct ResolverPass<'a> {
 }
 
 impl<'a> ResolverPass<'a> {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "each argument is an independent input of one resolver pass"
-    )]
     fn with_seed(
         registry: &'a Registry,
         registry_sources: &'a RegistrySources,
         root: &'a Path,
         root_name: &'a str,
-        allow_legacy_default: bool,
         confirmed_versions: Option<&'a BTreeMap<(String, String), BTreeSet<String>>>,
         pinned_registry_paths: Option<&'a BTreeMap<(String, String, String), PathBuf>>,
         package_states: BTreeMap<String, PackageState>,
     ) -> Self {
         let available_versions = pinned_registry_paths.map_or_else(
-            || {
-                available_versions(
-                    registry,
-                    registry_sources,
-                    allow_legacy_default,
-                    confirmed_versions,
-                )
-            },
+            || available_versions(registry, registry_sources, confirmed_versions),
             |paths| {
                 let mut versions = BTreeMap::<(String, String), Vec<semver::Version>>::new();
                 for (registry, name, version) in paths.keys() {
@@ -652,7 +639,6 @@ impl<'a> ResolverPass<'a> {
             registry_sources,
             root,
             root_name,
-            allow_legacy_default,
             pinned_registry_paths,
             available_versions,
             package_states,
@@ -896,19 +882,7 @@ impl<'a> ResolverPass<'a> {
             match source {
                 PackageSource::Registry { registry } | PackageSource::Local { registry } => {
                     let root = self.pinned_registry_paths.map_or_else(
-                        || {
-                            let namespaced =
-                                self.registry.package_dir_for(registry, package, version);
-                            if namespaced.is_dir() {
-                                namespaced
-                            } else if self.allow_legacy_default
-                                && registry == self.registry_sources.default_registry()
-                            {
-                                self.registry.package_dir(package, version)
-                            } else {
-                                namespaced
-                            }
-                        },
+                        || self.registry.package_dir_for(registry, package, version),
                         |paths| {
                             paths
                                 .get(&(registry.clone(), package.to_string(), version.to_string()))
@@ -1024,15 +998,13 @@ fn normalize_version(v: &str) -> String {
 fn available_versions(
     registry: &Registry,
     sources: &RegistrySources,
-    allow_legacy_default: bool,
     confirmed_versions: Option<&BTreeMap<(String, String), BTreeSet<String>>>,
 ) -> BTreeMap<(String, String), Vec<semver::Version>> {
     let mut versions = BTreeMap::<(String, String), Vec<semver::Version>>::new();
     let mut identities = sources.named.values().cloned().collect::<BTreeSet<_>>();
     identities.insert(sources.default_registry.clone());
     for identity in identities {
-        let include_legacy = allow_legacy_default && identity == sources.default_registry;
-        for package in registry.list_packages_for(&identity, include_legacy) {
+        for package in registry.list_packages_for(&identity) {
             let package_key = (identity.clone(), package.name.clone());
             if confirmed_versions.is_some_and(|confirmed| {
                 !confirmed
@@ -1329,7 +1301,7 @@ pub fn resolve_version(
         sources.default_registry(),
         package_name,
         &requirements,
-        &available_versions(registry, &sources, true, None),
+        &available_versions(registry, &sources, None),
     )?
     .ok_or_else(|| ResolveError::NoMatchingVersion {
         package: package_name.to_string(),
@@ -1376,7 +1348,6 @@ pub fn resolve_dependency_from_root(
                 sources,
                 root,
                 root_name,
-                true,
                 None,
                 None,
                 BTreeMap::new(),
@@ -1430,7 +1401,7 @@ pub fn resolve_cached_version(
         sources.default_registry(),
         package_name,
         requirements,
-        &available_versions(registry, &sources, true, None),
+        &available_versions(registry, &sources, None),
     )
 }
 
@@ -1580,11 +1551,10 @@ pub fn resolve_all_from_root(
     registry: &Registry,
 ) -> Result<BTreeMap<String, ResolvedPackage>, ResolveError> {
     let sources = RegistrySources::default_source();
-    resolve_all_inner(manifest, root, registry, &sources, true, None, None)
+    resolve_all_inner(manifest, root, registry, &sources, None, None)
 }
 
-/// Resolve from source-namespaced cache slots, optionally admitting the legacy
-/// default-registry layout for explicit offline compatibility.
+/// Resolve from the cache slots of the given registry sources.
 ///
 /// # Errors
 ///
@@ -1594,17 +1564,8 @@ pub fn resolve_all_from_root_with_sources(
     root: &Path,
     registry: &Registry,
     sources: &RegistrySources,
-    allow_legacy_default: bool,
 ) -> Result<BTreeMap<String, ResolvedPackage>, ResolveError> {
-    resolve_all_inner(
-        manifest,
-        root,
-        registry,
-        sources,
-        allow_legacy_default,
-        None,
-        None,
-    )
+    resolve_all_inner(manifest, root, registry, sources, None, None)
 }
 
 /// Resolve dependencies using only registry versions confirmed by the current
@@ -1625,7 +1586,6 @@ pub fn resolve_all_confirmed(
         root,
         registry,
         &sources,
-        false,
         Some(confirmed_versions),
         None,
     )
@@ -1668,7 +1628,6 @@ pub fn resolve_all_pinned(
         root,
         registry,
         &sources,
-        false,
         None,
         Some(pinned_registry_paths),
     )
@@ -1692,7 +1651,6 @@ pub fn resolve_all_pinned_with_sources(
         root,
         registry,
         sources,
-        false,
         None,
         Some(pinned_registry_paths),
     )
@@ -1703,7 +1661,6 @@ fn resolve_all_inner(
     root: &Path,
     registry: &Registry,
     registry_sources: &RegistrySources,
-    allow_legacy_default: bool,
     confirmed_versions: Option<&BTreeMap<(String, String), BTreeSet<String>>>,
     pinned_registry_paths: Option<&BTreeMap<(String, String, String), PathBuf>>,
 ) -> Result<BTreeMap<String, ResolvedPackage>, ResolveError> {
@@ -1717,7 +1674,6 @@ fn resolve_all_inner(
             registry_sources,
             root,
             &manifest.package.name,
-            allow_legacy_default,
             confirmed_versions,
             pinned_registry_paths,
             seed_states,
@@ -1778,7 +1734,8 @@ mod tests {
     ) {
         use std::fmt::Write as _;
 
-        let dir = registry.package_dir(name, version);
+        let dir =
+            registry.package_dir_for(&crate::config::default_registry_identity(), name, version);
         std::fs::create_dir_all(&dir).unwrap();
 
         let mut content = format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\n");
@@ -2410,13 +2367,6 @@ mod tests {
         let (_dir, registry) = test_registry();
         install_fake(&registry, "cached.pkg", "1.0.0");
         let registry_id = crate::config::default_registry_identity();
-        let namespaced = registry.package_dir_for(&registry_id, "cached.pkg", "1.0.0");
-        std::fs::create_dir_all(&namespaced).unwrap();
-        std::fs::copy(
-            registry.package_dir("cached.pkg", "1.0.0").join("hew.toml"),
-            namespaced.join("hew.toml"),
-        )
-        .unwrap();
         let manifest = test_manifest(BTreeMap::from([(
             "cached.pkg".to_string(),
             DepSpec::Version("1.0.0".to_string()),
@@ -2519,7 +2469,7 @@ mod tests {
         let app_root = root.path().join("apps/app");
 
         let resolved =
-            resolve_all_from_root_with_sources(&app, &app_root, &registry, &sources, true).unwrap();
+            resolve_all_from_root_with_sources(&app, &app_root, &registry, &sources).unwrap();
 
         let member_dir = root.path().join("libs/a").canonicalize().unwrap();
         assert_eq!(resolved["a"].source, PackageSource::Path(member_dir));
@@ -2539,7 +2489,6 @@ mod tests {
             &root.path().join("apps/app"),
             &registry,
             &sources,
-            true,
         )
         .unwrap_err();
 
@@ -2577,7 +2526,6 @@ mod tests {
             &root.path().join("apps/app"),
             &registry,
             &sources,
-            true,
         )
         .unwrap();
 
@@ -2610,7 +2558,11 @@ mod tests {
             .enumerate()
         {
             let (_dir, registry) = test_registry();
-            let package = registry.package_dir("registry.parent", "1.0.0");
+            let package = registry.package_dir_for(
+                &crate::config::default_registry_identity(),
+                "registry.parent",
+                "1.0.0",
+            );
             std::fs::create_dir_all(&package).unwrap();
             std::fs::write(
                 package.join("hew.toml"),
@@ -2673,14 +2625,9 @@ mod tests {
             ]),
         );
 
-        let error = resolve_all_from_root_with_sources(
-            &manifest,
-            Path::new("."),
-            &registry,
-            &sources,
-            false,
-        )
-        .unwrap_err();
+        let error =
+            resolve_all_from_root_with_sources(&manifest, Path::new("."), &registry, &sources)
+                .unwrap_err();
         assert!(matches!(
             error,
             ResolveError::ConflictingSources {
@@ -2825,9 +2772,8 @@ mod tests {
             None,
             BTreeMap::from([("internal".to_string(), internal.clone())]),
         );
-        let err =
-            resolve_all_from_root_with_sources(&manifest, Path::new("."), &reg, &sources, true)
-                .unwrap_err();
+        let err = resolve_all_from_root_with_sources(&manifest, Path::new("."), &reg, &sources)
+            .unwrap_err();
         let ResolveError::UnresolvableDeps { failures } = err else {
             panic!("expected unresolved dependency");
         };

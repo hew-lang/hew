@@ -68,10 +68,52 @@ def test_public_hygiene_leaks_fail() -> None:
         assert errs, f"expected hygiene failure for: {msg!r}"
 
 
+def test_multi_scope_header_passes() -> None:
+    msg = "refactor(mir,compile): centralize pointer width\n\nOne owner now.\n"
+    assert mod.validate_message(msg) == [], mod.validate_message(msg)
+
+
+def test_pr_title_checks_header_and_hygiene_only() -> None:
+    # A title has no body, so feat/fix/refactor titles must not need one.
+    assert mod.validate_title("feat(parser): add machine entry blocks") == []
+    assert mod.validate_title("fix: resolve fuzz findings (#4101)") == []
+    assert mod.validate_title("Fix the parser")
+    assert mod.validate_title("fix(parser): fixed the parser")
+    assert mod.validate_title("fix(parser): ask Claude to fix the parser")
+    assert mod.validate_title("   ")
+
+
+def test_pr_commits_json_reports_each_bad_commit() -> None:
+    import json
+    import tempfile
+
+    commits = [
+        {"sha": "a" * 40, "commit": {"message": "docs(spec): fix a typo\n"}},
+        {
+            "sha": "b" * 40,
+            "commit": {
+                "message": "fix(cli): stop a crash\n\nWhy.\n\n"
+                "Co-Authored-By: Claude <noreply@anthropic.com>\n"
+            },
+        },
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "commits.json"
+        path.write_text(json.dumps(commits), encoding="utf-8")
+        errors = mod.validate_pr_commits(path)
+        assert errors and all(e.startswith("bbbbbbbbbb: ") for e in errors), errors
+        assert mod.main(["--pr-commits", str(path)]) == 1
+        path.write_text(json.dumps(commits[:1]), encoding="utf-8")
+        assert mod.main(["--pr-commits", str(path)]) == 0
+
+
 def main() -> None:
     test_valid_messages_pass()
     test_invalid_headers_fail()
     test_public_hygiene_leaks_fail()
+    test_multi_scope_header_passes()
+    test_pr_title_checks_header_and_hygiene_only()
+    test_pr_commits_json_reports_each_bad_commit()
     print("commit message lint counterfactual tests: PASS")
 
 

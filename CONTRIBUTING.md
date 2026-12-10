@@ -82,12 +82,18 @@ Cargo is authoritative for compiling individual Rust crates. The Makefile is
 authoritative for complete Hew artifacts and verification gates; use its
 targets instead of reconstructing package/profile combinations by hand.
 `xtask` is intentionally limited to automation that consumes Hew's Rust APIs
-directly and does not define a competing build graph. See the
-[Makefile](Makefile) header for available targets. `scripts/` contains helpers
-for build, test and release workflows; `tools/` holds the pinned structural-lint
+directly and does not define a competing build graph. Run `make help` for the
+available targets; each documented target carries a `## Section: purpose`
+annotation on its rule line, and an annotation without a known section fails
+`make help`.
+
+`scripts/` holds the helpers that Make targets, CI workflows and the release
+process call, with their self-tests in `scripts/tests/` and shared shell and
+Python code in `scripts/lib/`. `tools/` holds the pinned structural-lint
 configuration and downstream syntax synchronization utilities. Prefer a
 Makefile target for a public workflow and keep its implementation in a helper
-only when it needs more than a simple command.
+only when it needs more than a simple command. Delete a helper once no target,
+workflow or documented developer workflow calls it.
 
 ## Testing
 
@@ -134,7 +140,7 @@ does not leave references to cached split-DWARF files. Ordinary development
 builds retain their smaller line-table-only profile. Narrow the selection with
 `DEBUGGER_TEST_ARGS='-E test(debugger_names_suspended_actor_handler_frame_at_runtime_boundary)'`.
 
-`make preflight` runs the lint graph and the same Make-owned test groups as Linux CI; it is the standard manual gate before opening a PR. `make ci-preflight` remains a compatibility alias.
+`make preflight` runs the lint graph and the same Make-owned test groups as Linux CI; it is the standard manual gate before opening a PR.
 
 ### E2E test workflow
 

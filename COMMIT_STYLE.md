@@ -5,7 +5,10 @@ The goal is a history that scans cleanly, reads consistently, and explains
 behavioural intent before implementation detail.
 `scripts/check-commit-msg.py` enforces the header grammar, 72-character limit,
 imperative lead verb, and public-history hygiene rules (no personal paths,
-`.claude/` references, or AI attribution).
+`.claude/` references, or AI attribution). CI runs it on every pull request,
+over each commit and over the title, because a squash merge keeps every commit
+message and uses the title as its header. Check a branch locally with
+`python3 scripts/check-commit-msg.py --range origin/main..HEAD`.
 
 ## Required Header Shape
 

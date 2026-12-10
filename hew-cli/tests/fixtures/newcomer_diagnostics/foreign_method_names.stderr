@@ -1,0 +1,16 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_method_names.hew:3:5: error: no method `add` on Vec
+ 3 |     v.add(1);
+   |     ^^^^^^^^
+  = help: did you mean `push`?
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_method_names.hew:4:13: error: no method `size` on Vec
+ 4 |     println(v.size());
+   |             ^^^^^^^^
+  = help: did you mean `len`?
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_method_names.hew:5:13: error: no method `lenn` on Vec
+ 5 |     println(v.lenn());
+   |             ^^^^^^^^
+  = help: did you mean `len`?
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_method_names.hew:2:5: warning: variable `v` is declared mutable but never reassigned
+ 2 |     var v: Vec<i64> = Vec.new();
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: use `let` instead of `var`

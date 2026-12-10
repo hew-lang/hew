@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/missing_match_arm.hew:3:5: error: non-exhaustive match: missing Blue
+ 3 |     match c {
+   |     ^^^^^^^^^
+  = help: add the arm `.Blue => ...`

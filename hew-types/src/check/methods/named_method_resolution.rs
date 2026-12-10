@@ -838,13 +838,26 @@ impl Checker {
         }
     }
 
-    pub(super) fn similar_methods(&self, receiver_ty: &Ty, method_name: &str) -> Vec<String> {
-        crate::error::find_similar(
-            method_name,
-            collect_method_sigs_for_receiver(&self.defs, &self.type_defs, self.sigs(), receiver_ty)
-                .iter()
-                .map(|(name, _)| name.as_str()),
-        )
+    pub(in crate::check) fn similar_methods(
+        &self,
+        receiver_ty: &Ty,
+        method_name: &str,
+    ) -> Vec<String> {
+        let methods =
+            collect_method_sigs_for_receiver(&self.defs, &self.type_defs, self.sigs(), receiver_ty);
+        let names = || methods.iter().map(|(name, _)| name.as_str());
+        let similar = crate::error::find_similar(method_name, names());
+        if !similar.is_empty() {
+            return similar;
+        }
+        let Some(alias) = foreign_method_alias(method_name) else {
+            return Vec::new();
+        };
+        names()
+            .any(|name| name == alias)
+            .then(|| alias.to_string())
+            .into_iter()
+            .collect()
     }
 
     /// Type-check a method call on `Duplex<S, R>`.
@@ -987,4 +1000,22 @@ impl Checker {
             other => TyPattern::Primitive(other.user_facing().to_string()),
         }
     }
+}
+
+/// The Hew name of a method other languages spell differently, such as
+/// `len` for `length`.
+pub(in crate::check) fn foreign_method_alias(method: &str) -> Option<&'static str> {
+    Some(match method {
+        "length" | "size" | "count" => "len",
+        "toUpperCase" | "upper" | "uppercase" | "to_uppercase" => "to_upper",
+        "toLowerCase" | "lower" | "lowercase" | "to_lowercase" => "to_lower",
+        "strip" => "trim",
+        "add" | "push_back" => "push",
+        "includes" | "has" => "contains",
+        "isEmpty" => "is_empty",
+        "startsWith" => "starts_with",
+        "endsWith" => "ends_with",
+        "indexOf" => "find",
+        _ => return None,
+    })
 }

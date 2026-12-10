@@ -1,0 +1,5 @@
+fn main() {
+    let a = true;
+    let b = false;
+    if a and b { println("both"); }
+}

@@ -777,6 +777,11 @@ is_separately_gated_or_reject_fixture() {
         # main_entry_exit.rs asserts the entry-bound diagnostic on this source.
         return 0
         ;;
+    hew-cli/tests/fixtures/newcomer_diagnostics/*)
+        # newcomer_diagnostics_e2e.rs snapshots the diagnostics each of these
+        # deliberately wrong programs reports.
+        return 0
+        ;;
     hew-compile/tests/fixtures/determinism_*.hew)
         # diagnostic_determinism.rs checks that these deliberately diagnosed
         # sources report identically on every check.

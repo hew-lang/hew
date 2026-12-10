@@ -1,0 +1,8 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/null_value.hew:2:26: error: undefined variable `null`
+ 2 |     let x: Option<i64> = null;
+   |                          ^^^^
+  = help: Hew has no null value; an absent value is `Option`'s `.None`, as in `let x: Option<i64> = .None;`
+hew-cli/tests/fixtures/newcomer_diagnostics/null_value.hew:3:13: error: undefined variable `nil`
+ 3 |     let y = nil;
+   |             ^^^
+  = help: Hew has no null value; an absent value is `Option`'s `.None`, as in `let x: Option<i64> = .None;`

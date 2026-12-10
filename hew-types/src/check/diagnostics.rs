@@ -300,6 +300,11 @@ impl Checker {
         // before the `&mut self` emit calls. Default level is `Warn`, so the
         // warning still appears exactly as before unless reconfigured.
         for (def_span, fn_name, stored_module, is_pub) in findings {
+            // A misspelled call already suggested this function; it is the
+            // call the programmer meant, not dead code.
+            if self.suggested_by_error(&fn_name, &TypeErrorKind::UndefinedFunction) {
+                continue;
+            }
             // An unreferenced `pub fn` is dead only from THIS compilation
             // unit's point of view — it is public API another crate/module
             // may call. `_`-prefixing it would rename the public surface
@@ -472,8 +477,10 @@ impl Checker {
             TypeErrorKind::ArityMismatch,
             span,
             format!(
-                "{context} takes {expected} argument(s) but {} were supplied",
-                args.len()
+                "{context} takes {} but {} {} supplied",
+                crate::error::count_of(expected, "argument"),
+                args.len(),
+                crate::error::was_were(args.len())
             ),
         );
         false
@@ -514,13 +521,18 @@ impl Checker {
         span: &Span,
         fix_span: Option<&Span>,
         message: String,
-        mut suggestions: Vec<String>,
+        suggestions: Vec<String>,
         help: Vec<String>,
     ) {
+        // A spelling is a name or path; anything with a space is already a
+        // sentence of help and is shown as written.
+        let (spellings, prose): (Vec<String>, Vec<String>) = suggestions
+            .into_iter()
+            .partition(|suggestion| !suggestion.chars().any(char::is_whitespace));
         let fixes = fix_span
             .into_iter()
             .flat_map(|span| {
-                suggestions.iter().map(move |name| {
+                spellings.iter().map(move |name| {
                     hew_parser::diagnostic::DiagnosticFix::replace(
                         format!("Replace with `{name}`"),
                         span.clone(),
@@ -530,6 +542,8 @@ impl Checker {
                 })
             })
             .collect();
+        let mut suggestions = spellings;
+        suggestions.extend(prose);
         suggestions.extend(help);
         self.errors.push(TypeError {
             fixes,
@@ -642,6 +656,18 @@ impl Checker {
         }
     }
 
+    /// Whether an error of `kind` offered `name` as the spelling the
+    /// programmer meant.
+    fn suggested_by_error(&self, name: &str, kind: &TypeErrorKind) -> bool {
+        self.errors.iter().any(|error| {
+            error.kind == *kind
+                && error
+                    .suggestions
+                    .iter()
+                    .any(|suggestion| suggestion == name)
+        })
+    }
+
     /// Pop the current scope and emit warnings for unused/unmutated bindings.
     pub(super) fn emit_scope_warnings(&mut self) {
         use crate::env::ScopeWarningKind;
@@ -665,6 +691,15 @@ impl Checker {
                     // MustConsume error. Nagging "prefix with `_`" here is a
                     // false positive, so suppress the unused-binding lint for it.
                     if self.is_raii_handle_ty(&w.ty) {
+                        continue;
+                    }
+                    // A misspelled use already suggested this binding.
+                    if self.suggested_by_error(&w.name, &TypeErrorKind::UndefinedVariable) {
+                        continue;
+                    }
+                    // A binding whose type could not be decided already has
+                    // an error at its initializer; that error is the one to fix.
+                    if self.subst.resolve(&w.ty).contains_error() {
                         continue;
                     }
                     self.warnings.push(TypeError {
@@ -888,8 +923,16 @@ impl Checker {
             }
             error.fixes.push(fix);
         }
-        for witness in missing {
-            error = error.with_suggestion(witness.display.clone());
+        let arms: Vec<String> = missing
+            .iter()
+            .map(|witness| format!("`{} => ...`", witness.pattern))
+            .collect();
+        if let Some(help) = match arms.as_slice() {
+            [] => None,
+            [only] => Some(format!("add the arm {only}")),
+            [rest @ .., last] => Some(format!("add the arms {} and {last}", rest.join(", "))),
+        } {
+            error = error.with_suggestion(help);
         }
         self.errors.push(error);
     }

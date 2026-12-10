@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/module_not_imported.hew:2:13: error: undefined variable `math`
+ 2 |     let x = math.sqrt(4.0);
+   |             ^^^^
+  = help: `math` is a standard-library module; import it with `import std.math;`

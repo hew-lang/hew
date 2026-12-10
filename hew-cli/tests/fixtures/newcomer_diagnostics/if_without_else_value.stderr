@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/if_without_else_value.hew:2:5: error: type mismatch: expected `i64`, found `()`
+ 2 |     if x < 0 { -1 }
+   |     ^^^^^^^^^^^^^^^
+  = help: an `if` without `else` produces `()` when its condition is false; add an `else` branch, or end the function with a value or `return`

@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/misspelled_variable.hew:3:13: error: undefined variable `coutn`
+ 3 |     println(coutn);
+   |             ^^^^^
+  = help: did you mean `count`?

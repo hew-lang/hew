@@ -85,6 +85,14 @@ pub(in crate::check) enum CollectionKind {
 }
 
 impl CollectionKind {
+    /// Methods this collection implements without a source declaration.
+    fn builtin_method_names(self) -> &'static [&'static str] {
+        match self {
+            CollectionKind::HashMap => &["len", "insert", "contains_key", "is_empty", "get"],
+            CollectionKind::HashSet => &["len", "insert", "contains", "is_empty"],
+        }
+    }
+
     /// User-facing collection name used in arity contexts and `UndefinedMethod`
     /// diagnostics (e.g. `` `HashMap::insert` ``, `no method `x` on Vec`).
     fn name(self) -> &'static str {

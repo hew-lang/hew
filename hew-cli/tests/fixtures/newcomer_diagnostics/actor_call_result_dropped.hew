@@ -1,0 +1,7 @@
+actor Logger {
+    receive fn log(n: i64) { println(n); }
+}
+fn main() {
+    let l = spawn Logger;
+    l.log(1);
+}

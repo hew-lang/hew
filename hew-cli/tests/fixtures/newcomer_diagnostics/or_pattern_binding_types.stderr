@@ -1,0 +1,13 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/or_pattern_binding_types.hew:4:9: error: or-pattern branches must give each name the same type and mutability
+ 4 |         .A(x) | .B(x) => 1,
+   |         ^^^^^^^^^^^^^
+hew-cli/tests/fixtures/newcomer_diagnostics/or_pattern_binding_types.hew:4:9: note: left branch binds `x` as `i64`
+ 4 |         .A(x) | .B(x) => 1,
+   |         ^^^^^
+hew-cli/tests/fixtures/newcomer_diagnostics/or_pattern_binding_types.hew:4:17: note: right branch binds `x` as `string`
+ 4 |         .A(x) | .B(x) => 1,
+   |                 ^^^^^
+hew-cli/tests/fixtures/newcomer_diagnostics/or_pattern_binding_types.hew:2:1: warning: function `f` is never called
+ 2 | fn f(e: E) -> i64 {
+   | ^^^^^^^^^^^^^^^^^^^
+  = help: if this is intentional, prefix with underscore: `_f`

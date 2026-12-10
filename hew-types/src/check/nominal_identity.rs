@@ -1038,10 +1038,14 @@ impl Checker {
             return;
         }
         if exporters.is_empty() {
-            self.report_error(
+            let help = foreign_type_name_hint(name).map(str::to_string);
+            self.report_error_with_spelling_suggestions(
                 super::TypeErrorKind::UndefinedType,
                 span,
+                None,
                 format!("unknown type `{name}`"),
+                Vec::new(),
+                help.into_iter().collect(),
             );
             return;
         }
@@ -1192,4 +1196,22 @@ pub(super) fn value_path(
 
     let mut path = Vec::new();
     segments(expr, span, &mut path).then_some(path)
+}
+
+/// The Hew spelling of a type name carried over from another language.
+fn foreign_type_name_hint(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "String" | "Str" | "str" => "Hew's string type is `string`",
+        "Bool" | "Boolean" | "boolean" => "Hew's boolean type is `bool`",
+        "Char" | "Character" => "Hew's character type is `char`",
+        "Float" | "float" | "Double" | "double" | "Number" | "number" => {
+            "use `f64` for floating-point numbers, or `f32` for single precision"
+        }
+        "Integer" | "integer" | "Long" | "long" => "use `i64` for 64-bit integers",
+        "void" | "Void" => "a function that returns nothing omits `->`; the unit type is `()`",
+        "List" | "Array" | "ArrayList" | "Slice" => "Hew's growable list is `Vec<T>`",
+        "Map" | "Dict" | "Dictionary" => "Hew's hash map is `HashMap<K, V>`",
+        "Set" => "Hew's hash set is `HashSet<T>`",
+        _ => return None,
+    })
 }

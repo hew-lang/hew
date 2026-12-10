@@ -1,0 +1,4 @@
+fn sign(x: i64) -> i64 {
+    if x < 0 { -1 }
+}
+fn main() { println(sign(1)); }

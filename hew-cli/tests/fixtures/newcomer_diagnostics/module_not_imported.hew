@@ -1,0 +1,4 @@
+fn main() {
+    let x = math.sqrt(4.0);
+    println(x);
+}

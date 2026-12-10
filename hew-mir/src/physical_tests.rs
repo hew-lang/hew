@@ -105,7 +105,11 @@ fn supervisor_construction_requires_the_resumable_callable_abi() {
 #[test]
 fn cloned_sink_requires_its_exact_owner_descriptor() {
     let mut semantic =
-        lower_source("fn main(sink: Sink<i64>) { let _ = sink.try_send(1); let sibling = sink.clone(); sibling.close(); }");
+        lower_source_with_demand(
+            "fn probe(sink: Sink<i64>) { let _ = sink.try_send(1); let sibling = sink.clone(); sibling.close(); }",
+            hew_sir::SirLoweringDemand::EveryCallable,
+            "probe",
+        );
     semantic.entry_callable = None;
     semantic.entry_exit_plan = None;
     let physical = lower_physical_module(&semantic, target_for_inventory(&semantic))
@@ -391,6 +395,16 @@ fn repo_root() -> std::path::PathBuf {
 }
 
 pub(super) fn lower_source(source: &str) -> SemModule {
+    lower_source_with_demand(source, hew_sir::SirLoweringDemand::Entry, "main")
+}
+
+/// Lower every callable in `source`, requiring `expected` to lower; for
+/// fixtures whose subject takes parameters no entry point can supply.
+fn lower_source_with_demand(
+    source: &str,
+    demand: hew_sir::SirLoweringDemand,
+    expected: &str,
+) -> SemModule {
     let parsed = hew_parser::parse(source);
     assert!(
         parsed.errors.is_empty(),
@@ -406,12 +420,12 @@ pub(super) fn lower_source(source: &str) -> SemModule {
         "HIR errors: {:#?}",
         hir.diagnostics
     );
-    let lowered = hew_sir::lower_module(&hir.module, &facts);
+    let lowered = hew_sir::lower_module_with_demand(&hir.module, &facts, demand);
     assert!(
         lowered.statuses.iter().any(|status| {
-            status.name == "main" && matches!(status.status, hew_sir::SirLoweringStatus::Lowered)
+            status.name == expected && matches!(status.status, hew_sir::SirLoweringStatus::Lowered)
         }),
-        "source main did not lower: {:#?}",
+        "source {expected} did not lower: {:#?}",
         lowered.statuses
     );
     assert!(

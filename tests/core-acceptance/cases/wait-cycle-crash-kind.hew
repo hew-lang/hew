@@ -1,23 +1,28 @@
 // The turn whose wait closes a cycle of actor waits crashes with
 // CrashKind.WaitCycle and the trap ActorWaitCycle, as the caller that waited
 // on it reads them.
-import std.failure;
+//
+// Callee's ask usually closes the cycle, and Caller reads Callee's crash. On
+// several workers Callee can pend before Caller's ask does; then Caller's ask
+// closes it and main reads Caller's crash. Either reader prints the same line.
+
+fn describe(info: CrashInfo) -> string {
+    let kind = match info.kind {
+        CrashKind.WaitCycle => "WaitCycle",
+        _ => "another crash kind",
+    };
+    let trap = match info.trap {
+        .Some(TrapKind.ActorWaitCycle) => "ActorWaitCycle",
+        _ => "another trap",
+    };
+    f"{kind}, {trap}"
+}
 
 actor Caller {
     receive fn go(callee: Callee) -> string {
         match callee.back(self) {
             .Ok(_) => "answered",
-            .Err(.Trapped(info)) => {
-                let kind = match info.kind {
-                    CrashKind.WaitCycle => "WaitCycle",
-                    _ => "another crash kind",
-                };
-                let trap = match info.trap {
-                    .Some(TrapKind.ActorWaitCycle) => "ActorWaitCycle",
-                    _ => "another trap",
-                };
-                f"{kind}, {trap}"
-            },
+            .Err(.Trapped(info)) => describe(info),
             .Err(_) => "another failure",
         }
     }
@@ -27,12 +32,20 @@ actor Caller {
 
 actor Callee {
     receive fn back(caller: Caller) {
-        caller.ping().expect("ping");
+        // Fails only when Caller's ask closed the cycle and Caller is gone.
+        match caller.ping() {
+            .Ok(_) => {}
+            .Err(_) => {}
+        }
     }
 }
 
 fn main() {
     let caller = spawn Caller;
     let callee = spawn Callee;
-    println(caller.go(callee).expect("go"));
+    match caller.go(callee) {
+        .Ok(line) => println(line),
+        .Err(.Trapped(info)) => println(describe(info)),
+        .Err(_) => println("another failure"),
+    }
 }

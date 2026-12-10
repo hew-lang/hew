@@ -1,0 +1,57 @@
+// A call inherits the deadline of its enclosing `scope within`. When that
+// deadline passes, the scope is cancelled and its handler sees `.Deadline`,
+// even when the call's own copy of the deadline expires first: the body never
+// resumes with the call's `TimedOut`. Each round is a fresh race between the
+// two, so many short rounds exercise both orders.
+import std.stream;
+
+actor Gate {
+    mailbox 1;
+
+    receive fn hold(started: Sink<i64>) {
+        started.send(1).expect("started");
+        sleep(1h);
+    }
+
+    receive fn take(id: i64) -> i64 {
+        id
+    }
+
+    receive fn keep(id: i64) {}
+}
+
+fn main() {
+    let gate = spawn Gate;
+    let (output, input): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    mailbox(gate).hold(output).expect("hold");
+    input.recv().expect("started");
+    // The mailbox stays full, so no later request is admitted.
+    mailbox(gate).keep(0).expect("queued");
+    var asks = 0;
+    var sends = 0;
+    for round in 0..1000 {
+        scope within 100us {
+            let _ = gate.take(round).expect("an admitted ask");
+        } handle failure {
+            match failure {
+                .Deadline { message } => {
+                    asks += 1;
+                }
+                .Fault { message } => panic(message),
+            }
+        };
+        scope within 100us {
+            mailbox(gate, on_full: .Wait).keep(round).expect("an admitted send");
+        } handle failure {
+            match failure {
+                .Deadline { message } => {
+                    sends += 1;
+                }
+                .Fault { message } => panic(message),
+            }
+        };
+    }
+    println(f"asks {asks}, sends {sends}");
+    terminate(gate);
+    stopped(gate);
+}

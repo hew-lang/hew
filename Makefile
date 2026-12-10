@@ -1564,7 +1564,7 @@ test-package-install: hew-native ## Test: prove installed packages import and ex
 .PHONY: test-native-prebuilt-sqlite
 test-native-prebuilt-sqlite: hew-native ## Test: install signed SQLite without Cargo
 	@test -n "$(HEW_ECOSYSTEM_SOURCE)" || { echo "set HEW_ECOSYSTEM_SOURCE to the ecosystem checkout"; exit 2; }
-	HEW_BIN="$(DEBUG_DIR)/hew" HEW_ECOSYSTEM_SOURCE="$(HEW_ECOSYSTEM_SOURCE)" cargo test -p hew-pkg --test test_registry_wire_install native_prebuilt_sqlite_without_cargo -- --ignored --nocapture
+	HEW_BIN="$(abspath $(DEBUG_DIR)/hew)" HEW_ECOSYSTEM_SOURCE="$(abspath $(HEW_ECOSYSTEM_SOURCE))" cargo test -p hew-pkg --test test_registry_wire_install native_prebuilt_sqlite_without_cargo -- --ignored --nocapture
 
 .PHONY: test-trim-paths
 test-trim-paths: hew-native ## Test: compare package paths and objects across checkout roots

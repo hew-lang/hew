@@ -38,7 +38,7 @@ use std::thread::{self, JoinHandle};
 use crate::cluster::HewCluster;
 use crate::lifetime::poison_safe::PoisonSafe;
 use crate::node_identity::NodeId;
-use crate::peer_binding::{LiveClaim, PeerAuthSnapshot, PeerCredential, Posture};
+use crate::peer_binding::{LiveClaim, PeerAuthSnapshot, PeerCredential};
 use crate::routing::HewRoutingTable;
 use crate::transport::HewTransport;
 use crate::util::{CondvarExt, MutexExt};
@@ -212,14 +212,9 @@ struct ConnectionActor {
     peer_session_incarnation: u32,
     /// Remote capability bitfield from handshake.
     peer_feature_flags: u32,
-    /// Per-connection admission posture (issue #2652). `Strict` connections
-    /// carry authenticated identity + control-plane authority; `Unverified`
-    /// connections are delivery-only (no cluster/gossip/ask authority). Defaults
-    /// to `Strict` (fail-closed) until admission classifies the endpoint.
-    posture: Posture,
     /// The authenticated credential this connection presented (issue #2652).
-    /// `Some` only for a `Strict` admission bound to the claimed `NodeId`;
-    /// `None` under `Unverified` posture. Used as part of the exact-owner key
+    /// `Some` once admission binds it to the claimed `NodeId`; `None` before
+    /// then. Used as part of the exact-owner key
     /// `(credential, conn_id, publication_token)` for claim publish/retire.
     credential: Option<PeerCredential>,
     /// Current connection state.
@@ -658,7 +653,6 @@ impl ConnectionActor {
             peer_identity: None,
             peer_session_incarnation: 0,
             peer_feature_flags: 0,
-            posture: Posture::Strict,
             credential: None,
             state: AtomicI32::new(CONN_STATE_CONNECTING),
             last_activity_ms: Arc::new(AtomicU64::new(0)),

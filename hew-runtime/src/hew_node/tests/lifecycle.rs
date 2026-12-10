@@ -456,8 +456,8 @@ fn node_start_adopts_snapshot_route_slot_when_created_with_zero() {
     }
 }
 
-/// Defence-in-depth: a self-inconsistent snapshot (unverified opt-out WITH
-/// bindings) fails the node's own start before listen.
+/// Defence-in-depth: a self-inconsistent snapshot (a peer bound to the local
+/// route slot) fails the node's own start before listen.
 #[test]
 fn node_start_rejects_malformed_snapshot() {
     use crate::peer_binding::{PeerAuthConfig, PeerCredential};
@@ -468,9 +468,8 @@ fn node_start_rejects_malformed_snapshot() {
     assert!(!node.as_ptr().is_null());
     let mut config = PeerAuthConfig::default();
     config.local_route_slot = std::num::NonZeroU16::new(7);
-    config.unverified_optout = true;
     config
-        .pin_peer(42, PeerCredential::NoiseKey([0x11; 32]))
+        .pin_peer(7, PeerCredential::NoiseKey([0x11; 32]))
         .expect("distinct peer pin");
     let snapshot = config.snapshot();
     // SAFETY: node STOPPED.

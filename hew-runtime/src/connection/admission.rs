@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::thread;
 
 use crate::node_identity::NodeId;
-use crate::peer_binding::{ClaimState, ConnectionOrigin, LiveClaim, Posture};
+use crate::peer_binding::{ClaimState, ConnectionOrigin, LiveClaim};
 use crate::routing::hew_routing_remove_route_if_conn;
 use crate::set_last_error;
 use crate::transport::with_connection_attempt_deadline;
@@ -419,42 +419,15 @@ pub(super) unsafe fn add_connection_on_transport(
         return None;
     }
 
-    // ── Per-connection posture (issue #2652, D1/D2/BLOCK-7) ───────────────
-    // Classify the endpoint and derive posture from this manager's per-node
-    // snapshot (never a process-global authority). A `Strict` connection must
-    // resolve an authenticated credential bound to the claimed NodeId; an
-    // `Unverified` connection (demonstrated-loopback dev, or the explicit
-    // opt-out) is delivery-only. Credential-free posture rejects fire here,
-    // before the credential is resolved:
-    // an unconfigured node (no peer bindings or stable credential) has no way
-    // to authenticate the peer, so the strict connection is rejected rather
-    // than silently admitted. A transport with no channel was refused above.
-    // SAFETY: transport_ptr is valid while the manager is alive; conn_id is the
-    // live handle being admitted.
-    let remote_ip_class =
-        unsafe { crate::transport::hew_transport_conn_remote_ip_class(transport_ptr, conn_id) };
-    let posture = mgr.auth.posture_for(remote_ip_class);
-    if posture != Posture::Strict {
-        // v2 identity-bearing traffic is never admitted through the diagnostic
-        // unverified posture.
+    // A node without an installed cluster enrolment has no authority to
+    // authenticate a peer under, so it admits none.
+    if mgr.auth.admission().is_none() && !(cfg!(test) && mgr.auth.has_bindings()) {
         // SAFETY: transport_ptr and conn_id are valid per caller contract.
         unsafe { close_transport_conn(transport_ptr, conn_id) };
         set_last_error(format!(
-            "hew_connmgr_add: v2 identity traffic requires authenticated strict posture (conn {conn_id})"
+            "hew_connmgr_add: admission requires an installed cluster enrolment (conn {conn_id})"
         ));
         return None;
-    }
-    if posture == Posture::Strict {
-        let unconfigured =
-            mgr.auth.admission().is_none() && !(cfg!(test) && mgr.auth.has_bindings());
-        if unconfigured {
-            // SAFETY: transport_ptr and conn_id are valid per caller contract.
-            unsafe { close_transport_conn(transport_ptr, conn_id) };
-            set_last_error(format!(
-                "hew_connmgr_add: strict connection requires an installed cluster enrolment (conn {conn_id})"
-            ));
-            return None;
-        }
     }
 
     // Establish the channel and recover the authenticated peer credential
@@ -637,7 +610,6 @@ pub(super) unsafe fn add_connection_on_transport(
     actor.peer_identity = Some(peer_hs.node_id);
     actor.peer_session_incarnation = peer_hs.session_incarnation;
     actor.peer_feature_flags = peer_hs.feature_flags;
-    actor.posture = posture;
     actor.credential = Some(peer_credential);
     actor.state.store(CONN_STATE_ACTIVE, Ordering::Release);
 

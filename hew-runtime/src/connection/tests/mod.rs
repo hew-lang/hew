@@ -329,7 +329,6 @@ fn install_strict_conn(mgr: &HewConnMgr, node_id: u16, conn_id: c_int, token: u6
     strict.peer_identity = Some(test_node_identity(node_id));
     strict.peer_session_incarnation = 1;
     strict.publication_token = token;
-    strict.posture = crate::peer_binding::Posture::Strict;
     strict.state.store(CONN_STATE_ACTIVE, Ordering::Release);
     mgr.connections.access(|conns| conns.push(strict));
 }

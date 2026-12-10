@@ -7,7 +7,7 @@ use std::sync::Arc;
 use crate::blocking_pool::PoolUnavailable;
 use crate::internal::types::AskError;
 use crate::node_identity::{Location, NodeId};
-use crate::peer_binding::{ClaimState, LiveClaim, Posture};
+use crate::peer_binding::{ClaimState, LiveClaim};
 use crate::set_last_error;
 use crate::transport::HEW_CONN_INVALID;
 use crate::util::MutexExt;
@@ -204,7 +204,6 @@ fn claim_send_admitted(
         let connection = connections.iter().find(|connection| {
             connection.conn_id == conn_id
                 && connection.state.load(Ordering::Acquire) == CONN_STATE_ACTIVE
-                && connection.posture == Posture::Strict
                 && connection.peer_node_id != 0
                 && connection.peer_session_incarnation != 0
                 && expected_publication.is_none_or(|token| token == connection.publication_token)

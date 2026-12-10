@@ -889,36 +889,6 @@ pub(crate) unsafe fn hew_transport_conn_remote_addr(
     None
 }
 
-/// Classify a connection's remote endpoint for per-connection posture
-/// selection (issue #2652). A connection whose address is unavailable is
-/// [`RemoteIpClass::Unknown`](crate::peer_binding::RemoteIpClass::Unknown),
-/// which the admission path treats as strict, fail-closed.
-///
-/// # Safety
-///
-/// `transport` must be null or a valid pointer for the duration of this call.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) unsafe fn hew_transport_conn_remote_ip_class(
-    transport: *mut HewTransport,
-    conn_id: c_int,
-) -> crate::peer_binding::RemoteIpClass {
-    // SAFETY: forwarded caller contract.
-    unsafe { hew_transport_conn_remote_addr(transport, conn_id) }.map_or(
-        crate::peer_binding::RemoteIpClass::Unknown,
-        classify_remote_socket_addr,
-    )
-}
-
-/// Classify a resolved socket address as loopback vs routable.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn classify_remote_socket_addr(addr: SocketAddr) -> crate::peer_binding::RemoteIpClass {
-    if addr.ip().is_loopback() {
-        crate::peer_binding::RemoteIpClass::Loopback
-    } else {
-        crate::peer_binding::RemoteIpClass::NonLoopback
-    }
-}
-
 /// Create a new TCP transport.
 ///
 /// # Safety
@@ -1795,39 +1765,12 @@ mod tests {
     }
 
     #[test]
-    fn remote_ip_class_classifies_loopback_and_routable() {
-        use crate::peer_binding::RemoteIpClass;
-        let loopback_v4: SocketAddr = "127.0.0.1:9".parse().unwrap();
-        let loopback_v6: SocketAddr = "[::1]:9".parse().unwrap();
-        let routable_v4: SocketAddr = "203.0.113.7:9".parse().unwrap();
-        let routable_v6: SocketAddr = "[2001:db8::1]:9".parse().unwrap();
-        assert_eq!(
-            classify_remote_socket_addr(loopback_v4),
-            RemoteIpClass::Loopback
-        );
-        assert_eq!(
-            classify_remote_socket_addr(loopback_v6),
-            RemoteIpClass::Loopback
-        );
-        assert_eq!(
-            classify_remote_socket_addr(routable_v4),
-            RemoteIpClass::NonLoopback
-        );
-        assert_eq!(
-            classify_remote_socket_addr(routable_v6),
-            RemoteIpClass::NonLoopback
-        );
-    }
-
-    #[test]
-    fn remote_ip_class_unknown_for_null_and_stub_transport() {
-        use crate::peer_binding::RemoteIpClass;
-        // Null transport ⇒ Unknown (strict, fail-closed).
+    fn remote_addr_is_none_for_null_and_stub_transport() {
         // SAFETY: the accessor is null-safe.
-        let null_class = unsafe { hew_transport_conn_remote_ip_class(std::ptr::null_mut(), 0) };
-        assert_eq!(null_class, RemoteIpClass::Unknown);
-        // A stub transport with a foreign ops table ⇒ Unknown (neither TCP nor
-        // quic-mesh ops identity matches).
+        let null_addr = unsafe { hew_transport_conn_remote_addr(std::ptr::null_mut(), 0) };
+        assert_eq!(null_addr, None);
+        // A stub transport with a foreign ops table has no address (neither
+        // TCP nor quic-mesh ops identity matches).
         let ops = Box::new(HewTransportOps {
             connect: None,
             listen: None,
@@ -1842,16 +1785,14 @@ mod tests {
             r#impl: std::ptr::null_mut(),
         };
         // SAFETY: transport is a valid stack value for the duration of the call.
-        let stub_class = unsafe { hew_transport_conn_remote_ip_class(&raw mut transport, 3) };
-        assert_eq!(stub_class, RemoteIpClass::Unknown);
+        let stub_addr = unsafe { hew_transport_conn_remote_addr(&raw mut transport, 3) };
+        assert_eq!(stub_addr, None);
         drop(ops);
     }
 
     #[test]
-    fn remote_ip_class_reads_tcp_peer_addr_as_loopback() {
-        use crate::peer_binding::RemoteIpClass;
-        // A real TCP transport with an accepted loopback connection classifies
-        // the endpoint as Loopback via the stored socket's peer_addr.
+    fn remote_addr_reads_the_tcp_peer_addr() {
+        // A real TCP transport reports an accepted connection's peer address.
         // SAFETY: constructors return owned transport pointers.
         let server = unsafe { hew_transport_tcp_new() };
         assert!(!server.is_null());
@@ -1867,9 +1808,9 @@ mod tests {
         // makes accept wait for the just-dialed client rather than racing it.
         let conn_id = unsafe { ((*(*server).ops).accept.unwrap())((*server).r#impl, 2000) };
         assert!(conn_id >= 0, "accept should yield a conn id");
-        // SAFETY: server + conn_id valid; classify the accepted endpoint.
-        let class = unsafe { hew_transport_conn_remote_ip_class(server, conn_id) };
-        assert_eq!(class, RemoteIpClass::Loopback);
+        // SAFETY: server + conn_id valid.
+        let addr = unsafe { hew_transport_conn_remote_addr(server, conn_id) };
+        assert_eq!(addr, Some(client.local_addr().expect("client address")));
         drop(client);
         // SAFETY: server was created by hew_transport_tcp_new; destroy it.
         unsafe { ((*(*server).ops).destroy.unwrap())((*server).r#impl) };

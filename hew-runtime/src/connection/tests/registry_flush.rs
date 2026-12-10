@@ -79,7 +79,6 @@ fn failed_gossip_flush_does_not_retry_a_faulted_stream() {
         let mut peer = test_mesh_actor(10);
         peer.peer_node_id = 2;
         peer.peer_feature_flags = HEW_FEATURE_SUPPORTS_GOSSIP;
-        peer.posture = crate::peer_binding::Posture::Strict;
         peer.state.store(CONN_STATE_ACTIVE, Ordering::Release);
         (&*mgr).connections.access(|conns| conns.push(peer));
         let token = test_publish_claim(&*mgr, 2, 10);
@@ -165,7 +164,6 @@ fn broadcast_parks_behind_pending_flush_preserving_order() {
         let mut peer = test_mesh_actor(10);
         peer.peer_node_id = 2;
         peer.peer_feature_flags = HEW_FEATURE_SUPPORTS_GOSSIP;
-        peer.posture = crate::peer_binding::Posture::Strict;
         peer.state.store(CONN_STATE_ACTIVE, Ordering::Release);
         (&*mgr).connections.access(|conns| conns.push(peer));
         let token = test_publish_claim(&*mgr, 2, 10);
@@ -277,7 +275,6 @@ fn registry_retry_uses_current_local_name() {
         let mut peer = test_mesh_actor(10);
         peer.peer_node_id = 2;
         peer.peer_feature_flags = HEW_FEATURE_SUPPORTS_GOSSIP;
-        peer.posture = Posture::Strict;
         peer.state.store(CONN_STATE_ACTIVE, Ordering::Release);
         (&*mgr).connections.access(|conns| conns.push(peer));
         let token = test_publish_claim(&*mgr, 2, 10);
@@ -374,7 +371,6 @@ fn retry_attempts_ceiling_drops_parked_frames() {
         let mut peer = test_actor(10);
         peer.peer_node_id = 2;
         peer.peer_feature_flags = HEW_FEATURE_SUPPORTS_GOSSIP;
-        peer.posture = crate::peer_binding::Posture::Strict;
         peer.state.store(CONN_STATE_ACTIVE, Ordering::Release);
         (&*mgr).connections.access(|conns| conns.push(peer));
         let token = test_publish_claim(&*mgr, 2, 10);
@@ -548,7 +544,6 @@ fn control_frame_before_install_applies_registry_event_after_real_publish() {
         actor.peer_node_id = 5;
         actor.publication_token = token;
         actor.peer_feature_flags = HEW_FEATURE_SUPPORTS_GOSSIP;
-        actor.posture = crate::peer_binding::Posture::Strict;
         actor.state.store(CONN_STATE_ACTIVE, Ordering::Release);
         let Ok(publication) = install_connection_actor(&*mgr, actor) else {
             panic!("install must succeed");

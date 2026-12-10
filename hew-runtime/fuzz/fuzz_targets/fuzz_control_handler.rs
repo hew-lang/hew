@@ -1,7 +1,7 @@
 //! Control frames delivered to a connected node's handler.
 //!
 //! The input is a sequence of `(peer, frame)` deliveries to an in-process node
-//! with two authenticated peers and one delivery-only peer. After every
+//! with two authenticated peers and one whose claim is not published. After every
 //! delivery the node must hold a bounded member table, no incarnation may move
 //! backwards within a session, and the frame may provoke only a bounded
 //! number of sends.

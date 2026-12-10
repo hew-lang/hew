@@ -143,32 +143,8 @@ impl std::fmt::Display for PeerBindingError {
 
 impl std::error::Error for PeerBindingError {}
 
-/// The posture a single connection is admitted under.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Posture {
-    /// Credential-bound admission is required; a missing/mismatched credential
-    /// is rejected fail-closed.
-    Strict,
-    /// Loopback-dev / explicit opt-out: delivery only, no authenticated
-    /// identity, no cluster/gossip/ask-routing authority.
-    Unverified,
-}
-
-/// Classification of a connection's remote endpoint, used to pick a posture
-/// per connection without a transport-vtable change.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RemoteIpClass {
-    /// The peer address is a loopback address (127.0.0.0/8, `::1`).
-    Loopback,
-    /// The peer address is a routable/non-loopback address.
-    NonLoopback,
-    /// The remote address could not be determined (stub or custom
-    /// transport) — treated as strict, fail-closed.
-    Unknown,
-}
-
 /// Structured authorization verdict — never a bare bool. Every non-`Authorized`
-/// / non-`Unverified` variant maps to a distinct diagnostic at the call site.
+/// variant maps to a distinct diagnostic at the call site.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PeerAuthz {
     /// Strict: the presented credential is bound to the selected route slot.
@@ -184,10 +160,8 @@ pub enum PeerAuthz {
     CredentialMismatch,
     /// Route slot zero is reserved for local dispatch.
     InvalidRouteSlot,
-    /// Strict posture, but no credential was presented.
+    /// No credential was presented.
     MissingCredential,
-    /// Loopback-dev / opt-out — delivery only; a `None` credential is legal.
-    Unverified,
 }
 
 /// Whether a `LiveClaim` is mid-admission (reserved) or established (published).
@@ -415,9 +389,6 @@ pub struct PeerAuthConfig {
     pub admission: Option<Arc<crate::cluster_admission::Admission>>,
     /// Receiver-local route slot advertised by this node.
     pub local_route_slot: Option<NonZeroU16>,
-    /// Low-level diagnostic-only unverified posture. The public start path does
-    /// not populate this from an environment bypass.
-    pub unverified_optout: bool,
     /// Pinned transport selection (pinned at the first transport-sensitive op).
     pub transport: Option<TransportSelection>,
     /// Exact receiver-local route-slot/credential bindings.
@@ -532,8 +503,7 @@ impl PeerAuthConfig {
 
     /// Validate the *public* config before listen/allocation (D109 pre-listen).
     ///
-    /// * strict-bound (`bindings` non-empty) requires a stable local credential;
-    /// * the unverified opt-out cannot coexist with configured bindings.
+    /// * strict-bound (`bindings` non-empty) requires a stable local credential.
     ///
     /// # Errors
     ///
@@ -565,13 +535,6 @@ impl PeerAuthConfig {
                         .into(),
                 );
             }
-        }
-        if self.unverified_optout && !self.bindings.is_empty() {
-            return Err(
-                "Node::start: unverified opt-out cannot be combined with configured peer \
-                 bindings (fail-closed)"
-                    .to_string(),
-            );
         }
         Ok(())
     }
@@ -624,7 +587,6 @@ impl PeerAuthConfig {
             inner: Arc::new(SnapshotInner {
                 admission: self.admission.clone(),
                 local_route_slot: self.local_route_slot,
-                unverified: self.unverified_optout,
                 transport: self.transport.unwrap_or(TransportSelection::Tcp),
                 bindings: self.bindings.clone(),
                 noise_identity: self.noise_identity.clone(),
@@ -652,7 +614,6 @@ pub struct PeerAuthSnapshot {
 struct SnapshotInner {
     admission: Option<Arc<crate::cluster_admission::Admission>>,
     local_route_slot: Option<NonZeroU16>,
-    unverified: bool,
     transport: TransportSelection,
     bindings: PeerBindings,
     noise_identity: Option<StableNoiseIdentity>,
@@ -689,7 +650,6 @@ impl PeerAuthSnapshot {
             inner: Arc::new(SnapshotInner {
                 admission: None,
                 local_route_slot: None,
-                unverified: false,
                 transport: TransportSelection::Tcp,
                 bindings: peer_bindings.into_iter().collect(),
                 noise_identity: None,
@@ -706,18 +666,13 @@ impl PeerAuthSnapshot {
 
     /// The low-level default posture: an *unconfigured* node.
     ///
-    /// No legacy wire slot, `unverified: false`, empty bindings/allowlist. This is
-    /// **not** a blanket `Unverified` pass — posture is decided per connection
-    /// (loopback ⇒ `Unverified` delivery-only; non-loopback / `Unknown` ⇒
-    /// strict-reject). An unconfigured node never authenticates or silently
-    /// accepts a non-loopback peer.
+    /// No enrolment, bindings or identity: such a node admits no peer.
     #[must_use]
     pub fn unconfigured() -> Self {
         Self {
             inner: Arc::new(SnapshotInner {
                 admission: None,
                 local_route_slot: None,
-                unverified: false,
                 transport: TransportSelection::Tcp,
                 bindings: PeerBindings::new(),
                 noise_identity: None,
@@ -736,12 +691,6 @@ impl PeerAuthSnapshot {
     #[must_use]
     pub fn local_route_slot(&self) -> Option<NonZeroU16> {
         self.inner.local_route_slot
-    }
-
-    /// Whether this snapshot is the explicit documented unverified opt-out.
-    #[must_use]
-    pub fn is_unverified_optout(&self) -> bool {
-        self.inner.unverified
     }
 
     /// The pinned transport selection.
@@ -849,8 +798,7 @@ impl PeerAuthSnapshot {
     /// `hew_node_start`, applies to low-level callers too).
     ///
     /// * strict (`bindings` non-empty) requires a local route slot;
-    /// * explicit opt-out (`unverified == true`) requires empty `bindings`;
-    /// * `unconfigured` (`unverified == false`, empty bindings) is legal;
+    /// * `unconfigured` (empty bindings) is legal;
     /// * no peer may be bound to the local route slot.
     ///
     /// The last rule is an identity rule, not a tidiness rule. The local route
@@ -867,13 +815,6 @@ impl PeerAuthSnapshot {
     ///
     /// Returns a typed message on a malformed snapshot.
     pub fn validate(&self) -> Result<(), String> {
-        if self.inner.unverified && !self.inner.bindings.is_empty() {
-            return Err(
-                "hew_node_start: unverified opt-out snapshot must not carry peer bindings \
-                 (fail-closed)"
-                    .to_string(),
-            );
-        }
         if !self.inner.bindings.is_empty() && self.inner.local_route_slot.is_none() {
             return Err(
                 "hew_node_start: strict binding snapshot requires a nonzero local route slot \
@@ -893,43 +834,10 @@ impl PeerAuthSnapshot {
         Ok(())
     }
 
-    /// Decide the posture for one connection from its remote endpoint class.
-    ///
-    /// | Condition | Posture |
-    /// |---|---|
-    /// | explicit unverified opt-out (bindings empty) | `Unverified` |
-    /// | bindings non-empty (any remote) | `Strict` |
-    /// | remote `NonLoopback` or `Unknown` | `Strict` |
-    /// | remote `Loopback`, bindings empty, not opt-out | `Unverified` |
+    /// The structured authorization verdict for a connection: the credential
+    /// resolved against the exact route-slot/credential bindings.
     #[must_use]
-    pub fn posture_for(&self, remote: RemoteIpClass) -> Posture {
-        if self.inner.unverified {
-            return Posture::Unverified;
-        }
-        if self.admission().is_some() || self.has_bindings() {
-            return Posture::Strict;
-        }
-        match remote {
-            RemoteIpClass::Loopback => Posture::Unverified,
-            RemoteIpClass::NonLoopback | RemoteIpClass::Unknown => Posture::Strict,
-        }
-    }
-
-    /// The structured authorization verdict for a connection.
-    ///
-    /// In `Unverified` posture returns [`PeerAuthz::Unverified`] (a `None`
-    /// credential is legal). In `Strict` posture resolves the credential
-    /// against the exact route-slot/credential bindings.
-    #[must_use]
-    pub fn authorize(
-        &self,
-        posture: Posture,
-        route_slot: RouteSlot,
-        cred: Option<&PeerCredential>,
-    ) -> PeerAuthz {
-        if posture == Posture::Unverified {
-            return PeerAuthz::Unverified;
-        }
+    pub fn authorize(&self, route_slot: RouteSlot, cred: Option<&PeerCredential>) -> PeerAuthz {
         if route_slot == 0 {
             return PeerAuthz::InvalidRouteSlot;
         }
@@ -965,7 +873,6 @@ impl std::fmt::Debug for PeerAuthSnapshot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PeerAuthSnapshot")
             .field("local_route_slot", &self.inner.local_route_slot)
-            .field("unverified", &self.inner.unverified)
             .field("transport", &self.inner.transport)
             .field("binding_node_count", &self.inner.bindings.len())
             .field(
@@ -1074,57 +981,14 @@ mod tests {
     }
 
     #[test]
-    fn unconfigured_is_not_a_blanket_unverified_pass() {
-        let snap = PeerAuthSnapshot::unconfigured();
-        assert_eq!(
-            snap.posture_for(RemoteIpClass::Loopback),
-            Posture::Unverified
-        );
-        assert_eq!(
-            snap.posture_for(RemoteIpClass::NonLoopback),
-            Posture::Strict
-        );
-        assert_eq!(snap.posture_for(RemoteIpClass::Unknown), Posture::Strict);
-        assert!(!snap.is_unverified_optout());
-    }
-
-    #[test]
-    fn low_level_explicit_optout_is_unverified_regardless_of_endpoint() {
-        let cfg = PeerAuthConfig {
-            unverified_optout: true,
-            ..PeerAuthConfig::default()
-        };
-        let snap = cfg.snapshot();
-        for remote in [
-            RemoteIpClass::Loopback,
-            RemoteIpClass::NonLoopback,
-            RemoteIpClass::Unknown,
-        ] {
-            assert_eq!(snap.posture_for(remote), Posture::Unverified);
-        }
-    }
-
-    #[test]
-    fn strict_bindings_force_strict_on_any_endpoint() {
-        let snap = bound_config(&[(42, noise(0xAB))]).snapshot();
-        for remote in [
-            RemoteIpClass::Loopback,
-            RemoteIpClass::NonLoopback,
-            RemoteIpClass::Unknown,
-        ] {
-            assert_eq!(snap.posture_for(remote), Posture::Strict);
-        }
-    }
-
-    #[test]
     fn authorize_binds_credential_to_route_slot() {
         let snap = bound_config(&[(42, noise(0xBB))]).snapshot();
         assert_eq!(
-            snap.authorize(Posture::Strict, 42, Some(&noise(0xBB))),
+            snap.authorize(42, Some(&noise(0xBB))),
             PeerAuthz::Authorized(42)
         );
         assert_eq!(
-            snap.authorize(Posture::Strict, 42, Some(&noise(0xCC))),
+            snap.authorize(42, Some(&noise(0xCC))),
             PeerAuthz::CredentialMismatch
         );
     }
@@ -1144,7 +1008,7 @@ mod tests {
     fn authorize_reports_credential_bound_elsewhere() {
         let snap = bound_config(&[(42, noise(0xBB)), (43, noise(0xCC))]).snapshot();
         assert_eq!(
-            snap.authorize(Posture::Strict, 42, Some(&noise(0xCC))),
+            snap.authorize(42, Some(&noise(0xCC))),
             PeerAuthz::CredentialBoundElsewhere { route_slot: 43 }
         );
     }
@@ -1152,26 +1016,14 @@ mod tests {
     #[test]
     fn authorize_rejects_missing_credential_and_no_binding_and_zero() {
         let snap = bound_config(&[(42, noise(0xBB))]).snapshot();
+        assert_eq!(snap.authorize(42, None), PeerAuthz::MissingCredential);
         assert_eq!(
-            snap.authorize(Posture::Strict, 42, None),
-            PeerAuthz::MissingCredential
-        );
-        assert_eq!(
-            snap.authorize(Posture::Strict, 99, Some(&noise(0xDD))),
+            snap.authorize(99, Some(&noise(0xDD))),
             PeerAuthz::NoBindingForRoute
         );
         assert_eq!(
-            snap.authorize(Posture::Strict, 0, Some(&noise(0xBB))),
+            snap.authorize(0, Some(&noise(0xBB))),
             PeerAuthz::InvalidRouteSlot
-        );
-    }
-
-    #[test]
-    fn authorize_unverified_allows_none_credential() {
-        let snap = PeerAuthSnapshot::unconfigured();
-        assert_eq!(
-            snap.authorize(Posture::Unverified, 42, None),
-            PeerAuthz::Unverified
         );
     }
 
@@ -1257,22 +1109,6 @@ mod tests {
     fn validate_public_rejects_bindings_without_loaded_identity() {
         let cfg = bound_config(&[(42, noise(0xBB))]);
         assert!(cfg.validate_public().is_err());
-    }
-
-    #[test]
-    fn validate_public_rejects_optout_with_bindings() {
-        let mut cfg = bound_config(&[(42, noise(0xBB))]);
-        cfg.node_identity = Some(NodeId::from_bytes([0x11; 16]));
-        cfg.unverified_optout = true;
-        assert!(cfg.validate_public().is_err());
-    }
-
-    #[test]
-    fn validate_snapshot_rejects_malformed_unverified_with_bindings() {
-        let mut cfg = bound_config(&[(42, noise(0xBB))]);
-        cfg.unverified_optout = true;
-        let snap = cfg.snapshot();
-        assert!(snap.validate().is_err());
     }
 
     #[test]

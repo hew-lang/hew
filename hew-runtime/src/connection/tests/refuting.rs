@@ -434,7 +434,6 @@ fn reading_actor(
     actor.peer_identity = Some(test_node_identity(BURIED));
     actor.peer_session_incarnation = SESSION;
     actor.peer_feature_flags = HEW_FEATURE_SUPPORTS_GOSSIP;
-    actor.posture = crate::peer_binding::Posture::Strict;
     actor.state.store(CONN_STATE_ACTIVE, Ordering::Release);
     let mgr = SendConnMgr(mgr);
     let transport = ConnectionTransport::borrowed(transport);

@@ -1,0 +1,15 @@
+fn require_both<T: Send, U: Send>(consume _first: T, consume _second: U) {}
+
+fn main() {
+    let first = gen {
+        let local = Rc.new(7);
+        yield 1;
+        assert(local.get() == 7);
+    };
+    let second = gen {
+        let local = Rc.new(8);
+        yield 2;
+        assert(local.get() == 8);
+    };
+    require_both(first, second);
+}

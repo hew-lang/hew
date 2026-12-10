@@ -1,0 +1,12 @@
+[[case]]
+id = "generator-send-missing-frame-reject"
+intent = "SIR emits a typed InvalidSend refusal when a Send obligation carries an erased generator parameter with no concrete producer frame."
+source = "cases/generator-send-missing-frame-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "InvalidSend"
+line = 4
+column = 5

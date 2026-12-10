@@ -1,0 +1,12 @@
+[[case]]
+id = "generator-send-projected-return-reject"
+intent = "A helper returning a projected tuple field must preserve the selected generator's Send refusal."
+source = "cases/generator-send-projected-return-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "InvalidSend"
+line = 16
+column = 5

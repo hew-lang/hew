@@ -1,0 +1,9 @@
+[[case]]
+id = "generator-send-operand-provenance"
+intent = "Generator Send follows bounded operands, tuple fields through forwarding, aliases and branch joins with non-Send siblings, projected helper returns, and captured factory inputs."
+source = "cases/generator-send-operand-provenance.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+[case.expected]
+stdout = "generator Send proofs follow the operand\n"
+exit = 0

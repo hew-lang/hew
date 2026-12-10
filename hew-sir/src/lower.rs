@@ -190,6 +190,8 @@ pub struct LoweredModule {
     /// nothing reaches. Their bodies are lowered only to be refused; nothing
     /// else from them reaches the module.
     pub unreached_refusals: Vec<SirSourceRefusal>,
+    /// Typed generator `Send` refusals from reached bodies in this module.
+    pub generator_send_refusals: Vec<SirSourceRefusal>,
 }
 
 /// An `E_OWN_*` refusal of one source construct.
@@ -201,6 +203,8 @@ pub struct SirSourceRefusal {
     pub span: Option<Span>,
     /// A second place the refusal names, in the same file.
     pub step: Option<crate::SirRefusalNote>,
+    /// The concrete generator declaration and instance that caused a Send refusal.
+    pub generator: Option<(crate::SourceSite, ResolvedTy)>,
     pub source: FunctionSourceOrigin,
 }
 
@@ -227,6 +231,7 @@ impl SirSourceRefusal {
             message: message.clone(),
             span: span.clone(),
             step: step.as_deref().cloned(),
+            generator: None,
             source: source.clone(),
         })
     }
@@ -340,7 +345,18 @@ pub fn lower_analyzed_module_with_roots(
     } else {
         sweep_unreached_bodies(module, facts, &service)
     };
+    let send_demands = std::mem::take(&mut service.generator_send_demands);
     let mut lowered = service.finish(crate::SemDebugFacts::project(analysis));
+    if !send_demands.is_empty() {
+        let checked = crate::verify::analyze_module_lifetimes(&lowered.module);
+        let send = crate::generator_send::check_module(&lowered.module, &checked, &send_demands);
+        for (closure, site) in send.producer_sites {
+            lowered.module.closures[closure.0 as usize]
+                .generator_send_sites
+                .push(site);
+        }
+        lowered.generator_send_refusals = send.refusals;
+    }
     lowered.unreached_refusals = unreached_refusals;
     Ok(lowered)
 }
@@ -411,13 +427,32 @@ fn sweep_unreached_bodies(
         .filter(|callable| ordinary.callable_status(callable.id) != SirLoweringStatus::NotReached)
         .map(|callable| (callable.declaration, &callable.instance))
         .collect();
-    sweep
+    let unreached_callables: std::collections::HashSet<_> = sweep
         .table
         .callables
         .iter()
         .filter(|callable| !lowered.contains(&(callable.declaration, &callable.instance)))
+        .map(|callable| callable.id)
+        .collect();
+    let mut refusals: Vec<_> = sweep
+        .table
+        .callables
+        .iter()
+        .filter(|callable| unreached_callables.contains(&callable.id))
         .filter_map(|callable| SirSourceRefusal::of_status(&sweep.callable_status(callable.id)))
-        .collect()
+        .collect();
+    let send_demands: Vec<_> = std::mem::take(&mut sweep.generator_send_demands)
+        .into_iter()
+        .filter(|demand| unreached_callables.contains(&demand.owner))
+        .collect();
+    if !send_demands.is_empty() {
+        let sweep_module = sweep.into_module(crate::SemDebugFacts::default());
+        let checked = crate::verify::analyze_module_lifetimes(&sweep_module);
+        refusals.extend(
+            crate::generator_send::check_module(&sweep_module, &checked, &send_demands).refusals,
+        );
+    }
+    refusals
 }
 
 impl InstanceService<'_> {
@@ -441,6 +476,7 @@ impl InstanceService<'_> {
             statuses,
             callable_statuses,
             unreached_refusals: Vec::new(),
+            generator_send_refusals: Vec::new(),
         }
     }
 }
@@ -611,6 +647,7 @@ impl<'a> CallableTable<'a> {
                     source_origin,
                     type_params: function.type_params.clone(),
                     unconstrained_parameters: false,
+                    send_parameters: Vec::new(),
                     signature,
                 });
                 continue;
@@ -819,7 +856,8 @@ struct InstanceService<'a> {
     statuses: Vec<Option<SirLoweringStatus>>,
     by_instance: HashMap<SirInstanceKey, CallableId>,
     closures: Vec<crate::SemClosure>,
-    generator_send_obligations: Vec<(CallableId, ResolvedTy, crate::SourceSite)>,
+    generator_send_obligations: Vec<(CallableId, GeneratorSendObligation)>,
+    generator_send_demands: Vec<crate::generator_send::GeneratorSendDemand>,
     actors: Vec<crate::SemActor>,
     actor_sources: HashMap<CallableId, ActorBodySource>,
     supervisors: Vec<crate::SemSupervisor>,
@@ -2351,6 +2389,18 @@ struct Builder<'hir, 'service> {
     /// The fault cleanup rungs this body has emitted. Rungs are blocks, not
     /// lexical state, so control-state snapshots never carry them.
     cleanup_ladder: cleanup::CleanupLadder,
+    /// Checked generator `Send` obligations inside this body, flushed on success.
+    pending_send_obligations: Vec<GeneratorSendObligation>,
+    /// Value obligations at a source site, keyed by argument index from the
+    /// end or `None` for a direct transfer.
+    pending_send_sites: HashMap<(usize, usize, Option<usize>), Vec<usize>>,
+}
+
+struct GeneratorSendObligation {
+    ty: ResolvedTy,
+    site: crate::SourceSite,
+    projection: Vec<hew_types::check::effects::SendProjection>,
+    values: Vec<ValueId>,
 }
 
 #[path = "lower_aggregate.rs"]

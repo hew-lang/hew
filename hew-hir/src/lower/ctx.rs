@@ -168,7 +168,6 @@ impl<'checked> LowerCtx<'checked> {
             const_registry: HashMap::new(),
             source_const_entries: HashMap::new(),
             enum_variants_by_name: HashMap::new(),
-            type_member_tys: HashMap::new(),
             pattern_resolutions: tc_output.pattern_resolutions.clone(),
             pattern_plans: tc_output.pattern_plans.clone(),
             variant_constructor_plans: tc_output.variant_constructor_plans.clone(),

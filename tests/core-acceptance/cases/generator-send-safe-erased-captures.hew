@@ -1,0 +1,37 @@
+fn require_send<T: Send>(consume _value: T) {}
+
+fn name() -> string { "abc" }
+
+fn mk_str(consume s: string) {
+    let g = gen { yield s.len(); };
+    require_send(g);
+}
+
+fn mk_generic<T: Send>(consume v: T) {
+    let g = gen { let _w = v; yield 1; };
+    require_send(g);
+}
+
+fn build_vec() -> Vec<i64> { var v: Vec<i64> = Vec.new(); v.push(1); v }
+fn pick_vec(f: fn() -> Vec<i64>) -> Vec<i64> { f() }
+
+fn main() {
+    let a = "x";
+    let b = "y";
+    let s = if a.len() == 1 { a } else { b };
+    let g_cond = gen { yield s.len(); };
+    require_send(g_cond);
+
+    let s2 = name();
+    let g_param = gen { yield s2.len(); };
+    require_send(g_param);
+    mk_str(name());
+
+    mk_generic(5);
+    mk_generic("hi");
+
+    let v = pick_vec(build_vec);
+    let g_vec = gen { yield v.len(); };
+    require_send(g_vec);
+    println("ok");
+}

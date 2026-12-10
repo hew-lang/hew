@@ -1,0 +1,37 @@
+[[case]]
+id = "generator-send-joined-return-reject"
+intent = "A tuple return join retains non-Send generator captures from either branch and refuses whole tuples with Rc fields."
+source = "cases/generator-send-joined-return-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "InvalidSend"
+line = 39
+column = 5
+
+[[case.expected.diagnostics]]
+code = "InvalidSend"
+line = 44
+column = 5
+
+[[case.expected.diagnostics]]
+code = "InvalidSend"
+line = 49
+column = 5
+
+[[case.expected.diagnostics]]
+code = "InvalidSend"
+line = 55
+column = 5
+
+[[case.expected.diagnostics]]
+code = "InvalidSend"
+line = 59
+column = 5
+
+[[case.expected.diagnostics]]
+code = "InvalidSend"
+line = 63
+column = 5

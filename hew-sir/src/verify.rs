@@ -585,6 +585,32 @@ pub fn verify_module(module: &SemModule) -> Vec<SirDiagnostic> {
     check_module(module).err().unwrap_or_default()
 }
 
+/// Analyze reachable lifetimes for all functions in `module` without gating
+/// on unrelated verification checks. Used by generator `Send` refusal checking.
+#[must_use]
+pub(crate) fn analyze_module_lifetimes(
+    module: &SemModule,
+) -> BTreeMap<CallableId, CheckedFunction> {
+    let mut diagnostics = Vec::new();
+    let callables = verify_callable_table(module, &mut diagnostics);
+    let mut functions = BTreeMap::new();
+    for function in &module.functions {
+        let (_, analysis) = check_function_with_context(
+            &module.defs,
+            function,
+            Some(&callables),
+            &module.type_facts,
+            &module.aggregate_shapes,
+            &module.variant_shapes,
+            &module.resources,
+        );
+        if let Some(analysis) = analysis {
+            functions.insert(function.callable, analysis);
+        }
+    }
+    functions
+}
+
 /// Every published dispatch table names one exact implementation per slot,
 /// and each implementation's signature is the slot's signature with the
 /// concrete receiver restored. A table whose slot disagrees with its body

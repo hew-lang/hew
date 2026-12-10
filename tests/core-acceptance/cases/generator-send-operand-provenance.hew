@@ -1,0 +1,144 @@
+fn require_send<T: Send>(_value: T) {}
+
+fn first<T: Send, U>(consume _first: T, consume second: U) -> U {
+    second
+}
+
+fn take_pair<T: Send, U>(consume p: (T, U)) -> U {
+    let (_, second) = p;
+    second
+}
+
+fn identity<T>(consume value: T) -> T {
+    value
+}
+
+fn choose<T, U>(flag: bool, consume p: (T, U)) -> (T, U) {
+    if flag {
+        p
+    } else {
+        let (first, second) = p;
+        (first, second)
+    }
+}
+
+fn left<T, U>(consume pair: (T, U)) -> T {
+    let (first, _) = pair;
+    first
+}
+
+fn left_inner<T, U, V>(consume pair: ((T, U), V)) -> T {
+    let ((first, _), _) = pair;
+    first
+}
+
+fn right_inner<T, U, V>(consume pair: ((T, U), V)) -> U {
+    let (_, second) = left(pair);
+    second
+}
+
+type Pair<T, U> = (T, U);
+
+fn check_pair<T: Send, U>(consume p: (T, U)) {
+    let (g, _) = choose(true, p);
+    require_send(g);
+}
+
+fn check_nested_pair<T: Send, U, V>(consume p: Pair<Pair<T, U>, V>) {
+    let ((g, _), _) = choose(false, p);
+    require_send(g);
+}
+
+fn check_closure_return() {
+    let good: Generator<i64, ()> = gen { yield 22; };
+    let wrap = |consume p: (Generator<i64, ()>, Rc<i64>)| {
+        choose(true, p)
+    };
+    let (g, rc) = wrap((good, Rc.new(23)));
+    assert(g.next() == .Some(22));
+    assert(rc.get() == 23);
+    require_send(g);
+}
+
+fn take_aliased_pair<T: Send, U>(consume p: Pair<T, U>) -> U {
+    let (_, second) = p;
+    second
+}
+
+fn make(consume _unused: Rc<i64>) -> Generator<i64, ()> {
+    gen { yield 1; }
+}
+
+fn main() {
+    let bounded_good: Generator<i64, ()> = gen { yield 24; };
+    check_pair((bounded_good, Rc.new(25)));
+    let nested_bounded_good: Generator<i64, ()> = gen { yield 26; };
+    check_nested_pair(((nested_bounded_good, Rc.new(27)), Rc.new(28)));
+    check_closure_return();
+
+    let apply = |g: Generator<i64, ()>| { require_send(g); };
+    apply(gen { yield 1; });
+
+    let apply_pair = |consume a: Generator<i64, ()>, consume b: Generator<i64, ()>| {
+        let second = take_pair(identity((a, b)));
+        assert(second.next() == .Some(5));
+    };
+    apply_pair(gen { yield 4; }, gen { yield 5; });
+
+    let local = Rc.new(7);
+    let bad = gen { yield local.get(); };
+    let remaining = first(gen { yield 2; }, bad);
+    assert(remaining.next() == .Some(7));
+
+    let good_gen: Generator<i64, ()> = gen { yield 3; };
+    let captured = Rc.new(8);
+    let bad_gen: Generator<i64, ()> = gen { yield captured.get(); };
+    let pair = (good_gen, bad_gen);
+    let second = take_pair(identity(pair));
+    assert(second.next() == .Some(8));
+
+    let aliased_good: Generator<i64, ()> = gen { yield 6; };
+    let aliased_capture = Rc.new(9);
+    let aliased_bad: Generator<i64, ()> = gen { yield aliased_capture.get(); };
+    let aliased_second = take_aliased_pair((aliased_good, aliased_bad));
+    assert(aliased_second.next() == .Some(9));
+
+    let good: Generator<i64, ()> = gen { yield 10; };
+    let projected_local = Rc.new(11);
+    let projected_bad: Generator<i64, ()> = gen { yield projected_local.get(); };
+    require_send(left(identity((good, projected_bad))));
+
+    for flag in [true, false] {
+        let good: Generator<i64, ()> = gen { yield 18; };
+        let local = Rc.new(19);
+        let bad: Generator<i64, ()> = gen { yield local.get(); };
+        require_send(left(choose(flag, (good, bad))));
+
+        let mixed_good: Generator<i64, ()> = gen { yield 20; };
+        let (g, _) = choose(flag, (mixed_good, Rc.new(2)));
+        require_send(g);
+
+        let nested_mixed_good: Generator<i64, ()> = gen { yield 21; };
+        let ((nested_g, _), _) = choose(flag, ((nested_mixed_good, Rc.new(2)), Rc.new(3)));
+        require_send(nested_g);
+    }
+
+    let nested_local = Rc.new(12);
+    let outer_local = Rc.new(13);
+    let nested_good: Generator<i64, ()> = gen { yield 14; };
+    let nested_bad: Generator<i64, ()> = gen { yield nested_local.get(); };
+    let outer_bad: Generator<i64, ()> = gen { yield outer_local.get(); };
+    require_send(left_inner(identity(((nested_good, nested_bad), outer_bad))));
+
+    let inner_good: Generator<i64, ()> = gen { yield 15; };
+    let inner_local = Rc.new(16);
+    let sibling_local = Rc.new(17);
+    let inner_bad: Generator<i64, ()> = gen { yield inner_local.get(); };
+    let sibling_bad: Generator<i64, ()> = gen { yield sibling_local.get(); };
+    require_send(right_inner(identity(((inner_bad, inner_good), sibling_bad))));
+
+    require_send(make(Rc.new(7)));
+    let made = make(Rc.new(8));
+    assert(made.next() == .Some(1));
+    println("generator Send proofs follow the operand");
+}

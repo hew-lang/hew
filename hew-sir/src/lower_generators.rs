@@ -41,28 +41,14 @@ impl Builder<'_, '_> {
         let captures = captures
             .iter()
             .map(|capture| {
-                let ty = self.ty(&capture.ty);
-                let facts = self
-                    .service
-                    .checked_facts
-                    .require(&ty)
-                    .map_err(|error| SirLoweringError::from(error.to_string()))?;
                 Ok(hew_hir::HirClosureCapture {
                     binding: capture.binding,
                     name: capture.name.clone(),
-                    ty,
-                    acquisition: if facts.clone == hew_types::CloneKind::None {
-                        hew_types::ClosureCaptureAcquisition::Move
-                    } else {
-                        hew_types::ClosureCaptureAcquisition::Snapshot
-                    },
-                    access: if capture.mutable {
-                        hew_types::ClosureCaptureAccess::Var
-                    } else {
-                        hew_types::ClosureCaptureAccess::Read
-                    },
-                    consumption: hew_types::ClosureCaptureConsumption::Consumed,
-                    is_send: facts.send == hew_types::SendFact::Known(true),
+                    ty: self.ty(&capture.ty),
+                    acquisition: capture.acquisition,
+                    access: capture.access,
+                    consumption: capture.consumption,
+                    is_send: capture.is_send,
                     // Generator creation grants no shared concurrent invocation.
                     is_sync: false,
                 })

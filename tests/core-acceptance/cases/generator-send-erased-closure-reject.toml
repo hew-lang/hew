@@ -1,0 +1,12 @@
+[[case]]
+id = "generator-send-erased-closure-reject"
+intent = "A closure cannot erase the provenance of a non-Send generator argument."
+source = "cases/generator-send-erased-closure-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "InvalidSend"
+line = 4
+column = 43

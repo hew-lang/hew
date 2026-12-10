@@ -294,6 +294,270 @@ fn pending_blocks_reject_operations_after_a_semantic_terminator() {
     assert!(completed.ops.is_empty());
 }
 
+fn lower_source_for_send_test(source: &str) -> crate::LoweredModule {
+    let parsed = hew_parser::parse(source);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let mut checker =
+        hew_types::Checker::new(hew_types::module_registry::ModuleRegistry::new(Vec::new()));
+    let facts = checker.check_program(&parsed.program);
+    assert!(facts.errors.is_empty(), "{:?}", facts.errors);
+    let hir = hew_hir::lower_program_host_target(&parsed.program, &facts, &hew_hir::ResolutionCtx);
+    assert!(hir.diagnostics.is_empty(), "{:?}", hir.diagnostics);
+    let root = hir
+        .module
+        .entry_exit_plan
+        .as_ref()
+        .map(|plan| plan.entry)
+        .into_iter()
+        .collect::<Vec<_>>();
+    crate::lower_analyzed_module_with_roots(hew_hir::analyze_hir(&hir.module), &facts, &root)
+        .expect("SIR lowering must succeed")
+}
+
+#[test]
+fn generator_send_follows_bounded_operands_and_factory_captures() {
+    let accepted = lower_source_for_send_test(include_str!(
+        "../../tests/core-acceptance/cases/generator-send-operand-provenance.hew"
+    ));
+    assert!(
+        accepted.generator_send_refusals.is_empty(),
+        "{:?}",
+        accepted.generator_send_refusals
+    );
+    assert!(
+        accepted.unreached_refusals.is_empty(),
+        "{:?}",
+        accepted.unreached_refusals
+    );
+
+    for source in [
+        include_str!("../../tests/core-acceptance/cases/generator-send-erased-closure-reject.hew"),
+        include_str!("../../tests/core-acceptance/cases/generator-send-closure-tuple-reject.hew"),
+        include_str!("../../tests/core-acceptance/cases/generator-send-bounded-operand-reject.hew"),
+        include_str!(
+            "../../tests/core-acceptance/cases/generator-send-bounded-tuple-field-reject.hew"
+        ),
+        include_str!(
+            "../../tests/core-acceptance/cases/generator-send-aliased-tuple-field-reject.hew"
+        ),
+        include_str!(
+            "../../tests/core-acceptance/cases/generator-send-projected-return-reject.hew"
+        ),
+        include_str!(
+            "../../tests/core-acceptance/cases/generator-send-captured-factory-input-reject.hew"
+        ),
+    ] {
+        let refused = lower_source_for_send_test(source);
+        assert_eq!(
+            refused.generator_send_refusals.len(),
+            1,
+            "{source}\n{:?}",
+            refused.generator_send_refusals
+        );
+        assert_eq!(
+            refused.generator_send_refusals[0].kind,
+            crate::SirOwnershipError::InvalidGeneratorSend
+        );
+    }
+}
+
+#[test]
+fn generator_send_checks_callable_returns_and_move_closure_fields() {
+    let accepted = lower_source_for_send_test(include_str!(
+        "../../tests/core-acceptance/cases/generator-send-callable-return.hew"
+    ));
+    assert!(
+        accepted.generator_send_refusals.is_empty(),
+        "{:?}",
+        accepted.generator_send_refusals
+    );
+    assert!(
+        accepted.unreached_refusals.is_empty(),
+        "{:?}",
+        accepted.unreached_refusals
+    );
+
+    let source =
+        include_str!("../../tests/core-acceptance/cases/generator-send-callable-return-reject.hew");
+    let refused = lower_source_for_send_test(source);
+    let mut calls = refused
+        .generator_send_refusals
+        .iter()
+        .map(|refusal| {
+            assert_eq!(refusal.kind, crate::SirOwnershipError::InvalidGeneratorSend);
+            let span = refusal
+                .span
+                .clone()
+                .expect("Send refusal points to the call");
+            let call = source[span].trim_end_matches(';');
+            let expected = match call {
+                "bounded_fn(f)" | "bounded_fn(factory)" | "bounded_option(wrapped)" => {
+                    "no checked concrete frame"
+                }
+                _ => "captured `Rc<i64>`",
+            };
+            assert!(refusal.message.contains(expected), "{call}: {refusal:?}");
+            call
+        })
+        .collect::<Vec<_>>();
+    calls.sort_unstable();
+    assert_eq!(
+        calls,
+        [
+            "bounded((make_bad, 0))",
+            "bounded_fn(bad_alternative)",
+            "bounded_fn(bad_argument)",
+            "bounded_fn(f)",
+            "bounded_fn(factory)",
+            "bounded_fn(second)",
+            "bounded_fn<Generator<i64, ()>>(make_bad)",
+            "bounded_option(wrapped)",
+            "require_send(g)",
+        ]
+    );
+}
+
+#[test]
+fn generator_send_rejects_non_send_fields_in_joined_tuple_returns() {
+    let source =
+        include_str!("../../tests/core-acceptance/cases/generator-send-joined-return-reject.hew");
+    let lowered = lower_source_for_send_test(source);
+    let mut refused_calls = lowered
+        .generator_send_refusals
+        .iter()
+        .map(|refusal| {
+            assert_eq!(refusal.kind, crate::SirOwnershipError::InvalidGeneratorSend);
+            let span = refusal
+                .span
+                .clone()
+                .expect("Send refusal points to the call");
+            let call = source[span].trim_end_matches(';');
+            if !matches!(call, "require_send(pair)" | "require_send(nested_pair)") {
+                assert!(
+                    refusal.message.contains("captured `Rc<i64>`"),
+                    "{refusal:?}"
+                );
+            }
+            call
+        })
+        .collect::<Vec<_>>();
+    refused_calls.sort_unstable();
+    assert_eq!(
+        refused_calls,
+        [
+            "require_send(g)",
+            "require_send(left(choose_swapped(true, (swap_good, swap_bad))))",
+            "require_send(nested_pair)",
+            "require_send(pair)",
+            "require_send(right(choose(true, (good, bad))))",
+            "require_send(swapped_g)",
+        ]
+    );
+}
+
+#[test]
+fn generator_send_deduplicates_per_closure_and_site_and_separates_distinct_sites() {
+    let multi_yield = lower_source_for_send_test(
+        r"
+        fn require_send<T: Send>(consume _v: T) {}
+        fn main() {
+            let g = gen {
+                let x = Rc.new(7);
+                yield x.get();
+                yield 2;
+            };
+            require_send(g);
+        }
+        ",
+    );
+    assert_eq!(multi_yield.generator_send_refusals.len(), 1);
+    assert_eq!(
+        multi_yield.generator_send_refusals[0].kind,
+        crate::SirOwnershipError::InvalidGeneratorSend
+    );
+    assert_eq!(
+        multi_yield.generator_send_refusals[0].kind.code(),
+        "InvalidSend"
+    );
+
+    let two_sites = lower_source_for_send_test(
+        r"
+        fn require_send<T: Send>(consume _v: T) {}
+        fn make() -> Generator<i64, ()> {
+            let r = Rc.new(7);
+            gen { yield r.get(); }
+        }
+        fn main() {
+            require_send(make());
+            require_send(make());
+        }
+        ",
+    );
+    assert_eq!(two_sites.generator_send_refusals.len(), 2);
+    assert_ne!(
+        two_sites.generator_send_refusals[0].span,
+        two_sites.generator_send_refusals[1].span
+    );
+    assert!(two_sites
+        .generator_send_refusals
+        .iter()
+        .all(|r| r.kind == crate::SirOwnershipError::InvalidGeneratorSend));
+}
+
+#[test]
+fn generator_send_refuses_demanded_and_undemanded_generic_instances_once_each() {
+    let lowered = lower_source_for_send_test(
+        r#"
+        fn require_send<T: Send>(consume _v: T) {}
+        fn generic_gs1<T>(consume _x: T) {
+            let r = Rc.new(7);
+            let g = gen { yield r.get(); };
+            require_send(g);
+        }
+        fn generic_gs2<T>(consume _x: T) {
+            let r = Rc.new(7);
+            let n = r.get();
+            let g = gen { let local = Rc.new(n); yield local.get(); yield 2; };
+            require_send(g);
+        }
+        fn _undemanded() { generic_gs2("undemanded"); }
+        fn main() { generic_gs1(1); }
+        "#,
+    );
+    assert_eq!(lowered.generator_send_refusals.len(), 1);
+    assert_eq!(
+        lowered.generator_send_refusals[0].kind,
+        crate::SirOwnershipError::InvalidGeneratorSend
+    );
+    assert_eq!(lowered.unreached_refusals.len(), 1);
+    assert_eq!(
+        lowered.unreached_refusals[0].kind,
+        crate::SirOwnershipError::InvalidGeneratorSend
+    );
+}
+
+#[test]
+fn generator_send_missing_frame_emits_typed_refusal_without_internal_string_error() {
+    let lowered = lower_source_for_send_test(
+        r"
+        fn require_send<T: Send>(consume _v: T) {}
+        fn take(consume g: Generator<i64, ()>) {
+            require_send(g);
+        }
+        fn main() {}
+        ",
+    );
+    assert!(lowered.generator_send_refusals.is_empty());
+    assert_eq!(lowered.unreached_refusals.len(), 1);
+    assert_eq!(
+        lowered.unreached_refusals[0].kind,
+        crate::SirOwnershipError::InvalidGeneratorSend
+    );
+    assert!(lowered.unreached_refusals[0]
+        .message
+        .contains("checked concrete frame"));
+}
+
 fn lower_source_for_limit_test(source: &str) -> crate::LoweredModule {
     let parsed = hew_parser::parse(source);
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);

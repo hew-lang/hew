@@ -1,0 +1,13 @@
+#[resource]
+type Tok { id: i64; }
+impl Tok { fn close(consume self) { println(f"close {self.id}"); } }
+
+fn main() {
+    let t = Tok { id: 7 };
+    let g = gen {
+        yield t.id;
+        yield 2;
+    };
+    for x in g { println(x); }
+    println(t.id);
+}

@@ -1,0 +1,67 @@
+fn require_send<T: Send>(consume _value: T) {}
+
+fn bounded<T: Send>(consume _p: (fn() -> T, i64)) {}
+
+fn bounded_fn<T: Send>(_f: fn() -> T) {}
+
+fn make_bad() -> Generator<i64, ()> {
+    let local = Rc.new(7);
+    gen { yield local.get(); }
+}
+
+fn check_opaque(consume f: fn() -> Generator<i64, ()>) {
+    bounded_fn(f);
+    let factory = move || invoke(f);
+    bounded_fn(factory);
+}
+
+fn bounded_option<T: Send>(consume _p: Option<T>) {}
+
+fn invoke(f: fn() -> Generator<i64, ()>) -> Generator<i64, ()> {
+    f()
+}
+
+fn second() -> Generator<i64, ()> {
+    invoke(make_bad)
+}
+
+fn make_good() -> Generator<i64, ()> {
+    gen { yield 1; }
+}
+
+fn choose_with_good(consume f: fn() -> Generator<i64, ()>, flag: bool) -> Generator<i64, ()> {
+    let chosen: fn() -> Generator<i64, ()> = if flag { f } else { make_good };
+    chosen()
+}
+
+fn choose_with_bad(consume f: fn() -> Generator<i64, ()>, flag: bool) -> Generator<i64, ()> {
+    let chosen: fn() -> Generator<i64, ()> = if flag { f } else { make_bad };
+    chosen()
+}
+
+fn bad_argument() -> Generator<i64, ()> {
+    choose_with_good(make_bad, true)
+}
+
+fn bad_alternative() -> Generator<i64, ()> {
+    choose_with_bad(make_good, true)
+}
+
+fn main() {
+    bounded((make_bad, 0));
+    bounded_fn<Generator<i64, ()>>(make_bad);
+    bounded_fn(second);
+
+    let bad_generator = make_bad();
+    let wrap = move || (bad_generator, Rc.new(2));
+    let pair = wrap();
+    let g = pair.0;
+    require_send(g);
+
+    check_opaque(make_bad);
+    let wrapped: Option<Generator<i64, ()>> = .Some(make_bad());
+    bounded_option(wrapped);
+
+    bounded_fn(bad_argument);
+    bounded_fn(bad_alternative);
+}

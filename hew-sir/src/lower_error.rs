@@ -5,6 +5,7 @@
 pub enum SirOwnershipError {
     ConsumeBorrowed,
     GuardConsume,
+    InvalidGeneratorSend,
     MutateBorrowed,
     PartialConsume,
     ReceiverHole,
@@ -18,6 +19,7 @@ impl SirOwnershipError {
     pub const ALL: &'static [Self] = &[
         Self::ConsumeBorrowed,
         Self::GuardConsume,
+        Self::InvalidGeneratorSend,
         Self::MutateBorrowed,
         Self::PartialConsume,
         Self::ReceiverHole,
@@ -31,6 +33,7 @@ impl SirOwnershipError {
         match self {
             Self::ConsumeBorrowed => "E_OWN_CONSUME_BORROWED",
             Self::GuardConsume => "E_OWN_GUARD_CONSUME",
+            Self::InvalidGeneratorSend => "InvalidSend",
             Self::MutateBorrowed => "E_OWN_MUTATE_BORROWED",
             Self::PartialConsume => "E_OWN_PARTIAL_CONSUME",
             Self::ReceiverHole => "E_OWN_RECEIVER_HOLE",
@@ -49,6 +52,9 @@ impl SirOwnershipError {
             }
             Self::GuardConsume => {
                 "Consuming an owned value inside a match guard, where a failed guard would leave the binding empty."
+            }
+            Self::InvalidGeneratorSend => {
+                "Generator transfer retains a non-`Send` value across a suspension boundary."
             }
             Self::MutateBorrowed => {
                 "Mutating a borrowed parameter or place whose owner did not grant mutable access."

@@ -1,0 +1,9 @@
+[[case]]
+id = "generator-send-callable-return"
+intent = "Send bounds follow direct and tupled callable returns, a move closure's generator field, and each invocation of a shared generator factory independently, including when a helper invokes or returns a selected factory."
+source = "cases/generator-send-callable-return.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+[case.expected]
+stdout = ""
+exit = 0

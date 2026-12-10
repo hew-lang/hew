@@ -2581,6 +2581,7 @@ mod tests {
                 source: FunctionSourceOrigin::RootUnit,
                 span: Some(16..26),
                 step: Some(step.clone()),
+                generator: None,
             }]));
             errors.push(SessionError::Lowering {
                 callable: None,

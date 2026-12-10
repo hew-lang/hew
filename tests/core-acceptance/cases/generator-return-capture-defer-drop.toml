@@ -1,0 +1,10 @@
+[[case]]
+id = "generator-return-capture-defer-drop"
+intent = "Returning a generator from a helper runs the captured resource's close when the returned generator drops at defer exit."
+source = "cases/generator-return-capture-defer-drop.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "body\nmade\nclose 7\n"
+exit = 0

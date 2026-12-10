@@ -201,6 +201,13 @@ impl Builder<'_, '_> {
                 .is_some_and(Vec::is_empty),
             _ => false,
         };
+        if !self.pending_send_sites.is_empty() {
+            let mut operands = Vec::new();
+            op.visit_operands(|_, operand| operands.push(operand.value));
+            for operand in operands {
+                self.record_send_operand(operand);
+            }
+        }
         if own == OwnKind::Owned
             && !empty_literal
             && op
@@ -381,6 +388,13 @@ impl Builder<'_, '_> {
         term.visit_results(|result| {
             sites.insert(result.id, super::ValueSite::Terminator(current));
         });
+        if !self.pending_send_sites.is_empty() {
+            let mut operands = Vec::new();
+            term.visit_boundary_operands(|_, operand| operands.push(operand.operand.value));
+            for operand in operands {
+                self.record_send_operand(operand);
+            }
+        }
         let block = self.current_block_mut();
         block.terminator_provenance = provenance;
         if block.terminator.is_some() {

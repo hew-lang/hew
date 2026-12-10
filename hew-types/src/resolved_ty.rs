@@ -619,6 +619,56 @@ impl ResolvedTy {
         }
     }
 
+    /// Whether this type or any contained component carries a generator handle.
+    #[must_use]
+    pub fn contains_generator(&self) -> bool {
+        if self.generator_parts().is_some() {
+            return true;
+        }
+        match self {
+            Self::GenericCallable {
+                parameters,
+                callable,
+            } => {
+                callable.contains_generator()
+                    || parameters.iter().flat_map(|p| &p.bounds).any(|b| {
+                        b.args
+                            .iter()
+                            .chain(b.assoc_bindings.iter().map(|(_, ty)| ty))
+                            .any(Self::contains_generator)
+                    })
+            }
+            Self::Tuple(children) | Self::Named { args: children, .. } => {
+                children.iter().any(Self::contains_generator)
+            }
+            Self::Array(child, _)
+            | Self::Slice(child)
+            | Self::Task(child)
+            | Self::Pointer { pointee: child, .. }
+            | Self::Borrow { pointee: child } => child.contains_generator(),
+            Self::Function { params, ret, .. } => {
+                params.iter().any(|p| p.ty.contains_generator()) || ret.contains_generator()
+            }
+            Self::Closure {
+                params,
+                ret,
+                captures,
+                ..
+            } => {
+                params.iter().any(|p| p.ty.contains_generator())
+                    || ret.contains_generator()
+                    || captures.iter().any(Self::contains_generator)
+            }
+            Self::TraitObject { traits } => traits.iter().any(|b| {
+                b.args
+                    .iter()
+                    .chain(b.assoc_bindings.iter().map(|(_, ty)| ty))
+                    .any(Self::contains_generator)
+            }),
+            _ => false,
+        }
+    }
+
     /// Returns whether this type is one of the owning encoding value carriers.
     #[must_use]
     pub fn is_encoding_value(&self) -> bool {

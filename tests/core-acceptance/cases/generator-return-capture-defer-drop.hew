@@ -1,0 +1,13 @@
+#[resource]
+type Tok { id: i64; }
+impl Tok { fn close(consume self) { sleep(1ms); println(f"close {self.id}"); } }
+
+fn make() -> Generator<i64, ()> {
+    let t = Tok { id: 7 };
+    gen { yield t.id; }
+}
+
+fn main() {
+    defer { let _g = make(); println("made"); }
+    println("body");
+}

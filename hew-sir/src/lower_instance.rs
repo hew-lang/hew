@@ -7,12 +7,12 @@ use super::{
     dyn_passing_admits, function_source_origin, is_supported_instance_type_arg, project_type_facts,
     require_aggregate_shape, require_variant_shape, AggregateShapeRef, BTreeMap, BTreeSet,
     BodySource, Builder, BytesLiteralId, CallableId, CallableInstance, CallableState,
-    CallableTable, Cow, DefId, EntryAdapter, EntryExitAction, FunctionSourceOrigin, HashMap,
-    HirExpr, HirExprKind, HirFn, HirModule, InstanceService, LoweringInput, OwnKind, ResolvedTy,
-    SemAbiParam, SemCallConv, SemCallable, SemCallableKind, SemFunction, SemGenericTemplate,
-    SemModule, SemParamPassing, SemSignature, SirInstanceKey, SirLoweringStatus,
-    SirRootSelectionError, StringLiteralId, TypeCheckOutput, TypeFactService, TypeInstanceKey,
-    TypeSubstitution, VariantShapeId, VecDeque, SIR_GENERIC_INSTANCE_CAP,
+    CallableTable, Cow, DefId, EntryAdapter, EntryExitAction, FunctionSourceOrigin,
+    GeneratorSendObligation, HashMap, HirExpr, HirExprKind, HirFn, HirModule, InstanceService,
+    LoweringInput, OwnKind, ResolvedTy, SemAbiParam, SemCallConv, SemCallable, SemCallableKind,
+    SemFunction, SemGenericTemplate, SemModule, SemParamPassing, SemSignature, SirInstanceKey,
+    SirLoweringStatus, SirRootSelectionError, StringLiteralId, TypeCheckOutput, TypeFactService,
+    TypeInstanceKey, TypeSubstitution, VariantShapeId, VecDeque, SIR_GENERIC_INSTANCE_CAP,
 };
 
 impl<'a> InstanceService<'a> {
@@ -30,6 +30,7 @@ impl<'a> InstanceService<'a> {
             by_instance: HashMap::new(),
             closures: Vec::new(),
             generator_send_obligations: Vec::new(),
+            generator_send_demands: Vec::new(),
             actors: Vec::new(),
             actor_sources: HashMap::new(),
             supervisors: Vec::new(),
@@ -1154,37 +1155,79 @@ impl<'a> InstanceService<'a> {
     }
 
     fn finish_generator_send_obligations(&mut self) {
-        for (owner, ty, site) in std::mem::take(&mut self.generator_send_obligations) {
+        for (owner, obligation) in std::mem::take(&mut self.generator_send_obligations) {
+            let GeneratorSendObligation {
+                ty,
+                site,
+                projection,
+                values,
+            } = obligation;
             let mut pending = vec![ty];
             let mut seen = std::collections::BTreeSet::new();
+            let mut producers_list = Vec::new();
+            let mut missing_frame = false;
             while let Some(ty) = pending.pop() {
                 if !seen.insert(ty.clone()) {
                     continue;
                 }
                 match ty {
                     ResolvedTy::Generator { producers, .. } => {
-                        for producer in producers {
-                            let mut found = false;
-                            for closure in &mut self.closures {
-                                if matches!(&closure.generator_type, Some(ResolvedTy::Generator { producers, .. }) if producers.contains(&producer))
-                                {
-                                    found = true;
-                                    if !closure.generator_send_sites.contains(&site) {
-                                        closure.generator_send_sites.push(site.clone());
-                                    }
-                                }
-                            }
-                            if !found {
-                                self.record_callable_result(owner, Err("cannot prove generator Send: the producer has no checked concrete frame".into()));
-                            }
+                        if producers.is_empty() {
+                            missing_frame = true;
                         }
+                        producers_list.extend(producers);
+                    }
+                    ResolvedTy::Named {
+                        head: hew_types::TypeHead::Builtin(hew_types::BuiltinType::Generator),
+                        ..
+                    } => {
+                        missing_frame = true;
                     }
                     ResolvedTy::Closure { captures, .. } => pending.extend(captures),
                     ResolvedTy::GenericCallable { callable, .. } => pending.push(*callable),
-                    ResolvedTy::Function { .. } => {}
-                    _ => hew_types::type_facts::push_type_components(&ty, &mut pending),
+                    ResolvedTy::Tuple(_)
+                    | ResolvedTy::Array(_, _)
+                    | ResolvedTy::Slice(_)
+                    | ResolvedTy::Task(_) => {
+                        hew_types::type_facts::push_type_components(&ty, &mut pending);
+                    }
+                    ResolvedTy::Named {
+                        head: hew_types::TypeHead::Builtin(kind),
+                        args,
+                        ..
+                    } if kind.is_collection()
+                        || matches!(
+                            kind,
+                            hew_types::BuiltinType::Option | hew_types::BuiltinType::Result
+                        ) =>
+                    {
+                        pending.extend(args);
+                    }
+                    _ => match self.checked_facts.require(&ty).map(|facts| facts.send) {
+                        Ok(hew_types::SendFact::Known(true)) => {}
+                        Ok(
+                            hew_types::SendFact::DeferredToGeneratorFacts
+                            | hew_types::SendFact::DeferredToClosureFacts,
+                        ) => {
+                            if let Ok((_, fields)) = self.checked_facts.record_fields(&ty) {
+                                pending.extend(fields.into_iter().map(|(_, ty)| ty));
+                            } else {
+                                missing_frame = true;
+                            }
+                        }
+                        _ => missing_frame = true,
+                    },
                 }
             }
+            self.generator_send_demands
+                .push(crate::generator_send::GeneratorSendDemand {
+                    owner,
+                    site,
+                    values,
+                    projection,
+                    producers: producers_list,
+                    missing_frame,
+                });
         }
     }
 
@@ -1573,7 +1616,12 @@ impl<'a> InstanceService<'a> {
         if let Some(id) = self.closures_by_instance.get(&instance) {
             return Ok(*id);
         }
-        let HirExprKind::Closure { captures, .. } = &expression.kind else {
+        let HirExprKind::Closure {
+            captures,
+            escape_kind,
+            ..
+        } = &expression.kind
+        else {
             return Err("closure demand requires a checked literal"
                 .to_string()
                 .into());
@@ -1596,9 +1644,15 @@ impl<'a> InstanceService<'a> {
             u32::try_from(self.closures.len())
                 .map_err(|_| SirLoweringError::from("closure count exceeds u32".to_string()))?,
         );
+        let origin = self.callable(enclosing).map(|owner| crate::SourceSite {
+            span: expression.span.clone(),
+            source: owner.source_origin.clone(),
+        });
         self.closures.push(crate::SemClosure {
             generator_type: None,
             generator_send_sites: Vec::new(),
+            origin,
+            locally_invoked: *escape_kind == hew_types::ClosureEscapeKind::Local,
             id,
             instance,
             entries: Vec::new(),
@@ -2032,6 +2086,7 @@ impl<'a> InstanceService<'a> {
             .map(|mut template| {
                 template.unconstrained_parameters =
                     callable_facts.unconstrained_parameters(template.id.declaration);
+                template.send_parameters = callable_facts.send_parameters(template.id.declaration);
                 template
             })
             .collect();

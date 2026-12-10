@@ -501,7 +501,7 @@ impl Checker {
                 self.env.enter_initialization_boundary();
                 let body_ty = self.check_block(body, None);
                 self.env.exit_initialization_boundary();
-                self.finish_generator_captures(effect_body.clone(), capture_scope);
+                self.finish_generator_captures(effect_body.clone(), capture_scope, span);
                 self.effect_graph.current_body = previous_effect_body;
 
                 self.in_generator = prev_in_generator;

@@ -780,12 +780,6 @@ pub const SESSION_DIAGNOSTIC_DOCS: &[DiagnosticCodeDoc] = &[
         summary: "Linear value remained unconsumed at a normal scope exit or overwrite.",
     },
     DiagnosticCodeDoc {
-        code: "InvalidSend",
-        channel: hew_types::error::DiagChannel::User,
-        stage: DiagnosticSource::Sir,
-        summary: "Generator transfer retains a non-`Send` value across a suspension boundary.",
-    },
-    DiagnosticCodeDoc {
         code: "E_SOURCE_SELECTION",
         channel: hew_types::error::DiagChannel::User,
         stage: DiagnosticSource::Frontend,
@@ -1042,14 +1036,26 @@ pub fn refusals_to_frontend(
                 .span
                 .zip(sources.unit_source(&refusal.source))
                 .map(|(span, (source, filename))| (span, source, filename));
-            let notes = match (&located, refusal.step) {
-                (Some((_, source, filename)), Some(note)) => vec![FrontendMessageNote {
-                    message: note.message,
-                    span: note.span,
-                    source: Arc::clone(source),
-                    filename: filename.clone(),
-                }],
-                _ => Vec::new(),
+            let notes = match &located {
+                Some((_, source, filename)) => {
+                    let step = refusal.step.map(|note| FrontendMessageNote {
+                        message: note.message,
+                        span: note.span,
+                        source: Arc::clone(source),
+                        filename: filename.clone(),
+                    });
+                    let generator = refusal.generator.and_then(|(site, _)| {
+                        let (source, filename) = sources.unit_source(&site.source)?;
+                        Some(FrontendMessageNote {
+                            message: "this generator is constructed here".into(),
+                            span: site.span,
+                            source,
+                            filename,
+                        })
+                    });
+                    step.into_iter().chain(generator).collect()
+                }
+                None => Vec::new(),
             };
             FrontendDiagnostic::stage_message(
                 code,
@@ -1242,6 +1248,7 @@ mod session_error_totality_tests {
                     source: FunctionSourceOrigin::RootUnit,
                     span: Some(16..26),
                     step: Some(step.clone()),
+                    generator: None,
                 }]),
                 Some(16..26),
             ));

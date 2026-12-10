@@ -1,0 +1,22 @@
+fn require_send<T: Send>(consume _value: T) {}
+
+fn generic_gs1<T>(consume _v: T) {
+    let r = Rc.new(7);
+    let g = gen { yield r.get(); };
+    require_send(g);
+}
+
+fn generic_gs2<T>(consume _v: T) {
+    let r = Rc.new(7);
+    let n = r.get();
+    let g = gen { let x = Rc.new(n); yield x.get(); yield 2; };
+    require_send(g);
+}
+
+fn _undemanded_caller() {
+    generic_gs2("undemanded");
+}
+
+fn main() {
+    generic_gs1(1);
+}

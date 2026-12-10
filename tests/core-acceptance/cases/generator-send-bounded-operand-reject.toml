@@ -1,0 +1,12 @@
+[[case]]
+id = "generator-send-bounded-operand-reject"
+intent = "The generator passed to the bounded parameter must be Send."
+source = "cases/generator-send-bounded-operand-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "InvalidSend"
+line = 6
+column = 5

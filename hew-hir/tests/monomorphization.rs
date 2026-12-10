@@ -4,8 +4,8 @@
 
 #[path = "monomorphization/mangle_resolved_ty_test.rs"]
 mod mangle_resolved_ty_test;
-#[path = "monomorphization/mono_foundation_byte_compat.rs"]
-mod mono_foundation_byte_compat;
+#[path = "monomorphization/mono_symbol_spelling.rs"]
+mod mono_symbol_spelling;
 #[path = "monomorphization/monomorph_call_type_args_boundary.rs"]
 mod monomorph_call_type_args_boundary;
 #[path = "monomorphization/monomorph_closure_test.rs"]

@@ -14,11 +14,8 @@ use hew_types::ResolvedTy;
 /// meanings.
 #[must_use]
 pub fn mangle(origin_name: &str, type_args: &[ResolvedTy]) -> String {
-    // Thin wrapper over the parametric `mangle_instantiation` helper.
     // The `SymbolClass::Function` case emits no class prefix and no
-    // const-args segment, so output is byte-identical to the prior
-    // hand-written body for every input — verified by the snapshot
-    // test in `tests/mono_foundation_byte_compat.rs`.
+    // const-args segment.
     crate::mono::mangle_instantiation(
         crate::mono::SymbolClass::Function,
         origin_name,

@@ -1,0 +1,39 @@
+// An #[opaque] handle may be an actor's init field but never a receive fn
+// parameter, alone or inside a #[resource] wrapper (HEW-SPEC-2026 §3.9.6).
+
+#[opaque]
+type Handle {
+}
+
+extern "C" {
+    fn handle_free(consume handle: Handle);
+}
+
+#[resource]
+type Connection {
+    handle: Handle;
+}
+
+impl Connection {
+    fn close(consume self) {
+        unsafe {
+            handle_free(self.handle)
+        };
+    }
+}
+
+actor Owner {
+    let handle: Handle;
+
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+actor Taker {
+    receive fn take(handle: Handle) {}
+
+    receive fn take_wrapped(connection: Connection) {}
+}
+
+fn main() {}

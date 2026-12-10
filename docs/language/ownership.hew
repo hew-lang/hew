@@ -67,9 +67,10 @@
 //! Primitive values, strings, actor references, and records, enums, tuples,
 //! options, results, arrays, and collections whose members are Send can cross
 //! the boundary. Ordinary data arrives as an independent logical snapshot.
-//! An admitted affine owner transfers to the receiver. Raw foreign pointers,
-//! task and generator handles, and values whose safety cannot be established
-//! are rejected.
+//! An admitted affine owner transfers to the receiver. Closures and
+//! generators cross when everything they capture is Send. `Rc` and `Weak`,
+//! raw foreign pointers, `#[opaque]` handles, task handles, and values whose
+//! safety cannot be established are rejected.
 //!
 //! ```hew
 //! type Job { id: i64; note: string; }

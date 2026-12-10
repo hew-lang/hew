@@ -5125,3 +5125,36 @@ fn main() {
         error.message
     );
 }
+
+/// Explicit type arguments must match a nominal declaration's parameters. A
+/// user type that shares a builtin's spelling is that user type, so
+/// `Sink<i64>` after `actor Sink` names the actor with one argument too many.
+#[test]
+fn explicit_type_arguments_match_the_declaration_arity() {
+    for (source, expected) in [
+        (
+            "type Foo { n: i64; }\nfn f(x: Foo<i64>) -> i64 { x.n }\nfn main() {}\n",
+            "type `Foo` has 0 type parameter(s) but 1 type argument(s) were supplied",
+        ),
+        (
+            "type Pair<A, B> { a: A; b: B; }\nfn f(x: Pair<i64>) -> i64 { 1 }\nfn main() {}\n",
+            "type `Pair` has 2 type parameter(s) but 1 type argument(s) were supplied",
+        ),
+        (
+            "actor Sink { receive fn pipe(s: Sink<i64>) {} }\nfn main() {}\n",
+            "type `Sink` has 0 type parameter(s) but 1 type argument(s) were supplied",
+        ),
+    ] {
+        let (errors, _) = parse_and_check(source);
+        assert!(
+            errors.iter().any(
+                |error| error.kind == TypeErrorKind::ArityMismatch && error.message == expected
+            ),
+            "expected `{expected}` for:\n{source}\ngot: {errors:#?}"
+        );
+    }
+    let (errors, _) = parse_and_check(
+        "type Pair<A, B> { a: A; b: B; }\nfn f(x: Pair<i64, bool>) -> i64 { x.a }\nfn main() {}\n",
+    );
+    assert!(errors.is_empty(), "{errors:#?}");
+}

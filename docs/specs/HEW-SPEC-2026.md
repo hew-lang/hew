@@ -395,19 +395,24 @@ let _ = counter.increment(10);
 **Message payloads (normative):**
 
 A `receive fn` parameter is a **value** (snapshotted on send, §3.4.4), a **pid
-handle** (`A` — copied, both sides address the
-one actor), or an **opaque or resource handle** on a local send. A handle
-payload is a move: the send consumes it and the sender's binding is dead
-afterwards (`E_USE_AFTER_SEND`, §3.9.6). Such a handle may also be an actor's
-init field, moved in at `spawn` and closed by the actor's drop glue at stop, so
-one actor can own one connection and serve many requests over it. Across nodes
-the rule is the wire rule: a remote payload must be CBOR-serializable, and a
-handle is not (`E_OPAQUE_MESSAGE_PAYLOAD`). Counted handles (`Rc`, `Weak`, an
-anonymous actor's handle) are never payloads, local or remote, because an actor's heap is its
-own; closures, generators, and tasks are never payloads either
-(`E_CALLABLE_MESSAGE_PAYLOAD`). A remote payload is a scalar, a collection of
-such values, or a `#[wire]` type with tagged fields; a plain record is
-refused at the remote call.
+handle** (`A` — copied, both sides address the one actor), a lambda actor's
+**`actor(M) -> R` handle**, a **closure**, or a **generator**. A lambda actor's
+handle is a counted handle: rebinding it retains it, and sending it moves the
+sender's reference, so a sender that keeps calling the actor sends a rebound
+copy (`let kept = worker;`). A closure or generator is a local payload when
+everything it captures is `Send`: its captures move or snapshot into the
+receiver like any other payload, and a capture that is not `Send` refuses the
+send. A `#[resource]` value transfers to the receiver like any affine owner,
+but an `#[opaque]` handle is not a payload: a `receive fn` parameter whose type
+holds one, even inside a `#[resource]` wrapper, is `E_OPAQUE_MESSAGE_PAYLOAD`
+(§3.9.6). Such a handle may instead be an actor's init field, moved in at
+`spawn` and closed by the actor's drop glue at stop, so one actor can own one
+connection and serve many requests over it. `Rc` and `Weak` are never payloads,
+because an actor's heap is its own, and a task cannot be named as a parameter
+type at all (§4.1). Across nodes the rule is the wire rule: a remote payload
+must be CBOR-serializable, so handles and callables never cross. A remote
+payload is a scalar, a collection of such values, or a `#[wire]` type with
+tagged fields; a plain record is refused at the remote call.
 
 **Delivery outcomes (normative).**
 
@@ -1162,9 +1167,8 @@ is the type a function names when it composes errors from several modules
 without an enum of its own; `.context(doing)` erases with a description.
 
 `Display` resolves through the supertrait on a `dyn Error` value, so
-`f"{e}"` and `println(e)` work on one. Supertrait shapes the checker cannot yet
-resolve through a trait object are refused with `E_DYN_SUPERTRAIT` (User
-channel) rather than silently losing the method.
+`f"{e}"` and `println(e)` work on one. Any supertrait method resolves through
+a trait object the same way.
 
 **Explicit conversion is a call.** A concrete error becomes another error, or
 an absent value becomes an error, through methods the caller writes:
@@ -1859,7 +1863,7 @@ value closes.
 | counted handle | `Rc`, `Weak`, `actor(M) -> R` | retains the same identity | subject to handle-specific sendability rules | releases a reference |
 | opaque/resource handle | pipe halves, sockets, user `#[resource]` types | transfers ownership | local transfer where admitted; no wire serialization | declared consuming close |
 | callable | closure | copies independent state or transfers affine captures, according to its capabilities | subject to callable boundary restrictions | releases captures |
-| task/generator | `Task<T>`, `Generator<Y, R>` | transfers ownership | not an actor message payload | structured completion or cooperative close |
+| task/generator | `Task<T>`, `Generator<Y, R>` | transfers ownership | a task is never a payload; a generator is a local payload when its captures are `Send` | structured completion or cooperative close |
 
 A lambda handle retains the same synthesized actor; its capture storage follows
 the ordinary actor lifetime. It is not a separate closure-runtime ownership
@@ -2481,10 +2485,15 @@ with `(self, other: Self) -> bool`. Keeping the four predicates explicit lets a
 partial order preserve incomparability instead of defining a non-strict result
 by negating the reverse strict comparison.
 
-- Records and enums are `Eq` and `Hash` structurally: field by field, variant by
-  variant, with no declaration. Two enum values are equal when they are the
-  same variant and their payloads are equal: `.Circle(1.5) == .Circle(1.5)`,
-  while `.Circle(1.5) != .Circle(2.0)` and no `Circle` equals a `Rect`.
+- Records and enums are `Eq` structurally: field by field, variant by variant,
+  with no declaration. Two enum values are equal when they are the same variant
+  and their payloads are equal: `.Circle(1.5) == .Circle(1.5)`, while
+  `.Circle(1.5) != .Circle(2.0)` and no `Circle` equals a `Rect`.
+- Records are `Hash` structurally, field by field. Enums, `Option` and `Result`
+  included, are not `Hash` in edition 2026, with or without an `impl Hash`, so
+  neither an enum nor a record or tuple that holds one can be a `HashMap` key
+  or a `HashSet` element. Key such a map by a record or scalar that stands for
+  the variant.
 - `bytes` is ordinary data and carries `Eq` and `Hash` like `string` (D451):
   both are valid `HashMap` keys on their own, and a record or enum with a
   `bytes` field derives `Eq`/`Hash` over it structurally like any other field.
@@ -3101,12 +3110,10 @@ fn main() {
 }
 ```
 
-**Field reads through an `Rc`.** Reading one field of an `Rc<T>` payload —
-`rc.field` where `T` is a record — is a `copy_value` through a borrow: the
-payload is not moved and the refcount does not change. Until that lowering
-lands, the checker refuses the projection with `E_LIMIT_RC_FIELD`
-(Limitation channel); `.get()` on a `T: Copy` payload is the accepted form in
-the meantime.
+**Field reads through an `Rc`.** `rc.field` is refused: an `Rc<T>` has no
+fields of its own, and dereference or borrow access to its payload is not
+part of edition 2026 (below). For a `T: Copy` payload, `.get()` copies the
+value out and the copy's fields read normally: `rc.get().count`.
 
 **Actor-terminal survivors.** Each actor owns the Rc allocations it creates,
 including allocations in ordinary helpers, callbacks and scoped tasks. Explicit
@@ -4533,24 +4540,17 @@ resource, `is` compares identity, and methods act through the handle regardless
 of whether the binding is `let` or `var`.
 
 **An opaque handle may live inside an actor (normative).** An `#[opaque]`
-value, or the `#[resource]` wrapper around one, may be
+value, or the `#[resource]` wrapper around one, may be an actor's init field,
+moved in at `spawn`, owned by that actor's heap and closed by the actor's drop
+glue when the actor stops. This is what lets one actor hold one connection and
+serve many requests over it instead of re-opening the resource per message.
 
-- an actor's init field, moved in at `spawn`, owned by that actor's heap and
-  closed by the actor's drop glue when the actor stops; and
-- a `receive fn` parameter on a **local** send, where the send consumes the
-  handle.
-
-This is what lets one actor hold one connection and serve many requests over it
-instead of re-opening the resource per message.
-
-A use of the sender's binding after such a send is `E_USE_AFTER_SEND` (User).
-This is a rule, not a limitation: a handle that is still live at the send cannot
-be snapshotted, because there is nothing to snapshot but the resource itself.
-It is the fourth wall of the ownership model, and it applies to handles only.
-
-A handle is never `#[wire]`, so sending one to a remote `Pid` stays
-`E_OPAQUE_MESSAGE_PAYLOAD` (User): a remote payload must be CBOR-serializable
-and a handle has no serializable layout.
+**A handle is not a message payload (normative).** A `receive fn` parameter
+whose type holds an `#[opaque]` handle, directly or inside a record, enum or
+tuple, is `E_OPAQUE_MESSAGE_PAYLOAD` (User), for local and remote sends alike:
+a handle has no message transfer layout and no serializable one. Open or
+construct the handle inside the handler, or keep it in the actor that owns it
+and send that actor messages.
 
 **A handle a resource holds is affine outside `close` (normative).** A
 marker-free `#[opaque]` handle passes to a borrowing `extern "C"` parameter as
@@ -4589,14 +4589,6 @@ impl Value {
     }
 }
 ```
-
-> **Limitation at edition 2026 (`E_LIMIT_OPAQUE_ACTOR`, Limitation channel).**
-> The local case above is refused today: an `#[opaque]` type in a `receive fn`
-> parameter or an actor init field is rejected with the message that a message
-> payload must be CBOR-serializable, applied to a local send that never
-> serializes. The refusal rides the Limitation channel under its own code so
-> that one code has one channel, and it lifts when local sends carry the
-> transfer-last-use move.
 
 #### 3.9.7 Native code in packages
 
@@ -5018,12 +5010,10 @@ Important current details:
 
 - `std.io` currently provides plain functions (`read_line`, `write`,
   `write_err`, `read_all`), not `Read`/`Write`/`BufRead` traits
-- Built-in `HashSet<T>` currently lowers the supported surface forms
-  `HashSet<i64>` and `HashSet<string>` through the typed-layout runtime;
-  unsupported `HashSet<T>` usages are rejected fail-closed during type
-  checking, including nested annotations, function signatures, and `#[wire] enum`
-  payloads; admission follows the HashSet ABI and its independent element,
-  `Hash`, and `Eq` requirements
+- Built-in `HashSet<T>` admits any element type that is `Hash` and `Eq`
+  (§3.6): scalars, `string`, `bytes`, tuples, `Vec`s and records of such
+  values. Any other element type is refused during type checking, including
+  in nested annotations, function signatures and `#[wire] enum` payloads
 - `std.iter` exposes lazy adapters (`map`, `filter`, `take`, `skip`) over
   any `Iterator`, driven by terminal helpers (`fold`, `count`, `collect`,
   `any`, `all`, `sum`, `product`); drive a
@@ -9730,7 +9720,7 @@ downstream highlighters generate from it, not from this section.
 | Group | Keywords |
 | --- | --- |
 | Control flow | `if`, `else`, `match`, `loop`, `for`, `while`, `break`, `continue`, `return`, `in`, `yield`, `defer` |
-| Declarations | `let`, `var`, `const`, `fn`, `gen`, `pub`, `import`, `package`, `extern`, `where`, `type`, `indirect`, `enum`, `trait`, `impl`, `as` |
+| Declarations | `let`, `var`, `const`, `fn`, `gen`, `pub`, `import`, `package`, `extern`, `where`, `type`, `indirect`, `enum`, `trait`, `impl`, `as`, `macro` |
 | Actors and concurrency | `actor`, `supervisor`, `spawn`, `receive`, `init`, `scope`, `fork`, `move`, `select`, `race`, `after`, `await` |
 | Wire | `reserved`, `optional`, `deprecated` |
 | Supervision | `child`, `restart`, `strategy`, `permanent`, `transient`, `temporary`, `one_for_one`, `one_for_all`, `rest_for_one`, `simple_one_for_one` |
@@ -9747,17 +9737,23 @@ an ordinary name is legal everywhere else:
 | --- | --- |
 | `default` | a machine's fallthrough transition arm |
 | `emit` | a machine transition body's emit statement |
-| `pool` | a supervisor body's pool clause |
-| `events`, `emits`, `reenter`, `initial` | machine declaration headers and transition modifiers |
+| `pool`, `count`, `backoff`, `stop` | a supervisor body's pool clause and its child clauses (§5.1) |
+| `events`, `emits`, `reenter`, `initial`, `always`, `completion`, `final`, `parallel`, `region`, `history` | machine declaration headers, state modifiers, and transition triggers and modifiers (§3.11) |
 | `mailbox`, `overflow`, `intensity`, `within`, `shutdown`, `infinity` | actor and supervisor configuration clauses, and `within` a scope deadline (§4.11.3) |
 | `handle` | the error-recovery and scope-failure clause (§2.2.1, §4.11.3) |
+| `fails`, `error`, `err` | a function's failure clause, `return error`, and `defer err` (§2.2.1) |
+| `block`, `drop_new`, `drop_old`, `fail`, `coalesce`, `fallback` | mailbox overflow policies (§6.2, §6.3) |
+| `from` | a `select` arm's source (§4.11) |
 | `policy`, `on_full` | a sender's mailbox-policy view (§2.1.1) |
-| `suspends` | the suspension qualifier in a written callable type (§4.0) |
+| `suspends`, `once` | qualifiers in a written callable type, as in `fn[suspends](T) -> U` and `fn[once]() -> T` (§4.0) |
 | `self`, `consume` | receiver and transfer positions (§3.6, §3.9) |
 | `clone` | the prefix-clone expression (§3.4.4) |
 | `resource`, `linear`, `opaque`, `wire`, `json`, `yaml` | attribute names (§12.6) |
 | `wired_to` | a supervisor child spec's sibling-handle clause (§5.1) |
 | `export` | the `#[export]` attribute name (§3.9.4, §12.6) |
+| `expr`, `items`, `method` | macro rule categories and fragment kinds (§12.9) |
+| `private` | a module-private record field (§3.5) |
+| `repeated`, `since` | wire field qualifiers (§7) |
 
 **Words that are not keywords.** `try`, `catch`, `join`, `cooperate`,
 `foreign`, `super`, `send`, and `async` are ordinary identifiers. Each was reserved

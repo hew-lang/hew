@@ -1020,7 +1020,7 @@ fn main() {
 }
 ```
 
-Set membership is `.contains(x)` (note: `.contains_key` is the HashMap spelling). Inserts dedup automatically. Supported element types are `string` plus the scalar value types — any integer width, `f64`, `bool`, and `char`.
+Set membership is `.contains(x)` (note: `.contains_key` is the HashMap spelling). Inserts dedup automatically. An element type must be `Hash` and `Eq`: scalars, `string`, `bytes`, and tuples, `Vec`s and records of those. Enums, `Option` and `Result` are not `Hash`, so they cannot be elements or keys.
 
 `.to_vec()` returns a `Vec<T>` snapshot of every element (order unspecified) — the same eager-clone pattern `HashMap.keys()`/`.values()` use. `.clear()` removes every element and resets `.len()` to 0, same as `HashMap.clear()`.
 
@@ -5153,7 +5153,7 @@ fn main() {
 
 Bitwise semantics are what structural equality needs to stay reflexive. This
 guarantee applies to **structural positions** — record and enum fields, `Vec`
-elements, `HashMap` keys and values, and `HashSet` elements — so a float-bearing record or enum can always find
+elements, `HashMap` keys and values, and `HashSet` elements — so a float-bearing record can always find
 itself in a `HashMap`/`HashSet` lookup, and dedup over records works correctly.
 The hash of a float field is computed from the same bit pattern, so `==`
 implies an equal hash and a float-bearing `record` is a sound `HashMap` key.

@@ -771,6 +771,42 @@ impl Checker {
                         return Some(crate::Ty::Error);
                     }
                 }
+                // Explicit type arguments must match the declaration's
+                // parameters. A bare name may still leave them to inference,
+                // and `ActorError` defaults its omitted trailing parameters.
+                if !args.is_empty() {
+                    let defaults_trailing =
+                        crate::KnownDecl::of(id) == Some(crate::KnownDecl::ActorError);
+                    if let Some(expected) = self
+                        .type_defs
+                        .get(&id)
+                        .map(|definition| definition.type_params.len())
+                        .filter(|expected| {
+                            *expected != args.len()
+                                && !(defaults_trailing && args.len() < *expected)
+                        })
+                    {
+                        let key = super::types::SpanKey::in_module(span, self.current_module_idx);
+                        let reported = self.errors.iter().any(|error| {
+                            error.kind == super::TypeErrorKind::ArityMismatch
+                                && super::types::SpanKey::in_module(
+                                    &error.span,
+                                    self.current_module_idx,
+                                ) == key
+                        });
+                        if !reported {
+                            self.report_error(
+                                super::TypeErrorKind::ArityMismatch,
+                                span,
+                                format!(
+                                    "type `{path}` has {expected} type parameter(s) but {} type argument(s) were supplied",
+                                    args.len()
+                                ),
+                            );
+                        }
+                        return Some(crate::Ty::Error);
+                    }
+                }
                 self.head_of_declaration(id)
             }
             // A trait written in type position names the trait's declaration.

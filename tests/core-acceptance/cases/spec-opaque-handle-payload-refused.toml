@@ -1,0 +1,19 @@
+[[case]]
+id = "spec-opaque-handle-payload-refused"
+intent = "An #[opaque] handle is accepted as an actor init field and refused as a receive fn parameter, alone or inside a #[resource] wrapper (HEW-SPEC-2026 §3.9.6)."
+source = "cases/spec-opaque-handle-payload-refused.hew"
+suites = ["acceptance"]
+kind = "check"
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "OpaqueMessagePayload"
+line = 34
+column = 29
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "OpaqueMessagePayload"
+line = 36
+column = 41

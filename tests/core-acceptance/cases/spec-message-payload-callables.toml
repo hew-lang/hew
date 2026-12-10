@@ -1,0 +1,10 @@
+[[case]]
+id = "spec-message-payload-callables"
+intent = "A closure, a generator and a lambda actor's handle are local message payloads when their captures are Send, and sending a rebound lambda handle leaves the sender's handle live (HEW-SPEC-2026 §2.1.1)."
+source = "cases/spec-message-payload-callables.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "50\n10\n42\n10\n"
+exit = 0

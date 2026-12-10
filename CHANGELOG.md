@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+[BREAKING.md](BREAKING.md#unreleased) has migration steps for each change.
+
+- A type written with the wrong number of type arguments is refused. It
+  compiled when unused, and otherwise failed with a mismatch such as
+  ``expected `Vec<i64>`, found `Vec<i64>` `` or an internal compiler error.
+
+### Documentation
+
+- The language specification, guide and reference now match the compiler on
+  message payloads (closures, generators and lambda actor handles are local
+  payloads when their captures are `Send`; `#[opaque]` handles never are),
+  enum hashing (enums are not `Hash` in edition 2026), `HashSet` element
+  types, field reads through `Rc`, and the keyword tables. Six diagnostic
+  codes the specification named but no compiler emits are gone, and
+  `make spec-tables-check` keeps the keyword tables and every cited code
+  in step with the compiler.
+
 ## [0.12.0] - 2026-12-08
 
 ### Changed (breaking)

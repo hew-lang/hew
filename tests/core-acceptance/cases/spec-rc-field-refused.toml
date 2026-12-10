@@ -1,0 +1,13 @@
+[[case]]
+id = "spec-rc-field-refused"
+intent = "`rc.field` is refused while `.get()` copies out a Copy payload whose fields read normally (HEW-SPEC-2026 §3.7.5)."
+source = "cases/spec-rc-field-refused.hew"
+suites = ["acceptance"]
+kind = "check"
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "UndefinedField"
+line = 12
+column = 13

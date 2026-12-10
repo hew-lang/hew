@@ -1,0 +1,18 @@
+// A generator crosses an actor boundary only when everything it captures is
+// Send; an `Rc` argument refuses the send (HEW-SPEC-2026 §2.1.1).
+
+gen fn repeat(value: Rc<i64>) -> i64 {
+    yield value.get();
+}
+
+actor Runner {
+    receive fn drain(items: Generator<i64, ()>) {}
+}
+
+fn main() {
+    let runner = spawn Runner;
+    let shared = Rc.new(5);
+    let _ = runner.drain(repeat(shared.clone()));
+    stop(runner);
+    stopped(runner);
+}

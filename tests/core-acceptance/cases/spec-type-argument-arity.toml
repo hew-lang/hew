@@ -1,0 +1,25 @@
+[[case]]
+id = "spec-type-argument-arity"
+intent = "Explicit type arguments must match the named declaration's parameters, including a user type that shares a builtin's spelling (HEW-SPEC-2026 §3.8)."
+source = "cases/spec-type-argument-arity.hew"
+suites = ["acceptance"]
+kind = "check"
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "ArityMismatch"
+line = 14
+column = 27
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "ArityMismatch"
+line = 17
+column = 18
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "ArityMismatch"
+line = 21
+column = 16

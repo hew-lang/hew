@@ -1,0 +1,26 @@
+// A HashSet element is any Hash + Eq type: scalars, strings, bytes, and
+// tuples, vectors and records of them (HEW-SPEC-2026 §3.6, §3.10).
+
+type Key {
+    name: string;
+    weight: f64;
+}
+
+fn main() {
+    var keys: HashSet<Key> = HashSet.new();
+    keys.insert(Key { name: "a", weight: 1.5 });
+    keys.insert(Key { name: "a", weight: 1.5 });
+    keys.insert(Key { name: "b", weight: 1.5 });
+    var pairs: HashSet<(i64, string)> = HashSet.new();
+    pairs.insert((1, "x"));
+    pairs.insert((1, "x"));
+    var rows: HashSet<Vec<u8>> = HashSet.new();
+    rows.insert([1, 2]);
+    rows.insert([2, 1]);
+    var blobs: HashSet<bytes> = HashSet.new();
+    blobs.insert(b"\x00\xFF");
+    blobs.insert(b"\x00\xFF");
+    var floats: HashSet<f32> = HashSet.new();
+    floats.insert(0.5);
+    println(f"{keys.len()} {pairs.len()} {rows.len()} {blobs.len()} {floats.len()}");
+}

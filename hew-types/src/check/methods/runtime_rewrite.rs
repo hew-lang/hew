@@ -88,7 +88,7 @@ impl Checker {
                     TypeErrorKind::InvalidSend,
                     span,
                     format!(
-                        "ask-shaped actor reply type `{}` is not Send (E_DUPLEX_NON_SEND)",
+                        "E_DUPLEX_NON_SEND: lambda actor reply type `{}` is not Send",
                         resolved_reply.user_facing()
                     ),
                 );

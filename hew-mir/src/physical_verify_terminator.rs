@@ -24,7 +24,6 @@ pub(crate) fn terminator_successors(
     terminator: &PhysicalTerminator,
     mut state: FlowState,
     block: BlockId,
-    defer_plan: &defer::Plan,
 ) -> Result<Vec<(BlockId, FlowState)>, PhysicalError> {
     if matches!(
         terminator,
@@ -33,7 +32,7 @@ pub(crate) fn terminator_successors(
             | PhysicalTerminator::CleanupDispatch { .. }
             | PhysicalTerminator::CheckedRaiseFault { .. }
     ) {
-        return defer::successors(function, borrows, defer_plan, terminator, state, block);
+        return defer::successors(function, borrows, terminator, state, block);
     }
     // Control never reaches `Unreachable`, so it owes no cleanup; it may still
     // not abandon an active fault.
@@ -1696,23 +1695,21 @@ pub(crate) fn verify_terminator(
                     "physical checked binary type relation is invalid",
                 ));
             }
-            let ty = &slot(*result)?.ty;
-            let required = hew_sir::checked_binary_failure_kinds(*op, ty).ok_or_else(|| {
-                PhysicalError::new(
-                    "physical checked binary uses an operator or type without checked failures",
-                )
-            })?;
-            if failures
-                .iter()
-                .map(|failure| failure.kind)
-                .ne(required.iter().copied())
-            {
-                return Err(PhysicalError::new(
-                    "physical checked binary failure set disagrees with SIR semantics",
-                ));
-            }
             edge(normal)?;
             for failure in failures {
+                if function
+                    .blocks
+                    .iter()
+                    .find(|block| block.id == failure.edge.target)
+                    .is_some_and(|block| {
+                        matches!(block.terminator,
+                        PhysicalTerminator::Trap(kind) if kind != failure.kind)
+                    })
+                {
+                    return Err(PhysicalError::new(
+                        "physical checked binary failure differs from its trap edge",
+                    ));
+                }
                 edge(&failure.edge)?;
             }
             Ok(())
@@ -1774,6 +1771,30 @@ pub(crate) fn verify_terminator(
                 if !valid_transfer {
                     return Err(PhysicalError::new(
                         "physical call argument transfer disagrees with parameter passing",
+                    ));
+                }
+            }
+            // The result-out slot is written while the callee may still read
+            // its arguments, so codegen declares it `noalias`: it must not
+            // share memory with any argument slot, including through an
+            // aggregate root.
+            if let Some(result) = result {
+                let root = |id: StorageId| {
+                    function
+                        .place_storage
+                        .get(&id)
+                        .map_or(id, |place| place.root)
+                };
+                let result_root = root(*result);
+                if args.iter().any(|argument| {
+                    let (ArgumentTransfer::Borrow(id)
+                    | ArgumentTransfer::BorrowMut(id)
+                    | ArgumentTransfer::Move(id)
+                    | ArgumentTransfer::Clone { source: id, .. }) = argument;
+                    root(*id) == result_root
+                }) {
+                    return Err(PhysicalError::new(
+                        "physical call result storage overlaps an argument",
                     ));
                 }
             }

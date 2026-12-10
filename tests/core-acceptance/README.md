@@ -80,10 +80,10 @@ every existing case is unaffected.
     against the JSON diagnostic's `severity` when named; unspecified matches
     any severity. The exit the runner expects follows from what the compiler
     actually reported: 1 when any reported diagnostic is an error, else 0.
-  - `code` — the JSON diagnostic's `code` field, verbatim. This is the
-    checker's stable `kind` discriminant (see `hew-cli/src/diagnostic_json.rs`),
-    not always an `E_*`/`W_*` token. A diagnostic whose specific check lives
-    under a generic discriminant reports that generic string here.
+  - `code` — the JSON diagnostic's `code` field, verbatim: the code the
+    terminal header prints, as in `error[E_OWN_USE_AFTER_MOVE]`. A diagnostic
+    without an `E_*` code reports the checker's `kind` discriminant instead,
+    such as `Mismatch` (see `hew-cli/src/diagnostic_json.rs`).
   - `line`, `column` — the diagnostic's 1-based `span.start_line` and
     `span.start_col` from the JSON output, not a text-rendered position.
   - `file` (optional) — the source path suffix, using `/` separators. Use it

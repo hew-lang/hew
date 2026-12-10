@@ -3015,18 +3015,17 @@ impl Checker {
                         // capture lambda-actor handles — no env-materialization protocol exists yet.
                         if binding_depth < capture_depth && !self.in_lambda_actor_body {
                             self.report_error(
-                            TypeErrorKind::ClosureCapturesDuplexHandle {
-                                name: func_name.clone(),
-                            },
-                            span,
-                            format!(
-                                "fn-closure captures lambda-actor handle `{func_name}` \
-                                 from enclosing scope — no env-materialization protocol \
-                                 exists for lambda-actor handle captures yet; call the handle directly \
-                                 from the enclosing scope or spawn a dedicated forwarding actor \
-                                 (E_CLOSURE_CAPTURES_LAMBDA_HANDLE)"
-                            ),
-                        );
+                                TypeErrorKind::ClosureCapturesDuplexHandle {
+                                    name: func_name.clone(),
+                                },
+                                span,
+                                format!(
+                                    "E_CLOSURE_CAPTURES_LAMBDA_HANDLE: a closure cannot capture \
+                                 lambda actor handle `{func_name}`; call the handle directly \
+                                 from the enclosing scope, or spawn a named actor that forwards \
+                                 to it"
+                                ),
+                            );
                             return Ty::Error;
                         }
                     }
@@ -3600,8 +3599,8 @@ impl Checker {
             TypeErrorKind::InvalidSend,
             sp,
             format!(
-                "message type `{}` is not Send; lambda actor calls cross an actor boundary \
-                 (E_DUPLEX_NON_SEND)",
+                "E_DUPLEX_NON_SEND: message type `{}` is not Send; lambda actor calls cross \
+                 an actor boundary",
                 actual.user_facing()
             ),
         );

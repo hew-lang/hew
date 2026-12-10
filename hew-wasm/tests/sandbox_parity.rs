@@ -1302,6 +1302,77 @@ fn full_width_supervisor_restart_budgets_match_native() {
 
 #[cfg(unix)]
 #[test]
+fn physical_release_order_matches_native() {
+    assert_core_acceptance_trace(
+        "physical-release-order",
+        "tests/core-acceptance/cases/physical-release-order.hew",
+        include_str!("../../tests/core-acceptance/cases/physical-release-order.toml"),
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn suspending_aggregate_close_reports_authored_panic() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    let case = ParityCase {
+        test_name: "suspending-close-panic",
+        source_rel: "hew-wasm/tests/fixtures/suspending-close-panic.hew",
+    };
+    let (native, sandbox) =
+        case_outputs_with_inputs(&case, "", hew_compile::SourceSet::in_memory());
+    for output in [&native, &sandbox] {
+        assert_eq!(output.status.code(), Some(1), "{}", describe_output(output));
+        assert!(output.stdout.is_empty(), "{}", describe_output(output));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("UserPanic (212)"), "{stderr}");
+        assert!(stderr.contains("child close panicked"), "{stderr}");
+        assert!(
+            !stderr.contains("ownership was already transferred"),
+            "{stderr}"
+        );
+    }
+    assert_stderr_parity(&case, &native, &sandbox);
+}
+
+#[cfg(unix)]
+#[test]
+fn mailbox_coalesce_key_equality_matches_native() {
+    assert_core_acceptance_trace(
+        "mailbox-coalesce-key-equality",
+        "tests/core-acceptance/cases/mailbox-coalesce-key-equality.hew",
+        include_str!("../../tests/core-acceptance/cases/mailbox-coalesce-key-equality.toml"),
+    );
+}
+
+#[cfg(unix)]
+fn assert_core_acceptance_trace(test_name: &'static str, source_rel: &'static str, manifest: &str) {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    let manifest: toml::Value = toml::from_str(manifest).expect("core acceptance manifest");
+    let case = ParityCase {
+        test_name,
+        source_rel,
+    };
+    let (native, sandbox) =
+        case_outputs_with_inputs(&case, "", hew_compile::SourceSet::in_memory());
+    let expected = &manifest["case"][0]["expected"];
+    let exit = i32::try_from(expected["exit"].as_integer().unwrap()).unwrap();
+    let stdout = expected["stdout"].as_str().unwrap().as_bytes();
+    for output in [&native, &sandbox] {
+        assert_eq!(
+            output.status.code(),
+            Some(exit),
+            "{}",
+            describe_output(output)
+        );
+        assert_eq!(output.stdout, stdout, "{}", describe_output(output));
+    }
+    assert_stderr_parity(&case, &native, &sandbox);
+}
+
+#[cfg(unix)]
+#[test]
 fn authored_error_sources_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();

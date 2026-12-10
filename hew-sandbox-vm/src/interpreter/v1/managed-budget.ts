@@ -153,6 +153,11 @@ export class ManagedLayouts {
     this.retired.add(value);
   }
 
+  layoutOf(value: VmValue): ManagedType | undefined {
+    const type = this.types.get(value);
+    return type === undefined ? undefined : this.row(type);
+  }
+
   type(value: VmValue): number {
     const type = this.types.get(value);
     if (type == null)

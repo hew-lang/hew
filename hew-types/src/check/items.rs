@@ -4,6 +4,7 @@ use super::const_eval::ConstEvalError;
     reason = "submodules mirror the legacy check namespace during the split"
 )]
 use super::*;
+use crate::actor_protocol::{CoalesceEq, CoalesceKey};
 use crate::compile_time::ConstantValue;
 
 pub(super) struct ActorStateHole {
@@ -259,8 +260,7 @@ impl Checker {
                 continue;
             }
             let ty = self.resolve_type_expr(&param.ty);
-            if !(ty.is_integer() && !ty.is_integer_literal() || matches!(ty, Ty::Bool | Ty::String))
-            {
+            let Some(equality) = CoalesceEq::for_type(&ty) else {
                 self.report_error(
                     TypeErrorKind::InvalidOperation,
                     span,
@@ -272,14 +272,14 @@ impl Checker {
                     ),
                 );
                 continue;
-            }
+            };
             if let Some(handler) = self.require_declaration_occurrence(
                 span,
                 crate::DeclarationKind::ActorReceive,
                 handler_index,
             ) {
                 if let Ok(param) = u32::try_from(param_index) {
-                    selected.push((handler, param));
+                    selected.push((handler, CoalesceKey { param, equality }));
                 } else {
                     self.report_error(
                         TypeErrorKind::InvalidOperation,
@@ -305,13 +305,13 @@ impl Checker {
                 .actor_protocol_descriptors
                 .get_mut(self.defs.path(actor))
             {
-                for (declaration, param) in selected {
+                for (declaration, key) in selected {
                     if let Some(handler) = protocol
                         .handlers
                         .iter_mut()
                         .find(|handler| handler.declaration == declaration)
                     {
-                        handler.coalesce_key = Some(param);
+                        handler.coalesce_key = Some(key);
                     }
                 }
             }

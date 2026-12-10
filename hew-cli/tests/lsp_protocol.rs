@@ -303,9 +303,7 @@ fn lsp_compile_time_input_navigation_and_watched_creation() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|diagnostic| diagnostic["message"]
-                .as_str()
-                .is_some_and(|message| message.contains("E_INCLUDE_NOT_FOUND"))),
+            .any(|diagnostic| diagnostic["code"] == "E_INCLUDE_NOT_FOUND"),
         "expected a missing input diagnostic, got: {initial}"
     );
 

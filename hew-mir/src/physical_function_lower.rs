@@ -376,12 +376,8 @@ impl FunctionLowerer<'_> {
                     return Err(PhysicalError::new("race has no exact output type"));
                 };
                 one(PhysicalOp::TaskRace {
-                    member_slot_bytes: hew_sir::managed_slot(
-                        self.module,
-                        &self.storage[dest.0 as usize].ty,
-                    )
-                    .map_err(|_| PhysicalError::new("race member lacks canonical slot width"))?
-                    .bytes,
+                    member_slot_bytes: self.managed_types[&self.storage[dest.0 as usize].ty]
+                        .slot_bytes,
                     scope: *scope,
                     members: members
                         .iter()

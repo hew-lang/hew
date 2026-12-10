@@ -8,6 +8,6 @@ kind = "check"
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "InvalidOperation"
+code = "E_SERIAL_KEY_COLLISION"
 line = 1
 column = 1

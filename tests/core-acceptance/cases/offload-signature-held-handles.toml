@@ -8,24 +8,24 @@ kind = "check"
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "InvalidOperation"
+code = "E_OFFLOAD_SIGNATURE"
 line = 23
 column = 5
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "InvalidOperation"
+code = "E_OFFLOAD_SIGNATURE"
 line = 25
 column = 5
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "InvalidOperation"
+code = "E_OFFLOAD_SIGNATURE"
 line = 27
 column = 5
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "InvalidOperation"
+code = "E_OFFLOAD_SIGNATURE"
 line = 29
 column = 5

@@ -56,6 +56,7 @@ pub fn canonicalize_module_constant_cfg(
         supervisors,
         vtables,
         offloads,
+        release_effects,
         functions,
         ..
     } = module;
@@ -70,6 +71,7 @@ pub fn canonicalize_module_constant_cfg(
         supervisors,
         vtables,
         offloads,
+        release_effects,
     );
     let mut reports = Vec::with_capacity(functions.len());
     for function in functions {

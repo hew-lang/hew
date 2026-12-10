@@ -2,7 +2,10 @@
 
 use super::*;
 use hew_mir::physical::debug_names::C_ENTRY_DEBUG_NAME;
+use inkwell::attributes::{Attribute, AttributeLoc};
 
+/// Unit tests call individual bodies through a JIT by symbol, the way a
+/// host image does, so their modules keep every body external.
 #[cfg(test)]
 pub(super) fn build_module<'ctx>(
     ctx: &'ctx Context,
@@ -10,7 +13,7 @@ pub(super) fn build_module<'ctx>(
     name: &str,
     machine: &TargetMachine,
 ) -> CodegenResult<Module<'ctx>> {
-    build_module_with_host(ctx, physical, name, machine, None, None)
+    assemble_module(ctx, physical, name, machine, None, None, false)
 }
 
 pub(super) fn build_module_with_host<'ctx>(
@@ -20,6 +23,18 @@ pub(super) fn build_module_with_host<'ctx>(
     machine: &TargetMachine,
     host: Option<&HostExport<'_>>,
     debug_source: Option<DebugSource<'_>>,
+) -> CodegenResult<Module<'ctx>> {
+    assemble_module(ctx, physical, name, machine, host, debug_source, true)
+}
+
+fn assemble_module<'ctx>(
+    ctx: &'ctx Context,
+    physical: &PhysicalModule,
+    name: &str,
+    machine: &TargetMachine,
+    host: Option<&HostExport<'_>>,
+    debug_source: Option<DebugSource<'_>>,
+    closed: bool,
 ) -> CodegenResult<Module<'ctx>> {
     let triple = machine.get_triple();
     let triple_text = triple.as_str().to_string_lossy();
@@ -64,7 +79,14 @@ pub(super) fn build_module_with_host<'ctx>(
     // Fault sites must refer to this module's tables, including for embedded
     // modules whose tables are private to their image.
     symtab::emit_source_tables(&emitter.llvm, physical, debug_source.is_some());
-    emitter.declare_functions()?;
+    // An executable or test image is the whole program: nothing outside
+    // this module calls its Hew bodies by symbol, so they are internal and
+    // LLVM may drop, specialize and rewrite them freely. A host or live
+    // image is linked against later generations that refer to its bodies.
+    let whole_program = closed
+        && host.is_none()
+        && (physical.entry_callable.is_some() || !physical.test_entries.is_empty());
+    emitter.declare_functions(whole_program)?;
     emitter.emit_managed_descriptors()?;
     emitter.emit_regex_lifecycle()?;
     emitter.emit_collection_value_descriptors()?;
@@ -779,7 +801,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         Ok(function.as_global_value().as_pointer_value())
     }
 
-    pub(super) fn declare_functions(&mut self) -> CodegenResult<()> {
+    pub(super) fn declare_functions(&mut self, whole_program: bool) -> CodegenResult<()> {
         let ptr = self.ctx.ptr_type(AddressSpace::default());
         for callable in &self.module.callables {
             if callable.failure_domain != hew_types::CallableFailureDomain::HewFault {
@@ -803,7 +825,16 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             params.push(ptr.into());
             let function_type = self.ctx.i32_type().fn_type(&params, false);
             let symbol = emitted_symbol(self.module, callable);
-            let function = self.llvm.add_function(&symbol, function_type, None);
+            // The entry body is called from the C entry by its own symbol.
+            let internal = whole_program && self.module.entry_callable != Some(callable.id);
+            let function = self.llvm.add_function(
+                &symbol,
+                function_type,
+                internal.then_some(Linkage::Internal),
+            );
+            if internal && !callable.is_resumable {
+                self.mark_out_params(callable, function, params.len())?;
+            }
             self.functions.insert(callable.id, function);
             if callable.is_resumable {
                 params.push(ptr.into());
@@ -813,6 +844,49 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                     Some(Linkage::Internal),
                 );
                 self.ramps.insert(callable.id, ramp);
+            }
+        }
+        Ok(())
+    }
+
+    /// Tells LLVM what the private ABI guarantees about a body's out-params.
+    ///
+    /// `result_out` and `fault_out` always name distinct, live, aligned
+    /// storage that nothing else the body can reach refers to: callers pass
+    /// their own locals, their own out-params, or adapter-staged slots, and
+    /// the physical MIR verifier rejects a call whose result storage overlaps
+    /// an argument. Only internal bodies of a whole-program image get these
+    /// facts, because there every caller is generated in this module.
+    fn mark_out_params(
+        &self,
+        callable: &PhysicalCallable,
+        function: FunctionValue<'ctx>,
+        param_count: usize,
+    ) -> CodegenResult<()> {
+        let pointer_bytes = u64::from(self.target_data.get_pointer_byte_size(None));
+        let fault = (param_count - 1, pointer_bytes, pointer_bytes);
+        let result = callable
+            .has_return_slot()
+            .then(|| self.callable_return_layout(callable))
+            .transpose()?
+            .flatten()
+            .filter(|layout| layout.size > 0)
+            .map(|layout| (param_count - 2, layout.size, u64::from(layout.align)));
+        for (index, size, align) in result.into_iter().chain([fault]) {
+            let index = u32::try_from(index)
+                .map_err(|_| CodegenError::FailClosed("body has too many parameters".into()))?;
+            for (name, value) in [
+                ("noalias", 0),
+                ("nonnull", 0),
+                ("noundef", 0),
+                ("align", align),
+                ("dereferenceable", size),
+            ] {
+                function.add_attribute(
+                    AttributeLoc::Param(index),
+                    self.ctx
+                        .create_enum_attribute(Attribute::get_named_enum_kind_id(name), value),
+                );
             }
         }
         Ok(())

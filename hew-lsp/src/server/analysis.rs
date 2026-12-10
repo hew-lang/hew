@@ -12,8 +12,8 @@ use hew_parser::ParseDiagnosticKind;
 use hew_types::error::{Severity, TypeErrorKind};
 use hew_types::{LintId, TypeCheckOutput};
 use tower_lsp_server::ls_types::{
-    Diagnostic, DiagnosticRelatedInformation, DiagnosticSeverity, DiagnosticTag, Location,
-    NumberOrString, Uri as Url,
+    CodeDescription, Diagnostic, DiagnosticRelatedInformation, DiagnosticSeverity, DiagnosticTag,
+    Location, NumberOrString, Uri as Url,
 };
 
 use super::uri::{same_source_file, source_file_key, FileUriExt};
@@ -286,6 +286,7 @@ pub(super) fn analyze_document_with_batch(
     let mut editor_diagnostics = DiagnosticMap::new();
     for (target, mut diagnostics) in diagnostics_by_uri {
         for diagnostic in &mut diagnostics {
+            link_error_reference(diagnostic);
             if let Some(notes) = &mut diagnostic.related_information {
                 for note in notes {
                     note.location.uri = editor_uri(&note.location.uri);
@@ -473,6 +474,26 @@ pub(super) fn close_document_and_dependents(
 
 // ── Diagnostics ──────────────────────────────────────────────────────
 
+/// Where the error code reference publishes the page for each `E_` code.
+const ERROR_REFERENCE_URL: &str = "https://docs.hew.sh/err/";
+
+/// Link a coded diagnostic to its error code page, so an editor can open the
+/// explanation from the code it shows.
+fn link_error_reference(diagnostic: &mut Diagnostic) {
+    if diagnostic.code_description.is_some() {
+        return;
+    }
+    let Some(NumberOrString::String(code)) = &diagnostic.code else {
+        return;
+    };
+    if !code.starts_with("E_") {
+        return;
+    }
+    if let Ok(href) = format!("{ERROR_REFERENCE_URL}{code}").parse::<Url>() {
+        diagnostic.code_description = Some(CodeDescription { href });
+    }
+}
+
 pub(super) fn insert_diagnostic(
     diagnostics_by_uri: &mut DiagnosticMap,
     uri: Url,
@@ -587,21 +608,29 @@ fn type_related_information<'a>(
     })
 }
 
+/// The code and message an editor shows, as in the compiler's own output; a
+/// diagnostic without a stable code shows its kind.
+fn reported_code(kind: &str, message: &str) -> (String, String) {
+    let (code, message) = hew_types::error::reported_code(kind, message);
+    (code.unwrap_or_else(|| kind.to_string()), message)
+}
+
 fn parse_lsp_diagnostic(
     error: &hew_parser::ParseError,
     target: &DiagnosticTarget<'_>,
 ) -> Diagnostic {
+    let (code, message) = reported_code(error.kind.as_kind_str(), &error.message);
     Diagnostic {
         range: target.range(&error.span),
         severity: Some(match error.severity {
             hew_parser::Severity::Error => DiagnosticSeverity::ERROR,
             hew_parser::Severity::Warning => DiagnosticSeverity::WARNING,
         }),
-        code: Some(NumberOrString::String(error.kind.as_kind_str().to_string())),
+        code: Some(NumberOrString::String(code)),
         source: Some("hew-parser".to_string()),
         message: error.hint.as_ref().map_or_else(
-            || error.message.clone(),
-            |hint| format!("{}\n\nhint: {hint}", error.message),
+            || message.clone(),
+            |hint| format!("{message}\n\nhint: {hint}"),
         ),
         data: Some(bind_diagnostic_fixes(
             parse_diagnostic_data(&error.kind),
@@ -618,18 +647,18 @@ fn type_lsp_diagnostic<'a>(
     target: &DiagnosticTarget<'a>,
     sources: &mut DiagnosticSources<'a>,
 ) -> Diagnostic {
+    let (code, message) = reported_code(error.kind.as_kind_str(), &error.message);
     Diagnostic {
         range: target.range(&error.span),
         severity: Some(severity_to_lsp(error.severity)),
-        code: Some(NumberOrString::String(error.kind.as_kind_str().to_string())),
+        code: Some(NumberOrString::String(code)),
         tags: unnecessary_diagnostic_tags(&error.kind),
         source: Some("hew-types".to_string()),
         message: if error.suggestions.is_empty() {
-            error.message.clone()
+            message
         } else {
             format!(
-                "{}\n\n{}",
-                error.message,
+                "{message}\n\n{}",
                 hew_types::error::help_lines(&error.suggestions).join("\n")
             )
         },
@@ -923,6 +952,25 @@ fn unnecessary_diagnostic_tags(kind: &TypeErrorKind) -> Option<Vec<DiagnosticTag
 
 #[cfg(test)]
 pub(super) mod tests {
+    #[test]
+    fn coded_diagnostics_link_to_their_error_page() {
+        let mut coded = Diagnostic {
+            code: Some(NumberOrString::String("E_OWN_USE_AFTER_MOVE".into())),
+            ..Diagnostic::default()
+        };
+        super::link_error_reference(&mut coded);
+        assert_eq!(
+            coded.code_description.map(|link| link.href.to_string()),
+            Some("https://docs.hew.sh/err/E_OWN_USE_AFTER_MOVE".to_string())
+        );
+        let mut kind = Diagnostic {
+            code: Some(NumberOrString::String("Mismatch".into())),
+            ..Diagnostic::default()
+        };
+        super::link_error_reference(&mut kind);
+        assert!(kind.code_description.is_none());
+    }
+
     struct DiagnosticSource {
         uri: Url,
         source: String,

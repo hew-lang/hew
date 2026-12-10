@@ -622,7 +622,7 @@ impl Checker {
                 continue;
             }
             let bound_display = self.trait_ref_display(bound);
-            let msg = match required_by {
+            let mut msg = match required_by {
                 Some(origin) => format!(
                     "`{origin}` requires `{}: {bound_display}`, but type `{}` does not implement `{bound_display}`",
                     param.spelling,
@@ -658,9 +658,11 @@ impl Checker {
                     resolved_arg.user_facing()
                 )]
             } else if marker == Some(MarkerTrait::Serializable) {
-                self.not_serializable_explanation(resolved_arg)
-                    .into_iter()
-                    .collect()
+                let explanation = self.not_serializable_explanation(resolved_arg);
+                if explanation.is_some() {
+                    msg = format!("E_NOT_SERIALIZABLE: {msg}");
+                }
+                explanation.into_iter().collect()
             } else {
                 self.diagnose_bound_failure_suggestions(resolved_arg, bound.trait_id)
             };

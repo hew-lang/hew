@@ -253,7 +253,7 @@ fn identity_w2f_prelude_collision_no_cascade() {
         "expected the prelude-collision diagnostic; got:\n{combined}"
     );
     assert_eq!(
-        combined.matches("error:").count(),
+        combined.matches(": error").count(),
         1,
         "target: the collision is the only diagnostic, no cascade; got:\n{combined}"
     );

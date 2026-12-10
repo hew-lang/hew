@@ -8,6 +8,6 @@ kind = "check"
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "SupervisorIntensityWindow"
+code = "E_SUPERVISOR_INTENSITY_WINDOW"
 line = 7
 column = 1

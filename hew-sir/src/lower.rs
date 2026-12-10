@@ -538,7 +538,6 @@ impl InstanceService<'_> {
 struct GenericTemplate<'a> {
     function: &'a HirFn,
     source_origin: FunctionSourceOrigin,
-    symbol: String,
     id: GenericTemplateId,
 }
 
@@ -678,7 +677,6 @@ impl<'a> CallableTable<'a> {
                     GenericTemplate {
                         function,
                         source_origin: source_origin.clone(),
-                        symbol: symbol.clone(),
                         id: id.clone(),
                     },
                 );
@@ -940,6 +938,8 @@ struct InstanceService<'a> {
     aggregate_shapes_by_type: HashMap<ResolvedTy, AggregateShapeId>,
     variant_shapes: Vec<SemVariantShape>,
     variant_shapes_by_type: HashMap<ResolvedTy, VariantShapeId>,
+    /// Cached whole-value effects over completed release graphs.
+    release_effects: std::cell::RefCell<BTreeMap<ResolvedTy, crate::ReleaseProperties>>,
     /// Successfully admitted transitive shape graphs for this immutable HIR module.
     completed_shape_closures: std::collections::HashSet<ResolvedTy>,
     string_literals: BTreeMap<StringLiteralId, String>,

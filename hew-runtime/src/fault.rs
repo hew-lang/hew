@@ -1259,6 +1259,7 @@ pub unsafe extern "C" fn hew_fault_report_entry(fault: *const HewFault) -> i32 {
     }
     // SAFETY: forwarded unchanged from the caller.
     let _ = unsafe { hew_fault_report(fault) };
+    crate::program_end::note_root_fault();
     1
 }
 

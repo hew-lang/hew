@@ -44,7 +44,7 @@ column = 37
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "InvalidOperation"
+code = "E_ACTOR_FIELD_DEFERRED"
 line = 26
 column = 45
 

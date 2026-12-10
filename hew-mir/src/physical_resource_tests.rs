@@ -11,6 +11,7 @@ fn stream_owner() -> (SemModule, ResolvedTy) {
     module
         .resources
         .insert(ty.clone(), hew_sir::ResourceRelease::Stream);
+    module.release_effects = module.derive_release_effects();
     module.functions[0].blocks = vec![hew_sir::SemBlock {
         terminator_provenance: hew_sir::Provenance::Synthesized,
         id: BlockId(0),
@@ -96,4 +97,16 @@ fn resource_physical_recipe_requires_exact_release_pointer_and_no_copy() {
             "mutation {mutation}"
         );
     }
+}
+
+#[test]
+fn release_projection_requires_a_checked_resource_row() {
+    let (mut semantic, ty) = stream_owner();
+    let target = super::tests::target_for_inventory(&semantic);
+    let physical = lower_physical_module(&semantic, target).unwrap();
+    semantic.release_effects.remove(&ty).unwrap();
+    let error = ReleaseEffects::project(physical.module(), &semantic.release_effects).unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("has no checked SIR release effects"));
 }

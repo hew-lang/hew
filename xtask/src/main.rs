@@ -6,6 +6,7 @@ use serde_json::Value;
 
 mod command;
 mod core_acceptance;
+mod diagnostic_codes;
 mod diagnostics_docs;
 mod node_protocol;
 mod ratchet;
@@ -106,7 +107,7 @@ fn usage() -> String {
         "  core-acceptance   run audited native cases at O0 and O2",
         "  runtime-declarations  write or check declaration-owned FFI metadata",
         "  syntax-data       write or check checker-owned primitive syntax metadata",
-        "  diagnostics-docs  write or check generated docs/diagnostics/README.md tables",
+        "  diagnostics-docs  check the error code pages and write docs/diagnostics/README.md",
         "  node-protocol     write or check checked internal node data bindings",
     ]
     .join("\n")

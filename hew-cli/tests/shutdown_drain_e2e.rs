@@ -673,16 +673,44 @@ fn main() {
     let binary = compile_fixture(source, dir.path(), 0);
     let fixture = spawn_fixture(&binary);
     wait_for_line(&fixture.lines, "READY");
+    // The reply reaches main before Idle's worker finishes the turn that sent
+    // it, so wait until Idle holds no work before asking the program to end.
+    await_no_actor_work(&fixture);
     signal(&fixture, libc::SIGTERM);
     wait_for_line(&fixture.err_lines, "hew:   main: ");
     signal(&fixture, libc::SIGTERM);
     let (status, _stdout, stderr) = finish_fixture(fixture);
     assert_eq!(status.signal(), Some(libc::SIGTERM), "{status} {stderr}");
+    let stopping = stderr.find("hew: stopping;").map_or("", |at| &stderr[at..]);
     let mut actors = stopping_census(
-        &stderr,
+        stopping,
         "hew: stopping; finishing 0 actors (no deadline). Signal again to end now.",
     );
     assert!(actors.next().is_none(), "{stderr}");
+}
+
+/// Ask for held-open reports until one says no actor holds work while main
+/// runs.
+fn await_no_actor_work(fixture: &RunningFixture) {
+    let deadline = Instant::now() + PROCESS_TIMEOUT;
+    loop {
+        signal(fixture, libc::SIGQUIT);
+        let heading = wait_for_line(&fixture.err_lines, "hew: main is running; ");
+        let held: usize = heading
+            .split(' ')
+            .find_map(|word| word.parse().ok())
+            .unwrap_or_else(|| panic!("no count in {heading:?}"));
+        if held == 0 {
+            return;
+        }
+        for _ in 0..held {
+            wait_for_line(&fixture.err_lines, "hew:   ");
+        }
+        assert!(
+            Instant::now() < deadline,
+            "an actor kept holding work: {heading}"
+        );
+    }
 }
 
 /// SIGQUIT asks what holds a program open, and the program carries on. One

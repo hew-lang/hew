@@ -51,7 +51,10 @@ pub use capability::{
 pub use coverage::{CoverageCounter, CoveragePlan};
 pub use debug::{SemDebugFacts, SemDebugScope, SemSourceSite, ROOT_FILE};
 pub use dump::{dump_lowering, dump_sir};
-pub use lifetime::{CleanupMode, LeafContents, PlaceLifetimes, ReleaseDisposition};
+pub use lifetime::{
+    BlockDebugAvailability, CleanupMode, DebugAvailabilityChange, LeafContents, PlaceLifetimes,
+    ReleaseDisposition,
+};
 pub use lower::{
     lower_analyzed_module_with_roots, lower_module, lower_module_with_demand,
     lower_module_with_roots, LoweredModule, SirLoweringDemand, SirLoweringStatus,
@@ -89,8 +92,8 @@ pub use ownership::{
 };
 pub use projection::{place_plan, AggregateProjection, AggregateProjectionStep, PlacePlan};
 pub use resource::{
-    semantic_release_dependencies, verify_resource_release, ExternSignature, ReleaseGraph,
-    ResourceCarrier, ResourceExtern, ResourceRelease,
+    semantic_release_dependencies, ExternSignature, ReleaseGraph, ReleaseProperties,
+    ResourceCarrier, ResourceExtern, ResourceRelease, TypeReleaseEffects,
 };
 pub use supervisor::{
     SemRestartPolicy, SemRestartStrategy, SemStopDeadline, SemSupervisedRole, SemSupervisor,

@@ -45,7 +45,9 @@ const COMMAND_GROUPS: &[(&str, &[&str])] = &[
     ),
     (
         "Code quality",
-        &["check", "test", "bench", "fmt", "doc", "wire", "machine"],
+        &[
+            "check", "explain", "test", "bench", "fmt", "doc", "wire", "machine",
+        ],
     ),
     (
         "Packages",

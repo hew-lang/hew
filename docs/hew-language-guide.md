@@ -2252,6 +2252,11 @@ in `accept`, `recv` or `io.read_line` is also work, so a server stays up until
 something asks it to stop. An actor waiting for messages and an `#[every]`
 handler between ticks are not work.
 
+A `main` that fails is different. When `main` panics or traps, its own cleanup
+runs and then the program stops at once: work still running is cut and
+reported, idle actors run their stop hooks, and the run exits 1. Set
+`HEW_SHUTDOWN_WITHIN` to give that work time to finish first.
+
 `shutdown` asks a program that still has work to stop. `shutdown()` finishes
 what was accepted and exits. `shutdown(within: 25s)` gives that work 25 seconds
 and then cancels it, `main` included: the run exits 1 and writes a report of
@@ -4970,6 +4975,14 @@ Prefer a `pub const` over a zero-argument wrapper function
 (`pub fn max_retries() -> i64 { 3 }`) for a fixed value — the const form is
 shorter, makes the value's constancy visible at the call site, and avoids a
 function-call indirection for something that never varies.
+
+### Looking up an error code
+
+Most errors carry a code in their header, as in `error[E_OWN_USE_AFTER_MOVE]`.
+`hew explain E_OWN_USE_AFTER_MOVE` prints that code's page in the terminal:
+what the error means, a small program that triggers it, and how to fix it.
+`hew explain` with no code lists every code. The same pages are online at
+`https://docs.hew.sh/err/<CODE>`.
 
 ### Applying diagnostic fixes
 

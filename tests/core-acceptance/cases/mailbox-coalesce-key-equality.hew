@@ -1,0 +1,61 @@
+import std.stream;
+
+actor Coalescer {
+    var ready: stream.Sink<i64>;
+    var gate: stream.Stream<i64>;
+
+    mailbox 1 overflow coalesce(key) fallback drop_new;
+
+    receive fn hold() {
+        ready.send(1).expect("ready");
+        gate.recv();
+    }
+
+    receive fn number(key: i64, payload: string) {
+        println(f"integer {key} {payload}");
+    }
+
+    receive fn flag(key: bool, payload: string) {
+        println(f"bool {key} {payload}");
+    }
+
+    receive fn text(key: string, payload: string) {
+        println(f"string {key} {payload}");
+    }
+
+    receive fn flushed() -> i64 {
+        0
+    }
+}
+
+fn main() {
+    let (ready_tx, ready) = stream.pipe(1).expect("ready");
+    let (open, gate) = stream.pipe(1).expect("gate");
+    let worker = spawn Coalescer { ready: ready_tx, gate: gate };
+
+    mailbox(worker).hold().expect("hold");
+    ready.recv();
+    mailbox(worker).number(-7, "old").expect("queue");
+    assert(mailbox(worker).number(7, "different").expect("different key") == Delivery.Discarded);
+    assert(mailbox(worker).number(-7, "latest").expect("equal key") == Delivery.Accepted);
+    open.send(1).expect("open");
+    worker.flushed().expect("flushed");
+
+    mailbox(worker).hold().expect("hold");
+    ready.recv();
+    mailbox(worker).flag(true, "old").expect("queue");
+    assert(mailbox(worker).flag(false, "different").expect("different key") == Delivery.Discarded);
+    assert(mailbox(worker).flag(true, "latest").expect("equal key") == Delivery.Accepted);
+    open.send(1).expect("open");
+    worker.flushed().expect("flushed");
+
+    mailbox(worker).hold().expect("hold");
+    ready.recv();
+    let suffix = "t";
+    let prefix = "ca";
+    mailbox(worker).text("ca" + suffix, "old").expect("queue");
+    assert(mailbox(worker).text("car", "different").expect("different key") == Delivery.Discarded);
+    assert(mailbox(worker).text(prefix + "t", "latest").expect("equal key") == Delivery.Accepted);
+    open.send(1).expect("open");
+    worker.flushed().expect("flushed");
+}

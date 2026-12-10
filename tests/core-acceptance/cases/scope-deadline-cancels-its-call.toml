@@ -1,0 +1,12 @@
+[[case]]
+id = "scope-deadline-cancels-its-call"
+intent = "A call that waits past its enclosing scope deadline cancels the scope with Deadline, never resuming the body with the call's own TimedOut, for asks and waiting sends."
+source = "cases/scope-deadline-cancels-its-call.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads"]
+workers = [1, 4]
+
+[case.expected]
+stdout = "asks 1000, sends 1000\n"
+exit = 0

@@ -13,6 +13,10 @@ For a multi-file program, `hew check` and `hew build` follow imports from
 the package entry point. Run them in the package, pass the package directory,
 or give an explicit entry file such as `main.hew`.
 
+When an error header carries a code, as in `error[E_NO_MAIN]`, run
+`hew explain E_NO_MAIN` for its cause and fix, or open
+`https://docs.hew.sh/err/E_NO_MAIN`.
+
 For the standard bootstrap flow, start with `hew init <name>` so you get
 `hew.toml`, `main.hew`, and a merged `.gitignore`, then begin with
 `hew check main.hew` / `hew build main.hew`.

@@ -37,7 +37,7 @@
 .PHONY: coverage coverage-runtime
 .PHONY: fuzz-corpus fuzz-oracle fuzz-oracle-selftest fuzz-parity fuzz-seeds-check fuzz-smoke fuzz-smoke-bootstrap-install
 .PHONY: perf-verify-linear
-.PHONY: bench-calibration bench-calibration-smoke test-bench-calibration
+.PHONY: bench-calibration bench-calibration-smoke test-bench-calibration codegen-metrics
 .PHONY: compile-determinism-verify compile-determinism-verify-build compile-determinism-selftest compile-determinism-selftest-build
 .PHONY: hew-check-all
 .PHONY: downstream-check
@@ -1537,6 +1537,14 @@ bench-calibration-smoke: ## Test: execute the calibration workloads with checked
 
 test-bench-calibration: ## Test: reject invalid calibration measurements and failed commands
 	$(MAKE) -C examples/benchmarks/calibration check PYTHON="$(PYTHON)"
+
+# Measure what the compiler emits and how fast it runs at O0 and O2 over the
+# algorithm programs. Compare two receipts with
+# `scripts/codegen-metrics.py --compare OLD.json NEW.json`.
+CODEGEN_METRICS_OUT ?= $(BUILD_DIR)/codegen-metrics.json
+CODEGEN_METRICS_ARGS ?=
+codegen-metrics: hew ## Measure: O0/O2 run time, compile time and emitted IR for the algorithm programs
+	$(PYTHON) scripts/codegen-metrics.py --hew "$(abspath $(HEW_BIN))" --out "$(CODEGEN_METRICS_OUT)" $(CODEGEN_METRICS_ARGS)
 
 # Fast hew-runtime target: runs lib unit tests and all integration tests without the heavy
 # QUIC/TLS/profiler feature stack (quinn, rustls, rcgen, ring, hyper). Noise (snow) is

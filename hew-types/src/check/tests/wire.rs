@@ -243,13 +243,11 @@ fn format_codec_admits_data_and_refuses_the_rest_with_a_path() {
         assert!(
             output.errors.iter().any(|error| {
                 error.kind == TypeErrorKind::BoundsNotSatisfied
+                    && error.message.starts_with("E_NOT_SERIALIZABLE: ")
                     && error.message.contains(&format!(
                         "type `{value_ty}` does not implement trait `Serializable`"
                     ))
-                    && error
-                        .suggestions
-                        .iter()
-                        .any(|help| help.starts_with("E_NOT_SERIALIZABLE"))
+                    && !error.suggestions.is_empty()
             }),
             "`{value_ty}` is not data and must be refused at check time: {:#?}",
             output.errors
@@ -644,11 +642,9 @@ fn generic_wire_payloads_keep_concrete_encoding_refusals() {
         assert!(
             output.errors.iter().any(|error| {
                 error.kind == TypeErrorKind::BoundsNotSatisfied
+                    && error.message.starts_with("E_NOT_SERIALIZABLE: ")
                     && error.message.contains("Serializable")
-                    && error
-                        .suggestions
-                        .iter()
-                        .any(|help| help.starts_with("E_NOT_SERIALIZABLE"))
+                    && !error.suggestions.is_empty()
             }),
             "a concrete handle, nested option, callable or resource must stay outside codec admission: {:#?}",
             output.errors

@@ -1,4 +1,4 @@
-hew-cli/tests/fixtures/newcomer_diagnostics/string_plus_number.hew:3:13: error: cannot apply `+` to `string` and `i64`
+hew-cli/tests/fixtures/newcomer_diagnostics/string_plus_number.hew:3:13: error[E_BINARY_OPERAND_TYPES]: cannot apply `+` to `string` and `i64`
  3 |     let s = "n=" + n;
    |             ^^^^
   = help: `+` joins two strings; to put a value into text, interpolate it: `f"total: {value}"`

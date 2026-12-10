@@ -7,21 +7,21 @@ timeout_seconds = 30
 kind = "check"
 
 [[case.expected.diagnostics]]
-code = "MachineExhaustivenessError"
+code = "E_MACHINE_SELF"
 line = 14
 column = 43
 
 [[case.expected.diagnostics]]
-code = "MachineExhaustivenessError"
+code = "E_MACHINE_REDUNDANT_TARGET"
 line = 25
 column = 27
 
 [[case.expected.diagnostics]]
-code = "MachineExhaustivenessError"
+code = "E_MACHINE_REDUNDANT_TARGET"
 line = 39
 column = 24
 
 [[case.expected.diagnostics]]
-code = "MachineExhaustivenessError"
+code = "E_MACHINE_REDUNDANT_TARGET"
 line = 53
 column = 41

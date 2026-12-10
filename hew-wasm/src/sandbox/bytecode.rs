@@ -1127,6 +1127,13 @@ pub fn typescript() -> Result<String, String> {
     for declaration in declarations.entries.into_values() {
         output.push_str(&declaration);
     }
+    writeln!(
+        output,
+        "export const DEFAULT_RELEASE_ORDER = {} as const;",
+        serde_json::to_string(&super::package::ReleaseOrder::default())
+            .map_err(|error| error.to_string())?
+    )
+    .map_err(|error| error.to_string())?;
     output.push_str("type RuntimeIdentity<T> = T extends string ? { family: T; detail?: null } : { [K in keyof T]: { family: K; detail: T[K] } }[keyof T];\nexport type RuntimeFamilyEntry = { id: number } & RuntimeIdentity<RuntimeCallFamily>;\n");
     for (name, discriminator, schema) in [
         ("OP_NAMES", "op", schemars::schema_for!(OpKind).to_value()),

@@ -94,7 +94,6 @@ export interface ShimHost {
   generatorStream?(generator: VmValue): VmValue;
   encoderSink?(sink: VmValue, encoder: VmValue): VmValue;
   cloneSink?(sink: VmValue): VmValue;
-  releaseValue?(value: VmValue): void;
   /// Write to the program's standard output.
   writeStdout(text: string): void;
   /// Write to the program's standard error.
@@ -160,7 +159,10 @@ type Ordinary = {
   shim: RuntimeShim;
   bridge?: BridgeRequirement;
 };
+type EnvelopeRelease = { handler: "envelope_release" };
+
 export type RuntimeContinuation =
+  | EnvelopeRelease
   | {
       handler:
         | "actor_caller"
@@ -251,6 +253,7 @@ export function registrationRefusal(
   registration:
     | RuntimeRegistration
     | DirectoryRegistration
+    | { kind: "envelope_release" }
     | { kind: "resumable"; bridge: BridgeRequirement },
   bridges: HostBridges,
 ): Refused | null {
@@ -404,7 +407,9 @@ export function resolveRuntime(
 export function resolveExtern(entry: {
   symbol: string;
   native_capability?: string | null;
-}): Ordinary | Refused | DirectoryRegistration {
+}): Ordinary | Refused | DirectoryRegistration | { kind: "envelope_release" } {
+  if (entry.symbol === "hew_msg_envelope_release")
+    return { kind: "envelope_release" };
   if (Object.hasOwn(DIRECTORY_OPERATIONS, entry.symbol))
     return {
       kind: "directory",
@@ -962,7 +967,7 @@ const UNIT_FAMILIES = {
   CancelTokenIsRequested: refused("CancelTokenIsRequested"),
   CancelTokenRelease: refused("CancelTokenRelease"),
   CancelTokenRetain: refused("CancelTokenRetain"),
-  ActorRequestRelease: refused("ActorRequestRelease"),
+  ActorRequestRelease: resumable({ handler: "envelope_release" }),
   ActorCallFree: refused("ActorCallFree"),
   ActorRequestTake: refused("ActorRequestTake"),
   DurationAbs: (_host, args) => {
@@ -1782,10 +1787,6 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
     if (timer.kind !== "timer" || timer.closed)
       throw new Error("invalid timer handle");
     timer.closed = true;
-    return UNIT;
-  },
-  hew_msg_envelope_release: (host, args) => {
-    host.releaseValue!(arg(args, 0));
     return UNIT;
   },
   hew_stream_channel: (host, args) => host.newPipe!(Number(integer(args, 0))),

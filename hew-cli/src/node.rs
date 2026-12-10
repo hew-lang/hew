@@ -32,6 +32,19 @@ fn finish(command: &str, result: std::io::Result<String>) {
 }
 
 fn admit(args: &crate::args::NodeAdmissionArgs) -> std::io::Result<()> {
+    let credential = match (&args.credential, &args.key) {
+        (Some(hex), _) => parse_credential(hex, args.transport)?,
+        (None, Some(key)) => load_credential(key, args.transport)?,
+        (None, None) => unreachable!("clap requires --credential or --key"),
+    };
+    let bytes = hew_runtime::cluster_admission::issue(&args.authority, &credential)?;
+    hew_runtime::cluster_admission::write_bundle(&args.output, &bytes)
+}
+
+fn parse_credential(
+    hex: &str,
+    transport: NodeIdentityTransport,
+) -> std::io::Result<hew_runtime::peer_binding::PeerCredential> {
     use hew_runtime::peer_binding::PeerCredential;
     let invalid = || {
         std::io::Error::new(
@@ -39,14 +52,13 @@ fn admit(args: &crate::args::NodeAdmissionArgs) -> std::io::Result<()> {
             "invalid transport credential",
         )
     };
-    if !args.credential.len().is_multiple_of(2)
-        || args.credential.is_empty()
-        || !args.credential.bytes().all(|byte| byte.is_ascii_hexdigit())
+    if !hex.len().is_multiple_of(2)
+        || hex.is_empty()
+        || !hex.bytes().all(|byte| byte.is_ascii_hexdigit())
     {
         return Err(invalid());
     }
-    let bytes = args
-        .credential
+    let bytes = hex
         .as_bytes()
         .chunks_exact(2)
         .map(|pair| {
@@ -54,30 +66,42 @@ fn admit(args: &crate::args::NodeAdmissionArgs) -> std::io::Result<()> {
             u8::from_str_radix(text, 16).map_err(|_| invalid())
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let credential = match args.transport {
+    Ok(match transport {
         NodeIdentityTransport::Tcp => {
             PeerCredential::NoiseKey(bytes.try_into().map_err(|_| invalid())?)
         }
         NodeIdentityTransport::QuicMesh => PeerCredential::Spki(bytes),
-    };
-    let bytes = hew_runtime::cluster_admission::issue(&args.authority, &credential)?;
-    hew_runtime::cluster_admission::write_bundle(&args.output, &bytes)
+    })
+}
+
+/// Load or create the identity in `key` and return its public credential.
+fn load_credential(
+    key: &std::path::Path,
+    transport: NodeIdentityTransport,
+) -> std::io::Result<hew_runtime::peer_binding::PeerCredential> {
+    use hew_runtime::peer_binding::PeerCredential;
+    let failed = |error: String| std::io::Error::other(error);
+    match transport {
+        NodeIdentityTransport::Tcp => hew_runtime::encryption::noise_identity_load_or_create(key)
+            .map(|identity| PeerCredential::NoiseKey(identity.public()))
+            .map_err(failed),
+        NodeIdentityTransport::QuicMesh => {
+            hew_runtime::quic_mesh::mesh_identity_load_or_create(key)
+                .map(|identity| PeerCredential::Spki(identity.spki().to_vec()))
+                .map_err(|error| failed(error.to_string()))
+        }
+    }
 }
 
 fn identity(args: &crate::args::NodeIdentityArgs) {
-    let credential = match args.transport {
-        NodeIdentityTransport::Tcp => {
-            hew_runtime::encryption::noise_identity_load_or_create(&args.key)
-                .map(|identity| hew_runtime::peer_binding::hex_lower(&identity.public()))
+    use hew_runtime::peer_binding::PeerCredential;
+    match load_credential(&args.key, args.transport) {
+        Ok(PeerCredential::NoiseKey(key)) => {
+            println!("{}", hew_runtime::peer_binding::hex_lower(&key));
         }
-        NodeIdentityTransport::QuicMesh => {
-            hew_runtime::quic_mesh::mesh_identity_load_or_create(&args.key)
-                .map(|identity| hew_runtime::peer_binding::hex_lower(identity.spki()))
-                .map_err(|error| error.to_string())
+        Ok(PeerCredential::Spki(spki)) => {
+            println!("{}", hew_runtime::peer_binding::hex_lower(&spki));
         }
-    };
-    match credential {
-        Ok(credential) => println!("{credential}"),
         Err(error) => {
             eprintln!("node identity: {error}");
             std::process::exit(1);

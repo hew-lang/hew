@@ -14,10 +14,17 @@ rustls and hyper stay out of the fuzz binaries.
 | `fuzz_control_handler` | sequence of `[peer u8][len u16 BE][wire frame]` deliveries to an in-process node | no panic; member table never grows; no incarnation moves backwards; at most `2 * peers + 2` sends per frame    |
 
 The decoders cover `decode_wire_frame`, every control payload (SWIM, registry
-gossip, monitor, link, setup result, service offer), the node handshake, and
-the checked-protocol records from `protocol/node_controls.hew` in all five
-codec formats. The round trip asserts `decode(encode(decode(x))) == decode(x)`
-and stable re-encoding; non-canonical accepted input is allowed.
+gossip, monitor, link, setup result, service offer and retraction), the node
+handshake, and the checked-protocol records from `protocol/node_controls.hew`
+in all five codec formats. The round trip asserts
+`decode(encode(decode(x))) == decode(x)` and stable re-encoding; non-canonical
+accepted input is allowed. `peer_enrollment` checks a peer's cluster enrollment
+against a fixed authority: it may accept only the member record that authority
+signed.
+
+The seeds come from the runtime's own encoders, and `make fuzz-seeds-check`
+fails when they drift. Rewrite them with
+`HEW_FUZZ_WRITE_SEEDS=1 cargo test --test seeds` in this directory.
 
 The fuzz binaries install a counting global allocator (the runtime's own
 allocator is off under `fuzzing`). Without a sanitizer libFuzzer's

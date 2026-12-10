@@ -14,13 +14,14 @@ use hew_codec::Format;
 use crate::envelope::{
     decode_control_frame, decode_envelope_frame, decode_link_down_payload, decode_link_req_payload,
     decode_monitor_down_payload, decode_monitor_req_payload, decode_registry_gossip_payload,
-    decode_service_offer_payload, decode_setup_result_payload, decode_swim_payload,
-    decode_wire_frame, encode_control_frame, encode_envelope_frame, encode_link_down_payload,
-    encode_link_req_payload, encode_monitor_down_payload, encode_monitor_req_payload,
-    encode_registry_gossip_payload, encode_service_offer_payload, encode_setup_result_payload,
-    encode_swim_payload, ControlFrame, EnvelopeFrame, EnvelopeMessage, LinkReqPayload,
-    MonitorDownPayload, MonitorReqPayload, NodeSessionIdentity, RegistryGossipPayload, RequestKind,
-    ServiceOfferPayload, SetupResultPayload, SwimControlPayload, SwimGossipEntry, WireFrame,
+    decode_service_offer_payload, decode_service_retract_payload, decode_setup_result_payload,
+    decode_swim_payload, decode_wire_frame, encode_control_frame, encode_envelope_frame,
+    encode_link_down_payload, encode_link_req_payload, encode_monitor_down_payload,
+    encode_monitor_req_payload, encode_registry_gossip_payload, encode_service_offer_payload,
+    encode_service_retract_payload, encode_setup_result_payload, encode_swim_payload, ControlFrame,
+    EnvelopeFrame, EnvelopeMessage, LinkReqPayload, MonitorDownPayload, MonitorReqPayload,
+    NodeSessionIdentity, RegistryGossipPayload, RequestKind, ServiceOfferPayload,
+    ServiceRetractPayload, SetupResultPayload, SwimControlPayload, SwimGossipEntry, WireFrame,
     CTRL_REGISTRY_GOSSIP, CTRL_SWIM, REGISTRY_GOSSIP_OP_ADD, WIRE_VERSION,
 };
 use crate::node_identity::{Location, NodeId};
@@ -166,6 +167,20 @@ pub const DECODERS: &[Decoder] = &[
     generated::<protocol::RegistryGossip>("generated_registry_gossip"),
     generated::<protocol::SwimControl>("generated_swim_control"),
     generated::<protocol::NodeHandshake>("generated_node_handshake"),
+    Decoder {
+        name: "service_retract_payload",
+        check: |bytes| {
+            fixed_point(bytes, decode_service_retract_payload, |v| {
+                Some(encode_service_retract_payload(v))
+            });
+        },
+        seeds: || vec![encode_service_retract_payload(&service_retract())],
+    },
+    Decoder {
+        name: "peer_enrollment",
+        check: crate::cluster_admission::fuzzing::check_peer_enrollment,
+        seeds: crate::cluster_admission::fuzzing::peer_enrollment_seeds,
+    },
 ];
 
 /// Assert the round-trip fixed point for one accepted input.
@@ -475,6 +490,13 @@ fn service_offer() -> ServiceOfferPayload {
         target: location(2, 4),
         recipient: session(1),
         handlers: vec!["tests.Service.read".into(), "tests.Service.write".into()],
+    }
+}
+
+fn service_retract() -> ServiceRetractPayload {
+    ServiceRetractPayload {
+        grant_id: 9,
+        target: location(2, 41),
     }
 }
 

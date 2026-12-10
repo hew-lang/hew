@@ -761,7 +761,6 @@ fn reservation_for_a_later_session_takes_the_old_connection_authority_at_once() 
         let mgr = hew_connmgr_new(transport_ptr, None, std::ptr::null_mut(), cluster, 1);
         let mut old = test_actor(20);
         old.peer_node_id = 3;
-        old.posture = crate::peer_binding::Posture::Strict;
         old.state.store(CONN_STATE_ACTIVE, Ordering::Release);
         (&*mgr).connections.access(|conns| conns.push(old));
         let old_token = test_publish_claim(&*mgr, 3, 20);

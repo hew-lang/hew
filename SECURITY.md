@@ -22,6 +22,9 @@ This policy covers:
 - The standard library (`std/`)
 - The package registry infrastructure
 
+[docs/network-security.md](docs/network-security.md) describes what node
+connections and the network listeners protect, and what they trust.
+
 ## Supported Versions
 
 | Version | Supported |

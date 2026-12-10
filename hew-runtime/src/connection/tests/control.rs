@@ -141,7 +141,6 @@ fn registry_gossip_broadcast_targets_only_active_gossip_peers() {
         let (mut gossip_peer, mut gossip_peer_channel) = test_actor_with_peer(10);
         gossip_peer.peer_node_id = 2;
         gossip_peer.peer_feature_flags = HEW_FEATURE_SUPPORTS_GOSSIP;
-        gossip_peer.posture = crate::peer_binding::Posture::Strict;
         gossip_peer
             .state
             .store(CONN_STATE_ACTIVE, Ordering::Release);
@@ -149,13 +148,11 @@ fn registry_gossip_broadcast_targets_only_active_gossip_peers() {
         let mut old_peer = test_actor(11);
         old_peer.peer_node_id = 3;
         old_peer.peer_feature_flags = 0;
-        old_peer.posture = crate::peer_binding::Posture::Strict;
         old_peer.state.store(CONN_STATE_ACTIVE, Ordering::Release);
 
         let mut draining_peer = test_actor(12);
         draining_peer.peer_node_id = 4;
         draining_peer.peer_feature_flags = HEW_FEATURE_SUPPORTS_GOSSIP;
-        draining_peer.posture = crate::peer_binding::Posture::Strict;
         draining_peer
             .state
             .store(CONN_STATE_DRAINING, Ordering::Release);
@@ -242,7 +239,6 @@ fn swim_ping_is_acked_and_cross_attribution_is_rejected() {
         let (mut peer, mut peer_channel) = test_actor_with_peer(10);
         peer.peer_node_id = 2;
         peer.peer_feature_flags = HEW_FEATURE_SUPPORTS_GOSSIP;
-        peer.posture = Posture::Strict;
         peer.state.store(CONN_STATE_ACTIVE, Ordering::Release);
         (&*mgr).connections.access(|conns| conns.push(peer));
         // Model node 2 as the admitted, published owner of its NodeId so the
@@ -362,7 +358,6 @@ fn swim_frame_imports_piggybacked_gossip() {
         let mut peer = test_actor(10);
         peer.peer_node_id = 2;
         peer.peer_feature_flags = HEW_FEATURE_SUPPORTS_GOSSIP;
-        peer.posture = Posture::Strict;
         peer.state.store(CONN_STATE_ACTIVE, Ordering::Release);
         (&*mgr).connections.access(|conns| conns.push(peer));
         // Model node 2 as the admitted, published owner of its NodeId so the
@@ -370,8 +365,7 @@ fn swim_frame_imports_piggybacked_gossip() {
         let conn10_token = test_publish_claim(&*mgr, 2, 10);
         // A relay's membership allegation may update an already authenticated
         // origin session; it cannot enrol an unknown origin by itself.
-        let mut origin = test_actor(11);
-        origin.posture = Posture::Strict;
+        let origin = test_actor(11);
         origin.state.store(CONN_STATE_ACTIVE, Ordering::Release);
         (&*mgr).connections.access(|conns| conns.push(origin));
         test_publish_claim(&*mgr, 3, 11);
@@ -428,7 +422,6 @@ fn registry_names_require_the_exact_authenticated_origin_session_and_publication
         for conn in [10, 11] {
             let mut actor = test_actor(conn);
             actor.peer_node_id = if conn == 10 { 2 } else { 3 };
-            actor.posture = Posture::Strict;
             actor.peer_feature_flags = HEW_FEATURE_SUPPORTS_GOSSIP;
             actor.state.store(CONN_STATE_ACTIVE, Ordering::Release);
             (&*mgr)
@@ -453,7 +446,6 @@ fn registry_names_require_the_exact_authenticated_origin_session_and_publication
 
         let token = next_publication_token(&*mgr).unwrap();
         let mut replacement = test_actor(12);
-        replacement.posture = Posture::Strict;
         replacement.peer_identity = Some(old_session.node_id);
         replacement.peer_node_id = 3;
         replacement.peer_session_incarnation = 2;
@@ -573,7 +565,6 @@ fn refuting_a_death_reannounces_local_names() {
         let (mut peer, mut peer_channel) = test_actor_with_peer(10);
         peer.peer_node_id = 2;
         peer.peer_feature_flags = HEW_FEATURE_SUPPORTS_GOSSIP;
-        peer.posture = Posture::Strict;
         peer.state.store(CONN_STATE_ACTIVE, Ordering::Release);
         (&*mgr).connections.access(|conns| conns.push(peer));
         let token = test_publish_claim(&*mgr, 2, 10);
@@ -720,7 +711,6 @@ fn monitor_down_and_link_down_frames_preserve_peer_fault_reason() {
 
         let mut peer = test_actor(10);
         peer.peer_node_id = 3;
-        peer.posture = crate::peer_binding::Posture::Strict;
         peer.state.store(CONN_STATE_ACTIVE, Ordering::Release);
         (&*mgr).connections.access(|conns| conns.push(peer));
         let token = test_publish_claim(&*mgr, 3, 10);

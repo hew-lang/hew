@@ -1271,7 +1271,7 @@ pub enum NodeSubcommand {
     Identity(NodeIdentityArgs),
     /// Load or create a private cluster authority and print its public key.
     Authority(NodeAuthorityArgs),
-    /// Enrol an existing node transport credential under a cluster authority.
+    /// Enrol a node's transport credential under a cluster authority.
     Admit(NodeAdmissionArgs),
 }
 
@@ -1299,13 +1299,18 @@ pub struct NodeAuthorityArgs {
 }
 
 #[derive(Debug, Args)]
+#[command(group(clap::ArgGroup::new("node").required(true).args(["credential", "key"])))]
 pub struct NodeAdmissionArgs {
     /// Existing private cluster authority file.
     #[arg(long)]
     pub authority: PathBuf,
     /// Public node transport credential printed by `hew node identity`.
     #[arg(long)]
-    pub credential: String,
+    pub credential: Option<String>,
+    /// The node's private identity file, created when absent. Use instead of
+    /// --credential when the node's key is on this machine.
+    #[arg(long)]
+    pub key: Option<PathBuf>,
     #[arg(long, value_enum, default_value = "tcp")]
     pub transport: NodeIdentityTransport,
     /// Enrolment bundle installed as NodeConfig.cluster.

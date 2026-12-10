@@ -118,7 +118,6 @@ fn reserved_claim_other_conn_denied_without_wait() {
             // claim of its own — node 7's claim is Reserved by conn 50.
             let mut other = test_actor(51);
             other.peer_node_id = 7;
-            other.posture = crate::peer_binding::Posture::Strict;
             other.state.store(CONN_STATE_ACTIVE, Ordering::Release);
             (&*mgr).connections.access(|conns| conns.push(other));
 
@@ -250,7 +249,6 @@ fn remove_during_admission_wait_resolves_promptly_and_cleans_claim() {
             actor.peer_identity = Some(test_node_identity(12));
             actor.peer_session_incarnation = 1;
             actor.publication_token = 300;
-            actor.posture = crate::peer_binding::Posture::Strict;
             actor.state.store(CONN_STATE_ACTIVE, Ordering::Release);
             actor.reader_handle = Some(reader);
             (*mgr).connections.access(|conns| conns.push(actor));

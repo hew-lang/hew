@@ -111,6 +111,10 @@ jobs:
         if: ${{ !cancelled() && steps.lint-tools.outcome == 'success' }}
         run: make hew-fmt-check
 
+      - name: Runtime fuzz seeds
+        if: ${{ !cancelled() && steps.lint-tools.outcome == 'success' }}
+        run: make fuzz-seeds-check
+
   tooling:
     name: Build tooling and checker tests
     runs-on: ubuntu-24.04
@@ -127,18 +131,20 @@ jobs:
 
       # A squash merge keeps every commit message, and takes the pull request
       # title as its header when there is more than one commit, so both land in
-      # main's history. COMMIT_STYLE.md governs them.
+      # main's history. COMMIT_STYLE.md governs them. The title is read from
+      # the API rather than the event, so re-running this job after renaming
+      # the pull request checks the new title.
       - name: Commit messages follow COMMIT_STYLE.md
         if: ${{ github.event_name == 'pull_request' }}
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
         run: |
           commits="$RUNNER_TEMP/pr-commits.json"
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/commits?per_page=100" >"$commits"
+          title="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .title)"
           status=0
-          python scripts/check-commit-msg.py --title "$PR_TITLE" || status=1
+          python scripts/check-commit-msg.py --title "$title" || status=1
           python scripts/check-commit-msg.py --pr-commits "$commits" || status=1
           exit "$status"
 

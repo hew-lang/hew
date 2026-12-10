@@ -1,0 +1,101 @@
+# Network security
+
+This page describes what Hew's networking protects, what it trusts, and how
+to set up a cluster securely. The normative rules are in the
+[distributed runtime specification](specs/HEW-DIST-SPEC.md).
+
+## A secure two-node cluster
+
+Every node connection is authenticated and encrypted. A node admits only
+peers that are enrolled under the same cluster authority. There is no
+plaintext mode and no setting that turns authentication off.
+
+```sh
+hew node authority --key authority.key
+hew node admit --authority authority.key --key server.key --output server.enrollment
+hew node admit --authority authority.key --key client.key --output client.enrollment
+```
+
+Each node starts with its own key and enrolment:
+
+```hew,no_run
+fn main() {
+    var config = NodeConfig.at("0.0.0.0:9000");
+    config.key = "server.key";
+    config.cluster = "server.enrollment";
+    Node.start(config).expect("node starts");
+    // ...
+    Node.shutdown();
+}
+```
+
+Copy `server.key` and `server.enrollment` to the server only, and keep
+`authority.key` offline with the operator. If a node's key must never leave
+its machine, run `hew node identity --key server.key` there and enrol the
+printed credential with `hew node admit --credential HEX`.
+[`examples/distributed`](../examples/distributed) has a complete client and
+server.
+
+A node without an enrolment starts, but it admits no peers.
+
+## What is protected
+
+| Asset | Protection |
+| ----- | ---------- |
+| Node identity | A stable key in an owner-only file. The `NodeId` is derived from the public key, so a peer cannot claim another node's identity. |
+| Cluster membership | An Ed25519 authority signs each member's transport credential. A peer must present an enrolment for the exact key it authenticated with. |
+| Traffic between nodes | TCP uses `Noise_XX_25519_ChaChaPoly_BLAKE2s`. quic-mesh uses mutually authenticated TLS 1.3. Both bind the handshake record (identity, session, enrolment) to the channel. |
+| Actor state | An enrolled peer can call an actor only after the owner offers it with `peer.export(actor)`, and only through that actor's `#[wire]` handlers. A registered name gives a location, not access. |
+| Restarts and replays | Each start increases a durable session number. A connection from an earlier session, and a location that names one, is refused (`StaleRef`). Requests are never replayed across connections. |
+
+## Who is trusted
+
+- **The network is untrusted.** Anyone can reach a node's listener. Before
+  admission they can only complete a handshake that fails without an enrolled
+  key, and they cannot hold resources that enrolled peers need:
+  - A TCP connection has 2 seconds to authenticate.
+  - At most 16 connections authenticate at once, and at most 4 from one IPv4
+    address or IPv6 /64.
+  - A quic-mesh handshake has 5 seconds, and at most 64 run at once.
+  - A handshake record is at most 8 KiB, and a Noise frame is at most 64 KiB.
+- **Enrolled peers are partly trusted.** They are cluster members: they take
+  part in membership (SWIM), name gossip, and the actor services offered to
+  them. Every frame they send is decoded with bounded, checked readers that
+  reject unknown, duplicate, missing or trailing fields. They cannot call actors
+  that were not offered to them, spawn actors, or run code on another node. A
+  node can relay another node's traffic, but it cannot vouch for that node's
+  identity: the endpoints authenticate each other end to end through the relay.
+- **The local machine is trusted.** Key and enrolment files are created
+  owner-only and refused if their permissions are wider. Anyone who can read
+  a node's key file can act as that node.
+
+## What is not protected
+
+- **A compromised member.** A stolen key and enrolment act as that node until
+  you issue new enrolments under a new authority. There is no revocation list.
+- **Denial of service by a member.** An enrolled peer can send traffic up to
+  the frame limits and take part in membership. Limits bound each frame, not
+  how much work a member can ask for in total.
+- **Traffic analysis.** Encryption hides content, not timing, sizes or which
+  nodes talk to each other.
+- **Discovery.** Seeds and `Node.connect` take addresses. DNS answers are
+  trusted to find a peer, but not to authenticate it.
+
+## Other listeners
+
+- **`std.net.http` server.** Each client has the request timeout (30 seconds
+  by default) to send a request head, and the same again for its body. A
+  server serves at most 1024 clients at once and limits bodies to 10 MiB by
+  default. It serves plain HTTP: put it behind a TLS terminator to serve the
+  public internet.
+- **`std.net.tls` and the HTTP client** verify server certificates against the
+  Web PKI roots and the hostname.
+- **`hew tool live`** is a local development tool. Its worker runs prepared
+  native code in the same trust domain as the user, and only the worker it
+  started can connect to its control port.
+- **The profiler dashboard** (`HEW_PPROF`) has no authentication. `:6060`
+  binds it to loopback, and it warns when bound to all interfaces.
+
+## Reporting
+
+Report vulnerabilities as described in [SECURITY.md](../SECURITY.md).

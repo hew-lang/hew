@@ -139,3 +139,73 @@ fn admission_refuses_non_hex_credentials_without_creating_files() {
         0
     );
 }
+
+#[test]
+fn admission_from_a_local_key_enrolls_its_credential() {
+    let directory = tempfile::tempdir().expect("enrollment directory");
+    let authority = directory.path().join("authority.key");
+    let created = Command::new(env!("CARGO_BIN_EXE_hew"))
+        .args(["node", "authority", "--key"])
+        .arg(&authority)
+        .output()
+        .expect("authority");
+    assert!(created.status.success(), "{created:?}");
+    for transport in ["tcp", "quic-mesh"] {
+        let key = directory.path().join(format!("{transport}.key"));
+        let bundle = directory.path().join(format!("{transport}.enrollment"));
+        let enrolled = Command::new(env!("CARGO_BIN_EXE_hew"))
+            .args(["node", "admit", "--authority"])
+            .arg(&authority)
+            .arg("--key")
+            .arg(&key)
+            .args(["--transport", transport, "--output"])
+            .arg(&bundle)
+            .output()
+            .expect("enroll");
+        assert!(enrolled.status.success(), "{enrolled:?}");
+        let identity = Command::new(env!("CARGO_BIN_EXE_hew"))
+            .args(["node", "identity", "--key"])
+            .arg(&key)
+            .args(["--transport", transport])
+            .output()
+            .expect("identity");
+        assert!(identity.status.success(), "{identity:?}");
+        let loaded = hew_runtime::cluster_admission::Admission::load(&bundle).expect("bundle");
+        assert_eq!(
+            hew_runtime::peer_binding::hex_lower(match loaded.credential() {
+                hew_runtime::peer_binding::PeerCredential::NoiseKey(key) => key,
+                hew_runtime::peer_binding::PeerCredential::Spki(key) => key,
+            }),
+            String::from_utf8(identity.stdout)
+                .expect("credential")
+                .trim()
+        );
+    }
+}
+
+#[test]
+fn admission_takes_exactly_one_of_credential_and_key() {
+    let directory = tempfile::tempdir().expect("enrollment directory");
+    for extra in [vec![], vec!["--credential", "00", "--key", "node.key"]] {
+        let result = Command::new(env!("CARGO_BIN_EXE_hew"))
+            .args([
+                "node",
+                "admit",
+                "--authority",
+                "authority.key",
+                "--output",
+                "out",
+            ])
+            .args(&extra)
+            .current_dir(directory.path())
+            .output()
+            .expect("admit");
+        assert!(!result.status.success(), "{extra:?}");
+    }
+    assert_eq!(
+        std::fs::read_dir(directory.path())
+            .expect("directory")
+            .count(),
+        0
+    );
+}

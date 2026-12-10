@@ -77,7 +77,6 @@ fn remove_after_completed_publication_restores_nothing() {
             let mut actor = test_actor(96);
             actor.peer_node_id = 16;
             actor.publication_token = 1000;
-            actor.posture = crate::peer_binding::Posture::Strict;
             actor.state.store(CONN_STATE_ACTIVE, Ordering::Release);
             *actor.superseded_claim.lock_or_recover() = Some(superseded.clone());
             let Ok(publication) = install_connection_actor(&*mgr, actor) else {

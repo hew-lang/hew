@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use crate::envelope::EnvelopeFrame;
 use crate::node_identity::{Location, NodeId};
-use crate::peer_binding::{ClaimState, Posture};
+use crate::peer_binding::ClaimState;
 use crate::util::{CondvarExt, MutexExt};
 
 use super::handshake::supports_gossip;
@@ -29,7 +29,6 @@ pub(super) fn active_gossip_peers(mgr: &HewConnMgr) -> Vec<GossipPeer> {
             .iter()
             .filter(|conn| {
                 conn.state.load(Ordering::Acquire) == CONN_STATE_ACTIVE
-                    && conn.posture == Posture::Strict
                     && conn.peer_node_id != 0
                     && supports_gossip(conn.peer_feature_flags)
             })
@@ -108,9 +107,9 @@ pub(crate) fn identity_for_route_slot(mgr: &HewConnMgr, route_slot: u16) -> Opti
     identity
 }
 
-/// The posture-agnostic receiver-local route slot assigned to an ACTIVE
-/// connection, or `0` if none. It carries no control-plane authority: an
-/// unverified or superseded connection can still retain its delivery slot.
+/// The receiver-local route slot assigned to an ACTIVE connection, or `0` if
+/// none. It carries no control-plane authority: a superseded connection can
+/// still retain its delivery slot.
 /// Security-relevant callers must use
 /// [`authenticated_peer_node_id_for_conn`] instead. Retained as a test-only
 /// accessor for route-publication tests; production inbound delivery routes via
@@ -127,26 +126,18 @@ pub(crate) fn peer_node_id_for_conn(mgr: &HewConnMgr, conn_id: c_int) -> u16 {
 
 /// The *authenticated* peer `NodeId` for a control frame arriving on `conn_id`
 /// (issue #2652, D9/D12). Returns `Some(node_id)` only when the connection is
-/// ACTIVE, carries `Strict` (credential-authenticated) posture, and advertised
-/// a nonzero `NodeId` — i.e. it is the exact current owner of a published,
-/// credential-bound claim. Returns `None` for an `Unverified` (loopback-dev /
-/// opt-out) connection: such a peer is delivery-only and carries no
+/// ACTIVE and advertised a nonzero `NodeId`, and is the exact current owner
+/// of a published, credential-bound claim. Any other connection carries no
 /// control-plane authority, so it can never inject registry/SWIM/cluster
-/// membership gossip, monitor/link control, complete another peer's ask, NOR
-/// receive outbound gossip/SWIM traffic. Inbound user-message delivery (D9's one
-/// intentional `Unverified` capability) routes through the admission-populated
-/// routing table keyed by the self-declared delivery id, so it does not consult
-/// this posture gate.
+/// membership gossip or monitor/link control, or complete another peer's ask.
 pub(crate) fn authenticated_peer_node_id_for_conn(mgr: &HewConnMgr, conn_id: c_int) -> u16 {
-    // (a) the connection must be ACTIVE, carry `Strict` posture, and advertise a
-    // nonzero NodeId.
+    // (a) the connection must be ACTIVE and advertise a nonzero NodeId.
     let claimed = mgr.connections.access(|conns| {
         conns
             .iter()
             .find(|c| {
                 c.conn_id == conn_id
                     && c.state.load(Ordering::Acquire) == CONN_STATE_ACTIVE
-                    && c.posture == Posture::Strict
                     && c.peer_node_id != 0
             })
             .map(|c| (c.peer_identity, c.peer_node_id))
@@ -157,9 +148,9 @@ pub(crate) fn authenticated_peer_node_id_for_conn(mgr: &HewConnMgr, conn_id: c_i
     // (b)+(c) the connection must be the *exact current owner* of the published
     // claim for its NodeId (issue #2652, D9 / BLOCK-4 point 2): the claim must be
     // `Published` AND owned by THIS `conn_id`. A superseded connection (D3 point
-    // 2) still carries `Strict` posture but its `conn_id` no longer matches the
-    // claim owner, so it loses control authority the instant the map is
-    // overwritten — before its actor is even closed.
+    // 2) is still ACTIVE but its `conn_id` no longer matches the claim owner,
+    // so it loses control authority the instant the map is overwritten —
+    // before its actor is even closed.
     let (lock, _condvar) = &mgr.claims;
     let guard = lock
         .lock()
@@ -203,7 +194,7 @@ pub(crate) fn local_location_for_actor(mgr: &HewConnMgr, actor_id: u64) -> Optio
 /// `reserve_claim`) notifies the condvar, so this is a readiness signal on a
 /// local bounded step, never a poll. Once the claim is `Published` — which
 /// happens strictly after the connections-list install — the connections
-/// entry decides (posture, ACTIVE state, self-declared node), matched by the
+/// entry decides (ACTIVE state, self-declared node), matched by the
 /// same publication token. An absent claim or a claim from a different
 /// admission (superseded / aborted / a successor on a REUSED transport
 /// `conn_id`) denies immediately and fail-closed, and the wait itself fails
@@ -249,7 +240,7 @@ pub(crate) fn wait_admitted_peer_node_id_for_conn(
                 // Our admission published. Publication happens strictly after
                 // the connections-list install, so the entry is present; bind
                 // it by the same publication token (never bare `conn_id`) and
-                // apply the posture / ACTIVE / self-declared-node checks the
+                // apply the ACTIVE / self-declared-node checks the
                 // non-waiting gate applies.
                 drop(guard);
                 return mgr.connections.access(|conns| {
@@ -259,7 +250,6 @@ pub(crate) fn wait_admitted_peer_node_id_for_conn(
                             c.conn_id == conn_id
                                 && c.publication_token == claim_token
                                 && c.state.load(Ordering::Acquire) == CONN_STATE_ACTIVE
-                                && c.posture == Posture::Strict
                                 && c.peer_identity == Some(claimed)
                                 && c.peer_node_id == route_slot
                         })
@@ -299,7 +289,6 @@ pub(crate) fn wait_admitted_peer_node_id_for_conn(
                             c.conn_id == conn_id
                                 && c.publication_token == claim_token
                                 && c.state.load(Ordering::Acquire) == CONN_STATE_ACTIVE
-                                && c.posture == Posture::Strict
                                 && c.peer_identity == Some(carried)
                                 && c.peer_node_id == route_slot
                         })
@@ -308,33 +297,6 @@ pub(crate) fn wait_admitted_peer_node_id_for_conn(
             }
         }
     }
-}
-
-/// D12 data-plane gate: decide whether an inbound *ask* on `conn_id` must be
-/// dropped because the source connection carries no reply/route authority.
-///
-/// Returns `true` (deny) when the envelope is an ask (`request_id > 0`) and the
-/// connection is not the exact current owner of a published, credential-bound
-/// claim — i.e. an `Unverified` (loopback-dev / opt-out) or superseded peer. A
-/// fire-and-forget delivery (`request_id == 0`) is never denied here: it flows
-/// on the D9 self-declared delivery route, the sole allowed `Unverified`
-/// capability.
-#[cfg(test)]
-pub(super) fn inbound_ask_denied_unverified(
-    mgr: *mut HewConnMgr,
-    conn_id: c_int,
-    request_id: u64,
-) -> bool {
-    if request_id == 0 {
-        return false;
-    }
-    if mgr.is_null() {
-        return true;
-    }
-    // SAFETY: reader_loop holds a live manager pointer for this connection while
-    // the reader thread runs; the null case is handled above.
-    let mgr_ref = unsafe { &*mgr };
-    authenticated_peer_node_id_for_conn(mgr_ref, conn_id) == 0
 }
 
 /// Deposit an inbound reply envelope (`request_id > 0`, `source_node_id == 0`)

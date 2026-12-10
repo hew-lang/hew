@@ -2,8 +2,8 @@
 //!
 //! One node (route slot 1) with a cluster and a connection manager whose
 //! transport records sends. Three peers are connected: slots 2 and 3 on
-//! admitted, published `Strict` connections and slot 4 on an `Unverified`
-//! delivery-only connection. Frames are delivered exactly as the reader
+//! admitted, published connections and slot 4 on an active connection that
+//! owns no published claim. Frames are delivered exactly as the reader
 //! delivers them: wire-frame decode, then the control handler, then the parked
 //! registry-flush retry.
 
@@ -24,18 +24,15 @@ use crate::cluster::{
     hew_cluster_notify_connection_established_for_token_if_not_removed, HewCluster,
 };
 use crate::envelope::{decode_wire_frame, NodeSessionIdentity, WireFrame};
-use crate::peer_binding::Posture;
 use crate::transport::{HewTransport, HewTransportOps};
 use crate::util::MutexExt;
 
 /// The local route slot.
 const LOCAL_SLOT: u16 = 1;
-/// `(route slot, connection id, posture)` for each connected peer.
-const PEERS: [(u16, c_int, Posture); 3] = [
-    (2, 10, Posture::Strict),
-    (3, 11, Posture::Strict),
-    (4, 12, Posture::Unverified),
-];
+/// `(route slot, connection id, published)` for each connected peer. An
+/// unpublished peer's connection is active but owns no claim, as during
+/// admission or after it is superseded, so it carries no authority.
+const PEERS: [(u16, c_int, bool); 3] = [(2, 10, true), (3, 11, true), (4, 12, false)];
 /// Number of connected peers a fuzz input can deliver from.
 pub const HARNESS_PEERS: usize = PEERS.len();
 
@@ -121,18 +118,17 @@ impl ControlHarness {
         mgr_mut.local_session_incarnation = Some(1);
 
         let mut tokens = [0; HARNESS_PEERS];
-        for (token, &(slot, conn_id, posture)) in tokens.iter_mut().zip(&PEERS) {
+        for (token, &(slot, conn_id, published)) in tokens.iter_mut().zip(&PEERS) {
             let mut actor = ConnectionActor::new(conn_id, shared_channel());
             actor.peer_node_id = slot;
             actor.peer_feature_flags = HEW_FEATURE_SUPPORTS_GOSSIP;
-            actor.posture = posture;
             actor.state.store(CONN_STATE_ACTIVE, Ordering::Release);
             let publication_sync = Arc::clone(&actor.publication_sync);
             let publication_removed = Arc::clone(&actor.publication_removed);
             mgr_mut.connections.access(|conns| conns.push(actor));
-            if posture == Posture::Strict {
+            if published {
                 // Admission publishes the claim, then the session to the
-                // cluster; an `Unverified` peer gets neither.
+                // cluster; an unpublished peer has neither.
                 *token = test_publish_claim(mgr_mut, slot, conn_id);
                 // SAFETY: cluster is live; the publication guards belong to
                 // the installed connection.

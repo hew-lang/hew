@@ -1,10 +1,13 @@
-// Create one authority with `hew node authority --key authority.key`.
-// Enrol both node credentials under it with
-// `hew node identity --key PATH --transport TRANSPORT` and
-// `hew node admit --authority authority.key --credential HEX --transport TRANSPORT --output FILE`.
-// Set HEW_NODE_CLUSTER to this node's enrolment file, then start the server
-// and client. Without that setting, each program prints its credential and exits.
-// TCP: server [port], client [host] [port]. Mesh uses loopback ports 9000/9001.
+// Set up one cluster authority and enrol both nodes, in the directory the
+// programs run from:
+//
+//   hew node authority --key authority.key
+//   hew node admit --authority authority.key --key kv-server.key --output server.enrollment
+//   hew node admit --authority authority.key --key kv-client.key --output client.enrollment
+//
+// Then run `HEW_NODE_CLUSTER=server.enrollment kv_server [port]` and
+// `HEW_NODE_CLUSTER=client.enrollment kv_client [host] [port]`. Without
+// HEW_NODE_CLUSTER, each program prints its credential and exits.
 import std.net;
 import std.net.cluster;
 

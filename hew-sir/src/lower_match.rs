@@ -467,7 +467,12 @@ impl Builder<'_, '_> {
 
             if !guard_diverged {
                 self.end_loans_since(branch_loans)?;
-                let taken = self.take_scrutinee_place(plan, arm, group.variant)?;
+                let taken = self.take_scrutinee_place(
+                    plan,
+                    arm,
+                    group.variant,
+                    source_arms.iter().any(|arm| arm.takes_scrutinee),
+                )?;
                 let selected = taken.as_ref().unwrap_or(&fields);
                 self.select_match_candidate(plan, arm, selected)?;
                 // Saved rejection states retain the probe declarations. The
@@ -871,13 +876,21 @@ impl Builder<'_, '_> {
     /// taken apart for the arm's variant, and the arm's names rebind to the
     /// owned payloads it gives. Returns those payloads, or `None` when the
     /// arm leaves the place where it is.
+    ///
+    /// When another arm takes the place, an arm for a variant with no
+    /// payload takes it as well: a linear value in that variant holds
+    /// nothing, and the match is its last use.
     fn take_scrutinee_place(
         &mut self,
         plan: &MatchPlan,
         arm: &HirMatchArm,
         variant: Option<u32>,
+        match_takes: bool,
     ) -> Result<Option<Vec<Option<BlockArg>>>, SirLoweringError> {
         if !arm.takes_scrutinee || !self.arm_binds_owner(&plan.outer_bindings) {
+            if match_takes {
+                return self.take_empty_linear_variant(plan, arm, variant);
+            }
             return Ok(None);
         }
         let Some(place) = plan.place else {
@@ -928,6 +941,50 @@ impl Builder<'_, '_> {
             self.redeclare_binding(binding.binding, BindingTarget::Value(field.value))?;
         }
         Ok(Some(fields))
+    }
+
+    /// Take a linear scrutinee's place for an arm whose variant carries no
+    /// payload, consuming the value it holds. `None` when the scrutinee is
+    /// not linear, the variant has a payload, or the place is not this
+    /// body's.
+    fn take_empty_linear_variant(
+        &mut self,
+        plan: &MatchPlan,
+        arm: &HirMatchArm,
+        variant: Option<u32>,
+    ) -> Result<Option<Vec<Option<BlockArg>>>, SirLoweringError> {
+        let (Some(place), Some(variant), HirMatchArmPredicate::EnumVariant { .. }) =
+            (plan.place, variant, &arm.predicate)
+        else {
+            return Ok(None);
+        };
+        let MatchShape::Variant {
+            shape, descriptor, ..
+        } = &plan.shape
+        else {
+            return Ok(None);
+        };
+        let empty = usize::try_from(variant)
+            .ok()
+            .and_then(|index| descriptor.variants.get(index))
+            .is_some_and(|declared| declared.fields.is_empty());
+        let linear = self
+            .service
+            .checked_facts
+            .rows()
+            .get(&hew_types::TypeInstanceKey(plan.scrutinee_ty.clone()))
+            .is_some_and(|row| row.class == hew_types::ValueClass::Linear);
+        if !empty || !linear {
+            return Ok(None);
+        }
+        self.end_loans_since(plan.outer_loans)?;
+        let value = self.emit_typed(
+            plan.provenance.clone(),
+            &plan.scrutinee_ty,
+            SemOpKind::LoadTake { place },
+        )?;
+        self.emit_variant_destructure(*shape, variant, descriptor, value)?;
+        Ok(Some(Vec::new()))
     }
 
     /// Whether a nested enum pattern binds, at any depth, a payload with no

@@ -1,0 +1,25 @@
+#[linear]
+type Lease<T> {
+    item: T;
+    id: i64;
+}
+
+impl<T> Lease<T> {
+    fn finish(consume self) -> T {
+        let Lease { item, id } = self;
+        println(f"finish {id}");
+        item
+    }
+
+    #[on(abandon)]
+    fn give_up(consume self) {
+        println(f"give up {self.id}");
+    }
+}
+
+fn main() {
+    let a = Lease { item: "text", id: 1 };
+    let s = a.finish();
+    println(s);
+    abandon(Lease { item: "gone", id: 3 });
+}

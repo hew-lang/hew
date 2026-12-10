@@ -752,6 +752,7 @@ impl LowerCtx<'_> {
             span: iterable.1.clone(),
         };
 
+        let finishes_stream = matches!(plan.kind, Kind::Stream);
         let next_expr = match plan.kind {
             Kind::Iterator(iterator) => {
                 let receiver = self.make_binding_ref(
@@ -865,12 +866,37 @@ impl LowerCtx<'_> {
             IntentKind::Read,
             span.clone(),
         );
-        let none_body = self.make_expr(
+        let break_expr = self.make_expr(
             HirExprKind::Break { label: None },
             ResolvedTy::Never,
             IntentKind::Read,
             span.clone(),
         );
+        // A stream read to its end holds nothing, so the loop finishes it
+        // explicitly; a stream of linear elements left by `break` still
+        // holds unread elements and must be consumed by its owner's code.
+        let none_body = if finishes_stream {
+            let finished = self.abandon_binding(&iter_binding, &iterable.1);
+            let statement = HirStmt {
+                node: self.ids.node(),
+                kind: HirStmtKind::Expr(finished),
+                span: iterable.1.clone(),
+            };
+            let block = self.make_unit_block(
+                vec![statement],
+                Some(break_expr),
+                ResolvedTy::Never,
+                span.clone(),
+            );
+            self.make_expr(
+                HirExprKind::Block(block),
+                ResolvedTy::Never,
+                IntentKind::Read,
+                span.clone(),
+            )
+        } else {
+            break_expr
+        };
         let some_arm_scope = self.ids.scope();
         let match_expr = self.make_expr(
             HirExprKind::Match {
@@ -929,22 +955,27 @@ impl LowerCtx<'_> {
             ResolvedTy::Unit,
             span.clone(),
         );
-        let condition = self.make_expr(
-            HirExprKind::Literal(HirLiteral::Bool(true)),
-            ResolvedTy::Bool,
-            IntentKind::Read,
-            span.clone(),
-        );
-        let loop_expr = self.make_expr(
+        // A stream loop leaves only through its exits, each of which settles
+        // the stream; a `while true` would add an exit that keeps it.
+        let kind = if finishes_stream {
+            HirExprKind::Loop {
+                label: label.cloned(),
+                body: loop_body,
+            }
+        } else {
+            let condition = self.make_expr(
+                HirExprKind::Literal(HirLiteral::Bool(true)),
+                ResolvedTy::Bool,
+                IntentKind::Read,
+                span.clone(),
+            );
             HirExprKind::While {
                 label: label.cloned(),
                 condition: Box::new(condition),
                 body: loop_body,
-            },
-            ResolvedTy::Unit,
-            IntentKind::Read,
-            span.clone(),
-        );
+            }
+        };
+        let loop_expr = self.make_expr(kind, ResolvedTy::Unit, IntentKind::Read, span.clone());
         let loop_stmt = HirStmt {
             node: self.ids.node(),
             kind: HirStmtKind::Expr(loop_expr),

@@ -12,6 +12,16 @@
 - A `#[linear]` type marks one `#[on(abandon)]` method, which runs when a live
   value is released by a fault, a cancellation or an undelivered message;
   `abandon(value)` runs it explicitly.
+- A linear value is never released implicitly on a normal exit. Consuming
+  methods, closes and abandonment actions consume each linear field of their
+  receiver; an abandonment action cannot move `self` whole
+  (`E_ABANDON_MOVES_SELF`); assigning or clearing linear elements of a `Vec`,
+  array or `HashMap` is refused (`E_OWN_ELEMENT_RELEASE`); and streams and
+  tasks holding linear values are linear themselves.
+- `abandon(self)` inside an ordinary consuming method runs the abandonment
+  action, and trait-impl consuming methods protect their receiver on a fault
+  like inherent ones. Unbounded recursion through an abandonment action or a
+  `close` fails with `StackOverflow` instead of crashing the process.
 - The `std.net.http` server closes a client that does not send a request
   head within the request timeout (30 seconds by default), including an idle
   kept-alive connection, and serves at most 1024 clients at once.
@@ -55,9 +65,6 @@
   Optimized objects and IR shrink substantially, and recursive code runs much
   faster (`fib(32)` drops from about 330 ms to about 25 ms).
   WebAssembly keeps the coroutine lowering.
-
-### Language and tooling
-
 - Cleanup after a fault, a cancellation or an expired deadline in a
   `#[max_heap(N)]` actor has a 512-byte reserve, so `defer` blocks and `close`
   methods run after `HeapExceeded` instead of faulting on their first

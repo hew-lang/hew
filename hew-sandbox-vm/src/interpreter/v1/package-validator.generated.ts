@@ -1832,6 +1832,27 @@ const schema19 = {
           type: "object",
         },
         {
+          description:
+            "The explicit `abandon(value)`: the value's ordinary release, which\nruns a linear value's abandonment action even when the frame\nfinishes it as its receiver.",
+          properties: {
+            dst: {
+              format: "uint32",
+              maximum: 4294967295,
+              minimum: 0,
+              type: ["integer", "null"],
+            },
+            op: { const: "abandon", type: "string" },
+            value: {
+              format: "uint32",
+              maximum: 4294967295,
+              minimum: 0,
+              type: "integer",
+            },
+          },
+          required: ["op", "value"],
+          type: "object",
+        },
+        {
           properties: {
             dst: {
               format: "uint32",
@@ -10538,6 +10559,27 @@ const schema36 = {
       type: "object",
     },
     {
+      description:
+        "The explicit `abandon(value)`: the value's ordinary release, which\nruns a linear value's abandonment action even when the frame\nfinishes it as its receiver.",
+      properties: {
+        dst: {
+          format: "uint32",
+          maximum: 4294967295,
+          minimum: 0,
+          type: ["integer", "null"],
+        },
+        op: { const: "abandon", type: "string" },
+        value: {
+          format: "uint32",
+          maximum: 4294967295,
+          minimum: 0,
+          type: "integer",
+        },
+      },
+      required: ["op", "value"],
+      type: "object",
+    },
+    {
       properties: {
         dst: {
           format: "uint32",
@@ -15640,15 +15682,14 @@ function validate83(
                   props1.op = true;
                   props1.value = true;
                 }
-              } else if (tag0 === "begin_borrow") {
+              } else if (tag0 === "abandon") {
                 const _errs124 = errors;
                 if (errors === _errs124) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing13;
                     if (
                       (data.op === undefined && (missing13 = "op")) ||
-                      (data.dst === undefined && (missing13 = "dst")) ||
-                      (data.owner === undefined && (missing13 = "owner"))
+                      (data.value === undefined && (missing13 = "value"))
                     ) {
                       validate83.errors = [
                         {
@@ -15671,15 +15712,18 @@ function validate83(
                             !(data44 % 1) &&
                             !isNaN(data44) &&
                             isFinite(data44)
-                          )
+                          ) &&
+                          data44 !== null
                         ) {
                           validate83.errors = [
                             {
                               instancePath: instancePath + "/dst",
                               schemaPath: "#/oneOf/13/properties/dst/type",
                               keyword: "type",
-                              params: { type: "integer" },
-                              message: "must be integer",
+                              params: {
+                                type: schema36.oneOf[13].properties.dst.type,
+                              },
+                              message: "must be integer,null",
                             },
                           ];
                           return false;
@@ -15738,13 +15782,13 @@ function validate83(
                             ];
                             return false;
                           }
-                          if ("begin_borrow" !== data45) {
+                          if ("abandon" !== data45) {
                             validate83.errors = [
                               {
                                 instancePath: instancePath + "/op",
                                 schemaPath: "#/oneOf/13/properties/op/const",
                                 keyword: "const",
-                                params: { allowedValue: "begin_borrow" },
+                                params: { allowedValue: "abandon" },
                                 message: "must be equal to constant",
                               },
                             ];
@@ -15755,8 +15799,8 @@ function validate83(
                           var valid33 = true;
                         }
                         if (valid33) {
-                          if (data.owner !== undefined) {
-                            let data46 = data.owner;
+                          if (data.value !== undefined) {
+                            let data46 = data.value;
                             const _errs130 = errors;
                             if (
                               !(
@@ -15768,9 +15812,9 @@ function validate83(
                             ) {
                               validate83.errors = [
                                 {
-                                  instancePath: instancePath + "/owner",
+                                  instancePath: instancePath + "/value",
                                   schemaPath:
-                                    "#/oneOf/13/properties/owner/type",
+                                    "#/oneOf/13/properties/value/type",
                                   keyword: "type",
                                   params: { type: "integer" },
                                   message: "must be integer",
@@ -15786,9 +15830,9 @@ function validate83(
                                 if (data46 > 4294967295 || isNaN(data46)) {
                                   validate83.errors = [
                                     {
-                                      instancePath: instancePath + "/owner",
+                                      instancePath: instancePath + "/value",
                                       schemaPath:
-                                        "#/oneOf/13/properties/owner/maximum",
+                                        "#/oneOf/13/properties/value/maximum",
                                       keyword: "maximum",
                                       params: {
                                         comparison: "<=",
@@ -15802,9 +15846,9 @@ function validate83(
                                   if (data46 < 0 || isNaN(data46)) {
                                     validate83.errors = [
                                       {
-                                        instancePath: instancePath + "/owner",
+                                        instancePath: instancePath + "/value",
                                         schemaPath:
-                                          "#/oneOf/13/properties/owner/minimum",
+                                          "#/oneOf/13/properties/value/minimum",
                                         keyword: "minimum",
                                         params: { comparison: ">=", limit: 0 },
                                         message: "must be >= 0",
@@ -15839,16 +15883,17 @@ function validate83(
                   props1 = props1 || {};
                   props1.dst = true;
                   props1.op = true;
-                  props1.owner = true;
+                  props1.value = true;
                 }
-              } else if (tag0 === "end_borrow") {
+              } else if (tag0 === "begin_borrow") {
                 const _errs132 = errors;
                 if (errors === _errs132) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing14;
                     if (
                       (data.op === undefined && (missing14 = "op")) ||
-                      (data.borrow === undefined && (missing14 = "borrow"))
+                      (data.dst === undefined && (missing14 = "dst")) ||
+                      (data.owner === undefined && (missing14 = "owner"))
                     ) {
                       validate83.errors = [
                         {
@@ -15862,8 +15907,8 @@ function validate83(
                       ];
                       return false;
                     } else {
-                      if (data.borrow !== undefined) {
-                        let data47 = data.borrow;
+                      if (data.dst !== undefined) {
+                        let data47 = data.dst;
                         const _errs134 = errors;
                         if (
                           !(
@@ -15875,8 +15920,8 @@ function validate83(
                         ) {
                           validate83.errors = [
                             {
-                              instancePath: instancePath + "/borrow",
-                              schemaPath: "#/oneOf/14/properties/borrow/type",
+                              instancePath: instancePath + "/dst",
+                              schemaPath: "#/oneOf/14/properties/dst/type",
                               keyword: "type",
                               params: { type: "integer" },
                               message: "must be integer",
@@ -15889,9 +15934,9 @@ function validate83(
                             if (data47 > 4294967295 || isNaN(data47)) {
                               validate83.errors = [
                                 {
-                                  instancePath: instancePath + "/borrow",
+                                  instancePath: instancePath + "/dst",
                                   schemaPath:
-                                    "#/oneOf/14/properties/borrow/maximum",
+                                    "#/oneOf/14/properties/dst/maximum",
                                   keyword: "maximum",
                                   params: {
                                     comparison: "<=",
@@ -15905,9 +15950,9 @@ function validate83(
                               if (data47 < 0 || isNaN(data47)) {
                                 validate83.errors = [
                                   {
-                                    instancePath: instancePath + "/borrow",
+                                    instancePath: instancePath + "/dst",
                                     schemaPath:
-                                      "#/oneOf/14/properties/borrow/minimum",
+                                      "#/oneOf/14/properties/dst/minimum",
                                     keyword: "minimum",
                                     params: { comparison: ">=", limit: 0 },
                                     message: "must be >= 0",
@@ -15923,96 +15968,97 @@ function validate83(
                         var valid35 = true;
                       }
                       if (valid35) {
-                        if (data.dst !== undefined) {
-                          let data48 = data.dst;
+                        if (data.op !== undefined) {
+                          let data48 = data.op;
                           const _errs136 = errors;
-                          if (
-                            !(
-                              typeof data48 == "number" &&
-                              !(data48 % 1) &&
-                              !isNaN(data48) &&
-                              isFinite(data48)
-                            ) &&
-                            data48 !== null
-                          ) {
+                          if (typeof data48 !== "string") {
                             validate83.errors = [
                               {
-                                instancePath: instancePath + "/dst",
-                                schemaPath: "#/oneOf/14/properties/dst/type",
+                                instancePath: instancePath + "/op",
+                                schemaPath: "#/oneOf/14/properties/op/type",
                                 keyword: "type",
-                                params: {
-                                  type: schema36.oneOf[14].properties.dst.type,
-                                },
-                                message: "must be integer,null",
+                                params: { type: "string" },
+                                message: "must be string",
                               },
                             ];
                             return false;
                           }
-                          if (errors === _errs136) {
-                            if (typeof data48 == "number" && isFinite(data48)) {
-                              if (data48 > 4294967295 || isNaN(data48)) {
-                                validate83.errors = [
-                                  {
-                                    instancePath: instancePath + "/dst",
-                                    schemaPath:
-                                      "#/oneOf/14/properties/dst/maximum",
-                                    keyword: "maximum",
-                                    params: {
-                                      comparison: "<=",
-                                      limit: 4294967295,
-                                    },
-                                    message: "must be <= 4294967295",
-                                  },
-                                ];
-                                return false;
-                              } else {
-                                if (data48 < 0 || isNaN(data48)) {
-                                  validate83.errors = [
-                                    {
-                                      instancePath: instancePath + "/dst",
-                                      schemaPath:
-                                        "#/oneOf/14/properties/dst/minimum",
-                                      keyword: "minimum",
-                                      params: { comparison: ">=", limit: 0 },
-                                      message: "must be >= 0",
-                                    },
-                                  ];
-                                  return false;
-                                }
-                              }
-                            }
+                          if ("begin_borrow" !== data48) {
+                            validate83.errors = [
+                              {
+                                instancePath: instancePath + "/op",
+                                schemaPath: "#/oneOf/14/properties/op/const",
+                                keyword: "const",
+                                params: { allowedValue: "begin_borrow" },
+                                message: "must be equal to constant",
+                              },
+                            ];
+                            return false;
                           }
                           var valid35 = _errs136 === errors;
                         } else {
                           var valid35 = true;
                         }
                         if (valid35) {
-                          if (data.op !== undefined) {
-                            let data49 = data.op;
+                          if (data.owner !== undefined) {
+                            let data49 = data.owner;
                             const _errs138 = errors;
-                            if (typeof data49 !== "string") {
+                            if (
+                              !(
+                                typeof data49 == "number" &&
+                                !(data49 % 1) &&
+                                !isNaN(data49) &&
+                                isFinite(data49)
+                              )
+                            ) {
                               validate83.errors = [
                                 {
-                                  instancePath: instancePath + "/op",
-                                  schemaPath: "#/oneOf/14/properties/op/type",
+                                  instancePath: instancePath + "/owner",
+                                  schemaPath:
+                                    "#/oneOf/14/properties/owner/type",
                                   keyword: "type",
-                                  params: { type: "string" },
-                                  message: "must be string",
+                                  params: { type: "integer" },
+                                  message: "must be integer",
                                 },
                               ];
                               return false;
                             }
-                            if ("end_borrow" !== data49) {
-                              validate83.errors = [
-                                {
-                                  instancePath: instancePath + "/op",
-                                  schemaPath: "#/oneOf/14/properties/op/const",
-                                  keyword: "const",
-                                  params: { allowedValue: "end_borrow" },
-                                  message: "must be equal to constant",
-                                },
-                              ];
-                              return false;
+                            if (errors === _errs138) {
+                              if (
+                                typeof data49 == "number" &&
+                                isFinite(data49)
+                              ) {
+                                if (data49 > 4294967295 || isNaN(data49)) {
+                                  validate83.errors = [
+                                    {
+                                      instancePath: instancePath + "/owner",
+                                      schemaPath:
+                                        "#/oneOf/14/properties/owner/maximum",
+                                      keyword: "maximum",
+                                      params: {
+                                        comparison: "<=",
+                                        limit: 4294967295,
+                                      },
+                                      message: "must be <= 4294967295",
+                                    },
+                                  ];
+                                  return false;
+                                } else {
+                                  if (data49 < 0 || isNaN(data49)) {
+                                    validate83.errors = [
+                                      {
+                                        instancePath: instancePath + "/owner",
+                                        schemaPath:
+                                          "#/oneOf/14/properties/owner/minimum",
+                                        keyword: "minimum",
+                                        params: { comparison: ">=", limit: 0 },
+                                        message: "must be >= 0",
+                                      },
+                                    ];
+                                    return false;
+                                  }
+                                }
+                              }
                             }
                             var valid35 = _errs138 === errors;
                           } else {
@@ -16036,16 +16082,19 @@ function validate83(
                 }
                 if (props1 !== true) {
                   props1 = props1 || {};
-                  props1.borrow = true;
                   props1.dst = true;
                   props1.op = true;
+                  props1.owner = true;
                 }
-              } else if (tag0 === "finish_linear_receiver") {
+              } else if (tag0 === "end_borrow") {
                 const _errs140 = errors;
                 if (errors === _errs140) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing15;
-                    if (data.op === undefined && (missing15 = "op")) {
+                    if (
+                      (data.op === undefined && (missing15 = "op")) ||
+                      (data.borrow === undefined && (missing15 = "borrow"))
+                    ) {
                       validate83.errors = [
                         {
                           instancePath,
@@ -16058,8 +16107,8 @@ function validate83(
                       ];
                       return false;
                     } else {
-                      if (data.dst !== undefined) {
-                        let data50 = data.dst;
+                      if (data.borrow !== undefined) {
+                        let data50 = data.borrow;
                         const _errs142 = errors;
                         if (
                           !(
@@ -16067,18 +16116,15 @@ function validate83(
                             !(data50 % 1) &&
                             !isNaN(data50) &&
                             isFinite(data50)
-                          ) &&
-                          data50 !== null
+                          )
                         ) {
                           validate83.errors = [
                             {
-                              instancePath: instancePath + "/dst",
-                              schemaPath: "#/oneOf/15/properties/dst/type",
+                              instancePath: instancePath + "/borrow",
+                              schemaPath: "#/oneOf/15/properties/borrow/type",
                               keyword: "type",
-                              params: {
-                                type: schema36.oneOf[15].properties.dst.type,
-                              },
-                              message: "must be integer,null",
+                              params: { type: "integer" },
+                              message: "must be integer",
                             },
                           ];
                           return false;
@@ -16088,9 +16134,9 @@ function validate83(
                             if (data50 > 4294967295 || isNaN(data50)) {
                               validate83.errors = [
                                 {
-                                  instancePath: instancePath + "/dst",
+                                  instancePath: instancePath + "/borrow",
                                   schemaPath:
-                                    "#/oneOf/15/properties/dst/maximum",
+                                    "#/oneOf/15/properties/borrow/maximum",
                                   keyword: "maximum",
                                   params: {
                                     comparison: "<=",
@@ -16104,9 +16150,9 @@ function validate83(
                               if (data50 < 0 || isNaN(data50)) {
                                 validate83.errors = [
                                   {
-                                    instancePath: instancePath + "/dst",
+                                    instancePath: instancePath + "/borrow",
                                     schemaPath:
-                                      "#/oneOf/15/properties/dst/minimum",
+                                      "#/oneOf/15/properties/borrow/minimum",
                                     keyword: "minimum",
                                     params: { comparison: ">=", limit: 0 },
                                     message: "must be >= 0",
@@ -16122,38 +16168,101 @@ function validate83(
                         var valid37 = true;
                       }
                       if (valid37) {
-                        if (data.op !== undefined) {
-                          let data51 = data.op;
+                        if (data.dst !== undefined) {
+                          let data51 = data.dst;
                           const _errs144 = errors;
-                          if (typeof data51 !== "string") {
+                          if (
+                            !(
+                              typeof data51 == "number" &&
+                              !(data51 % 1) &&
+                              !isNaN(data51) &&
+                              isFinite(data51)
+                            ) &&
+                            data51 !== null
+                          ) {
                             validate83.errors = [
                               {
-                                instancePath: instancePath + "/op",
-                                schemaPath: "#/oneOf/15/properties/op/type",
+                                instancePath: instancePath + "/dst",
+                                schemaPath: "#/oneOf/15/properties/dst/type",
                                 keyword: "type",
-                                params: { type: "string" },
-                                message: "must be string",
+                                params: {
+                                  type: schema36.oneOf[15].properties.dst.type,
+                                },
+                                message: "must be integer,null",
                               },
                             ];
                             return false;
                           }
-                          if ("finish_linear_receiver" !== data51) {
-                            validate83.errors = [
-                              {
-                                instancePath: instancePath + "/op",
-                                schemaPath: "#/oneOf/15/properties/op/const",
-                                keyword: "const",
-                                params: {
-                                  allowedValue: "finish_linear_receiver",
-                                },
-                                message: "must be equal to constant",
-                              },
-                            ];
-                            return false;
+                          if (errors === _errs144) {
+                            if (typeof data51 == "number" && isFinite(data51)) {
+                              if (data51 > 4294967295 || isNaN(data51)) {
+                                validate83.errors = [
+                                  {
+                                    instancePath: instancePath + "/dst",
+                                    schemaPath:
+                                      "#/oneOf/15/properties/dst/maximum",
+                                    keyword: "maximum",
+                                    params: {
+                                      comparison: "<=",
+                                      limit: 4294967295,
+                                    },
+                                    message: "must be <= 4294967295",
+                                  },
+                                ];
+                                return false;
+                              } else {
+                                if (data51 < 0 || isNaN(data51)) {
+                                  validate83.errors = [
+                                    {
+                                      instancePath: instancePath + "/dst",
+                                      schemaPath:
+                                        "#/oneOf/15/properties/dst/minimum",
+                                      keyword: "minimum",
+                                      params: { comparison: ">=", limit: 0 },
+                                      message: "must be >= 0",
+                                    },
+                                  ];
+                                  return false;
+                                }
+                              }
+                            }
                           }
                           var valid37 = _errs144 === errors;
                         } else {
                           var valid37 = true;
+                        }
+                        if (valid37) {
+                          if (data.op !== undefined) {
+                            let data52 = data.op;
+                            const _errs146 = errors;
+                            if (typeof data52 !== "string") {
+                              validate83.errors = [
+                                {
+                                  instancePath: instancePath + "/op",
+                                  schemaPath: "#/oneOf/15/properties/op/type",
+                                  keyword: "type",
+                                  params: { type: "string" },
+                                  message: "must be string",
+                                },
+                              ];
+                              return false;
+                            }
+                            if ("end_borrow" !== data52) {
+                              validate83.errors = [
+                                {
+                                  instancePath: instancePath + "/op",
+                                  schemaPath: "#/oneOf/15/properties/op/const",
+                                  keyword: "const",
+                                  params: { allowedValue: "end_borrow" },
+                                  message: "must be equal to constant",
+                                },
+                              ];
+                              return false;
+                            }
+                            var valid37 = _errs146 === errors;
+                          } else {
+                            var valid37 = true;
+                          }
                         }
                       }
                     }
@@ -16172,18 +16281,16 @@ function validate83(
                 }
                 if (props1 !== true) {
                   props1 = props1 || {};
+                  props1.borrow = true;
                   props1.dst = true;
                   props1.op = true;
                 }
-              } else if (tag0 === "alloc_place") {
-                const _errs146 = errors;
-                if (errors === _errs146) {
+              } else if (tag0 === "finish_linear_receiver") {
+                const _errs148 = errors;
+                if (errors === _errs148) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing16;
-                    if (
-                      (data.op === undefined && (missing16 = "op")) ||
-                      (data.place === undefined && (missing16 = "place"))
-                    ) {
+                    if (data.op === undefined && (missing16 = "op")) {
                       validate83.errors = [
                         {
                           instancePath,
@@ -16197,16 +16304,16 @@ function validate83(
                       return false;
                     } else {
                       if (data.dst !== undefined) {
-                        let data52 = data.dst;
-                        const _errs148 = errors;
+                        let data53 = data.dst;
+                        const _errs150 = errors;
                         if (
                           !(
-                            typeof data52 == "number" &&
-                            !(data52 % 1) &&
-                            !isNaN(data52) &&
-                            isFinite(data52)
+                            typeof data53 == "number" &&
+                            !(data53 % 1) &&
+                            !isNaN(data53) &&
+                            isFinite(data53)
                           ) &&
-                          data52 !== null
+                          data53 !== null
                         ) {
                           validate83.errors = [
                             {
@@ -16221,9 +16328,9 @@ function validate83(
                           ];
                           return false;
                         }
-                        if (errors === _errs148) {
-                          if (typeof data52 == "number" && isFinite(data52)) {
-                            if (data52 > 4294967295 || isNaN(data52)) {
+                        if (errors === _errs150) {
+                          if (typeof data53 == "number" && isFinite(data53)) {
+                            if (data53 > 4294967295 || isNaN(data53)) {
                               validate83.errors = [
                                 {
                                   instancePath: instancePath + "/dst",
@@ -16239,7 +16346,7 @@ function validate83(
                               ];
                               return false;
                             } else {
-                              if (data52 < 0 || isNaN(data52)) {
+                              if (data53 < 0 || isNaN(data53)) {
                                 validate83.errors = [
                                   {
                                     instancePath: instancePath + "/dst",
@@ -16255,15 +16362,15 @@ function validate83(
                             }
                           }
                         }
-                        var valid39 = _errs148 === errors;
+                        var valid39 = _errs150 === errors;
                       } else {
                         var valid39 = true;
                       }
                       if (valid39) {
                         if (data.op !== undefined) {
-                          let data53 = data.op;
-                          const _errs150 = errors;
-                          if (typeof data53 !== "string") {
+                          let data54 = data.op;
+                          const _errs152 = errors;
+                          if (typeof data54 !== "string") {
                             validate83.errors = [
                               {
                                 instancePath: instancePath + "/op",
@@ -16275,87 +16382,23 @@ function validate83(
                             ];
                             return false;
                           }
-                          if ("alloc_place" !== data53) {
+                          if ("finish_linear_receiver" !== data54) {
                             validate83.errors = [
                               {
                                 instancePath: instancePath + "/op",
                                 schemaPath: "#/oneOf/16/properties/op/const",
                                 keyword: "const",
-                                params: { allowedValue: "alloc_place" },
+                                params: {
+                                  allowedValue: "finish_linear_receiver",
+                                },
                                 message: "must be equal to constant",
                               },
                             ];
                             return false;
                           }
-                          var valid39 = _errs150 === errors;
+                          var valid39 = _errs152 === errors;
                         } else {
                           var valid39 = true;
-                        }
-                        if (valid39) {
-                          if (data.place !== undefined) {
-                            let data54 = data.place;
-                            const _errs152 = errors;
-                            if (
-                              !(
-                                typeof data54 == "number" &&
-                                !(data54 % 1) &&
-                                !isNaN(data54) &&
-                                isFinite(data54)
-                              )
-                            ) {
-                              validate83.errors = [
-                                {
-                                  instancePath: instancePath + "/place",
-                                  schemaPath:
-                                    "#/oneOf/16/properties/place/type",
-                                  keyword: "type",
-                                  params: { type: "integer" },
-                                  message: "must be integer",
-                                },
-                              ];
-                              return false;
-                            }
-                            if (errors === _errs152) {
-                              if (
-                                typeof data54 == "number" &&
-                                isFinite(data54)
-                              ) {
-                                if (data54 > 4294967295 || isNaN(data54)) {
-                                  validate83.errors = [
-                                    {
-                                      instancePath: instancePath + "/place",
-                                      schemaPath:
-                                        "#/oneOf/16/properties/place/maximum",
-                                      keyword: "maximum",
-                                      params: {
-                                        comparison: "<=",
-                                        limit: 4294967295,
-                                      },
-                                      message: "must be <= 4294967295",
-                                    },
-                                  ];
-                                  return false;
-                                } else {
-                                  if (data54 < 0 || isNaN(data54)) {
-                                    validate83.errors = [
-                                      {
-                                        instancePath: instancePath + "/place",
-                                        schemaPath:
-                                          "#/oneOf/16/properties/place/minimum",
-                                        keyword: "minimum",
-                                        params: { comparison: ">=", limit: 0 },
-                                        message: "must be >= 0",
-                                      },
-                                    ];
-                                    return false;
-                                  }
-                                }
-                              }
-                            }
-                            var valid39 = _errs152 === errors;
-                          } else {
-                            var valid39 = true;
-                          }
                         }
                       }
                     }
@@ -16376,17 +16419,15 @@ function validate83(
                   props1 = props1 || {};
                   props1.dst = true;
                   props1.op = true;
-                  props1.place = true;
                 }
-              } else if (tag0 === "store.init") {
+              } else if (tag0 === "alloc_place") {
                 const _errs154 = errors;
                 if (errors === _errs154) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing17;
                     if (
                       (data.op === undefined && (missing17 = "op")) ||
-                      (data.place === undefined && (missing17 = "place")) ||
-                      (data.value === undefined && (missing17 = "value"))
+                      (data.place === undefined && (missing17 = "place"))
                     ) {
                       validate83.errors = [
                         {
@@ -16479,13 +16520,13 @@ function validate83(
                             ];
                             return false;
                           }
-                          if ("store.init" !== data56) {
+                          if ("alloc_place" !== data56) {
                             validate83.errors = [
                               {
                                 instancePath: instancePath + "/op",
                                 schemaPath: "#/oneOf/17/properties/op/const",
                                 keyword: "const",
-                                params: { allowedValue: "store.init" },
+                                params: { allowedValue: "alloc_place" },
                                 message: "must be equal to constant",
                               },
                             ];
@@ -16560,75 +16601,6 @@ function validate83(
                           } else {
                             var valid41 = true;
                           }
-                          if (valid41) {
-                            if (data.value !== undefined) {
-                              let data58 = data.value;
-                              const _errs162 = errors;
-                              if (
-                                !(
-                                  typeof data58 == "number" &&
-                                  !(data58 % 1) &&
-                                  !isNaN(data58) &&
-                                  isFinite(data58)
-                                )
-                              ) {
-                                validate83.errors = [
-                                  {
-                                    instancePath: instancePath + "/value",
-                                    schemaPath:
-                                      "#/oneOf/17/properties/value/type",
-                                    keyword: "type",
-                                    params: { type: "integer" },
-                                    message: "must be integer",
-                                  },
-                                ];
-                                return false;
-                              }
-                              if (errors === _errs162) {
-                                if (
-                                  typeof data58 == "number" &&
-                                  isFinite(data58)
-                                ) {
-                                  if (data58 > 4294967295 || isNaN(data58)) {
-                                    validate83.errors = [
-                                      {
-                                        instancePath: instancePath + "/value",
-                                        schemaPath:
-                                          "#/oneOf/17/properties/value/maximum",
-                                        keyword: "maximum",
-                                        params: {
-                                          comparison: "<=",
-                                          limit: 4294967295,
-                                        },
-                                        message: "must be <= 4294967295",
-                                      },
-                                    ];
-                                    return false;
-                                  } else {
-                                    if (data58 < 0 || isNaN(data58)) {
-                                      validate83.errors = [
-                                        {
-                                          instancePath: instancePath + "/value",
-                                          schemaPath:
-                                            "#/oneOf/17/properties/value/minimum",
-                                          keyword: "minimum",
-                                          params: {
-                                            comparison: ">=",
-                                            limit: 0,
-                                          },
-                                          message: "must be >= 0",
-                                        },
-                                      ];
-                                      return false;
-                                    }
-                                  }
-                                }
-                              }
-                              var valid41 = _errs162 === errors;
-                            } else {
-                              var valid41 = true;
-                            }
-                          }
                         }
                       }
                     }
@@ -16650,11 +16622,10 @@ function validate83(
                   props1.dst = true;
                   props1.op = true;
                   props1.place = true;
-                  props1.value = true;
                 }
-              } else if (tag0 === "store.assign") {
-                const _errs164 = errors;
-                if (errors === _errs164) {
+              } else if (tag0 === "store.init") {
+                const _errs162 = errors;
+                if (errors === _errs162) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing18;
                     if (
@@ -16675,16 +16646,16 @@ function validate83(
                       return false;
                     } else {
                       if (data.dst !== undefined) {
-                        let data59 = data.dst;
-                        const _errs166 = errors;
+                        let data58 = data.dst;
+                        const _errs164 = errors;
                         if (
                           !(
-                            typeof data59 == "number" &&
-                            !(data59 % 1) &&
-                            !isNaN(data59) &&
-                            isFinite(data59)
+                            typeof data58 == "number" &&
+                            !(data58 % 1) &&
+                            !isNaN(data58) &&
+                            isFinite(data58)
                           ) &&
-                          data59 !== null
+                          data58 !== null
                         ) {
                           validate83.errors = [
                             {
@@ -16699,9 +16670,9 @@ function validate83(
                           ];
                           return false;
                         }
-                        if (errors === _errs166) {
-                          if (typeof data59 == "number" && isFinite(data59)) {
-                            if (data59 > 4294967295 || isNaN(data59)) {
+                        if (errors === _errs164) {
+                          if (typeof data58 == "number" && isFinite(data58)) {
+                            if (data58 > 4294967295 || isNaN(data58)) {
                               validate83.errors = [
                                 {
                                   instancePath: instancePath + "/dst",
@@ -16717,7 +16688,7 @@ function validate83(
                               ];
                               return false;
                             } else {
-                              if (data59 < 0 || isNaN(data59)) {
+                              if (data58 < 0 || isNaN(data58)) {
                                 validate83.errors = [
                                   {
                                     instancePath: instancePath + "/dst",
@@ -16733,15 +16704,15 @@ function validate83(
                             }
                           }
                         }
-                        var valid43 = _errs166 === errors;
+                        var valid43 = _errs164 === errors;
                       } else {
                         var valid43 = true;
                       }
                       if (valid43) {
                         if (data.op !== undefined) {
-                          let data60 = data.op;
-                          const _errs168 = errors;
-                          if (typeof data60 !== "string") {
+                          let data59 = data.op;
+                          const _errs166 = errors;
+                          if (typeof data59 !== "string") {
                             validate83.errors = [
                               {
                                 instancePath: instancePath + "/op",
@@ -16753,32 +16724,32 @@ function validate83(
                             ];
                             return false;
                           }
-                          if ("store.assign" !== data60) {
+                          if ("store.init" !== data59) {
                             validate83.errors = [
                               {
                                 instancePath: instancePath + "/op",
                                 schemaPath: "#/oneOf/18/properties/op/const",
                                 keyword: "const",
-                                params: { allowedValue: "store.assign" },
+                                params: { allowedValue: "store.init" },
                                 message: "must be equal to constant",
                               },
                             ];
                             return false;
                           }
-                          var valid43 = _errs168 === errors;
+                          var valid43 = _errs166 === errors;
                         } else {
                           var valid43 = true;
                         }
                         if (valid43) {
                           if (data.place !== undefined) {
-                            let data61 = data.place;
-                            const _errs170 = errors;
+                            let data60 = data.place;
+                            const _errs168 = errors;
                             if (
                               !(
-                                typeof data61 == "number" &&
-                                !(data61 % 1) &&
-                                !isNaN(data61) &&
-                                isFinite(data61)
+                                typeof data60 == "number" &&
+                                !(data60 % 1) &&
+                                !isNaN(data60) &&
+                                isFinite(data60)
                               )
                             ) {
                               validate83.errors = [
@@ -16793,12 +16764,12 @@ function validate83(
                               ];
                               return false;
                             }
-                            if (errors === _errs170) {
+                            if (errors === _errs168) {
                               if (
-                                typeof data61 == "number" &&
-                                isFinite(data61)
+                                typeof data60 == "number" &&
+                                isFinite(data60)
                               ) {
-                                if (data61 > 4294967295 || isNaN(data61)) {
+                                if (data60 > 4294967295 || isNaN(data60)) {
                                   validate83.errors = [
                                     {
                                       instancePath: instancePath + "/place",
@@ -16814,7 +16785,7 @@ function validate83(
                                   ];
                                   return false;
                                 } else {
-                                  if (data61 < 0 || isNaN(data61)) {
+                                  if (data60 < 0 || isNaN(data60)) {
                                     validate83.errors = [
                                       {
                                         instancePath: instancePath + "/place",
@@ -16830,20 +16801,20 @@ function validate83(
                                 }
                               }
                             }
-                            var valid43 = _errs170 === errors;
+                            var valid43 = _errs168 === errors;
                           } else {
                             var valid43 = true;
                           }
                           if (valid43) {
                             if (data.value !== undefined) {
-                              let data62 = data.value;
-                              const _errs172 = errors;
+                              let data61 = data.value;
+                              const _errs170 = errors;
                               if (
                                 !(
-                                  typeof data62 == "number" &&
-                                  !(data62 % 1) &&
-                                  !isNaN(data62) &&
-                                  isFinite(data62)
+                                  typeof data61 == "number" &&
+                                  !(data61 % 1) &&
+                                  !isNaN(data61) &&
+                                  isFinite(data61)
                                 )
                               ) {
                                 validate83.errors = [
@@ -16858,12 +16829,12 @@ function validate83(
                                 ];
                                 return false;
                               }
-                              if (errors === _errs172) {
+                              if (errors === _errs170) {
                                 if (
-                                  typeof data62 == "number" &&
-                                  isFinite(data62)
+                                  typeof data61 == "number" &&
+                                  isFinite(data61)
                                 ) {
-                                  if (data62 > 4294967295 || isNaN(data62)) {
+                                  if (data61 > 4294967295 || isNaN(data61)) {
                                     validate83.errors = [
                                       {
                                         instancePath: instancePath + "/value",
@@ -16879,7 +16850,7 @@ function validate83(
                                     ];
                                     return false;
                                   } else {
-                                    if (data62 < 0 || isNaN(data62)) {
+                                    if (data61 < 0 || isNaN(data61)) {
                                       validate83.errors = [
                                         {
                                           instancePath: instancePath + "/value",
@@ -16898,7 +16869,7 @@ function validate83(
                                   }
                                 }
                               }
-                              var valid43 = _errs172 === errors;
+                              var valid43 = _errs170 === errors;
                             } else {
                               var valid43 = true;
                             }
@@ -16926,15 +16897,15 @@ function validate83(
                   props1.place = true;
                   props1.value = true;
                 }
-              } else if (tag0 === "load.copy") {
-                const _errs174 = errors;
-                if (errors === _errs174) {
+              } else if (tag0 === "store.assign") {
+                const _errs172 = errors;
+                if (errors === _errs172) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing19;
                     if (
                       (data.op === undefined && (missing19 = "op")) ||
-                      (data.dst === undefined && (missing19 = "dst")) ||
-                      (data.place === undefined && (missing19 = "place"))
+                      (data.place === undefined && (missing19 = "place")) ||
+                      (data.value === undefined && (missing19 = "value"))
                     ) {
                       validate83.errors = [
                         {
@@ -16949,30 +16920,33 @@ function validate83(
                       return false;
                     } else {
                       if (data.dst !== undefined) {
-                        let data63 = data.dst;
-                        const _errs176 = errors;
+                        let data62 = data.dst;
+                        const _errs174 = errors;
                         if (
                           !(
-                            typeof data63 == "number" &&
-                            !(data63 % 1) &&
-                            !isNaN(data63) &&
-                            isFinite(data63)
-                          )
+                            typeof data62 == "number" &&
+                            !(data62 % 1) &&
+                            !isNaN(data62) &&
+                            isFinite(data62)
+                          ) &&
+                          data62 !== null
                         ) {
                           validate83.errors = [
                             {
                               instancePath: instancePath + "/dst",
                               schemaPath: "#/oneOf/19/properties/dst/type",
                               keyword: "type",
-                              params: { type: "integer" },
-                              message: "must be integer",
+                              params: {
+                                type: schema36.oneOf[19].properties.dst.type,
+                              },
+                              message: "must be integer,null",
                             },
                           ];
                           return false;
                         }
-                        if (errors === _errs176) {
-                          if (typeof data63 == "number" && isFinite(data63)) {
-                            if (data63 > 4294967295 || isNaN(data63)) {
+                        if (errors === _errs174) {
+                          if (typeof data62 == "number" && isFinite(data62)) {
+                            if (data62 > 4294967295 || isNaN(data62)) {
                               validate83.errors = [
                                 {
                                   instancePath: instancePath + "/dst",
@@ -16988,7 +16962,7 @@ function validate83(
                               ];
                               return false;
                             } else {
-                              if (data63 < 0 || isNaN(data63)) {
+                              if (data62 < 0 || isNaN(data62)) {
                                 validate83.errors = [
                                   {
                                     instancePath: instancePath + "/dst",
@@ -17004,15 +16978,15 @@ function validate83(
                             }
                           }
                         }
-                        var valid45 = _errs176 === errors;
+                        var valid45 = _errs174 === errors;
                       } else {
                         var valid45 = true;
                       }
                       if (valid45) {
                         if (data.op !== undefined) {
-                          let data64 = data.op;
-                          const _errs178 = errors;
-                          if (typeof data64 !== "string") {
+                          let data63 = data.op;
+                          const _errs176 = errors;
+                          if (typeof data63 !== "string") {
                             validate83.errors = [
                               {
                                 instancePath: instancePath + "/op",
@@ -17024,32 +16998,32 @@ function validate83(
                             ];
                             return false;
                           }
-                          if ("load.copy" !== data64) {
+                          if ("store.assign" !== data63) {
                             validate83.errors = [
                               {
                                 instancePath: instancePath + "/op",
                                 schemaPath: "#/oneOf/19/properties/op/const",
                                 keyword: "const",
-                                params: { allowedValue: "load.copy" },
+                                params: { allowedValue: "store.assign" },
                                 message: "must be equal to constant",
                               },
                             ];
                             return false;
                           }
-                          var valid45 = _errs178 === errors;
+                          var valid45 = _errs176 === errors;
                         } else {
                           var valid45 = true;
                         }
                         if (valid45) {
                           if (data.place !== undefined) {
-                            let data65 = data.place;
-                            const _errs180 = errors;
+                            let data64 = data.place;
+                            const _errs178 = errors;
                             if (
                               !(
-                                typeof data65 == "number" &&
-                                !(data65 % 1) &&
-                                !isNaN(data65) &&
-                                isFinite(data65)
+                                typeof data64 == "number" &&
+                                !(data64 % 1) &&
+                                !isNaN(data64) &&
+                                isFinite(data64)
                               )
                             ) {
                               validate83.errors = [
@@ -17064,12 +17038,12 @@ function validate83(
                               ];
                               return false;
                             }
-                            if (errors === _errs180) {
+                            if (errors === _errs178) {
                               if (
-                                typeof data65 == "number" &&
-                                isFinite(data65)
+                                typeof data64 == "number" &&
+                                isFinite(data64)
                               ) {
-                                if (data65 > 4294967295 || isNaN(data65)) {
+                                if (data64 > 4294967295 || isNaN(data64)) {
                                   validate83.errors = [
                                     {
                                       instancePath: instancePath + "/place",
@@ -17085,7 +17059,7 @@ function validate83(
                                   ];
                                   return false;
                                 } else {
-                                  if (data65 < 0 || isNaN(data65)) {
+                                  if (data64 < 0 || isNaN(data64)) {
                                     validate83.errors = [
                                       {
                                         instancePath: instancePath + "/place",
@@ -17101,9 +17075,78 @@ function validate83(
                                 }
                               }
                             }
-                            var valid45 = _errs180 === errors;
+                            var valid45 = _errs178 === errors;
                           } else {
                             var valid45 = true;
+                          }
+                          if (valid45) {
+                            if (data.value !== undefined) {
+                              let data65 = data.value;
+                              const _errs180 = errors;
+                              if (
+                                !(
+                                  typeof data65 == "number" &&
+                                  !(data65 % 1) &&
+                                  !isNaN(data65) &&
+                                  isFinite(data65)
+                                )
+                              ) {
+                                validate83.errors = [
+                                  {
+                                    instancePath: instancePath + "/value",
+                                    schemaPath:
+                                      "#/oneOf/19/properties/value/type",
+                                    keyword: "type",
+                                    params: { type: "integer" },
+                                    message: "must be integer",
+                                  },
+                                ];
+                                return false;
+                              }
+                              if (errors === _errs180) {
+                                if (
+                                  typeof data65 == "number" &&
+                                  isFinite(data65)
+                                ) {
+                                  if (data65 > 4294967295 || isNaN(data65)) {
+                                    validate83.errors = [
+                                      {
+                                        instancePath: instancePath + "/value",
+                                        schemaPath:
+                                          "#/oneOf/19/properties/value/maximum",
+                                        keyword: "maximum",
+                                        params: {
+                                          comparison: "<=",
+                                          limit: 4294967295,
+                                        },
+                                        message: "must be <= 4294967295",
+                                      },
+                                    ];
+                                    return false;
+                                  } else {
+                                    if (data65 < 0 || isNaN(data65)) {
+                                      validate83.errors = [
+                                        {
+                                          instancePath: instancePath + "/value",
+                                          schemaPath:
+                                            "#/oneOf/19/properties/value/minimum",
+                                          keyword: "minimum",
+                                          params: {
+                                            comparison: ">=",
+                                            limit: 0,
+                                          },
+                                          message: "must be >= 0",
+                                        },
+                                      ];
+                                      return false;
+                                    }
+                                  }
+                                }
+                              }
+                              var valid45 = _errs180 === errors;
+                            } else {
+                              var valid45 = true;
+                            }
                           }
                         }
                       }
@@ -17126,8 +17169,9 @@ function validate83(
                   props1.dst = true;
                   props1.op = true;
                   props1.place = true;
+                  props1.value = true;
                 }
-              } else if (tag0 === "load.take") {
+              } else if (tag0 === "load.copy") {
                 const _errs182 = errors;
                 if (errors === _errs182) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
@@ -17225,13 +17269,13 @@ function validate83(
                             ];
                             return false;
                           }
-                          if ("load.take" !== data67) {
+                          if ("load.copy" !== data67) {
                             validate83.errors = [
                               {
                                 instancePath: instancePath + "/op",
                                 schemaPath: "#/oneOf/20/properties/op/const",
                                 keyword: "const",
-                                params: { allowedValue: "load.take" },
+                                params: { allowedValue: "load.copy" },
                                 message: "must be equal to constant",
                               },
                             ];
@@ -17328,7 +17372,7 @@ function validate83(
                   props1.op = true;
                   props1.place = true;
                 }
-              } else if (tag0 === "load.borrow") {
+              } else if (tag0 === "load.take") {
                 const _errs190 = errors;
                 if (errors === _errs190) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
@@ -17426,13 +17470,13 @@ function validate83(
                             ];
                             return false;
                           }
-                          if ("load.borrow" !== data70) {
+                          if ("load.take" !== data70) {
                             validate83.errors = [
                               {
                                 instancePath: instancePath + "/op",
                                 schemaPath: "#/oneOf/21/properties/op/const",
                                 keyword: "const",
-                                params: { allowedValue: "load.borrow" },
+                                params: { allowedValue: "load.take" },
                                 message: "must be equal to constant",
                               },
                             ];
@@ -17529,13 +17573,14 @@ function validate83(
                   props1.op = true;
                   props1.place = true;
                 }
-              } else if (tag0 === "end_lifetime") {
+              } else if (tag0 === "load.borrow") {
                 const _errs198 = errors;
                 if (errors === _errs198) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing22;
                     if (
                       (data.op === undefined && (missing22 = "op")) ||
+                      (data.dst === undefined && (missing22 = "dst")) ||
                       (data.place === undefined && (missing22 = "place"))
                     ) {
                       validate83.errors = [
@@ -17559,18 +17604,15 @@ function validate83(
                             !(data72 % 1) &&
                             !isNaN(data72) &&
                             isFinite(data72)
-                          ) &&
-                          data72 !== null
+                          )
                         ) {
                           validate83.errors = [
                             {
                               instancePath: instancePath + "/dst",
                               schemaPath: "#/oneOf/22/properties/dst/type",
                               keyword: "type",
-                              params: {
-                                type: schema36.oneOf[22].properties.dst.type,
-                              },
-                              message: "must be integer,null",
+                              params: { type: "integer" },
+                              message: "must be integer",
                             },
                           ];
                           return false;
@@ -17629,13 +17671,13 @@ function validate83(
                             ];
                             return false;
                           }
-                          if ("end_lifetime" !== data73) {
+                          if ("load.borrow" !== data73) {
                             validate83.errors = [
                               {
                                 instancePath: instancePath + "/op",
                                 schemaPath: "#/oneOf/22/properties/op/const",
                                 keyword: "const",
-                                params: { allowedValue: "end_lifetime" },
+                                params: { allowedValue: "load.borrow" },
                                 message: "must be equal to constant",
                               },
                             ];
@@ -17732,15 +17774,14 @@ function validate83(
                   props1.op = true;
                   props1.place = true;
                 }
-              } else if (tag0 === "tuple.make") {
+              } else if (tag0 === "end_lifetime") {
                 const _errs206 = errors;
                 if (errors === _errs206) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing23;
                     if (
                       (data.op === undefined && (missing23 = "op")) ||
-                      (data.dst === undefined && (missing23 = "dst")) ||
-                      (data.elements === undefined && (missing23 = "elements"))
+                      (data.place === undefined && (missing23 = "place"))
                     ) {
                       validate83.errors = [
                         {
@@ -17763,15 +17804,18 @@ function validate83(
                             !(data75 % 1) &&
                             !isNaN(data75) &&
                             isFinite(data75)
-                          )
+                          ) &&
+                          data75 !== null
                         ) {
                           validate83.errors = [
                             {
                               instancePath: instancePath + "/dst",
                               schemaPath: "#/oneOf/23/properties/dst/type",
                               keyword: "type",
-                              params: { type: "integer" },
-                              message: "must be integer",
+                              params: {
+                                type: schema36.oneOf[23].properties.dst.type,
+                              },
+                              message: "must be integer,null",
                             },
                           ];
                           return false;
@@ -17815,131 +17859,99 @@ function validate83(
                         var valid53 = true;
                       }
                       if (valid53) {
-                        if (data.elements !== undefined) {
-                          let data76 = data.elements;
+                        if (data.op !== undefined) {
+                          let data76 = data.op;
                           const _errs210 = errors;
-                          if (errors === _errs210) {
-                            if (Array.isArray(data76)) {
-                              var valid54 = true;
-                              const len1 = data76.length;
-                              for (let i1 = 0; i1 < len1; i1++) {
-                                let data77 = data76[i1];
-                                const _errs212 = errors;
-                                if (
-                                  !(
-                                    typeof data77 == "number" &&
-                                    !(data77 % 1) &&
-                                    !isNaN(data77) &&
-                                    isFinite(data77)
-                                  )
-                                ) {
-                                  validate83.errors = [
-                                    {
-                                      instancePath:
-                                        instancePath + "/elements/" + i1,
-                                      schemaPath:
-                                        "#/oneOf/23/properties/elements/items/type",
-                                      keyword: "type",
-                                      params: { type: "integer" },
-                                      message: "must be integer",
-                                    },
-                                  ];
-                                  return false;
-                                }
-                                if (errors === _errs212) {
-                                  if (
-                                    typeof data77 == "number" &&
-                                    isFinite(data77)
-                                  ) {
-                                    if (data77 > 4294967295 || isNaN(data77)) {
-                                      validate83.errors = [
-                                        {
-                                          instancePath:
-                                            instancePath + "/elements/" + i1,
-                                          schemaPath:
-                                            "#/oneOf/23/properties/elements/items/maximum",
-                                          keyword: "maximum",
-                                          params: {
-                                            comparison: "<=",
-                                            limit: 4294967295,
-                                          },
-                                          message: "must be <= 4294967295",
-                                        },
-                                      ];
-                                      return false;
-                                    } else {
-                                      if (data77 < 0 || isNaN(data77)) {
-                                        validate83.errors = [
-                                          {
-                                            instancePath:
-                                              instancePath + "/elements/" + i1,
-                                            schemaPath:
-                                              "#/oneOf/23/properties/elements/items/minimum",
-                                            keyword: "minimum",
-                                            params: {
-                                              comparison: ">=",
-                                              limit: 0,
-                                            },
-                                            message: "must be >= 0",
-                                          },
-                                        ];
-                                        return false;
-                                      }
-                                    }
-                                  }
-                                }
-                                var valid54 = _errs212 === errors;
-                                if (!valid54) {
-                                  break;
-                                }
-                              }
-                            } else {
-                              validate83.errors = [
-                                {
-                                  instancePath: instancePath + "/elements",
-                                  schemaPath:
-                                    "#/oneOf/23/properties/elements/type",
-                                  keyword: "type",
-                                  params: { type: "array" },
-                                  message: "must be array",
-                                },
-                              ];
-                              return false;
-                            }
+                          if (typeof data76 !== "string") {
+                            validate83.errors = [
+                              {
+                                instancePath: instancePath + "/op",
+                                schemaPath: "#/oneOf/23/properties/op/type",
+                                keyword: "type",
+                                params: { type: "string" },
+                                message: "must be string",
+                              },
+                            ];
+                            return false;
+                          }
+                          if ("end_lifetime" !== data76) {
+                            validate83.errors = [
+                              {
+                                instancePath: instancePath + "/op",
+                                schemaPath: "#/oneOf/23/properties/op/const",
+                                keyword: "const",
+                                params: { allowedValue: "end_lifetime" },
+                                message: "must be equal to constant",
+                              },
+                            ];
+                            return false;
                           }
                           var valid53 = _errs210 === errors;
                         } else {
                           var valid53 = true;
                         }
                         if (valid53) {
-                          if (data.op !== undefined) {
-                            let data78 = data.op;
-                            const _errs214 = errors;
-                            if (typeof data78 !== "string") {
+                          if (data.place !== undefined) {
+                            let data77 = data.place;
+                            const _errs212 = errors;
+                            if (
+                              !(
+                                typeof data77 == "number" &&
+                                !(data77 % 1) &&
+                                !isNaN(data77) &&
+                                isFinite(data77)
+                              )
+                            ) {
                               validate83.errors = [
                                 {
-                                  instancePath: instancePath + "/op",
-                                  schemaPath: "#/oneOf/23/properties/op/type",
+                                  instancePath: instancePath + "/place",
+                                  schemaPath:
+                                    "#/oneOf/23/properties/place/type",
                                   keyword: "type",
-                                  params: { type: "string" },
-                                  message: "must be string",
+                                  params: { type: "integer" },
+                                  message: "must be integer",
                                 },
                               ];
                               return false;
                             }
-                            if ("tuple.make" !== data78) {
-                              validate83.errors = [
-                                {
-                                  instancePath: instancePath + "/op",
-                                  schemaPath: "#/oneOf/23/properties/op/const",
-                                  keyword: "const",
-                                  params: { allowedValue: "tuple.make" },
-                                  message: "must be equal to constant",
-                                },
-                              ];
-                              return false;
+                            if (errors === _errs212) {
+                              if (
+                                typeof data77 == "number" &&
+                                isFinite(data77)
+                              ) {
+                                if (data77 > 4294967295 || isNaN(data77)) {
+                                  validate83.errors = [
+                                    {
+                                      instancePath: instancePath + "/place",
+                                      schemaPath:
+                                        "#/oneOf/23/properties/place/maximum",
+                                      keyword: "maximum",
+                                      params: {
+                                        comparison: "<=",
+                                        limit: 4294967295,
+                                      },
+                                      message: "must be <= 4294967295",
+                                    },
+                                  ];
+                                  return false;
+                                } else {
+                                  if (data77 < 0 || isNaN(data77)) {
+                                    validate83.errors = [
+                                      {
+                                        instancePath: instancePath + "/place",
+                                        schemaPath:
+                                          "#/oneOf/23/properties/place/minimum",
+                                        keyword: "minimum",
+                                        params: { comparison: ">=", limit: 0 },
+                                        message: "must be >= 0",
+                                      },
+                                    ];
+                                    return false;
+                                  }
+                                }
+                              }
                             }
-                            var valid53 = _errs214 === errors;
+                            var valid53 = _errs212 === errors;
                           } else {
                             var valid53 = true;
                           }
@@ -17962,19 +17974,18 @@ function validate83(
                 if (props1 !== true) {
                   props1 = props1 || {};
                   props1.dst = true;
-                  props1.elements = true;
                   props1.op = true;
+                  props1.place = true;
                 }
-              } else if (tag0 === "tuple.get") {
-                const _errs216 = errors;
-                if (errors === _errs216) {
+              } else if (tag0 === "tuple.make") {
+                const _errs214 = errors;
+                if (errors === _errs214) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing24;
                     if (
                       (data.op === undefined && (missing24 = "op")) ||
                       (data.dst === undefined && (missing24 = "dst")) ||
-                      (data.tuple === undefined && (missing24 = "tuple")) ||
-                      (data.index === undefined && (missing24 = "index"))
+                      (data.elements === undefined && (missing24 = "elements"))
                     ) {
                       validate83.errors = [
                         {
@@ -17989,14 +18000,14 @@ function validate83(
                       return false;
                     } else {
                       if (data.dst !== undefined) {
-                        let data79 = data.dst;
-                        const _errs218 = errors;
+                        let data78 = data.dst;
+                        const _errs216 = errors;
                         if (
                           !(
-                            typeof data79 == "number" &&
-                            !(data79 % 1) &&
-                            !isNaN(data79) &&
-                            isFinite(data79)
+                            typeof data78 == "number" &&
+                            !(data78 % 1) &&
+                            !isNaN(data78) &&
+                            isFinite(data78)
                           )
                         ) {
                           validate83.errors = [
@@ -18010,9 +18021,9 @@ function validate83(
                           ];
                           return false;
                         }
-                        if (errors === _errs218) {
-                          if (typeof data79 == "number" && isFinite(data79)) {
-                            if (data79 > 4294967295 || isNaN(data79)) {
+                        if (errors === _errs216) {
+                          if (typeof data78 == "number" && isFinite(data78)) {
+                            if (data78 > 4294967295 || isNaN(data78)) {
                               validate83.errors = [
                                 {
                                   instancePath: instancePath + "/dst",
@@ -18028,7 +18039,7 @@ function validate83(
                               ];
                               return false;
                             } else {
-                              if (data79 < 0 || isNaN(data79)) {
+                              if (data78 < 0 || isNaN(data78)) {
                                 validate83.errors = [
                                   {
                                     instancePath: instancePath + "/dst",
@@ -18044,72 +18055,108 @@ function validate83(
                             }
                           }
                         }
-                        var valid56 = _errs218 === errors;
+                        var valid55 = _errs216 === errors;
                       } else {
-                        var valid56 = true;
+                        var valid55 = true;
                       }
-                      if (valid56) {
-                        if (data.index !== undefined) {
-                          let data80 = data.index;
-                          const _errs220 = errors;
-                          if (
-                            !(
-                              typeof data80 == "number" &&
-                              !(data80 % 1) &&
-                              !isNaN(data80) &&
-                              isFinite(data80)
-                            )
-                          ) {
-                            validate83.errors = [
-                              {
-                                instancePath: instancePath + "/index",
-                                schemaPath: "#/oneOf/24/properties/index/type",
-                                keyword: "type",
-                                params: { type: "integer" },
-                                message: "must be integer",
-                              },
-                            ];
-                            return false;
-                          }
-                          if (errors === _errs220) {
-                            if (typeof data80 == "number" && isFinite(data80)) {
-                              if (data80 > 4294967295 || isNaN(data80)) {
-                                validate83.errors = [
-                                  {
-                                    instancePath: instancePath + "/index",
-                                    schemaPath:
-                                      "#/oneOf/24/properties/index/maximum",
-                                    keyword: "maximum",
-                                    params: {
-                                      comparison: "<=",
-                                      limit: 4294967295,
-                                    },
-                                    message: "must be <= 4294967295",
-                                  },
-                                ];
-                                return false;
-                              } else {
-                                if (data80 < 0 || isNaN(data80)) {
+                      if (valid55) {
+                        if (data.elements !== undefined) {
+                          let data79 = data.elements;
+                          const _errs218 = errors;
+                          if (errors === _errs218) {
+                            if (Array.isArray(data79)) {
+                              var valid56 = true;
+                              const len1 = data79.length;
+                              for (let i1 = 0; i1 < len1; i1++) {
+                                let data80 = data79[i1];
+                                const _errs220 = errors;
+                                if (
+                                  !(
+                                    typeof data80 == "number" &&
+                                    !(data80 % 1) &&
+                                    !isNaN(data80) &&
+                                    isFinite(data80)
+                                  )
+                                ) {
                                   validate83.errors = [
                                     {
-                                      instancePath: instancePath + "/index",
+                                      instancePath:
+                                        instancePath + "/elements/" + i1,
                                       schemaPath:
-                                        "#/oneOf/24/properties/index/minimum",
-                                      keyword: "minimum",
-                                      params: { comparison: ">=", limit: 0 },
-                                      message: "must be >= 0",
+                                        "#/oneOf/24/properties/elements/items/type",
+                                      keyword: "type",
+                                      params: { type: "integer" },
+                                      message: "must be integer",
                                     },
                                   ];
                                   return false;
                                 }
+                                if (errors === _errs220) {
+                                  if (
+                                    typeof data80 == "number" &&
+                                    isFinite(data80)
+                                  ) {
+                                    if (data80 > 4294967295 || isNaN(data80)) {
+                                      validate83.errors = [
+                                        {
+                                          instancePath:
+                                            instancePath + "/elements/" + i1,
+                                          schemaPath:
+                                            "#/oneOf/24/properties/elements/items/maximum",
+                                          keyword: "maximum",
+                                          params: {
+                                            comparison: "<=",
+                                            limit: 4294967295,
+                                          },
+                                          message: "must be <= 4294967295",
+                                        },
+                                      ];
+                                      return false;
+                                    } else {
+                                      if (data80 < 0 || isNaN(data80)) {
+                                        validate83.errors = [
+                                          {
+                                            instancePath:
+                                              instancePath + "/elements/" + i1,
+                                            schemaPath:
+                                              "#/oneOf/24/properties/elements/items/minimum",
+                                            keyword: "minimum",
+                                            params: {
+                                              comparison: ">=",
+                                              limit: 0,
+                                            },
+                                            message: "must be >= 0",
+                                          },
+                                        ];
+                                        return false;
+                                      }
+                                    }
+                                  }
+                                }
+                                var valid56 = _errs220 === errors;
+                                if (!valid56) {
+                                  break;
+                                }
                               }
+                            } else {
+                              validate83.errors = [
+                                {
+                                  instancePath: instancePath + "/elements",
+                                  schemaPath:
+                                    "#/oneOf/24/properties/elements/type",
+                                  keyword: "type",
+                                  params: { type: "array" },
+                                  message: "must be array",
+                                },
+                              ];
+                              return false;
                             }
                           }
-                          var valid56 = _errs220 === errors;
+                          var valid55 = _errs218 === errors;
                         } else {
-                          var valid56 = true;
+                          var valid55 = true;
                         }
-                        if (valid56) {
+                        if (valid55) {
                           if (data.op !== undefined) {
                             let data81 = data.op;
                             const _errs222 = errors;
@@ -18125,90 +18172,21 @@ function validate83(
                               ];
                               return false;
                             }
-                            if ("tuple.get" !== data81) {
+                            if ("tuple.make" !== data81) {
                               validate83.errors = [
                                 {
                                   instancePath: instancePath + "/op",
                                   schemaPath: "#/oneOf/24/properties/op/const",
                                   keyword: "const",
-                                  params: { allowedValue: "tuple.get" },
+                                  params: { allowedValue: "tuple.make" },
                                   message: "must be equal to constant",
                                 },
                               ];
                               return false;
                             }
-                            var valid56 = _errs222 === errors;
+                            var valid55 = _errs222 === errors;
                           } else {
-                            var valid56 = true;
-                          }
-                          if (valid56) {
-                            if (data.tuple !== undefined) {
-                              let data82 = data.tuple;
-                              const _errs224 = errors;
-                              if (
-                                !(
-                                  typeof data82 == "number" &&
-                                  !(data82 % 1) &&
-                                  !isNaN(data82) &&
-                                  isFinite(data82)
-                                )
-                              ) {
-                                validate83.errors = [
-                                  {
-                                    instancePath: instancePath + "/tuple",
-                                    schemaPath:
-                                      "#/oneOf/24/properties/tuple/type",
-                                    keyword: "type",
-                                    params: { type: "integer" },
-                                    message: "must be integer",
-                                  },
-                                ];
-                                return false;
-                              }
-                              if (errors === _errs224) {
-                                if (
-                                  typeof data82 == "number" &&
-                                  isFinite(data82)
-                                ) {
-                                  if (data82 > 4294967295 || isNaN(data82)) {
-                                    validate83.errors = [
-                                      {
-                                        instancePath: instancePath + "/tuple",
-                                        schemaPath:
-                                          "#/oneOf/24/properties/tuple/maximum",
-                                        keyword: "maximum",
-                                        params: {
-                                          comparison: "<=",
-                                          limit: 4294967295,
-                                        },
-                                        message: "must be <= 4294967295",
-                                      },
-                                    ];
-                                    return false;
-                                  } else {
-                                    if (data82 < 0 || isNaN(data82)) {
-                                      validate83.errors = [
-                                        {
-                                          instancePath: instancePath + "/tuple",
-                                          schemaPath:
-                                            "#/oneOf/24/properties/tuple/minimum",
-                                          keyword: "minimum",
-                                          params: {
-                                            comparison: ">=",
-                                            limit: 0,
-                                          },
-                                          message: "must be >= 0",
-                                        },
-                                      ];
-                                      return false;
-                                    }
-                                  }
-                                }
-                              }
-                              var valid56 = _errs224 === errors;
-                            } else {
-                              var valid56 = true;
-                            }
+                            var valid55 = true;
                           }
                         }
                       }
@@ -18229,19 +18207,19 @@ function validate83(
                 if (props1 !== true) {
                   props1 = props1 || {};
                   props1.dst = true;
-                  props1.index = true;
+                  props1.elements = true;
                   props1.op = true;
-                  props1.tuple = true;
                 }
-              } else if (tag0 === "aggregate.make") {
-                const _errs226 = errors;
-                if (errors === _errs226) {
+              } else if (tag0 === "tuple.get") {
+                const _errs224 = errors;
+                if (errors === _errs224) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing25;
                     if (
                       (data.op === undefined && (missing25 = "op")) ||
                       (data.dst === undefined && (missing25 = "dst")) ||
-                      (data.fields === undefined && (missing25 = "fields"))
+                      (data.tuple === undefined && (missing25 = "tuple")) ||
+                      (data.index === undefined && (missing25 = "index"))
                     ) {
                       validate83.errors = [
                         {
@@ -18256,14 +18234,14 @@ function validate83(
                       return false;
                     } else {
                       if (data.dst !== undefined) {
-                        let data83 = data.dst;
-                        const _errs228 = errors;
+                        let data82 = data.dst;
+                        const _errs226 = errors;
                         if (
                           !(
-                            typeof data83 == "number" &&
-                            !(data83 % 1) &&
-                            !isNaN(data83) &&
-                            isFinite(data83)
+                            typeof data82 == "number" &&
+                            !(data82 % 1) &&
+                            !isNaN(data82) &&
+                            isFinite(data82)
                           )
                         ) {
                           validate83.errors = [
@@ -18277,9 +18255,9 @@ function validate83(
                           ];
                           return false;
                         }
-                        if (errors === _errs228) {
-                          if (typeof data83 == "number" && isFinite(data83)) {
-                            if (data83 > 4294967295 || isNaN(data83)) {
+                        if (errors === _errs226) {
+                          if (typeof data82 == "number" && isFinite(data82)) {
+                            if (data82 > 4294967295 || isNaN(data82)) {
                               validate83.errors = [
                                 {
                                   instancePath: instancePath + "/dst",
@@ -18295,7 +18273,7 @@ function validate83(
                               ];
                               return false;
                             } else {
-                              if (data83 < 0 || isNaN(data83)) {
+                              if (data82 < 0 || isNaN(data82)) {
                                 validate83.errors = [
                                   {
                                     instancePath: instancePath + "/dst",
@@ -18311,112 +18289,76 @@ function validate83(
                             }
                           }
                         }
-                        var valid58 = _errs228 === errors;
+                        var valid58 = _errs226 === errors;
                       } else {
                         var valid58 = true;
                       }
                       if (valid58) {
-                        if (data.fields !== undefined) {
-                          let data84 = data.fields;
-                          const _errs230 = errors;
-                          if (errors === _errs230) {
-                            if (Array.isArray(data84)) {
-                              var valid59 = true;
-                              const len2 = data84.length;
-                              for (let i2 = 0; i2 < len2; i2++) {
-                                let data85 = data84[i2];
-                                const _errs232 = errors;
-                                if (
-                                  !(
-                                    typeof data85 == "number" &&
-                                    !(data85 % 1) &&
-                                    !isNaN(data85) &&
-                                    isFinite(data85)
-                                  )
-                                ) {
+                        if (data.index !== undefined) {
+                          let data83 = data.index;
+                          const _errs228 = errors;
+                          if (
+                            !(
+                              typeof data83 == "number" &&
+                              !(data83 % 1) &&
+                              !isNaN(data83) &&
+                              isFinite(data83)
+                            )
+                          ) {
+                            validate83.errors = [
+                              {
+                                instancePath: instancePath + "/index",
+                                schemaPath: "#/oneOf/25/properties/index/type",
+                                keyword: "type",
+                                params: { type: "integer" },
+                                message: "must be integer",
+                              },
+                            ];
+                            return false;
+                          }
+                          if (errors === _errs228) {
+                            if (typeof data83 == "number" && isFinite(data83)) {
+                              if (data83 > 4294967295 || isNaN(data83)) {
+                                validate83.errors = [
+                                  {
+                                    instancePath: instancePath + "/index",
+                                    schemaPath:
+                                      "#/oneOf/25/properties/index/maximum",
+                                    keyword: "maximum",
+                                    params: {
+                                      comparison: "<=",
+                                      limit: 4294967295,
+                                    },
+                                    message: "must be <= 4294967295",
+                                  },
+                                ];
+                                return false;
+                              } else {
+                                if (data83 < 0 || isNaN(data83)) {
                                   validate83.errors = [
                                     {
-                                      instancePath:
-                                        instancePath + "/fields/" + i2,
+                                      instancePath: instancePath + "/index",
                                       schemaPath:
-                                        "#/oneOf/25/properties/fields/items/type",
-                                      keyword: "type",
-                                      params: { type: "integer" },
-                                      message: "must be integer",
+                                        "#/oneOf/25/properties/index/minimum",
+                                      keyword: "minimum",
+                                      params: { comparison: ">=", limit: 0 },
+                                      message: "must be >= 0",
                                     },
                                   ];
                                   return false;
                                 }
-                                if (errors === _errs232) {
-                                  if (
-                                    typeof data85 == "number" &&
-                                    isFinite(data85)
-                                  ) {
-                                    if (data85 > 4294967295 || isNaN(data85)) {
-                                      validate83.errors = [
-                                        {
-                                          instancePath:
-                                            instancePath + "/fields/" + i2,
-                                          schemaPath:
-                                            "#/oneOf/25/properties/fields/items/maximum",
-                                          keyword: "maximum",
-                                          params: {
-                                            comparison: "<=",
-                                            limit: 4294967295,
-                                          },
-                                          message: "must be <= 4294967295",
-                                        },
-                                      ];
-                                      return false;
-                                    } else {
-                                      if (data85 < 0 || isNaN(data85)) {
-                                        validate83.errors = [
-                                          {
-                                            instancePath:
-                                              instancePath + "/fields/" + i2,
-                                            schemaPath:
-                                              "#/oneOf/25/properties/fields/items/minimum",
-                                            keyword: "minimum",
-                                            params: {
-                                              comparison: ">=",
-                                              limit: 0,
-                                            },
-                                            message: "must be >= 0",
-                                          },
-                                        ];
-                                        return false;
-                                      }
-                                    }
-                                  }
-                                }
-                                var valid59 = _errs232 === errors;
-                                if (!valid59) {
-                                  break;
-                                }
                               }
-                            } else {
-                              validate83.errors = [
-                                {
-                                  instancePath: instancePath + "/fields",
-                                  schemaPath:
-                                    "#/oneOf/25/properties/fields/type",
-                                  keyword: "type",
-                                  params: { type: "array" },
-                                  message: "must be array",
-                                },
-                              ];
-                              return false;
                             }
                           }
-                          var valid58 = _errs230 === errors;
+                          var valid58 = _errs228 === errors;
                         } else {
                           var valid58 = true;
                         }
                         if (valid58) {
                           if (data.op !== undefined) {
-                            let data86 = data.op;
-                            const _errs234 = errors;
-                            if (typeof data86 !== "string") {
+                            let data84 = data.op;
+                            const _errs230 = errors;
+                            if (typeof data84 !== "string") {
                               validate83.errors = [
                                 {
                                   instancePath: instancePath + "/op",
@@ -18428,61 +18370,57 @@ function validate83(
                               ];
                               return false;
                             }
-                            if ("aggregate.make" !== data86) {
+                            if ("tuple.get" !== data84) {
                               validate83.errors = [
                                 {
                                   instancePath: instancePath + "/op",
                                   schemaPath: "#/oneOf/25/properties/op/const",
                                   keyword: "const",
-                                  params: { allowedValue: "aggregate.make" },
+                                  params: { allowedValue: "tuple.get" },
                                   message: "must be equal to constant",
                                 },
                               ];
                               return false;
                             }
-                            var valid58 = _errs234 === errors;
+                            var valid58 = _errs230 === errors;
                           } else {
                             var valid58 = true;
                           }
                           if (valid58) {
-                            if (data.shape !== undefined) {
-                              let data87 = data.shape;
-                              const _errs236 = errors;
+                            if (data.tuple !== undefined) {
+                              let data85 = data.tuple;
+                              const _errs232 = errors;
                               if (
                                 !(
-                                  typeof data87 == "number" &&
-                                  !(data87 % 1) &&
-                                  !isNaN(data87) &&
-                                  isFinite(data87)
-                                ) &&
-                                data87 !== null
+                                  typeof data85 == "number" &&
+                                  !(data85 % 1) &&
+                                  !isNaN(data85) &&
+                                  isFinite(data85)
+                                )
                               ) {
                                 validate83.errors = [
                                   {
-                                    instancePath: instancePath + "/shape",
+                                    instancePath: instancePath + "/tuple",
                                     schemaPath:
-                                      "#/oneOf/25/properties/shape/type",
+                                      "#/oneOf/25/properties/tuple/type",
                                     keyword: "type",
-                                    params: {
-                                      type: schema36.oneOf[25].properties.shape
-                                        .type,
-                                    },
-                                    message: "must be integer,null",
+                                    params: { type: "integer" },
+                                    message: "must be integer",
                                   },
                                 ];
                                 return false;
                               }
-                              if (errors === _errs236) {
+                              if (errors === _errs232) {
                                 if (
-                                  typeof data87 == "number" &&
-                                  isFinite(data87)
+                                  typeof data85 == "number" &&
+                                  isFinite(data85)
                                 ) {
-                                  if (data87 > 4294967295 || isNaN(data87)) {
+                                  if (data85 > 4294967295 || isNaN(data85)) {
                                     validate83.errors = [
                                       {
-                                        instancePath: instancePath + "/shape",
+                                        instancePath: instancePath + "/tuple",
                                         schemaPath:
-                                          "#/oneOf/25/properties/shape/maximum",
+                                          "#/oneOf/25/properties/tuple/maximum",
                                         keyword: "maximum",
                                         params: {
                                           comparison: "<=",
@@ -18493,12 +18431,12 @@ function validate83(
                                     ];
                                     return false;
                                   } else {
-                                    if (data87 < 0 || isNaN(data87)) {
+                                    if (data85 < 0 || isNaN(data85)) {
                                       validate83.errors = [
                                         {
-                                          instancePath: instancePath + "/shape",
+                                          instancePath: instancePath + "/tuple",
                                           schemaPath:
-                                            "#/oneOf/25/properties/shape/minimum",
+                                            "#/oneOf/25/properties/tuple/minimum",
                                           keyword: "minimum",
                                           params: {
                                             comparison: ">=",
@@ -18512,7 +18450,7 @@ function validate83(
                                   }
                                 }
                               }
-                              var valid58 = _errs236 === errors;
+                              var valid58 = _errs232 === errors;
                             } else {
                               var valid58 = true;
                             }
@@ -18536,21 +18474,19 @@ function validate83(
                 if (props1 !== true) {
                   props1 = props1 || {};
                   props1.dst = true;
-                  props1.fields = true;
+                  props1.index = true;
                   props1.op = true;
-                  props1.shape = true;
+                  props1.tuple = true;
                 }
-              } else if (tag0 === "aggregate.project_copy") {
-                const _errs238 = errors;
-                if (errors === _errs238) {
+              } else if (tag0 === "aggregate.make") {
+                const _errs234 = errors;
+                if (errors === _errs234) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing26;
                     if (
                       (data.op === undefined && (missing26 = "op")) ||
                       (data.dst === undefined && (missing26 = "dst")) ||
-                      (data.aggregate === undefined &&
-                        (missing26 = "aggregate")) ||
-                      (data.field === undefined && (missing26 = "field"))
+                      (data.fields === undefined && (missing26 = "fields"))
                     ) {
                       validate83.errors = [
                         {
@@ -18564,22 +18500,21 @@ function validate83(
                       ];
                       return false;
                     } else {
-                      if (data.aggregate !== undefined) {
-                        let data88 = data.aggregate;
-                        const _errs240 = errors;
+                      if (data.dst !== undefined) {
+                        let data86 = data.dst;
+                        const _errs236 = errors;
                         if (
                           !(
-                            typeof data88 == "number" &&
-                            !(data88 % 1) &&
-                            !isNaN(data88) &&
-                            isFinite(data88)
+                            typeof data86 == "number" &&
+                            !(data86 % 1) &&
+                            !isNaN(data86) &&
+                            isFinite(data86)
                           )
                         ) {
                           validate83.errors = [
                             {
-                              instancePath: instancePath + "/aggregate",
-                              schemaPath:
-                                "#/oneOf/26/properties/aggregate/type",
+                              instancePath: instancePath + "/dst",
+                              schemaPath: "#/oneOf/26/properties/dst/type",
                               keyword: "type",
                               params: { type: "integer" },
                               message: "must be integer",
@@ -18587,14 +18522,14 @@ function validate83(
                           ];
                           return false;
                         }
-                        if (errors === _errs240) {
-                          if (typeof data88 == "number" && isFinite(data88)) {
-                            if (data88 > 4294967295 || isNaN(data88)) {
+                        if (errors === _errs236) {
+                          if (typeof data86 == "number" && isFinite(data86)) {
+                            if (data86 > 4294967295 || isNaN(data86)) {
                               validate83.errors = [
                                 {
-                                  instancePath: instancePath + "/aggregate",
+                                  instancePath: instancePath + "/dst",
                                   schemaPath:
-                                    "#/oneOf/26/properties/aggregate/maximum",
+                                    "#/oneOf/26/properties/dst/maximum",
                                   keyword: "maximum",
                                   params: {
                                     comparison: "<=",
@@ -18605,12 +18540,12 @@ function validate83(
                               ];
                               return false;
                             } else {
-                              if (data88 < 0 || isNaN(data88)) {
+                              if (data86 < 0 || isNaN(data86)) {
                                 validate83.errors = [
                                   {
-                                    instancePath: instancePath + "/aggregate",
+                                    instancePath: instancePath + "/dst",
                                     schemaPath:
-                                      "#/oneOf/26/properties/aggregate/minimum",
+                                      "#/oneOf/26/properties/dst/minimum",
                                     keyword: "minimum",
                                     params: { comparison: ">=", limit: 0 },
                                     message: "must be >= 0",
@@ -18621,210 +18556,54 @@ function validate83(
                             }
                           }
                         }
-                        var valid61 = _errs240 === errors;
+                        var valid60 = _errs236 === errors;
                       } else {
-                        var valid61 = true;
+                        var valid60 = true;
                       }
-                      if (valid61) {
-                        if (data.dst !== undefined) {
-                          let data89 = data.dst;
-                          const _errs242 = errors;
-                          if (
-                            !(
-                              typeof data89 == "number" &&
-                              !(data89 % 1) &&
-                              !isNaN(data89) &&
-                              isFinite(data89)
-                            )
-                          ) {
-                            validate83.errors = [
-                              {
-                                instancePath: instancePath + "/dst",
-                                schemaPath: "#/oneOf/26/properties/dst/type",
-                                keyword: "type",
-                                params: { type: "integer" },
-                                message: "must be integer",
-                              },
-                            ];
-                            return false;
-                          }
-                          if (errors === _errs242) {
-                            if (typeof data89 == "number" && isFinite(data89)) {
-                              if (data89 > 4294967295 || isNaN(data89)) {
-                                validate83.errors = [
-                                  {
-                                    instancePath: instancePath + "/dst",
-                                    schemaPath:
-                                      "#/oneOf/26/properties/dst/maximum",
-                                    keyword: "maximum",
-                                    params: {
-                                      comparison: "<=",
-                                      limit: 4294967295,
-                                    },
-                                    message: "must be <= 4294967295",
-                                  },
-                                ];
-                                return false;
-                              } else {
-                                if (data89 < 0 || isNaN(data89)) {
-                                  validate83.errors = [
-                                    {
-                                      instancePath: instancePath + "/dst",
-                                      schemaPath:
-                                        "#/oneOf/26/properties/dst/minimum",
-                                      keyword: "minimum",
-                                      params: { comparison: ">=", limit: 0 },
-                                      message: "must be >= 0",
-                                    },
-                                  ];
-                                  return false;
-                                }
-                              }
-                            }
-                          }
-                          var valid61 = _errs242 === errors;
-                        } else {
-                          var valid61 = true;
-                        }
-                        if (valid61) {
-                          if (data.field !== undefined) {
-                            let data90 = data.field;
-                            const _errs244 = errors;
-                            if (
-                              !(
-                                typeof data90 == "number" &&
-                                !(data90 % 1) &&
-                                !isNaN(data90) &&
-                                isFinite(data90)
-                              )
-                            ) {
-                              validate83.errors = [
-                                {
-                                  instancePath: instancePath + "/field",
-                                  schemaPath:
-                                    "#/oneOf/26/properties/field/type",
-                                  keyword: "type",
-                                  params: { type: "integer" },
-                                  message: "must be integer",
-                                },
-                              ];
-                              return false;
-                            }
-                            if (errors === _errs244) {
-                              if (
-                                typeof data90 == "number" &&
-                                isFinite(data90)
-                              ) {
-                                if (data90 > 4294967295 || isNaN(data90)) {
-                                  validate83.errors = [
-                                    {
-                                      instancePath: instancePath + "/field",
-                                      schemaPath:
-                                        "#/oneOf/26/properties/field/maximum",
-                                      keyword: "maximum",
-                                      params: {
-                                        comparison: "<=",
-                                        limit: 4294967295,
-                                      },
-                                      message: "must be <= 4294967295",
-                                    },
-                                  ];
-                                  return false;
-                                } else {
-                                  if (data90 < 0 || isNaN(data90)) {
-                                    validate83.errors = [
-                                      {
-                                        instancePath: instancePath + "/field",
-                                        schemaPath:
-                                          "#/oneOf/26/properties/field/minimum",
-                                        keyword: "minimum",
-                                        params: { comparison: ">=", limit: 0 },
-                                        message: "must be >= 0",
-                                      },
-                                    ];
-                                    return false;
-                                  }
-                                }
-                              }
-                            }
-                            var valid61 = _errs244 === errors;
-                          } else {
-                            var valid61 = true;
-                          }
-                          if (valid61) {
-                            if (data.op !== undefined) {
-                              let data91 = data.op;
-                              const _errs246 = errors;
-                              if (typeof data91 !== "string") {
-                                validate83.errors = [
-                                  {
-                                    instancePath: instancePath + "/op",
-                                    schemaPath: "#/oneOf/26/properties/op/type",
-                                    keyword: "type",
-                                    params: { type: "string" },
-                                    message: "must be string",
-                                  },
-                                ];
-                                return false;
-                              }
-                              if ("aggregate.project_copy" !== data91) {
-                                validate83.errors = [
-                                  {
-                                    instancePath: instancePath + "/op",
-                                    schemaPath:
-                                      "#/oneOf/26/properties/op/const",
-                                    keyword: "const",
-                                    params: {
-                                      allowedValue: "aggregate.project_copy",
-                                    },
-                                    message: "must be equal to constant",
-                                  },
-                                ];
-                                return false;
-                              }
-                              var valid61 = _errs246 === errors;
-                            } else {
+                      if (valid60) {
+                        if (data.fields !== undefined) {
+                          let data87 = data.fields;
+                          const _errs238 = errors;
+                          if (errors === _errs238) {
+                            if (Array.isArray(data87)) {
                               var valid61 = true;
-                            }
-                            if (valid61) {
-                              if (data.shape !== undefined) {
-                                let data92 = data.shape;
-                                const _errs248 = errors;
+                              const len2 = data87.length;
+                              for (let i2 = 0; i2 < len2; i2++) {
+                                let data88 = data87[i2];
+                                const _errs240 = errors;
                                 if (
                                   !(
-                                    typeof data92 == "number" &&
-                                    !(data92 % 1) &&
-                                    !isNaN(data92) &&
-                                    isFinite(data92)
-                                  ) &&
-                                  data92 !== null
+                                    typeof data88 == "number" &&
+                                    !(data88 % 1) &&
+                                    !isNaN(data88) &&
+                                    isFinite(data88)
+                                  )
                                 ) {
                                   validate83.errors = [
                                     {
-                                      instancePath: instancePath + "/shape",
+                                      instancePath:
+                                        instancePath + "/fields/" + i2,
                                       schemaPath:
-                                        "#/oneOf/26/properties/shape/type",
+                                        "#/oneOf/26/properties/fields/items/type",
                                       keyword: "type",
-                                      params: {
-                                        type: schema36.oneOf[26].properties
-                                          .shape.type,
-                                      },
-                                      message: "must be integer,null",
+                                      params: { type: "integer" },
+                                      message: "must be integer",
                                     },
                                   ];
                                   return false;
                                 }
-                                if (errors === _errs248) {
+                                if (errors === _errs240) {
                                   if (
-                                    typeof data92 == "number" &&
-                                    isFinite(data92)
+                                    typeof data88 == "number" &&
+                                    isFinite(data88)
                                   ) {
-                                    if (data92 > 4294967295 || isNaN(data92)) {
+                                    if (data88 > 4294967295 || isNaN(data88)) {
                                       validate83.errors = [
                                         {
-                                          instancePath: instancePath + "/shape",
+                                          instancePath:
+                                            instancePath + "/fields/" + i2,
                                           schemaPath:
-                                            "#/oneOf/26/properties/shape/maximum",
+                                            "#/oneOf/26/properties/fields/items/maximum",
                                           keyword: "maximum",
                                           params: {
                                             comparison: "<=",
@@ -18835,13 +18614,13 @@ function validate83(
                                       ];
                                       return false;
                                     } else {
-                                      if (data92 < 0 || isNaN(data92)) {
+                                      if (data88 < 0 || isNaN(data88)) {
                                         validate83.errors = [
                                           {
                                             instancePath:
-                                              instancePath + "/shape",
+                                              instancePath + "/fields/" + i2,
                                             schemaPath:
-                                              "#/oneOf/26/properties/shape/minimum",
+                                              "#/oneOf/26/properties/fields/items/minimum",
                                             keyword: "minimum",
                                             params: {
                                               comparison: ">=",
@@ -18855,10 +18634,132 @@ function validate83(
                                     }
                                   }
                                 }
-                                var valid61 = _errs248 === errors;
-                              } else {
-                                var valid61 = true;
+                                var valid61 = _errs240 === errors;
+                                if (!valid61) {
+                                  break;
+                                }
                               }
+                            } else {
+                              validate83.errors = [
+                                {
+                                  instancePath: instancePath + "/fields",
+                                  schemaPath:
+                                    "#/oneOf/26/properties/fields/type",
+                                  keyword: "type",
+                                  params: { type: "array" },
+                                  message: "must be array",
+                                },
+                              ];
+                              return false;
+                            }
+                          }
+                          var valid60 = _errs238 === errors;
+                        } else {
+                          var valid60 = true;
+                        }
+                        if (valid60) {
+                          if (data.op !== undefined) {
+                            let data89 = data.op;
+                            const _errs242 = errors;
+                            if (typeof data89 !== "string") {
+                              validate83.errors = [
+                                {
+                                  instancePath: instancePath + "/op",
+                                  schemaPath: "#/oneOf/26/properties/op/type",
+                                  keyword: "type",
+                                  params: { type: "string" },
+                                  message: "must be string",
+                                },
+                              ];
+                              return false;
+                            }
+                            if ("aggregate.make" !== data89) {
+                              validate83.errors = [
+                                {
+                                  instancePath: instancePath + "/op",
+                                  schemaPath: "#/oneOf/26/properties/op/const",
+                                  keyword: "const",
+                                  params: { allowedValue: "aggregate.make" },
+                                  message: "must be equal to constant",
+                                },
+                              ];
+                              return false;
+                            }
+                            var valid60 = _errs242 === errors;
+                          } else {
+                            var valid60 = true;
+                          }
+                          if (valid60) {
+                            if (data.shape !== undefined) {
+                              let data90 = data.shape;
+                              const _errs244 = errors;
+                              if (
+                                !(
+                                  typeof data90 == "number" &&
+                                  !(data90 % 1) &&
+                                  !isNaN(data90) &&
+                                  isFinite(data90)
+                                ) &&
+                                data90 !== null
+                              ) {
+                                validate83.errors = [
+                                  {
+                                    instancePath: instancePath + "/shape",
+                                    schemaPath:
+                                      "#/oneOf/26/properties/shape/type",
+                                    keyword: "type",
+                                    params: {
+                                      type: schema36.oneOf[26].properties.shape
+                                        .type,
+                                    },
+                                    message: "must be integer,null",
+                                  },
+                                ];
+                                return false;
+                              }
+                              if (errors === _errs244) {
+                                if (
+                                  typeof data90 == "number" &&
+                                  isFinite(data90)
+                                ) {
+                                  if (data90 > 4294967295 || isNaN(data90)) {
+                                    validate83.errors = [
+                                      {
+                                        instancePath: instancePath + "/shape",
+                                        schemaPath:
+                                          "#/oneOf/26/properties/shape/maximum",
+                                        keyword: "maximum",
+                                        params: {
+                                          comparison: "<=",
+                                          limit: 4294967295,
+                                        },
+                                        message: "must be <= 4294967295",
+                                      },
+                                    ];
+                                    return false;
+                                  } else {
+                                    if (data90 < 0 || isNaN(data90)) {
+                                      validate83.errors = [
+                                        {
+                                          instancePath: instancePath + "/shape",
+                                          schemaPath:
+                                            "#/oneOf/26/properties/shape/minimum",
+                                          keyword: "minimum",
+                                          params: {
+                                            comparison: ">=",
+                                            limit: 0,
+                                          },
+                                          message: "must be >= 0",
+                                        },
+                                      ];
+                                      return false;
+                                    }
+                                  }
+                                }
+                              }
+                              var valid60 = _errs244 === errors;
+                            } else {
+                              var valid60 = true;
                             }
                           }
                         }
@@ -18879,15 +18780,14 @@ function validate83(
                 }
                 if (props1 !== true) {
                   props1 = props1 || {};
-                  props1.aggregate = true;
                   props1.dst = true;
-                  props1.field = true;
+                  props1.fields = true;
                   props1.op = true;
                   props1.shape = true;
                 }
-              } else if (tag0 === "aggregate.project_borrow") {
-                const _errs250 = errors;
-                if (errors === _errs250) {
+              } else if (tag0 === "aggregate.project_copy") {
+                const _errs246 = errors;
+                if (errors === _errs246) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing27;
                     if (
@@ -18910,14 +18810,14 @@ function validate83(
                       return false;
                     } else {
                       if (data.aggregate !== undefined) {
-                        let data93 = data.aggregate;
-                        const _errs252 = errors;
+                        let data91 = data.aggregate;
+                        const _errs248 = errors;
                         if (
                           !(
-                            typeof data93 == "number" &&
-                            !(data93 % 1) &&
-                            !isNaN(data93) &&
-                            isFinite(data93)
+                            typeof data91 == "number" &&
+                            !(data91 % 1) &&
+                            !isNaN(data91) &&
+                            isFinite(data91)
                           )
                         ) {
                           validate83.errors = [
@@ -18932,9 +18832,9 @@ function validate83(
                           ];
                           return false;
                         }
-                        if (errors === _errs252) {
-                          if (typeof data93 == "number" && isFinite(data93)) {
-                            if (data93 > 4294967295 || isNaN(data93)) {
+                        if (errors === _errs248) {
+                          if (typeof data91 == "number" && isFinite(data91)) {
+                            if (data91 > 4294967295 || isNaN(data91)) {
                               validate83.errors = [
                                 {
                                   instancePath: instancePath + "/aggregate",
@@ -18950,7 +18850,7 @@ function validate83(
                               ];
                               return false;
                             } else {
-                              if (data93 < 0 || isNaN(data93)) {
+                              if (data91 < 0 || isNaN(data91)) {
                                 validate83.errors = [
                                   {
                                     instancePath: instancePath + "/aggregate",
@@ -18966,20 +18866,20 @@ function validate83(
                             }
                           }
                         }
-                        var valid63 = _errs252 === errors;
+                        var valid63 = _errs248 === errors;
                       } else {
                         var valid63 = true;
                       }
                       if (valid63) {
                         if (data.dst !== undefined) {
-                          let data94 = data.dst;
-                          const _errs254 = errors;
+                          let data92 = data.dst;
+                          const _errs250 = errors;
                           if (
                             !(
-                              typeof data94 == "number" &&
-                              !(data94 % 1) &&
-                              !isNaN(data94) &&
-                              isFinite(data94)
+                              typeof data92 == "number" &&
+                              !(data92 % 1) &&
+                              !isNaN(data92) &&
+                              isFinite(data92)
                             )
                           ) {
                             validate83.errors = [
@@ -18993,9 +18893,9 @@ function validate83(
                             ];
                             return false;
                           }
-                          if (errors === _errs254) {
-                            if (typeof data94 == "number" && isFinite(data94)) {
-                              if (data94 > 4294967295 || isNaN(data94)) {
+                          if (errors === _errs250) {
+                            if (typeof data92 == "number" && isFinite(data92)) {
+                              if (data92 > 4294967295 || isNaN(data92)) {
                                 validate83.errors = [
                                   {
                                     instancePath: instancePath + "/dst",
@@ -19011,7 +18911,7 @@ function validate83(
                                 ];
                                 return false;
                               } else {
-                                if (data94 < 0 || isNaN(data94)) {
+                                if (data92 < 0 || isNaN(data92)) {
                                   validate83.errors = [
                                     {
                                       instancePath: instancePath + "/dst",
@@ -19027,20 +18927,20 @@ function validate83(
                               }
                             }
                           }
-                          var valid63 = _errs254 === errors;
+                          var valid63 = _errs250 === errors;
                         } else {
                           var valid63 = true;
                         }
                         if (valid63) {
                           if (data.field !== undefined) {
-                            let data95 = data.field;
-                            const _errs256 = errors;
+                            let data93 = data.field;
+                            const _errs252 = errors;
                             if (
                               !(
-                                typeof data95 == "number" &&
-                                !(data95 % 1) &&
-                                !isNaN(data95) &&
-                                isFinite(data95)
+                                typeof data93 == "number" &&
+                                !(data93 % 1) &&
+                                !isNaN(data93) &&
+                                isFinite(data93)
                               )
                             ) {
                               validate83.errors = [
@@ -19055,12 +18955,12 @@ function validate83(
                               ];
                               return false;
                             }
-                            if (errors === _errs256) {
+                            if (errors === _errs252) {
                               if (
-                                typeof data95 == "number" &&
-                                isFinite(data95)
+                                typeof data93 == "number" &&
+                                isFinite(data93)
                               ) {
-                                if (data95 > 4294967295 || isNaN(data95)) {
+                                if (data93 > 4294967295 || isNaN(data93)) {
                                   validate83.errors = [
                                     {
                                       instancePath: instancePath + "/field",
@@ -19076,7 +18976,7 @@ function validate83(
                                   ];
                                   return false;
                                 } else {
-                                  if (data95 < 0 || isNaN(data95)) {
+                                  if (data93 < 0 || isNaN(data93)) {
                                     validate83.errors = [
                                       {
                                         instancePath: instancePath + "/field",
@@ -19092,15 +18992,15 @@ function validate83(
                                 }
                               }
                             }
-                            var valid63 = _errs256 === errors;
+                            var valid63 = _errs252 === errors;
                           } else {
                             var valid63 = true;
                           }
                           if (valid63) {
                             if (data.op !== undefined) {
-                              let data96 = data.op;
-                              const _errs258 = errors;
-                              if (typeof data96 !== "string") {
+                              let data94 = data.op;
+                              const _errs254 = errors;
+                              if (typeof data94 !== "string") {
                                 validate83.errors = [
                                   {
                                     instancePath: instancePath + "/op",
@@ -19112,7 +19012,7 @@ function validate83(
                                 ];
                                 return false;
                               }
-                              if ("aggregate.project_borrow" !== data96) {
+                              if ("aggregate.project_copy" !== data94) {
                                 validate83.errors = [
                                   {
                                     instancePath: instancePath + "/op",
@@ -19120,29 +19020,29 @@ function validate83(
                                       "#/oneOf/27/properties/op/const",
                                     keyword: "const",
                                     params: {
-                                      allowedValue: "aggregate.project_borrow",
+                                      allowedValue: "aggregate.project_copy",
                                     },
                                     message: "must be equal to constant",
                                   },
                                 ];
                                 return false;
                               }
-                              var valid63 = _errs258 === errors;
+                              var valid63 = _errs254 === errors;
                             } else {
                               var valid63 = true;
                             }
                             if (valid63) {
                               if (data.shape !== undefined) {
-                                let data97 = data.shape;
-                                const _errs260 = errors;
+                                let data95 = data.shape;
+                                const _errs256 = errors;
                                 if (
                                   !(
-                                    typeof data97 == "number" &&
-                                    !(data97 % 1) &&
-                                    !isNaN(data97) &&
-                                    isFinite(data97)
+                                    typeof data95 == "number" &&
+                                    !(data95 % 1) &&
+                                    !isNaN(data95) &&
+                                    isFinite(data95)
                                   ) &&
-                                  data97 !== null
+                                  data95 !== null
                                 ) {
                                   validate83.errors = [
                                     {
@@ -19159,12 +19059,12 @@ function validate83(
                                   ];
                                   return false;
                                 }
-                                if (errors === _errs260) {
+                                if (errors === _errs256) {
                                   if (
-                                    typeof data97 == "number" &&
-                                    isFinite(data97)
+                                    typeof data95 == "number" &&
+                                    isFinite(data95)
                                   ) {
-                                    if (data97 > 4294967295 || isNaN(data97)) {
+                                    if (data95 > 4294967295 || isNaN(data95)) {
                                       validate83.errors = [
                                         {
                                           instancePath: instancePath + "/shape",
@@ -19180,7 +19080,7 @@ function validate83(
                                       ];
                                       return false;
                                     } else {
-                                      if (data97 < 0 || isNaN(data97)) {
+                                      if (data95 < 0 || isNaN(data95)) {
                                         validate83.errors = [
                                           {
                                             instancePath:
@@ -19200,7 +19100,7 @@ function validate83(
                                     }
                                   }
                                 }
-                                var valid63 = _errs260 === errors;
+                                var valid63 = _errs256 === errors;
                               } else {
                                 var valid63 = true;
                               }
@@ -19230,16 +19130,17 @@ function validate83(
                   props1.op = true;
                   props1.shape = true;
                 }
-              } else if (tag0 === "destructure") {
-                const _errs262 = errors;
-                if (errors === _errs262) {
+              } else if (tag0 === "aggregate.project_borrow") {
+                const _errs258 = errors;
+                if (errors === _errs258) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing28;
                     if (
                       (data.op === undefined && (missing28 = "op")) ||
+                      (data.dst === undefined && (missing28 = "dst")) ||
                       (data.aggregate === undefined &&
                         (missing28 = "aggregate")) ||
-                      (data.results === undefined && (missing28 = "results"))
+                      (data.field === undefined && (missing28 = "field"))
                     ) {
                       validate83.errors = [
                         {
@@ -19254,14 +19155,14 @@ function validate83(
                       return false;
                     } else {
                       if (data.aggregate !== undefined) {
-                        let data98 = data.aggregate;
-                        const _errs264 = errors;
+                        let data96 = data.aggregate;
+                        const _errs260 = errors;
                         if (
                           !(
-                            typeof data98 == "number" &&
-                            !(data98 % 1) &&
-                            !isNaN(data98) &&
-                            isFinite(data98)
+                            typeof data96 == "number" &&
+                            !(data96 % 1) &&
+                            !isNaN(data96) &&
+                            isFinite(data96)
                           )
                         ) {
                           validate83.errors = [
@@ -19276,9 +19177,9 @@ function validate83(
                           ];
                           return false;
                         }
-                        if (errors === _errs264) {
-                          if (typeof data98 == "number" && isFinite(data98)) {
-                            if (data98 > 4294967295 || isNaN(data98)) {
+                        if (errors === _errs260) {
+                          if (typeof data96 == "number" && isFinite(data96)) {
+                            if (data96 > 4294967295 || isNaN(data96)) {
                               validate83.errors = [
                                 {
                                   instancePath: instancePath + "/aggregate",
@@ -19294,7 +19195,7 @@ function validate83(
                               ];
                               return false;
                             } else {
-                              if (data98 < 0 || isNaN(data98)) {
+                              if (data96 < 0 || isNaN(data96)) {
                                 validate83.errors = [
                                   {
                                     instancePath: instancePath + "/aggregate",
@@ -19310,39 +19211,36 @@ function validate83(
                             }
                           }
                         }
-                        var valid65 = _errs264 === errors;
+                        var valid65 = _errs260 === errors;
                       } else {
                         var valid65 = true;
                       }
                       if (valid65) {
                         if (data.dst !== undefined) {
-                          let data99 = data.dst;
-                          const _errs266 = errors;
+                          let data97 = data.dst;
+                          const _errs262 = errors;
                           if (
                             !(
-                              typeof data99 == "number" &&
-                              !(data99 % 1) &&
-                              !isNaN(data99) &&
-                              isFinite(data99)
-                            ) &&
-                            data99 !== null
+                              typeof data97 == "number" &&
+                              !(data97 % 1) &&
+                              !isNaN(data97) &&
+                              isFinite(data97)
+                            )
                           ) {
                             validate83.errors = [
                               {
                                 instancePath: instancePath + "/dst",
                                 schemaPath: "#/oneOf/28/properties/dst/type",
                                 keyword: "type",
-                                params: {
-                                  type: schema36.oneOf[28].properties.dst.type,
-                                },
-                                message: "must be integer,null",
+                                params: { type: "integer" },
+                                message: "must be integer",
                               },
                             ];
                             return false;
                           }
-                          if (errors === _errs266) {
-                            if (typeof data99 == "number" && isFinite(data99)) {
-                              if (data99 > 4294967295 || isNaN(data99)) {
+                          if (errors === _errs262) {
+                            if (typeof data97 == "number" && isFinite(data97)) {
+                              if (data97 > 4294967295 || isNaN(data97)) {
                                 validate83.errors = [
                                   {
                                     instancePath: instancePath + "/dst",
@@ -19358,7 +19256,7 @@ function validate83(
                                 ];
                                 return false;
                               } else {
-                                if (data99 < 0 || isNaN(data99)) {
+                                if (data97 < 0 || isNaN(data97)) {
                                   validate83.errors = [
                                     {
                                       instancePath: instancePath + "/dst",
@@ -19374,156 +19272,122 @@ function validate83(
                               }
                             }
                           }
-                          var valid65 = _errs266 === errors;
+                          var valid65 = _errs262 === errors;
                         } else {
                           var valid65 = true;
                         }
                         if (valid65) {
-                          if (data.op !== undefined) {
-                            let data100 = data.op;
-                            const _errs268 = errors;
-                            if (typeof data100 !== "string") {
+                          if (data.field !== undefined) {
+                            let data98 = data.field;
+                            const _errs264 = errors;
+                            if (
+                              !(
+                                typeof data98 == "number" &&
+                                !(data98 % 1) &&
+                                !isNaN(data98) &&
+                                isFinite(data98)
+                              )
+                            ) {
                               validate83.errors = [
                                 {
-                                  instancePath: instancePath + "/op",
-                                  schemaPath: "#/oneOf/28/properties/op/type",
+                                  instancePath: instancePath + "/field",
+                                  schemaPath:
+                                    "#/oneOf/28/properties/field/type",
                                   keyword: "type",
-                                  params: { type: "string" },
-                                  message: "must be string",
+                                  params: { type: "integer" },
+                                  message: "must be integer",
                                 },
                               ];
                               return false;
                             }
-                            if ("destructure" !== data100) {
-                              validate83.errors = [
-                                {
-                                  instancePath: instancePath + "/op",
-                                  schemaPath: "#/oneOf/28/properties/op/const",
-                                  keyword: "const",
-                                  params: { allowedValue: "destructure" },
-                                  message: "must be equal to constant",
-                                },
-                              ];
-                              return false;
+                            if (errors === _errs264) {
+                              if (
+                                typeof data98 == "number" &&
+                                isFinite(data98)
+                              ) {
+                                if (data98 > 4294967295 || isNaN(data98)) {
+                                  validate83.errors = [
+                                    {
+                                      instancePath: instancePath + "/field",
+                                      schemaPath:
+                                        "#/oneOf/28/properties/field/maximum",
+                                      keyword: "maximum",
+                                      params: {
+                                        comparison: "<=",
+                                        limit: 4294967295,
+                                      },
+                                      message: "must be <= 4294967295",
+                                    },
+                                  ];
+                                  return false;
+                                } else {
+                                  if (data98 < 0 || isNaN(data98)) {
+                                    validate83.errors = [
+                                      {
+                                        instancePath: instancePath + "/field",
+                                        schemaPath:
+                                          "#/oneOf/28/properties/field/minimum",
+                                        keyword: "minimum",
+                                        params: { comparison: ">=", limit: 0 },
+                                        message: "must be >= 0",
+                                      },
+                                    ];
+                                    return false;
+                                  }
+                                }
+                              }
                             }
-                            var valid65 = _errs268 === errors;
+                            var valid65 = _errs264 === errors;
                           } else {
                             var valid65 = true;
                           }
                           if (valid65) {
-                            if (data.results !== undefined) {
-                              let data101 = data.results;
-                              const _errs270 = errors;
-                              if (errors === _errs270) {
-                                if (Array.isArray(data101)) {
-                                  var valid66 = true;
-                                  const len3 = data101.length;
-                                  for (let i3 = 0; i3 < len3; i3++) {
-                                    let data102 = data101[i3];
-                                    const _errs272 = errors;
-                                    if (
-                                      !(
-                                        typeof data102 == "number" &&
-                                        !(data102 % 1) &&
-                                        !isNaN(data102) &&
-                                        isFinite(data102)
-                                      )
-                                    ) {
-                                      validate83.errors = [
-                                        {
-                                          instancePath:
-                                            instancePath + "/results/" + i3,
-                                          schemaPath:
-                                            "#/oneOf/28/properties/results/items/type",
-                                          keyword: "type",
-                                          params: { type: "integer" },
-                                          message: "must be integer",
-                                        },
-                                      ];
-                                      return false;
-                                    }
-                                    if (errors === _errs272) {
-                                      if (
-                                        typeof data102 == "number" &&
-                                        isFinite(data102)
-                                      ) {
-                                        if (
-                                          data102 > 4294967295 ||
-                                          isNaN(data102)
-                                        ) {
-                                          validate83.errors = [
-                                            {
-                                              instancePath:
-                                                instancePath + "/results/" + i3,
-                                              schemaPath:
-                                                "#/oneOf/28/properties/results/items/maximum",
-                                              keyword: "maximum",
-                                              params: {
-                                                comparison: "<=",
-                                                limit: 4294967295,
-                                              },
-                                              message: "must be <= 4294967295",
-                                            },
-                                          ];
-                                          return false;
-                                        } else {
-                                          if (data102 < 0 || isNaN(data102)) {
-                                            validate83.errors = [
-                                              {
-                                                instancePath:
-                                                  instancePath +
-                                                  "/results/" +
-                                                  i3,
-                                                schemaPath:
-                                                  "#/oneOf/28/properties/results/items/minimum",
-                                                keyword: "minimum",
-                                                params: {
-                                                  comparison: ">=",
-                                                  limit: 0,
-                                                },
-                                                message: "must be >= 0",
-                                              },
-                                            ];
-                                            return false;
-                                          }
-                                        }
-                                      }
-                                    }
-                                    var valid66 = _errs272 === errors;
-                                    if (!valid66) {
-                                      break;
-                                    }
-                                  }
-                                } else {
-                                  validate83.errors = [
-                                    {
-                                      instancePath: instancePath + "/results",
-                                      schemaPath:
-                                        "#/oneOf/28/properties/results/type",
-                                      keyword: "type",
-                                      params: { type: "array" },
-                                      message: "must be array",
-                                    },
-                                  ];
-                                  return false;
-                                }
+                            if (data.op !== undefined) {
+                              let data99 = data.op;
+                              const _errs266 = errors;
+                              if (typeof data99 !== "string") {
+                                validate83.errors = [
+                                  {
+                                    instancePath: instancePath + "/op",
+                                    schemaPath: "#/oneOf/28/properties/op/type",
+                                    keyword: "type",
+                                    params: { type: "string" },
+                                    message: "must be string",
+                                  },
+                                ];
+                                return false;
                               }
-                              var valid65 = _errs270 === errors;
+                              if ("aggregate.project_borrow" !== data99) {
+                                validate83.errors = [
+                                  {
+                                    instancePath: instancePath + "/op",
+                                    schemaPath:
+                                      "#/oneOf/28/properties/op/const",
+                                    keyword: "const",
+                                    params: {
+                                      allowedValue: "aggregate.project_borrow",
+                                    },
+                                    message: "must be equal to constant",
+                                  },
+                                ];
+                                return false;
+                              }
+                              var valid65 = _errs266 === errors;
                             } else {
                               var valid65 = true;
                             }
                             if (valid65) {
                               if (data.shape !== undefined) {
-                                let data103 = data.shape;
-                                const _errs274 = errors;
+                                let data100 = data.shape;
+                                const _errs268 = errors;
                                 if (
                                   !(
-                                    typeof data103 == "number" &&
-                                    !(data103 % 1) &&
-                                    !isNaN(data103) &&
-                                    isFinite(data103)
+                                    typeof data100 == "number" &&
+                                    !(data100 % 1) &&
+                                    !isNaN(data100) &&
+                                    isFinite(data100)
                                   ) &&
-                                  data103 !== null
+                                  data100 !== null
                                 ) {
                                   validate83.errors = [
                                     {
@@ -19540,14 +19404,14 @@ function validate83(
                                   ];
                                   return false;
                                 }
-                                if (errors === _errs274) {
+                                if (errors === _errs268) {
                                   if (
-                                    typeof data103 == "number" &&
-                                    isFinite(data103)
+                                    typeof data100 == "number" &&
+                                    isFinite(data100)
                                   ) {
                                     if (
-                                      data103 > 4294967295 ||
-                                      isNaN(data103)
+                                      data100 > 4294967295 ||
+                                      isNaN(data100)
                                     ) {
                                       validate83.errors = [
                                         {
@@ -19564,7 +19428,7 @@ function validate83(
                                       ];
                                       return false;
                                     } else {
-                                      if (data103 < 0 || isNaN(data103)) {
+                                      if (data100 < 0 || isNaN(data100)) {
                                         validate83.errors = [
                                           {
                                             instancePath:
@@ -19584,7 +19448,7 @@ function validate83(
                                     }
                                   }
                                 }
-                                var valid65 = _errs274 === errors;
+                                var valid65 = _errs268 === errors;
                               } else {
                                 var valid65 = true;
                               }
@@ -19610,19 +19474,20 @@ function validate83(
                   props1 = props1 || {};
                   props1.aggregate = true;
                   props1.dst = true;
+                  props1.field = true;
                   props1.op = true;
-                  props1.results = true;
                   props1.shape = true;
                 }
-              } else if (tag0 === "array.make") {
-                const _errs276 = errors;
-                if (errors === _errs276) {
+              } else if (tag0 === "destructure") {
+                const _errs270 = errors;
+                if (errors === _errs270) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing29;
                     if (
                       (data.op === undefined && (missing29 = "op")) ||
-                      (data.dst === undefined && (missing29 = "dst")) ||
-                      (data.elements === undefined && (missing29 = "elements"))
+                      (data.aggregate === undefined &&
+                        (missing29 = "aggregate")) ||
+                      (data.results === undefined && (missing29 = "results"))
                     ) {
                       validate83.errors = [
                         {
@@ -19636,21 +19501,22 @@ function validate83(
                       ];
                       return false;
                     } else {
-                      if (data.dst !== undefined) {
-                        let data104 = data.dst;
-                        const _errs278 = errors;
+                      if (data.aggregate !== undefined) {
+                        let data101 = data.aggregate;
+                        const _errs272 = errors;
                         if (
                           !(
-                            typeof data104 == "number" &&
-                            !(data104 % 1) &&
-                            !isNaN(data104) &&
-                            isFinite(data104)
+                            typeof data101 == "number" &&
+                            !(data101 % 1) &&
+                            !isNaN(data101) &&
+                            isFinite(data101)
                           )
                         ) {
                           validate83.errors = [
                             {
-                              instancePath: instancePath + "/dst",
-                              schemaPath: "#/oneOf/29/properties/dst/type",
+                              instancePath: instancePath + "/aggregate",
+                              schemaPath:
+                                "#/oneOf/29/properties/aggregate/type",
                               keyword: "type",
                               params: { type: "integer" },
                               message: "must be integer",
@@ -19658,14 +19524,14 @@ function validate83(
                           ];
                           return false;
                         }
-                        if (errors === _errs278) {
-                          if (typeof data104 == "number" && isFinite(data104)) {
-                            if (data104 > 4294967295 || isNaN(data104)) {
+                        if (errors === _errs272) {
+                          if (typeof data101 == "number" && isFinite(data101)) {
+                            if (data101 > 4294967295 || isNaN(data101)) {
                               validate83.errors = [
                                 {
-                                  instancePath: instancePath + "/dst",
+                                  instancePath: instancePath + "/aggregate",
                                   schemaPath:
-                                    "#/oneOf/29/properties/dst/maximum",
+                                    "#/oneOf/29/properties/aggregate/maximum",
                                   keyword: "maximum",
                                   params: {
                                     comparison: "<=",
@@ -19676,12 +19542,12 @@ function validate83(
                               ];
                               return false;
                             } else {
-                              if (data104 < 0 || isNaN(data104)) {
+                              if (data101 < 0 || isNaN(data101)) {
                                 validate83.errors = [
                                   {
-                                    instancePath: instancePath + "/dst",
+                                    instancePath: instancePath + "/aggregate",
                                     schemaPath:
-                                      "#/oneOf/29/properties/dst/minimum",
+                                      "#/oneOf/29/properties/aggregate/minimum",
                                     keyword: "minimum",
                                     params: { comparison: ">=", limit: 0 },
                                     message: "must be >= 0",
@@ -19692,20 +19558,214 @@ function validate83(
                             }
                           }
                         }
-                        var valid68 = _errs278 === errors;
+                        var valid67 = _errs272 === errors;
                       } else {
-                        var valid68 = true;
+                        var valid67 = true;
                       }
-                      if (valid68) {
-                        if (data.elements !== undefined) {
-                          let data105 = data.elements;
-                          const _errs280 = errors;
-                          if (errors === _errs280) {
-                            if (Array.isArray(data105)) {
-                              var valid69 = true;
-                              const len4 = data105.length;
-                              for (let i4 = 0; i4 < len4; i4++) {
-                                let data106 = data105[i4];
+                      if (valid67) {
+                        if (data.dst !== undefined) {
+                          let data102 = data.dst;
+                          const _errs274 = errors;
+                          if (
+                            !(
+                              typeof data102 == "number" &&
+                              !(data102 % 1) &&
+                              !isNaN(data102) &&
+                              isFinite(data102)
+                            ) &&
+                            data102 !== null
+                          ) {
+                            validate83.errors = [
+                              {
+                                instancePath: instancePath + "/dst",
+                                schemaPath: "#/oneOf/29/properties/dst/type",
+                                keyword: "type",
+                                params: {
+                                  type: schema36.oneOf[29].properties.dst.type,
+                                },
+                                message: "must be integer,null",
+                              },
+                            ];
+                            return false;
+                          }
+                          if (errors === _errs274) {
+                            if (
+                              typeof data102 == "number" &&
+                              isFinite(data102)
+                            ) {
+                              if (data102 > 4294967295 || isNaN(data102)) {
+                                validate83.errors = [
+                                  {
+                                    instancePath: instancePath + "/dst",
+                                    schemaPath:
+                                      "#/oneOf/29/properties/dst/maximum",
+                                    keyword: "maximum",
+                                    params: {
+                                      comparison: "<=",
+                                      limit: 4294967295,
+                                    },
+                                    message: "must be <= 4294967295",
+                                  },
+                                ];
+                                return false;
+                              } else {
+                                if (data102 < 0 || isNaN(data102)) {
+                                  validate83.errors = [
+                                    {
+                                      instancePath: instancePath + "/dst",
+                                      schemaPath:
+                                        "#/oneOf/29/properties/dst/minimum",
+                                      keyword: "minimum",
+                                      params: { comparison: ">=", limit: 0 },
+                                      message: "must be >= 0",
+                                    },
+                                  ];
+                                  return false;
+                                }
+                              }
+                            }
+                          }
+                          var valid67 = _errs274 === errors;
+                        } else {
+                          var valid67 = true;
+                        }
+                        if (valid67) {
+                          if (data.op !== undefined) {
+                            let data103 = data.op;
+                            const _errs276 = errors;
+                            if (typeof data103 !== "string") {
+                              validate83.errors = [
+                                {
+                                  instancePath: instancePath + "/op",
+                                  schemaPath: "#/oneOf/29/properties/op/type",
+                                  keyword: "type",
+                                  params: { type: "string" },
+                                  message: "must be string",
+                                },
+                              ];
+                              return false;
+                            }
+                            if ("destructure" !== data103) {
+                              validate83.errors = [
+                                {
+                                  instancePath: instancePath + "/op",
+                                  schemaPath: "#/oneOf/29/properties/op/const",
+                                  keyword: "const",
+                                  params: { allowedValue: "destructure" },
+                                  message: "must be equal to constant",
+                                },
+                              ];
+                              return false;
+                            }
+                            var valid67 = _errs276 === errors;
+                          } else {
+                            var valid67 = true;
+                          }
+                          if (valid67) {
+                            if (data.results !== undefined) {
+                              let data104 = data.results;
+                              const _errs278 = errors;
+                              if (errors === _errs278) {
+                                if (Array.isArray(data104)) {
+                                  var valid68 = true;
+                                  const len3 = data104.length;
+                                  for (let i3 = 0; i3 < len3; i3++) {
+                                    let data105 = data104[i3];
+                                    const _errs280 = errors;
+                                    if (
+                                      !(
+                                        typeof data105 == "number" &&
+                                        !(data105 % 1) &&
+                                        !isNaN(data105) &&
+                                        isFinite(data105)
+                                      )
+                                    ) {
+                                      validate83.errors = [
+                                        {
+                                          instancePath:
+                                            instancePath + "/results/" + i3,
+                                          schemaPath:
+                                            "#/oneOf/29/properties/results/items/type",
+                                          keyword: "type",
+                                          params: { type: "integer" },
+                                          message: "must be integer",
+                                        },
+                                      ];
+                                      return false;
+                                    }
+                                    if (errors === _errs280) {
+                                      if (
+                                        typeof data105 == "number" &&
+                                        isFinite(data105)
+                                      ) {
+                                        if (
+                                          data105 > 4294967295 ||
+                                          isNaN(data105)
+                                        ) {
+                                          validate83.errors = [
+                                            {
+                                              instancePath:
+                                                instancePath + "/results/" + i3,
+                                              schemaPath:
+                                                "#/oneOf/29/properties/results/items/maximum",
+                                              keyword: "maximum",
+                                              params: {
+                                                comparison: "<=",
+                                                limit: 4294967295,
+                                              },
+                                              message: "must be <= 4294967295",
+                                            },
+                                          ];
+                                          return false;
+                                        } else {
+                                          if (data105 < 0 || isNaN(data105)) {
+                                            validate83.errors = [
+                                              {
+                                                instancePath:
+                                                  instancePath +
+                                                  "/results/" +
+                                                  i3,
+                                                schemaPath:
+                                                  "#/oneOf/29/properties/results/items/minimum",
+                                                keyword: "minimum",
+                                                params: {
+                                                  comparison: ">=",
+                                                  limit: 0,
+                                                },
+                                                message: "must be >= 0",
+                                              },
+                                            ];
+                                            return false;
+                                          }
+                                        }
+                                      }
+                                    }
+                                    var valid68 = _errs280 === errors;
+                                    if (!valid68) {
+                                      break;
+                                    }
+                                  }
+                                } else {
+                                  validate83.errors = [
+                                    {
+                                      instancePath: instancePath + "/results",
+                                      schemaPath:
+                                        "#/oneOf/29/properties/results/type",
+                                      keyword: "type",
+                                      params: { type: "array" },
+                                      message: "must be array",
+                                    },
+                                  ];
+                                  return false;
+                                }
+                              }
+                              var valid67 = _errs278 === errors;
+                            } else {
+                              var valid67 = true;
+                            }
+                            if (valid67) {
+                              if (data.shape !== undefined) {
+                                let data106 = data.shape;
                                 const _errs282 = errors;
                                 if (
                                   !(
@@ -19713,17 +19773,20 @@ function validate83(
                                     !(data106 % 1) &&
                                     !isNaN(data106) &&
                                     isFinite(data106)
-                                  )
+                                  ) &&
+                                  data106 !== null
                                 ) {
                                   validate83.errors = [
                                     {
-                                      instancePath:
-                                        instancePath + "/elements/" + i4,
+                                      instancePath: instancePath + "/shape",
                                       schemaPath:
-                                        "#/oneOf/29/properties/elements/items/type",
+                                        "#/oneOf/29/properties/shape/type",
                                       keyword: "type",
-                                      params: { type: "integer" },
-                                      message: "must be integer",
+                                      params: {
+                                        type: schema36.oneOf[29].properties
+                                          .shape.type,
+                                      },
+                                      message: "must be integer,null",
                                     },
                                   ];
                                   return false;
@@ -19739,10 +19802,9 @@ function validate83(
                                     ) {
                                       validate83.errors = [
                                         {
-                                          instancePath:
-                                            instancePath + "/elements/" + i4,
+                                          instancePath: instancePath + "/shape",
                                           schemaPath:
-                                            "#/oneOf/29/properties/elements/items/maximum",
+                                            "#/oneOf/29/properties/shape/maximum",
                                           keyword: "maximum",
                                           params: {
                                             comparison: "<=",
@@ -19757,9 +19819,9 @@ function validate83(
                                         validate83.errors = [
                                           {
                                             instancePath:
-                                              instancePath + "/elements/" + i4,
+                                              instancePath + "/shape",
                                             schemaPath:
-                                              "#/oneOf/29/properties/elements/items/minimum",
+                                              "#/oneOf/29/properties/shape/minimum",
                                             keyword: "minimum",
                                             params: {
                                               comparison: ">=",
@@ -19773,60 +19835,11 @@ function validate83(
                                     }
                                   }
                                 }
-                                var valid69 = _errs282 === errors;
-                                if (!valid69) {
-                                  break;
-                                }
+                                var valid67 = _errs282 === errors;
+                              } else {
+                                var valid67 = true;
                               }
-                            } else {
-                              validate83.errors = [
-                                {
-                                  instancePath: instancePath + "/elements",
-                                  schemaPath:
-                                    "#/oneOf/29/properties/elements/type",
-                                  keyword: "type",
-                                  params: { type: "array" },
-                                  message: "must be array",
-                                },
-                              ];
-                              return false;
                             }
-                          }
-                          var valid68 = _errs280 === errors;
-                        } else {
-                          var valid68 = true;
-                        }
-                        if (valid68) {
-                          if (data.op !== undefined) {
-                            let data107 = data.op;
-                            const _errs284 = errors;
-                            if (typeof data107 !== "string") {
-                              validate83.errors = [
-                                {
-                                  instancePath: instancePath + "/op",
-                                  schemaPath: "#/oneOf/29/properties/op/type",
-                                  keyword: "type",
-                                  params: { type: "string" },
-                                  message: "must be string",
-                                },
-                              ];
-                              return false;
-                            }
-                            if ("array.make" !== data107) {
-                              validate83.errors = [
-                                {
-                                  instancePath: instancePath + "/op",
-                                  schemaPath: "#/oneOf/29/properties/op/const",
-                                  keyword: "const",
-                                  params: { allowedValue: "array.make" },
-                                  message: "must be equal to constant",
-                                },
-                              ];
-                              return false;
-                            }
-                            var valid68 = _errs284 === errors;
-                          } else {
-                            var valid68 = true;
                           }
                         }
                       }
@@ -19846,19 +19859,21 @@ function validate83(
                 }
                 if (props1 !== true) {
                   props1 = props1 || {};
+                  props1.aggregate = true;
                   props1.dst = true;
-                  props1.elements = true;
                   props1.op = true;
+                  props1.results = true;
+                  props1.shape = true;
                 }
-              } else if (tag0 === "array.repeat") {
-                const _errs286 = errors;
-                if (errors === _errs286) {
+              } else if (tag0 === "array.make") {
+                const _errs284 = errors;
+                if (errors === _errs284) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing30;
                     if (
                       (data.op === undefined && (missing30 = "op")) ||
                       (data.dst === undefined && (missing30 = "dst")) ||
-                      (data.value === undefined && (missing30 = "value"))
+                      (data.elements === undefined && (missing30 = "elements"))
                     ) {
                       validate83.errors = [
                         {
@@ -19873,14 +19888,14 @@ function validate83(
                       return false;
                     } else {
                       if (data.dst !== undefined) {
-                        let data108 = data.dst;
-                        const _errs288 = errors;
+                        let data107 = data.dst;
+                        const _errs286 = errors;
                         if (
                           !(
-                            typeof data108 == "number" &&
-                            !(data108 % 1) &&
-                            !isNaN(data108) &&
-                            isFinite(data108)
+                            typeof data107 == "number" &&
+                            !(data107 % 1) &&
+                            !isNaN(data107) &&
+                            isFinite(data107)
                           )
                         ) {
                           validate83.errors = [
@@ -19894,9 +19909,9 @@ function validate83(
                           ];
                           return false;
                         }
-                        if (errors === _errs288) {
-                          if (typeof data108 == "number" && isFinite(data108)) {
-                            if (data108 > 4294967295 || isNaN(data108)) {
+                        if (errors === _errs286) {
+                          if (typeof data107 == "number" && isFinite(data107)) {
+                            if (data107 > 4294967295 || isNaN(data107)) {
                               validate83.errors = [
                                 {
                                   instancePath: instancePath + "/dst",
@@ -19912,7 +19927,7 @@ function validate83(
                               ];
                               return false;
                             } else {
-                              if (data108 < 0 || isNaN(data108)) {
+                              if (data107 < 0 || isNaN(data107)) {
                                 validate83.errors = [
                                   {
                                     instancePath: instancePath + "/dst",
@@ -19928,106 +19943,141 @@ function validate83(
                             }
                           }
                         }
-                        var valid71 = _errs288 === errors;
+                        var valid70 = _errs286 === errors;
                       } else {
-                        var valid71 = true;
+                        var valid70 = true;
                       }
-                      if (valid71) {
-                        if (data.op !== undefined) {
-                          let data109 = data.op;
-                          const _errs290 = errors;
-                          if (typeof data109 !== "string") {
-                            validate83.errors = [
-                              {
-                                instancePath: instancePath + "/op",
-                                schemaPath: "#/oneOf/30/properties/op/type",
-                                keyword: "type",
-                                params: { type: "string" },
-                                message: "must be string",
-                              },
-                            ];
-                            return false;
-                          }
-                          if ("array.repeat" !== data109) {
-                            validate83.errors = [
-                              {
-                                instancePath: instancePath + "/op",
-                                schemaPath: "#/oneOf/30/properties/op/const",
-                                keyword: "const",
-                                params: { allowedValue: "array.repeat" },
-                                message: "must be equal to constant",
-                              },
-                            ];
-                            return false;
-                          }
-                          var valid71 = _errs290 === errors;
-                        } else {
-                          var valid71 = true;
-                        }
-                        if (valid71) {
-                          if (data.value !== undefined) {
-                            let data110 = data.value;
-                            const _errs292 = errors;
-                            if (
-                              !(
-                                typeof data110 == "number" &&
-                                !(data110 % 1) &&
-                                !isNaN(data110) &&
-                                isFinite(data110)
-                              )
-                            ) {
+                      if (valid70) {
+                        if (data.elements !== undefined) {
+                          let data108 = data.elements;
+                          const _errs288 = errors;
+                          if (errors === _errs288) {
+                            if (Array.isArray(data108)) {
+                              var valid71 = true;
+                              const len4 = data108.length;
+                              for (let i4 = 0; i4 < len4; i4++) {
+                                let data109 = data108[i4];
+                                const _errs290 = errors;
+                                if (
+                                  !(
+                                    typeof data109 == "number" &&
+                                    !(data109 % 1) &&
+                                    !isNaN(data109) &&
+                                    isFinite(data109)
+                                  )
+                                ) {
+                                  validate83.errors = [
+                                    {
+                                      instancePath:
+                                        instancePath + "/elements/" + i4,
+                                      schemaPath:
+                                        "#/oneOf/30/properties/elements/items/type",
+                                      keyword: "type",
+                                      params: { type: "integer" },
+                                      message: "must be integer",
+                                    },
+                                  ];
+                                  return false;
+                                }
+                                if (errors === _errs290) {
+                                  if (
+                                    typeof data109 == "number" &&
+                                    isFinite(data109)
+                                  ) {
+                                    if (
+                                      data109 > 4294967295 ||
+                                      isNaN(data109)
+                                    ) {
+                                      validate83.errors = [
+                                        {
+                                          instancePath:
+                                            instancePath + "/elements/" + i4,
+                                          schemaPath:
+                                            "#/oneOf/30/properties/elements/items/maximum",
+                                          keyword: "maximum",
+                                          params: {
+                                            comparison: "<=",
+                                            limit: 4294967295,
+                                          },
+                                          message: "must be <= 4294967295",
+                                        },
+                                      ];
+                                      return false;
+                                    } else {
+                                      if (data109 < 0 || isNaN(data109)) {
+                                        validate83.errors = [
+                                          {
+                                            instancePath:
+                                              instancePath + "/elements/" + i4,
+                                            schemaPath:
+                                              "#/oneOf/30/properties/elements/items/minimum",
+                                            keyword: "minimum",
+                                            params: {
+                                              comparison: ">=",
+                                              limit: 0,
+                                            },
+                                            message: "must be >= 0",
+                                          },
+                                        ];
+                                        return false;
+                                      }
+                                    }
+                                  }
+                                }
+                                var valid71 = _errs290 === errors;
+                                if (!valid71) {
+                                  break;
+                                }
+                              }
+                            } else {
                               validate83.errors = [
                                 {
-                                  instancePath: instancePath + "/value",
+                                  instancePath: instancePath + "/elements",
                                   schemaPath:
-                                    "#/oneOf/30/properties/value/type",
+                                    "#/oneOf/30/properties/elements/type",
                                   keyword: "type",
-                                  params: { type: "integer" },
-                                  message: "must be integer",
+                                  params: { type: "array" },
+                                  message: "must be array",
                                 },
                               ];
                               return false;
                             }
-                            if (errors === _errs292) {
-                              if (
-                                typeof data110 == "number" &&
-                                isFinite(data110)
-                              ) {
-                                if (data110 > 4294967295 || isNaN(data110)) {
-                                  validate83.errors = [
-                                    {
-                                      instancePath: instancePath + "/value",
-                                      schemaPath:
-                                        "#/oneOf/30/properties/value/maximum",
-                                      keyword: "maximum",
-                                      params: {
-                                        comparison: "<=",
-                                        limit: 4294967295,
-                                      },
-                                      message: "must be <= 4294967295",
-                                    },
-                                  ];
-                                  return false;
-                                } else {
-                                  if (data110 < 0 || isNaN(data110)) {
-                                    validate83.errors = [
-                                      {
-                                        instancePath: instancePath + "/value",
-                                        schemaPath:
-                                          "#/oneOf/30/properties/value/minimum",
-                                        keyword: "minimum",
-                                        params: { comparison: ">=", limit: 0 },
-                                        message: "must be >= 0",
-                                      },
-                                    ];
-                                    return false;
-                                  }
-                                }
-                              }
+                          }
+                          var valid70 = _errs288 === errors;
+                        } else {
+                          var valid70 = true;
+                        }
+                        if (valid70) {
+                          if (data.op !== undefined) {
+                            let data110 = data.op;
+                            const _errs292 = errors;
+                            if (typeof data110 !== "string") {
+                              validate83.errors = [
+                                {
+                                  instancePath: instancePath + "/op",
+                                  schemaPath: "#/oneOf/30/properties/op/type",
+                                  keyword: "type",
+                                  params: { type: "string" },
+                                  message: "must be string",
+                                },
+                              ];
+                              return false;
                             }
-                            var valid71 = _errs292 === errors;
+                            if ("array.make" !== data110) {
+                              validate83.errors = [
+                                {
+                                  instancePath: instancePath + "/op",
+                                  schemaPath: "#/oneOf/30/properties/op/const",
+                                  keyword: "const",
+                                  params: { allowedValue: "array.make" },
+                                  message: "must be equal to constant",
+                                },
+                              ];
+                              return false;
+                            }
+                            var valid70 = _errs292 === errors;
                           } else {
-                            var valid71 = true;
+                            var valid70 = true;
                           }
                         }
                       }
@@ -20048,10 +20098,10 @@ function validate83(
                 if (props1 !== true) {
                   props1 = props1 || {};
                   props1.dst = true;
+                  props1.elements = true;
                   props1.op = true;
-                  props1.value = true;
                 }
-              } else if (tag0 === "variant.make") {
+              } else if (tag0 === "array.repeat") {
                 const _errs294 = errors;
                 if (errors === _errs294) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
@@ -20059,9 +20109,7 @@ function validate83(
                     if (
                       (data.op === undefined && (missing31 = "op")) ||
                       (data.dst === undefined && (missing31 = "dst")) ||
-                      (data.shape === undefined && (missing31 = "shape")) ||
-                      (data.variant === undefined && (missing31 = "variant")) ||
-                      (data.fields === undefined && (missing31 = "fields"))
+                      (data.value === undefined && (missing31 = "value"))
                     ) {
                       validate83.errors = [
                         {
@@ -20136,279 +20184,101 @@ function validate83(
                         var valid73 = true;
                       }
                       if (valid73) {
-                        if (data.fields !== undefined) {
-                          let data112 = data.fields;
+                        if (data.op !== undefined) {
+                          let data112 = data.op;
                           const _errs298 = errors;
-                          if (errors === _errs298) {
-                            if (Array.isArray(data112)) {
-                              var valid74 = true;
-                              const len5 = data112.length;
-                              for (let i5 = 0; i5 < len5; i5++) {
-                                let data113 = data112[i5];
-                                const _errs300 = errors;
-                                if (
-                                  !(
-                                    typeof data113 == "number" &&
-                                    !(data113 % 1) &&
-                                    !isNaN(data113) &&
-                                    isFinite(data113)
-                                  )
-                                ) {
-                                  validate83.errors = [
-                                    {
-                                      instancePath:
-                                        instancePath + "/fields/" + i5,
-                                      schemaPath:
-                                        "#/oneOf/31/properties/fields/items/type",
-                                      keyword: "type",
-                                      params: { type: "integer" },
-                                      message: "must be integer",
-                                    },
-                                  ];
-                                  return false;
-                                }
-                                if (errors === _errs300) {
-                                  if (
-                                    typeof data113 == "number" &&
-                                    isFinite(data113)
-                                  ) {
-                                    if (
-                                      data113 > 4294967295 ||
-                                      isNaN(data113)
-                                    ) {
-                                      validate83.errors = [
-                                        {
-                                          instancePath:
-                                            instancePath + "/fields/" + i5,
-                                          schemaPath:
-                                            "#/oneOf/31/properties/fields/items/maximum",
-                                          keyword: "maximum",
-                                          params: {
-                                            comparison: "<=",
-                                            limit: 4294967295,
-                                          },
-                                          message: "must be <= 4294967295",
-                                        },
-                                      ];
-                                      return false;
-                                    } else {
-                                      if (data113 < 0 || isNaN(data113)) {
-                                        validate83.errors = [
-                                          {
-                                            instancePath:
-                                              instancePath + "/fields/" + i5,
-                                            schemaPath:
-                                              "#/oneOf/31/properties/fields/items/minimum",
-                                            keyword: "minimum",
-                                            params: {
-                                              comparison: ">=",
-                                              limit: 0,
-                                            },
-                                            message: "must be >= 0",
-                                          },
-                                        ];
-                                        return false;
-                                      }
-                                    }
-                                  }
-                                }
-                                var valid74 = _errs300 === errors;
-                                if (!valid74) {
-                                  break;
-                                }
-                              }
-                            } else {
-                              validate83.errors = [
-                                {
-                                  instancePath: instancePath + "/fields",
-                                  schemaPath:
-                                    "#/oneOf/31/properties/fields/type",
-                                  keyword: "type",
-                                  params: { type: "array" },
-                                  message: "must be array",
-                                },
-                              ];
-                              return false;
-                            }
+                          if (typeof data112 !== "string") {
+                            validate83.errors = [
+                              {
+                                instancePath: instancePath + "/op",
+                                schemaPath: "#/oneOf/31/properties/op/type",
+                                keyword: "type",
+                                params: { type: "string" },
+                                message: "must be string",
+                              },
+                            ];
+                            return false;
+                          }
+                          if ("array.repeat" !== data112) {
+                            validate83.errors = [
+                              {
+                                instancePath: instancePath + "/op",
+                                schemaPath: "#/oneOf/31/properties/op/const",
+                                keyword: "const",
+                                params: { allowedValue: "array.repeat" },
+                                message: "must be equal to constant",
+                              },
+                            ];
+                            return false;
                           }
                           var valid73 = _errs298 === errors;
                         } else {
                           var valid73 = true;
                         }
                         if (valid73) {
-                          if (data.op !== undefined) {
-                            let data114 = data.op;
-                            const _errs302 = errors;
-                            if (typeof data114 !== "string") {
+                          if (data.value !== undefined) {
+                            let data113 = data.value;
+                            const _errs300 = errors;
+                            if (
+                              !(
+                                typeof data113 == "number" &&
+                                !(data113 % 1) &&
+                                !isNaN(data113) &&
+                                isFinite(data113)
+                              )
+                            ) {
                               validate83.errors = [
                                 {
-                                  instancePath: instancePath + "/op",
-                                  schemaPath: "#/oneOf/31/properties/op/type",
+                                  instancePath: instancePath + "/value",
+                                  schemaPath:
+                                    "#/oneOf/31/properties/value/type",
                                   keyword: "type",
-                                  params: { type: "string" },
-                                  message: "must be string",
+                                  params: { type: "integer" },
+                                  message: "must be integer",
                                 },
                               ];
                               return false;
                             }
-                            if ("variant.make" !== data114) {
-                              validate83.errors = [
-                                {
-                                  instancePath: instancePath + "/op",
-                                  schemaPath: "#/oneOf/31/properties/op/const",
-                                  keyword: "const",
-                                  params: { allowedValue: "variant.make" },
-                                  message: "must be equal to constant",
-                                },
-                              ];
-                              return false;
-                            }
-                            var valid73 = _errs302 === errors;
-                          } else {
-                            var valid73 = true;
-                          }
-                          if (valid73) {
-                            if (data.shape !== undefined) {
-                              let data115 = data.shape;
-                              const _errs304 = errors;
+                            if (errors === _errs300) {
                               if (
-                                !(
-                                  typeof data115 == "number" &&
-                                  !(data115 % 1) &&
-                                  !isNaN(data115) &&
-                                  isFinite(data115)
-                                )
+                                typeof data113 == "number" &&
+                                isFinite(data113)
                               ) {
-                                validate83.errors = [
-                                  {
-                                    instancePath: instancePath + "/shape",
-                                    schemaPath:
-                                      "#/oneOf/31/properties/shape/type",
-                                    keyword: "type",
-                                    params: { type: "integer" },
-                                    message: "must be integer",
-                                  },
-                                ];
-                                return false;
-                              }
-                              if (errors === _errs304) {
-                                if (
-                                  typeof data115 == "number" &&
-                                  isFinite(data115)
-                                ) {
-                                  if (data115 > 4294967295 || isNaN(data115)) {
-                                    validate83.errors = [
-                                      {
-                                        instancePath: instancePath + "/shape",
-                                        schemaPath:
-                                          "#/oneOf/31/properties/shape/maximum",
-                                        keyword: "maximum",
-                                        params: {
-                                          comparison: "<=",
-                                          limit: 4294967295,
-                                        },
-                                        message: "must be <= 4294967295",
-                                      },
-                                    ];
-                                    return false;
-                                  } else {
-                                    if (data115 < 0 || isNaN(data115)) {
-                                      validate83.errors = [
-                                        {
-                                          instancePath: instancePath + "/shape",
-                                          schemaPath:
-                                            "#/oneOf/31/properties/shape/minimum",
-                                          keyword: "minimum",
-                                          params: {
-                                            comparison: ">=",
-                                            limit: 0,
-                                          },
-                                          message: "must be >= 0",
-                                        },
-                                      ];
-                                      return false;
-                                    }
-                                  }
-                                }
-                              }
-                              var valid73 = _errs304 === errors;
-                            } else {
-                              var valid73 = true;
-                            }
-                            if (valid73) {
-                              if (data.variant !== undefined) {
-                                let data116 = data.variant;
-                                const _errs306 = errors;
-                                if (
-                                  !(
-                                    typeof data116 == "number" &&
-                                    !(data116 % 1) &&
-                                    !isNaN(data116) &&
-                                    isFinite(data116)
-                                  )
-                                ) {
+                                if (data113 > 4294967295 || isNaN(data113)) {
                                   validate83.errors = [
                                     {
-                                      instancePath: instancePath + "/variant",
+                                      instancePath: instancePath + "/value",
                                       schemaPath:
-                                        "#/oneOf/31/properties/variant/type",
-                                      keyword: "type",
-                                      params: { type: "integer" },
-                                      message: "must be integer",
+                                        "#/oneOf/31/properties/value/maximum",
+                                      keyword: "maximum",
+                                      params: {
+                                        comparison: "<=",
+                                        limit: 4294967295,
+                                      },
+                                      message: "must be <= 4294967295",
                                     },
                                   ];
                                   return false;
-                                }
-                                if (errors === _errs306) {
-                                  if (
-                                    typeof data116 == "number" &&
-                                    isFinite(data116)
-                                  ) {
-                                    if (
-                                      data116 > 4294967295 ||
-                                      isNaN(data116)
-                                    ) {
-                                      validate83.errors = [
-                                        {
-                                          instancePath:
-                                            instancePath + "/variant",
-                                          schemaPath:
-                                            "#/oneOf/31/properties/variant/maximum",
-                                          keyword: "maximum",
-                                          params: {
-                                            comparison: "<=",
-                                            limit: 4294967295,
-                                          },
-                                          message: "must be <= 4294967295",
-                                        },
-                                      ];
-                                      return false;
-                                    } else {
-                                      if (data116 < 0 || isNaN(data116)) {
-                                        validate83.errors = [
-                                          {
-                                            instancePath:
-                                              instancePath + "/variant",
-                                            schemaPath:
-                                              "#/oneOf/31/properties/variant/minimum",
-                                            keyword: "minimum",
-                                            params: {
-                                              comparison: ">=",
-                                              limit: 0,
-                                            },
-                                            message: "must be >= 0",
-                                          },
-                                        ];
-                                        return false;
-                                      }
-                                    }
+                                } else {
+                                  if (data113 < 0 || isNaN(data113)) {
+                                    validate83.errors = [
+                                      {
+                                        instancePath: instancePath + "/value",
+                                        schemaPath:
+                                          "#/oneOf/31/properties/value/minimum",
+                                        keyword: "minimum",
+                                        params: { comparison: ">=", limit: 0 },
+                                        message: "must be >= 0",
+                                      },
+                                    ];
+                                    return false;
                                   }
                                 }
-                                var valid73 = _errs306 === errors;
-                              } else {
-                                var valid73 = true;
                               }
                             }
+                            var valid73 = _errs300 === errors;
+                          } else {
+                            var valid73 = true;
                           }
                         }
                       }
@@ -20429,14 +20299,12 @@ function validate83(
                 if (props1 !== true) {
                   props1 = props1 || {};
                   props1.dst = true;
-                  props1.fields = true;
                   props1.op = true;
-                  props1.shape = true;
-                  props1.variant = true;
+                  props1.value = true;
                 }
-              } else if (tag0 === "variant.is") {
-                const _errs308 = errors;
-                if (errors === _errs308) {
+              } else if (tag0 === "variant.make") {
+                const _errs302 = errors;
+                if (errors === _errs302) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing32;
                     if (
@@ -20444,7 +20312,7 @@ function validate83(
                       (data.dst === undefined && (missing32 = "dst")) ||
                       (data.shape === undefined && (missing32 = "shape")) ||
                       (data.variant === undefined && (missing32 = "variant")) ||
-                      (data.source === undefined && (missing32 = "source"))
+                      (data.fields === undefined && (missing32 = "fields"))
                     ) {
                       validate83.errors = [
                         {
@@ -20459,14 +20327,14 @@ function validate83(
                       return false;
                     } else {
                       if (data.dst !== undefined) {
-                        let data117 = data.dst;
-                        const _errs310 = errors;
+                        let data114 = data.dst;
+                        const _errs304 = errors;
                         if (
                           !(
-                            typeof data117 == "number" &&
-                            !(data117 % 1) &&
-                            !isNaN(data117) &&
-                            isFinite(data117)
+                            typeof data114 == "number" &&
+                            !(data114 % 1) &&
+                            !isNaN(data114) &&
+                            isFinite(data114)
                           )
                         ) {
                           validate83.errors = [
@@ -20480,9 +20348,9 @@ function validate83(
                           ];
                           return false;
                         }
-                        if (errors === _errs310) {
-                          if (typeof data117 == "number" && isFinite(data117)) {
-                            if (data117 > 4294967295 || isNaN(data117)) {
+                        if (errors === _errs304) {
+                          if (typeof data114 == "number" && isFinite(data114)) {
+                            if (data114 > 4294967295 || isNaN(data114)) {
                               validate83.errors = [
                                 {
                                   instancePath: instancePath + "/dst",
@@ -20498,7 +20366,7 @@ function validate83(
                               ];
                               return false;
                             } else {
-                              if (data117 < 0 || isNaN(data117)) {
+                              if (data114 < 0 || isNaN(data114)) {
                                 validate83.errors = [
                                   {
                                     instancePath: instancePath + "/dst",
@@ -20514,124 +20382,159 @@ function validate83(
                             }
                           }
                         }
-                        var valid76 = _errs310 === errors;
+                        var valid75 = _errs304 === errors;
                       } else {
-                        var valid76 = true;
+                        var valid75 = true;
                       }
-                      if (valid76) {
-                        if (data.op !== undefined) {
-                          let data118 = data.op;
-                          const _errs312 = errors;
-                          if (typeof data118 !== "string") {
-                            validate83.errors = [
-                              {
-                                instancePath: instancePath + "/op",
-                                schemaPath: "#/oneOf/32/properties/op/type",
-                                keyword: "type",
-                                params: { type: "string" },
-                                message: "must be string",
-                              },
-                            ];
-                            return false;
-                          }
-                          if ("variant.is" !== data118) {
-                            validate83.errors = [
-                              {
-                                instancePath: instancePath + "/op",
-                                schemaPath: "#/oneOf/32/properties/op/const",
-                                keyword: "const",
-                                params: { allowedValue: "variant.is" },
-                                message: "must be equal to constant",
-                              },
-                            ];
-                            return false;
-                          }
-                          var valid76 = _errs312 === errors;
-                        } else {
-                          var valid76 = true;
-                        }
-                        if (valid76) {
-                          if (data.shape !== undefined) {
-                            let data119 = data.shape;
-                            const _errs314 = errors;
-                            if (
-                              !(
-                                typeof data119 == "number" &&
-                                !(data119 % 1) &&
-                                !isNaN(data119) &&
-                                isFinite(data119)
-                              )
-                            ) {
+                      if (valid75) {
+                        if (data.fields !== undefined) {
+                          let data115 = data.fields;
+                          const _errs306 = errors;
+                          if (errors === _errs306) {
+                            if (Array.isArray(data115)) {
+                              var valid76 = true;
+                              const len5 = data115.length;
+                              for (let i5 = 0; i5 < len5; i5++) {
+                                let data116 = data115[i5];
+                                const _errs308 = errors;
+                                if (
+                                  !(
+                                    typeof data116 == "number" &&
+                                    !(data116 % 1) &&
+                                    !isNaN(data116) &&
+                                    isFinite(data116)
+                                  )
+                                ) {
+                                  validate83.errors = [
+                                    {
+                                      instancePath:
+                                        instancePath + "/fields/" + i5,
+                                      schemaPath:
+                                        "#/oneOf/32/properties/fields/items/type",
+                                      keyword: "type",
+                                      params: { type: "integer" },
+                                      message: "must be integer",
+                                    },
+                                  ];
+                                  return false;
+                                }
+                                if (errors === _errs308) {
+                                  if (
+                                    typeof data116 == "number" &&
+                                    isFinite(data116)
+                                  ) {
+                                    if (
+                                      data116 > 4294967295 ||
+                                      isNaN(data116)
+                                    ) {
+                                      validate83.errors = [
+                                        {
+                                          instancePath:
+                                            instancePath + "/fields/" + i5,
+                                          schemaPath:
+                                            "#/oneOf/32/properties/fields/items/maximum",
+                                          keyword: "maximum",
+                                          params: {
+                                            comparison: "<=",
+                                            limit: 4294967295,
+                                          },
+                                          message: "must be <= 4294967295",
+                                        },
+                                      ];
+                                      return false;
+                                    } else {
+                                      if (data116 < 0 || isNaN(data116)) {
+                                        validate83.errors = [
+                                          {
+                                            instancePath:
+                                              instancePath + "/fields/" + i5,
+                                            schemaPath:
+                                              "#/oneOf/32/properties/fields/items/minimum",
+                                            keyword: "minimum",
+                                            params: {
+                                              comparison: ">=",
+                                              limit: 0,
+                                            },
+                                            message: "must be >= 0",
+                                          },
+                                        ];
+                                        return false;
+                                      }
+                                    }
+                                  }
+                                }
+                                var valid76 = _errs308 === errors;
+                                if (!valid76) {
+                                  break;
+                                }
+                              }
+                            } else {
                               validate83.errors = [
                                 {
-                                  instancePath: instancePath + "/shape",
+                                  instancePath: instancePath + "/fields",
                                   schemaPath:
-                                    "#/oneOf/32/properties/shape/type",
+                                    "#/oneOf/32/properties/fields/type",
                                   keyword: "type",
-                                  params: { type: "integer" },
-                                  message: "must be integer",
+                                  params: { type: "array" },
+                                  message: "must be array",
                                 },
                               ];
                               return false;
                             }
-                            if (errors === _errs314) {
-                              if (
-                                typeof data119 == "number" &&
-                                isFinite(data119)
-                              ) {
-                                if (data119 > 4294967295 || isNaN(data119)) {
-                                  validate83.errors = [
-                                    {
-                                      instancePath: instancePath + "/shape",
-                                      schemaPath:
-                                        "#/oneOf/32/properties/shape/maximum",
-                                      keyword: "maximum",
-                                      params: {
-                                        comparison: "<=",
-                                        limit: 4294967295,
-                                      },
-                                      message: "must be <= 4294967295",
-                                    },
-                                  ];
-                                  return false;
-                                } else {
-                                  if (data119 < 0 || isNaN(data119)) {
-                                    validate83.errors = [
-                                      {
-                                        instancePath: instancePath + "/shape",
-                                        schemaPath:
-                                          "#/oneOf/32/properties/shape/minimum",
-                                        keyword: "minimum",
-                                        params: { comparison: ">=", limit: 0 },
-                                        message: "must be >= 0",
-                                      },
-                                    ];
-                                    return false;
-                                  }
-                                }
-                              }
-                            }
-                            var valid76 = _errs314 === errors;
-                          } else {
-                            var valid76 = true;
                           }
-                          if (valid76) {
-                            if (data.source !== undefined) {
-                              let data120 = data.source;
-                              const _errs316 = errors;
+                          var valid75 = _errs306 === errors;
+                        } else {
+                          var valid75 = true;
+                        }
+                        if (valid75) {
+                          if (data.op !== undefined) {
+                            let data117 = data.op;
+                            const _errs310 = errors;
+                            if (typeof data117 !== "string") {
+                              validate83.errors = [
+                                {
+                                  instancePath: instancePath + "/op",
+                                  schemaPath: "#/oneOf/32/properties/op/type",
+                                  keyword: "type",
+                                  params: { type: "string" },
+                                  message: "must be string",
+                                },
+                              ];
+                              return false;
+                            }
+                            if ("variant.make" !== data117) {
+                              validate83.errors = [
+                                {
+                                  instancePath: instancePath + "/op",
+                                  schemaPath: "#/oneOf/32/properties/op/const",
+                                  keyword: "const",
+                                  params: { allowedValue: "variant.make" },
+                                  message: "must be equal to constant",
+                                },
+                              ];
+                              return false;
+                            }
+                            var valid75 = _errs310 === errors;
+                          } else {
+                            var valid75 = true;
+                          }
+                          if (valid75) {
+                            if (data.shape !== undefined) {
+                              let data118 = data.shape;
+                              const _errs312 = errors;
                               if (
                                 !(
-                                  typeof data120 == "number" &&
-                                  !(data120 % 1) &&
-                                  !isNaN(data120) &&
-                                  isFinite(data120)
+                                  typeof data118 == "number" &&
+                                  !(data118 % 1) &&
+                                  !isNaN(data118) &&
+                                  isFinite(data118)
                                 )
                               ) {
                                 validate83.errors = [
                                   {
-                                    instancePath: instancePath + "/source",
+                                    instancePath: instancePath + "/shape",
                                     schemaPath:
-                                      "#/oneOf/32/properties/source/type",
+                                      "#/oneOf/32/properties/shape/type",
                                     keyword: "type",
                                     params: { type: "integer" },
                                     message: "must be integer",
@@ -20639,17 +20542,17 @@ function validate83(
                                 ];
                                 return false;
                               }
-                              if (errors === _errs316) {
+                              if (errors === _errs312) {
                                 if (
-                                  typeof data120 == "number" &&
-                                  isFinite(data120)
+                                  typeof data118 == "number" &&
+                                  isFinite(data118)
                                 ) {
-                                  if (data120 > 4294967295 || isNaN(data120)) {
+                                  if (data118 > 4294967295 || isNaN(data118)) {
                                     validate83.errors = [
                                       {
-                                        instancePath: instancePath + "/source",
+                                        instancePath: instancePath + "/shape",
                                         schemaPath:
-                                          "#/oneOf/32/properties/source/maximum",
+                                          "#/oneOf/32/properties/shape/maximum",
                                         keyword: "maximum",
                                         params: {
                                           comparison: "<=",
@@ -20660,13 +20563,12 @@ function validate83(
                                     ];
                                     return false;
                                   } else {
-                                    if (data120 < 0 || isNaN(data120)) {
+                                    if (data118 < 0 || isNaN(data118)) {
                                       validate83.errors = [
                                         {
-                                          instancePath:
-                                            instancePath + "/source",
+                                          instancePath: instancePath + "/shape",
                                           schemaPath:
-                                            "#/oneOf/32/properties/source/minimum",
+                                            "#/oneOf/32/properties/shape/minimum",
                                           keyword: "minimum",
                                           params: {
                                             comparison: ">=",
@@ -20680,20 +20582,20 @@ function validate83(
                                   }
                                 }
                               }
-                              var valid76 = _errs316 === errors;
+                              var valid75 = _errs312 === errors;
                             } else {
-                              var valid76 = true;
+                              var valid75 = true;
                             }
-                            if (valid76) {
+                            if (valid75) {
                               if (data.variant !== undefined) {
-                                let data121 = data.variant;
-                                const _errs318 = errors;
+                                let data119 = data.variant;
+                                const _errs314 = errors;
                                 if (
                                   !(
-                                    typeof data121 == "number" &&
-                                    !(data121 % 1) &&
-                                    !isNaN(data121) &&
-                                    isFinite(data121)
+                                    typeof data119 == "number" &&
+                                    !(data119 % 1) &&
+                                    !isNaN(data119) &&
+                                    isFinite(data119)
                                   )
                                 ) {
                                   validate83.errors = [
@@ -20708,14 +20610,14 @@ function validate83(
                                   ];
                                   return false;
                                 }
-                                if (errors === _errs318) {
+                                if (errors === _errs314) {
                                   if (
-                                    typeof data121 == "number" &&
-                                    isFinite(data121)
+                                    typeof data119 == "number" &&
+                                    isFinite(data119)
                                   ) {
                                     if (
-                                      data121 > 4294967295 ||
-                                      isNaN(data121)
+                                      data119 > 4294967295 ||
+                                      isNaN(data119)
                                     ) {
                                       validate83.errors = [
                                         {
@@ -20733,7 +20635,7 @@ function validate83(
                                       ];
                                       return false;
                                     } else {
-                                      if (data121 < 0 || isNaN(data121)) {
+                                      if (data119 < 0 || isNaN(data119)) {
                                         validate83.errors = [
                                           {
                                             instancePath:
@@ -20753,9 +20655,9 @@ function validate83(
                                     }
                                   }
                                 }
-                                var valid76 = _errs318 === errors;
+                                var valid75 = _errs314 === errors;
                               } else {
-                                var valid76 = true;
+                                var valid75 = true;
                               }
                             }
                           }
@@ -20778,14 +20680,14 @@ function validate83(
                 if (props1 !== true) {
                   props1 = props1 || {};
                   props1.dst = true;
+                  props1.fields = true;
                   props1.op = true;
                   props1.shape = true;
-                  props1.source = true;
                   props1.variant = true;
                 }
-              } else if (tag0 === "variant.project_copy") {
-                const _errs320 = errors;
-                if (errors === _errs320) {
+              } else if (tag0 === "variant.is") {
+                const _errs316 = errors;
+                if (errors === _errs316) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing33;
                     if (
@@ -20793,8 +20695,7 @@ function validate83(
                       (data.dst === undefined && (missing33 = "dst")) ||
                       (data.shape === undefined && (missing33 = "shape")) ||
                       (data.variant === undefined && (missing33 = "variant")) ||
-                      (data.source === undefined && (missing33 = "source")) ||
-                      (data.field === undefined && (missing33 = "field"))
+                      (data.source === undefined && (missing33 = "source"))
                     ) {
                       validate83.errors = [
                         {
@@ -20809,14 +20710,14 @@ function validate83(
                       return false;
                     } else {
                       if (data.dst !== undefined) {
-                        let data122 = data.dst;
-                        const _errs322 = errors;
+                        let data120 = data.dst;
+                        const _errs318 = errors;
                         if (
                           !(
-                            typeof data122 == "number" &&
-                            !(data122 % 1) &&
-                            !isNaN(data122) &&
-                            isFinite(data122)
+                            typeof data120 == "number" &&
+                            !(data120 % 1) &&
+                            !isNaN(data120) &&
+                            isFinite(data120)
                           )
                         ) {
                           validate83.errors = [
@@ -20830,9 +20731,9 @@ function validate83(
                           ];
                           return false;
                         }
-                        if (errors === _errs322) {
-                          if (typeof data122 == "number" && isFinite(data122)) {
-                            if (data122 > 4294967295 || isNaN(data122)) {
+                        if (errors === _errs318) {
+                          if (typeof data120 == "number" && isFinite(data120)) {
+                            if (data120 > 4294967295 || isNaN(data120)) {
                               validate83.errors = [
                                 {
                                   instancePath: instancePath + "/dst",
@@ -20848,7 +20749,7 @@ function validate83(
                               ];
                               return false;
                             } else {
-                              if (data122 < 0 || isNaN(data122)) {
+                              if (data120 < 0 || isNaN(data120)) {
                                 validate83.errors = [
                                   {
                                     instancePath: instancePath + "/dst",
@@ -20864,125 +20765,124 @@ function validate83(
                             }
                           }
                         }
-                        var valid78 = _errs322 === errors;
+                        var valid78 = _errs318 === errors;
                       } else {
                         var valid78 = true;
                       }
                       if (valid78) {
-                        if (data.field !== undefined) {
-                          let data123 = data.field;
-                          const _errs324 = errors;
-                          if (
-                            !(
-                              typeof data123 == "number" &&
-                              !(data123 % 1) &&
-                              !isNaN(data123) &&
-                              isFinite(data123)
-                            )
-                          ) {
+                        if (data.op !== undefined) {
+                          let data121 = data.op;
+                          const _errs320 = errors;
+                          if (typeof data121 !== "string") {
                             validate83.errors = [
                               {
-                                instancePath: instancePath + "/field",
-                                schemaPath: "#/oneOf/33/properties/field/type",
+                                instancePath: instancePath + "/op",
+                                schemaPath: "#/oneOf/33/properties/op/type",
                                 keyword: "type",
-                                params: { type: "integer" },
-                                message: "must be integer",
+                                params: { type: "string" },
+                                message: "must be string",
                               },
                             ];
                             return false;
                           }
-                          if (errors === _errs324) {
-                            if (
-                              typeof data123 == "number" &&
-                              isFinite(data123)
-                            ) {
-                              if (data123 > 4294967295 || isNaN(data123)) {
-                                validate83.errors = [
-                                  {
-                                    instancePath: instancePath + "/field",
-                                    schemaPath:
-                                      "#/oneOf/33/properties/field/maximum",
-                                    keyword: "maximum",
-                                    params: {
-                                      comparison: "<=",
-                                      limit: 4294967295,
-                                    },
-                                    message: "must be <= 4294967295",
-                                  },
-                                ];
-                                return false;
-                              } else {
-                                if (data123 < 0 || isNaN(data123)) {
-                                  validate83.errors = [
-                                    {
-                                      instancePath: instancePath + "/field",
-                                      schemaPath:
-                                        "#/oneOf/33/properties/field/minimum",
-                                      keyword: "minimum",
-                                      params: { comparison: ">=", limit: 0 },
-                                      message: "must be >= 0",
-                                    },
-                                  ];
-                                  return false;
-                                }
-                              }
-                            }
+                          if ("variant.is" !== data121) {
+                            validate83.errors = [
+                              {
+                                instancePath: instancePath + "/op",
+                                schemaPath: "#/oneOf/33/properties/op/const",
+                                keyword: "const",
+                                params: { allowedValue: "variant.is" },
+                                message: "must be equal to constant",
+                              },
+                            ];
+                            return false;
                           }
-                          var valid78 = _errs324 === errors;
+                          var valid78 = _errs320 === errors;
                         } else {
                           var valid78 = true;
                         }
                         if (valid78) {
-                          if (data.op !== undefined) {
-                            let data124 = data.op;
-                            const _errs326 = errors;
-                            if (typeof data124 !== "string") {
+                          if (data.shape !== undefined) {
+                            let data122 = data.shape;
+                            const _errs322 = errors;
+                            if (
+                              !(
+                                typeof data122 == "number" &&
+                                !(data122 % 1) &&
+                                !isNaN(data122) &&
+                                isFinite(data122)
+                              )
+                            ) {
                               validate83.errors = [
                                 {
-                                  instancePath: instancePath + "/op",
-                                  schemaPath: "#/oneOf/33/properties/op/type",
+                                  instancePath: instancePath + "/shape",
+                                  schemaPath:
+                                    "#/oneOf/33/properties/shape/type",
                                   keyword: "type",
-                                  params: { type: "string" },
-                                  message: "must be string",
+                                  params: { type: "integer" },
+                                  message: "must be integer",
                                 },
                               ];
                               return false;
                             }
-                            if ("variant.project_copy" !== data124) {
-                              validate83.errors = [
-                                {
-                                  instancePath: instancePath + "/op",
-                                  schemaPath: "#/oneOf/33/properties/op/const",
-                                  keyword: "const",
-                                  params: {
-                                    allowedValue: "variant.project_copy",
-                                  },
-                                  message: "must be equal to constant",
-                                },
-                              ];
-                              return false;
+                            if (errors === _errs322) {
+                              if (
+                                typeof data122 == "number" &&
+                                isFinite(data122)
+                              ) {
+                                if (data122 > 4294967295 || isNaN(data122)) {
+                                  validate83.errors = [
+                                    {
+                                      instancePath: instancePath + "/shape",
+                                      schemaPath:
+                                        "#/oneOf/33/properties/shape/maximum",
+                                      keyword: "maximum",
+                                      params: {
+                                        comparison: "<=",
+                                        limit: 4294967295,
+                                      },
+                                      message: "must be <= 4294967295",
+                                    },
+                                  ];
+                                  return false;
+                                } else {
+                                  if (data122 < 0 || isNaN(data122)) {
+                                    validate83.errors = [
+                                      {
+                                        instancePath: instancePath + "/shape",
+                                        schemaPath:
+                                          "#/oneOf/33/properties/shape/minimum",
+                                        keyword: "minimum",
+                                        params: { comparison: ">=", limit: 0 },
+                                        message: "must be >= 0",
+                                      },
+                                    ];
+                                    return false;
+                                  }
+                                }
+                              }
                             }
-                            var valid78 = _errs326 === errors;
+                            var valid78 = _errs322 === errors;
                           } else {
                             var valid78 = true;
                           }
                           if (valid78) {
-                            if (data.shape !== undefined) {
-                              let data125 = data.shape;
-                              const _errs328 = errors;
+                            if (data.source !== undefined) {
+                              let data123 = data.source;
+                              const _errs324 = errors;
                               if (
                                 !(
-                                  typeof data125 == "number" &&
-                                  !(data125 % 1) &&
-                                  !isNaN(data125) &&
-                                  isFinite(data125)
+                                  typeof data123 == "number" &&
+                                  !(data123 % 1) &&
+                                  !isNaN(data123) &&
+                                  isFinite(data123)
                                 )
                               ) {
                                 validate83.errors = [
                                   {
-                                    instancePath: instancePath + "/shape",
+                                    instancePath: instancePath + "/source",
                                     schemaPath:
-                                      "#/oneOf/33/properties/shape/type",
+                                      "#/oneOf/33/properties/source/type",
                                     keyword: "type",
                                     params: { type: "integer" },
                                     message: "must be integer",
@@ -20990,17 +20890,17 @@ function validate83(
                                 ];
                                 return false;
                               }
-                              if (errors === _errs328) {
+                              if (errors === _errs324) {
                                 if (
-                                  typeof data125 == "number" &&
-                                  isFinite(data125)
+                                  typeof data123 == "number" &&
+                                  isFinite(data123)
                                 ) {
-                                  if (data125 > 4294967295 || isNaN(data125)) {
+                                  if (data123 > 4294967295 || isNaN(data123)) {
                                     validate83.errors = [
                                       {
-                                        instancePath: instancePath + "/shape",
+                                        instancePath: instancePath + "/source",
                                         schemaPath:
-                                          "#/oneOf/33/properties/shape/maximum",
+                                          "#/oneOf/33/properties/source/maximum",
                                         keyword: "maximum",
                                         params: {
                                           comparison: "<=",
@@ -21011,12 +20911,13 @@ function validate83(
                                     ];
                                     return false;
                                   } else {
-                                    if (data125 < 0 || isNaN(data125)) {
+                                    if (data123 < 0 || isNaN(data123)) {
                                       validate83.errors = [
                                         {
-                                          instancePath: instancePath + "/shape",
+                                          instancePath:
+                                            instancePath + "/source",
                                           schemaPath:
-                                            "#/oneOf/33/properties/shape/minimum",
+                                            "#/oneOf/33/properties/source/minimum",
                                           keyword: "minimum",
                                           params: {
                                             comparison: ">=",
@@ -21030,27 +20931,27 @@ function validate83(
                                   }
                                 }
                               }
-                              var valid78 = _errs328 === errors;
+                              var valid78 = _errs324 === errors;
                             } else {
                               var valid78 = true;
                             }
                             if (valid78) {
-                              if (data.source !== undefined) {
-                                let data126 = data.source;
-                                const _errs330 = errors;
+                              if (data.variant !== undefined) {
+                                let data124 = data.variant;
+                                const _errs326 = errors;
                                 if (
                                   !(
-                                    typeof data126 == "number" &&
-                                    !(data126 % 1) &&
-                                    !isNaN(data126) &&
-                                    isFinite(data126)
+                                    typeof data124 == "number" &&
+                                    !(data124 % 1) &&
+                                    !isNaN(data124) &&
+                                    isFinite(data124)
                                   )
                                 ) {
                                   validate83.errors = [
                                     {
-                                      instancePath: instancePath + "/source",
+                                      instancePath: instancePath + "/variant",
                                       schemaPath:
-                                        "#/oneOf/33/properties/source/type",
+                                        "#/oneOf/33/properties/variant/type",
                                       keyword: "type",
                                       params: { type: "integer" },
                                       message: "must be integer",
@@ -21058,21 +20959,21 @@ function validate83(
                                   ];
                                   return false;
                                 }
-                                if (errors === _errs330) {
+                                if (errors === _errs326) {
                                   if (
-                                    typeof data126 == "number" &&
-                                    isFinite(data126)
+                                    typeof data124 == "number" &&
+                                    isFinite(data124)
                                   ) {
                                     if (
-                                      data126 > 4294967295 ||
-                                      isNaN(data126)
+                                      data124 > 4294967295 ||
+                                      isNaN(data124)
                                     ) {
                                       validate83.errors = [
                                         {
                                           instancePath:
-                                            instancePath + "/source",
+                                            instancePath + "/variant",
                                           schemaPath:
-                                            "#/oneOf/33/properties/source/maximum",
+                                            "#/oneOf/33/properties/variant/maximum",
                                           keyword: "maximum",
                                           params: {
                                             comparison: "<=",
@@ -21083,13 +20984,13 @@ function validate83(
                                       ];
                                       return false;
                                     } else {
-                                      if (data126 < 0 || isNaN(data126)) {
+                                      if (data124 < 0 || isNaN(data124)) {
                                         validate83.errors = [
                                           {
                                             instancePath:
-                                              instancePath + "/source",
+                                              instancePath + "/variant",
                                             schemaPath:
-                                              "#/oneOf/33/properties/source/minimum",
+                                              "#/oneOf/33/properties/variant/minimum",
                                             keyword: "minimum",
                                             params: {
                                               comparison: ">=",
@@ -21103,83 +21004,9 @@ function validate83(
                                     }
                                   }
                                 }
-                                var valid78 = _errs330 === errors;
+                                var valid78 = _errs326 === errors;
                               } else {
                                 var valid78 = true;
-                              }
-                              if (valid78) {
-                                if (data.variant !== undefined) {
-                                  let data127 = data.variant;
-                                  const _errs332 = errors;
-                                  if (
-                                    !(
-                                      typeof data127 == "number" &&
-                                      !(data127 % 1) &&
-                                      !isNaN(data127) &&
-                                      isFinite(data127)
-                                    )
-                                  ) {
-                                    validate83.errors = [
-                                      {
-                                        instancePath: instancePath + "/variant",
-                                        schemaPath:
-                                          "#/oneOf/33/properties/variant/type",
-                                        keyword: "type",
-                                        params: { type: "integer" },
-                                        message: "must be integer",
-                                      },
-                                    ];
-                                    return false;
-                                  }
-                                  if (errors === _errs332) {
-                                    if (
-                                      typeof data127 == "number" &&
-                                      isFinite(data127)
-                                    ) {
-                                      if (
-                                        data127 > 4294967295 ||
-                                        isNaN(data127)
-                                      ) {
-                                        validate83.errors = [
-                                          {
-                                            instancePath:
-                                              instancePath + "/variant",
-                                            schemaPath:
-                                              "#/oneOf/33/properties/variant/maximum",
-                                            keyword: "maximum",
-                                            params: {
-                                              comparison: "<=",
-                                              limit: 4294967295,
-                                            },
-                                            message: "must be <= 4294967295",
-                                          },
-                                        ];
-                                        return false;
-                                      } else {
-                                        if (data127 < 0 || isNaN(data127)) {
-                                          validate83.errors = [
-                                            {
-                                              instancePath:
-                                                instancePath + "/variant",
-                                              schemaPath:
-                                                "#/oneOf/33/properties/variant/minimum",
-                                              keyword: "minimum",
-                                              params: {
-                                                comparison: ">=",
-                                                limit: 0,
-                                              },
-                                              message: "must be >= 0",
-                                            },
-                                          ];
-                                          return false;
-                                        }
-                                      }
-                                    }
-                                  }
-                                  var valid78 = _errs332 === errors;
-                                } else {
-                                  var valid78 = true;
-                                }
                               }
                             }
                           }
@@ -21202,15 +21029,14 @@ function validate83(
                 if (props1 !== true) {
                   props1 = props1 || {};
                   props1.dst = true;
-                  props1.field = true;
                   props1.op = true;
                   props1.shape = true;
                   props1.source = true;
                   props1.variant = true;
                 }
-              } else if (tag0 === "variant.project_borrow") {
-                const _errs334 = errors;
-                if (errors === _errs334) {
+              } else if (tag0 === "variant.project_copy") {
+                const _errs328 = errors;
+                if (errors === _errs328) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing34;
                     if (
@@ -21234,14 +21060,14 @@ function validate83(
                       return false;
                     } else {
                       if (data.dst !== undefined) {
-                        let data128 = data.dst;
-                        const _errs336 = errors;
+                        let data125 = data.dst;
+                        const _errs330 = errors;
                         if (
                           !(
-                            typeof data128 == "number" &&
-                            !(data128 % 1) &&
-                            !isNaN(data128) &&
-                            isFinite(data128)
+                            typeof data125 == "number" &&
+                            !(data125 % 1) &&
+                            !isNaN(data125) &&
+                            isFinite(data125)
                           )
                         ) {
                           validate83.errors = [
@@ -21255,9 +21081,9 @@ function validate83(
                           ];
                           return false;
                         }
-                        if (errors === _errs336) {
-                          if (typeof data128 == "number" && isFinite(data128)) {
-                            if (data128 > 4294967295 || isNaN(data128)) {
+                        if (errors === _errs330) {
+                          if (typeof data125 == "number" && isFinite(data125)) {
+                            if (data125 > 4294967295 || isNaN(data125)) {
                               validate83.errors = [
                                 {
                                   instancePath: instancePath + "/dst",
@@ -21273,7 +21099,7 @@ function validate83(
                               ];
                               return false;
                             } else {
-                              if (data128 < 0 || isNaN(data128)) {
+                              if (data125 < 0 || isNaN(data125)) {
                                 validate83.errors = [
                                   {
                                     instancePath: instancePath + "/dst",
@@ -21289,20 +21115,20 @@ function validate83(
                             }
                           }
                         }
-                        var valid80 = _errs336 === errors;
+                        var valid80 = _errs330 === errors;
                       } else {
                         var valid80 = true;
                       }
                       if (valid80) {
                         if (data.field !== undefined) {
-                          let data129 = data.field;
-                          const _errs338 = errors;
+                          let data126 = data.field;
+                          const _errs332 = errors;
                           if (
                             !(
-                              typeof data129 == "number" &&
-                              !(data129 % 1) &&
-                              !isNaN(data129) &&
-                              isFinite(data129)
+                              typeof data126 == "number" &&
+                              !(data126 % 1) &&
+                              !isNaN(data126) &&
+                              isFinite(data126)
                             )
                           ) {
                             validate83.errors = [
@@ -21316,12 +21142,12 @@ function validate83(
                             ];
                             return false;
                           }
-                          if (errors === _errs338) {
+                          if (errors === _errs332) {
                             if (
-                              typeof data129 == "number" &&
-                              isFinite(data129)
+                              typeof data126 == "number" &&
+                              isFinite(data126)
                             ) {
-                              if (data129 > 4294967295 || isNaN(data129)) {
+                              if (data126 > 4294967295 || isNaN(data126)) {
                                 validate83.errors = [
                                   {
                                     instancePath: instancePath + "/field",
@@ -21337,7 +21163,7 @@ function validate83(
                                 ];
                                 return false;
                               } else {
-                                if (data129 < 0 || isNaN(data129)) {
+                                if (data126 < 0 || isNaN(data126)) {
                                   validate83.errors = [
                                     {
                                       instancePath: instancePath + "/field",
@@ -21353,15 +21179,15 @@ function validate83(
                               }
                             }
                           }
-                          var valid80 = _errs338 === errors;
+                          var valid80 = _errs332 === errors;
                         } else {
                           var valid80 = true;
                         }
                         if (valid80) {
                           if (data.op !== undefined) {
-                            let data130 = data.op;
-                            const _errs340 = errors;
-                            if (typeof data130 !== "string") {
+                            let data127 = data.op;
+                            const _errs334 = errors;
+                            if (typeof data127 !== "string") {
                               validate83.errors = [
                                 {
                                   instancePath: instancePath + "/op",
@@ -21373,34 +21199,34 @@ function validate83(
                               ];
                               return false;
                             }
-                            if ("variant.project_borrow" !== data130) {
+                            if ("variant.project_copy" !== data127) {
                               validate83.errors = [
                                 {
                                   instancePath: instancePath + "/op",
                                   schemaPath: "#/oneOf/34/properties/op/const",
                                   keyword: "const",
                                   params: {
-                                    allowedValue: "variant.project_borrow",
+                                    allowedValue: "variant.project_copy",
                                   },
                                   message: "must be equal to constant",
                                 },
                               ];
                               return false;
                             }
-                            var valid80 = _errs340 === errors;
+                            var valid80 = _errs334 === errors;
                           } else {
                             var valid80 = true;
                           }
                           if (valid80) {
                             if (data.shape !== undefined) {
-                              let data131 = data.shape;
-                              const _errs342 = errors;
+                              let data128 = data.shape;
+                              const _errs336 = errors;
                               if (
                                 !(
-                                  typeof data131 == "number" &&
-                                  !(data131 % 1) &&
-                                  !isNaN(data131) &&
-                                  isFinite(data131)
+                                  typeof data128 == "number" &&
+                                  !(data128 % 1) &&
+                                  !isNaN(data128) &&
+                                  isFinite(data128)
                                 )
                               ) {
                                 validate83.errors = [
@@ -21415,12 +21241,12 @@ function validate83(
                                 ];
                                 return false;
                               }
-                              if (errors === _errs342) {
+                              if (errors === _errs336) {
                                 if (
-                                  typeof data131 == "number" &&
-                                  isFinite(data131)
+                                  typeof data128 == "number" &&
+                                  isFinite(data128)
                                 ) {
-                                  if (data131 > 4294967295 || isNaN(data131)) {
+                                  if (data128 > 4294967295 || isNaN(data128)) {
                                     validate83.errors = [
                                       {
                                         instancePath: instancePath + "/shape",
@@ -21436,7 +21262,7 @@ function validate83(
                                     ];
                                     return false;
                                   } else {
-                                    if (data131 < 0 || isNaN(data131)) {
+                                    if (data128 < 0 || isNaN(data128)) {
                                       validate83.errors = [
                                         {
                                           instancePath: instancePath + "/shape",
@@ -21455,20 +21281,20 @@ function validate83(
                                   }
                                 }
                               }
-                              var valid80 = _errs342 === errors;
+                              var valid80 = _errs336 === errors;
                             } else {
                               var valid80 = true;
                             }
                             if (valid80) {
                               if (data.source !== undefined) {
-                                let data132 = data.source;
-                                const _errs344 = errors;
+                                let data129 = data.source;
+                                const _errs338 = errors;
                                 if (
                                   !(
-                                    typeof data132 == "number" &&
-                                    !(data132 % 1) &&
-                                    !isNaN(data132) &&
-                                    isFinite(data132)
+                                    typeof data129 == "number" &&
+                                    !(data129 % 1) &&
+                                    !isNaN(data129) &&
+                                    isFinite(data129)
                                   )
                                 ) {
                                   validate83.errors = [
@@ -21483,14 +21309,14 @@ function validate83(
                                   ];
                                   return false;
                                 }
-                                if (errors === _errs344) {
+                                if (errors === _errs338) {
                                   if (
-                                    typeof data132 == "number" &&
-                                    isFinite(data132)
+                                    typeof data129 == "number" &&
+                                    isFinite(data129)
                                   ) {
                                     if (
-                                      data132 > 4294967295 ||
-                                      isNaN(data132)
+                                      data129 > 4294967295 ||
+                                      isNaN(data129)
                                     ) {
                                       validate83.errors = [
                                         {
@@ -21508,7 +21334,7 @@ function validate83(
                                       ];
                                       return false;
                                     } else {
-                                      if (data132 < 0 || isNaN(data132)) {
+                                      if (data129 < 0 || isNaN(data129)) {
                                         validate83.errors = [
                                           {
                                             instancePath:
@@ -21528,20 +21354,20 @@ function validate83(
                                     }
                                   }
                                 }
-                                var valid80 = _errs344 === errors;
+                                var valid80 = _errs338 === errors;
                               } else {
                                 var valid80 = true;
                               }
                               if (valid80) {
                                 if (data.variant !== undefined) {
-                                  let data133 = data.variant;
-                                  const _errs346 = errors;
+                                  let data130 = data.variant;
+                                  const _errs340 = errors;
                                   if (
                                     !(
-                                      typeof data133 == "number" &&
-                                      !(data133 % 1) &&
-                                      !isNaN(data133) &&
-                                      isFinite(data133)
+                                      typeof data130 == "number" &&
+                                      !(data130 % 1) &&
+                                      !isNaN(data130) &&
+                                      isFinite(data130)
                                     )
                                   ) {
                                     validate83.errors = [
@@ -21556,14 +21382,14 @@ function validate83(
                                     ];
                                     return false;
                                   }
-                                  if (errors === _errs346) {
+                                  if (errors === _errs340) {
                                     if (
-                                      typeof data133 == "number" &&
-                                      isFinite(data133)
+                                      typeof data130 == "number" &&
+                                      isFinite(data130)
                                     ) {
                                       if (
-                                        data133 > 4294967295 ||
-                                        isNaN(data133)
+                                        data130 > 4294967295 ||
+                                        isNaN(data130)
                                       ) {
                                         validate83.errors = [
                                           {
@@ -21581,7 +21407,7 @@ function validate83(
                                         ];
                                         return false;
                                       } else {
-                                        if (data133 < 0 || isNaN(data133)) {
+                                        if (data130 < 0 || isNaN(data130)) {
                                           validate83.errors = [
                                             {
                                               instancePath:
@@ -21601,7 +21427,7 @@ function validate83(
                                       }
                                     }
                                   }
-                                  var valid80 = _errs346 === errors;
+                                  var valid80 = _errs340 === errors;
                                 } else {
                                   var valid80 = true;
                                 }
@@ -21633,17 +21459,18 @@ function validate83(
                   props1.source = true;
                   props1.variant = true;
                 }
-              } else if (tag0 === "variant.destructure") {
-                const _errs348 = errors;
-                if (errors === _errs348) {
+              } else if (tag0 === "variant.project_borrow") {
+                const _errs342 = errors;
+                if (errors === _errs342) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing35;
                     if (
                       (data.op === undefined && (missing35 = "op")) ||
+                      (data.dst === undefined && (missing35 = "dst")) ||
                       (data.shape === undefined && (missing35 = "shape")) ||
                       (data.variant === undefined && (missing35 = "variant")) ||
                       (data.source === undefined && (missing35 = "source")) ||
-                      (data.results === undefined && (missing35 = "results"))
+                      (data.field === undefined && (missing35 = "field"))
                     ) {
                       validate83.errors = [
                         {
@@ -21658,33 +21485,30 @@ function validate83(
                       return false;
                     } else {
                       if (data.dst !== undefined) {
-                        let data134 = data.dst;
-                        const _errs350 = errors;
+                        let data131 = data.dst;
+                        const _errs344 = errors;
                         if (
                           !(
-                            typeof data134 == "number" &&
-                            !(data134 % 1) &&
-                            !isNaN(data134) &&
-                            isFinite(data134)
-                          ) &&
-                          data134 !== null
+                            typeof data131 == "number" &&
+                            !(data131 % 1) &&
+                            !isNaN(data131) &&
+                            isFinite(data131)
+                          )
                         ) {
                           validate83.errors = [
                             {
                               instancePath: instancePath + "/dst",
                               schemaPath: "#/oneOf/35/properties/dst/type",
                               keyword: "type",
-                              params: {
-                                type: schema36.oneOf[35].properties.dst.type,
-                              },
-                              message: "must be integer,null",
+                              params: { type: "integer" },
+                              message: "must be integer",
                             },
                           ];
                           return false;
                         }
-                        if (errors === _errs350) {
-                          if (typeof data134 == "number" && isFinite(data134)) {
-                            if (data134 > 4294967295 || isNaN(data134)) {
+                        if (errors === _errs344) {
+                          if (typeof data131 == "number" && isFinite(data131)) {
+                            if (data131 > 4294967295 || isNaN(data131)) {
                               validate83.errors = [
                                 {
                                   instancePath: instancePath + "/dst",
@@ -21700,7 +21524,7 @@ function validate83(
                               ];
                               return false;
                             } else {
-                              if (data134 < 0 || isNaN(data134)) {
+                              if (data131 < 0 || isNaN(data131)) {
                                 validate83.errors = [
                                   {
                                     instancePath: instancePath + "/dst",
@@ -21716,152 +21540,118 @@ function validate83(
                             }
                           }
                         }
-                        var valid82 = _errs350 === errors;
+                        var valid82 = _errs344 === errors;
                       } else {
                         var valid82 = true;
                       }
                       if (valid82) {
-                        if (data.op !== undefined) {
-                          let data135 = data.op;
-                          const _errs352 = errors;
-                          if (typeof data135 !== "string") {
+                        if (data.field !== undefined) {
+                          let data132 = data.field;
+                          const _errs346 = errors;
+                          if (
+                            !(
+                              typeof data132 == "number" &&
+                              !(data132 % 1) &&
+                              !isNaN(data132) &&
+                              isFinite(data132)
+                            )
+                          ) {
                             validate83.errors = [
                               {
-                                instancePath: instancePath + "/op",
-                                schemaPath: "#/oneOf/35/properties/op/type",
+                                instancePath: instancePath + "/field",
+                                schemaPath: "#/oneOf/35/properties/field/type",
                                 keyword: "type",
-                                params: { type: "string" },
-                                message: "must be string",
+                                params: { type: "integer" },
+                                message: "must be integer",
                               },
                             ];
                             return false;
                           }
-                          if ("variant.destructure" !== data135) {
-                            validate83.errors = [
-                              {
-                                instancePath: instancePath + "/op",
-                                schemaPath: "#/oneOf/35/properties/op/const",
-                                keyword: "const",
-                                params: { allowedValue: "variant.destructure" },
-                                message: "must be equal to constant",
-                              },
-                            ];
-                            return false;
+                          if (errors === _errs346) {
+                            if (
+                              typeof data132 == "number" &&
+                              isFinite(data132)
+                            ) {
+                              if (data132 > 4294967295 || isNaN(data132)) {
+                                validate83.errors = [
+                                  {
+                                    instancePath: instancePath + "/field",
+                                    schemaPath:
+                                      "#/oneOf/35/properties/field/maximum",
+                                    keyword: "maximum",
+                                    params: {
+                                      comparison: "<=",
+                                      limit: 4294967295,
+                                    },
+                                    message: "must be <= 4294967295",
+                                  },
+                                ];
+                                return false;
+                              } else {
+                                if (data132 < 0 || isNaN(data132)) {
+                                  validate83.errors = [
+                                    {
+                                      instancePath: instancePath + "/field",
+                                      schemaPath:
+                                        "#/oneOf/35/properties/field/minimum",
+                                      keyword: "minimum",
+                                      params: { comparison: ">=", limit: 0 },
+                                      message: "must be >= 0",
+                                    },
+                                  ];
+                                  return false;
+                                }
+                              }
+                            }
                           }
-                          var valid82 = _errs352 === errors;
+                          var valid82 = _errs346 === errors;
                         } else {
                           var valid82 = true;
                         }
                         if (valid82) {
-                          if (data.results !== undefined) {
-                            let data136 = data.results;
-                            const _errs354 = errors;
-                            if (errors === _errs354) {
-                              if (Array.isArray(data136)) {
-                                var valid83 = true;
-                                const len6 = data136.length;
-                                for (let i6 = 0; i6 < len6; i6++) {
-                                  let data137 = data136[i6];
-                                  const _errs356 = errors;
-                                  if (
-                                    !(
-                                      typeof data137 == "number" &&
-                                      !(data137 % 1) &&
-                                      !isNaN(data137) &&
-                                      isFinite(data137)
-                                    )
-                                  ) {
-                                    validate83.errors = [
-                                      {
-                                        instancePath:
-                                          instancePath + "/results/" + i6,
-                                        schemaPath:
-                                          "#/oneOf/35/properties/results/items/type",
-                                        keyword: "type",
-                                        params: { type: "integer" },
-                                        message: "must be integer",
-                                      },
-                                    ];
-                                    return false;
-                                  }
-                                  if (errors === _errs356) {
-                                    if (
-                                      typeof data137 == "number" &&
-                                      isFinite(data137)
-                                    ) {
-                                      if (
-                                        data137 > 4294967295 ||
-                                        isNaN(data137)
-                                      ) {
-                                        validate83.errors = [
-                                          {
-                                            instancePath:
-                                              instancePath + "/results/" + i6,
-                                            schemaPath:
-                                              "#/oneOf/35/properties/results/items/maximum",
-                                            keyword: "maximum",
-                                            params: {
-                                              comparison: "<=",
-                                              limit: 4294967295,
-                                            },
-                                            message: "must be <= 4294967295",
-                                          },
-                                        ];
-                                        return false;
-                                      } else {
-                                        if (data137 < 0 || isNaN(data137)) {
-                                          validate83.errors = [
-                                            {
-                                              instancePath:
-                                                instancePath + "/results/" + i6,
-                                              schemaPath:
-                                                "#/oneOf/35/properties/results/items/minimum",
-                                              keyword: "minimum",
-                                              params: {
-                                                comparison: ">=",
-                                                limit: 0,
-                                              },
-                                              message: "must be >= 0",
-                                            },
-                                          ];
-                                          return false;
-                                        }
-                                      }
-                                    }
-                                  }
-                                  var valid83 = _errs356 === errors;
-                                  if (!valid83) {
-                                    break;
-                                  }
-                                }
-                              } else {
-                                validate83.errors = [
-                                  {
-                                    instancePath: instancePath + "/results",
-                                    schemaPath:
-                                      "#/oneOf/35/properties/results/type",
-                                    keyword: "type",
-                                    params: { type: "array" },
-                                    message: "must be array",
-                                  },
-                                ];
-                                return false;
-                              }
+                          if (data.op !== undefined) {
+                            let data133 = data.op;
+                            const _errs348 = errors;
+                            if (typeof data133 !== "string") {
+                              validate83.errors = [
+                                {
+                                  instancePath: instancePath + "/op",
+                                  schemaPath: "#/oneOf/35/properties/op/type",
+                                  keyword: "type",
+                                  params: { type: "string" },
+                                  message: "must be string",
+                                },
+                              ];
+                              return false;
                             }
-                            var valid82 = _errs354 === errors;
+                            if ("variant.project_borrow" !== data133) {
+                              validate83.errors = [
+                                {
+                                  instancePath: instancePath + "/op",
+                                  schemaPath: "#/oneOf/35/properties/op/const",
+                                  keyword: "const",
+                                  params: {
+                                    allowedValue: "variant.project_borrow",
+                                  },
+                                  message: "must be equal to constant",
+                                },
+                              ];
+                              return false;
+                            }
+                            var valid82 = _errs348 === errors;
                           } else {
                             var valid82 = true;
                           }
                           if (valid82) {
                             if (data.shape !== undefined) {
-                              let data138 = data.shape;
-                              const _errs358 = errors;
+                              let data134 = data.shape;
+                              const _errs350 = errors;
                               if (
                                 !(
-                                  typeof data138 == "number" &&
-                                  !(data138 % 1) &&
-                                  !isNaN(data138) &&
-                                  isFinite(data138)
+                                  typeof data134 == "number" &&
+                                  !(data134 % 1) &&
+                                  !isNaN(data134) &&
+                                  isFinite(data134)
                                 )
                               ) {
                                 validate83.errors = [
@@ -21876,12 +21666,12 @@ function validate83(
                                 ];
                                 return false;
                               }
-                              if (errors === _errs358) {
+                              if (errors === _errs350) {
                                 if (
-                                  typeof data138 == "number" &&
-                                  isFinite(data138)
+                                  typeof data134 == "number" &&
+                                  isFinite(data134)
                                 ) {
-                                  if (data138 > 4294967295 || isNaN(data138)) {
+                                  if (data134 > 4294967295 || isNaN(data134)) {
                                     validate83.errors = [
                                       {
                                         instancePath: instancePath + "/shape",
@@ -21897,7 +21687,7 @@ function validate83(
                                     ];
                                     return false;
                                   } else {
-                                    if (data138 < 0 || isNaN(data138)) {
+                                    if (data134 < 0 || isNaN(data134)) {
                                       validate83.errors = [
                                         {
                                           instancePath: instancePath + "/shape",
@@ -21916,20 +21706,20 @@ function validate83(
                                   }
                                 }
                               }
-                              var valid82 = _errs358 === errors;
+                              var valid82 = _errs350 === errors;
                             } else {
                               var valid82 = true;
                             }
                             if (valid82) {
                               if (data.source !== undefined) {
-                                let data139 = data.source;
-                                const _errs360 = errors;
+                                let data135 = data.source;
+                                const _errs352 = errors;
                                 if (
                                   !(
-                                    typeof data139 == "number" &&
-                                    !(data139 % 1) &&
-                                    !isNaN(data139) &&
-                                    isFinite(data139)
+                                    typeof data135 == "number" &&
+                                    !(data135 % 1) &&
+                                    !isNaN(data135) &&
+                                    isFinite(data135)
                                   )
                                 ) {
                                   validate83.errors = [
@@ -21944,14 +21734,14 @@ function validate83(
                                   ];
                                   return false;
                                 }
-                                if (errors === _errs360) {
+                                if (errors === _errs352) {
                                   if (
-                                    typeof data139 == "number" &&
-                                    isFinite(data139)
+                                    typeof data135 == "number" &&
+                                    isFinite(data135)
                                   ) {
                                     if (
-                                      data139 > 4294967295 ||
-                                      isNaN(data139)
+                                      data135 > 4294967295 ||
+                                      isNaN(data135)
                                     ) {
                                       validate83.errors = [
                                         {
@@ -21969,7 +21759,7 @@ function validate83(
                                       ];
                                       return false;
                                     } else {
-                                      if (data139 < 0 || isNaN(data139)) {
+                                      if (data135 < 0 || isNaN(data135)) {
                                         validate83.errors = [
                                           {
                                             instancePath:
@@ -21989,20 +21779,20 @@ function validate83(
                                     }
                                   }
                                 }
-                                var valid82 = _errs360 === errors;
+                                var valid82 = _errs352 === errors;
                               } else {
                                 var valid82 = true;
                               }
                               if (valid82) {
                                 if (data.variant !== undefined) {
-                                  let data140 = data.variant;
-                                  const _errs362 = errors;
+                                  let data136 = data.variant;
+                                  const _errs354 = errors;
                                   if (
                                     !(
-                                      typeof data140 == "number" &&
-                                      !(data140 % 1) &&
-                                      !isNaN(data140) &&
-                                      isFinite(data140)
+                                      typeof data136 == "number" &&
+                                      !(data136 % 1) &&
+                                      !isNaN(data136) &&
+                                      isFinite(data136)
                                     )
                                   ) {
                                     validate83.errors = [
@@ -22017,14 +21807,14 @@ function validate83(
                                     ];
                                     return false;
                                   }
-                                  if (errors === _errs362) {
+                                  if (errors === _errs354) {
                                     if (
-                                      typeof data140 == "number" &&
-                                      isFinite(data140)
+                                      typeof data136 == "number" &&
+                                      isFinite(data136)
                                     ) {
                                       if (
-                                        data140 > 4294967295 ||
-                                        isNaN(data140)
+                                        data136 > 4294967295 ||
+                                        isNaN(data136)
                                       ) {
                                         validate83.errors = [
                                           {
@@ -22042,7 +21832,7 @@ function validate83(
                                         ];
                                         return false;
                                       } else {
-                                        if (data140 < 0 || isNaN(data140)) {
+                                        if (data136 < 0 || isNaN(data136)) {
                                           validate83.errors = [
                                             {
                                               instancePath:
@@ -22062,7 +21852,7 @@ function validate83(
                                       }
                                     }
                                   }
-                                  var valid82 = _errs362 === errors;
+                                  var valid82 = _errs354 === errors;
                                 } else {
                                   var valid82 = true;
                                 }
@@ -22088,24 +21878,23 @@ function validate83(
                 if (props1 !== true) {
                   props1 = props1 || {};
                   props1.dst = true;
+                  props1.field = true;
                   props1.op = true;
-                  props1.results = true;
                   props1.shape = true;
                   props1.source = true;
                   props1.variant = true;
                 }
-              } else if (tag0 === "unary") {
-                const _errs364 = errors;
-                if (errors === _errs364) {
+              } else if (tag0 === "variant.destructure") {
+                const _errs356 = errors;
+                if (errors === _errs356) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing36;
                     if (
                       (data.op === undefined && (missing36 = "op")) ||
-                      (data.dst === undefined && (missing36 = "dst")) ||
-                      (data.unary_op === undefined &&
-                        (missing36 = "unary_op")) ||
-                      (data.value === undefined && (missing36 = "value")) ||
-                      (data.ty === undefined && (missing36 = "ty"))
+                      (data.shape === undefined && (missing36 = "shape")) ||
+                      (data.variant === undefined && (missing36 = "variant")) ||
+                      (data.source === undefined && (missing36 = "source")) ||
+                      (data.results === undefined && (missing36 = "results"))
                     ) {
                       validate83.errors = [
                         {
@@ -22120,30 +21909,33 @@ function validate83(
                       return false;
                     } else {
                       if (data.dst !== undefined) {
-                        let data141 = data.dst;
-                        const _errs366 = errors;
+                        let data137 = data.dst;
+                        const _errs358 = errors;
                         if (
                           !(
-                            typeof data141 == "number" &&
-                            !(data141 % 1) &&
-                            !isNaN(data141) &&
-                            isFinite(data141)
-                          )
+                            typeof data137 == "number" &&
+                            !(data137 % 1) &&
+                            !isNaN(data137) &&
+                            isFinite(data137)
+                          ) &&
+                          data137 !== null
                         ) {
                           validate83.errors = [
                             {
                               instancePath: instancePath + "/dst",
                               schemaPath: "#/oneOf/36/properties/dst/type",
                               keyword: "type",
-                              params: { type: "integer" },
-                              message: "must be integer",
+                              params: {
+                                type: schema36.oneOf[36].properties.dst.type,
+                              },
+                              message: "must be integer,null",
                             },
                           ];
                           return false;
                         }
-                        if (errors === _errs366) {
-                          if (typeof data141 == "number" && isFinite(data141)) {
-                            if (data141 > 4294967295 || isNaN(data141)) {
+                        if (errors === _errs358) {
+                          if (typeof data137 == "number" && isFinite(data137)) {
+                            if (data137 > 4294967295 || isNaN(data137)) {
                               validate83.errors = [
                                 {
                                   instancePath: instancePath + "/dst",
@@ -22159,7 +21951,7 @@ function validate83(
                               ];
                               return false;
                             } else {
-                              if (data141 < 0 || isNaN(data141)) {
+                              if (data137 < 0 || isNaN(data137)) {
                                 validate83.errors = [
                                   {
                                     instancePath: instancePath + "/dst",
@@ -22175,15 +21967,15 @@ function validate83(
                             }
                           }
                         }
-                        var valid85 = _errs366 === errors;
+                        var valid84 = _errs358 === errors;
                       } else {
-                        var valid85 = true;
+                        var valid84 = true;
                       }
-                      if (valid85) {
+                      if (valid84) {
                         if (data.op !== undefined) {
-                          let data142 = data.op;
-                          const _errs368 = errors;
-                          if (typeof data142 !== "string") {
+                          let data138 = data.op;
+                          const _errs360 = errors;
+                          if (typeof data138 !== "string") {
                             validate83.errors = [
                               {
                                 instancePath: instancePath + "/op",
@@ -22195,78 +21987,207 @@ function validate83(
                             ];
                             return false;
                           }
-                          if ("unary" !== data142) {
+                          if ("variant.destructure" !== data138) {
                             validate83.errors = [
                               {
                                 instancePath: instancePath + "/op",
                                 schemaPath: "#/oneOf/36/properties/op/const",
                                 keyword: "const",
-                                params: { allowedValue: "unary" },
+                                params: { allowedValue: "variant.destructure" },
                                 message: "must be equal to constant",
                               },
                             ];
                             return false;
                           }
-                          var valid85 = _errs368 === errors;
+                          var valid84 = _errs360 === errors;
                         } else {
-                          var valid85 = true;
+                          var valid84 = true;
                         }
-                        if (valid85) {
-                          if (data.ty !== undefined) {
-                            const _errs370 = errors;
-                            if (typeof data.ty !== "string") {
-                              validate83.errors = [
-                                {
-                                  instancePath: instancePath + "/ty",
-                                  schemaPath: "#/oneOf/36/properties/ty/type",
-                                  keyword: "type",
-                                  params: { type: "string" },
-                                  message: "must be string",
-                                },
-                              ];
-                              return false;
-                            }
-                            var valid85 = _errs370 === errors;
-                          } else {
-                            var valid85 = true;
-                          }
-                          if (valid85) {
-                            if (data.unary_op !== undefined) {
-                              const _errs372 = errors;
-                              if (typeof data.unary_op !== "string") {
+                        if (valid84) {
+                          if (data.results !== undefined) {
+                            let data139 = data.results;
+                            const _errs362 = errors;
+                            if (errors === _errs362) {
+                              if (Array.isArray(data139)) {
+                                var valid85 = true;
+                                const len6 = data139.length;
+                                for (let i6 = 0; i6 < len6; i6++) {
+                                  let data140 = data139[i6];
+                                  const _errs364 = errors;
+                                  if (
+                                    !(
+                                      typeof data140 == "number" &&
+                                      !(data140 % 1) &&
+                                      !isNaN(data140) &&
+                                      isFinite(data140)
+                                    )
+                                  ) {
+                                    validate83.errors = [
+                                      {
+                                        instancePath:
+                                          instancePath + "/results/" + i6,
+                                        schemaPath:
+                                          "#/oneOf/36/properties/results/items/type",
+                                        keyword: "type",
+                                        params: { type: "integer" },
+                                        message: "must be integer",
+                                      },
+                                    ];
+                                    return false;
+                                  }
+                                  if (errors === _errs364) {
+                                    if (
+                                      typeof data140 == "number" &&
+                                      isFinite(data140)
+                                    ) {
+                                      if (
+                                        data140 > 4294967295 ||
+                                        isNaN(data140)
+                                      ) {
+                                        validate83.errors = [
+                                          {
+                                            instancePath:
+                                              instancePath + "/results/" + i6,
+                                            schemaPath:
+                                              "#/oneOf/36/properties/results/items/maximum",
+                                            keyword: "maximum",
+                                            params: {
+                                              comparison: "<=",
+                                              limit: 4294967295,
+                                            },
+                                            message: "must be <= 4294967295",
+                                          },
+                                        ];
+                                        return false;
+                                      } else {
+                                        if (data140 < 0 || isNaN(data140)) {
+                                          validate83.errors = [
+                                            {
+                                              instancePath:
+                                                instancePath + "/results/" + i6,
+                                              schemaPath:
+                                                "#/oneOf/36/properties/results/items/minimum",
+                                              keyword: "minimum",
+                                              params: {
+                                                comparison: ">=",
+                                                limit: 0,
+                                              },
+                                              message: "must be >= 0",
+                                            },
+                                          ];
+                                          return false;
+                                        }
+                                      }
+                                    }
+                                  }
+                                  var valid85 = _errs364 === errors;
+                                  if (!valid85) {
+                                    break;
+                                  }
+                                }
+                              } else {
                                 validate83.errors = [
                                   {
-                                    instancePath: instancePath + "/unary_op",
+                                    instancePath: instancePath + "/results",
                                     schemaPath:
-                                      "#/oneOf/36/properties/unary_op/type",
+                                      "#/oneOf/36/properties/results/type",
                                     keyword: "type",
-                                    params: { type: "string" },
-                                    message: "must be string",
+                                    params: { type: "array" },
+                                    message: "must be array",
                                   },
                                 ];
                                 return false;
                               }
-                              var valid85 = _errs372 === errors;
-                            } else {
-                              var valid85 = true;
                             }
-                            if (valid85) {
-                              if (data.value !== undefined) {
-                                let data145 = data.value;
-                                const _errs374 = errors;
+                            var valid84 = _errs362 === errors;
+                          } else {
+                            var valid84 = true;
+                          }
+                          if (valid84) {
+                            if (data.shape !== undefined) {
+                              let data141 = data.shape;
+                              const _errs366 = errors;
+                              if (
+                                !(
+                                  typeof data141 == "number" &&
+                                  !(data141 % 1) &&
+                                  !isNaN(data141) &&
+                                  isFinite(data141)
+                                )
+                              ) {
+                                validate83.errors = [
+                                  {
+                                    instancePath: instancePath + "/shape",
+                                    schemaPath:
+                                      "#/oneOf/36/properties/shape/type",
+                                    keyword: "type",
+                                    params: { type: "integer" },
+                                    message: "must be integer",
+                                  },
+                                ];
+                                return false;
+                              }
+                              if (errors === _errs366) {
+                                if (
+                                  typeof data141 == "number" &&
+                                  isFinite(data141)
+                                ) {
+                                  if (data141 > 4294967295 || isNaN(data141)) {
+                                    validate83.errors = [
+                                      {
+                                        instancePath: instancePath + "/shape",
+                                        schemaPath:
+                                          "#/oneOf/36/properties/shape/maximum",
+                                        keyword: "maximum",
+                                        params: {
+                                          comparison: "<=",
+                                          limit: 4294967295,
+                                        },
+                                        message: "must be <= 4294967295",
+                                      },
+                                    ];
+                                    return false;
+                                  } else {
+                                    if (data141 < 0 || isNaN(data141)) {
+                                      validate83.errors = [
+                                        {
+                                          instancePath: instancePath + "/shape",
+                                          schemaPath:
+                                            "#/oneOf/36/properties/shape/minimum",
+                                          keyword: "minimum",
+                                          params: {
+                                            comparison: ">=",
+                                            limit: 0,
+                                          },
+                                          message: "must be >= 0",
+                                        },
+                                      ];
+                                      return false;
+                                    }
+                                  }
+                                }
+                              }
+                              var valid84 = _errs366 === errors;
+                            } else {
+                              var valid84 = true;
+                            }
+                            if (valid84) {
+                              if (data.source !== undefined) {
+                                let data142 = data.source;
+                                const _errs368 = errors;
                                 if (
                                   !(
-                                    typeof data145 == "number" &&
-                                    !(data145 % 1) &&
-                                    !isNaN(data145) &&
-                                    isFinite(data145)
+                                    typeof data142 == "number" &&
+                                    !(data142 % 1) &&
+                                    !isNaN(data142) &&
+                                    isFinite(data142)
                                   )
                                 ) {
                                   validate83.errors = [
                                     {
-                                      instancePath: instancePath + "/value",
+                                      instancePath: instancePath + "/source",
                                       schemaPath:
-                                        "#/oneOf/36/properties/value/type",
+                                        "#/oneOf/36/properties/source/type",
                                       keyword: "type",
                                       params: { type: "integer" },
                                       message: "must be integer",
@@ -22274,20 +22195,21 @@ function validate83(
                                   ];
                                   return false;
                                 }
-                                if (errors === _errs374) {
+                                if (errors === _errs368) {
                                   if (
-                                    typeof data145 == "number" &&
-                                    isFinite(data145)
+                                    typeof data142 == "number" &&
+                                    isFinite(data142)
                                   ) {
                                     if (
-                                      data145 > 4294967295 ||
-                                      isNaN(data145)
+                                      data142 > 4294967295 ||
+                                      isNaN(data142)
                                     ) {
                                       validate83.errors = [
                                         {
-                                          instancePath: instancePath + "/value",
+                                          instancePath:
+                                            instancePath + "/source",
                                           schemaPath:
-                                            "#/oneOf/36/properties/value/maximum",
+                                            "#/oneOf/36/properties/source/maximum",
                                           keyword: "maximum",
                                           params: {
                                             comparison: "<=",
@@ -22298,13 +22220,13 @@ function validate83(
                                       ];
                                       return false;
                                     } else {
-                                      if (data145 < 0 || isNaN(data145)) {
+                                      if (data142 < 0 || isNaN(data142)) {
                                         validate83.errors = [
                                           {
                                             instancePath:
-                                              instancePath + "/value",
+                                              instancePath + "/source",
                                             schemaPath:
-                                              "#/oneOf/36/properties/value/minimum",
+                                              "#/oneOf/36/properties/source/minimum",
                                             keyword: "minimum",
                                             params: {
                                               comparison: ">=",
@@ -22318,9 +22240,83 @@ function validate83(
                                     }
                                   }
                                 }
-                                var valid85 = _errs374 === errors;
+                                var valid84 = _errs368 === errors;
                               } else {
-                                var valid85 = true;
+                                var valid84 = true;
+                              }
+                              if (valid84) {
+                                if (data.variant !== undefined) {
+                                  let data143 = data.variant;
+                                  const _errs370 = errors;
+                                  if (
+                                    !(
+                                      typeof data143 == "number" &&
+                                      !(data143 % 1) &&
+                                      !isNaN(data143) &&
+                                      isFinite(data143)
+                                    )
+                                  ) {
+                                    validate83.errors = [
+                                      {
+                                        instancePath: instancePath + "/variant",
+                                        schemaPath:
+                                          "#/oneOf/36/properties/variant/type",
+                                        keyword: "type",
+                                        params: { type: "integer" },
+                                        message: "must be integer",
+                                      },
+                                    ];
+                                    return false;
+                                  }
+                                  if (errors === _errs370) {
+                                    if (
+                                      typeof data143 == "number" &&
+                                      isFinite(data143)
+                                    ) {
+                                      if (
+                                        data143 > 4294967295 ||
+                                        isNaN(data143)
+                                      ) {
+                                        validate83.errors = [
+                                          {
+                                            instancePath:
+                                              instancePath + "/variant",
+                                            schemaPath:
+                                              "#/oneOf/36/properties/variant/maximum",
+                                            keyword: "maximum",
+                                            params: {
+                                              comparison: "<=",
+                                              limit: 4294967295,
+                                            },
+                                            message: "must be <= 4294967295",
+                                          },
+                                        ];
+                                        return false;
+                                      } else {
+                                        if (data143 < 0 || isNaN(data143)) {
+                                          validate83.errors = [
+                                            {
+                                              instancePath:
+                                                instancePath + "/variant",
+                                              schemaPath:
+                                                "#/oneOf/36/properties/variant/minimum",
+                                              keyword: "minimum",
+                                              params: {
+                                                comparison: ">=",
+                                                limit: 0,
+                                              },
+                                              message: "must be >= 0",
+                                            },
+                                          ];
+                                          return false;
+                                        }
+                                      }
+                                    }
+                                  }
+                                  var valid84 = _errs370 === errors;
+                                } else {
+                                  var valid84 = true;
+                                }
                               }
                             }
                           }
@@ -22344,22 +22340,22 @@ function validate83(
                   props1 = props1 || {};
                   props1.dst = true;
                   props1.op = true;
-                  props1.ty = true;
-                  props1.unary_op = true;
-                  props1.value = true;
+                  props1.results = true;
+                  props1.shape = true;
+                  props1.source = true;
+                  props1.variant = true;
                 }
-              } else if (tag0 === "binary") {
-                const _errs376 = errors;
-                if (errors === _errs376) {
+              } else if (tag0 === "unary") {
+                const _errs372 = errors;
+                if (errors === _errs372) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing37;
                     if (
                       (data.op === undefined && (missing37 = "op")) ||
                       (data.dst === undefined && (missing37 = "dst")) ||
-                      (data.binary_op === undefined &&
-                        (missing37 = "binary_op")) ||
-                      (data.lhs === undefined && (missing37 = "lhs")) ||
-                      (data.rhs === undefined && (missing37 = "rhs")) ||
+                      (data.unary_op === undefined &&
+                        (missing37 = "unary_op")) ||
+                      (data.value === undefined && (missing37 = "value")) ||
                       (data.ty === undefined && (missing37 = "ty"))
                     ) {
                       validate83.errors = [
@@ -22374,162 +22370,126 @@ function validate83(
                       ];
                       return false;
                     } else {
-                      if (data.binary_op !== undefined) {
-                        const _errs378 = errors;
-                        if (typeof data.binary_op !== "string") {
+                      if (data.dst !== undefined) {
+                        let data144 = data.dst;
+                        const _errs374 = errors;
+                        if (
+                          !(
+                            typeof data144 == "number" &&
+                            !(data144 % 1) &&
+                            !isNaN(data144) &&
+                            isFinite(data144)
+                          )
+                        ) {
                           validate83.errors = [
                             {
-                              instancePath: instancePath + "/binary_op",
-                              schemaPath:
-                                "#/oneOf/37/properties/binary_op/type",
+                              instancePath: instancePath + "/dst",
+                              schemaPath: "#/oneOf/37/properties/dst/type",
                               keyword: "type",
-                              params: { type: "string" },
-                              message: "must be string",
+                              params: { type: "integer" },
+                              message: "must be integer",
                             },
                           ];
                           return false;
                         }
-                        var valid87 = _errs378 === errors;
-                      } else {
-                        var valid87 = true;
-                      }
-                      if (valid87) {
-                        if (data.dst !== undefined) {
-                          let data147 = data.dst;
-                          const _errs380 = errors;
-                          if (
-                            !(
-                              typeof data147 == "number" &&
-                              !(data147 % 1) &&
-                              !isNaN(data147) &&
-                              isFinite(data147)
-                            )
-                          ) {
-                            validate83.errors = [
-                              {
-                                instancePath: instancePath + "/dst",
-                                schemaPath: "#/oneOf/37/properties/dst/type",
-                                keyword: "type",
-                                params: { type: "integer" },
-                                message: "must be integer",
-                              },
-                            ];
-                            return false;
-                          }
-                          if (errors === _errs380) {
-                            if (
-                              typeof data147 == "number" &&
-                              isFinite(data147)
-                            ) {
-                              if (data147 > 4294967295 || isNaN(data147)) {
+                        if (errors === _errs374) {
+                          if (typeof data144 == "number" && isFinite(data144)) {
+                            if (data144 > 4294967295 || isNaN(data144)) {
+                              validate83.errors = [
+                                {
+                                  instancePath: instancePath + "/dst",
+                                  schemaPath:
+                                    "#/oneOf/37/properties/dst/maximum",
+                                  keyword: "maximum",
+                                  params: {
+                                    comparison: "<=",
+                                    limit: 4294967295,
+                                  },
+                                  message: "must be <= 4294967295",
+                                },
+                              ];
+                              return false;
+                            } else {
+                              if (data144 < 0 || isNaN(data144)) {
                                 validate83.errors = [
                                   {
                                     instancePath: instancePath + "/dst",
                                     schemaPath:
-                                      "#/oneOf/37/properties/dst/maximum",
-                                    keyword: "maximum",
-                                    params: {
-                                      comparison: "<=",
-                                      limit: 4294967295,
-                                    },
-                                    message: "must be <= 4294967295",
+                                      "#/oneOf/37/properties/dst/minimum",
+                                    keyword: "minimum",
+                                    params: { comparison: ">=", limit: 0 },
+                                    message: "must be >= 0",
                                   },
                                 ];
                                 return false;
-                              } else {
-                                if (data147 < 0 || isNaN(data147)) {
-                                  validate83.errors = [
-                                    {
-                                      instancePath: instancePath + "/dst",
-                                      schemaPath:
-                                        "#/oneOf/37/properties/dst/minimum",
-                                      keyword: "minimum",
-                                      params: { comparison: ">=", limit: 0 },
-                                      message: "must be >= 0",
-                                    },
-                                  ];
-                                  return false;
-                                }
                               }
                             }
                           }
-                          var valid87 = _errs380 === errors;
+                        }
+                        var valid87 = _errs374 === errors;
+                      } else {
+                        var valid87 = true;
+                      }
+                      if (valid87) {
+                        if (data.op !== undefined) {
+                          let data145 = data.op;
+                          const _errs376 = errors;
+                          if (typeof data145 !== "string") {
+                            validate83.errors = [
+                              {
+                                instancePath: instancePath + "/op",
+                                schemaPath: "#/oneOf/37/properties/op/type",
+                                keyword: "type",
+                                params: { type: "string" },
+                                message: "must be string",
+                              },
+                            ];
+                            return false;
+                          }
+                          if ("unary" !== data145) {
+                            validate83.errors = [
+                              {
+                                instancePath: instancePath + "/op",
+                                schemaPath: "#/oneOf/37/properties/op/const",
+                                keyword: "const",
+                                params: { allowedValue: "unary" },
+                                message: "must be equal to constant",
+                              },
+                            ];
+                            return false;
+                          }
+                          var valid87 = _errs376 === errors;
                         } else {
                           var valid87 = true;
                         }
                         if (valid87) {
-                          if (data.lhs !== undefined) {
-                            let data148 = data.lhs;
-                            const _errs382 = errors;
-                            if (
-                              !(
-                                typeof data148 == "number" &&
-                                !(data148 % 1) &&
-                                !isNaN(data148) &&
-                                isFinite(data148)
-                              )
-                            ) {
+                          if (data.ty !== undefined) {
+                            const _errs378 = errors;
+                            if (typeof data.ty !== "string") {
                               validate83.errors = [
                                 {
-                                  instancePath: instancePath + "/lhs",
-                                  schemaPath: "#/oneOf/37/properties/lhs/type",
+                                  instancePath: instancePath + "/ty",
+                                  schemaPath: "#/oneOf/37/properties/ty/type",
                                   keyword: "type",
-                                  params: { type: "integer" },
-                                  message: "must be integer",
+                                  params: { type: "string" },
+                                  message: "must be string",
                                 },
                               ];
                               return false;
                             }
-                            if (errors === _errs382) {
-                              if (
-                                typeof data148 == "number" &&
-                                isFinite(data148)
-                              ) {
-                                if (data148 > 4294967295 || isNaN(data148)) {
-                                  validate83.errors = [
-                                    {
-                                      instancePath: instancePath + "/lhs",
-                                      schemaPath:
-                                        "#/oneOf/37/properties/lhs/maximum",
-                                      keyword: "maximum",
-                                      params: {
-                                        comparison: "<=",
-                                        limit: 4294967295,
-                                      },
-                                      message: "must be <= 4294967295",
-                                    },
-                                  ];
-                                  return false;
-                                } else {
-                                  if (data148 < 0 || isNaN(data148)) {
-                                    validate83.errors = [
-                                      {
-                                        instancePath: instancePath + "/lhs",
-                                        schemaPath:
-                                          "#/oneOf/37/properties/lhs/minimum",
-                                        keyword: "minimum",
-                                        params: { comparison: ">=", limit: 0 },
-                                        message: "must be >= 0",
-                                      },
-                                    ];
-                                    return false;
-                                  }
-                                }
-                              }
-                            }
-                            var valid87 = _errs382 === errors;
+                            var valid87 = _errs378 === errors;
                           } else {
                             var valid87 = true;
                           }
                           if (valid87) {
-                            if (data.op !== undefined) {
-                              let data149 = data.op;
-                              const _errs384 = errors;
-                              if (typeof data149 !== "string") {
+                            if (data.unary_op !== undefined) {
+                              const _errs380 = errors;
+                              if (typeof data.unary_op !== "string") {
                                 validate83.errors = [
                                   {
-                                    instancePath: instancePath + "/op",
-                                    schemaPath: "#/oneOf/37/properties/op/type",
+                                    instancePath: instancePath + "/unary_op",
+                                    schemaPath:
+                                      "#/oneOf/37/properties/unary_op/type",
                                     keyword: "type",
                                     params: { type: "string" },
                                     message: "must be string",
@@ -22537,40 +22497,27 @@ function validate83(
                                 ];
                                 return false;
                               }
-                              if ("binary" !== data149) {
-                                validate83.errors = [
-                                  {
-                                    instancePath: instancePath + "/op",
-                                    schemaPath:
-                                      "#/oneOf/37/properties/op/const",
-                                    keyword: "const",
-                                    params: { allowedValue: "binary" },
-                                    message: "must be equal to constant",
-                                  },
-                                ];
-                                return false;
-                              }
-                              var valid87 = _errs384 === errors;
+                              var valid87 = _errs380 === errors;
                             } else {
                               var valid87 = true;
                             }
                             if (valid87) {
-                              if (data.rhs !== undefined) {
-                                let data150 = data.rhs;
-                                const _errs386 = errors;
+                              if (data.value !== undefined) {
+                                let data148 = data.value;
+                                const _errs382 = errors;
                                 if (
                                   !(
-                                    typeof data150 == "number" &&
-                                    !(data150 % 1) &&
-                                    !isNaN(data150) &&
-                                    isFinite(data150)
+                                    typeof data148 == "number" &&
+                                    !(data148 % 1) &&
+                                    !isNaN(data148) &&
+                                    isFinite(data148)
                                   )
                                 ) {
                                   validate83.errors = [
                                     {
-                                      instancePath: instancePath + "/rhs",
+                                      instancePath: instancePath + "/value",
                                       schemaPath:
-                                        "#/oneOf/37/properties/rhs/type",
+                                        "#/oneOf/37/properties/value/type",
                                       keyword: "type",
                                       params: { type: "integer" },
                                       message: "must be integer",
@@ -22578,20 +22525,20 @@ function validate83(
                                   ];
                                   return false;
                                 }
-                                if (errors === _errs386) {
+                                if (errors === _errs382) {
                                   if (
-                                    typeof data150 == "number" &&
-                                    isFinite(data150)
+                                    typeof data148 == "number" &&
+                                    isFinite(data148)
                                   ) {
                                     if (
-                                      data150 > 4294967295 ||
-                                      isNaN(data150)
+                                      data148 > 4294967295 ||
+                                      isNaN(data148)
                                     ) {
                                       validate83.errors = [
                                         {
-                                          instancePath: instancePath + "/rhs",
+                                          instancePath: instancePath + "/value",
                                           schemaPath:
-                                            "#/oneOf/37/properties/rhs/maximum",
+                                            "#/oneOf/37/properties/value/maximum",
                                           keyword: "maximum",
                                           params: {
                                             comparison: "<=",
@@ -22602,12 +22549,13 @@ function validate83(
                                       ];
                                       return false;
                                     } else {
-                                      if (data150 < 0 || isNaN(data150)) {
+                                      if (data148 < 0 || isNaN(data148)) {
                                         validate83.errors = [
                                           {
-                                            instancePath: instancePath + "/rhs",
+                                            instancePath:
+                                              instancePath + "/value",
                                             schemaPath:
-                                              "#/oneOf/37/properties/rhs/minimum",
+                                              "#/oneOf/37/properties/value/minimum",
                                             keyword: "minimum",
                                             params: {
                                               comparison: ">=",
@@ -22621,30 +22569,9 @@ function validate83(
                                     }
                                   }
                                 }
-                                var valid87 = _errs386 === errors;
+                                var valid87 = _errs382 === errors;
                               } else {
                                 var valid87 = true;
-                              }
-                              if (valid87) {
-                                if (data.ty !== undefined) {
-                                  const _errs388 = errors;
-                                  if (typeof data.ty !== "string") {
-                                    validate83.errors = [
-                                      {
-                                        instancePath: instancePath + "/ty",
-                                        schemaPath:
-                                          "#/oneOf/37/properties/ty/type",
-                                        keyword: "type",
-                                        params: { type: "string" },
-                                        message: "must be string",
-                                      },
-                                    ];
-                                    return false;
-                                  }
-                                  var valid87 = _errs388 === errors;
-                                } else {
-                                  var valid87 = true;
-                                }
                               }
                             }
                           }
@@ -22666,24 +22593,25 @@ function validate83(
                 }
                 if (props1 !== true) {
                   props1 = props1 || {};
-                  props1.binary_op = true;
                   props1.dst = true;
-                  props1.lhs = true;
                   props1.op = true;
-                  props1.rhs = true;
                   props1.ty = true;
+                  props1.unary_op = true;
+                  props1.value = true;
                 }
-              } else if (tag0 === "cast") {
-                const _errs390 = errors;
-                if (errors === _errs390) {
+              } else if (tag0 === "binary") {
+                const _errs384 = errors;
+                if (errors === _errs384) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing38;
                     if (
                       (data.op === undefined && (missing38 = "op")) ||
                       (data.dst === undefined && (missing38 = "dst")) ||
-                      (data.value === undefined && (missing38 = "value")) ||
-                      (data.from === undefined && (missing38 = "from")) ||
-                      (data.to === undefined && (missing38 = "to"))
+                      (data.binary_op === undefined &&
+                        (missing38 = "binary_op")) ||
+                      (data.lhs === undefined && (missing38 = "lhs")) ||
+                      (data.rhs === undefined && (missing38 = "rhs")) ||
+                      (data.ty === undefined && (missing38 = "ty"))
                     ) {
                       validate83.errors = [
                         {
@@ -22697,125 +22625,162 @@ function validate83(
                       ];
                       return false;
                     } else {
-                      if (data.dst !== undefined) {
-                        let data152 = data.dst;
-                        const _errs392 = errors;
-                        if (
-                          !(
-                            typeof data152 == "number" &&
-                            !(data152 % 1) &&
-                            !isNaN(data152) &&
-                            isFinite(data152)
-                          )
-                        ) {
+                      if (data.binary_op !== undefined) {
+                        const _errs386 = errors;
+                        if (typeof data.binary_op !== "string") {
                           validate83.errors = [
                             {
-                              instancePath: instancePath + "/dst",
-                              schemaPath: "#/oneOf/38/properties/dst/type",
+                              instancePath: instancePath + "/binary_op",
+                              schemaPath:
+                                "#/oneOf/38/properties/binary_op/type",
                               keyword: "type",
-                              params: { type: "integer" },
-                              message: "must be integer",
+                              params: { type: "string" },
+                              message: "must be string",
                             },
                           ];
                           return false;
                         }
-                        if (errors === _errs392) {
-                          if (typeof data152 == "number" && isFinite(data152)) {
-                            if (data152 > 4294967295 || isNaN(data152)) {
-                              validate83.errors = [
-                                {
-                                  instancePath: instancePath + "/dst",
-                                  schemaPath:
-                                    "#/oneOf/38/properties/dst/maximum",
-                                  keyword: "maximum",
-                                  params: {
-                                    comparison: "<=",
-                                    limit: 4294967295,
-                                  },
-                                  message: "must be <= 4294967295",
-                                },
-                              ];
-                              return false;
-                            } else {
-                              if (data152 < 0 || isNaN(data152)) {
-                                validate83.errors = [
-                                  {
-                                    instancePath: instancePath + "/dst",
-                                    schemaPath:
-                                      "#/oneOf/38/properties/dst/minimum",
-                                    keyword: "minimum",
-                                    params: { comparison: ">=", limit: 0 },
-                                    message: "must be >= 0",
-                                  },
-                                ];
-                                return false;
-                              }
-                            }
-                          }
-                        }
-                        var valid89 = _errs392 === errors;
+                        var valid89 = _errs386 === errors;
                       } else {
                         var valid89 = true;
                       }
                       if (valid89) {
-                        if (data.from !== undefined) {
-                          const _errs394 = errors;
-                          if (typeof data.from !== "string") {
+                        if (data.dst !== undefined) {
+                          let data150 = data.dst;
+                          const _errs388 = errors;
+                          if (
+                            !(
+                              typeof data150 == "number" &&
+                              !(data150 % 1) &&
+                              !isNaN(data150) &&
+                              isFinite(data150)
+                            )
+                          ) {
                             validate83.errors = [
                               {
-                                instancePath: instancePath + "/from",
-                                schemaPath: "#/oneOf/38/properties/from/type",
+                                instancePath: instancePath + "/dst",
+                                schemaPath: "#/oneOf/38/properties/dst/type",
                                 keyword: "type",
-                                params: { type: "string" },
-                                message: "must be string",
+                                params: { type: "integer" },
+                                message: "must be integer",
                               },
                             ];
                             return false;
                           }
-                          var valid89 = _errs394 === errors;
+                          if (errors === _errs388) {
+                            if (
+                              typeof data150 == "number" &&
+                              isFinite(data150)
+                            ) {
+                              if (data150 > 4294967295 || isNaN(data150)) {
+                                validate83.errors = [
+                                  {
+                                    instancePath: instancePath + "/dst",
+                                    schemaPath:
+                                      "#/oneOf/38/properties/dst/maximum",
+                                    keyword: "maximum",
+                                    params: {
+                                      comparison: "<=",
+                                      limit: 4294967295,
+                                    },
+                                    message: "must be <= 4294967295",
+                                  },
+                                ];
+                                return false;
+                              } else {
+                                if (data150 < 0 || isNaN(data150)) {
+                                  validate83.errors = [
+                                    {
+                                      instancePath: instancePath + "/dst",
+                                      schemaPath:
+                                        "#/oneOf/38/properties/dst/minimum",
+                                      keyword: "minimum",
+                                      params: { comparison: ">=", limit: 0 },
+                                      message: "must be >= 0",
+                                    },
+                                  ];
+                                  return false;
+                                }
+                              }
+                            }
+                          }
+                          var valid89 = _errs388 === errors;
                         } else {
                           var valid89 = true;
                         }
                         if (valid89) {
-                          if (data.op !== undefined) {
-                            let data154 = data.op;
-                            const _errs396 = errors;
-                            if (typeof data154 !== "string") {
+                          if (data.lhs !== undefined) {
+                            let data151 = data.lhs;
+                            const _errs390 = errors;
+                            if (
+                              !(
+                                typeof data151 == "number" &&
+                                !(data151 % 1) &&
+                                !isNaN(data151) &&
+                                isFinite(data151)
+                              )
+                            ) {
                               validate83.errors = [
                                 {
-                                  instancePath: instancePath + "/op",
-                                  schemaPath: "#/oneOf/38/properties/op/type",
+                                  instancePath: instancePath + "/lhs",
+                                  schemaPath: "#/oneOf/38/properties/lhs/type",
                                   keyword: "type",
-                                  params: { type: "string" },
-                                  message: "must be string",
+                                  params: { type: "integer" },
+                                  message: "must be integer",
                                 },
                               ];
                               return false;
                             }
-                            if ("cast" !== data154) {
-                              validate83.errors = [
-                                {
-                                  instancePath: instancePath + "/op",
-                                  schemaPath: "#/oneOf/38/properties/op/const",
-                                  keyword: "const",
-                                  params: { allowedValue: "cast" },
-                                  message: "must be equal to constant",
-                                },
-                              ];
-                              return false;
+                            if (errors === _errs390) {
+                              if (
+                                typeof data151 == "number" &&
+                                isFinite(data151)
+                              ) {
+                                if (data151 > 4294967295 || isNaN(data151)) {
+                                  validate83.errors = [
+                                    {
+                                      instancePath: instancePath + "/lhs",
+                                      schemaPath:
+                                        "#/oneOf/38/properties/lhs/maximum",
+                                      keyword: "maximum",
+                                      params: {
+                                        comparison: "<=",
+                                        limit: 4294967295,
+                                      },
+                                      message: "must be <= 4294967295",
+                                    },
+                                  ];
+                                  return false;
+                                } else {
+                                  if (data151 < 0 || isNaN(data151)) {
+                                    validate83.errors = [
+                                      {
+                                        instancePath: instancePath + "/lhs",
+                                        schemaPath:
+                                          "#/oneOf/38/properties/lhs/minimum",
+                                        keyword: "minimum",
+                                        params: { comparison: ">=", limit: 0 },
+                                        message: "must be >= 0",
+                                      },
+                                    ];
+                                    return false;
+                                  }
+                                }
+                              }
                             }
-                            var valid89 = _errs396 === errors;
+                            var valid89 = _errs390 === errors;
                           } else {
                             var valid89 = true;
                           }
                           if (valid89) {
-                            if (data.to !== undefined) {
-                              const _errs398 = errors;
-                              if (typeof data.to !== "string") {
+                            if (data.op !== undefined) {
+                              let data152 = data.op;
+                              const _errs392 = errors;
+                              if (typeof data152 !== "string") {
                                 validate83.errors = [
                                   {
-                                    instancePath: instancePath + "/to",
-                                    schemaPath: "#/oneOf/38/properties/to/type",
+                                    instancePath: instancePath + "/op",
+                                    schemaPath: "#/oneOf/38/properties/op/type",
                                     keyword: "type",
                                     params: { type: "string" },
                                     message: "must be string",
@@ -22823,27 +22788,40 @@ function validate83(
                                 ];
                                 return false;
                               }
-                              var valid89 = _errs398 === errors;
+                              if ("binary" !== data152) {
+                                validate83.errors = [
+                                  {
+                                    instancePath: instancePath + "/op",
+                                    schemaPath:
+                                      "#/oneOf/38/properties/op/const",
+                                    keyword: "const",
+                                    params: { allowedValue: "binary" },
+                                    message: "must be equal to constant",
+                                  },
+                                ];
+                                return false;
+                              }
+                              var valid89 = _errs392 === errors;
                             } else {
                               var valid89 = true;
                             }
                             if (valid89) {
-                              if (data.value !== undefined) {
-                                let data156 = data.value;
-                                const _errs400 = errors;
+                              if (data.rhs !== undefined) {
+                                let data153 = data.rhs;
+                                const _errs394 = errors;
                                 if (
                                   !(
-                                    typeof data156 == "number" &&
-                                    !(data156 % 1) &&
-                                    !isNaN(data156) &&
-                                    isFinite(data156)
+                                    typeof data153 == "number" &&
+                                    !(data153 % 1) &&
+                                    !isNaN(data153) &&
+                                    isFinite(data153)
                                   )
                                 ) {
                                   validate83.errors = [
                                     {
-                                      instancePath: instancePath + "/value",
+                                      instancePath: instancePath + "/rhs",
                                       schemaPath:
-                                        "#/oneOf/38/properties/value/type",
+                                        "#/oneOf/38/properties/rhs/type",
                                       keyword: "type",
                                       params: { type: "integer" },
                                       message: "must be integer",
@@ -22851,20 +22829,20 @@ function validate83(
                                   ];
                                   return false;
                                 }
-                                if (errors === _errs400) {
+                                if (errors === _errs394) {
                                   if (
-                                    typeof data156 == "number" &&
-                                    isFinite(data156)
+                                    typeof data153 == "number" &&
+                                    isFinite(data153)
                                   ) {
                                     if (
-                                      data156 > 4294967295 ||
-                                      isNaN(data156)
+                                      data153 > 4294967295 ||
+                                      isNaN(data153)
                                     ) {
                                       validate83.errors = [
                                         {
-                                          instancePath: instancePath + "/value",
+                                          instancePath: instancePath + "/rhs",
                                           schemaPath:
-                                            "#/oneOf/38/properties/value/maximum",
+                                            "#/oneOf/38/properties/rhs/maximum",
                                           keyword: "maximum",
                                           params: {
                                             comparison: "<=",
@@ -22875,13 +22853,12 @@ function validate83(
                                       ];
                                       return false;
                                     } else {
-                                      if (data156 < 0 || isNaN(data156)) {
+                                      if (data153 < 0 || isNaN(data153)) {
                                         validate83.errors = [
                                           {
-                                            instancePath:
-                                              instancePath + "/value",
+                                            instancePath: instancePath + "/rhs",
                                             schemaPath:
-                                              "#/oneOf/38/properties/value/minimum",
+                                              "#/oneOf/38/properties/rhs/minimum",
                                             keyword: "minimum",
                                             params: {
                                               comparison: ">=",
@@ -22895,9 +22872,30 @@ function validate83(
                                     }
                                   }
                                 }
-                                var valid89 = _errs400 === errors;
+                                var valid89 = _errs394 === errors;
                               } else {
                                 var valid89 = true;
+                              }
+                              if (valid89) {
+                                if (data.ty !== undefined) {
+                                  const _errs396 = errors;
+                                  if (typeof data.ty !== "string") {
+                                    validate83.errors = [
+                                      {
+                                        instancePath: instancePath + "/ty",
+                                        schemaPath:
+                                          "#/oneOf/38/properties/ty/type",
+                                        keyword: "type",
+                                        params: { type: "string" },
+                                        message: "must be string",
+                                      },
+                                    ];
+                                    return false;
+                                  }
+                                  var valid89 = _errs396 === errors;
+                                } else {
+                                  var valid89 = true;
+                                }
                               }
                             }
                           }
@@ -22919,22 +22917,24 @@ function validate83(
                 }
                 if (props1 !== true) {
                   props1 = props1 || {};
+                  props1.binary_op = true;
                   props1.dst = true;
-                  props1.from = true;
+                  props1.lhs = true;
                   props1.op = true;
-                  props1.to = true;
-                  props1.value = true;
+                  props1.rhs = true;
+                  props1.ty = true;
                 }
-              } else if (tag0 === "str.eq") {
-                const _errs402 = errors;
-                if (errors === _errs402) {
+              } else if (tag0 === "cast") {
+                const _errs398 = errors;
+                if (errors === _errs398) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing39;
                     if (
                       (data.op === undefined && (missing39 = "op")) ||
                       (data.dst === undefined && (missing39 = "dst")) ||
-                      (data.lhs === undefined && (missing39 = "lhs")) ||
-                      (data.rhs === undefined && (missing39 = "rhs"))
+                      (data.value === undefined && (missing39 = "value")) ||
+                      (data.from === undefined && (missing39 = "from")) ||
+                      (data.to === undefined && (missing39 = "to"))
                     ) {
                       validate83.errors = [
                         {
@@ -22949,14 +22949,14 @@ function validate83(
                       return false;
                     } else {
                       if (data.dst !== undefined) {
-                        let data157 = data.dst;
-                        const _errs404 = errors;
+                        let data155 = data.dst;
+                        const _errs400 = errors;
                         if (
                           !(
-                            typeof data157 == "number" &&
-                            !(data157 % 1) &&
-                            !isNaN(data157) &&
-                            isFinite(data157)
+                            typeof data155 == "number" &&
+                            !(data155 % 1) &&
+                            !isNaN(data155) &&
+                            isFinite(data155)
                           )
                         ) {
                           validate83.errors = [
@@ -22970,9 +22970,9 @@ function validate83(
                           ];
                           return false;
                         }
-                        if (errors === _errs404) {
-                          if (typeof data157 == "number" && isFinite(data157)) {
-                            if (data157 > 4294967295 || isNaN(data157)) {
+                        if (errors === _errs400) {
+                          if (typeof data155 == "number" && isFinite(data155)) {
+                            if (data155 > 4294967295 || isNaN(data155)) {
                               validate83.errors = [
                                 {
                                   instancePath: instancePath + "/dst",
@@ -22988,7 +22988,7 @@ function validate83(
                               ];
                               return false;
                             } else {
-                              if (data157 < 0 || isNaN(data157)) {
+                              if (data155 < 0 || isNaN(data155)) {
                                 validate83.errors = [
                                   {
                                     instancePath: instancePath + "/dst",
@@ -23004,79 +23004,34 @@ function validate83(
                             }
                           }
                         }
-                        var valid91 = _errs404 === errors;
+                        var valid91 = _errs400 === errors;
                       } else {
                         var valid91 = true;
                       }
                       if (valid91) {
-                        if (data.lhs !== undefined) {
-                          let data158 = data.lhs;
-                          const _errs406 = errors;
-                          if (
-                            !(
-                              typeof data158 == "number" &&
-                              !(data158 % 1) &&
-                              !isNaN(data158) &&
-                              isFinite(data158)
-                            )
-                          ) {
+                        if (data.from !== undefined) {
+                          const _errs402 = errors;
+                          if (typeof data.from !== "string") {
                             validate83.errors = [
                               {
-                                instancePath: instancePath + "/lhs",
-                                schemaPath: "#/oneOf/39/properties/lhs/type",
+                                instancePath: instancePath + "/from",
+                                schemaPath: "#/oneOf/39/properties/from/type",
                                 keyword: "type",
-                                params: { type: "integer" },
-                                message: "must be integer",
+                                params: { type: "string" },
+                                message: "must be string",
                               },
                             ];
                             return false;
                           }
-                          if (errors === _errs406) {
-                            if (
-                              typeof data158 == "number" &&
-                              isFinite(data158)
-                            ) {
-                              if (data158 > 4294967295 || isNaN(data158)) {
-                                validate83.errors = [
-                                  {
-                                    instancePath: instancePath + "/lhs",
-                                    schemaPath:
-                                      "#/oneOf/39/properties/lhs/maximum",
-                                    keyword: "maximum",
-                                    params: {
-                                      comparison: "<=",
-                                      limit: 4294967295,
-                                    },
-                                    message: "must be <= 4294967295",
-                                  },
-                                ];
-                                return false;
-                              } else {
-                                if (data158 < 0 || isNaN(data158)) {
-                                  validate83.errors = [
-                                    {
-                                      instancePath: instancePath + "/lhs",
-                                      schemaPath:
-                                        "#/oneOf/39/properties/lhs/minimum",
-                                      keyword: "minimum",
-                                      params: { comparison: ">=", limit: 0 },
-                                      message: "must be >= 0",
-                                    },
-                                  ];
-                                  return false;
-                                }
-                              }
-                            }
-                          }
-                          var valid91 = _errs406 === errors;
+                          var valid91 = _errs402 === errors;
                         } else {
                           var valid91 = true;
                         }
                         if (valid91) {
                           if (data.op !== undefined) {
-                            let data159 = data.op;
-                            const _errs408 = errors;
-                            if (typeof data159 !== "string") {
+                            let data157 = data.op;
+                            const _errs404 = errors;
+                            if (typeof data157 !== "string") {
                               validate83.errors = [
                                 {
                                   instancePath: instancePath + "/op",
@@ -23088,89 +23043,113 @@ function validate83(
                               ];
                               return false;
                             }
-                            if ("str.eq" !== data159) {
+                            if ("cast" !== data157) {
                               validate83.errors = [
                                 {
                                   instancePath: instancePath + "/op",
                                   schemaPath: "#/oneOf/39/properties/op/const",
                                   keyword: "const",
-                                  params: { allowedValue: "str.eq" },
+                                  params: { allowedValue: "cast" },
                                   message: "must be equal to constant",
                                 },
                               ];
                               return false;
                             }
-                            var valid91 = _errs408 === errors;
+                            var valid91 = _errs404 === errors;
                           } else {
                             var valid91 = true;
                           }
                           if (valid91) {
-                            if (data.rhs !== undefined) {
-                              let data160 = data.rhs;
-                              const _errs410 = errors;
-                              if (
-                                !(
-                                  typeof data160 == "number" &&
-                                  !(data160 % 1) &&
-                                  !isNaN(data160) &&
-                                  isFinite(data160)
-                                )
-                              ) {
+                            if (data.to !== undefined) {
+                              const _errs406 = errors;
+                              if (typeof data.to !== "string") {
                                 validate83.errors = [
                                   {
-                                    instancePath: instancePath + "/rhs",
-                                    schemaPath:
-                                      "#/oneOf/39/properties/rhs/type",
+                                    instancePath: instancePath + "/to",
+                                    schemaPath: "#/oneOf/39/properties/to/type",
                                     keyword: "type",
-                                    params: { type: "integer" },
-                                    message: "must be integer",
+                                    params: { type: "string" },
+                                    message: "must be string",
                                   },
                                 ];
                                 return false;
                               }
-                              if (errors === _errs410) {
+                              var valid91 = _errs406 === errors;
+                            } else {
+                              var valid91 = true;
+                            }
+                            if (valid91) {
+                              if (data.value !== undefined) {
+                                let data159 = data.value;
+                                const _errs408 = errors;
                                 if (
-                                  typeof data160 == "number" &&
-                                  isFinite(data160)
+                                  !(
+                                    typeof data159 == "number" &&
+                                    !(data159 % 1) &&
+                                    !isNaN(data159) &&
+                                    isFinite(data159)
+                                  )
                                 ) {
-                                  if (data160 > 4294967295 || isNaN(data160)) {
-                                    validate83.errors = [
-                                      {
-                                        instancePath: instancePath + "/rhs",
-                                        schemaPath:
-                                          "#/oneOf/39/properties/rhs/maximum",
-                                        keyword: "maximum",
-                                        params: {
-                                          comparison: "<=",
-                                          limit: 4294967295,
-                                        },
-                                        message: "must be <= 4294967295",
-                                      },
-                                    ];
-                                    return false;
-                                  } else {
-                                    if (data160 < 0 || isNaN(data160)) {
+                                  validate83.errors = [
+                                    {
+                                      instancePath: instancePath + "/value",
+                                      schemaPath:
+                                        "#/oneOf/39/properties/value/type",
+                                      keyword: "type",
+                                      params: { type: "integer" },
+                                      message: "must be integer",
+                                    },
+                                  ];
+                                  return false;
+                                }
+                                if (errors === _errs408) {
+                                  if (
+                                    typeof data159 == "number" &&
+                                    isFinite(data159)
+                                  ) {
+                                    if (
+                                      data159 > 4294967295 ||
+                                      isNaN(data159)
+                                    ) {
                                       validate83.errors = [
                                         {
-                                          instancePath: instancePath + "/rhs",
+                                          instancePath: instancePath + "/value",
                                           schemaPath:
-                                            "#/oneOf/39/properties/rhs/minimum",
-                                          keyword: "minimum",
+                                            "#/oneOf/39/properties/value/maximum",
+                                          keyword: "maximum",
                                           params: {
-                                            comparison: ">=",
-                                            limit: 0,
+                                            comparison: "<=",
+                                            limit: 4294967295,
                                           },
-                                          message: "must be >= 0",
+                                          message: "must be <= 4294967295",
                                         },
                                       ];
                                       return false;
+                                    } else {
+                                      if (data159 < 0 || isNaN(data159)) {
+                                        validate83.errors = [
+                                          {
+                                            instancePath:
+                                              instancePath + "/value",
+                                            schemaPath:
+                                              "#/oneOf/39/properties/value/minimum",
+                                            keyword: "minimum",
+                                            params: {
+                                              comparison: ">=",
+                                              limit: 0,
+                                            },
+                                            message: "must be >= 0",
+                                          },
+                                        ];
+                                        return false;
+                                      }
                                     }
                                   }
                                 }
+                                var valid91 = _errs408 === errors;
+                              } else {
+                                var valid91 = true;
                               }
-                              var valid91 = _errs410 === errors;
-                            } else {
-                              var valid91 = true;
                             }
                           }
                         }
@@ -23192,13 +23171,14 @@ function validate83(
                 if (props1 !== true) {
                   props1 = props1 || {};
                   props1.dst = true;
-                  props1.lhs = true;
+                  props1.from = true;
                   props1.op = true;
-                  props1.rhs = true;
+                  props1.to = true;
+                  props1.value = true;
                 }
-              } else if (tag0 === "bytes.eq") {
-                const _errs412 = errors;
-                if (errors === _errs412) {
+              } else if (tag0 === "str.eq") {
+                const _errs410 = errors;
+                if (errors === _errs410) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing40;
                     if (
@@ -23220,14 +23200,14 @@ function validate83(
                       return false;
                     } else {
                       if (data.dst !== undefined) {
-                        let data161 = data.dst;
-                        const _errs414 = errors;
+                        let data160 = data.dst;
+                        const _errs412 = errors;
                         if (
                           !(
-                            typeof data161 == "number" &&
-                            !(data161 % 1) &&
-                            !isNaN(data161) &&
-                            isFinite(data161)
+                            typeof data160 == "number" &&
+                            !(data160 % 1) &&
+                            !isNaN(data160) &&
+                            isFinite(data160)
                           )
                         ) {
                           validate83.errors = [
@@ -23241,9 +23221,9 @@ function validate83(
                           ];
                           return false;
                         }
-                        if (errors === _errs414) {
-                          if (typeof data161 == "number" && isFinite(data161)) {
-                            if (data161 > 4294967295 || isNaN(data161)) {
+                        if (errors === _errs412) {
+                          if (typeof data160 == "number" && isFinite(data160)) {
+                            if (data160 > 4294967295 || isNaN(data160)) {
                               validate83.errors = [
                                 {
                                   instancePath: instancePath + "/dst",
@@ -23259,7 +23239,7 @@ function validate83(
                               ];
                               return false;
                             } else {
-                              if (data161 < 0 || isNaN(data161)) {
+                              if (data160 < 0 || isNaN(data160)) {
                                 validate83.errors = [
                                   {
                                     instancePath: instancePath + "/dst",
@@ -23275,20 +23255,20 @@ function validate83(
                             }
                           }
                         }
-                        var valid93 = _errs414 === errors;
+                        var valid93 = _errs412 === errors;
                       } else {
                         var valid93 = true;
                       }
                       if (valid93) {
                         if (data.lhs !== undefined) {
-                          let data162 = data.lhs;
-                          const _errs416 = errors;
+                          let data161 = data.lhs;
+                          const _errs414 = errors;
                           if (
                             !(
-                              typeof data162 == "number" &&
-                              !(data162 % 1) &&
-                              !isNaN(data162) &&
-                              isFinite(data162)
+                              typeof data161 == "number" &&
+                              !(data161 % 1) &&
+                              !isNaN(data161) &&
+                              isFinite(data161)
                             )
                           ) {
                             validate83.errors = [
@@ -23302,12 +23282,12 @@ function validate83(
                             ];
                             return false;
                           }
-                          if (errors === _errs416) {
+                          if (errors === _errs414) {
                             if (
-                              typeof data162 == "number" &&
-                              isFinite(data162)
+                              typeof data161 == "number" &&
+                              isFinite(data161)
                             ) {
-                              if (data162 > 4294967295 || isNaN(data162)) {
+                              if (data161 > 4294967295 || isNaN(data161)) {
                                 validate83.errors = [
                                   {
                                     instancePath: instancePath + "/lhs",
@@ -23323,7 +23303,7 @@ function validate83(
                                 ];
                                 return false;
                               } else {
-                                if (data162 < 0 || isNaN(data162)) {
+                                if (data161 < 0 || isNaN(data161)) {
                                   validate83.errors = [
                                     {
                                       instancePath: instancePath + "/lhs",
@@ -23339,15 +23319,15 @@ function validate83(
                               }
                             }
                           }
-                          var valid93 = _errs416 === errors;
+                          var valid93 = _errs414 === errors;
                         } else {
                           var valid93 = true;
                         }
                         if (valid93) {
                           if (data.op !== undefined) {
-                            let data163 = data.op;
-                            const _errs418 = errors;
-                            if (typeof data163 !== "string") {
+                            let data162 = data.op;
+                            const _errs416 = errors;
+                            if (typeof data162 !== "string") {
                               validate83.errors = [
                                 {
                                   instancePath: instancePath + "/op",
@@ -23359,32 +23339,32 @@ function validate83(
                               ];
                               return false;
                             }
-                            if ("bytes.eq" !== data163) {
+                            if ("str.eq" !== data162) {
                               validate83.errors = [
                                 {
                                   instancePath: instancePath + "/op",
                                   schemaPath: "#/oneOf/40/properties/op/const",
                                   keyword: "const",
-                                  params: { allowedValue: "bytes.eq" },
+                                  params: { allowedValue: "str.eq" },
                                   message: "must be equal to constant",
                                 },
                               ];
                               return false;
                             }
-                            var valid93 = _errs418 === errors;
+                            var valid93 = _errs416 === errors;
                           } else {
                             var valid93 = true;
                           }
                           if (valid93) {
                             if (data.rhs !== undefined) {
-                              let data164 = data.rhs;
-                              const _errs420 = errors;
+                              let data163 = data.rhs;
+                              const _errs418 = errors;
                               if (
                                 !(
-                                  typeof data164 == "number" &&
-                                  !(data164 % 1) &&
-                                  !isNaN(data164) &&
-                                  isFinite(data164)
+                                  typeof data163 == "number" &&
+                                  !(data163 % 1) &&
+                                  !isNaN(data163) &&
+                                  isFinite(data163)
                                 )
                               ) {
                                 validate83.errors = [
@@ -23399,12 +23379,12 @@ function validate83(
                                 ];
                                 return false;
                               }
-                              if (errors === _errs420) {
+                              if (errors === _errs418) {
                                 if (
-                                  typeof data164 == "number" &&
-                                  isFinite(data164)
+                                  typeof data163 == "number" &&
+                                  isFinite(data163)
                                 ) {
-                                  if (data164 > 4294967295 || isNaN(data164)) {
+                                  if (data163 > 4294967295 || isNaN(data163)) {
                                     validate83.errors = [
                                       {
                                         instancePath: instancePath + "/rhs",
@@ -23420,7 +23400,7 @@ function validate83(
                                     ];
                                     return false;
                                   } else {
-                                    if (data164 < 0 || isNaN(data164)) {
+                                    if (data163 < 0 || isNaN(data163)) {
                                       validate83.errors = [
                                         {
                                           instancePath: instancePath + "/rhs",
@@ -23439,7 +23419,7 @@ function validate83(
                                   }
                                 }
                               }
-                              var valid93 = _errs420 === errors;
+                              var valid93 = _errs418 === errors;
                             } else {
                               var valid93 = true;
                             }
@@ -23467,15 +23447,16 @@ function validate83(
                   props1.op = true;
                   props1.rhs = true;
                 }
-              } else if (tag0 === "function.make") {
-                const _errs422 = errors;
-                if (errors === _errs422) {
+              } else if (tag0 === "bytes.eq") {
+                const _errs420 = errors;
+                if (errors === _errs420) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing41;
                     if (
                       (data.op === undefined && (missing41 = "op")) ||
                       (data.dst === undefined && (missing41 = "dst")) ||
-                      (data.callable === undefined && (missing41 = "callable"))
+                      (data.lhs === undefined && (missing41 = "lhs")) ||
+                      (data.rhs === undefined && (missing41 = "rhs"))
                     ) {
                       validate83.errors = [
                         {
@@ -23489,21 +23470,21 @@ function validate83(
                       ];
                       return false;
                     } else {
-                      if (data.callable !== undefined) {
-                        let data165 = data.callable;
-                        const _errs424 = errors;
+                      if (data.dst !== undefined) {
+                        let data164 = data.dst;
+                        const _errs422 = errors;
                         if (
                           !(
-                            typeof data165 == "number" &&
-                            !(data165 % 1) &&
-                            !isNaN(data165) &&
-                            isFinite(data165)
+                            typeof data164 == "number" &&
+                            !(data164 % 1) &&
+                            !isNaN(data164) &&
+                            isFinite(data164)
                           )
                         ) {
                           validate83.errors = [
                             {
-                              instancePath: instancePath + "/callable",
-                              schemaPath: "#/oneOf/41/properties/callable/type",
+                              instancePath: instancePath + "/dst",
+                              schemaPath: "#/oneOf/41/properties/dst/type",
                               keyword: "type",
                               params: { type: "integer" },
                               message: "must be integer",
@@ -23511,14 +23492,14 @@ function validate83(
                           ];
                           return false;
                         }
-                        if (errors === _errs424) {
-                          if (typeof data165 == "number" && isFinite(data165)) {
-                            if (data165 > 4294967295 || isNaN(data165)) {
+                        if (errors === _errs422) {
+                          if (typeof data164 == "number" && isFinite(data164)) {
+                            if (data164 > 4294967295 || isNaN(data164)) {
                               validate83.errors = [
                                 {
-                                  instancePath: instancePath + "/callable",
+                                  instancePath: instancePath + "/dst",
                                   schemaPath:
-                                    "#/oneOf/41/properties/callable/maximum",
+                                    "#/oneOf/41/properties/dst/maximum",
                                   keyword: "maximum",
                                   params: {
                                     comparison: "<=",
@@ -23529,12 +23510,12 @@ function validate83(
                               ];
                               return false;
                             } else {
-                              if (data165 < 0 || isNaN(data165)) {
+                              if (data164 < 0 || isNaN(data164)) {
                                 validate83.errors = [
                                   {
-                                    instancePath: instancePath + "/callable",
+                                    instancePath: instancePath + "/dst",
                                     schemaPath:
-                                      "#/oneOf/41/properties/callable/minimum",
+                                      "#/oneOf/41/properties/dst/minimum",
                                     keyword: "minimum",
                                     params: { comparison: ">=", limit: 0 },
                                     message: "must be >= 0",
@@ -23545,26 +23526,26 @@ function validate83(
                             }
                           }
                         }
-                        var valid95 = _errs424 === errors;
+                        var valid95 = _errs422 === errors;
                       } else {
                         var valid95 = true;
                       }
                       if (valid95) {
-                        if (data.dst !== undefined) {
-                          let data166 = data.dst;
-                          const _errs426 = errors;
+                        if (data.lhs !== undefined) {
+                          let data165 = data.lhs;
+                          const _errs424 = errors;
                           if (
                             !(
-                              typeof data166 == "number" &&
-                              !(data166 % 1) &&
-                              !isNaN(data166) &&
-                              isFinite(data166)
+                              typeof data165 == "number" &&
+                              !(data165 % 1) &&
+                              !isNaN(data165) &&
+                              isFinite(data165)
                             )
                           ) {
                             validate83.errors = [
                               {
-                                instancePath: instancePath + "/dst",
-                                schemaPath: "#/oneOf/41/properties/dst/type",
+                                instancePath: instancePath + "/lhs",
+                                schemaPath: "#/oneOf/41/properties/lhs/type",
                                 keyword: "type",
                                 params: { type: "integer" },
                                 message: "must be integer",
@@ -23572,17 +23553,17 @@ function validate83(
                             ];
                             return false;
                           }
-                          if (errors === _errs426) {
+                          if (errors === _errs424) {
                             if (
-                              typeof data166 == "number" &&
-                              isFinite(data166)
+                              typeof data165 == "number" &&
+                              isFinite(data165)
                             ) {
-                              if (data166 > 4294967295 || isNaN(data166)) {
+                              if (data165 > 4294967295 || isNaN(data165)) {
                                 validate83.errors = [
                                   {
-                                    instancePath: instancePath + "/dst",
+                                    instancePath: instancePath + "/lhs",
                                     schemaPath:
-                                      "#/oneOf/41/properties/dst/maximum",
+                                      "#/oneOf/41/properties/lhs/maximum",
                                     keyword: "maximum",
                                     params: {
                                       comparison: "<=",
@@ -23593,12 +23574,12 @@ function validate83(
                                 ];
                                 return false;
                               } else {
-                                if (data166 < 0 || isNaN(data166)) {
+                                if (data165 < 0 || isNaN(data165)) {
                                   validate83.errors = [
                                     {
-                                      instancePath: instancePath + "/dst",
+                                      instancePath: instancePath + "/lhs",
                                       schemaPath:
-                                        "#/oneOf/41/properties/dst/minimum",
+                                        "#/oneOf/41/properties/lhs/minimum",
                                       keyword: "minimum",
                                       params: { comparison: ">=", limit: 0 },
                                       message: "must be >= 0",
@@ -23609,15 +23590,15 @@ function validate83(
                               }
                             }
                           }
-                          var valid95 = _errs426 === errors;
+                          var valid95 = _errs424 === errors;
                         } else {
                           var valid95 = true;
                         }
                         if (valid95) {
                           if (data.op !== undefined) {
-                            let data167 = data.op;
-                            const _errs428 = errors;
-                            if (typeof data167 !== "string") {
+                            let data166 = data.op;
+                            const _errs426 = errors;
+                            if (typeof data166 !== "string") {
                               validate83.errors = [
                                 {
                                   instancePath: instancePath + "/op",
@@ -23629,21 +23610,90 @@ function validate83(
                               ];
                               return false;
                             }
-                            if ("function.make" !== data167) {
+                            if ("bytes.eq" !== data166) {
                               validate83.errors = [
                                 {
                                   instancePath: instancePath + "/op",
                                   schemaPath: "#/oneOf/41/properties/op/const",
                                   keyword: "const",
-                                  params: { allowedValue: "function.make" },
+                                  params: { allowedValue: "bytes.eq" },
                                   message: "must be equal to constant",
                                 },
                               ];
                               return false;
                             }
-                            var valid95 = _errs428 === errors;
+                            var valid95 = _errs426 === errors;
                           } else {
                             var valid95 = true;
+                          }
+                          if (valid95) {
+                            if (data.rhs !== undefined) {
+                              let data167 = data.rhs;
+                              const _errs428 = errors;
+                              if (
+                                !(
+                                  typeof data167 == "number" &&
+                                  !(data167 % 1) &&
+                                  !isNaN(data167) &&
+                                  isFinite(data167)
+                                )
+                              ) {
+                                validate83.errors = [
+                                  {
+                                    instancePath: instancePath + "/rhs",
+                                    schemaPath:
+                                      "#/oneOf/41/properties/rhs/type",
+                                    keyword: "type",
+                                    params: { type: "integer" },
+                                    message: "must be integer",
+                                  },
+                                ];
+                                return false;
+                              }
+                              if (errors === _errs428) {
+                                if (
+                                  typeof data167 == "number" &&
+                                  isFinite(data167)
+                                ) {
+                                  if (data167 > 4294967295 || isNaN(data167)) {
+                                    validate83.errors = [
+                                      {
+                                        instancePath: instancePath + "/rhs",
+                                        schemaPath:
+                                          "#/oneOf/41/properties/rhs/maximum",
+                                        keyword: "maximum",
+                                        params: {
+                                          comparison: "<=",
+                                          limit: 4294967295,
+                                        },
+                                        message: "must be <= 4294967295",
+                                      },
+                                    ];
+                                    return false;
+                                  } else {
+                                    if (data167 < 0 || isNaN(data167)) {
+                                      validate83.errors = [
+                                        {
+                                          instancePath: instancePath + "/rhs",
+                                          schemaPath:
+                                            "#/oneOf/41/properties/rhs/minimum",
+                                          keyword: "minimum",
+                                          params: {
+                                            comparison: ">=",
+                                            limit: 0,
+                                          },
+                                          message: "must be >= 0",
+                                        },
+                                      ];
+                                      return false;
+                                    }
+                                  }
+                                }
+                              }
+                              var valid95 = _errs428 === errors;
+                            } else {
+                              var valid95 = true;
+                            }
                           }
                         }
                       }
@@ -23663,11 +23713,12 @@ function validate83(
                 }
                 if (props1 !== true) {
                   props1 = props1 || {};
-                  props1.callable = true;
                   props1.dst = true;
+                  props1.lhs = true;
                   props1.op = true;
+                  props1.rhs = true;
                 }
-              } else if (tag0 === "closure.make") {
+              } else if (tag0 === "function.make") {
                 const _errs430 = errors;
                 if (errors === _errs430) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
@@ -23675,8 +23726,7 @@ function validate83(
                     if (
                       (data.op === undefined && (missing42 = "op")) ||
                       (data.dst === undefined && (missing42 = "dst")) ||
-                      (data.closure === undefined && (missing42 = "closure")) ||
-                      (data.fields === undefined && (missing42 = "fields"))
+                      (data.callable === undefined && (missing42 = "callable"))
                     ) {
                       validate83.errors = [
                         {
@@ -23690,8 +23740,8 @@ function validate83(
                       ];
                       return false;
                     } else {
-                      if (data.closure !== undefined) {
-                        let data168 = data.closure;
+                      if (data.callable !== undefined) {
+                        let data168 = data.callable;
                         const _errs432 = errors;
                         if (
                           !(
@@ -23703,8 +23753,8 @@ function validate83(
                         ) {
                           validate83.errors = [
                             {
-                              instancePath: instancePath + "/closure",
-                              schemaPath: "#/oneOf/42/properties/closure/type",
+                              instancePath: instancePath + "/callable",
+                              schemaPath: "#/oneOf/42/properties/callable/type",
                               keyword: "type",
                               params: { type: "integer" },
                               message: "must be integer",
@@ -23717,9 +23767,9 @@ function validate83(
                             if (data168 > 4294967295 || isNaN(data168)) {
                               validate83.errors = [
                                 {
-                                  instancePath: instancePath + "/closure",
+                                  instancePath: instancePath + "/callable",
                                   schemaPath:
-                                    "#/oneOf/42/properties/closure/maximum",
+                                    "#/oneOf/42/properties/callable/maximum",
                                   keyword: "maximum",
                                   params: {
                                     comparison: "<=",
@@ -23733,9 +23783,9 @@ function validate83(
                               if (data168 < 0 || isNaN(data168)) {
                                 validate83.errors = [
                                   {
-                                    instancePath: instancePath + "/closure",
+                                    instancePath: instancePath + "/callable",
                                     schemaPath:
-                                      "#/oneOf/42/properties/closure/minimum",
+                                      "#/oneOf/42/properties/callable/minimum",
                                     keyword: "minimum",
                                     params: { comparison: ">=", limit: 0 },
                                     message: "must be >= 0",
@@ -23815,138 +23865,36 @@ function validate83(
                           var valid97 = true;
                         }
                         if (valid97) {
-                          if (data.fields !== undefined) {
-                            let data170 = data.fields;
+                          if (data.op !== undefined) {
+                            let data170 = data.op;
                             const _errs436 = errors;
-                            if (errors === _errs436) {
-                              if (Array.isArray(data170)) {
-                                var valid98 = true;
-                                const len7 = data170.length;
-                                for (let i7 = 0; i7 < len7; i7++) {
-                                  let data171 = data170[i7];
-                                  const _errs438 = errors;
-                                  if (
-                                    !(
-                                      typeof data171 == "number" &&
-                                      !(data171 % 1) &&
-                                      !isNaN(data171) &&
-                                      isFinite(data171)
-                                    )
-                                  ) {
-                                    validate83.errors = [
-                                      {
-                                        instancePath:
-                                          instancePath + "/fields/" + i7,
-                                        schemaPath:
-                                          "#/oneOf/42/properties/fields/items/type",
-                                        keyword: "type",
-                                        params: { type: "integer" },
-                                        message: "must be integer",
-                                      },
-                                    ];
-                                    return false;
-                                  }
-                                  if (errors === _errs438) {
-                                    if (
-                                      typeof data171 == "number" &&
-                                      isFinite(data171)
-                                    ) {
-                                      if (
-                                        data171 > 4294967295 ||
-                                        isNaN(data171)
-                                      ) {
-                                        validate83.errors = [
-                                          {
-                                            instancePath:
-                                              instancePath + "/fields/" + i7,
-                                            schemaPath:
-                                              "#/oneOf/42/properties/fields/items/maximum",
-                                            keyword: "maximum",
-                                            params: {
-                                              comparison: "<=",
-                                              limit: 4294967295,
-                                            },
-                                            message: "must be <= 4294967295",
-                                          },
-                                        ];
-                                        return false;
-                                      } else {
-                                        if (data171 < 0 || isNaN(data171)) {
-                                          validate83.errors = [
-                                            {
-                                              instancePath:
-                                                instancePath + "/fields/" + i7,
-                                              schemaPath:
-                                                "#/oneOf/42/properties/fields/items/minimum",
-                                              keyword: "minimum",
-                                              params: {
-                                                comparison: ">=",
-                                                limit: 0,
-                                              },
-                                              message: "must be >= 0",
-                                            },
-                                          ];
-                                          return false;
-                                        }
-                                      }
-                                    }
-                                  }
-                                  var valid98 = _errs438 === errors;
-                                  if (!valid98) {
-                                    break;
-                                  }
-                                }
-                              } else {
-                                validate83.errors = [
-                                  {
-                                    instancePath: instancePath + "/fields",
-                                    schemaPath:
-                                      "#/oneOf/42/properties/fields/type",
-                                    keyword: "type",
-                                    params: { type: "array" },
-                                    message: "must be array",
-                                  },
-                                ];
-                                return false;
-                              }
+                            if (typeof data170 !== "string") {
+                              validate83.errors = [
+                                {
+                                  instancePath: instancePath + "/op",
+                                  schemaPath: "#/oneOf/42/properties/op/type",
+                                  keyword: "type",
+                                  params: { type: "string" },
+                                  message: "must be string",
+                                },
+                              ];
+                              return false;
+                            }
+                            if ("function.make" !== data170) {
+                              validate83.errors = [
+                                {
+                                  instancePath: instancePath + "/op",
+                                  schemaPath: "#/oneOf/42/properties/op/const",
+                                  keyword: "const",
+                                  params: { allowedValue: "function.make" },
+                                  message: "must be equal to constant",
+                                },
+                              ];
+                              return false;
                             }
                             var valid97 = _errs436 === errors;
                           } else {
                             var valid97 = true;
-                          }
-                          if (valid97) {
-                            if (data.op !== undefined) {
-                              let data172 = data.op;
-                              const _errs440 = errors;
-                              if (typeof data172 !== "string") {
-                                validate83.errors = [
-                                  {
-                                    instancePath: instancePath + "/op",
-                                    schemaPath: "#/oneOf/42/properties/op/type",
-                                    keyword: "type",
-                                    params: { type: "string" },
-                                    message: "must be string",
-                                  },
-                                ];
-                                return false;
-                              }
-                              if ("closure.make" !== data172) {
-                                validate83.errors = [
-                                  {
-                                    instancePath: instancePath + "/op",
-                                    schemaPath:
-                                      "#/oneOf/42/properties/op/const",
-                                    keyword: "const",
-                                    params: { allowedValue: "closure.make" },
-                                    message: "must be equal to constant",
-                                  },
-                                ];
-                                return false;
-                              }
-                              var valid97 = _errs440 === errors;
-                            } else {
-                              var valid97 = true;
-                            }
                           }
                         }
                       }
@@ -23966,20 +23914,20 @@ function validate83(
                 }
                 if (props1 !== true) {
                   props1 = props1 || {};
-                  props1.closure = true;
+                  props1.callable = true;
                   props1.dst = true;
-                  props1.fields = true;
                   props1.op = true;
                 }
-              } else if (tag0 === "callable.coerce") {
-                const _errs442 = errors;
-                if (errors === _errs442) {
+              } else if (tag0 === "closure.make") {
+                const _errs438 = errors;
+                if (errors === _errs438) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing43;
                     if (
                       (data.op === undefined && (missing43 = "op")) ||
                       (data.dst === undefined && (missing43 = "dst")) ||
-                      (data.source === undefined && (missing43 = "source"))
+                      (data.closure === undefined && (missing43 = "closure")) ||
+                      (data.fields === undefined && (missing43 = "fields"))
                     ) {
                       validate83.errors = [
                         {
@@ -23993,21 +23941,21 @@ function validate83(
                       ];
                       return false;
                     } else {
-                      if (data.dst !== undefined) {
-                        let data173 = data.dst;
-                        const _errs444 = errors;
+                      if (data.closure !== undefined) {
+                        let data171 = data.closure;
+                        const _errs440 = errors;
                         if (
                           !(
-                            typeof data173 == "number" &&
-                            !(data173 % 1) &&
-                            !isNaN(data173) &&
-                            isFinite(data173)
+                            typeof data171 == "number" &&
+                            !(data171 % 1) &&
+                            !isNaN(data171) &&
+                            isFinite(data171)
                           )
                         ) {
                           validate83.errors = [
                             {
-                              instancePath: instancePath + "/dst",
-                              schemaPath: "#/oneOf/43/properties/dst/type",
+                              instancePath: instancePath + "/closure",
+                              schemaPath: "#/oneOf/43/properties/closure/type",
                               keyword: "type",
                               params: { type: "integer" },
                               message: "must be integer",
@@ -24015,14 +23963,14 @@ function validate83(
                           ];
                           return false;
                         }
-                        if (errors === _errs444) {
-                          if (typeof data173 == "number" && isFinite(data173)) {
-                            if (data173 > 4294967295 || isNaN(data173)) {
+                        if (errors === _errs440) {
+                          if (typeof data171 == "number" && isFinite(data171)) {
+                            if (data171 > 4294967295 || isNaN(data171)) {
                               validate83.errors = [
                                 {
-                                  instancePath: instancePath + "/dst",
+                                  instancePath: instancePath + "/closure",
                                   schemaPath:
-                                    "#/oneOf/43/properties/dst/maximum",
+                                    "#/oneOf/43/properties/closure/maximum",
                                   keyword: "maximum",
                                   params: {
                                     comparison: "<=",
@@ -24033,12 +23981,12 @@ function validate83(
                               ];
                               return false;
                             } else {
-                              if (data173 < 0 || isNaN(data173)) {
+                              if (data171 < 0 || isNaN(data171)) {
                                 validate83.errors = [
                                   {
-                                    instancePath: instancePath + "/dst",
+                                    instancePath: instancePath + "/closure",
                                     schemaPath:
-                                      "#/oneOf/43/properties/dst/minimum",
+                                      "#/oneOf/43/properties/closure/minimum",
                                     keyword: "minimum",
                                     params: { comparison: ">=", limit: 0 },
                                     message: "must be >= 0",
@@ -24049,181 +23997,206 @@ function validate83(
                             }
                           }
                         }
-                        var valid100 = _errs444 === errors;
+                        var valid99 = _errs440 === errors;
                       } else {
-                        var valid100 = true;
+                        var valid99 = true;
                       }
-                      if (valid100) {
-                        if (data.op !== undefined) {
-                          let data174 = data.op;
-                          const _errs446 = errors;
-                          if (typeof data174 !== "string") {
+                      if (valid99) {
+                        if (data.dst !== undefined) {
+                          let data172 = data.dst;
+                          const _errs442 = errors;
+                          if (
+                            !(
+                              typeof data172 == "number" &&
+                              !(data172 % 1) &&
+                              !isNaN(data172) &&
+                              isFinite(data172)
+                            )
+                          ) {
                             validate83.errors = [
                               {
-                                instancePath: instancePath + "/op",
-                                schemaPath: "#/oneOf/43/properties/op/type",
+                                instancePath: instancePath + "/dst",
+                                schemaPath: "#/oneOf/43/properties/dst/type",
                                 keyword: "type",
-                                params: { type: "string" },
-                                message: "must be string",
+                                params: { type: "integer" },
+                                message: "must be integer",
                               },
                             ];
                             return false;
                           }
-                          if ("callable.coerce" !== data174) {
-                            validate83.errors = [
-                              {
-                                instancePath: instancePath + "/op",
-                                schemaPath: "#/oneOf/43/properties/op/const",
-                                keyword: "const",
-                                params: { allowedValue: "callable.coerce" },
-                                message: "must be equal to constant",
-                              },
-                            ];
-                            return false;
-                          }
-                          var valid100 = _errs446 === errors;
-                        } else {
-                          var valid100 = true;
-                        }
-                        if (valid100) {
-                          if (data.source !== undefined) {
-                            let data175 = data.source;
-                            const _errs448 = errors;
+                          if (errors === _errs442) {
                             if (
-                              !(
-                                typeof data175 == "number" &&
-                                !(data175 % 1) &&
-                                !isNaN(data175) &&
-                                isFinite(data175)
-                              )
+                              typeof data172 == "number" &&
+                              isFinite(data172)
                             ) {
-                              validate83.errors = [
-                                {
-                                  instancePath: instancePath + "/source",
-                                  schemaPath:
-                                    "#/oneOf/43/properties/source/type",
-                                  keyword: "type",
-                                  params: { type: "integer" },
-                                  message: "must be integer",
-                                },
-                              ];
-                              return false;
-                            }
-                            if (errors === _errs448) {
-                              if (
-                                typeof data175 == "number" &&
-                                isFinite(data175)
-                              ) {
-                                if (data175 > 4294967295 || isNaN(data175)) {
+                              if (data172 > 4294967295 || isNaN(data172)) {
+                                validate83.errors = [
+                                  {
+                                    instancePath: instancePath + "/dst",
+                                    schemaPath:
+                                      "#/oneOf/43/properties/dst/maximum",
+                                    keyword: "maximum",
+                                    params: {
+                                      comparison: "<=",
+                                      limit: 4294967295,
+                                    },
+                                    message: "must be <= 4294967295",
+                                  },
+                                ];
+                                return false;
+                              } else {
+                                if (data172 < 0 || isNaN(data172)) {
                                   validate83.errors = [
                                     {
-                                      instancePath: instancePath + "/source",
+                                      instancePath: instancePath + "/dst",
                                       schemaPath:
-                                        "#/oneOf/43/properties/source/maximum",
-                                      keyword: "maximum",
-                                      params: {
-                                        comparison: "<=",
-                                        limit: 4294967295,
-                                      },
-                                      message: "must be <= 4294967295",
+                                        "#/oneOf/43/properties/dst/minimum",
+                                      keyword: "minimum",
+                                      params: { comparison: ">=", limit: 0 },
+                                      message: "must be >= 0",
                                     },
                                   ];
                                   return false;
-                                } else {
-                                  if (data175 < 0 || isNaN(data175)) {
+                                }
+                              }
+                            }
+                          }
+                          var valid99 = _errs442 === errors;
+                        } else {
+                          var valid99 = true;
+                        }
+                        if (valid99) {
+                          if (data.fields !== undefined) {
+                            let data173 = data.fields;
+                            const _errs444 = errors;
+                            if (errors === _errs444) {
+                              if (Array.isArray(data173)) {
+                                var valid100 = true;
+                                const len7 = data173.length;
+                                for (let i7 = 0; i7 < len7; i7++) {
+                                  let data174 = data173[i7];
+                                  const _errs446 = errors;
+                                  if (
+                                    !(
+                                      typeof data174 == "number" &&
+                                      !(data174 % 1) &&
+                                      !isNaN(data174) &&
+                                      isFinite(data174)
+                                    )
+                                  ) {
                                     validate83.errors = [
                                       {
-                                        instancePath: instancePath + "/source",
+                                        instancePath:
+                                          instancePath + "/fields/" + i7,
                                         schemaPath:
-                                          "#/oneOf/43/properties/source/minimum",
-                                        keyword: "minimum",
-                                        params: { comparison: ">=", limit: 0 },
-                                        message: "must be >= 0",
+                                          "#/oneOf/43/properties/fields/items/type",
+                                        keyword: "type",
+                                        params: { type: "integer" },
+                                        message: "must be integer",
                                       },
                                     ];
                                     return false;
                                   }
+                                  if (errors === _errs446) {
+                                    if (
+                                      typeof data174 == "number" &&
+                                      isFinite(data174)
+                                    ) {
+                                      if (
+                                        data174 > 4294967295 ||
+                                        isNaN(data174)
+                                      ) {
+                                        validate83.errors = [
+                                          {
+                                            instancePath:
+                                              instancePath + "/fields/" + i7,
+                                            schemaPath:
+                                              "#/oneOf/43/properties/fields/items/maximum",
+                                            keyword: "maximum",
+                                            params: {
+                                              comparison: "<=",
+                                              limit: 4294967295,
+                                            },
+                                            message: "must be <= 4294967295",
+                                          },
+                                        ];
+                                        return false;
+                                      } else {
+                                        if (data174 < 0 || isNaN(data174)) {
+                                          validate83.errors = [
+                                            {
+                                              instancePath:
+                                                instancePath + "/fields/" + i7,
+                                              schemaPath:
+                                                "#/oneOf/43/properties/fields/items/minimum",
+                                              keyword: "minimum",
+                                              params: {
+                                                comparison: ">=",
+                                                limit: 0,
+                                              },
+                                              message: "must be >= 0",
+                                            },
+                                          ];
+                                          return false;
+                                        }
+                                      }
+                                    }
+                                  }
+                                  var valid100 = _errs446 === errors;
+                                  if (!valid100) {
+                                    break;
+                                  }
                                 }
-                              }
-                            }
-                            var valid100 = _errs448 === errors;
-                          } else {
-                            var valid100 = true;
-                          }
-                          if (valid100) {
-                            if (data.specialization !== undefined) {
-                              let data176 = data.specialization;
-                              const _errs450 = errors;
-                              if (
-                                !(
-                                  typeof data176 == "number" &&
-                                  !(data176 % 1) &&
-                                  !isNaN(data176) &&
-                                  isFinite(data176)
-                                ) &&
-                                data176 !== null
-                              ) {
+                              } else {
                                 validate83.errors = [
                                   {
-                                    instancePath:
-                                      instancePath + "/specialization",
+                                    instancePath: instancePath + "/fields",
                                     schemaPath:
-                                      "#/oneOf/43/properties/specialization/type",
+                                      "#/oneOf/43/properties/fields/type",
                                     keyword: "type",
-                                    params: {
-                                      type: schema36.oneOf[43].properties
-                                        .specialization.type,
-                                    },
-                                    message: "must be integer,null",
+                                    params: { type: "array" },
+                                    message: "must be array",
                                   },
                                 ];
                                 return false;
                               }
-                              if (errors === _errs450) {
-                                if (
-                                  typeof data176 == "number" &&
-                                  isFinite(data176)
-                                ) {
-                                  if (data176 > 4294967295 || isNaN(data176)) {
-                                    validate83.errors = [
-                                      {
-                                        instancePath:
-                                          instancePath + "/specialization",
-                                        schemaPath:
-                                          "#/oneOf/43/properties/specialization/maximum",
-                                        keyword: "maximum",
-                                        params: {
-                                          comparison: "<=",
-                                          limit: 4294967295,
-                                        },
-                                        message: "must be <= 4294967295",
-                                      },
-                                    ];
-                                    return false;
-                                  } else {
-                                    if (data176 < 0 || isNaN(data176)) {
-                                      validate83.errors = [
-                                        {
-                                          instancePath:
-                                            instancePath + "/specialization",
-                                          schemaPath:
-                                            "#/oneOf/43/properties/specialization/minimum",
-                                          keyword: "minimum",
-                                          params: {
-                                            comparison: ">=",
-                                            limit: 0,
-                                          },
-                                          message: "must be >= 0",
-                                        },
-                                      ];
-                                      return false;
-                                    }
-                                  }
-                                }
+                            }
+                            var valid99 = _errs444 === errors;
+                          } else {
+                            var valid99 = true;
+                          }
+                          if (valid99) {
+                            if (data.op !== undefined) {
+                              let data175 = data.op;
+                              const _errs448 = errors;
+                              if (typeof data175 !== "string") {
+                                validate83.errors = [
+                                  {
+                                    instancePath: instancePath + "/op",
+                                    schemaPath: "#/oneOf/43/properties/op/type",
+                                    keyword: "type",
+                                    params: { type: "string" },
+                                    message: "must be string",
+                                  },
+                                ];
+                                return false;
                               }
-                              var valid100 = _errs450 === errors;
+                              if ("closure.make" !== data175) {
+                                validate83.errors = [
+                                  {
+                                    instancePath: instancePath + "/op",
+                                    schemaPath:
+                                      "#/oneOf/43/properties/op/const",
+                                    keyword: "const",
+                                    params: { allowedValue: "closure.make" },
+                                    message: "must be equal to constant",
+                                  },
+                                ];
+                                return false;
+                              }
+                              var valid99 = _errs448 === errors;
                             } else {
-                              var valid100 = true;
+                              var valid99 = true;
                             }
                           }
                         }
@@ -24244,21 +24217,20 @@ function validate83(
                 }
                 if (props1 !== true) {
                   props1 = props1 || {};
+                  props1.closure = true;
                   props1.dst = true;
+                  props1.fields = true;
                   props1.op = true;
-                  props1.source = true;
-                  props1.specialization = true;
                 }
-              } else if (tag0 === "dyn.make") {
-                const _errs452 = errors;
-                if (errors === _errs452) {
+              } else if (tag0 === "callable.coerce") {
+                const _errs450 = errors;
+                if (errors === _errs450) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing44;
                     if (
                       (data.op === undefined && (missing44 = "op")) ||
                       (data.dst === undefined && (missing44 = "dst")) ||
-                      (data.vtable === undefined && (missing44 = "vtable")) ||
-                      (data.value === undefined && (missing44 = "value"))
+                      (data.source === undefined && (missing44 = "source"))
                     ) {
                       validate83.errors = [
                         {
@@ -24273,14 +24245,14 @@ function validate83(
                       return false;
                     } else {
                       if (data.dst !== undefined) {
-                        let data177 = data.dst;
-                        const _errs454 = errors;
+                        let data176 = data.dst;
+                        const _errs452 = errors;
                         if (
                           !(
-                            typeof data177 == "number" &&
-                            !(data177 % 1) &&
-                            !isNaN(data177) &&
-                            isFinite(data177)
+                            typeof data176 == "number" &&
+                            !(data176 % 1) &&
+                            !isNaN(data176) &&
+                            isFinite(data176)
                           )
                         ) {
                           validate83.errors = [
@@ -24294,9 +24266,9 @@ function validate83(
                           ];
                           return false;
                         }
-                        if (errors === _errs454) {
-                          if (typeof data177 == "number" && isFinite(data177)) {
-                            if (data177 > 4294967295 || isNaN(data177)) {
+                        if (errors === _errs452) {
+                          if (typeof data176 == "number" && isFinite(data176)) {
+                            if (data176 > 4294967295 || isNaN(data176)) {
                               validate83.errors = [
                                 {
                                   instancePath: instancePath + "/dst",
@@ -24312,7 +24284,7 @@ function validate83(
                               ];
                               return false;
                             } else {
-                              if (data177 < 0 || isNaN(data177)) {
+                              if (data176 < 0 || isNaN(data176)) {
                                 validate83.errors = [
                                   {
                                     instancePath: instancePath + "/dst",
@@ -24328,15 +24300,15 @@ function validate83(
                             }
                           }
                         }
-                        var valid102 = _errs454 === errors;
+                        var valid102 = _errs452 === errors;
                       } else {
                         var valid102 = true;
                       }
                       if (valid102) {
                         if (data.op !== undefined) {
-                          let data178 = data.op;
-                          const _errs456 = errors;
-                          if (typeof data178 !== "string") {
+                          let data177 = data.op;
+                          const _errs454 = errors;
+                          if (typeof data177 !== "string") {
                             validate83.errors = [
                               {
                                 instancePath: instancePath + "/op",
@@ -24348,39 +24320,39 @@ function validate83(
                             ];
                             return false;
                           }
-                          if ("dyn.make" !== data178) {
+                          if ("callable.coerce" !== data177) {
                             validate83.errors = [
                               {
                                 instancePath: instancePath + "/op",
                                 schemaPath: "#/oneOf/44/properties/op/const",
                                 keyword: "const",
-                                params: { allowedValue: "dyn.make" },
+                                params: { allowedValue: "callable.coerce" },
                                 message: "must be equal to constant",
                               },
                             ];
                             return false;
                           }
-                          var valid102 = _errs456 === errors;
+                          var valid102 = _errs454 === errors;
                         } else {
                           var valid102 = true;
                         }
                         if (valid102) {
-                          if (data.value !== undefined) {
-                            let data179 = data.value;
-                            const _errs458 = errors;
+                          if (data.source !== undefined) {
+                            let data178 = data.source;
+                            const _errs456 = errors;
                             if (
                               !(
-                                typeof data179 == "number" &&
-                                !(data179 % 1) &&
-                                !isNaN(data179) &&
-                                isFinite(data179)
+                                typeof data178 == "number" &&
+                                !(data178 % 1) &&
+                                !isNaN(data178) &&
+                                isFinite(data178)
                               )
                             ) {
                               validate83.errors = [
                                 {
-                                  instancePath: instancePath + "/value",
+                                  instancePath: instancePath + "/source",
                                   schemaPath:
-                                    "#/oneOf/44/properties/value/type",
+                                    "#/oneOf/44/properties/source/type",
                                   keyword: "type",
                                   params: { type: "integer" },
                                   message: "must be integer",
@@ -24388,17 +24360,17 @@ function validate83(
                               ];
                               return false;
                             }
-                            if (errors === _errs458) {
+                            if (errors === _errs456) {
                               if (
-                                typeof data179 == "number" &&
-                                isFinite(data179)
+                                typeof data178 == "number" &&
+                                isFinite(data178)
                               ) {
-                                if (data179 > 4294967295 || isNaN(data179)) {
+                                if (data178 > 4294967295 || isNaN(data178)) {
                                   validate83.errors = [
                                     {
-                                      instancePath: instancePath + "/value",
+                                      instancePath: instancePath + "/source",
                                       schemaPath:
-                                        "#/oneOf/44/properties/value/maximum",
+                                        "#/oneOf/44/properties/source/maximum",
                                       keyword: "maximum",
                                       params: {
                                         comparison: "<=",
@@ -24409,12 +24381,12 @@ function validate83(
                                   ];
                                   return false;
                                 } else {
-                                  if (data179 < 0 || isNaN(data179)) {
+                                  if (data178 < 0 || isNaN(data178)) {
                                     validate83.errors = [
                                       {
-                                        instancePath: instancePath + "/value",
+                                        instancePath: instancePath + "/source",
                                         schemaPath:
-                                          "#/oneOf/44/properties/value/minimum",
+                                          "#/oneOf/44/properties/source/minimum",
                                         keyword: "minimum",
                                         params: { comparison: ">=", limit: 0 },
                                         message: "must be >= 0",
@@ -24425,45 +24397,51 @@ function validate83(
                                 }
                               }
                             }
-                            var valid102 = _errs458 === errors;
+                            var valid102 = _errs456 === errors;
                           } else {
                             var valid102 = true;
                           }
                           if (valid102) {
-                            if (data.vtable !== undefined) {
-                              let data180 = data.vtable;
-                              const _errs460 = errors;
+                            if (data.specialization !== undefined) {
+                              let data179 = data.specialization;
+                              const _errs458 = errors;
                               if (
                                 !(
-                                  typeof data180 == "number" &&
-                                  !(data180 % 1) &&
-                                  !isNaN(data180) &&
-                                  isFinite(data180)
-                                )
+                                  typeof data179 == "number" &&
+                                  !(data179 % 1) &&
+                                  !isNaN(data179) &&
+                                  isFinite(data179)
+                                ) &&
+                                data179 !== null
                               ) {
                                 validate83.errors = [
                                   {
-                                    instancePath: instancePath + "/vtable",
+                                    instancePath:
+                                      instancePath + "/specialization",
                                     schemaPath:
-                                      "#/oneOf/44/properties/vtable/type",
+                                      "#/oneOf/44/properties/specialization/type",
                                     keyword: "type",
-                                    params: { type: "integer" },
-                                    message: "must be integer",
+                                    params: {
+                                      type: schema36.oneOf[44].properties
+                                        .specialization.type,
+                                    },
+                                    message: "must be integer,null",
                                   },
                                 ];
                                 return false;
                               }
-                              if (errors === _errs460) {
+                              if (errors === _errs458) {
                                 if (
-                                  typeof data180 == "number" &&
-                                  isFinite(data180)
+                                  typeof data179 == "number" &&
+                                  isFinite(data179)
                                 ) {
-                                  if (data180 > 4294967295 || isNaN(data180)) {
+                                  if (data179 > 4294967295 || isNaN(data179)) {
                                     validate83.errors = [
                                       {
-                                        instancePath: instancePath + "/vtable",
+                                        instancePath:
+                                          instancePath + "/specialization",
                                         schemaPath:
-                                          "#/oneOf/44/properties/vtable/maximum",
+                                          "#/oneOf/44/properties/specialization/maximum",
                                         keyword: "maximum",
                                         params: {
                                           comparison: "<=",
@@ -24474,13 +24452,13 @@ function validate83(
                                     ];
                                     return false;
                                   } else {
-                                    if (data180 < 0 || isNaN(data180)) {
+                                    if (data179 < 0 || isNaN(data179)) {
                                       validate83.errors = [
                                         {
                                           instancePath:
-                                            instancePath + "/vtable",
+                                            instancePath + "/specialization",
                                           schemaPath:
-                                            "#/oneOf/44/properties/vtable/minimum",
+                                            "#/oneOf/44/properties/specialization/minimum",
                                           keyword: "minimum",
                                           params: {
                                             comparison: ">=",
@@ -24494,7 +24472,7 @@ function validate83(
                                   }
                                 }
                               }
-                              var valid102 = _errs460 === errors;
+                              var valid102 = _errs458 === errors;
                             } else {
                               var valid102 = true;
                             }
@@ -24519,20 +24497,19 @@ function validate83(
                   props1 = props1 || {};
                   props1.dst = true;
                   props1.op = true;
-                  props1.value = true;
-                  props1.vtable = true;
+                  props1.source = true;
+                  props1.specialization = true;
                 }
-              } else if (tag0 === "register_defer") {
-                const _errs462 = errors;
-                if (errors === _errs462) {
+              } else if (tag0 === "dyn.make") {
+                const _errs460 = errors;
+                if (errors === _errs460) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing45;
                     if (
                       (data.op === undefined && (missing45 = "op")) ||
-                      (data.defer === undefined && (missing45 = "defer")) ||
-                      (data.scope === undefined && (missing45 = "scope")) ||
-                      (data.dependencies === undefined &&
-                        (missing45 = "dependencies"))
+                      (data.dst === undefined && (missing45 = "dst")) ||
+                      (data.vtable === undefined && (missing45 = "vtable")) ||
+                      (data.value === undefined && (missing45 = "value"))
                     ) {
                       validate83.errors = [
                         {
@@ -24546,21 +24523,21 @@ function validate83(
                       ];
                       return false;
                     } else {
-                      if (data.defer !== undefined) {
-                        let data181 = data.defer;
-                        const _errs464 = errors;
+                      if (data.dst !== undefined) {
+                        let data180 = data.dst;
+                        const _errs462 = errors;
                         if (
                           !(
-                            typeof data181 == "number" &&
-                            !(data181 % 1) &&
-                            !isNaN(data181) &&
-                            isFinite(data181)
+                            typeof data180 == "number" &&
+                            !(data180 % 1) &&
+                            !isNaN(data180) &&
+                            isFinite(data180)
                           )
                         ) {
                           validate83.errors = [
                             {
-                              instancePath: instancePath + "/defer",
-                              schemaPath: "#/oneOf/45/properties/defer/type",
+                              instancePath: instancePath + "/dst",
+                              schemaPath: "#/oneOf/45/properties/dst/type",
                               keyword: "type",
                               params: { type: "integer" },
                               message: "must be integer",
@@ -24568,14 +24545,14 @@ function validate83(
                           ];
                           return false;
                         }
-                        if (errors === _errs464) {
-                          if (typeof data181 == "number" && isFinite(data181)) {
-                            if (data181 > 4294967295 || isNaN(data181)) {
+                        if (errors === _errs462) {
+                          if (typeof data180 == "number" && isFinite(data180)) {
+                            if (data180 > 4294967295 || isNaN(data180)) {
                               validate83.errors = [
                                 {
-                                  instancePath: instancePath + "/defer",
+                                  instancePath: instancePath + "/dst",
                                   schemaPath:
-                                    "#/oneOf/45/properties/defer/maximum",
+                                    "#/oneOf/45/properties/dst/maximum",
                                   keyword: "maximum",
                                   params: {
                                     comparison: "<=",
@@ -24586,12 +24563,12 @@ function validate83(
                               ];
                               return false;
                             } else {
-                              if (data181 < 0 || isNaN(data181)) {
+                              if (data180 < 0 || isNaN(data180)) {
                                 validate83.errors = [
                                   {
-                                    instancePath: instancePath + "/defer",
+                                    instancePath: instancePath + "/dst",
                                     schemaPath:
-                                      "#/oneOf/45/properties/defer/minimum",
+                                      "#/oneOf/45/properties/dst/minimum",
                                     keyword: "minimum",
                                     params: { comparison: ">=", limit: 0 },
                                     message: "must be >= 0",
@@ -24602,152 +24579,77 @@ function validate83(
                             }
                           }
                         }
-                        var valid104 = _errs464 === errors;
+                        var valid104 = _errs462 === errors;
                       } else {
                         var valid104 = true;
                       }
                       if (valid104) {
-                        if (data.dependencies !== undefined) {
-                          let data182 = data.dependencies;
-                          const _errs466 = errors;
-                          if (errors === _errs466) {
-                            if (Array.isArray(data182)) {
-                              var valid105 = true;
-                              const len8 = data182.length;
-                              for (let i8 = 0; i8 < len8; i8++) {
-                                let data183 = data182[i8];
-                                const _errs468 = errors;
-                                if (
-                                  !(
-                                    typeof data183 == "number" &&
-                                    !(data183 % 1) &&
-                                    !isNaN(data183) &&
-                                    isFinite(data183)
-                                  )
-                                ) {
-                                  validate83.errors = [
-                                    {
-                                      instancePath:
-                                        instancePath + "/dependencies/" + i8,
-                                      schemaPath:
-                                        "#/oneOf/45/properties/dependencies/items/type",
-                                      keyword: "type",
-                                      params: { type: "integer" },
-                                      message: "must be integer",
-                                    },
-                                  ];
-                                  return false;
-                                }
-                                if (errors === _errs468) {
-                                  if (
-                                    typeof data183 == "number" &&
-                                    isFinite(data183)
-                                  ) {
-                                    if (
-                                      data183 > 4294967295 ||
-                                      isNaN(data183)
-                                    ) {
-                                      validate83.errors = [
-                                        {
-                                          instancePath:
-                                            instancePath +
-                                            "/dependencies/" +
-                                            i8,
-                                          schemaPath:
-                                            "#/oneOf/45/properties/dependencies/items/maximum",
-                                          keyword: "maximum",
-                                          params: {
-                                            comparison: "<=",
-                                            limit: 4294967295,
-                                          },
-                                          message: "must be <= 4294967295",
-                                        },
-                                      ];
-                                      return false;
-                                    } else {
-                                      if (data183 < 0 || isNaN(data183)) {
-                                        validate83.errors = [
-                                          {
-                                            instancePath:
-                                              instancePath +
-                                              "/dependencies/" +
-                                              i8,
-                                            schemaPath:
-                                              "#/oneOf/45/properties/dependencies/items/minimum",
-                                            keyword: "minimum",
-                                            params: {
-                                              comparison: ">=",
-                                              limit: 0,
-                                            },
-                                            message: "must be >= 0",
-                                          },
-                                        ];
-                                        return false;
-                                      }
-                                    }
-                                  }
-                                }
-                                var valid105 = _errs468 === errors;
-                                if (!valid105) {
-                                  break;
-                                }
-                              }
-                            } else {
-                              validate83.errors = [
-                                {
-                                  instancePath: instancePath + "/dependencies",
-                                  schemaPath:
-                                    "#/oneOf/45/properties/dependencies/type",
-                                  keyword: "type",
-                                  params: { type: "array" },
-                                  message: "must be array",
-                                },
-                              ];
-                              return false;
-                            }
+                        if (data.op !== undefined) {
+                          let data181 = data.op;
+                          const _errs464 = errors;
+                          if (typeof data181 !== "string") {
+                            validate83.errors = [
+                              {
+                                instancePath: instancePath + "/op",
+                                schemaPath: "#/oneOf/45/properties/op/type",
+                                keyword: "type",
+                                params: { type: "string" },
+                                message: "must be string",
+                              },
+                            ];
+                            return false;
                           }
-                          var valid104 = _errs466 === errors;
+                          if ("dyn.make" !== data181) {
+                            validate83.errors = [
+                              {
+                                instancePath: instancePath + "/op",
+                                schemaPath: "#/oneOf/45/properties/op/const",
+                                keyword: "const",
+                                params: { allowedValue: "dyn.make" },
+                                message: "must be equal to constant",
+                              },
+                            ];
+                            return false;
+                          }
+                          var valid104 = _errs464 === errors;
                         } else {
                           var valid104 = true;
                         }
                         if (valid104) {
-                          if (data.dst !== undefined) {
-                            let data184 = data.dst;
-                            const _errs470 = errors;
+                          if (data.value !== undefined) {
+                            let data182 = data.value;
+                            const _errs466 = errors;
                             if (
                               !(
-                                typeof data184 == "number" &&
-                                !(data184 % 1) &&
-                                !isNaN(data184) &&
-                                isFinite(data184)
-                              ) &&
-                              data184 !== null
+                                typeof data182 == "number" &&
+                                !(data182 % 1) &&
+                                !isNaN(data182) &&
+                                isFinite(data182)
+                              )
                             ) {
                               validate83.errors = [
                                 {
-                                  instancePath: instancePath + "/dst",
-                                  schemaPath: "#/oneOf/45/properties/dst/type",
+                                  instancePath: instancePath + "/value",
+                                  schemaPath:
+                                    "#/oneOf/45/properties/value/type",
                                   keyword: "type",
-                                  params: {
-                                    type: schema36.oneOf[45].properties.dst
-                                      .type,
-                                  },
-                                  message: "must be integer,null",
+                                  params: { type: "integer" },
+                                  message: "must be integer",
                                 },
                               ];
                               return false;
                             }
-                            if (errors === _errs470) {
+                            if (errors === _errs466) {
                               if (
-                                typeof data184 == "number" &&
-                                isFinite(data184)
+                                typeof data182 == "number" &&
+                                isFinite(data182)
                               ) {
-                                if (data184 > 4294967295 || isNaN(data184)) {
+                                if (data182 > 4294967295 || isNaN(data182)) {
                                   validate83.errors = [
                                     {
-                                      instancePath: instancePath + "/dst",
+                                      instancePath: instancePath + "/value",
                                       schemaPath:
-                                        "#/oneOf/45/properties/dst/maximum",
+                                        "#/oneOf/45/properties/value/maximum",
                                       keyword: "maximum",
                                       params: {
                                         comparison: "<=",
@@ -24758,12 +24660,12 @@ function validate83(
                                   ];
                                   return false;
                                 } else {
-                                  if (data184 < 0 || isNaN(data184)) {
+                                  if (data182 < 0 || isNaN(data182)) {
                                     validate83.errors = [
                                       {
-                                        instancePath: instancePath + "/dst",
+                                        instancePath: instancePath + "/value",
                                         schemaPath:
-                                          "#/oneOf/45/properties/dst/minimum",
+                                          "#/oneOf/45/properties/value/minimum",
                                         keyword: "minimum",
                                         params: { comparison: ">=", limit: 0 },
                                         message: "must be >= 0",
@@ -24774,115 +24676,78 @@ function validate83(
                                 }
                               }
                             }
-                            var valid104 = _errs470 === errors;
+                            var valid104 = _errs466 === errors;
                           } else {
                             var valid104 = true;
                           }
                           if (valid104) {
-                            if (data.op !== undefined) {
-                              let data185 = data.op;
-                              const _errs472 = errors;
-                              if (typeof data185 !== "string") {
+                            if (data.vtable !== undefined) {
+                              let data183 = data.vtable;
+                              const _errs468 = errors;
+                              if (
+                                !(
+                                  typeof data183 == "number" &&
+                                  !(data183 % 1) &&
+                                  !isNaN(data183) &&
+                                  isFinite(data183)
+                                )
+                              ) {
                                 validate83.errors = [
                                   {
-                                    instancePath: instancePath + "/op",
-                                    schemaPath: "#/oneOf/45/properties/op/type",
-                                    keyword: "type",
-                                    params: { type: "string" },
-                                    message: "must be string",
-                                  },
-                                ];
-                                return false;
-                              }
-                              if ("register_defer" !== data185) {
-                                validate83.errors = [
-                                  {
-                                    instancePath: instancePath + "/op",
+                                    instancePath: instancePath + "/vtable",
                                     schemaPath:
-                                      "#/oneOf/45/properties/op/const",
-                                    keyword: "const",
-                                    params: { allowedValue: "register_defer" },
-                                    message: "must be equal to constant",
+                                      "#/oneOf/45/properties/vtable/type",
+                                    keyword: "type",
+                                    params: { type: "integer" },
+                                    message: "must be integer",
                                   },
                                 ];
                                 return false;
                               }
-                              var valid104 = _errs472 === errors;
-                            } else {
-                              var valid104 = true;
-                            }
-                            if (valid104) {
-                              if (data.scope !== undefined) {
-                                let data186 = data.scope;
-                                const _errs474 = errors;
+                              if (errors === _errs468) {
                                 if (
-                                  !(
-                                    typeof data186 == "number" &&
-                                    !(data186 % 1) &&
-                                    !isNaN(data186) &&
-                                    isFinite(data186)
-                                  )
+                                  typeof data183 == "number" &&
+                                  isFinite(data183)
                                 ) {
-                                  validate83.errors = [
-                                    {
-                                      instancePath: instancePath + "/scope",
-                                      schemaPath:
-                                        "#/oneOf/45/properties/scope/type",
-                                      keyword: "type",
-                                      params: { type: "integer" },
-                                      message: "must be integer",
-                                    },
-                                  ];
-                                  return false;
-                                }
-                                if (errors === _errs474) {
-                                  if (
-                                    typeof data186 == "number" &&
-                                    isFinite(data186)
-                                  ) {
-                                    if (
-                                      data186 > 4294967295 ||
-                                      isNaN(data186)
-                                    ) {
+                                  if (data183 > 4294967295 || isNaN(data183)) {
+                                    validate83.errors = [
+                                      {
+                                        instancePath: instancePath + "/vtable",
+                                        schemaPath:
+                                          "#/oneOf/45/properties/vtable/maximum",
+                                        keyword: "maximum",
+                                        params: {
+                                          comparison: "<=",
+                                          limit: 4294967295,
+                                        },
+                                        message: "must be <= 4294967295",
+                                      },
+                                    ];
+                                    return false;
+                                  } else {
+                                    if (data183 < 0 || isNaN(data183)) {
                                       validate83.errors = [
                                         {
-                                          instancePath: instancePath + "/scope",
+                                          instancePath:
+                                            instancePath + "/vtable",
                                           schemaPath:
-                                            "#/oneOf/45/properties/scope/maximum",
-                                          keyword: "maximum",
+                                            "#/oneOf/45/properties/vtable/minimum",
+                                          keyword: "minimum",
                                           params: {
-                                            comparison: "<=",
-                                            limit: 4294967295,
+                                            comparison: ">=",
+                                            limit: 0,
                                           },
-                                          message: "must be <= 4294967295",
+                                          message: "must be >= 0",
                                         },
                                       ];
                                       return false;
-                                    } else {
-                                      if (data186 < 0 || isNaN(data186)) {
-                                        validate83.errors = [
-                                          {
-                                            instancePath:
-                                              instancePath + "/scope",
-                                            schemaPath:
-                                              "#/oneOf/45/properties/scope/minimum",
-                                            keyword: "minimum",
-                                            params: {
-                                              comparison: ">=",
-                                              limit: 0,
-                                            },
-                                            message: "must be >= 0",
-                                          },
-                                        ];
-                                        return false;
-                                      }
                                     }
                                   }
                                 }
-                                var valid104 = _errs474 === errors;
-                              } else {
-                                var valid104 = true;
                               }
+                              var valid104 = _errs468 === errors;
+                            } else {
+                              var valid104 = true;
                             }
                           }
                         }
@@ -24903,22 +24768,22 @@ function validate83(
                 }
                 if (props1 !== true) {
                   props1 = props1 || {};
-                  props1.defer = true;
-                  props1.dependencies = true;
                   props1.dst = true;
                   props1.op = true;
-                  props1.scope = true;
+                  props1.value = true;
+                  props1.vtable = true;
                 }
-              } else if (tag0 === "generator.make") {
-                const _errs476 = errors;
-                if (errors === _errs476) {
+              } else if (tag0 === "register_defer") {
+                const _errs470 = errors;
+                if (errors === _errs470) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing46;
                     if (
                       (data.op === undefined && (missing46 = "op")) ||
-                      (data.dst === undefined && (missing46 = "dst")) ||
-                      (data.closure === undefined && (missing46 = "closure")) ||
-                      (data.callable === undefined && (missing46 = "callable"))
+                      (data.defer === undefined && (missing46 = "defer")) ||
+                      (data.scope === undefined && (missing46 = "scope")) ||
+                      (data.dependencies === undefined &&
+                        (missing46 = "dependencies"))
                     ) {
                       validate83.errors = [
                         {
@@ -24932,21 +24797,21 @@ function validate83(
                       ];
                       return false;
                     } else {
-                      if (data.callable !== undefined) {
-                        let data187 = data.callable;
-                        const _errs478 = errors;
+                      if (data.defer !== undefined) {
+                        let data184 = data.defer;
+                        const _errs472 = errors;
                         if (
                           !(
-                            typeof data187 == "number" &&
-                            !(data187 % 1) &&
-                            !isNaN(data187) &&
-                            isFinite(data187)
+                            typeof data184 == "number" &&
+                            !(data184 % 1) &&
+                            !isNaN(data184) &&
+                            isFinite(data184)
                           )
                         ) {
                           validate83.errors = [
                             {
-                              instancePath: instancePath + "/callable",
-                              schemaPath: "#/oneOf/46/properties/callable/type",
+                              instancePath: instancePath + "/defer",
+                              schemaPath: "#/oneOf/46/properties/defer/type",
                               keyword: "type",
                               params: { type: "integer" },
                               message: "must be integer",
@@ -24954,14 +24819,14 @@ function validate83(
                           ];
                           return false;
                         }
-                        if (errors === _errs478) {
-                          if (typeof data187 == "number" && isFinite(data187)) {
-                            if (data187 > 4294967295 || isNaN(data187)) {
+                        if (errors === _errs472) {
+                          if (typeof data184 == "number" && isFinite(data184)) {
+                            if (data184 > 4294967295 || isNaN(data184)) {
                               validate83.errors = [
                                 {
-                                  instancePath: instancePath + "/callable",
+                                  instancePath: instancePath + "/defer",
                                   schemaPath:
-                                    "#/oneOf/46/properties/callable/maximum",
+                                    "#/oneOf/46/properties/defer/maximum",
                                   keyword: "maximum",
                                   params: {
                                     comparison: "<=",
@@ -24972,12 +24837,12 @@ function validate83(
                               ];
                               return false;
                             } else {
-                              if (data187 < 0 || isNaN(data187)) {
+                              if (data184 < 0 || isNaN(data184)) {
                                 validate83.errors = [
                                   {
-                                    instancePath: instancePath + "/callable",
+                                    instancePath: instancePath + "/defer",
                                     schemaPath:
-                                      "#/oneOf/46/properties/callable/minimum",
+                                      "#/oneOf/46/properties/defer/minimum",
                                     keyword: "minimum",
                                     params: { comparison: ">=", limit: 0 },
                                     message: "must be >= 0",
@@ -24988,104 +24853,147 @@ function validate83(
                             }
                           }
                         }
-                        var valid107 = _errs478 === errors;
+                        var valid106 = _errs472 === errors;
                       } else {
-                        var valid107 = true;
+                        var valid106 = true;
                       }
-                      if (valid107) {
-                        if (data.closure !== undefined) {
-                          let data188 = data.closure;
-                          const _errs480 = errors;
-                          if (
-                            !(
-                              typeof data188 == "number" &&
-                              !(data188 % 1) &&
-                              !isNaN(data188) &&
-                              isFinite(data188)
-                            )
-                          ) {
-                            validate83.errors = [
-                              {
-                                instancePath: instancePath + "/closure",
-                                schemaPath:
-                                  "#/oneOf/46/properties/closure/type",
-                                keyword: "type",
-                                params: { type: "integer" },
-                                message: "must be integer",
-                              },
-                            ];
-                            return false;
-                          }
-                          if (errors === _errs480) {
-                            if (
-                              typeof data188 == "number" &&
-                              isFinite(data188)
-                            ) {
-                              if (data188 > 4294967295 || isNaN(data188)) {
-                                validate83.errors = [
-                                  {
-                                    instancePath: instancePath + "/closure",
-                                    schemaPath:
-                                      "#/oneOf/46/properties/closure/maximum",
-                                    keyword: "maximum",
-                                    params: {
-                                      comparison: "<=",
-                                      limit: 4294967295,
-                                    },
-                                    message: "must be <= 4294967295",
-                                  },
-                                ];
-                                return false;
-                              } else {
-                                if (data188 < 0 || isNaN(data188)) {
+                      if (valid106) {
+                        if (data.dependencies !== undefined) {
+                          let data185 = data.dependencies;
+                          const _errs474 = errors;
+                          if (errors === _errs474) {
+                            if (Array.isArray(data185)) {
+                              var valid107 = true;
+                              const len8 = data185.length;
+                              for (let i8 = 0; i8 < len8; i8++) {
+                                let data186 = data185[i8];
+                                const _errs476 = errors;
+                                if (
+                                  !(
+                                    typeof data186 == "number" &&
+                                    !(data186 % 1) &&
+                                    !isNaN(data186) &&
+                                    isFinite(data186)
+                                  )
+                                ) {
                                   validate83.errors = [
                                     {
-                                      instancePath: instancePath + "/closure",
+                                      instancePath:
+                                        instancePath + "/dependencies/" + i8,
                                       schemaPath:
-                                        "#/oneOf/46/properties/closure/minimum",
-                                      keyword: "minimum",
-                                      params: { comparison: ">=", limit: 0 },
-                                      message: "must be >= 0",
+                                        "#/oneOf/46/properties/dependencies/items/type",
+                                      keyword: "type",
+                                      params: { type: "integer" },
+                                      message: "must be integer",
                                     },
                                   ];
                                   return false;
                                 }
+                                if (errors === _errs476) {
+                                  if (
+                                    typeof data186 == "number" &&
+                                    isFinite(data186)
+                                  ) {
+                                    if (
+                                      data186 > 4294967295 ||
+                                      isNaN(data186)
+                                    ) {
+                                      validate83.errors = [
+                                        {
+                                          instancePath:
+                                            instancePath +
+                                            "/dependencies/" +
+                                            i8,
+                                          schemaPath:
+                                            "#/oneOf/46/properties/dependencies/items/maximum",
+                                          keyword: "maximum",
+                                          params: {
+                                            comparison: "<=",
+                                            limit: 4294967295,
+                                          },
+                                          message: "must be <= 4294967295",
+                                        },
+                                      ];
+                                      return false;
+                                    } else {
+                                      if (data186 < 0 || isNaN(data186)) {
+                                        validate83.errors = [
+                                          {
+                                            instancePath:
+                                              instancePath +
+                                              "/dependencies/" +
+                                              i8,
+                                            schemaPath:
+                                              "#/oneOf/46/properties/dependencies/items/minimum",
+                                            keyword: "minimum",
+                                            params: {
+                                              comparison: ">=",
+                                              limit: 0,
+                                            },
+                                            message: "must be >= 0",
+                                          },
+                                        ];
+                                        return false;
+                                      }
+                                    }
+                                  }
+                                }
+                                var valid107 = _errs476 === errors;
+                                if (!valid107) {
+                                  break;
+                                }
                               }
+                            } else {
+                              validate83.errors = [
+                                {
+                                  instancePath: instancePath + "/dependencies",
+                                  schemaPath:
+                                    "#/oneOf/46/properties/dependencies/type",
+                                  keyword: "type",
+                                  params: { type: "array" },
+                                  message: "must be array",
+                                },
+                              ];
+                              return false;
                             }
                           }
-                          var valid107 = _errs480 === errors;
+                          var valid106 = _errs474 === errors;
                         } else {
-                          var valid107 = true;
+                          var valid106 = true;
                         }
-                        if (valid107) {
+                        if (valid106) {
                           if (data.dst !== undefined) {
-                            let data189 = data.dst;
-                            const _errs482 = errors;
+                            let data187 = data.dst;
+                            const _errs478 = errors;
                             if (
                               !(
-                                typeof data189 == "number" &&
-                                !(data189 % 1) &&
-                                !isNaN(data189) &&
-                                isFinite(data189)
-                              )
+                                typeof data187 == "number" &&
+                                !(data187 % 1) &&
+                                !isNaN(data187) &&
+                                isFinite(data187)
+                              ) &&
+                              data187 !== null
                             ) {
                               validate83.errors = [
                                 {
                                   instancePath: instancePath + "/dst",
                                   schemaPath: "#/oneOf/46/properties/dst/type",
                                   keyword: "type",
-                                  params: { type: "integer" },
-                                  message: "must be integer",
+                                  params: {
+                                    type: schema36.oneOf[46].properties.dst
+                                      .type,
+                                  },
+                                  message: "must be integer,null",
                                 },
                               ];
                               return false;
                             }
-                            if (errors === _errs482) {
+                            if (errors === _errs478) {
                               if (
-                                typeof data189 == "number" &&
-                                isFinite(data189)
+                                typeof data187 == "number" &&
+                                isFinite(data187)
                               ) {
-                                if (data189 > 4294967295 || isNaN(data189)) {
+                                if (data187 > 4294967295 || isNaN(data187)) {
                                   validate83.errors = [
                                     {
                                       instancePath: instancePath + "/dst",
@@ -25101,7 +25009,7 @@ function validate83(
                                   ];
                                   return false;
                                 } else {
-                                  if (data189 < 0 || isNaN(data189)) {
+                                  if (data187 < 0 || isNaN(data187)) {
                                     validate83.errors = [
                                       {
                                         instancePath: instancePath + "/dst",
@@ -25117,15 +25025,15 @@ function validate83(
                                 }
                               }
                             }
-                            var valid107 = _errs482 === errors;
+                            var valid106 = _errs478 === errors;
                           } else {
-                            var valid107 = true;
+                            var valid106 = true;
                           }
-                          if (valid107) {
+                          if (valid106) {
                             if (data.op !== undefined) {
-                              let data190 = data.op;
-                              const _errs484 = errors;
-                              if (typeof data190 !== "string") {
+                              let data188 = data.op;
+                              const _errs480 = errors;
+                              if (typeof data188 !== "string") {
                                 validate83.errors = [
                                   {
                                     instancePath: instancePath + "/op",
@@ -25137,22 +25045,95 @@ function validate83(
                                 ];
                                 return false;
                               }
-                              if ("generator.make" !== data190) {
+                              if ("register_defer" !== data188) {
                                 validate83.errors = [
                                   {
                                     instancePath: instancePath + "/op",
                                     schemaPath:
                                       "#/oneOf/46/properties/op/const",
                                     keyword: "const",
-                                    params: { allowedValue: "generator.make" },
+                                    params: { allowedValue: "register_defer" },
                                     message: "must be equal to constant",
                                   },
                                 ];
                                 return false;
                               }
-                              var valid107 = _errs484 === errors;
+                              var valid106 = _errs480 === errors;
                             } else {
-                              var valid107 = true;
+                              var valid106 = true;
+                            }
+                            if (valid106) {
+                              if (data.scope !== undefined) {
+                                let data189 = data.scope;
+                                const _errs482 = errors;
+                                if (
+                                  !(
+                                    typeof data189 == "number" &&
+                                    !(data189 % 1) &&
+                                    !isNaN(data189) &&
+                                    isFinite(data189)
+                                  )
+                                ) {
+                                  validate83.errors = [
+                                    {
+                                      instancePath: instancePath + "/scope",
+                                      schemaPath:
+                                        "#/oneOf/46/properties/scope/type",
+                                      keyword: "type",
+                                      params: { type: "integer" },
+                                      message: "must be integer",
+                                    },
+                                  ];
+                                  return false;
+                                }
+                                if (errors === _errs482) {
+                                  if (
+                                    typeof data189 == "number" &&
+                                    isFinite(data189)
+                                  ) {
+                                    if (
+                                      data189 > 4294967295 ||
+                                      isNaN(data189)
+                                    ) {
+                                      validate83.errors = [
+                                        {
+                                          instancePath: instancePath + "/scope",
+                                          schemaPath:
+                                            "#/oneOf/46/properties/scope/maximum",
+                                          keyword: "maximum",
+                                          params: {
+                                            comparison: "<=",
+                                            limit: 4294967295,
+                                          },
+                                          message: "must be <= 4294967295",
+                                        },
+                                      ];
+                                      return false;
+                                    } else {
+                                      if (data189 < 0 || isNaN(data189)) {
+                                        validate83.errors = [
+                                          {
+                                            instancePath:
+                                              instancePath + "/scope",
+                                            schemaPath:
+                                              "#/oneOf/46/properties/scope/minimum",
+                                            keyword: "minimum",
+                                            params: {
+                                              comparison: ">=",
+                                              limit: 0,
+                                            },
+                                            message: "must be >= 0",
+                                          },
+                                        ];
+                                        return false;
+                                      }
+                                    }
+                                  }
+                                }
+                                var valid106 = _errs482 === errors;
+                              } else {
+                                var valid106 = true;
+                              }
                             }
                           }
                         }
@@ -25173,20 +25154,22 @@ function validate83(
                 }
                 if (props1 !== true) {
                   props1 = props1 || {};
-                  props1.callable = true;
-                  props1.closure = true;
+                  props1.defer = true;
+                  props1.dependencies = true;
                   props1.dst = true;
                   props1.op = true;
+                  props1.scope = true;
                 }
-              } else if (tag0 === "actor.ingress_adapter") {
-                const _errs486 = errors;
-                if (errors === _errs486) {
+              } else if (tag0 === "generator.make") {
+                const _errs484 = errors;
+                if (errors === _errs484) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing47;
                     if (
                       (data.op === undefined && (missing47 = "op")) ||
-                      (data.actor === undefined && (missing47 = "actor")) ||
-                      (data.message === undefined && (missing47 = "message"))
+                      (data.dst === undefined && (missing47 = "dst")) ||
+                      (data.closure === undefined && (missing47 = "closure")) ||
+                      (data.callable === undefined && (missing47 = "callable"))
                     ) {
                       validate83.errors = [
                         {
@@ -25200,21 +25183,21 @@ function validate83(
                       ];
                       return false;
                     } else {
-                      if (data.actor !== undefined) {
-                        let data191 = data.actor;
-                        const _errs488 = errors;
+                      if (data.callable !== undefined) {
+                        let data190 = data.callable;
+                        const _errs486 = errors;
                         if (
                           !(
-                            typeof data191 == "number" &&
-                            !(data191 % 1) &&
-                            !isNaN(data191) &&
-                            isFinite(data191)
+                            typeof data190 == "number" &&
+                            !(data190 % 1) &&
+                            !isNaN(data190) &&
+                            isFinite(data190)
                           )
                         ) {
                           validate83.errors = [
                             {
-                              instancePath: instancePath + "/actor",
-                              schemaPath: "#/oneOf/47/properties/actor/type",
+                              instancePath: instancePath + "/callable",
+                              schemaPath: "#/oneOf/47/properties/callable/type",
                               keyword: "type",
                               params: { type: "integer" },
                               message: "must be integer",
@@ -25222,14 +25205,14 @@ function validate83(
                           ];
                           return false;
                         }
-                        if (errors === _errs488) {
-                          if (typeof data191 == "number" && isFinite(data191)) {
-                            if (data191 > 4294967295 || isNaN(data191)) {
+                        if (errors === _errs486) {
+                          if (typeof data190 == "number" && isFinite(data190)) {
+                            if (data190 > 4294967295 || isNaN(data190)) {
                               validate83.errors = [
                                 {
-                                  instancePath: instancePath + "/actor",
+                                  instancePath: instancePath + "/callable",
                                   schemaPath:
-                                    "#/oneOf/47/properties/actor/maximum",
+                                    "#/oneOf/47/properties/callable/maximum",
                                   keyword: "maximum",
                                   params: {
                                     comparison: "<=",
@@ -25240,12 +25223,12 @@ function validate83(
                               ];
                               return false;
                             } else {
-                              if (data191 < 0 || isNaN(data191)) {
+                              if (data190 < 0 || isNaN(data190)) {
                                 validate83.errors = [
                                   {
-                                    instancePath: instancePath + "/actor",
+                                    instancePath: instancePath + "/callable",
                                     schemaPath:
-                                      "#/oneOf/47/properties/actor/minimum",
+                                      "#/oneOf/47/properties/callable/minimum",
                                     keyword: "minimum",
                                     params: { comparison: ">=", limit: 0 },
                                     message: "must be >= 0",
@@ -25256,47 +25239,45 @@ function validate83(
                             }
                           }
                         }
-                        var valid109 = _errs488 === errors;
+                        var valid109 = _errs486 === errors;
                       } else {
                         var valid109 = true;
                       }
                       if (valid109) {
-                        if (data.dst !== undefined) {
-                          let data192 = data.dst;
-                          const _errs490 = errors;
+                        if (data.closure !== undefined) {
+                          let data191 = data.closure;
+                          const _errs488 = errors;
                           if (
                             !(
-                              typeof data192 == "number" &&
-                              !(data192 % 1) &&
-                              !isNaN(data192) &&
-                              isFinite(data192)
-                            ) &&
-                            data192 !== null
+                              typeof data191 == "number" &&
+                              !(data191 % 1) &&
+                              !isNaN(data191) &&
+                              isFinite(data191)
+                            )
                           ) {
                             validate83.errors = [
                               {
-                                instancePath: instancePath + "/dst",
-                                schemaPath: "#/oneOf/47/properties/dst/type",
+                                instancePath: instancePath + "/closure",
+                                schemaPath:
+                                  "#/oneOf/47/properties/closure/type",
                                 keyword: "type",
-                                params: {
-                                  type: schema36.oneOf[47].properties.dst.type,
-                                },
-                                message: "must be integer,null",
+                                params: { type: "integer" },
+                                message: "must be integer",
                               },
                             ];
                             return false;
                           }
-                          if (errors === _errs490) {
+                          if (errors === _errs488) {
                             if (
-                              typeof data192 == "number" &&
-                              isFinite(data192)
+                              typeof data191 == "number" &&
+                              isFinite(data191)
                             ) {
-                              if (data192 > 4294967295 || isNaN(data192)) {
+                              if (data191 > 4294967295 || isNaN(data191)) {
                                 validate83.errors = [
                                   {
-                                    instancePath: instancePath + "/dst",
+                                    instancePath: instancePath + "/closure",
                                     schemaPath:
-                                      "#/oneOf/47/properties/dst/maximum",
+                                      "#/oneOf/47/properties/closure/maximum",
                                     keyword: "maximum",
                                     params: {
                                       comparison: "<=",
@@ -25307,12 +25288,12 @@ function validate83(
                                 ];
                                 return false;
                               } else {
-                                if (data192 < 0 || isNaN(data192)) {
+                                if (data191 < 0 || isNaN(data191)) {
                                   validate83.errors = [
                                     {
-                                      instancePath: instancePath + "/dst",
+                                      instancePath: instancePath + "/closure",
                                       schemaPath:
-                                        "#/oneOf/47/properties/dst/minimum",
+                                        "#/oneOf/47/properties/closure/minimum",
                                       keyword: "minimum",
                                       params: { comparison: ">=", limit: 0 },
                                       message: "must be >= 0",
@@ -25323,27 +25304,26 @@ function validate83(
                               }
                             }
                           }
-                          var valid109 = _errs490 === errors;
+                          var valid109 = _errs488 === errors;
                         } else {
                           var valid109 = true;
                         }
                         if (valid109) {
-                          if (data.message !== undefined) {
-                            let data193 = data.message;
-                            const _errs492 = errors;
+                          if (data.dst !== undefined) {
+                            let data192 = data.dst;
+                            const _errs490 = errors;
                             if (
                               !(
-                                typeof data193 == "number" &&
-                                !(data193 % 1) &&
-                                !isNaN(data193) &&
-                                isFinite(data193)
+                                typeof data192 == "number" &&
+                                !(data192 % 1) &&
+                                !isNaN(data192) &&
+                                isFinite(data192)
                               )
                             ) {
                               validate83.errors = [
                                 {
-                                  instancePath: instancePath + "/message",
-                                  schemaPath:
-                                    "#/oneOf/47/properties/message/type",
+                                  instancePath: instancePath + "/dst",
+                                  schemaPath: "#/oneOf/47/properties/dst/type",
                                   keyword: "type",
                                   params: { type: "integer" },
                                   message: "must be integer",
@@ -25351,17 +25331,17 @@ function validate83(
                               ];
                               return false;
                             }
-                            if (errors === _errs492) {
+                            if (errors === _errs490) {
                               if (
-                                typeof data193 == "number" &&
-                                isFinite(data193)
+                                typeof data192 == "number" &&
+                                isFinite(data192)
                               ) {
-                                if (data193 > 4294967295 || isNaN(data193)) {
+                                if (data192 > 4294967295 || isNaN(data192)) {
                                   validate83.errors = [
                                     {
-                                      instancePath: instancePath + "/message",
+                                      instancePath: instancePath + "/dst",
                                       schemaPath:
-                                        "#/oneOf/47/properties/message/maximum",
+                                        "#/oneOf/47/properties/dst/maximum",
                                       keyword: "maximum",
                                       params: {
                                         comparison: "<=",
@@ -25372,12 +25352,12 @@ function validate83(
                                   ];
                                   return false;
                                 } else {
-                                  if (data193 < 0 || isNaN(data193)) {
+                                  if (data192 < 0 || isNaN(data192)) {
                                     validate83.errors = [
                                       {
-                                        instancePath: instancePath + "/message",
+                                        instancePath: instancePath + "/dst",
                                         schemaPath:
-                                          "#/oneOf/47/properties/message/minimum",
+                                          "#/oneOf/47/properties/dst/minimum",
                                         keyword: "minimum",
                                         params: { comparison: ">=", limit: 0 },
                                         message: "must be >= 0",
@@ -25388,15 +25368,15 @@ function validate83(
                                 }
                               }
                             }
-                            var valid109 = _errs492 === errors;
+                            var valid109 = _errs490 === errors;
                           } else {
                             var valid109 = true;
                           }
                           if (valid109) {
                             if (data.op !== undefined) {
-                              let data194 = data.op;
-                              const _errs494 = errors;
-                              if (typeof data194 !== "string") {
+                              let data193 = data.op;
+                              const _errs492 = errors;
+                              if (typeof data193 !== "string") {
                                 validate83.errors = [
                                   {
                                     instancePath: instancePath + "/op",
@@ -25408,22 +25388,20 @@ function validate83(
                                 ];
                                 return false;
                               }
-                              if ("actor.ingress_adapter" !== data194) {
+                              if ("generator.make" !== data193) {
                                 validate83.errors = [
                                   {
                                     instancePath: instancePath + "/op",
                                     schemaPath:
                                       "#/oneOf/47/properties/op/const",
                                     keyword: "const",
-                                    params: {
-                                      allowedValue: "actor.ingress_adapter",
-                                    },
+                                    params: { allowedValue: "generator.make" },
                                     message: "must be equal to constant",
                                   },
                                 ];
                                 return false;
                               }
-                              var valid109 = _errs494 === errors;
+                              var valid109 = _errs492 === errors;
                             } else {
                               var valid109 = true;
                             }
@@ -25446,21 +25424,20 @@ function validate83(
                 }
                 if (props1 !== true) {
                   props1 = props1 || {};
-                  props1.actor = true;
+                  props1.callable = true;
+                  props1.closure = true;
                   props1.dst = true;
-                  props1.message = true;
                   props1.op = true;
                 }
-              } else if (tag0 === "stream.pipe") {
-                const _errs496 = errors;
-                if (errors === _errs496) {
+              } else if (tag0 === "actor.ingress_adapter") {
+                const _errs494 = errors;
+                if (errors === _errs494) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing48;
                     if (
                       (data.op === undefined && (missing48 = "op")) ||
-                      (data.capacity === undefined &&
-                        (missing48 = "capacity")) ||
-                      (data.results === undefined && (missing48 = "results"))
+                      (data.actor === undefined && (missing48 = "actor")) ||
+                      (data.message === undefined && (missing48 = "message"))
                     ) {
                       validate83.errors = [
                         {
@@ -25474,21 +25451,21 @@ function validate83(
                       ];
                       return false;
                     } else {
-                      if (data.capacity !== undefined) {
-                        let data195 = data.capacity;
-                        const _errs498 = errors;
+                      if (data.actor !== undefined) {
+                        let data194 = data.actor;
+                        const _errs496 = errors;
                         if (
                           !(
-                            typeof data195 == "number" &&
-                            !(data195 % 1) &&
-                            !isNaN(data195) &&
-                            isFinite(data195)
+                            typeof data194 == "number" &&
+                            !(data194 % 1) &&
+                            !isNaN(data194) &&
+                            isFinite(data194)
                           )
                         ) {
                           validate83.errors = [
                             {
-                              instancePath: instancePath + "/capacity",
-                              schemaPath: "#/oneOf/48/properties/capacity/type",
+                              instancePath: instancePath + "/actor",
+                              schemaPath: "#/oneOf/48/properties/actor/type",
                               keyword: "type",
                               params: { type: "integer" },
                               message: "must be integer",
@@ -25496,14 +25473,14 @@ function validate83(
                           ];
                           return false;
                         }
-                        if (errors === _errs498) {
-                          if (typeof data195 == "number" && isFinite(data195)) {
-                            if (data195 > 4294967295 || isNaN(data195)) {
+                        if (errors === _errs496) {
+                          if (typeof data194 == "number" && isFinite(data194)) {
+                            if (data194 > 4294967295 || isNaN(data194)) {
                               validate83.errors = [
                                 {
-                                  instancePath: instancePath + "/capacity",
+                                  instancePath: instancePath + "/actor",
                                   schemaPath:
-                                    "#/oneOf/48/properties/capacity/maximum",
+                                    "#/oneOf/48/properties/actor/maximum",
                                   keyword: "maximum",
                                   params: {
                                     comparison: "<=",
@@ -25514,12 +25491,12 @@ function validate83(
                               ];
                               return false;
                             } else {
-                              if (data195 < 0 || isNaN(data195)) {
+                              if (data194 < 0 || isNaN(data194)) {
                                 validate83.errors = [
                                   {
-                                    instancePath: instancePath + "/capacity",
+                                    instancePath: instancePath + "/actor",
                                     schemaPath:
-                                      "#/oneOf/48/properties/capacity/minimum",
+                                      "#/oneOf/48/properties/actor/minimum",
                                     keyword: "minimum",
                                     params: { comparison: ">=", limit: 0 },
                                     message: "must be >= 0",
@@ -25530,22 +25507,22 @@ function validate83(
                             }
                           }
                         }
-                        var valid111 = _errs498 === errors;
+                        var valid111 = _errs496 === errors;
                       } else {
                         var valid111 = true;
                       }
                       if (valid111) {
                         if (data.dst !== undefined) {
-                          let data196 = data.dst;
-                          const _errs500 = errors;
+                          let data195 = data.dst;
+                          const _errs498 = errors;
                           if (
                             !(
-                              typeof data196 == "number" &&
-                              !(data196 % 1) &&
-                              !isNaN(data196) &&
-                              isFinite(data196)
+                              typeof data195 == "number" &&
+                              !(data195 % 1) &&
+                              !isNaN(data195) &&
+                              isFinite(data195)
                             ) &&
-                            data196 !== null
+                            data195 !== null
                           ) {
                             validate83.errors = [
                               {
@@ -25560,12 +25537,12 @@ function validate83(
                             ];
                             return false;
                           }
-                          if (errors === _errs500) {
+                          if (errors === _errs498) {
                             if (
-                              typeof data196 == "number" &&
-                              isFinite(data196)
+                              typeof data195 == "number" &&
+                              isFinite(data195)
                             ) {
-                              if (data196 > 4294967295 || isNaN(data196)) {
+                              if (data195 > 4294967295 || isNaN(data195)) {
                                 validate83.errors = [
                                   {
                                     instancePath: instancePath + "/dst",
@@ -25581,7 +25558,7 @@ function validate83(
                                 ];
                                 return false;
                               } else {
-                                if (data196 < 0 || isNaN(data196)) {
+                                if (data195 < 0 || isNaN(data195)) {
                                   validate83.errors = [
                                     {
                                       instancePath: instancePath + "/dst",
@@ -25597,88 +25574,107 @@ function validate83(
                               }
                             }
                           }
-                          var valid111 = _errs500 === errors;
+                          var valid111 = _errs498 === errors;
                         } else {
                           var valid111 = true;
                         }
                         if (valid111) {
-                          if (data.op !== undefined) {
-                            let data197 = data.op;
-                            const _errs502 = errors;
-                            if (typeof data197 !== "string") {
+                          if (data.message !== undefined) {
+                            let data196 = data.message;
+                            const _errs500 = errors;
+                            if (
+                              !(
+                                typeof data196 == "number" &&
+                                !(data196 % 1) &&
+                                !isNaN(data196) &&
+                                isFinite(data196)
+                              )
+                            ) {
                               validate83.errors = [
                                 {
-                                  instancePath: instancePath + "/op",
-                                  schemaPath: "#/oneOf/48/properties/op/type",
+                                  instancePath: instancePath + "/message",
+                                  schemaPath:
+                                    "#/oneOf/48/properties/message/type",
                                   keyword: "type",
-                                  params: { type: "string" },
-                                  message: "must be string",
+                                  params: { type: "integer" },
+                                  message: "must be integer",
                                 },
                               ];
                               return false;
                             }
-                            if ("stream.pipe" !== data197) {
-                              validate83.errors = [
-                                {
-                                  instancePath: instancePath + "/op",
-                                  schemaPath: "#/oneOf/48/properties/op/const",
-                                  keyword: "const",
-                                  params: { allowedValue: "stream.pipe" },
-                                  message: "must be equal to constant",
-                                },
-                              ];
-                              return false;
+                            if (errors === _errs500) {
+                              if (
+                                typeof data196 == "number" &&
+                                isFinite(data196)
+                              ) {
+                                if (data196 > 4294967295 || isNaN(data196)) {
+                                  validate83.errors = [
+                                    {
+                                      instancePath: instancePath + "/message",
+                                      schemaPath:
+                                        "#/oneOf/48/properties/message/maximum",
+                                      keyword: "maximum",
+                                      params: {
+                                        comparison: "<=",
+                                        limit: 4294967295,
+                                      },
+                                      message: "must be <= 4294967295",
+                                    },
+                                  ];
+                                  return false;
+                                } else {
+                                  if (data196 < 0 || isNaN(data196)) {
+                                    validate83.errors = [
+                                      {
+                                        instancePath: instancePath + "/message",
+                                        schemaPath:
+                                          "#/oneOf/48/properties/message/minimum",
+                                        keyword: "minimum",
+                                        params: { comparison: ">=", limit: 0 },
+                                        message: "must be >= 0",
+                                      },
+                                    ];
+                                    return false;
+                                  }
+                                }
+                              }
                             }
-                            var valid111 = _errs502 === errors;
+                            var valid111 = _errs500 === errors;
                           } else {
                             var valid111 = true;
                           }
                           if (valid111) {
-                            if (data.results !== undefined) {
-                              let data198 = data.results;
-                              const _errs504 = errors;
-                              if (errors === _errs504) {
-                                if (Array.isArray(data198)) {
-                                  var valid112 = true;
-                                  const len9 = data198.length;
-                                  for (let i9 = 0; i9 < len9; i9++) {
-                                    const _errs506 = errors;
-                                    if (
-                                      !validate84(data198[i9], {
-                                        instancePath:
-                                          instancePath + "/results/" + i9,
-                                        parentData: data198,
-                                        parentDataProperty: i9,
-                                        rootData,
-                                        dynamicAnchors,
-                                      })
-                                    ) {
-                                      vErrors =
-                                        vErrors === null
-                                          ? validate84.errors
-                                          : vErrors.concat(validate84.errors);
-                                      errors = vErrors.length;
-                                    }
-                                    var valid112 = _errs506 === errors;
-                                    if (!valid112) {
-                                      break;
-                                    }
-                                  }
-                                } else {
-                                  validate83.errors = [
-                                    {
-                                      instancePath: instancePath + "/results",
-                                      schemaPath:
-                                        "#/oneOf/48/properties/results/type",
-                                      keyword: "type",
-                                      params: { type: "array" },
-                                      message: "must be array",
-                                    },
-                                  ];
-                                  return false;
-                                }
+                            if (data.op !== undefined) {
+                              let data197 = data.op;
+                              const _errs502 = errors;
+                              if (typeof data197 !== "string") {
+                                validate83.errors = [
+                                  {
+                                    instancePath: instancePath + "/op",
+                                    schemaPath: "#/oneOf/48/properties/op/type",
+                                    keyword: "type",
+                                    params: { type: "string" },
+                                    message: "must be string",
+                                  },
+                                ];
+                                return false;
                               }
-                              var valid111 = _errs504 === errors;
+                              if ("actor.ingress_adapter" !== data197) {
+                                validate83.errors = [
+                                  {
+                                    instancePath: instancePath + "/op",
+                                    schemaPath:
+                                      "#/oneOf/48/properties/op/const",
+                                    keyword: "const",
+                                    params: {
+                                      allowedValue: "actor.ingress_adapter",
+                                    },
+                                    message: "must be equal to constant",
+                                  },
+                                ];
+                                return false;
+                              }
+                              var valid111 = _errs502 === errors;
                             } else {
                               var valid111 = true;
                             }
@@ -25701,19 +25697,21 @@ function validate83(
                 }
                 if (props1 !== true) {
                   props1 = props1 || {};
-                  props1.capacity = true;
+                  props1.actor = true;
                   props1.dst = true;
+                  props1.message = true;
                   props1.op = true;
-                  props1.results = true;
                 }
-              } else if (tag0 === "task_scope.enter") {
-                const _errs507 = errors;
-                if (errors === _errs507) {
+              } else if (tag0 === "stream.pipe") {
+                const _errs504 = errors;
+                if (errors === _errs504) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing49;
                     if (
                       (data.op === undefined && (missing49 = "op")) ||
-                      (data.scope === undefined && (missing49 = "scope"))
+                      (data.capacity === undefined &&
+                        (missing49 = "capacity")) ||
+                      (data.results === undefined && (missing49 = "results"))
                     ) {
                       validate83.errors = [
                         {
@@ -25727,39 +25725,36 @@ function validate83(
                       ];
                       return false;
                     } else {
-                      if (data.dst !== undefined) {
-                        let data200 = data.dst;
-                        const _errs509 = errors;
+                      if (data.capacity !== undefined) {
+                        let data198 = data.capacity;
+                        const _errs506 = errors;
                         if (
                           !(
-                            typeof data200 == "number" &&
-                            !(data200 % 1) &&
-                            !isNaN(data200) &&
-                            isFinite(data200)
-                          ) &&
-                          data200 !== null
+                            typeof data198 == "number" &&
+                            !(data198 % 1) &&
+                            !isNaN(data198) &&
+                            isFinite(data198)
+                          )
                         ) {
                           validate83.errors = [
                             {
-                              instancePath: instancePath + "/dst",
-                              schemaPath: "#/oneOf/49/properties/dst/type",
+                              instancePath: instancePath + "/capacity",
+                              schemaPath: "#/oneOf/49/properties/capacity/type",
                               keyword: "type",
-                              params: {
-                                type: schema36.oneOf[49].properties.dst.type,
-                              },
-                              message: "must be integer,null",
+                              params: { type: "integer" },
+                              message: "must be integer",
                             },
                           ];
                           return false;
                         }
-                        if (errors === _errs509) {
-                          if (typeof data200 == "number" && isFinite(data200)) {
-                            if (data200 > 4294967295 || isNaN(data200)) {
+                        if (errors === _errs506) {
+                          if (typeof data198 == "number" && isFinite(data198)) {
+                            if (data198 > 4294967295 || isNaN(data198)) {
                               validate83.errors = [
                                 {
-                                  instancePath: instancePath + "/dst",
+                                  instancePath: instancePath + "/capacity",
                                   schemaPath:
-                                    "#/oneOf/49/properties/dst/maximum",
+                                    "#/oneOf/49/properties/capacity/maximum",
                                   keyword: "maximum",
                                   params: {
                                     comparison: "<=",
@@ -25770,12 +25765,12 @@ function validate83(
                               ];
                               return false;
                             } else {
-                              if (data200 < 0 || isNaN(data200)) {
+                              if (data198 < 0 || isNaN(data198)) {
                                 validate83.errors = [
                                   {
-                                    instancePath: instancePath + "/dst",
+                                    instancePath: instancePath + "/capacity",
                                     schemaPath:
-                                      "#/oneOf/49/properties/dst/minimum",
+                                      "#/oneOf/49/properties/capacity/minimum",
                                     keyword: "minimum",
                                     params: { comparison: ">=", limit: 0 },
                                     message: "must be >= 0",
@@ -25786,49 +25781,47 @@ function validate83(
                             }
                           }
                         }
-                        var valid114 = _errs509 === errors;
+                        var valid113 = _errs506 === errors;
                       } else {
-                        var valid114 = true;
+                        var valid113 = true;
                       }
-                      if (valid114) {
-                        if (data.duration !== undefined) {
-                          let data201 = data.duration;
-                          const _errs511 = errors;
+                      if (valid113) {
+                        if (data.dst !== undefined) {
+                          let data199 = data.dst;
+                          const _errs508 = errors;
                           if (
                             !(
-                              typeof data201 == "number" &&
-                              !(data201 % 1) &&
-                              !isNaN(data201) &&
-                              isFinite(data201)
+                              typeof data199 == "number" &&
+                              !(data199 % 1) &&
+                              !isNaN(data199) &&
+                              isFinite(data199)
                             ) &&
-                            data201 !== null
+                            data199 !== null
                           ) {
                             validate83.errors = [
                               {
-                                instancePath: instancePath + "/duration",
-                                schemaPath:
-                                  "#/oneOf/49/properties/duration/type",
+                                instancePath: instancePath + "/dst",
+                                schemaPath: "#/oneOf/49/properties/dst/type",
                                 keyword: "type",
                                 params: {
-                                  type: schema36.oneOf[49].properties.duration
-                                    .type,
+                                  type: schema36.oneOf[49].properties.dst.type,
                                 },
                                 message: "must be integer,null",
                               },
                             ];
                             return false;
                           }
-                          if (errors === _errs511) {
+                          if (errors === _errs508) {
                             if (
-                              typeof data201 == "number" &&
-                              isFinite(data201)
+                              typeof data199 == "number" &&
+                              isFinite(data199)
                             ) {
-                              if (data201 > 4294967295 || isNaN(data201)) {
+                              if (data199 > 4294967295 || isNaN(data199)) {
                                 validate83.errors = [
                                   {
-                                    instancePath: instancePath + "/duration",
+                                    instancePath: instancePath + "/dst",
                                     schemaPath:
-                                      "#/oneOf/49/properties/duration/maximum",
+                                      "#/oneOf/49/properties/dst/maximum",
                                     keyword: "maximum",
                                     params: {
                                       comparison: "<=",
@@ -25839,12 +25832,12 @@ function validate83(
                                 ];
                                 return false;
                               } else {
-                                if (data201 < 0 || isNaN(data201)) {
+                                if (data199 < 0 || isNaN(data199)) {
                                   validate83.errors = [
                                     {
-                                      instancePath: instancePath + "/duration",
+                                      instancePath: instancePath + "/dst",
                                       schemaPath:
-                                        "#/oneOf/49/properties/duration/minimum",
+                                        "#/oneOf/49/properties/dst/minimum",
                                       keyword: "minimum",
                                       params: { comparison: ">=", limit: 0 },
                                       message: "must be >= 0",
@@ -25855,15 +25848,15 @@ function validate83(
                               }
                             }
                           }
-                          var valid114 = _errs511 === errors;
+                          var valid113 = _errs508 === errors;
                         } else {
-                          var valid114 = true;
+                          var valid113 = true;
                         }
-                        if (valid114) {
+                        if (valid113) {
                           if (data.op !== undefined) {
-                            let data202 = data.op;
-                            const _errs513 = errors;
-                            if (typeof data202 !== "string") {
+                            let data200 = data.op;
+                            const _errs510 = errors;
+                            if (typeof data200 !== "string") {
                               validate83.errors = [
                                 {
                                   instancePath: instancePath + "/op",
@@ -25875,167 +25868,70 @@ function validate83(
                               ];
                               return false;
                             }
-                            if ("task_scope.enter" !== data202) {
+                            if ("stream.pipe" !== data200) {
                               validate83.errors = [
                                 {
                                   instancePath: instancePath + "/op",
                                   schemaPath: "#/oneOf/49/properties/op/const",
                                   keyword: "const",
-                                  params: { allowedValue: "task_scope.enter" },
+                                  params: { allowedValue: "stream.pipe" },
                                   message: "must be equal to constant",
                                 },
                               ];
                               return false;
                             }
-                            var valid114 = _errs513 === errors;
+                            var valid113 = _errs510 === errors;
                           } else {
-                            var valid114 = true;
+                            var valid113 = true;
                           }
-                          if (valid114) {
-                            if (data.parent !== undefined) {
-                              let data203 = data.parent;
-                              const _errs515 = errors;
-                              if (
-                                !(
-                                  typeof data203 == "number" &&
-                                  !(data203 % 1) &&
-                                  !isNaN(data203) &&
-                                  isFinite(data203)
-                                ) &&
-                                data203 !== null
-                              ) {
-                                validate83.errors = [
-                                  {
-                                    instancePath: instancePath + "/parent",
-                                    schemaPath:
-                                      "#/oneOf/49/properties/parent/type",
-                                    keyword: "type",
-                                    params: {
-                                      type: schema36.oneOf[49].properties.parent
-                                        .type,
-                                    },
-                                    message: "must be integer,null",
-                                  },
-                                ];
-                                return false;
-                              }
-                              if (errors === _errs515) {
-                                if (
-                                  typeof data203 == "number" &&
-                                  isFinite(data203)
-                                ) {
-                                  if (data203 > 4294967295 || isNaN(data203)) {
-                                    validate83.errors = [
-                                      {
-                                        instancePath: instancePath + "/parent",
-                                        schemaPath:
-                                          "#/oneOf/49/properties/parent/maximum",
-                                        keyword: "maximum",
-                                        params: {
-                                          comparison: "<=",
-                                          limit: 4294967295,
-                                        },
-                                        message: "must be <= 4294967295",
-                                      },
-                                    ];
-                                    return false;
-                                  } else {
-                                    if (data203 < 0 || isNaN(data203)) {
-                                      validate83.errors = [
-                                        {
-                                          instancePath:
-                                            instancePath + "/parent",
-                                          schemaPath:
-                                            "#/oneOf/49/properties/parent/minimum",
-                                          keyword: "minimum",
-                                          params: {
-                                            comparison: ">=",
-                                            limit: 0,
-                                          },
-                                          message: "must be >= 0",
-                                        },
-                                      ];
-                                      return false;
+                          if (valid113) {
+                            if (data.results !== undefined) {
+                              let data201 = data.results;
+                              const _errs512 = errors;
+                              if (errors === _errs512) {
+                                if (Array.isArray(data201)) {
+                                  var valid114 = true;
+                                  const len9 = data201.length;
+                                  for (let i9 = 0; i9 < len9; i9++) {
+                                    const _errs514 = errors;
+                                    if (
+                                      !validate84(data201[i9], {
+                                        instancePath:
+                                          instancePath + "/results/" + i9,
+                                        parentData: data201,
+                                        parentDataProperty: i9,
+                                        rootData,
+                                        dynamicAnchors,
+                                      })
+                                    ) {
+                                      vErrors =
+                                        vErrors === null
+                                          ? validate84.errors
+                                          : vErrors.concat(validate84.errors);
+                                      errors = vErrors.length;
+                                    }
+                                    var valid114 = _errs514 === errors;
+                                    if (!valid114) {
+                                      break;
                                     }
                                   }
-                                }
-                              }
-                              var valid114 = _errs515 === errors;
-                            } else {
-                              var valid114 = true;
-                            }
-                            if (valid114) {
-                              if (data.scope !== undefined) {
-                                let data204 = data.scope;
-                                const _errs517 = errors;
-                                if (
-                                  !(
-                                    typeof data204 == "number" &&
-                                    !(data204 % 1) &&
-                                    !isNaN(data204) &&
-                                    isFinite(data204)
-                                  )
-                                ) {
+                                } else {
                                   validate83.errors = [
                                     {
-                                      instancePath: instancePath + "/scope",
+                                      instancePath: instancePath + "/results",
                                       schemaPath:
-                                        "#/oneOf/49/properties/scope/type",
+                                        "#/oneOf/49/properties/results/type",
                                       keyword: "type",
-                                      params: { type: "integer" },
-                                      message: "must be integer",
+                                      params: { type: "array" },
+                                      message: "must be array",
                                     },
                                   ];
                                   return false;
                                 }
-                                if (errors === _errs517) {
-                                  if (
-                                    typeof data204 == "number" &&
-                                    isFinite(data204)
-                                  ) {
-                                    if (
-                                      data204 > 4294967295 ||
-                                      isNaN(data204)
-                                    ) {
-                                      validate83.errors = [
-                                        {
-                                          instancePath: instancePath + "/scope",
-                                          schemaPath:
-                                            "#/oneOf/49/properties/scope/maximum",
-                                          keyword: "maximum",
-                                          params: {
-                                            comparison: "<=",
-                                            limit: 4294967295,
-                                          },
-                                          message: "must be <= 4294967295",
-                                        },
-                                      ];
-                                      return false;
-                                    } else {
-                                      if (data204 < 0 || isNaN(data204)) {
-                                        validate83.errors = [
-                                          {
-                                            instancePath:
-                                              instancePath + "/scope",
-                                            schemaPath:
-                                              "#/oneOf/49/properties/scope/minimum",
-                                            keyword: "minimum",
-                                            params: {
-                                              comparison: ">=",
-                                              limit: 0,
-                                            },
-                                            message: "must be >= 0",
-                                          },
-                                        ];
-                                        return false;
-                                      }
-                                    }
-                                  }
-                                }
-                                var valid114 = _errs517 === errors;
-                              } else {
-                                var valid114 = true;
                               }
+                              var valid113 = _errs512 === errors;
+                            } else {
+                              var valid113 = true;
                             }
                           }
                         }
@@ -26056,15 +25952,14 @@ function validate83(
                 }
                 if (props1 !== true) {
                   props1 = props1 || {};
+                  props1.capacity = true;
                   props1.dst = true;
-                  props1.duration = true;
                   props1.op = true;
-                  props1.parent = true;
-                  props1.scope = true;
+                  props1.results = true;
                 }
-              } else if (tag0 === "task_scope.close") {
-                const _errs519 = errors;
-                if (errors === _errs519) {
+              } else if (tag0 === "task_scope.enter") {
+                const _errs515 = errors;
+                if (errors === _errs515) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing50;
                     if (
@@ -26084,16 +25979,16 @@ function validate83(
                       return false;
                     } else {
                       if (data.dst !== undefined) {
-                        let data205 = data.dst;
-                        const _errs521 = errors;
+                        let data203 = data.dst;
+                        const _errs517 = errors;
                         if (
                           !(
-                            typeof data205 == "number" &&
-                            !(data205 % 1) &&
-                            !isNaN(data205) &&
-                            isFinite(data205)
+                            typeof data203 == "number" &&
+                            !(data203 % 1) &&
+                            !isNaN(data203) &&
+                            isFinite(data203)
                           ) &&
-                          data205 !== null
+                          data203 !== null
                         ) {
                           validate83.errors = [
                             {
@@ -26108,9 +26003,9 @@ function validate83(
                           ];
                           return false;
                         }
-                        if (errors === _errs521) {
-                          if (typeof data205 == "number" && isFinite(data205)) {
-                            if (data205 > 4294967295 || isNaN(data205)) {
+                        if (errors === _errs517) {
+                          if (typeof data203 == "number" && isFinite(data203)) {
+                            if (data203 > 4294967295 || isNaN(data203)) {
                               validate83.errors = [
                                 {
                                   instancePath: instancePath + "/dst",
@@ -26126,7 +26021,7 @@ function validate83(
                               ];
                               return false;
                             } else {
-                              if (data205 < 0 || isNaN(data205)) {
+                              if (data203 < 0 || isNaN(data203)) {
                                 validate83.errors = [
                                   {
                                     instancePath: instancePath + "/dst",
@@ -26142,106 +26037,257 @@ function validate83(
                             }
                           }
                         }
-                        var valid116 = _errs521 === errors;
+                        var valid116 = _errs517 === errors;
                       } else {
                         var valid116 = true;
                       }
                       if (valid116) {
-                        if (data.op !== undefined) {
-                          let data206 = data.op;
-                          const _errs523 = errors;
-                          if (typeof data206 !== "string") {
+                        if (data.duration !== undefined) {
+                          let data204 = data.duration;
+                          const _errs519 = errors;
+                          if (
+                            !(
+                              typeof data204 == "number" &&
+                              !(data204 % 1) &&
+                              !isNaN(data204) &&
+                              isFinite(data204)
+                            ) &&
+                            data204 !== null
+                          ) {
                             validate83.errors = [
                               {
-                                instancePath: instancePath + "/op",
-                                schemaPath: "#/oneOf/50/properties/op/type",
+                                instancePath: instancePath + "/duration",
+                                schemaPath:
+                                  "#/oneOf/50/properties/duration/type",
                                 keyword: "type",
-                                params: { type: "string" },
-                                message: "must be string",
+                                params: {
+                                  type: schema36.oneOf[50].properties.duration
+                                    .type,
+                                },
+                                message: "must be integer,null",
                               },
                             ];
                             return false;
                           }
-                          if ("task_scope.close" !== data206) {
-                            validate83.errors = [
-                              {
-                                instancePath: instancePath + "/op",
-                                schemaPath: "#/oneOf/50/properties/op/const",
-                                keyword: "const",
-                                params: { allowedValue: "task_scope.close" },
-                                message: "must be equal to constant",
-                              },
-                            ];
-                            return false;
+                          if (errors === _errs519) {
+                            if (
+                              typeof data204 == "number" &&
+                              isFinite(data204)
+                            ) {
+                              if (data204 > 4294967295 || isNaN(data204)) {
+                                validate83.errors = [
+                                  {
+                                    instancePath: instancePath + "/duration",
+                                    schemaPath:
+                                      "#/oneOf/50/properties/duration/maximum",
+                                    keyword: "maximum",
+                                    params: {
+                                      comparison: "<=",
+                                      limit: 4294967295,
+                                    },
+                                    message: "must be <= 4294967295",
+                                  },
+                                ];
+                                return false;
+                              } else {
+                                if (data204 < 0 || isNaN(data204)) {
+                                  validate83.errors = [
+                                    {
+                                      instancePath: instancePath + "/duration",
+                                      schemaPath:
+                                        "#/oneOf/50/properties/duration/minimum",
+                                      keyword: "minimum",
+                                      params: { comparison: ">=", limit: 0 },
+                                      message: "must be >= 0",
+                                    },
+                                  ];
+                                  return false;
+                                }
+                              }
+                            }
                           }
-                          var valid116 = _errs523 === errors;
+                          var valid116 = _errs519 === errors;
                         } else {
                           var valid116 = true;
                         }
                         if (valid116) {
-                          if (data.scope !== undefined) {
-                            let data207 = data.scope;
-                            const _errs525 = errors;
-                            if (
-                              !(
-                                typeof data207 == "number" &&
-                                !(data207 % 1) &&
-                                !isNaN(data207) &&
-                                isFinite(data207)
-                              )
-                            ) {
+                          if (data.op !== undefined) {
+                            let data205 = data.op;
+                            const _errs521 = errors;
+                            if (typeof data205 !== "string") {
                               validate83.errors = [
                                 {
-                                  instancePath: instancePath + "/scope",
-                                  schemaPath:
-                                    "#/oneOf/50/properties/scope/type",
+                                  instancePath: instancePath + "/op",
+                                  schemaPath: "#/oneOf/50/properties/op/type",
                                   keyword: "type",
-                                  params: { type: "integer" },
-                                  message: "must be integer",
+                                  params: { type: "string" },
+                                  message: "must be string",
                                 },
                               ];
                               return false;
                             }
-                            if (errors === _errs525) {
+                            if ("task_scope.enter" !== data205) {
+                              validate83.errors = [
+                                {
+                                  instancePath: instancePath + "/op",
+                                  schemaPath: "#/oneOf/50/properties/op/const",
+                                  keyword: "const",
+                                  params: { allowedValue: "task_scope.enter" },
+                                  message: "must be equal to constant",
+                                },
+                              ];
+                              return false;
+                            }
+                            var valid116 = _errs521 === errors;
+                          } else {
+                            var valid116 = true;
+                          }
+                          if (valid116) {
+                            if (data.parent !== undefined) {
+                              let data206 = data.parent;
+                              const _errs523 = errors;
                               if (
-                                typeof data207 == "number" &&
-                                isFinite(data207)
+                                !(
+                                  typeof data206 == "number" &&
+                                  !(data206 % 1) &&
+                                  !isNaN(data206) &&
+                                  isFinite(data206)
+                                ) &&
+                                data206 !== null
                               ) {
-                                if (data207 > 4294967295 || isNaN(data207)) {
+                                validate83.errors = [
+                                  {
+                                    instancePath: instancePath + "/parent",
+                                    schemaPath:
+                                      "#/oneOf/50/properties/parent/type",
+                                    keyword: "type",
+                                    params: {
+                                      type: schema36.oneOf[50].properties.parent
+                                        .type,
+                                    },
+                                    message: "must be integer,null",
+                                  },
+                                ];
+                                return false;
+                              }
+                              if (errors === _errs523) {
+                                if (
+                                  typeof data206 == "number" &&
+                                  isFinite(data206)
+                                ) {
+                                  if (data206 > 4294967295 || isNaN(data206)) {
+                                    validate83.errors = [
+                                      {
+                                        instancePath: instancePath + "/parent",
+                                        schemaPath:
+                                          "#/oneOf/50/properties/parent/maximum",
+                                        keyword: "maximum",
+                                        params: {
+                                          comparison: "<=",
+                                          limit: 4294967295,
+                                        },
+                                        message: "must be <= 4294967295",
+                                      },
+                                    ];
+                                    return false;
+                                  } else {
+                                    if (data206 < 0 || isNaN(data206)) {
+                                      validate83.errors = [
+                                        {
+                                          instancePath:
+                                            instancePath + "/parent",
+                                          schemaPath:
+                                            "#/oneOf/50/properties/parent/minimum",
+                                          keyword: "minimum",
+                                          params: {
+                                            comparison: ">=",
+                                            limit: 0,
+                                          },
+                                          message: "must be >= 0",
+                                        },
+                                      ];
+                                      return false;
+                                    }
+                                  }
+                                }
+                              }
+                              var valid116 = _errs523 === errors;
+                            } else {
+                              var valid116 = true;
+                            }
+                            if (valid116) {
+                              if (data.scope !== undefined) {
+                                let data207 = data.scope;
+                                const _errs525 = errors;
+                                if (
+                                  !(
+                                    typeof data207 == "number" &&
+                                    !(data207 % 1) &&
+                                    !isNaN(data207) &&
+                                    isFinite(data207)
+                                  )
+                                ) {
                                   validate83.errors = [
                                     {
                                       instancePath: instancePath + "/scope",
                                       schemaPath:
-                                        "#/oneOf/50/properties/scope/maximum",
-                                      keyword: "maximum",
-                                      params: {
-                                        comparison: "<=",
-                                        limit: 4294967295,
-                                      },
-                                      message: "must be <= 4294967295",
+                                        "#/oneOf/50/properties/scope/type",
+                                      keyword: "type",
+                                      params: { type: "integer" },
+                                      message: "must be integer",
                                     },
                                   ];
                                   return false;
-                                } else {
-                                  if (data207 < 0 || isNaN(data207)) {
-                                    validate83.errors = [
-                                      {
-                                        instancePath: instancePath + "/scope",
-                                        schemaPath:
-                                          "#/oneOf/50/properties/scope/minimum",
-                                        keyword: "minimum",
-                                        params: { comparison: ">=", limit: 0 },
-                                        message: "must be >= 0",
-                                      },
-                                    ];
-                                    return false;
+                                }
+                                if (errors === _errs525) {
+                                  if (
+                                    typeof data207 == "number" &&
+                                    isFinite(data207)
+                                  ) {
+                                    if (
+                                      data207 > 4294967295 ||
+                                      isNaN(data207)
+                                    ) {
+                                      validate83.errors = [
+                                        {
+                                          instancePath: instancePath + "/scope",
+                                          schemaPath:
+                                            "#/oneOf/50/properties/scope/maximum",
+                                          keyword: "maximum",
+                                          params: {
+                                            comparison: "<=",
+                                            limit: 4294967295,
+                                          },
+                                          message: "must be <= 4294967295",
+                                        },
+                                      ];
+                                      return false;
+                                    } else {
+                                      if (data207 < 0 || isNaN(data207)) {
+                                        validate83.errors = [
+                                          {
+                                            instancePath:
+                                              instancePath + "/scope",
+                                            schemaPath:
+                                              "#/oneOf/50/properties/scope/minimum",
+                                            keyword: "minimum",
+                                            params: {
+                                              comparison: ">=",
+                                              limit: 0,
+                                            },
+                                            message: "must be >= 0",
+                                          },
+                                        ];
+                                        return false;
+                                      }
+                                    }
                                   }
                                 }
+                                var valid116 = _errs525 === errors;
+                              } else {
+                                var valid116 = true;
                               }
                             }
-                            var valid116 = _errs525 === errors;
-                          } else {
-                            var valid116 = true;
                           }
                         }
                       }
@@ -26262,21 +26308,19 @@ function validate83(
                 if (props1 !== true) {
                   props1 = props1 || {};
                   props1.dst = true;
+                  props1.duration = true;
                   props1.op = true;
+                  props1.parent = true;
                   props1.scope = true;
                 }
-              } else if (tag0 === "task.race") {
+              } else if (tag0 === "task_scope.close") {
                 const _errs527 = errors;
                 if (errors === _errs527) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing51;
                     if (
                       (data.op === undefined && (missing51 = "op")) ||
-                      (data.dst === undefined && (missing51 = "dst")) ||
-                      (data.scope === undefined && (missing51 = "scope")) ||
-                      (data.members === undefined && (missing51 = "members")) ||
-                      (data.member_slot_bytes === undefined &&
-                        (missing51 = "member_slot_bytes"))
+                      (data.scope === undefined && (missing51 = "scope"))
                     ) {
                       validate83.errors = [
                         {
@@ -26299,15 +26343,18 @@ function validate83(
                             !(data208 % 1) &&
                             !isNaN(data208) &&
                             isFinite(data208)
-                          )
+                          ) &&
+                          data208 !== null
                         ) {
                           validate83.errors = [
                             {
                               instancePath: instancePath + "/dst",
                               schemaPath: "#/oneOf/51/properties/dst/type",
                               keyword: "type",
-                              params: { type: "integer" },
-                              message: "must be integer",
+                              params: {
+                                type: schema36.oneOf[51].properties.dst.type,
+                              },
+                              message: "must be integer,null",
                             },
                           ];
                           return false;
@@ -26351,18 +26398,29 @@ function validate83(
                         var valid118 = true;
                       }
                       if (valid118) {
-                        if (data.member_slot_bytes !== undefined) {
+                        if (data.op !== undefined) {
+                          let data209 = data.op;
                           const _errs531 = errors;
-                          if (typeof data.member_slot_bytes !== "string") {
+                          if (typeof data209 !== "string") {
                             validate83.errors = [
                               {
-                                instancePath:
-                                  instancePath + "/member_slot_bytes",
-                                schemaPath:
-                                  "#/oneOf/51/properties/member_slot_bytes/type",
+                                instancePath: instancePath + "/op",
+                                schemaPath: "#/oneOf/51/properties/op/type",
                                 keyword: "type",
                                 params: { type: "string" },
                                 message: "must be string",
+                              },
+                            ];
+                            return false;
+                          }
+                          if ("task_scope.close" !== data209) {
+                            validate83.errors = [
+                              {
+                                instancePath: instancePath + "/op",
+                                schemaPath: "#/oneOf/51/properties/op/const",
+                                keyword: "const",
+                                params: { allowedValue: "task_scope.close" },
+                                message: "must be equal to constant",
                               },
                             ];
                             return false;
@@ -26372,213 +26430,69 @@ function validate83(
                           var valid118 = true;
                         }
                         if (valid118) {
-                          if (data.members !== undefined) {
-                            let data210 = data.members;
+                          if (data.scope !== undefined) {
+                            let data210 = data.scope;
                             const _errs533 = errors;
+                            if (
+                              !(
+                                typeof data210 == "number" &&
+                                !(data210 % 1) &&
+                                !isNaN(data210) &&
+                                isFinite(data210)
+                              )
+                            ) {
+                              validate83.errors = [
+                                {
+                                  instancePath: instancePath + "/scope",
+                                  schemaPath:
+                                    "#/oneOf/51/properties/scope/type",
+                                  keyword: "type",
+                                  params: { type: "integer" },
+                                  message: "must be integer",
+                                },
+                              ];
+                              return false;
+                            }
                             if (errors === _errs533) {
-                              if (Array.isArray(data210)) {
-                                var valid119 = true;
-                                const len10 = data210.length;
-                                for (let i10 = 0; i10 < len10; i10++) {
-                                  let data211 = data210[i10];
-                                  const _errs535 = errors;
-                                  if (
-                                    !(
-                                      typeof data211 == "number" &&
-                                      !(data211 % 1) &&
-                                      !isNaN(data211) &&
-                                      isFinite(data211)
-                                    )
-                                  ) {
+                              if (
+                                typeof data210 == "number" &&
+                                isFinite(data210)
+                              ) {
+                                if (data210 > 4294967295 || isNaN(data210)) {
+                                  validate83.errors = [
+                                    {
+                                      instancePath: instancePath + "/scope",
+                                      schemaPath:
+                                        "#/oneOf/51/properties/scope/maximum",
+                                      keyword: "maximum",
+                                      params: {
+                                        comparison: "<=",
+                                        limit: 4294967295,
+                                      },
+                                      message: "must be <= 4294967295",
+                                    },
+                                  ];
+                                  return false;
+                                } else {
+                                  if (data210 < 0 || isNaN(data210)) {
                                     validate83.errors = [
                                       {
-                                        instancePath:
-                                          instancePath + "/members/" + i10,
+                                        instancePath: instancePath + "/scope",
                                         schemaPath:
-                                          "#/oneOf/51/properties/members/items/type",
-                                        keyword: "type",
-                                        params: { type: "integer" },
-                                        message: "must be integer",
+                                          "#/oneOf/51/properties/scope/minimum",
+                                        keyword: "minimum",
+                                        params: { comparison: ">=", limit: 0 },
+                                        message: "must be >= 0",
                                       },
                                     ];
                                     return false;
                                   }
-                                  if (errors === _errs535) {
-                                    if (
-                                      typeof data211 == "number" &&
-                                      isFinite(data211)
-                                    ) {
-                                      if (
-                                        data211 > 4294967295 ||
-                                        isNaN(data211)
-                                      ) {
-                                        validate83.errors = [
-                                          {
-                                            instancePath:
-                                              instancePath + "/members/" + i10,
-                                            schemaPath:
-                                              "#/oneOf/51/properties/members/items/maximum",
-                                            keyword: "maximum",
-                                            params: {
-                                              comparison: "<=",
-                                              limit: 4294967295,
-                                            },
-                                            message: "must be <= 4294967295",
-                                          },
-                                        ];
-                                        return false;
-                                      } else {
-                                        if (data211 < 0 || isNaN(data211)) {
-                                          validate83.errors = [
-                                            {
-                                              instancePath:
-                                                instancePath +
-                                                "/members/" +
-                                                i10,
-                                              schemaPath:
-                                                "#/oneOf/51/properties/members/items/minimum",
-                                              keyword: "minimum",
-                                              params: {
-                                                comparison: ">=",
-                                                limit: 0,
-                                              },
-                                              message: "must be >= 0",
-                                            },
-                                          ];
-                                          return false;
-                                        }
-                                      }
-                                    }
-                                  }
-                                  var valid119 = _errs535 === errors;
-                                  if (!valid119) {
-                                    break;
-                                  }
                                 }
-                              } else {
-                                validate83.errors = [
-                                  {
-                                    instancePath: instancePath + "/members",
-                                    schemaPath:
-                                      "#/oneOf/51/properties/members/type",
-                                    keyword: "type",
-                                    params: { type: "array" },
-                                    message: "must be array",
-                                  },
-                                ];
-                                return false;
                               }
                             }
                             var valid118 = _errs533 === errors;
                           } else {
                             var valid118 = true;
-                          }
-                          if (valid118) {
-                            if (data.op !== undefined) {
-                              let data212 = data.op;
-                              const _errs537 = errors;
-                              if (typeof data212 !== "string") {
-                                validate83.errors = [
-                                  {
-                                    instancePath: instancePath + "/op",
-                                    schemaPath: "#/oneOf/51/properties/op/type",
-                                    keyword: "type",
-                                    params: { type: "string" },
-                                    message: "must be string",
-                                  },
-                                ];
-                                return false;
-                              }
-                              if ("task.race" !== data212) {
-                                validate83.errors = [
-                                  {
-                                    instancePath: instancePath + "/op",
-                                    schemaPath:
-                                      "#/oneOf/51/properties/op/const",
-                                    keyword: "const",
-                                    params: { allowedValue: "task.race" },
-                                    message: "must be equal to constant",
-                                  },
-                                ];
-                                return false;
-                              }
-                              var valid118 = _errs537 === errors;
-                            } else {
-                              var valid118 = true;
-                            }
-                            if (valid118) {
-                              if (data.scope !== undefined) {
-                                let data213 = data.scope;
-                                const _errs539 = errors;
-                                if (
-                                  !(
-                                    typeof data213 == "number" &&
-                                    !(data213 % 1) &&
-                                    !isNaN(data213) &&
-                                    isFinite(data213)
-                                  )
-                                ) {
-                                  validate83.errors = [
-                                    {
-                                      instancePath: instancePath + "/scope",
-                                      schemaPath:
-                                        "#/oneOf/51/properties/scope/type",
-                                      keyword: "type",
-                                      params: { type: "integer" },
-                                      message: "must be integer",
-                                    },
-                                  ];
-                                  return false;
-                                }
-                                if (errors === _errs539) {
-                                  if (
-                                    typeof data213 == "number" &&
-                                    isFinite(data213)
-                                  ) {
-                                    if (
-                                      data213 > 4294967295 ||
-                                      isNaN(data213)
-                                    ) {
-                                      validate83.errors = [
-                                        {
-                                          instancePath: instancePath + "/scope",
-                                          schemaPath:
-                                            "#/oneOf/51/properties/scope/maximum",
-                                          keyword: "maximum",
-                                          params: {
-                                            comparison: "<=",
-                                            limit: 4294967295,
-                                          },
-                                          message: "must be <= 4294967295",
-                                        },
-                                      ];
-                                      return false;
-                                    } else {
-                                      if (data213 < 0 || isNaN(data213)) {
-                                        validate83.errors = [
-                                          {
-                                            instancePath:
-                                              instancePath + "/scope",
-                                            schemaPath:
-                                              "#/oneOf/51/properties/scope/minimum",
-                                            keyword: "minimum",
-                                            params: {
-                                              comparison: ">=",
-                                              limit: 0,
-                                            },
-                                            message: "must be >= 0",
-                                          },
-                                        ];
-                                        return false;
-                                      }
-                                    }
-                                  }
-                                }
-                                var valid118 = _errs539 === errors;
-                              } else {
-                                var valid118 = true;
-                              }
-                            }
                           }
                         }
                       }
@@ -26599,21 +26513,21 @@ function validate83(
                 if (props1 !== true) {
                   props1 = props1 || {};
                   props1.dst = true;
-                  props1.member_slot_bytes = true;
-                  props1.members = true;
                   props1.op = true;
                   props1.scope = true;
                 }
-              } else if (tag0 === "task.spawn") {
-                const _errs541 = errors;
-                if (errors === _errs541) {
+              } else if (tag0 === "task.race") {
+                const _errs535 = errors;
+                if (errors === _errs535) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing52;
                     if (
                       (data.op === undefined && (missing52 = "op")) ||
                       (data.dst === undefined && (missing52 = "dst")) ||
                       (data.scope === undefined && (missing52 = "scope")) ||
-                      (data.callable === undefined && (missing52 = "callable"))
+                      (data.members === undefined && (missing52 = "members")) ||
+                      (data.member_slot_bytes === undefined &&
+                        (missing52 = "member_slot_bytes"))
                     ) {
                       validate83.errors = [
                         {
@@ -26627,21 +26541,21 @@ function validate83(
                       ];
                       return false;
                     } else {
-                      if (data.callable !== undefined) {
-                        let data214 = data.callable;
-                        const _errs543 = errors;
+                      if (data.dst !== undefined) {
+                        let data211 = data.dst;
+                        const _errs537 = errors;
                         if (
                           !(
-                            typeof data214 == "number" &&
-                            !(data214 % 1) &&
-                            !isNaN(data214) &&
-                            isFinite(data214)
+                            typeof data211 == "number" &&
+                            !(data211 % 1) &&
+                            !isNaN(data211) &&
+                            isFinite(data211)
                           )
                         ) {
                           validate83.errors = [
                             {
-                              instancePath: instancePath + "/callable",
-                              schemaPath: "#/oneOf/52/properties/callable/type",
+                              instancePath: instancePath + "/dst",
+                              schemaPath: "#/oneOf/52/properties/dst/type",
                               keyword: "type",
                               params: { type: "integer" },
                               message: "must be integer",
@@ -26649,14 +26563,14 @@ function validate83(
                           ];
                           return false;
                         }
-                        if (errors === _errs543) {
-                          if (typeof data214 == "number" && isFinite(data214)) {
-                            if (data214 > 4294967295 || isNaN(data214)) {
+                        if (errors === _errs537) {
+                          if (typeof data211 == "number" && isFinite(data211)) {
+                            if (data211 > 4294967295 || isNaN(data211)) {
                               validate83.errors = [
                                 {
-                                  instancePath: instancePath + "/callable",
+                                  instancePath: instancePath + "/dst",
                                   schemaPath:
-                                    "#/oneOf/52/properties/callable/maximum",
+                                    "#/oneOf/52/properties/dst/maximum",
                                   keyword: "maximum",
                                   params: {
                                     comparison: "<=",
@@ -26667,12 +26581,12 @@ function validate83(
                               ];
                               return false;
                             } else {
-                              if (data214 < 0 || isNaN(data214)) {
+                              if (data211 < 0 || isNaN(data211)) {
                                 validate83.errors = [
                                   {
-                                    instancePath: instancePath + "/callable",
+                                    instancePath: instancePath + "/dst",
                                     schemaPath:
-                                      "#/oneOf/52/properties/callable/minimum",
+                                      "#/oneOf/52/properties/dst/minimum",
                                     keyword: "minimum",
                                     params: { comparison: ">=", limit: 0 },
                                     message: "must be >= 0",
@@ -26683,173 +26597,238 @@ function validate83(
                             }
                           }
                         }
-                        var valid121 = _errs543 === errors;
+                        var valid120 = _errs537 === errors;
                       } else {
-                        var valid121 = true;
+                        var valid120 = true;
                       }
-                      if (valid121) {
-                        if (data.dst !== undefined) {
-                          let data215 = data.dst;
-                          const _errs545 = errors;
-                          if (
-                            !(
-                              typeof data215 == "number" &&
-                              !(data215 % 1) &&
-                              !isNaN(data215) &&
-                              isFinite(data215)
-                            )
-                          ) {
+                      if (valid120) {
+                        if (data.member_slot_bytes !== undefined) {
+                          const _errs539 = errors;
+                          if (typeof data.member_slot_bytes !== "string") {
                             validate83.errors = [
                               {
-                                instancePath: instancePath + "/dst",
-                                schemaPath: "#/oneOf/52/properties/dst/type",
+                                instancePath:
+                                  instancePath + "/member_slot_bytes",
+                                schemaPath:
+                                  "#/oneOf/52/properties/member_slot_bytes/type",
                                 keyword: "type",
-                                params: { type: "integer" },
-                                message: "must be integer",
+                                params: { type: "string" },
+                                message: "must be string",
                               },
                             ];
                             return false;
                           }
-                          if (errors === _errs545) {
-                            if (
-                              typeof data215 == "number" &&
-                              isFinite(data215)
-                            ) {
-                              if (data215 > 4294967295 || isNaN(data215)) {
+                          var valid120 = _errs539 === errors;
+                        } else {
+                          var valid120 = true;
+                        }
+                        if (valid120) {
+                          if (data.members !== undefined) {
+                            let data213 = data.members;
+                            const _errs541 = errors;
+                            if (errors === _errs541) {
+                              if (Array.isArray(data213)) {
+                                var valid121 = true;
+                                const len10 = data213.length;
+                                for (let i10 = 0; i10 < len10; i10++) {
+                                  let data214 = data213[i10];
+                                  const _errs543 = errors;
+                                  if (
+                                    !(
+                                      typeof data214 == "number" &&
+                                      !(data214 % 1) &&
+                                      !isNaN(data214) &&
+                                      isFinite(data214)
+                                    )
+                                  ) {
+                                    validate83.errors = [
+                                      {
+                                        instancePath:
+                                          instancePath + "/members/" + i10,
+                                        schemaPath:
+                                          "#/oneOf/52/properties/members/items/type",
+                                        keyword: "type",
+                                        params: { type: "integer" },
+                                        message: "must be integer",
+                                      },
+                                    ];
+                                    return false;
+                                  }
+                                  if (errors === _errs543) {
+                                    if (
+                                      typeof data214 == "number" &&
+                                      isFinite(data214)
+                                    ) {
+                                      if (
+                                        data214 > 4294967295 ||
+                                        isNaN(data214)
+                                      ) {
+                                        validate83.errors = [
+                                          {
+                                            instancePath:
+                                              instancePath + "/members/" + i10,
+                                            schemaPath:
+                                              "#/oneOf/52/properties/members/items/maximum",
+                                            keyword: "maximum",
+                                            params: {
+                                              comparison: "<=",
+                                              limit: 4294967295,
+                                            },
+                                            message: "must be <= 4294967295",
+                                          },
+                                        ];
+                                        return false;
+                                      } else {
+                                        if (data214 < 0 || isNaN(data214)) {
+                                          validate83.errors = [
+                                            {
+                                              instancePath:
+                                                instancePath +
+                                                "/members/" +
+                                                i10,
+                                              schemaPath:
+                                                "#/oneOf/52/properties/members/items/minimum",
+                                              keyword: "minimum",
+                                              params: {
+                                                comparison: ">=",
+                                                limit: 0,
+                                              },
+                                              message: "must be >= 0",
+                                            },
+                                          ];
+                                          return false;
+                                        }
+                                      }
+                                    }
+                                  }
+                                  var valid121 = _errs543 === errors;
+                                  if (!valid121) {
+                                    break;
+                                  }
+                                }
+                              } else {
                                 validate83.errors = [
                                   {
-                                    instancePath: instancePath + "/dst",
+                                    instancePath: instancePath + "/members",
                                     schemaPath:
-                                      "#/oneOf/52/properties/dst/maximum",
-                                    keyword: "maximum",
-                                    params: {
-                                      comparison: "<=",
-                                      limit: 4294967295,
-                                    },
-                                    message: "must be <= 4294967295",
+                                      "#/oneOf/52/properties/members/type",
+                                    keyword: "type",
+                                    params: { type: "array" },
+                                    message: "must be array",
                                   },
                                 ];
                                 return false;
-                              } else {
-                                if (data215 < 0 || isNaN(data215)) {
+                              }
+                            }
+                            var valid120 = _errs541 === errors;
+                          } else {
+                            var valid120 = true;
+                          }
+                          if (valid120) {
+                            if (data.op !== undefined) {
+                              let data215 = data.op;
+                              const _errs545 = errors;
+                              if (typeof data215 !== "string") {
+                                validate83.errors = [
+                                  {
+                                    instancePath: instancePath + "/op",
+                                    schemaPath: "#/oneOf/52/properties/op/type",
+                                    keyword: "type",
+                                    params: { type: "string" },
+                                    message: "must be string",
+                                  },
+                                ];
+                                return false;
+                              }
+                              if ("task.race" !== data215) {
+                                validate83.errors = [
+                                  {
+                                    instancePath: instancePath + "/op",
+                                    schemaPath:
+                                      "#/oneOf/52/properties/op/const",
+                                    keyword: "const",
+                                    params: { allowedValue: "task.race" },
+                                    message: "must be equal to constant",
+                                  },
+                                ];
+                                return false;
+                              }
+                              var valid120 = _errs545 === errors;
+                            } else {
+                              var valid120 = true;
+                            }
+                            if (valid120) {
+                              if (data.scope !== undefined) {
+                                let data216 = data.scope;
+                                const _errs547 = errors;
+                                if (
+                                  !(
+                                    typeof data216 == "number" &&
+                                    !(data216 % 1) &&
+                                    !isNaN(data216) &&
+                                    isFinite(data216)
+                                  )
+                                ) {
                                   validate83.errors = [
                                     {
-                                      instancePath: instancePath + "/dst",
+                                      instancePath: instancePath + "/scope",
                                       schemaPath:
-                                        "#/oneOf/52/properties/dst/minimum",
-                                      keyword: "minimum",
-                                      params: { comparison: ">=", limit: 0 },
-                                      message: "must be >= 0",
+                                        "#/oneOf/52/properties/scope/type",
+                                      keyword: "type",
+                                      params: { type: "integer" },
+                                      message: "must be integer",
                                     },
                                   ];
                                   return false;
                                 }
-                              }
-                            }
-                          }
-                          var valid121 = _errs545 === errors;
-                        } else {
-                          var valid121 = true;
-                        }
-                        if (valid121) {
-                          if (data.op !== undefined) {
-                            let data216 = data.op;
-                            const _errs547 = errors;
-                            if (typeof data216 !== "string") {
-                              validate83.errors = [
-                                {
-                                  instancePath: instancePath + "/op",
-                                  schemaPath: "#/oneOf/52/properties/op/type",
-                                  keyword: "type",
-                                  params: { type: "string" },
-                                  message: "must be string",
-                                },
-                              ];
-                              return false;
-                            }
-                            if ("task.spawn" !== data216) {
-                              validate83.errors = [
-                                {
-                                  instancePath: instancePath + "/op",
-                                  schemaPath: "#/oneOf/52/properties/op/const",
-                                  keyword: "const",
-                                  params: { allowedValue: "task.spawn" },
-                                  message: "must be equal to constant",
-                                },
-                              ];
-                              return false;
-                            }
-                            var valid121 = _errs547 === errors;
-                          } else {
-                            var valid121 = true;
-                          }
-                          if (valid121) {
-                            if (data.scope !== undefined) {
-                              let data217 = data.scope;
-                              const _errs549 = errors;
-                              if (
-                                !(
-                                  typeof data217 == "number" &&
-                                  !(data217 % 1) &&
-                                  !isNaN(data217) &&
-                                  isFinite(data217)
-                                )
-                              ) {
-                                validate83.errors = [
-                                  {
-                                    instancePath: instancePath + "/scope",
-                                    schemaPath:
-                                      "#/oneOf/52/properties/scope/type",
-                                    keyword: "type",
-                                    params: { type: "integer" },
-                                    message: "must be integer",
-                                  },
-                                ];
-                                return false;
-                              }
-                              if (errors === _errs549) {
-                                if (
-                                  typeof data217 == "number" &&
-                                  isFinite(data217)
-                                ) {
-                                  if (data217 > 4294967295 || isNaN(data217)) {
-                                    validate83.errors = [
-                                      {
-                                        instancePath: instancePath + "/scope",
-                                        schemaPath:
-                                          "#/oneOf/52/properties/scope/maximum",
-                                        keyword: "maximum",
-                                        params: {
-                                          comparison: "<=",
-                                          limit: 4294967295,
-                                        },
-                                        message: "must be <= 4294967295",
-                                      },
-                                    ];
-                                    return false;
-                                  } else {
-                                    if (data217 < 0 || isNaN(data217)) {
+                                if (errors === _errs547) {
+                                  if (
+                                    typeof data216 == "number" &&
+                                    isFinite(data216)
+                                  ) {
+                                    if (
+                                      data216 > 4294967295 ||
+                                      isNaN(data216)
+                                    ) {
                                       validate83.errors = [
                                         {
                                           instancePath: instancePath + "/scope",
                                           schemaPath:
-                                            "#/oneOf/52/properties/scope/minimum",
-                                          keyword: "minimum",
+                                            "#/oneOf/52/properties/scope/maximum",
+                                          keyword: "maximum",
                                           params: {
-                                            comparison: ">=",
-                                            limit: 0,
+                                            comparison: "<=",
+                                            limit: 4294967295,
                                           },
-                                          message: "must be >= 0",
+                                          message: "must be <= 4294967295",
                                         },
                                       ];
                                       return false;
+                                    } else {
+                                      if (data216 < 0 || isNaN(data216)) {
+                                        validate83.errors = [
+                                          {
+                                            instancePath:
+                                              instancePath + "/scope",
+                                            schemaPath:
+                                              "#/oneOf/52/properties/scope/minimum",
+                                            keyword: "minimum",
+                                            params: {
+                                              comparison: ">=",
+                                              limit: 0,
+                                            },
+                                            message: "must be >= 0",
+                                          },
+                                        ];
+                                        return false;
+                                      }
                                     }
                                   }
                                 }
+                                var valid120 = _errs547 === errors;
+                              } else {
+                                var valid120 = true;
                               }
-                              var valid121 = _errs549 === errors;
-                            } else {
-                              var valid121 = true;
                             }
                           }
                         }
@@ -26870,22 +26849,22 @@ function validate83(
                 }
                 if (props1 !== true) {
                   props1 = props1 || {};
-                  props1.callable = true;
                   props1.dst = true;
+                  props1.member_slot_bytes = true;
+                  props1.members = true;
                   props1.op = true;
                   props1.scope = true;
                 }
-              } else if (tag0 === "task.invoke") {
-                const _errs551 = errors;
-                if (errors === _errs551) {
+              } else if (tag0 === "task.spawn") {
+                const _errs549 = errors;
+                if (errors === _errs549) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing53;
                     if (
                       (data.op === undefined && (missing53 = "op")) ||
                       (data.dst === undefined && (missing53 = "dst")) ||
                       (data.scope === undefined && (missing53 = "scope")) ||
-                      (data.callee === undefined && (missing53 = "callee")) ||
-                      (data.args === undefined && (missing53 = "args"))
+                      (data.callable === undefined && (missing53 = "callable"))
                     ) {
                       validate83.errors = [
                         {
@@ -26899,19 +26878,291 @@ function validate83(
                       ];
                       return false;
                     } else {
-                      if (data.args !== undefined) {
-                        let data218 = data.args;
-                        const _errs553 = errors;
-                        if (errors === _errs553) {
-                          if (Array.isArray(data218)) {
-                            var valid124 = true;
-                            const len11 = data218.length;
-                            for (let i11 = 0; i11 < len11; i11++) {
-                              const _errs555 = errors;
+                      if (data.callable !== undefined) {
+                        let data217 = data.callable;
+                        const _errs551 = errors;
+                        if (
+                          !(
+                            typeof data217 == "number" &&
+                            !(data217 % 1) &&
+                            !isNaN(data217) &&
+                            isFinite(data217)
+                          )
+                        ) {
+                          validate83.errors = [
+                            {
+                              instancePath: instancePath + "/callable",
+                              schemaPath: "#/oneOf/53/properties/callable/type",
+                              keyword: "type",
+                              params: { type: "integer" },
+                              message: "must be integer",
+                            },
+                          ];
+                          return false;
+                        }
+                        if (errors === _errs551) {
+                          if (typeof data217 == "number" && isFinite(data217)) {
+                            if (data217 > 4294967295 || isNaN(data217)) {
+                              validate83.errors = [
+                                {
+                                  instancePath: instancePath + "/callable",
+                                  schemaPath:
+                                    "#/oneOf/53/properties/callable/maximum",
+                                  keyword: "maximum",
+                                  params: {
+                                    comparison: "<=",
+                                    limit: 4294967295,
+                                  },
+                                  message: "must be <= 4294967295",
+                                },
+                              ];
+                              return false;
+                            } else {
+                              if (data217 < 0 || isNaN(data217)) {
+                                validate83.errors = [
+                                  {
+                                    instancePath: instancePath + "/callable",
+                                    schemaPath:
+                                      "#/oneOf/53/properties/callable/minimum",
+                                    keyword: "minimum",
+                                    params: { comparison: ">=", limit: 0 },
+                                    message: "must be >= 0",
+                                  },
+                                ];
+                                return false;
+                              }
+                            }
+                          }
+                        }
+                        var valid123 = _errs551 === errors;
+                      } else {
+                        var valid123 = true;
+                      }
+                      if (valid123) {
+                        if (data.dst !== undefined) {
+                          let data218 = data.dst;
+                          const _errs553 = errors;
+                          if (
+                            !(
+                              typeof data218 == "number" &&
+                              !(data218 % 1) &&
+                              !isNaN(data218) &&
+                              isFinite(data218)
+                            )
+                          ) {
+                            validate83.errors = [
+                              {
+                                instancePath: instancePath + "/dst",
+                                schemaPath: "#/oneOf/53/properties/dst/type",
+                                keyword: "type",
+                                params: { type: "integer" },
+                                message: "must be integer",
+                              },
+                            ];
+                            return false;
+                          }
+                          if (errors === _errs553) {
+                            if (
+                              typeof data218 == "number" &&
+                              isFinite(data218)
+                            ) {
+                              if (data218 > 4294967295 || isNaN(data218)) {
+                                validate83.errors = [
+                                  {
+                                    instancePath: instancePath + "/dst",
+                                    schemaPath:
+                                      "#/oneOf/53/properties/dst/maximum",
+                                    keyword: "maximum",
+                                    params: {
+                                      comparison: "<=",
+                                      limit: 4294967295,
+                                    },
+                                    message: "must be <= 4294967295",
+                                  },
+                                ];
+                                return false;
+                              } else {
+                                if (data218 < 0 || isNaN(data218)) {
+                                  validate83.errors = [
+                                    {
+                                      instancePath: instancePath + "/dst",
+                                      schemaPath:
+                                        "#/oneOf/53/properties/dst/minimum",
+                                      keyword: "minimum",
+                                      params: { comparison: ">=", limit: 0 },
+                                      message: "must be >= 0",
+                                    },
+                                  ];
+                                  return false;
+                                }
+                              }
+                            }
+                          }
+                          var valid123 = _errs553 === errors;
+                        } else {
+                          var valid123 = true;
+                        }
+                        if (valid123) {
+                          if (data.op !== undefined) {
+                            let data219 = data.op;
+                            const _errs555 = errors;
+                            if (typeof data219 !== "string") {
+                              validate83.errors = [
+                                {
+                                  instancePath: instancePath + "/op",
+                                  schemaPath: "#/oneOf/53/properties/op/type",
+                                  keyword: "type",
+                                  params: { type: "string" },
+                                  message: "must be string",
+                                },
+                              ];
+                              return false;
+                            }
+                            if ("task.spawn" !== data219) {
+                              validate83.errors = [
+                                {
+                                  instancePath: instancePath + "/op",
+                                  schemaPath: "#/oneOf/53/properties/op/const",
+                                  keyword: "const",
+                                  params: { allowedValue: "task.spawn" },
+                                  message: "must be equal to constant",
+                                },
+                              ];
+                              return false;
+                            }
+                            var valid123 = _errs555 === errors;
+                          } else {
+                            var valid123 = true;
+                          }
+                          if (valid123) {
+                            if (data.scope !== undefined) {
+                              let data220 = data.scope;
+                              const _errs557 = errors;
                               if (
-                                !validate94(data218[i11], {
+                                !(
+                                  typeof data220 == "number" &&
+                                  !(data220 % 1) &&
+                                  !isNaN(data220) &&
+                                  isFinite(data220)
+                                )
+                              ) {
+                                validate83.errors = [
+                                  {
+                                    instancePath: instancePath + "/scope",
+                                    schemaPath:
+                                      "#/oneOf/53/properties/scope/type",
+                                    keyword: "type",
+                                    params: { type: "integer" },
+                                    message: "must be integer",
+                                  },
+                                ];
+                                return false;
+                              }
+                              if (errors === _errs557) {
+                                if (
+                                  typeof data220 == "number" &&
+                                  isFinite(data220)
+                                ) {
+                                  if (data220 > 4294967295 || isNaN(data220)) {
+                                    validate83.errors = [
+                                      {
+                                        instancePath: instancePath + "/scope",
+                                        schemaPath:
+                                          "#/oneOf/53/properties/scope/maximum",
+                                        keyword: "maximum",
+                                        params: {
+                                          comparison: "<=",
+                                          limit: 4294967295,
+                                        },
+                                        message: "must be <= 4294967295",
+                                      },
+                                    ];
+                                    return false;
+                                  } else {
+                                    if (data220 < 0 || isNaN(data220)) {
+                                      validate83.errors = [
+                                        {
+                                          instancePath: instancePath + "/scope",
+                                          schemaPath:
+                                            "#/oneOf/53/properties/scope/minimum",
+                                          keyword: "minimum",
+                                          params: {
+                                            comparison: ">=",
+                                            limit: 0,
+                                          },
+                                          message: "must be >= 0",
+                                        },
+                                      ];
+                                      return false;
+                                    }
+                                  }
+                                }
+                              }
+                              var valid123 = _errs557 === errors;
+                            } else {
+                              var valid123 = true;
+                            }
+                          }
+                        }
+                      }
+                    }
+                  } else {
+                    validate83.errors = [
+                      {
+                        instancePath,
+                        schemaPath: "#/oneOf/53/type",
+                        keyword: "type",
+                        params: { type: "object" },
+                        message: "must be object",
+                      },
+                    ];
+                    return false;
+                  }
+                }
+                if (props1 !== true) {
+                  props1 = props1 || {};
+                  props1.callable = true;
+                  props1.dst = true;
+                  props1.op = true;
+                  props1.scope = true;
+                }
+              } else if (tag0 === "task.invoke") {
+                const _errs559 = errors;
+                if (errors === _errs559) {
+                  if (data && typeof data == "object" && !Array.isArray(data)) {
+                    let missing54;
+                    if (
+                      (data.op === undefined && (missing54 = "op")) ||
+                      (data.dst === undefined && (missing54 = "dst")) ||
+                      (data.scope === undefined && (missing54 = "scope")) ||
+                      (data.callee === undefined && (missing54 = "callee")) ||
+                      (data.args === undefined && (missing54 = "args"))
+                    ) {
+                      validate83.errors = [
+                        {
+                          instancePath,
+                          schemaPath: "#/oneOf/54/required",
+                          keyword: "required",
+                          params: { missingProperty: missing54 },
+                          message:
+                            "must have required property '" + missing54 + "'",
+                        },
+                      ];
+                      return false;
+                    } else {
+                      if (data.args !== undefined) {
+                        let data221 = data.args;
+                        const _errs561 = errors;
+                        if (errors === _errs561) {
+                          if (Array.isArray(data221)) {
+                            var valid126 = true;
+                            const len11 = data221.length;
+                            for (let i11 = 0; i11 < len11; i11++) {
+                              const _errs563 = errors;
+                              if (
+                                !validate94(data221[i11], {
                                   instancePath: instancePath + "/args/" + i11,
-                                  parentData: data218,
+                                  parentData: data221,
                                   parentDataProperty: i11,
                                   rootData,
                                   dynamicAnchors,
@@ -26923,8 +27174,8 @@ function validate83(
                                     : vErrors.concat(validate94.errors);
                                 errors = vErrors.length;
                               }
-                              var valid124 = _errs555 === errors;
-                              if (!valid124) {
+                              var valid126 = _errs563 === errors;
+                              if (!valid126) {
                                 break;
                               }
                             }
@@ -26932,7 +27183,7 @@ function validate83(
                             validate83.errors = [
                               {
                                 instancePath: instancePath + "/args",
-                                schemaPath: "#/oneOf/53/properties/args/type",
+                                schemaPath: "#/oneOf/54/properties/args/type",
                                 keyword: "type",
                                 params: { type: "array" },
                                 message: "must be array",
@@ -26941,13 +27192,13 @@ function validate83(
                             return false;
                           }
                         }
-                        var valid123 = _errs553 === errors;
+                        var valid125 = _errs561 === errors;
                       } else {
-                        var valid123 = true;
+                        var valid125 = true;
                       }
-                      if (valid123) {
+                      if (valid125) {
                         if (data.callee !== undefined) {
-                          const _errs556 = errors;
+                          const _errs564 = errors;
                           if (
                             !validate98(data.callee, {
                               instancePath: instancePath + "/callee",
@@ -26963,26 +27214,26 @@ function validate83(
                                 : vErrors.concat(validate98.errors);
                             errors = vErrors.length;
                           }
-                          var valid123 = _errs556 === errors;
+                          var valid125 = _errs564 === errors;
                         } else {
-                          var valid123 = true;
+                          var valid125 = true;
                         }
-                        if (valid123) {
+                        if (valid125) {
                           if (data.dst !== undefined) {
-                            let data221 = data.dst;
-                            const _errs557 = errors;
+                            let data224 = data.dst;
+                            const _errs565 = errors;
                             if (
                               !(
-                                typeof data221 == "number" &&
-                                !(data221 % 1) &&
-                                !isNaN(data221) &&
-                                isFinite(data221)
+                                typeof data224 == "number" &&
+                                !(data224 % 1) &&
+                                !isNaN(data224) &&
+                                isFinite(data224)
                               )
                             ) {
                               validate83.errors = [
                                 {
                                   instancePath: instancePath + "/dst",
-                                  schemaPath: "#/oneOf/53/properties/dst/type",
+                                  schemaPath: "#/oneOf/54/properties/dst/type",
                                   keyword: "type",
                                   params: { type: "integer" },
                                   message: "must be integer",
@@ -26990,17 +27241,17 @@ function validate83(
                               ];
                               return false;
                             }
-                            if (errors === _errs557) {
+                            if (errors === _errs565) {
                               if (
-                                typeof data221 == "number" &&
-                                isFinite(data221)
+                                typeof data224 == "number" &&
+                                isFinite(data224)
                               ) {
-                                if (data221 > 4294967295 || isNaN(data221)) {
+                                if (data224 > 4294967295 || isNaN(data224)) {
                                   validate83.errors = [
                                     {
                                       instancePath: instancePath + "/dst",
                                       schemaPath:
-                                        "#/oneOf/53/properties/dst/maximum",
+                                        "#/oneOf/54/properties/dst/maximum",
                                       keyword: "maximum",
                                       params: {
                                         comparison: "<=",
@@ -27011,12 +27262,12 @@ function validate83(
                                   ];
                                   return false;
                                 } else {
-                                  if (data221 < 0 || isNaN(data221)) {
+                                  if (data224 < 0 || isNaN(data224)) {
                                     validate83.errors = [
                                       {
                                         instancePath: instancePath + "/dst",
                                         schemaPath:
-                                          "#/oneOf/53/properties/dst/minimum",
+                                          "#/oneOf/54/properties/dst/minimum",
                                         keyword: "minimum",
                                         params: { comparison: ">=", limit: 0 },
                                         message: "must be >= 0",
@@ -27027,19 +27278,19 @@ function validate83(
                                 }
                               }
                             }
-                            var valid123 = _errs557 === errors;
+                            var valid125 = _errs565 === errors;
                           } else {
-                            var valid123 = true;
+                            var valid125 = true;
                           }
-                          if (valid123) {
+                          if (valid125) {
                             if (data.op !== undefined) {
-                              let data222 = data.op;
-                              const _errs559 = errors;
-                              if (typeof data222 !== "string") {
+                              let data225 = data.op;
+                              const _errs567 = errors;
+                              if (typeof data225 !== "string") {
                                 validate83.errors = [
                                   {
                                     instancePath: instancePath + "/op",
-                                    schemaPath: "#/oneOf/53/properties/op/type",
+                                    schemaPath: "#/oneOf/54/properties/op/type",
                                     keyword: "type",
                                     params: { type: "string" },
                                     message: "must be string",
@@ -27047,12 +27298,12 @@ function validate83(
                                 ];
                                 return false;
                               }
-                              if ("task.invoke" !== data222) {
+                              if ("task.invoke" !== data225) {
                                 validate83.errors = [
                                   {
                                     instancePath: instancePath + "/op",
                                     schemaPath:
-                                      "#/oneOf/53/properties/op/const",
+                                      "#/oneOf/54/properties/op/const",
                                     keyword: "const",
                                     params: { allowedValue: "task.invoke" },
                                     message: "must be equal to constant",
@@ -27060,27 +27311,27 @@ function validate83(
                                 ];
                                 return false;
                               }
-                              var valid123 = _errs559 === errors;
+                              var valid125 = _errs567 === errors;
                             } else {
-                              var valid123 = true;
+                              var valid125 = true;
                             }
-                            if (valid123) {
+                            if (valid125) {
                               if (data.scope !== undefined) {
-                                let data223 = data.scope;
-                                const _errs561 = errors;
+                                let data226 = data.scope;
+                                const _errs569 = errors;
                                 if (
                                   !(
-                                    typeof data223 == "number" &&
-                                    !(data223 % 1) &&
-                                    !isNaN(data223) &&
-                                    isFinite(data223)
+                                    typeof data226 == "number" &&
+                                    !(data226 % 1) &&
+                                    !isNaN(data226) &&
+                                    isFinite(data226)
                                   )
                                 ) {
                                   validate83.errors = [
                                     {
                                       instancePath: instancePath + "/scope",
                                       schemaPath:
-                                        "#/oneOf/53/properties/scope/type",
+                                        "#/oneOf/54/properties/scope/type",
                                       keyword: "type",
                                       params: { type: "integer" },
                                       message: "must be integer",
@@ -27088,20 +27339,20 @@ function validate83(
                                   ];
                                   return false;
                                 }
-                                if (errors === _errs561) {
+                                if (errors === _errs569) {
                                   if (
-                                    typeof data223 == "number" &&
-                                    isFinite(data223)
+                                    typeof data226 == "number" &&
+                                    isFinite(data226)
                                   ) {
                                     if (
-                                      data223 > 4294967295 ||
-                                      isNaN(data223)
+                                      data226 > 4294967295 ||
+                                      isNaN(data226)
                                     ) {
                                       validate83.errors = [
                                         {
                                           instancePath: instancePath + "/scope",
                                           schemaPath:
-                                            "#/oneOf/53/properties/scope/maximum",
+                                            "#/oneOf/54/properties/scope/maximum",
                                           keyword: "maximum",
                                           params: {
                                             comparison: "<=",
@@ -27112,13 +27363,13 @@ function validate83(
                                       ];
                                       return false;
                                     } else {
-                                      if (data223 < 0 || isNaN(data223)) {
+                                      if (data226 < 0 || isNaN(data226)) {
                                         validate83.errors = [
                                           {
                                             instancePath:
                                               instancePath + "/scope",
                                             schemaPath:
-                                              "#/oneOf/53/properties/scope/minimum",
+                                              "#/oneOf/54/properties/scope/minimum",
                                             keyword: "minimum",
                                             params: {
                                               comparison: ">=",
@@ -27132,9 +27383,9 @@ function validate83(
                                     }
                                   }
                                 }
-                                var valid123 = _errs561 === errors;
+                                var valid125 = _errs569 === errors;
                               } else {
-                                var valid123 = true;
+                                var valid125 = true;
                               }
                             }
                           }
@@ -27145,7 +27396,7 @@ function validate83(
                     validate83.errors = [
                       {
                         instancePath,
-                        schemaPath: "#/oneOf/53/type",
+                        schemaPath: "#/oneOf/54/type",
                         keyword: "type",
                         params: { type: "object" },
                         message: "must be object",

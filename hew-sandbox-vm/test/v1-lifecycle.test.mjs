@@ -198,7 +198,7 @@ test("a crash hook requires its exact crash kind shape", () => {
   );
 });
 
-test("only an authored close may omit a safepoint cancellation edge", () => {
+test("only an authored close may omit a safepoint cancellation edge, past its entry", () => {
   const bytecode = lifecyclePackage("stop");
   bytecode.suspend_kinds = ["Safepoint"];
   const poll = {
@@ -212,8 +212,15 @@ test("only an authored close may omit a safepoint cancellation edge", () => {
     unwind: null,
     span: null,
   };
-  bytecode.functions[2].blocks[0].term = poll;
+  bytecode.functions[2].blocks[1].term = poll;
   assert.equal(admitPackage(bytecode), null);
+  // The close's entry keeps the edge on which an exhausted stack fails it.
+  const entry = structuredClone(bytecode);
+  entry.functions[2].blocks[0].term = poll;
+  assert.equal(
+    admitPackage(entry)?.code,
+    "sandbox.package.cancellation_ancestry",
+  );
   bytecode.functions[0].blocks[0].term = poll;
   assert.equal(
     admitPackage(bytecode)?.code,

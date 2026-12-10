@@ -567,9 +567,10 @@ interface Activation {
   rcOwner: RcOwner | null;
   context: FrameContext;
   fn: FunctionV1;
-  /// The receiver a linear type's consuming method finishes. Released by
-  /// this frame, it releases its members instead of being abandoned. Passed
-  /// on or stored in another value, it is an ordinary linear value.
+  /// The receiver an authored close, or a linear type's consuming method,
+  /// finishes. Released by this frame, it releases its members instead of
+  /// being closed or abandoned again. Passed on or stored in another value,
+  /// it is an ordinary value with its own release.
   finishedReceiver?: object;
   block: BlockV1;
   opIndex: number;
@@ -761,7 +762,6 @@ class ExecutorV1 {
     { path: string | null; fault: Fault }
   >();
   private nextFaultDebt = 0;
-  private readonly closingResources = new WeakSet<object>();
   private readonly consumedResources = new WeakSet<object>();
   private running = false;
   private readonly root: FrameContext;
@@ -1096,17 +1096,12 @@ class ExecutorV1 {
     unwind: Edge | null,
     context?: FrameContext,
   ): Activation {
-    const mandatoryClose = (this.pkg.resources ?? []).some(
-      (resource) => "close" in resource && resource.close === fn.id,
-    );
+    const mandatoryClose = this.closes(fn);
     const parentContext = caller?.context ?? context!;
     if (!parentContext.turn) this.beginTurnContext(parentContext);
     parentContext.pollBudget ??= { remaining: 0 };
-    if (mandatoryClose && args[0]) this.closingResources.add(args[0]);
     const finishedReceiver =
-      fn.finishes_receiver && args[0] && !this.closingResources.has(args[0])
-        ? args[0]
-        : undefined;
+      (fn.finishes_receiver || mandatoryClose) && args[0] ? args[0] : undefined;
     const executionContext = mandatoryClose
       ? {
           ...parentContext,
@@ -1784,6 +1779,14 @@ class ExecutorV1 {
     }
   }
 
+  /// Whether `fn` is a type's authored close or abandonment action, which
+  /// cleanup runs and nothing cancels.
+  private closes(fn: FunctionV1): boolean {
+    return (this.pkg.resources ?? []).some(
+      (resource) => "close" in resource && resource.close === fn.id,
+    );
+  }
+
   /// A consuming method that passes its receiver on or stores it in another
   /// value, a tuple included, no longer protects it: a later release
   /// abandons it.
@@ -1841,6 +1844,7 @@ class ExecutorV1 {
         case "destructure":
         case "variant.destructure":
         case "destroy_value":
+        case "abandon":
         case "end_lifetime":
         case "task_scope.close":
           act.context.actor?.budget?.changed();
@@ -1891,8 +1895,12 @@ class ExecutorV1 {
         this.define(act, op.dst, this.read(act, op.source));
         this.invalidate(act, op.source);
         return;
-      case "destroy_value": {
+      case "destroy_value":
+      case "abandon": {
         const value = this.read(act, op.value);
+        // An explicit abandonment runs the action even on the receiver this
+        // frame finishes.
+        if (op.op === "abandon") this.passOn(act, value);
         const type = act.managedTypes.get(op.value);
         const cleanup =
           type == null ? undefined : this.retainCleanup(act, [{ value, type }]);
@@ -4692,13 +4700,16 @@ class ExecutorV1 {
           this.takeEdge(act, term.cancel);
           return;
         }
+        // An authored close is never cancelled: its entry edge serves only
+        // the stack check above.
+        const cancel = this.closes(act.fn) ? null : term.cancel;
         if (act.context.pollSuppression) {
           this.takeEdge(act, term.resumes[0]!);
           return;
         }
-        if (act.context.pendingCancellation && term.cancel) {
+        if (act.context.pendingCancellation && cancel) {
           act.fault = act.context.pendingCancellation;
-          this.takeEdge(act, term.cancel);
+          this.takeEdge(act, cancel);
           return;
         }
         const budget = term.detail?.budget;
@@ -4716,9 +4727,9 @@ class ExecutorV1 {
         this.scheduler.advanceSlice();
         const fault =
           act.context.pendingCancellation ?? this.scopeDeadline(act);
-        if (fault && term.cancel) {
+        if (fault && cancel) {
           act.fault = fault;
-          this.takeEdge(act, term.cancel);
+          this.takeEdge(act, cancel);
         } else if (this.scheduler.hasRunnableWork()) {
           this.park(act, term)(UNIT);
         } else {
@@ -5566,10 +5577,7 @@ class ExecutorV1 {
             );
             if (resource?.kind === "record") {
               if (this.consumedResources.has(value)) break;
-              if (
-                !this.closingResources.has(value) &&
-                value !== retainedBy?.finishedReceiver
-              ) {
+              if (value !== retainedBy?.finishedReceiver) {
                 this.invokeFrame(
                   actor,
                   resource.close,
@@ -5929,10 +5937,6 @@ class ExecutorV1 {
     return value;
   }
 
-  /// Bytecode has real function identities but no file/line table. Capture
-  /// up to the native snapshot's 48 physical activations at the origin, before
-  /// unwind replaces them. The VM always captures available frames; it has no
-  /// environment-variable trace policy. Repeated frames retain their count.
   /// A cancellation's cleanup window closes once its cleanup has unwound the
   /// whole chain, with any failure that cleanup raised under it. A failure's
   /// stays open until recovery or terminal cleanup settles it.
@@ -5947,6 +5951,10 @@ class ExecutorV1 {
     );
   }
 
+  /// Bytecode has real function identities but no file/line table. Capture
+  /// up to the native snapshot's 48 physical activations at the origin, before
+  /// unwind replaces them. The VM always captures available frames; it has no
+  /// environment-variable trace policy. Repeated frames retain their count.
   private captureFault(act: Activation, fault: Fault): void {
     const origin = fault.primary ?? fault;
     if (origin.frames !== undefined) return;

@@ -475,6 +475,7 @@ export type OpV1 = {
   | { op: "move"; dst: number; source: number }
   | { op: "fork"; dst: number; source: number }
   | { op: "destroy_value"; dst?: number | null | null; value: number }
+  | { op: "abandon"; dst?: number | null | null; value: number }
   | { op: "begin_borrow"; dst: number; owner: number }
   | { op: "end_borrow"; dst?: number | null | null; borrow: number }
   | { op: "finish_linear_receiver"; dst?: number | null | null }
@@ -1472,6 +1473,7 @@ export const OP_NAMES = [
   "move",
   "fork",
   "destroy_value",
+  "abandon",
   "begin_borrow",
   "end_borrow",
   "finish_linear_receiver",

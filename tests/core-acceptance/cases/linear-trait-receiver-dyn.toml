@@ -1,0 +1,11 @@
+[[case]]
+id = "linear-trait-receiver-dyn"
+intent = "A trait-impl consuming method reached through a trait object protects its receiver on a fault."
+source = "cases/linear-trait-receiver-dyn.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "dyn finish 3\n"
+exit = 1

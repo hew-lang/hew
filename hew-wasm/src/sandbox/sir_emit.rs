@@ -1366,12 +1366,14 @@ impl<'m> Walker<'m> {
                 dst: output()?,
                 source: operand(source),
             },
-            SemOpKind::DestroyValue { value } | SemOpKind::Abandon { value } => {
-                wire::OpKind::DestroyValue {
-                    dst: Some(dst),
-                    value: operand(value),
-                }
-            }
+            SemOpKind::DestroyValue { value } => wire::OpKind::DestroyValue {
+                dst: Some(dst),
+                value: operand(value),
+            },
+            SemOpKind::Abandon { value } => wire::OpKind::Abandon {
+                dst: Some(dst),
+                value: operand(value),
+            },
             SemOpKind::BeginBorrow { owner } => wire::OpKind::BeginBorrow {
                 dst: output()?,
                 owner: operand(owner),

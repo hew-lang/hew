@@ -1,0 +1,26 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+fn helper(consume t: Txn) {
+    println(f"helper {t.id}");
+    panic("helper failed");
+    let Txn { id: _id } = t;
+}
+
+impl Txn {
+    fn finish(consume self) {
+        helper(self);
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+        self.finish();
+    }
+}
+
+fn main() {
+    abandon(Txn { id: 1 });
+}

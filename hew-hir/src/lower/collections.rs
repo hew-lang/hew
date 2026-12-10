@@ -393,6 +393,49 @@ impl LowerCtx<'_> {
         )
     }
 
+    /// `abandon(binding)`: the explicit release of a value the lowering
+    /// itself owns.
+    pub(super) fn abandon_binding(&mut self, binding: &HirBinding, span: &Span) -> HirExpr {
+        let value = self.make_binding_ref(
+            binding.name.clone(),
+            binding.id,
+            binding.ty.clone(),
+            IntentKind::Consume,
+            span.clone(),
+        );
+        let endpoint = "abandon".to_string();
+        let callee = self.make_expr(
+            HirExprKind::BindingRef {
+                name: endpoint.clone(),
+                resolved: crate::stdlib_catalog::BuiltinEntry::callable(&endpoint)
+                    .map_or(ResolvedRef::Unresolved, |entry| {
+                        ResolvedRef::Item(entry.item())
+                    }),
+            },
+            ResolvedTy::Function {
+                capabilities: hew_types::CallableCapabilities::FUNCTION_ITEM,
+                params: vec![hew_types::CallableParameter {
+                    ty: binding.ty.clone(),
+                    ownership: hew_types::ParameterOwnership::from_consume(true),
+                }],
+                ret: Box::new(ResolvedTy::Unit),
+            },
+            IntentKind::Read,
+            span.clone(),
+        );
+        self.make_expr(
+            HirExprKind::Call {
+                target: CallTarget::Builtin { endpoint },
+                callee: Box::new(callee),
+                args: vec![value],
+                evaluation_order: Vec::new(),
+            },
+            ResolvedTy::Unit,
+            IntentKind::Read,
+            span.clone(),
+        )
+    }
+
     pub(super) fn collection_call_kind(
         &mut self,
         family: hew_types::RuntimeCallFamily,

@@ -3,7 +3,7 @@
   "aggregates": [],
   "bytes": [],
   "closures": [],
-  "compiler_version": "hew-wasm-0.11.3",
+  "compiler_version": "hew-wasm-0.12.1",
   "entry": {
     "exit": "unit",
     "function": 0
@@ -85,8 +85,8 @@
               "value": 1
             },
             "span": {
-              "end": 109,
-              "start": 109
+              "end": 97,
+              "start": 97
             },
             "unwind": {
               "args": [],
@@ -207,8 +207,8 @@
             },
             "op": "goto",
             "span": {
-              "end": 109,
-              "start": 109
+              "end": 97,
+              "start": 97
             }
           }
         },
@@ -608,8 +608,8 @@
               }
             ],
             "span": {
-              "end": 243,
-              "start": 243
+              "end": 235,
+              "start": 235
             },
             "unwind": {
               "args": [],
@@ -668,8 +668,8 @@
             },
             "op": "goto",
             "span": {
-              "end": 243,
-              "start": 243
+              "end": 235,
+              "start": 235
             }
           }
         },
@@ -727,8 +727,8 @@
             },
             "op": "goto",
             "span": {
-              "end": 243,
-              "start": 243
+              "end": 235,
+              "start": 235
             }
           }
         },
@@ -794,8 +794,8 @@
             },
             "op": "goto",
             "span": {
-              "end": 243,
-              "start": 243
+              "end": 235,
+              "start": 235
             }
           }
         },
@@ -817,8 +817,8 @@
             },
             "op": "goto",
             "span": {
-              "end": 243,
-              "start": 243
+              "end": 235,
+              "start": 235
             }
           }
         },
@@ -840,8 +840,8 @@
             },
             "op": "goto",
             "span": {
-              "end": 243,
-              "start": 243
+              "end": 235,
+              "start": 235
             }
           }
         },
@@ -1080,8 +1080,8 @@
             "op": "call",
             "result": null,
             "span": {
-              "end": 253,
-              "start": 253
+              "end": 235,
+              "start": 235
             },
             "unwind": {
               "args": [],
@@ -1128,7 +1128,10 @@
             {
               "dst": null,
               "op": "destroy_value",
-              "span": null,
+              "span": {
+                "end": 235,
+                "start": 235
+              },
               "value": 29
             }
           ],
@@ -1140,8 +1143,8 @@
             },
             "op": "goto",
             "span": {
-              "end": 253,
-              "start": 253
+              "end": 235,
+              "start": 235
             }
           }
         },
@@ -1156,8 +1159,8 @@
             },
             "op": "goto",
             "span": {
-              "end": 253,
-              "start": 253
+              "end": 235,
+              "start": 235
             }
           }
         },
@@ -1714,8 +1717,8 @@
             "result_member_shapes": [],
             "result_shape": null,
             "span": {
-              "end": 359,
-              "start": 359
+              "end": 348,
+              "start": 348
             },
             "structural": null,
             "unwind": null
@@ -1743,7 +1746,10 @@
             {
               "dst": null,
               "op": "destroy_value",
-              "span": null,
+              "span": {
+                "end": 348,
+                "start": 348
+              },
               "value": 41
             }
           ],
@@ -1755,8 +1761,8 @@
             },
             "op": "goto",
             "span": {
-              "end": 359,
-              "start": 359
+              "end": 348,
+              "start": 348
             }
           }
         },
@@ -1789,8 +1795,8 @@
             "result_member_shapes": [],
             "result_shape": null,
             "span": {
-              "end": 397,
-              "start": 397
+              "end": 389,
+              "start": 389
             },
             "structural": null,
             "unwind": null
@@ -1835,7 +1841,10 @@
             {
               "dst": null,
               "op": "destroy_value",
-              "span": null,
+              "span": {
+                "end": 389,
+                "start": 389
+              },
               "value": 43
             }
           ],
@@ -1847,8 +1856,8 @@
             },
             "op": "goto",
             "span": {
-              "end": 397,
-              "start": 397
+              "end": 389,
+              "start": 389
             }
           }
         },
@@ -1863,8 +1872,8 @@
             },
             "op": "goto",
             "span": {
-              "end": 359,
-              "start": 359
+              "end": 348,
+              "start": 348
             }
           }
         },
@@ -1897,8 +1906,8 @@
             "result_member_shapes": [],
             "result_shape": null,
             "span": {
-              "end": 448,
-              "start": 448
+              "end": 440,
+              "start": 440
             },
             "structural": null,
             "unwind": null
@@ -1943,7 +1952,10 @@
             {
               "dst": null,
               "op": "destroy_value",
-              "span": null,
+              "span": {
+                "end": 440,
+                "start": 440
+              },
               "value": 45
             }
           ],
@@ -1955,8 +1967,8 @@
             },
             "op": "goto",
             "span": {
-              "end": 448,
-              "start": 448
+              "end": 440,
+              "start": 440
             }
           }
         },
@@ -2000,7 +2012,10 @@
             {
               "dst": null,
               "op": "destroy_value",
-              "span": null,
+              "span": {
+                "end": 471,
+                "start": 471
+              },
               "value": 47
             }
           ],
@@ -2061,7 +2076,10 @@
             {
               "dst": null,
               "op": "destroy_value",
-              "span": null,
+              "span": {
+                "end": 487,
+                "start": 487
+              },
               "value": 49
             }
           ],
@@ -2069,11 +2087,11 @@
           "term": {
             "fault": {
               "args": [],
-              "to": 65
+              "to": 69
             },
             "normal": {
               "args": [],
-              "to": 64
+              "to": 68
             },
             "op": "cleanup.dispatch",
             "span": {
@@ -2089,7 +2107,7 @@
           "term": {
             "edge": {
               "args": [],
-              "to": 25
+              "to": 66
             },
             "op": "goto",
             "span": {
@@ -2100,12 +2118,78 @@
         },
         {
           "id": 64,
+          "ops": [
+            {
+              "dst": null,
+              "op": "end_lifetime",
+              "place": 3,
+              "span": null
+            }
+          ],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 3
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 65,
+          "ops": [
+            {
+              "dst": null,
+              "op": "end_lifetime",
+              "place": 2,
+              "span": null
+            }
+          ],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 64
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 66,
           "ops": [],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 66
+              "to": 67
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 67,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 65
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 68,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 70
             },
             "op": "goto",
             "span": {
@@ -2115,7 +2199,7 @@
           }
         },
         {
-          "id": 65,
+          "id": 69,
           "ops": [],
           "params": [],
           "term": {
@@ -2131,7 +2215,7 @@
           }
         },
         {
-          "id": 66,
+          "id": 70,
           "ops": [
             {
               "dst": null,
@@ -2150,11 +2234,11 @@
           "term": {
             "fault": {
               "args": [],
-              "to": 68
+              "to": 72
             },
             "normal": {
               "args": [],
-              "to": 67
+              "to": 71
             },
             "op": "cleanup.dispatch",
             "span": {
@@ -2164,7 +2248,7 @@
           }
         },
         {
-          "id": 67,
+          "id": 71,
           "ops": [],
           "params": [],
           "term": {
@@ -2177,7 +2261,7 @@
           }
         },
         {
-          "id": 68,
+          "id": 72,
           "ops": [],
           "params": [],
           "term": {
@@ -5657,7 +5741,7 @@
       "places": []
     }
   ],
-  "hew_version": "0.11.3",
+  "hew_version": "0.12.1",
   "managed_types": [
     {
       "id": 0,

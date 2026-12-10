@@ -3356,13 +3356,27 @@ Semantics:
 4. **Normal exits still consume.** On a normal exit, including `return`,
    `break` and `?`, every live linear value must already be consumed:
    leaving one live is `E_MUST_CONSUME` (`MustConsumeAtScopeExit`). The
-   action is never a silent substitute for a consuming call.
+   action is never a silent substitute for a consuming call. A
+   consuming method, the abandonment action and a resource's `close` each
+   consume every linear field of their receiver before they return, by a
+   consuming call, by destructuring, or with `abandon(self.field)`; a field
+   left live is `E_MUST_CONSUME` naming the field, the type (as
+   instantiated, for a generic type) and the method. A generic type is
+   checked per instantiation, so an action that ignores a `T` field is
+   accepted while every `T` is non-linear. A `#[resource]` with a linear
+   field must author its `close`.
 5. **A consuming method finishes its receiver.** Inside a method that takes
-   `consume self` of its own linear type, the receiver is already being
-   consumed. While the method's own frame holds the receiver itself, in
-   `self` or another local it was moved to, a fault or cancellation inside
-   the method, the abandonment action included, releases the receiver's
-   fields without abandoning it a second time; so does `abandon(self)` there.
+   `consume self` of its own linear type, an inherent method or a trait
+   impl's, the receiver is already being consumed. While the method's own
+   frame holds the receiver itself, in `self` or another local it was moved
+   to, a fault or cancellation inside the method, the abandonment action
+   included, releases the receiver's fields without abandoning it a second
+   time. `abandon(self)` in an ordinary consuming method runs the action, as
+   it does anywhere else. The abandonment action may borrow, rebind or
+   destructure `self` but may not move it whole, into a call, another value,
+   another consuming method or `abandon`: that is `E_ABANDON_MOVES_SELF`,
+   since the moved receiver would be abandoned again by the action it is
+   running. Fields destructured from the receiver are ordinary values.
    A receiver the method passes on, as an argument (`finalize(self)`,
    `v.push(self)`) or a return value, or stores in any other value (a tuple,
    an `Option` or other variant, a record, a closure or a vector), is an
@@ -3376,7 +3390,16 @@ Semantics:
    tuple, record field or `move` closure capture that holds a linear value
    releases it by these rules when the container is implicitly released.
    Normal exits treat the container as linear: it must be consumed, taken
-   apart, or passed to `abandon`.
+   apart, or passed to `abandon`. A container operation that would release a
+   linear element on a normal path is refused with `E_OWN_ELEMENT_RELEASE`:
+   assigning a `Vec` or fixed-array element, `Vec.clear()` and
+   `HashMap.clear()`. `pop`, `remove` and `swap` hand the elements back
+   instead. A `Stream` of linear elements is itself linear; a `for` loop
+   that reads it to its end consumes it, and an early exit from that loop
+   leaves it to be consumed. A task with a linear result is linear as well:
+   awaiting it or passing it to `abandon` consumes it. A `match` that takes
+   a payload in one arm consumes the scrutinee in an arm for a variant with
+   no payload too, since that variant holds nothing.
 7. **`abandon(value)` releases now.** The prelude function
    `abandon<T>(consume value: T)` consumes any owned value and releases it
    immediately: linear values inside it run their action and resources close.

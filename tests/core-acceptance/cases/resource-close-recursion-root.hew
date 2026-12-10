@@ -1,0 +1,17 @@
+#[resource]
+type Res {
+    id: i64;
+}
+
+impl Res {
+    fn close(consume self) {
+        let Res { id } = self;
+        let next = Res { id: id + 1 };
+    }
+}
+
+fn main() {
+    println("start");
+    let first = Res { id: 1 };
+    println("end");
+}

@@ -1,0 +1,13 @@
+[[case]]
+id = "linear-field-unconsumed-action"
+intent = "An abandonment action must consume each linear field of its receiver, even when called explicitly."
+source = "cases/linear-field-unconsumed-action.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_MUST_CONSUME"
+line = 24
+column = 5

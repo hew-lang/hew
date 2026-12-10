@@ -8,6 +8,7 @@ pub enum SirOwnershipError {
     DeferredSuspend,
     GuardConsume,
     InvalidGeneratorSend,
+    LinearElementRelease,
     MutateBorrowed,
     PartialConsume,
     ReceiverHole,
@@ -24,6 +25,7 @@ impl SirOwnershipError {
         Self::DeferredSuspend,
         Self::GuardConsume,
         Self::InvalidGeneratorSend,
+        Self::LinearElementRelease,
         Self::MutateBorrowed,
         Self::PartialConsume,
         Self::ReceiverHole,
@@ -40,6 +42,7 @@ impl SirOwnershipError {
             Self::DeferredSuspend => "InvalidOperation",
             Self::GuardConsume => "E_OWN_GUARD_CONSUME",
             Self::InvalidGeneratorSend => "InvalidSend",
+            Self::LinearElementRelease => "E_OWN_ELEMENT_RELEASE",
             Self::MutateBorrowed => "E_OWN_MUTATE_BORROWED",
             Self::PartialConsume => "E_OWN_PARTIAL_CONSUME",
             Self::ReceiverHole => "E_OWN_RECEIVER_HOLE",
@@ -67,6 +70,9 @@ impl SirOwnershipError {
             }
             Self::InvalidGeneratorSend => {
                 "Generator transfer retains a non-`Send` value across a suspension boundary."
+            }
+            Self::LinearElementRelease => {
+                "Assigning or clearing collection elements of a linear type, which would release them implicitly."
             }
             Self::MutateBorrowed => {
                 "Mutating a borrowed parameter or place whose owner did not grant mutable access."

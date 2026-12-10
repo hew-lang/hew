@@ -796,8 +796,9 @@ pub struct TypeCheckOutput {
     /// linker presentation.  The key is a compatibility projection only;
     /// HIR uses the stored ID directly and never constructs one from it.
     pub impl_method_declaration_ids: HashMap<String, crate::DefId>,
-    /// Exact inherent methods whose first receiver transfers into a terminal body.
-    pub consuming_inherent_methods: HashSet<crate::DefId>,
+    /// Exact inherent and trait-impl methods whose first receiver transfers
+    /// into a terminal body.
+    pub consuming_methods: HashSet<crate::DefId>,
     /// Root-scope value bindings declared by the program itself.
     ///
     /// Populated at the same checker registration sites that publish root
@@ -4011,7 +4012,7 @@ pub struct Checker {
     /// and selected at the call site; receiver monomorphisations must not mint
     /// new declaration identities.
     pub(super) impl_method_declaration_ids: HashMap<String, crate::DefId>,
-    pub(super) consuming_inherent_methods: HashSet<crate::DefId>,
+    pub(super) consuming_methods: HashSet<crate::DefId>,
     pub(super) root_value_bindings: HashSet<String>,
     pub(super) handle_bearing_structs: HashSet<crate::NominalId>,
     /// Names of every user-declared `#[opaque]` type in this module.
@@ -5002,7 +5003,7 @@ impl Checker {
             callable_receiver_outputs: HashMap::new(),
             trait_method_ids: HashMap::new(),
             impl_method_declaration_ids: HashMap::new(),
-            consuming_inherent_methods: HashSet::new(),
+            consuming_methods: HashSet::new(),
             root_value_bindings: HashSet::new(),
             handle_bearing_structs: HashSet::new(),
             c_abi: crate::c_abi::SourceCAbi::default(),

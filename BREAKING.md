@@ -73,6 +73,20 @@ Old spellings and layouts quoted below are history, not current guidance.
   `E_RECEIVER_AMBIGUOUS`; keep the two in separate bindings, or consume the
   binding before the call. A receiver the method stores in another value, a
   tuple included, or passes on is abandoned if a fault then releases it.
+- **A linear value is never released implicitly on a normal exit.** A
+  consuming method, `close` or abandonment action must consume each linear
+  field of its receiver before it returns, or it is refused with
+  `E_MUST_CONSUME` naming the field, the type (as instantiated, for a generic
+  type) and the method; `abandon(self.field)` or destructuring and consuming
+  the field fixes it. An abandonment action may destructure or borrow `self`
+  but not move it whole, into a call, another value, another consuming method
+  or `abandon`, which is refused with `E_ABANDON_MOVES_SELF`. Assigning a
+  `Vec` or fixed-array element, `Vec.clear()` and `HashMap.clear()` on linear
+  elements are refused with `E_OWN_ELEMENT_RELEASE`; take the elements out
+  with `pop`, `swap` or `remove`, which return them. A `Stream` of linear
+  elements is itself linear: read it to its end with `for`, or `abandon` it.
+  A task forked with a linear result is linear too: `await` it or `abandon`
+  it.
 
 ### Behaviour changes
 
@@ -82,10 +96,10 @@ Old spellings and layouts quoted below are history, not current guidance.
   delivered, and an abandoned generator now run the `#[on(abandon)]` method
   of each live linear value they release, once, before its fields are
   released. A fault inside one of the type's own consuming methods does not
-  abandon that receiver again.
-
-### Behaviour changes
-
+  abandon that receiver again; `abandon(self)` there still runs the action,
+  and a trait-impl consuming method protects its receiver the same way.
+  Unbounded recursion through an abandonment action or a `close` fails with
+  `StackOverflow` like any other recursion.
 - **The package cache reads only per-registry directories.** `hew install`,
   `hew list` and `hew tree` look for cached packages only under
   `~/.hew/packages/.registries/<registry>/`. Packages cached directly under

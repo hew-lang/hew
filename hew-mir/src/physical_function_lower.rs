@@ -1076,7 +1076,27 @@ impl FunctionLowerer<'_> {
             // The entry safepoint is where a call finds its stack exhausted
             // (HEW-SPEC-2026 §2.2). A function that calls nothing cannot
             // recurse, so its bounded frame runs on the reserve below the
-            // limit, as does an authored close, which has no cancellation exit.
+            // limit.
+            //
+            // An authored close is never cancelled, so its entry is only the
+            // stack check: cleanup that recurses without bound, directly or
+            // through the releases it performs, fails with `StackOverflow`.
+            SemTerminator::Safepoint { resume, cancel }
+                if block.id == self.function.entry && self.is_authored_close() =>
+            {
+                let normal = self.lower_edge(resume)?;
+                Ok(match cancel {
+                    Some(overflow) if !self.is_resumable => PhysicalTerminator::StackCheck {
+                        normal,
+                        overflow: self.lower_edge(overflow)?,
+                    },
+                    _ => PhysicalTerminator::Safepoint {
+                        normal,
+                        cancel: None,
+                        checks_stack: false,
+                    },
+                })
+            }
             SemTerminator::Safepoint { resume, cancel }
                 if block.id == self.function.entry && !self.is_resumable && !self.polls_entry =>
             {
@@ -1461,6 +1481,15 @@ impl FunctionLowerer<'_> {
                 ty.user_facing()
             ))
         })
+    }
+
+    /// Whether this function is a type's authored close or abandonment
+    /// action, which cleanup runs and nothing cancels.
+    fn is_authored_close(&self) -> bool {
+        self.module
+            .resources
+            .values()
+            .any(|release| release.close_callable() == Some(self.function.callable))
     }
 
     pub(crate) fn destroy_action(

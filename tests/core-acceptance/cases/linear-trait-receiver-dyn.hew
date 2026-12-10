@@ -1,0 +1,27 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+trait Finish {
+    fn finish(consume self);
+}
+
+impl Finish for Txn {
+    fn finish(consume self) {
+        println(f"dyn finish {self.id}");
+        panic("dyn failed");
+    }
+}
+
+fn main() {
+    let value: dyn Finish = Txn { id: 3 };
+    value.finish();
+}

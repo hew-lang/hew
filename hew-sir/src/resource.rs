@@ -402,9 +402,17 @@ pub fn verify_resource_release(
     release: &ResourceRelease,
     facts: &TypeFacts,
 ) -> Result<(), String> {
-    // A `#[linear]` record's abandonment action releases it like a close.
-    let linear_record =
-        facts.class == ValueClass::Linear && matches!(release, ResourceRelease::RecordClose { .. });
+    // A `#[linear]` record's abandonment action releases it like a close,
+    // and a stream, task or pending call holding linear values abandons
+    // what it holds.
+    let linear_record = facts.class == ValueClass::Linear
+        && matches!(
+            release,
+            ResourceRelease::RecordClose { .. }
+                | ResourceRelease::Stream
+                | ResourceRelease::Task
+                | ResourceRelease::ActorCall
+        );
     if (facts.class != ValueClass::AffineResource && !linear_record)
         || facts.clone != CloneKind::None
     {

@@ -168,7 +168,7 @@ impl Builder<'_, '_> {
         let entry = self.loop_edge(&scope, header.block)?;
         self.set_terminator(SemTerminator::Goto(entry))?;
         self.restore_control_state(&header);
-        self.lower_safepoint()?;
+        self.lower_safepoint(false)?;
         let body_block = self.new_block(Vec::new());
         if let Some(condition) = condition {
             let live_before = self.owned_live.clone();
@@ -270,7 +270,7 @@ impl Builder<'_, '_> {
         let entry = self.loop_edge(&scope, header.block)?;
         self.set_terminator(SemTerminator::Goto(entry))?;
         self.restore_control_state(&header);
-        self.lower_safepoint()?;
+        self.lower_safepoint(false)?;
         let counter = Operand {
             value: self.scalar_binding(loop_binding.id)?,
         };

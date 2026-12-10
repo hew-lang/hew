@@ -380,6 +380,15 @@ fn has_lifetime_refusal_candidates(module: &SemModule) -> bool {
         .values()
         .any(|release| matches!(release, crate::ResourceRelease::OpaqueClose { .. }))
         || module.functions.iter().any(crate::defer::has_actions)
+        || module.functions.iter().any(|function| {
+            function.blocks.iter().any(|block| {
+                matches!(
+                    &block.terminator,
+                    crate::SemTerminator::RtCall { family, .. }
+                        if family.releases_receiver_contents()
+                )
+            })
+        })
 }
 
 fn lifetime_refusals(
@@ -390,6 +399,7 @@ fn lifetime_refusals(
     crate::verify::close_body_refusals(module, checked)
         .into_iter()
         .chain(crate::defer::source_refusals(module, debug, checked))
+        .chain(crate::element_release::refusals(module, debug))
 }
 
 /// Lower the program's own non-generic bodies that `ordinary` did not reach,

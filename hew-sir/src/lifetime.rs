@@ -31,6 +31,15 @@ pub(crate) enum Obligation {
     /// One owner may hold a consuming method's receiver or another linear
     /// value, so its release cannot both spare the one and abandon the other.
     ReceiverAmbiguous,
+    /// A receiver whose members a normal exit releases still holds a linear
+    /// field: the named field of the shape.
+    LinearField {
+        shape: crate::AggregateShapeId,
+        field: u32,
+    },
+    /// An abandonment action moves its receiver whole: into a call, another
+    /// value, another consuming method or `abandon`.
+    ActionMovesReceiver,
 }
 
 // A set of possible availability states. Joins union possibilities; a use
@@ -474,7 +483,7 @@ pub(crate) fn verify(
     resources: &BTreeMap<hew_types::ResolvedTy, crate::ResourceRelease>,
     release_may_fault: &dyn Fn(&hew_types::ResolvedTy) -> bool,
 ) -> Analysis {
-    let flow = Flow::new(
+    let mut flow = Flow::new(
         function,
         actor,
         projections,
@@ -483,12 +492,42 @@ pub(crate) fn verify(
         cleanup_suffixes,
         release_may_fault,
     );
+    flow.abandon_action = function.terminal_receiver.is_some()
+        && function.params.first().is_some_and(|receiver| {
+            matches!(
+                resources.get(&receiver.ty),
+                Some(crate::ResourceRelease::RecordClose { close, .. })
+                    if *close == function.callable
+            )
+        });
     let mut lifetimes = PlaceLifetimes::new();
     lifetimes.own_close = PlaceLifetimes::own_close_for(function, resources);
     let opaque_receiver = lifetimes
         .own_close
         .filter(|receiver| receiver.release == ReleaseDisposition::MustConsume)
         .map(|receiver| receiver.value);
+    if opaque_receiver.is_some() {
+        let cancel = flow
+            .blocks
+            .get(&function.entry)
+            .and_then(|entry| match &entry.terminator {
+                SemTerminator::Safepoint {
+                    cancel: Some(cancel),
+                    ..
+                } => Some(cancel.target),
+                _ => None,
+            });
+        let mut pending: Vec<BlockId> = cancel.into_iter().collect();
+        while let Some(block) = pending.pop() {
+            if flow.entry_cancel.insert(block) {
+                if let Some(block) = flow.blocks.get(&block) {
+                    block
+                        .terminator
+                        .visit_successors(|edge| pending.push(edge.target));
+                }
+            }
+        }
+    }
     if !flow.blocks.contains_key(&function.entry) {
         return Analysis {
             violations: Vec::new(),
@@ -780,6 +819,9 @@ struct Flow<'a> {
     fault_releases: BTreeSet<crate::OpId>,
     fault_release_places: BTreeSet<crate::PlaceId>,
     terminal_receiver: Option<ValueId>,
+    /// The first linear field of the receiver's record, which a normal exit
+    /// releasing the receiver's members would release implicitly.
+    receiver_linear_field: Option<(crate::AggregateShapeId, u32)>,
     linear_records: BTreeSet<crate::AggregateShapeId>,
     blocks: BTreeMap<BlockId, &'a crate::SemBlock>,
     indices: BTreeMap<ValueId, usize>,
@@ -824,6 +866,14 @@ struct Flow<'a> {
     borrowed_captures: BTreeSet<crate::PlaceId>,
     projections: &'a crate::PlacePlan,
     place_indices: BTreeMap<crate::PlaceId, usize>,
+    /// This body is a `#[linear]` type's abandonment action. It may
+    /// destructure or borrow its receiver but never move it whole, so the
+    /// value it abandons cannot be released again elsewhere.
+    abandon_action: bool,
+    /// The blocks an opaque close's entry safepoint reaches on its overflow
+    /// or cancellation edge. Nothing has run yet, and the receiver the close
+    /// could not finish is not closed again there.
+    entry_cancel: BTreeSet<BlockId>,
 }
 
 impl<'a> Flow<'a> {
@@ -1081,6 +1131,20 @@ impl<'a> Flow<'a> {
             fault_releases,
             fault_release_places,
             terminal_receiver: function.terminal_receiver,
+            receiver_linear_field: function.params.first().and_then(|receiver| {
+                let shape = shapes
+                    .iter()
+                    .find(|shape| shape.aggregate_ty == receiver.ty)?;
+                let field = shape.fields.iter().position(|field| {
+                    facts
+                        .get(&hew_types::TypeInstanceKey(field.ty.clone()))
+                        .is_some_and(|row| row.class == hew_types::ValueClass::Linear)
+                })?;
+                Some((
+                    shape.id,
+                    u32::try_from(field).expect("field index fits u32"),
+                ))
+            }),
             linear_records: shapes
                 .iter()
                 .filter(|shape| shape.marker == hew_types::DeclarationMarker::Linear)
@@ -1133,6 +1197,8 @@ impl<'a> Flow<'a> {
                 .map(|param| param.value),
             borrowed_captures,
             place_indices,
+            abandon_action: false,
+            entry_cancel: BTreeSet::new(),
             projections,
         }
     }
@@ -2005,15 +2071,35 @@ impl<'a> Flow<'a> {
                 // before the operation's own effect on the partition.
                 let leaves = self.cleanup_leaves(&op.kind);
                 if lifetimes.unconsumed_close.is_none()
+                    && !self.entry_cancel.contains(&id)
                     && origins.drops_opaque_receiver(&op.kind, self.projections)
                 {
                     lifetimes.unconsumed_close = Some(op.id);
                 }
                 self.record_receiver_owners(&op.kind, leaves, state, &origins, lifetimes);
+                self.require_consumed_members(
+                    id, &op.kind, leaves, cleanup, state, &origins, lifetimes, emit,
+                );
                 if let Some(leaves) = leaves {
+                    let left_behind = |leaf: &crate::PlaceId| {
+                        self.entry_cancel.contains(&id)
+                            && lifetimes.release_disposition(PlaceBase::Place(*leaf))
+                                == ReleaseDisposition::MustConsume
+                    };
+                    let held: Vec<_> = leaves
+                        .iter()
+                        .map(|leaf| {
+                            let state = if left_behind(leaf) {
+                                DEAD
+                            } else {
+                                state.places[self.place_indices[leaf]]
+                            };
+                            (*leaf, state)
+                        })
+                        .collect();
                     let entry = lifetimes.contents.entry(op.id).or_default();
-                    for leaf in leaves {
-                        *entry.entry(*leaf).or_insert(0) |= state.places[self.place_indices[leaf]];
+                    for (leaf, state) in held {
+                        *entry.entry(leaf).or_insert(0) |= state;
                     }
                 }
                 let may_fault = leaves.map_or_else(
@@ -2080,6 +2166,9 @@ impl<'a> Flow<'a> {
                         | SemOpKind::LoadBorrow { .. }
                 ) {
                     self.require_complete_environment(id, operand.value, state, emit);
+                }
+                if consumes && self.abandon_action {
+                    self.require_receiver_kept(id, &op.kind, operand.value, &origins, emit);
                 }
                 self.access(id, operand.value, consumes, state, emit);
             });
@@ -2281,7 +2370,9 @@ impl<'a> Flow<'a> {
         origins: &super::linear::Origins,
         lifetimes: &mut PlaceLifetimes,
     ) {
-        if self.terminal_receiver.is_none() {
+        // An explicit `abandon` runs the action even on the receiver a
+        // consuming method finishes; only implicit releases spare it.
+        if self.terminal_receiver.is_none() || matches!(kind, SemOpKind::Abandon { .. }) {
             return;
         }
         let place_live = |place: &crate::PlaceId| {
@@ -2327,6 +2418,137 @@ impl<'a> Flow<'a> {
                 super::linear::ReceiverHeld::No => continue,
             };
             owners.insert(owner);
+        }
+    }
+
+    /// An abandonment action may rebind, destructure or finish its receiver,
+    /// but any other move of it whole would let a second release abandon the
+    /// value the action is already abandoning.
+    fn require_receiver_kept(
+        &self,
+        block: BlockId,
+        kind: &SemOpKind,
+        value: ValueId,
+        origins: &super::linear::Origins,
+        emit: &mut impl FnMut(Violation),
+    ) {
+        let kept = match kind {
+            SemOpKind::Move { .. }
+            | SemOpKind::Destructure { .. }
+            | SemOpKind::VariantDestructure { .. }
+            | SemOpKind::DestroyValue { .. } => true,
+            // A local of its own still holds the receiver; a field of
+            // another value stores it.
+            SemOpKind::StoreInit { place, .. } | SemOpKind::StoreAssign { place, .. } => self
+                .projections
+                .projection(*place)
+                .is_none_or(|projection| projection.path.is_empty()),
+            _ => false,
+        };
+        if !kept && origins.holds_receiver(value) {
+            emit(Violation {
+                obligation: Obligation::ActionMovesReceiver,
+                block,
+                value: Some(value),
+                place: None,
+                reason: "an abandonment action cannot move its receiver whole",
+            });
+        }
+    }
+
+    /// A normal exit releases a receiver's remaining members only when none
+    /// of them is linear: the method, close or abandonment action consumes
+    /// each linear field explicitly, and implicit release is left to fault
+    /// and cancellation edges.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "reads the same cleanup site, flow state and receiver origins as the owner record"
+    )]
+    fn require_consumed_members(
+        &self,
+        block: BlockId,
+        kind: &SemOpKind,
+        leaves: Option<&[crate::PlaceId]>,
+        mode: CleanupMode,
+        state: &State,
+        origins: &super::linear::Origins,
+        lifetimes: &PlaceLifetimes,
+        emit: &mut impl FnMut(Violation),
+    ) {
+        if !matches!(mode, CleanupMode::Ordinary | CleanupMode::TerminalReceiver) {
+            return;
+        }
+        let Some(own) = lifetimes
+            .own_close
+            .filter(|receiver| receiver.release == ReleaseDisposition::Members)
+        else {
+            return;
+        };
+        let live_place = |place: &crate::PlaceId| {
+            self.place_indices
+                .get(place)
+                .map(|&index| state.places[index])
+                .or_else(|| {
+                    self.local_indices
+                        .get(place)
+                        .map(|&index| state.locals[index])
+                })
+                .is_some_and(|cell| cell & LIVE != 0)
+        };
+        let mut owners: Vec<PlaceBase> = leaves
+            .unwrap_or_default()
+            .iter()
+            .filter(|leaf| live_place(leaf))
+            .map(|leaf| PlaceBase::Place(*leaf))
+            .collect();
+        match kind {
+            SemOpKind::DestroyValue { value }
+                if self
+                    .indices
+                    .get(&value.value)
+                    .is_some_and(|&index| state.values[index] & LIVE != 0) =>
+            {
+                owners.push(PlaceBase::Value(value.value));
+            }
+            SemOpKind::EndLifetime { place } if leaves.is_none() && live_place(place) => {
+                owners.push(PlaceBase::Place(*place));
+            }
+            SemOpKind::DestroyValue { .. } | SemOpKind::EndLifetime { .. } => {}
+            _ => return,
+        }
+        for owner in owners {
+            let whole = match owner {
+                PlaceBase::Value(value) => own.value == value,
+                PlaceBase::Place(place) => own.seat == Some(place),
+            } || self.terminal_receiver.is_some()
+                && origins.receiver_held(self.projections, owner)
+                    == super::linear::ReceiverHeld::Whole;
+            if whole {
+                if let Some((shape, field)) = self.receiver_linear_field {
+                    let (value, place) = match owner {
+                        PlaceBase::Value(value) => (Some(value), None),
+                        PlaceBase::Place(place) => (None, Some(place)),
+                    };
+                    emit(Violation {
+                        obligation: Obligation::LinearField { shape, field },
+                        block,
+                        value,
+                        place,
+                        reason: "a linear field requires an explicit consume before a normal exit",
+                    });
+                    return;
+                }
+            } else if let PlaceBase::Place(place) = owner {
+                if mode == CleanupMode::TerminalReceiver && self.linear_places.contains(&place) {
+                    emit(Violation {
+                        obligation: Obligation::Linear,
+                        block,
+                        value: None,
+                        place: Some(place),
+                        reason: "live linear contents require an explicit consume outside trap-only cleanup",
+                    });
+                }
+            }
         }
     }
 
@@ -2855,6 +3077,15 @@ impl<'a> Flow<'a> {
                 operand.decision,
                 BoundaryDecision::Move | BoundaryDecision::Snapshot(SnapshotDecision::Transfer)
             );
+            if consumes && self.abandon_action && state.linear_origins.holds_receiver(value) {
+                emit(Violation {
+                    obligation: Obligation::ActionMovesReceiver,
+                    block: id,
+                    value: Some(value),
+                    place: None,
+                    reason: "an abandonment action cannot move its receiver whole",
+                });
+            }
             self.access(id, value, consumes, state, emit);
         });
     }

@@ -2251,6 +2251,29 @@
           "type": "object"
         },
         {
+          "description": "The explicit `abandon(value)`: the value's ordinary release, which\nruns a linear value's abandonment action even when the frame\nfinishes it as its receiver.",
+          "properties": {
+            "dst": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": ["integer", "null"]
+            },
+            "op": {
+              "const": "abandon",
+              "type": "string"
+            },
+            "value": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": ["op", "value"],
+          "type": "object"
+        },
+        {
           "properties": {
             "dst": {
               "format": "uint32",

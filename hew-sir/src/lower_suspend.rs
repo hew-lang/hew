@@ -6,31 +6,30 @@ use super::{Builder, CallResult, Edge, HirExpr, Operand, ResolvedTy, SemTerminat
 use crate::{BoundaryDecision, BoundaryOperand, SuspendKind};
 
 impl Builder<'_, '_> {
-    pub(super) fn lower_safepoint(&mut self) -> Result<(), SirLoweringError> {
+    /// A safepoint's cancel edge is where cancellation and, at the entry,
+    /// stack exhaustion leave the function. An authored close is never
+    /// cancelled, but its entry still fails on an exhausted stack, so an
+    /// unbounded recursion through cleanup ends as a `StackOverflow` fault.
+    pub(super) fn lower_safepoint(&mut self, entry: bool) -> Result<(), SirLoweringError> {
         if !self.defer_bodies.is_empty() {
             return Ok(());
         }
         let saved = self.control_state();
         let recovery = self.recovery_bodies.clone();
         let normal = self.new_block(Vec::new());
-        let mandatory_close = self
-            .callable
-            .signature
-            .params
-            .first()
-            .is_some_and(|receiver| {
-                crate::resource::record_resource_lifecycle(self.service.module, &receiver.ty)
-                    .map(|lifecycle| lifecycle.close_declaration)
-                    .or_else(|| {
-                        crate::resource::authored_opaque_lifecycle(
-                            self.service.module,
-                            &receiver.ty,
-                        )
-                        .map(|lifecycle| lifecycle.close_declaration)
-                    })
-                    == Some(self.callable.declaration)
-            });
-        let cancel = (!mandatory_close).then(|| self.new_block(Vec::new()));
+        let receiver = self.callable.signature.params.first();
+        let record_close = receiver.is_some_and(|receiver| {
+            crate::resource::record_resource_lifecycle(self.service.module, &receiver.ty)
+                .map(|lifecycle| lifecycle.close_declaration)
+                == Some(self.callable.declaration)
+        });
+        let opaque_close = receiver.is_some_and(|receiver| {
+            crate::resource::authored_opaque_lifecycle(self.service.module, &receiver.ty)
+                .map(|lifecycle| lifecycle.close_declaration)
+                == Some(self.callable.declaration)
+        });
+        let mandatory_close = record_close || opaque_close;
+        let cancel = (entry || !mandatory_close).then(|| self.new_block(Vec::new()));
         let edge = |target| Edge {
             target,
             args: Vec::new(),
@@ -41,6 +40,13 @@ impl Builder<'_, '_> {
         })?;
         if let Some(cancel) = cancel {
             self.current = cancel;
+            // An opaque close that overflows on entry cannot release its
+            // receiver: only this close can, so the handle is left behind.
+            if opaque_close {
+                if let Some(receiver) = self.params.first().map(|param| param.value) {
+                    self.owned_live.remove(&receiver);
+                }
+            }
             self.finish_fault_exit()?;
         }
         self.restore_control_state(&saved);

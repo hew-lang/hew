@@ -450,6 +450,16 @@ pub enum OpKind {
         dst: Option<Option<u32>>,
         value: u32,
     },
+    /// The explicit `abandon(value)`: the value's ordinary release, which
+    /// runs a linear value's abandonment action even when the frame
+    /// finishes it as its receiver.
+    #[serde(rename = "abandon")]
+    Abandon {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(deserialize_with = "present_nullable")]
+        dst: Option<Option<u32>>,
+        value: u32,
+    },
     #[serde(rename = "begin_borrow")]
     BeginBorrow { dst: u32, owner: u32 },
     #[serde(rename = "end_borrow")]

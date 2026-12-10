@@ -1,0 +1,29 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+#[resource]
+type Box1 {
+    t: Txn;
+}
+impl Box1 {
+    fn close(consume self) {
+        println("close box");
+    }
+}
+fn main() {
+    let b = Box1 { t: Txn { id: 1 } };
+    println("normal exit");
+}

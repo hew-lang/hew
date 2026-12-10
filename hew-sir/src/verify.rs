@@ -25,6 +25,22 @@ pub enum SirDiagnosticKind {
         span: std::ops::Range<usize>,
         source_origin: crate::FunctionSourceOrigin,
     },
+    /// An abandonment action moves its receiver whole.
+    AbandonMovesSelf {
+        method: String,
+        span: std::ops::Range<usize>,
+        source_origin: crate::FunctionSourceOrigin,
+    },
+    /// A consuming method, close or abandonment action reaches a normal exit
+    /// with a linear field of its receiver unconsumed.
+    UnconsumedLinearField {
+        /// The receiver's type, as instantiated.
+        owner: String,
+        field: String,
+        method: String,
+        span: std::ops::Range<usize>,
+        source_origin: crate::FunctionSourceOrigin,
+    },
     /// A consuming method of a linear type releases a binding that may hold
     /// its receiver or another linear value.
     ReceiverAmbiguous {
@@ -1730,7 +1746,9 @@ fn check_function_with_context(
             let mandatory_close = resources
                 .values()
                 .any(|release| release.close_callable() == Some(function.callable));
-            if cancel.is_none() != mandatory_close {
+            // An authored close is never cancelled; only its entry keeps the
+            // edge on which an exhausted stack fails the call.
+            if cancel.is_none() != (mandatory_close && block.id != function.entry) {
                 diagnostics.push(diag(function, SirDiagnosticKind::InvalidTerminator {
                     reason: "safepoint cancellation ancestry must match its authored close lifecycle".into(),
                 }));
@@ -1801,6 +1819,20 @@ fn check_function_with_context(
             );
         }
         diagnostics.extend(analysis.violations.into_iter().map(|violation| {
+            if let crate::lifetime::Obligation::LinearField { shape, field } = violation.obligation
+            {
+                let shape = &aggregate_shapes[shape.0 as usize];
+                return diag(
+                    function,
+                    SirDiagnosticKind::UnconsumedLinearField {
+                        owner: shape.aggregate_ty.user_facing().to_string(),
+                        field: shape.fields[field as usize].name.clone(),
+                        method: defs.name(function.declaration).to_string(),
+                        span: function.span.clone(),
+                        source_origin: function.source_origin.clone(),
+                    },
+                );
+            }
             if violation.obligation != crate::lifetime::Obligation::None {
                 let binding = violation
                     .value
@@ -1825,6 +1857,16 @@ fn check_function_with_context(
                 let span =
                     binding.map_or_else(|| function.span.clone(), |binding| binding.span.clone());
                 let source_origin = function.source_origin.clone();
+                if violation.obligation == crate::lifetime::Obligation::ActionMovesReceiver {
+                    return diag(
+                        function,
+                        SirDiagnosticKind::AbandonMovesSelf {
+                            method: defs.name(function.declaration).to_string(),
+                            span: function.span.clone(),
+                            source_origin,
+                        },
+                    );
+                }
                 return diag(
                     function,
                     if violation.obligation == crate::lifetime::Obligation::Linear {

@@ -19,6 +19,10 @@
   already did in plain functions there; call it from an actor handler.
 - `hew fmt --migrate`, `--root` and `--exclude` are removed. Retired spellings
   are still refused with the current spelling in the error.
+- A `main` that panics or traps stops the program: actors still working are
+  cut and reported, idle ones run their stop hooks, and the run exits 1.
+  Before, it kept running until every actor finished. `HEW_SHUTDOWN_WITHIN`
+  gives that work time to finish.
 
 ### Security
 

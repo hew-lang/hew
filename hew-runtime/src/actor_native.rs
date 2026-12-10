@@ -328,6 +328,7 @@ pub(crate) fn poll_turn_stop() {
 /// Queued actor work and supervisor decisions use the existing shutdown path.
 #[no_mangle]
 pub extern "C" fn hew_native_runtime_finish(source_status: i32) -> i32 {
+    crate::program_end::request_if_root_failed();
     let shutdown_status = drain_to_quiescence();
     let status = if source_status != 0 {
         crate::platform::host_io::normalize_main_status(source_status)

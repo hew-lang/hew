@@ -1,0 +1,12 @@
+[[case]]
+id = "main-panic-stops-the-program"
+intent = "A main that panics requests shutdown after its cleanup with no grace period: a working actor is cut, an idle one runs its stop hook, and the run exits 1 at once."
+source = "cases/main-panic-stops-the-program.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "wasi"]
+workers = [1, 4]
+
+[case.expected]
+stdout = "main cleaned up\nidle stopped\n"
+exit = 1

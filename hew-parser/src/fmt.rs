@@ -906,10 +906,32 @@ impl<'a> Formatter<'a> {
     fn integer_then_field_token(&self, field: usize) -> bool {
         let index = self.token_at_or_after(field);
         self.tokens.get(index).is_some_and(|(token, span)| {
-            span.start == field && matches!(token, hew_lexer::Token::Integer(_))
+            span.start == field
+                && matches!(
+                    token,
+                    hew_lexer::Token::Integer(_) | hew_lexer::Token::Float(_)
+                )
         }) && index >= 2
             && matches!(self.tokens[index - 1].0, hew_lexer::Token::Dot)
             && matches!(self.tokens[index - 2].0, hew_lexer::Token::Integer(_))
+    }
+
+    /// Emit the comments between the pipes of a closure, or a lambda actor,
+    /// written `| |` with no parameters, whose span starts at `start`.
+    fn flush_comments_in_empty_pipes(&mut self, start: usize) {
+        let mut index = self.token_at_or_after(start);
+        while matches!(
+            self.tokens.get(index),
+            Some((hew_lexer::Token::Actor | hew_lexer::Token::Move, _))
+        ) {
+            index += 1;
+        }
+        if let (Some((hew_lexer::Token::Pipe, _)), Some((hew_lexer::Token::Pipe, close))) =
+            (self.tokens.get(index), self.tokens.get(index + 1))
+        {
+            let close = close.start;
+            self.flush_inline_comments(close);
+        }
     }
 
     /// Whether a comment ends between the previous token and `pos`, the
@@ -5042,6 +5064,9 @@ impl<'a> Formatter<'a> {
                     self.write(" ");
                 }
                 self.format_lambda_params(params);
+                if params.is_empty() && type_params.is_none() {
+                    self.flush_comments_in_empty_pipes(expr.1.start);
+                }
                 self.write("|");
                 if let Some(ret) = return_type {
                     self.write(" -> ");
@@ -5094,6 +5119,9 @@ impl<'a> Formatter<'a> {
                 }
                 self.write("|");
                 self.format_lambda_params(params);
+                if params.is_empty() {
+                    self.flush_comments_in_empty_pipes(expr.1.start);
+                }
                 self.write("|");
                 if let Some(ret) = return_type {
                     self.write(" -> ");
@@ -5304,6 +5332,7 @@ impl<'a> Formatter<'a> {
                 }
                 self.flush_comments_before_token_after(object.1.end);
                 self.write(".");
+                self.flush_inline_comments(field.1.start);
                 self.write_ident(field.0);
             }
             Expr::Index { object, index } => {
@@ -5501,7 +5530,18 @@ impl<'a> Formatter<'a> {
 
     fn format_lambda_params(&mut self, params: &[LambdaParam]) {
         self.comma_sep(params, |f, p| {
-            if p.ownership == Some(ParameterOwnership::Consume) {
+            let consume = p.ownership == Some(ParameterOwnership::Consume);
+            // A parameter starts at its `consume`, the token before its name.
+            let start = if consume {
+                f.token_at_or_after(p.name_span.start)
+                    .checked_sub(1)
+                    .and_then(|index| f.tokens.get(index))
+                    .map_or(p.name_span.start, |(_, span)| span.start)
+            } else {
+                p.name_span.start
+            };
+            f.flush_inline_comments(start);
+            if consume {
                 f.write("consume ");
             }
             f.write_ident(p.name);

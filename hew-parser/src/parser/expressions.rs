@@ -1364,7 +1364,12 @@ impl Parser<'_> {
                     }
                     self.advance(); // consume `|`
 
-                    let params = self.try_parse_lambda_params().unwrap_or_default();
+                    // `| |` is an empty list, as it is for a closure.
+                    let params = if self.peek() == Some(&Token::Pipe) {
+                        Vec::new()
+                    } else {
+                        self.try_parse_lambda_params().unwrap_or_default()
+                    };
 
                     self.expect(&Token::Pipe)?;
                     params

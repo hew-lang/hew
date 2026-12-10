@@ -316,6 +316,19 @@ fn trace(source: &str) -> Vec<(TraceItem, usize)> {
     let mut open_comments: Vec<usize> = Vec::new();
     for lexeme in lexemes {
         if let Some(text) = lexeme.punctuation {
+            // A closure's empty `| |` prints as `||`: with no comment
+            // between them, the two pipes are the one `||` token.
+            if text == "|" && punctuation.last().is_some_and(|last| last == "|") {
+                punctuation.last_mut().expect("checked").push('|');
+                for &index in &open_comments {
+                    if let TraceItem::Comment { after, .. } = &mut items[index].0 {
+                        if let Some(last) = after.last_mut() {
+                            last.push('|');
+                        }
+                    }
+                }
+                continue;
+            }
             for &index in &open_comments {
                 if let TraceItem::Comment { after, .. } = &mut items[index].0 {
                     after.push(text.clone());

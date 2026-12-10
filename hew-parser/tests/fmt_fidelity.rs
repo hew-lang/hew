@@ -1069,3 +1069,28 @@ fn array_lengths_keep_their_written_radix() {
         assert_faithful(source);
     }
 }
+
+#[test]
+fn a_numeric_field_split_from_a_float_stays_apart_from_its_receiver() {
+    assert_faithful("const i: c = 6.\r4.9;\n");
+    assert_faithful("const i: c = 6.\n4.9;\n");
+}
+
+#[test]
+fn a_comment_after_a_field_dot_stays_after_it() {
+    assert_faithful("const i: c = (t.//\n4.4);\n");
+    assert_faithful("fn f() { x./* c */y; }\n");
+}
+
+#[test]
+fn comments_between_empty_closure_pipes_stay_between_them() {
+    assert_faithful("const i: c = (|||/**/|o);\n");
+    assert_faithful("const i: c = |\n|/**/y;\n");
+    assert_faithful("fn f() { let a = actor |/* none */| { 1 }; }\n");
+}
+
+#[test]
+fn a_comment_before_a_closure_parameter_stays_before_it() {
+    assert_faithful("const i: c = (|||/**/y|l);\n");
+    assert_faithful("fn f() { let g = |a, /* b */ consume b| a; }\n");
+}

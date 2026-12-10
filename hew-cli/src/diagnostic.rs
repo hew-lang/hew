@@ -127,38 +127,20 @@ pub(crate) fn display_filename(filename: &str) -> String {
 const ROOT_SOURCE_CONTEXT_UNAVAILABLE: &str =
     "source context unavailable: root source not attached to frontend diagnostic";
 
-/// Map an HIR diagnostic kind to a user-visible prefix string.
-pub(crate) fn hir_diagnostic_prefix(kind: &hew_hir::HirDiagnosticKind) -> &'static str {
-    match kind {
-        hew_hir::HirDiagnosticKind::TuplePatternArityMismatch { .. }
-        | hew_hir::HirDiagnosticKind::TuplePatternNonTupleValue => "E_TUPLE_PATTERN_MISMATCH",
-        hew_hir::HirDiagnosticKind::EnumVariantConstructorShapeMismatch { .. }
-        | hew_hir::HirDiagnosticKind::EnumVariantConstructorMissingField { .. }
-        | hew_hir::HirDiagnosticKind::EnumVariantConstructorUnknownField { .. }
-        | hew_hir::HirDiagnosticKind::EnumVariantConstructorArityMismatch { .. } => {
-            "E_ENUM_VARIANT_CONSTRUCTOR"
-        }
-        hew_hir::HirDiagnosticKind::RecursiveLambdaActorHandle { .. } => "E_RECURSIVE_LAMBDA_ACTOR",
-        _ => "E_HIR",
-    }
-}
-
-/// Build the user-facing message for an HIR diagnostic.
-///
+/// Build the user-facing prose message for an HIR diagnostic without
+/// prepending a second code.
 pub(crate) fn hir_diagnostic_user_message(diagnostic: &hew_hir::HirDiagnostic) -> String {
     if let hew_hir::HirDiagnosticKind::RecursiveLambdaActorHandle { name } = &diagnostic.kind {
         return format!(
-            "{}: this lambda actor names `{name}`, its own handle, so its state would own the \
+            "this lambda actor names `{name}`, its own handle, so its state would own the \
              way to reach it: {}",
-            hir_diagnostic_prefix(&diagnostic.kind),
             diagnostic.note
         );
     }
-    let prefix = hir_diagnostic_prefix(&diagnostic.kind);
     if diagnostic.note.is_empty() {
-        prefix.to_string()
+        diagnostic.kind.code().to_string()
     } else {
-        format!("{prefix}: {}", diagnostic.note)
+        diagnostic.note.clone()
     }
 }
 
@@ -231,84 +213,6 @@ pub(crate) fn render_codegen_emit_error(
         }
     }
     emit_plain_diagnostic_line(&format!("{prefix}{code}: {error}"));
-}
-
-/// Render the category selected by semantic lowering. Root-only spans follow
-/// the same source identity rule as code generation errors.
-pub(crate) fn render_lowering_error(
-    error: &hew_sir::SirLoweringError,
-    span: Option<&Range<usize>>,
-    source: &str,
-    filename: &str,
-) -> hew_types::error::DiagChannel {
-    use hew_sir::SirLoweringError;
-    use hew_types::error::DiagChannel;
-    let (channel, code) = match error {
-        SirLoweringError::Internal(_) => (DiagChannel::Internal, "E_SIR_ICE"),
-        SirLoweringError::Ownership { kind, .. } => (DiagChannel::User, kind.code()),
-        SirLoweringError::Limit(_) => (DiagChannel::Limitation, "E_LIMIT_SPECIALIZATION"),
-    };
-    render_coded_error(channel, code, error.message(), span, None, source, filename);
-    channel
-}
-
-/// Render one coded error at `span` in `source`, or as a plain line when it
-/// has no span there. `note` labels a secondary span in the same source.
-pub(crate) fn render_coded_error(
-    channel: hew_types::error::DiagChannel,
-    code: &str,
-    message: &str,
-    span: Option<&Range<usize>>,
-    note: Option<(&Range<usize>, &str)>,
-    source: &str,
-    filename: &str,
-) {
-    let prefix = channel.prefix();
-    if let Some(span) = span {
-        if span.start < source.len() {
-            let note = note.filter(|(span, _)| span.end <= source.len());
-            if crate::diagnostic_json::json_output_active() {
-                let mut json = crate::diagnostic_json::coded_span_diagnostic(
-                    code, message, channel, source, filename, span,
-                );
-                json.notes.extend(
-                    note.map(|(span, message)| crate::diagnostic_json::JsonNote {
-                        message: message.to_string(),
-                        file: Some(filename.to_string()),
-                        span: Some(crate::diagnostic_json::JsonSpan::from_range(source, span)),
-                    }),
-                );
-                crate::diagnostic_json::push_json_diagnostic(json);
-            } else {
-                let end = span.end.min(source.len());
-                let notes: Vec<DiagnosticNote<'_>> = note
-                    .map(|(span, message)| DiagnosticNote {
-                        source,
-                        filename,
-                        span,
-                        message,
-                    })
-                    .into_iter()
-                    .collect();
-                render_diagnostic(
-                    source,
-                    filename,
-                    &(span.start..end),
-                    &format!("{prefix}{code}: {message}"),
-                    &notes,
-                    &[],
-                );
-            }
-            return;
-        }
-    }
-    if crate::diagnostic_json::json_output_active() {
-        crate::diagnostic_json::push_json_diagnostic(
-            crate::diagnostic_json::coded_message_diagnostic(code, message, channel),
-        );
-    } else {
-        emit_plain_diagnostic_line(&format!("{prefix}{code}: {message}"));
-    }
 }
 
 // ANSI colour helpers
@@ -571,7 +475,7 @@ pub fn render_diagnostic_with_raw_notes(
 
 /// Notes for the internal-compiler-error channel: the program is not at
 /// fault, so the note says so and asks for a bug report.
-fn push_lowering_invariant_notes(notes: &mut Vec<String>, block: Option<u32>) {
+pub(crate) fn push_lowering_invariant_notes(notes: &mut Vec<String>, block: Option<u32>) {
     if let Some(block) = block {
         notes.push(format!("block: {block}"));
     }
@@ -725,9 +629,8 @@ fn hir_source_context_unavailable_note(diagnostic: &hew_hir::HirDiagnostic) -> S
 /// resolve the diagnostic's source module. Non-root source-map misses are
 /// rendered explicitly rather than falling back to the root file.
 ///
-/// Routes through the JSON sink when `--format=json` is active. The `HIR kind`
-/// note uses the stable kind string (never the Rust `{:?}` struct payload), so
-/// no Debug payload reaches user output on either path.
+/// Routes through the JSON sink when `--format=json` is active. Both text and
+/// JSON report the single canonical [`hew_hir::HirDiagnosticKind::code`].
 pub(crate) fn render_hir_diagnostic(
     source: Option<&str>,
     filename: Option<&str>,
@@ -741,9 +644,15 @@ pub(crate) fn render_hir_diagnostic(
     }
 
     let channel = diagnostic.kind.channel();
-    let message = format_channel_message(channel, &hir_diagnostic_user_message(diagnostic));
-    let kind_note = format!("HIR kind: {}", diagnostic.kind.kind_string());
-    let mut suggestions = vec![kind_note];
+    let code = diagnostic.kind.code();
+    let prose = hir_diagnostic_user_message(diagnostic);
+    let headline = if prose == code {
+        code.to_string()
+    } else {
+        format!("{code}: {prose}")
+    };
+    let message = format_channel_message(channel, &headline);
+    let mut suggestions = Vec::new();
     if channel == hew_types::error::DiagChannel::Internal {
         push_lowering_invariant_notes(&mut suggestions, None);
     }
@@ -883,8 +792,8 @@ mod tests {
         render_hir_diagnostic(None, None, &diagnostic);
         let captured = finish_diagnostic_capture();
 
-        assert!(captured.contains("error: E_HIR: probe"));
-        assert!(captured.contains("HIR kind: UnresolvedInferenceVar"));
+        assert!(captured.contains("error: UnresolvedInferenceVar: probe"));
+        assert!(!captured.contains("E_HIR"));
         assert!(
             captured.contains("source context unavailable: module 'dep' not in module_source_map")
         );
@@ -906,13 +815,13 @@ mod tests {
         render_hir_diagnostic(Some("abcd\nefgh\n"), Some("dep.hew"), &diagnostic);
         let captured = finish_diagnostic_capture();
 
-        assert!(captured.contains("dep.hew:1:1: error: E_HIR: primary"));
+        assert!(captured.contains("dep.hew:1:1: error: UnresolvedInferenceVar: primary"));
         assert!(captured.contains("dep.hew:2:1: note: secondary uses primary source module"));
         assert!(captured.contains("efgh"));
     }
 
     #[test]
-    fn user_syntax_hir_diagnostics_have_specific_codes() {
+    fn user_syntax_hir_diagnostics_have_single_canonical_codes() {
         let tuple = hew_hir::HirDiagnostic::new(
             hew_hir::HirDiagnosticKind::TuplePatternArityMismatch {
                 expected: 2,
@@ -931,26 +840,18 @@ mod tests {
             "tuple-variant constructor called with the wrong number of arguments",
         );
 
+        assert_eq!(tuple.kind.code(), "TuplePatternArityMismatch");
         assert_eq!(
-            hir_diagnostic_prefix(&tuple.kind),
-            "E_TUPLE_PATTERN_MISMATCH"
-        );
-        assert_eq!(
-            hir_diagnostic_prefix(&constructor.kind),
-            "E_ENUM_VARIANT_CONSTRUCTOR"
-        );
-        assert_eq!(tuple.kind.kind_string(), "TuplePatternArityMismatch");
-        assert_eq!(
-            constructor.kind.kind_string(),
+            constructor.kind.code(),
             "EnumVariantConstructorArityMismatch"
         );
         assert_eq!(
             hir_diagnostic_user_message(&tuple),
-            "E_TUPLE_PATTERN_MISMATCH: tuple pattern element count does not match tuple value arity"
+            "tuple pattern element count does not match tuple value arity"
         );
         assert_eq!(
             hir_diagnostic_user_message(&constructor),
-            "E_ENUM_VARIANT_CONSTRUCTOR: tuple-variant constructor called with the wrong number of arguments"
+            "tuple-variant constructor called with the wrong number of arguments"
         );
     }
 

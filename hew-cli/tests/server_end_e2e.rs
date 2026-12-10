@@ -592,18 +592,23 @@ fn check_unfinished(
     stdout: &[&str],
     exit: i32,
 ) {
-    each_server(name, source, env, |server, mut client, context| {
+    let source = format!("import std.io;\n{source}");
+    each_server(name, &source, env, |mut server, mut client, context| {
         client.write_all(GET).expect("request");
         server.output("begun");
+        // The response is written by the runtime after `send` returns, so a
+        // program that ends at once may end before its first bytes leave.
+        // Hold the program until the client has the head and first chunk;
+        // what the test checks is that nothing after them arrives whole.
+        let mut response = begin_body(client);
+        assert_eq!(read_chunk(&mut response), Some(5), "{context}: first chunk");
+        writeln!(server.child.stdin.as_mut().expect("stdin"), "go").expect("release program");
         if stopping.is_some() {
             server.await_parked("Responder#", 1);
             server.signal(libc::SIGTERM);
         }
-        let (size, ended) = read_body(client);
-        assert!(
-            size > 0 && !ended,
-            "{context}: {size} bytes, ended: {ended}"
-        );
+        let (_, ended) = read_rest(&mut response);
+        assert!(!ended, "{context}: the response ended");
         let (status, output, stderr) = server.finish();
         assert_eq!(output, stdout, "{context}: {stderr:?}");
         assert!(
@@ -628,6 +633,7 @@ actor Responder {{
         let body = request.respond_stream(200, "text/plain").expect("respond");
         body.send("begun").expect("send");
         println("begun");
+        io.read_line().expect("go");
         {rest}
     }}
 }}
@@ -689,6 +695,7 @@ fn main() {
     let body = request.respond_stream(200, "text/plain").expect("respond");
     body.send("begun").expect("send");
     println("begun");
+    io.read_line().expect("go");
     panic("boom");
 }
 "#,

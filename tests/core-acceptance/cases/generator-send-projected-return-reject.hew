@@ -1,0 +1,17 @@
+fn require_send<T: Send>(consume _value: T) {}
+
+fn identity<T>(consume value: T) -> T {
+    value
+}
+
+fn right<T, U>(consume pair: (T, U)) -> U {
+    let (_, second) = pair;
+    second
+}
+
+fn main() {
+    let good: Generator<i64, ()> = gen { yield 1; };
+    let local = Rc.new(2);
+    let bad: Generator<i64, ()> = gen { yield local.get(); };
+    require_send(right(identity((good, bad))));
+}

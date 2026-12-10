@@ -62,17 +62,19 @@ impl LowerCtx<'_> {
         };
         let mut captures = Vec::with_capacity(facts.len());
         for fact in facts {
-            let binding = self.lookup_captured(fact.binding_id).and_then(|(id, ty)| {
-                outer_bindings
-                    .get(&id)
-                    .map(|(_, mutable)| (id, ty, *mutable))
-            });
-            if let Some((binding, ty, mutable)) = binding {
+            let binding = self
+                .lookup_captured(fact.binding_id)
+                .and_then(|(id, ty)| outer_bindings.contains_key(&id).then_some((id, ty)));
+            if let Some((binding, ty)) = binding {
                 captures.push(HirGenCapture {
                     binding,
                     name: fact.name,
                     ty,
-                    mutable,
+                    acquisition: fact.acquisition,
+                    access: fact.access,
+                    consumption: fact.consumption,
+                    is_send: fact.is_send,
+                    is_sync: fact.is_sync,
                 });
             } else {
                 self.diagnostics.push(HirDiagnostic::new(
@@ -227,6 +229,16 @@ impl LowerCtx<'_> {
                 "closure_capture_facts has no record for closure literal span",
             );
         };
+        let Some(escape_kind) = self
+            .closure_escape_facts
+            .get(&checker_key)
+            .map(|fact| fact.kind)
+        else {
+            return self.reject_closure_boundary(
+                span,
+                "closure_escape_facts has no record for closure literal span",
+            );
+        };
         let captures = self.materialize_closure_captures(checker_facts, &span);
         self.push_scope();
         let hir_params = params
@@ -254,6 +266,7 @@ impl LowerCtx<'_> {
                 ret_ty,
                 body: Box::new(lowered_body),
                 captures,
+                escape_kind,
             },
             closure_ty,
         )

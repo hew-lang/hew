@@ -1,0 +1,17 @@
+[[case]]
+id = "generator-send-generic-demanded-undemanded-reject"
+intent = "SIR refuses both demanded and undemanded generic generator Send violations once per (closure, site)."
+source = "cases/generator-send-generic-demanded-undemanded-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "InvalidSend"
+line = 6
+column = 5
+
+[[case.expected.diagnostics]]
+code = "InvalidSend"
+line = 13
+column = 5

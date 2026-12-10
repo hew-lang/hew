@@ -849,7 +849,7 @@ fn wasi_cases() -> Vec<WasiCase> {
 
 /// Build and run every case of one shard under WASI at O0 and O2, and compare
 /// stdout, the exit status and the program-end reports with its manifest.
-/// Cases split into shards by id so each test keeps its own deadline and an
+/// Cases split into shards so each test keeps its own deadline and an
 /// aggregate run does not hide a slow case; every failure of a shard is
 /// reported together.
 fn assert_wasi_shard(shard: u64, shards: u64) {
@@ -858,14 +858,11 @@ fn assert_wasi_shard(shard: u64, shards: u64) {
     let output_dir = tempdir();
     let mut failures = Vec::new();
     let mut ran = 0;
-    for case in wasi_cases() {
-        let hash = case
-            .id
-            .bytes()
-            .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-                (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-            });
-        if hash % shards != shard {
+    // Deal the cases out in manifest order so every shard holds the same
+    // number, give or take one; a hash of the id left some shards twice the
+    // size of others.
+    for (index, case) in (0_u64..).zip(wasi_cases()) {
+        if index % shards != shard {
             continue;
         }
         ran += 1;
@@ -918,16 +915,21 @@ fn assert_wasi_shard(shard: u64, shards: u64) {
 
 macro_rules! wasi_shards {
     ($($name:ident = $index:literal),* $(,)?) => {
+        const WASI_SHARDS: u64 = [$($index),*].len() as u64;
         $(
             #[test]
             fn $name() {
-                assert_wasi_shard($index, 8);
+                assert_wasi_shard($index, WASI_SHARDS);
             }
         )*
     };
 }
 
 // Every core-acceptance case that names the `wasi` engine runs in one of these.
+// A shard builds and runs each of its cases at two levels in series, which
+// takes about fourteen seconds a case on a hosted Windows runner. Eight
+// shards of up to 21 cases ran past the 300-second CI deadline there; 24
+// shards keep each to six cases.
 wasi_shards!(
     wasi_manifest_shard_0 = 0,
     wasi_manifest_shard_1 = 1,
@@ -937,6 +939,22 @@ wasi_shards!(
     wasi_manifest_shard_5 = 5,
     wasi_manifest_shard_6 = 6,
     wasi_manifest_shard_7 = 7,
+    wasi_manifest_shard_8 = 8,
+    wasi_manifest_shard_9 = 9,
+    wasi_manifest_shard_10 = 10,
+    wasi_manifest_shard_11 = 11,
+    wasi_manifest_shard_12 = 12,
+    wasi_manifest_shard_13 = 13,
+    wasi_manifest_shard_14 = 14,
+    wasi_manifest_shard_15 = 15,
+    wasi_manifest_shard_16 = 16,
+    wasi_manifest_shard_17 = 17,
+    wasi_manifest_shard_18 = 18,
+    wasi_manifest_shard_19 = 19,
+    wasi_manifest_shard_20 = 20,
+    wasi_manifest_shard_21 = 21,
+    wasi_manifest_shard_22 = 22,
+    wasi_manifest_shard_23 = 23,
 );
 #[test]
 fn toml_encoding_round_trips_under_wasi() {

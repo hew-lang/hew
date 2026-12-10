@@ -26,9 +26,10 @@ mod tests;
 pub use coverage::{SourceCoverageCounter, SourceCoverageMap};
 pub use diagnostics::{
     hir_diagnostics_to_frontend, line_map_from_source, ownership_diagnostics_to_frontend,
-    paths_name_same_file, refusals_to_frontend, CheckOutput, FrontendDiagnostic,
-    FrontendDiagnosticKind, FrontendFailure, FrontendMessageDiagnostic, FrontendMessageNote,
-    SourceSnapshot,
+    paths_name_same_file, refusals_to_frontend, session_error_to_frontend, CheckOutput,
+    DiagnosticCodeDoc, DiagnosticSource, FrontendDiagnostic, FrontendDiagnosticKind,
+    FrontendFailure, FrontendMessageDiagnostic, FrontendMessageNote, SourceSnapshot,
+    FRONTEND_DIAGNOSTIC_DOCS, SESSION_DIAGNOSTIC_DOCS,
 };
 pub use frontend_options::{FrontendOptions, HostAdmission};
 pub use manifest::{

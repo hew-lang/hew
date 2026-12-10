@@ -68,22 +68,6 @@ impl LowerCtx<'_> {
             args: lowered_args,
             evaluation_order,
         } = self.lower_call_args_by_slot(args, &span, |this, _, arg| {
-            // A single-owner value crossing an actor message boundary
-            // transfers ownership to the receiving handler — the
-            // mailbox copies the handle/resource, not the underlying
-            // thing it owns. Lower such args with `IntentKind::Consume`
-            // so the move-checker marks the caller binding consumed: a
-            // later use (`rx.close()`, `s.detach()`, a second send)
-            // would race the new owner and free the value twice. Every
-            // other arg keeps `Read` — CoW boundary copy semantics.
-            //
-            // The predicate is RECURSIVE: a direct handle/resource arg
-            // AND any arg whose type transitively carries one (e.g. a
-            // tuple `(Stream<T>, string)`) both transfer the owned
-            // pointer. Without the recursive check a nested-handle arg
-            // is lowered as `Read` (CowShare in MIR), the caller
-            // binding stays live, and a subsequent close silently
-            // double-frees.
             this.actor_message_arg_intent(&arg.1)
         });
         match dispatch {

@@ -755,10 +755,11 @@ fn dump_expr_inner(defs: &hew_types::DefTable, out: &mut String, expr: &HirExpr,
             ret_ty,
             body,
             captures,
+            escape_kind,
         } => {
             writeln!(
                 out,
-                "{pad}  closure params={} ret_ty={} captures={}",
+                "{pad}  closure params={} ret_ty={} captures={} escape={escape_kind:?}",
                 params.len(),
                 ret_ty.user_facing(),
                 captures.len()
@@ -797,10 +798,15 @@ fn dump_expr_inner(defs: &hew_types::DefTable, out: &mut String, expr: &HirExpr,
             for capture in captures {
                 writeln!(
                     out,
-                    "{pad}    capture {} (binding {:?}) : {}",
+                    "{pad}    capture {} ({}) ty={} acquisition={:?} access={:?} consumption={:?} send={} sync={}",
                     capture.name,
                     capture.binding,
-                    capture.ty.user_facing()
+                    capture.ty.user_facing(),
+                    capture.acquisition,
+                    capture.access,
+                    capture.consumption,
+                    capture.is_send,
+                    capture.is_sync
                 )
                 .expect("write to string");
             }

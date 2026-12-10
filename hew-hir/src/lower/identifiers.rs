@@ -71,6 +71,7 @@ impl LowerCtx<'_> {
                 ret_ty,
                 body: Box::new(body),
                 captures: Vec::new(),
+                escape_kind: hew_types::ClosureEscapeKind::Escapes,
             },
             closure_ty,
         ))

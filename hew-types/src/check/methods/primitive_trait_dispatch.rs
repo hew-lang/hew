@@ -285,6 +285,9 @@ impl Checker {
                 bounds: vec![TraitRef::bare(trait_id)],
                 type_arg: receiver.clone(),
                 span: span.clone(),
+                module_idx: self.current_module_idx,
+                source_module: self.current_module.clone(),
+                send_operands: vec![super::super::effects::SendOperand::Type],
                 scope_bounds: self.active_param_bounds(),
                 required_by: None,
             });

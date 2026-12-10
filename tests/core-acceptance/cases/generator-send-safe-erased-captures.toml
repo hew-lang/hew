@@ -1,0 +1,10 @@
+[[case]]
+id = "generator-send-safe-erased-captures"
+intent = "Send-bounded calls accept generators capturing Send values through conditionals, parameters, generic bounds, and function-returned vecs."
+source = "cases/generator-send-safe-erased-captures.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "ok\n"
+exit = 0

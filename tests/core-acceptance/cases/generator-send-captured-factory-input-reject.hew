@@ -1,0 +1,9 @@
+fn require_send<T: Send>(consume _value: T) {}
+
+fn make(consume local: Rc<i64>) -> Generator<i64, ()> {
+    gen { yield local.get(); }
+}
+
+fn main() {
+    require_send(make(Rc.new(7)));
+}

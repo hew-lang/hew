@@ -1132,10 +1132,6 @@ fn const_value_named<'a>(output: &'a LowerOutput, name: &str) -> &'a HirExprKind
         .unwrap_or_else(|| panic!("expected lowered const `{name}`"))
 }
 
-fn named_record_ty(name: &str) -> ResolvedTy {
-    ResolvedTy::user_for_test(name, vec![])
-}
-
 #[test]
 fn match_integer_literals_use_platform_sized_scrutinee_type() {
     let (_, _, lowered) = parse_typecheck_and_lower(
@@ -1307,180 +1303,6 @@ fn synthesized_actor_handle_lowering_uses_builtin_type_marker() {
              name under the handle discriminator, not a wrapper argument: {:?}",
         init.ty
     );
-}
-
-/// HIR's recursive mailbox-transfer predicate is the consume-decision half
-/// of the actor ownership axis. These cases fix the four independently
-/// failable properties of that walk: what it must NOT capture, which
-/// references stay shareable, which handles own a release, and how far it
-/// descends into an aggregate.
-mod mailbox_transfer_gate {
-    use super::*;
-    use crate::value_class::TypeClassTable;
-
-    fn builtin_handle(name: &str, kind: BuiltinType) -> ResolvedTy {
-        let args = vec![named_record_ty("Inner")];
-        if kind == BuiltinType::ActorHandle {
-            ResolvedTy::actor_for_test(name, args)
-        } else {
-            ResolvedTy::named_builtin(kind, args)
-        }
-    }
-
-    fn user_generic_over(inner: ResolvedTy) -> ResolvedTy {
-        ResolvedTy::named_for_test("Envelope", vec![inner])
-    }
-
-    /// Marker table and structural member sets exactly as the type-decl
-    /// pre-pass records them: `Holder` wraps a resource, `Outer` wraps
-    /// `Holder`, and `Node` is self-referential through a `Vec`.
-    fn tables() -> (TypeClassTable, HashMap<String, Vec<ResolvedTy>>) {
-        let mut classes = TypeClassTable::default();
-        classes.insert("Socket".to_string(), (ResourceMarker::Resource, None));
-        classes.insert("Ticket".to_string(), (ResourceMarker::Linear, None));
-        classes.insert("Message".to_string(), (ResourceMarker::None, None));
-        classes.insert("Holder".to_string(), (ResourceMarker::None, None));
-        classes.insert("Outer".to_string(), (ResourceMarker::None, None));
-        classes.insert("Node".to_string(), (ResourceMarker::None, None));
-
-        let mut members: HashMap<String, Vec<ResolvedTy>> = HashMap::new();
-        members.insert("Socket".to_string(), vec![ResolvedTy::I64]);
-        members.insert("Message".to_string(), vec![ResolvedTy::String]);
-        members.insert("Holder".to_string(), vec![named_record_ty("Socket")]);
-        members.insert(
-            "Outer".to_string(),
-            vec![named_record_ty("Holder"), ResolvedTy::I64],
-        );
-        members.insert(
-            "Node".to_string(),
-            vec![ResolvedTy::Named {
-                args: vec![named_record_ty("Node")],
-                head: hew_types::TypeHead::Builtin(BuiltinType::Vec),
-                is_opaque: false,
-            }],
-        );
-        (classes, members)
-    }
-
-    fn transfers(ty: &ResolvedTy) -> bool {
-        let (classes, members) = tables();
-        resolved_ty_transfers_ownership_to_mailbox(ty, &classes, &members)
-    }
-
-    #[test]
-    fn user_shadow_types_and_cow_values_are_not_transfers() {
-        for shadow in ["Stream", "Sink"] {
-            let user_ty = named_record_ty(shadow);
-            assert!(
-                !transfers(&user_ty),
-                "user type `{shadow}` (builtin: None) must not be consumed as \
-                     a mailbox ownership transfer"
-            );
-            assert!(
-                !transfers(&named_record_ty(&format!("mypkg.{shadow}"))),
-                "a user module's `{shadow}` is not the stdlib declaration"
-            );
-            assert!(!transfers(&ResolvedTy::Tuple(vec![
-                ResolvedTy::I64,
-                user_ty.clone(),
-            ])));
-            assert!(!transfers(&user_generic_over(user_ty.clone())));
-            assert!(!transfers(&ResolvedTy::Array(Box::new(user_ty.clone()), 2)));
-            assert!(!transfers(&ResolvedTy::Slice(Box::new(user_ty))));
-        }
-
-        assert!(!transfers(&named_record_ty("Message")));
-        assert!(!transfers(&named_record_ty("Unregistered")));
-        assert!(!transfers(&ResolvedTy::String));
-        assert!(!transfers(&ResolvedTy::I64));
-        assert!(!transfers(&ResolvedTy::Tuple(vec![
-            ResolvedTy::String,
-            ResolvedTy::I64,
-        ])));
-    }
-
-    #[test]
-    fn non_owning_actor_references_are_not_transfers() {
-        // The actor handle and the raw runtime word have no payload transfer.
-        assert!(!transfers(&builtin_handle(
-            "Worker",
-            BuiltinType::ActorHandle
-        )));
-        assert!(!transfers(&builtin_handle(
-            "HewActor",
-            BuiltinType::HewActor
-        )));
-    }
-
-    #[test]
-    fn owning_builtin_handles_transfer_directly_and_nested() {
-        // The lambda wrappers and the monitor registration are here BECAUSE
-        // they look like references but own a release.
-        for (name, kind) in [
-            ("Stream", BuiltinType::Stream),
-            ("Sink", BuiltinType::Sink),
-            ("ActorFn", BuiltinType::ActorFn),
-            ("BoxedActor", BuiltinType::BoxedActor),
-            ("MonitorRef", BuiltinType::MonitorRef),
-        ] {
-            let handle = builtin_handle(name, kind);
-            assert!(
-                transfers(&handle),
-                "builtin `{name}` must be consumed as a mailbox ownership transfer"
-            );
-            assert!(transfers(&ResolvedTy::Tuple(vec![
-                ResolvedTy::I64,
-                handle.clone(),
-            ])));
-            assert!(transfers(&user_generic_over(handle.clone())));
-            assert!(transfers(&ResolvedTy::Array(Box::new(handle.clone()), 2)));
-            assert!(transfers(&ResolvedTy::Slice(Box::new(handle))));
-        }
-    }
-
-    #[test]
-    fn stdlib_declaration_paths_resolve_but_bare_leaf_names_do_not() {
-        // A source-declared lifecycle type reaches declared positions
-        // spelled by its qualified path with NO builtin tag attached (an
-        // actor state field declared `handle: MonitorRef` resolves to
-        // `std.link_monitor.MonitorRef`), so the tag test alone misses it.
-        assert!(transfers(&named_record_ty("std.link_monitor.MonitorRef")));
-        assert!(transfers(&named_record_ty("link_monitor.MonitorRef")));
-        assert!(transfers(&named_record_ty("std.stream.Stream")));
-        assert!(transfers(&named_record_ty("stream.Sink")));
-        // Resolution is by declaration PATH, never by leaf name.
-        assert!(!transfers(&named_record_ty("MonitorRef")));
-        assert!(!transfers(&named_record_ty(
-            "mypkg.link_monitor.MonitorRef"
-        )));
-    }
-
-    #[test]
-    fn nominal_markers_and_named_member_containment_transfer() {
-        for nominal in ["Socket", "Ticket"] {
-            let ty = named_record_ty(nominal);
-            assert!(
-                transfers(&ty),
-                "`{nominal}` carries a single-owner marker and must be consumed"
-            );
-            assert!(transfers(&ResolvedTy::Tuple(vec![
-                ResolvedTy::I64,
-                ty.clone(),
-            ])));
-            assert!(transfers(&user_generic_over(ty.clone())));
-            assert!(transfers(&ResolvedTy::Array(Box::new(ty.clone()), 2)));
-            assert!(transfers(&ResolvedTy::Slice(Box::new(ty))));
-        }
-
-        // A plain record wrapping a resource transfers it, at depth 1 and 2.
-        assert!(transfers(&named_record_ty("Holder")));
-        assert!(transfers(&named_record_ty("Outer")));
-    }
-
-    #[test]
-    fn recursive_member_graphs_terminate_without_transferring() {
-        assert!(!transfers(&named_record_ty("Node")));
-    }
 }
 
 /// Runtime-facing collection, channel, generator, PID, and Option/Result
@@ -1750,10 +1572,15 @@ fn builtin_lowering_gates_use_discriminants_not_type_spellings() {
 fn missing_closure_facts_fail_closed() {
     enum MissingFact {
         ExprType,
+        EscapeFacts,
         CaptureFacts,
     }
 
-    for missing in [MissingFact::ExprType, MissingFact::CaptureFacts] {
+    for missing in [
+        MissingFact::ExprType,
+        MissingFact::EscapeFacts,
+        MissingFact::CaptureFacts,
+    ] {
         let (program, mut tco, _) =
             parse_typecheck_and_lower("fn main() { let k: i32 = 2; let f = |n: i32| n + k; }");
         assert!(
@@ -1765,6 +1592,7 @@ fn missing_closure_facts_fail_closed() {
                 tco.expr_types
                     .retain(|key, _| !tco.closure_capture_facts.contains_key(key));
             }
+            MissingFact::EscapeFacts => tco.closure_escape_facts.clear(),
             MissingFact::CaptureFacts => tco.closure_capture_facts.clear(),
         }
         let lowered = lower_program(&program, &tco, &ResolutionCtx, TargetArch::host());

@@ -1,0 +1,12 @@
+[[case]]
+id = "generator-capture-use-after-move"
+intent = "Generator capture moves a non-Copy resource, refusing subsequent use at the call site."
+source = "cases/generator-capture-use-after-move.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "UseAfterMove"
+line = 12
+column = 13

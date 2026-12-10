@@ -190,6 +190,8 @@ pub struct LoweredModule {
     /// nothing reaches. Their bodies are lowered only to be refused; nothing
     /// else from them reaches the module.
     pub unreached_refusals: Vec<SirSourceRefusal>,
+    /// Typed generator `Send` refusals from reached bodies in this module.
+    pub generator_send_refusals: Vec<SirSourceRefusal>,
 }
 
 /// An `E_OWN_*` refusal of one source construct.
@@ -201,6 +203,8 @@ pub struct SirSourceRefusal {
     pub span: Option<Span>,
     /// A second place the refusal names, in the same file.
     pub step: Option<crate::SirRefusalNote>,
+    /// The concrete generator declaration and instance that caused a Send refusal.
+    pub generator: Option<(crate::SourceSite, ResolvedTy)>,
     pub source: FunctionSourceOrigin,
 }
 
@@ -227,6 +231,7 @@ impl SirSourceRefusal {
             message: message.clone(),
             span: span.clone(),
             step: step.as_deref().cloned(),
+            generator: None,
             source: source.clone(),
         })
     }
@@ -335,8 +340,23 @@ pub fn lower_analyzed_module_with_roots(
     service.request_roots(roots)?;
     service.request_entry();
     service.lower_pending();
-    let unreached_refusals = sweep_unreached_bodies(module, facts, &service);
+    let unreached_refusals = if service.hit_limit {
+        Vec::new()
+    } else {
+        sweep_unreached_bodies(module, facts, &service)
+    };
+    let send_demands = std::mem::take(&mut service.generator_send_demands);
     let mut lowered = service.finish(crate::SemDebugFacts::project(analysis));
+    if !send_demands.is_empty() {
+        let checked = crate::verify::analyze_module_lifetimes(&lowered.module);
+        let send = crate::generator_send::check_module(&lowered.module, &checked, &send_demands);
+        for (closure, site) in send.producer_sites {
+            lowered.module.closures[closure.0 as usize]
+                .generator_send_sites
+                .push(site);
+        }
+        lowered.generator_send_refusals = send.refusals;
+    }
     lowered.unreached_refusals = unreached_refusals;
     Ok(lowered)
 }
@@ -407,13 +427,32 @@ fn sweep_unreached_bodies(
         .filter(|callable| ordinary.callable_status(callable.id) != SirLoweringStatus::NotReached)
         .map(|callable| (callable.declaration, &callable.instance))
         .collect();
-    sweep
+    let unreached_callables: std::collections::HashSet<_> = sweep
         .table
         .callables
         .iter()
         .filter(|callable| !lowered.contains(&(callable.declaration, &callable.instance)))
+        .map(|callable| callable.id)
+        .collect();
+    let mut refusals: Vec<_> = sweep
+        .table
+        .callables
+        .iter()
+        .filter(|callable| unreached_callables.contains(&callable.id))
         .filter_map(|callable| SirSourceRefusal::of_status(&sweep.callable_status(callable.id)))
-        .collect()
+        .collect();
+    let send_demands: Vec<_> = std::mem::take(&mut sweep.generator_send_demands)
+        .into_iter()
+        .filter(|demand| unreached_callables.contains(&demand.owner))
+        .collect();
+    if !send_demands.is_empty() {
+        let sweep_module = sweep.into_module(crate::SemDebugFacts::default());
+        let checked = crate::verify::analyze_module_lifetimes(&sweep_module);
+        refusals.extend(
+            crate::generator_send::check_module(&sweep_module, &checked, &send_demands).refusals,
+        );
+    }
+    refusals
 }
 
 impl InstanceService<'_> {
@@ -437,6 +476,7 @@ impl InstanceService<'_> {
             statuses,
             callable_statuses,
             unreached_refusals: Vec::new(),
+            generator_send_refusals: Vec::new(),
         }
     }
 }
@@ -601,6 +641,7 @@ impl<'a> CallableTable<'a> {
                     source_origin,
                     type_params: function.type_params.clone(),
                     unconstrained_parameters: false,
+                    send_parameters: Vec::new(),
                     signature,
                 });
                 continue;
@@ -658,6 +699,123 @@ impl<'a> CallableTable<'a> {
 /// resource, or runtime representation policy into SIR.
 const SIR_GENERIC_INSTANCE_CAP: usize = 1024;
 
+/// Maximum nesting depth of a concrete type admitted during SIR specialization.
+/// Bounds linear polymorphic recursion (`T -> Option<T>`, `T -> Vec<T>`) before
+/// stack or verifier budgets are stressed.
+const SIR_SPECIALIZATION_TYPE_DEPTH_CAP: usize = 64;
+
+/// Maximum structural node count of a concrete type admitted during SIR
+/// specialization. Bounds branching polymorphic recursion (`T -> (T, T)`)
+/// before exponential type-tree growth reaches hashing, fact-closing, or
+/// symbol mangling.
+const SIR_SPECIALIZATION_TYPE_NODE_CAP: usize = 1024;
+
+/// Verify that a concrete type stays within SIR's specialization depth and
+/// structural node budgets, without cloning any subtrees or entering type-fact
+/// closure.
+fn check_type_specialization_bounds(
+    ty: &ResolvedTy,
+    context: &str,
+) -> Result<(), SirLoweringError> {
+    let mut stack = vec![(ty, 0usize)];
+    let mut nodes = 0usize;
+    while let Some((node, depth)) = stack.pop() {
+        if depth > SIR_SPECIALIZATION_TYPE_DEPTH_CAP {
+            return Err(SirLoweringError::Limit(format!(
+                "SIR specialization type depth cap ({SIR_SPECIALIZATION_TYPE_DEPTH_CAP}) exceeded while specializing `{context}`; refuse unbounded semantic specialization"
+            )));
+        }
+        nodes += 1;
+        if nodes > SIR_SPECIALIZATION_TYPE_NODE_CAP {
+            return Err(SirLoweringError::Limit(format!(
+                "SIR specialization type complexity cap ({SIR_SPECIALIZATION_TYPE_NODE_CAP} nodes) exceeded while specializing `{context}`; refuse unbounded semantic specialization"
+            )));
+        }
+        let next_depth = depth + 1;
+        match node {
+            ResolvedTy::I8
+            | ResolvedTy::I16
+            | ResolvedTy::I32
+            | ResolvedTy::I64
+            | ResolvedTy::U8
+            | ResolvedTy::U16
+            | ResolvedTy::U32
+            | ResolvedTy::U64
+            | ResolvedTy::Isize
+            | ResolvedTy::Usize
+            | ResolvedTy::F32
+            | ResolvedTy::F64
+            | ResolvedTy::Bool
+            | ResolvedTy::Char
+            | ResolvedTy::String
+            | ResolvedTy::Bytes
+            | ResolvedTy::CancellationToken
+            | ResolvedTy::Duration
+            | ResolvedTy::Unit
+            | ResolvedTy::Never
+            | ResolvedTy::TypeParam { .. } => {}
+            ResolvedTy::Tuple(elements) => {
+                stack.extend(elements.iter().map(|element| (element, next_depth)));
+            }
+            ResolvedTy::Array(element, _)
+            | ResolvedTy::Slice(element)
+            | ResolvedTy::Task(element) => {
+                stack.push((element, next_depth));
+            }
+            ResolvedTy::Pointer { pointee, .. } | ResolvedTy::Borrow { pointee } => {
+                stack.push((pointee, next_depth));
+            }
+            ResolvedTy::Named { args, .. } => {
+                stack.extend(args.iter().map(|arg| (arg, next_depth)));
+            }
+            ResolvedTy::Generator {
+                yields,
+                returns,
+                producers,
+            } => {
+                stack.push((yields, next_depth));
+                stack.push((returns, next_depth));
+                for producer in producers {
+                    stack.extend(producer.arguments.iter().map(|(_, ty)| (ty, next_depth)));
+                }
+            }
+            ResolvedTy::GenericCallable {
+                parameters,
+                callable,
+            } => {
+                for parameter in parameters {
+                    for bound in &parameter.bounds {
+                        stack.extend(bound.args.iter().map(|arg| (arg, next_depth)));
+                        stack.extend(bound.assoc_bindings.iter().map(|(_, ty)| (ty, next_depth)));
+                    }
+                }
+                stack.push((callable, next_depth));
+            }
+            ResolvedTy::Function { params, ret, .. } => {
+                stack.extend(params.iter().map(|param| (&param.ty, next_depth)));
+                stack.push((ret, next_depth));
+            }
+            ResolvedTy::Closure {
+                params,
+                ret,
+                captures,
+                ..
+            } => {
+                stack.extend(params.iter().map(|param| (&param.ty, next_depth)));
+                stack.push((ret, next_depth));
+                stack.extend(captures.iter().map(|capture| (capture, next_depth)));
+            }
+            ResolvedTy::TraitObject { traits } => {
+                for bound in traits {
+                    stack.extend(bound.args.iter().map(|arg| (arg, next_depth)));
+                    stack.extend(bound.assoc_bindings.iter().map(|(_, ty)| (ty, next_depth)));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CallableState {
     /// A header exists but the entry closure has not asked for its body.
@@ -688,7 +846,8 @@ struct InstanceService<'a> {
     statuses: Vec<Option<SirLoweringStatus>>,
     by_instance: HashMap<SirInstanceKey, CallableId>,
     closures: Vec<crate::SemClosure>,
-    generator_send_obligations: Vec<(CallableId, ResolvedTy, crate::SourceSite)>,
+    generator_send_obligations: Vec<(CallableId, GeneratorSendObligation)>,
+    generator_send_demands: Vec<crate::generator_send::GeneratorSendDemand>,
     actors: Vec<crate::SemActor>,
     actor_sources: HashMap<CallableId, ActorBodySource>,
     supervisors: Vec<crate::SemSupervisor>,
@@ -741,6 +900,9 @@ struct InstanceService<'a> {
     value_capabilities:
         BTreeMap<(ResolvedTy, hew_types::ValueCapability), crate::SemValueMethodPlan>,
     structural_display: BTreeMap<crate::StructuralType, crate::SemStructuralRender>,
+    /// Set once a callable trips [`SirLoweringError::Limit`] so the worklist
+    /// and unreached-body sweep stop immediately in bounded time and memory.
+    hit_limit: bool,
 }
 
 /// The declared type parameter a receiver-pattern position names, if any.
@@ -2217,6 +2379,18 @@ struct Builder<'hir, 'service> {
     /// The fault cleanup rungs this body has emitted. Rungs are blocks, not
     /// lexical state, so control-state snapshots never carry them.
     cleanup_ladder: cleanup::CleanupLadder,
+    /// Checked generator `Send` obligations inside this body, flushed on success.
+    pending_send_obligations: Vec<GeneratorSendObligation>,
+    /// Value obligations at a source site, keyed by argument index from the
+    /// end or `None` for a direct transfer.
+    pending_send_sites: HashMap<(usize, usize, Option<usize>), Vec<usize>>,
+}
+
+struct GeneratorSendObligation {
+    ty: ResolvedTy,
+    site: crate::SourceSite,
+    projection: Vec<hew_types::check::effects::SendProjection>,
+    values: Vec<ValueId>,
 }
 
 #[path = "lower_aggregate.rs"]

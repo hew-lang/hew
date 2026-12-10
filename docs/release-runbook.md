@@ -261,13 +261,13 @@ commit. Preserve a completed check's evidence while its inputs remain unchanged.
 - [ ] All release PRs merged to `main`
 - [ ] Required protected `main` checks pass; other results have been assessed
       under the [platform policy](#platform-policy)
-      (check [Actions → CI](../../actions/workflows/ci.yml))
+      (check [Actions → CI](https://github.com/hew-lang/hew/actions/workflows/ci.yml))
 - [ ] Sanitizer and nightly evidence covers the contracts changed for this
       release. Retained results identify their tested revision and scope; any
       selected or required job has executed and passed (see [Known gaps](#known-gaps-tracked))
 - [ ] TSan/Miri gaps have been assessed where changed concurrency or unsafe
       contracts need that evidence; retain applicable prior decisions otherwise
-- [ ] FreeBSD nightly is green or has a known-issue note (check [Actions → FreeBSD CI](../../actions/workflows/freebsd.yml))
+- [ ] FreeBSD nightly is green or has a known-issue note (check [Actions → FreeBSD CI](https://github.com/hew-lang/hew/actions/workflows/freebsd.yml))
 - [ ] CHANGELOG.md has either a populated `[Unreleased]` section or the dated
       `[X.Y.Z]` section for the intended release
 - [ ] Curated GitHub release notes are drafted at `docs/releases/vX.Y.Z.md`

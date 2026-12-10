@@ -1,0 +1,22 @@
+#[resource]
+type Tok {
+    id: i64;
+}
+
+impl Tok {
+    fn close(consume self) {}
+}
+
+fn main() {
+    var m: HashMap<string, Tok> = HashMap.new();
+    m.insert("a", Tok { id: 1 });
+    match m.get("a") {
+        Option.Some(t) => println(t.id),
+        Option.None => println("missing a"),
+    }
+    m.insert("b", Tok { id: 2 });
+    match m.get("b") {
+        Option.Some(t) => println(t.id),
+        Option.None => println("missing b"),
+    }
+}

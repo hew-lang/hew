@@ -7,12 +7,12 @@ use super::{
     dyn_passing_admits, function_source_origin, is_supported_instance_type_arg, project_type_facts,
     require_aggregate_shape, require_variant_shape, AggregateShapeRef, BTreeMap, BTreeSet,
     BodySource, Builder, BytesLiteralId, CallableId, CallableInstance, CallableState,
-    CallableTable, Cow, DefId, EntryAdapter, EntryExitAction, FunctionSourceOrigin, HashMap,
-    HirExpr, HirExprKind, HirFn, HirModule, InstanceService, LoweringInput, OwnKind, ResolvedTy,
-    SemAbiParam, SemCallConv, SemCallable, SemCallableKind, SemFunction, SemGenericTemplate,
-    SemModule, SemParamPassing, SemSignature, SirInstanceKey, SirLoweringStatus,
-    SirRootSelectionError, StringLiteralId, TypeCheckOutput, TypeFactService, TypeInstanceKey,
-    TypeSubstitution, VariantShapeId, VecDeque, SIR_GENERIC_INSTANCE_CAP,
+    CallableTable, Cow, DefId, EntryAdapter, EntryExitAction, FunctionSourceOrigin,
+    GeneratorSendObligation, HashMap, HirExpr, HirExprKind, HirFn, HirModule, InstanceService,
+    LoweringInput, OwnKind, ResolvedTy, SemAbiParam, SemCallConv, SemCallable, SemCallableKind,
+    SemFunction, SemGenericTemplate, SemModule, SemParamPassing, SemSignature, SirInstanceKey,
+    SirLoweringStatus, SirRootSelectionError, StringLiteralId, TypeCheckOutput, TypeFactService,
+    TypeInstanceKey, TypeSubstitution, VariantShapeId, VecDeque, SIR_GENERIC_INSTANCE_CAP,
 };
 
 impl<'a> InstanceService<'a> {
@@ -30,6 +30,7 @@ impl<'a> InstanceService<'a> {
             by_instance: HashMap::new(),
             closures: Vec::new(),
             generator_send_obligations: Vec::new(),
+            generator_send_demands: Vec::new(),
             actors: Vec::new(),
             actor_sources: HashMap::new(),
             supervisors: Vec::new(),
@@ -63,6 +64,7 @@ impl<'a> InstanceService<'a> {
             value_capabilities: BTreeMap::new(),
             structural_display: BTreeMap::new(),
             wire_plans: HashMap::new(),
+            hit_limit: false,
         }
     }
 
@@ -342,12 +344,14 @@ impl<'a> InstanceService<'a> {
     /// Admit a complete nested shape graph once per exact checked type.
     /// Single-row interning remains separate from successful closure admission.
     pub(super) fn require_type_facts(&mut self, ty: &ResolvedTy) -> Result<(), SirLoweringError> {
+        super::check_type_specialization_bounds(ty, "type instantiation")?;
         if self.completed_shape_closures.contains(ty) {
             return Ok(());
         }
         let mut pending = vec![ty.clone()];
         let mut seen = BTreeSet::new();
         while let Some(ty) = pending.pop() {
+            super::check_type_specialization_bounds(&ty, "type instantiation")?;
             if self.completed_shape_closures.contains(&ty) || !seen.insert(ty.clone()) {
                 continue;
             }
@@ -1138,43 +1142,92 @@ impl<'a> InstanceService<'a> {
             }
             self.set_state(callable, CallableState::Lowering);
             let result = self.lower_callable(callable);
+            let hit_limit = matches!(result, Err(SirLoweringError::Limit(_)));
             self.record_callable_result(callable, result);
+            if hit_limit {
+                self.hit_limit = true;
+                break;
+            }
         }
-        self.finish_generator_send_obligations();
+        if !self.hit_limit {
+            self.finish_generator_send_obligations();
+        }
     }
 
     fn finish_generator_send_obligations(&mut self) {
-        for (owner, ty, site) in std::mem::take(&mut self.generator_send_obligations) {
+        for (owner, obligation) in std::mem::take(&mut self.generator_send_obligations) {
+            let GeneratorSendObligation {
+                ty,
+                site,
+                projection,
+                values,
+            } = obligation;
             let mut pending = vec![ty];
             let mut seen = std::collections::BTreeSet::new();
+            let mut producers_list = Vec::new();
+            let mut missing_frame = false;
             while let Some(ty) = pending.pop() {
                 if !seen.insert(ty.clone()) {
                     continue;
                 }
                 match ty {
                     ResolvedTy::Generator { producers, .. } => {
-                        for producer in producers {
-                            let mut found = false;
-                            for closure in &mut self.closures {
-                                if matches!(&closure.generator_type, Some(ResolvedTy::Generator { producers, .. }) if producers.contains(&producer))
-                                {
-                                    found = true;
-                                    if !closure.generator_send_sites.contains(&site) {
-                                        closure.generator_send_sites.push(site.clone());
-                                    }
-                                }
-                            }
-                            if !found {
-                                self.record_callable_result(owner, Err("cannot prove generator Send: the producer has no checked concrete frame".into()));
-                            }
+                        if producers.is_empty() {
+                            missing_frame = true;
                         }
+                        producers_list.extend(producers);
+                    }
+                    ResolvedTy::Named {
+                        head: hew_types::TypeHead::Builtin(hew_types::BuiltinType::Generator),
+                        ..
+                    } => {
+                        missing_frame = true;
                     }
                     ResolvedTy::Closure { captures, .. } => pending.extend(captures),
                     ResolvedTy::GenericCallable { callable, .. } => pending.push(*callable),
-                    ResolvedTy::Function { .. } => {}
-                    _ => hew_types::type_facts::push_type_components(&ty, &mut pending),
+                    ResolvedTy::Tuple(_)
+                    | ResolvedTy::Array(_, _)
+                    | ResolvedTy::Slice(_)
+                    | ResolvedTy::Task(_) => {
+                        hew_types::type_facts::push_type_components(&ty, &mut pending);
+                    }
+                    ResolvedTy::Named {
+                        head: hew_types::TypeHead::Builtin(kind),
+                        args,
+                        ..
+                    } if kind.is_collection()
+                        || matches!(
+                            kind,
+                            hew_types::BuiltinType::Option | hew_types::BuiltinType::Result
+                        ) =>
+                    {
+                        pending.extend(args);
+                    }
+                    _ => match self.checked_facts.require(&ty).map(|facts| facts.send) {
+                        Ok(hew_types::SendFact::Known(true)) => {}
+                        Ok(
+                            hew_types::SendFact::DeferredToGeneratorFacts
+                            | hew_types::SendFact::DeferredToClosureFacts,
+                        ) => {
+                            if let Ok((_, fields)) = self.checked_facts.record_fields(&ty) {
+                                pending.extend(fields.into_iter().map(|(_, ty)| ty));
+                            } else {
+                                missing_frame = true;
+                            }
+                        }
+                        _ => missing_frame = true,
+                    },
                 }
             }
+            self.generator_send_demands
+                .push(crate::generator_send::GeneratorSendDemand {
+                    owner,
+                    site,
+                    values,
+                    projection,
+                    producers: producers_list,
+                    missing_frame,
+                });
         }
     }
 
@@ -1535,7 +1588,12 @@ impl<'a> InstanceService<'a> {
         if let Some(id) = self.closures_by_instance.get(&instance) {
             return Ok(*id);
         }
-        let HirExprKind::Closure { captures, .. } = &expression.kind else {
+        let HirExprKind::Closure {
+            captures,
+            escape_kind,
+            ..
+        } = &expression.kind
+        else {
             return Err("closure demand requires a checked literal"
                 .to_string()
                 .into());
@@ -1558,9 +1616,15 @@ impl<'a> InstanceService<'a> {
             u32::try_from(self.closures.len())
                 .map_err(|_| SirLoweringError::from("closure count exceeds u32".to_string()))?,
         );
+        let origin = self.callable(enclosing).map(|owner| crate::SourceSite {
+            span: expression.span.clone(),
+            source: owner.source_origin.clone(),
+        });
         self.closures.push(crate::SemClosure {
             generator_type: None,
             generator_send_sites: Vec::new(),
+            origin,
+            locally_invoked: *escape_kind == hew_types::ClosureEscapeKind::Local,
             id,
             instance,
             entries: Vec::new(),
@@ -1631,6 +1695,7 @@ impl<'a> InstanceService<'a> {
                     .into())
             }
         };
+        super::check_type_specialization_bounds(&invocation_ty, "closure specialization")?;
         self.require_type_facts(&invocation_ty)?;
         let (_, _, capabilities) = crate::callable_parts(&invocation_ty)?;
         let mut signature =
@@ -1688,10 +1753,25 @@ impl<'a> InstanceService<'a> {
         scheme: &ResolvedTy,
         arguments: Vec<ResolvedTy>,
     ) -> Result<crate::CallableSpecializationId, SirLoweringError> {
-        if scheme.instantiate_callable(&arguments).is_none() {
-            return Err("callable specialization disagrees with its checked scheme"
-                .to_string()
-                .into());
+        for argument in &arguments {
+            super::check_type_specialization_bounds(argument, "callable specialization")?;
+        }
+        let instantiated = scheme.instantiate_callable(&arguments).ok_or_else(|| {
+            SirLoweringError::from(
+                "callable specialization disagrees with its checked scheme".to_string(),
+            )
+        })?;
+        super::check_type_specialization_bounds(&instantiated, "callable specialization")?;
+        let existing_index = self
+            .callable_specializations
+            .iter()
+            .position(|known| known == &arguments);
+        if existing_index.is_none()
+            && self.callable_specializations.len() >= SIR_GENERIC_INSTANCE_CAP
+        {
+            return Err(SirLoweringError::Limit(format!(
+                "SIR callable specialization cap ({SIR_GENERIC_INSTANCE_CAP}) exceeded; refuse unbounded semantic specialization"
+            )));
         }
         for argument in &arguments {
             if !is_supported_instance_type_arg(self.module, &self.checked_facts, argument) {
@@ -1702,19 +1782,10 @@ impl<'a> InstanceService<'a> {
                 );
             }
         }
-        let index = if let Some(index) = self
-            .callable_specializations
-            .iter()
-            .position(|known| known == &arguments)
-        {
+        let index = if let Some(index) = existing_index {
             index
         } else {
             let index = self.callable_specializations.len();
-            if index >= SIR_GENERIC_INSTANCE_CAP {
-                return Err(SirLoweringError::Limit(format!(
-                    "SIR callable specialization cap ({SIR_GENERIC_INSTANCE_CAP}) exceeded; refuse unbounded semantic specialization"
-                )));
-            }
             self.callable_specializations.push(arguments);
             index
         };
@@ -1794,6 +1865,21 @@ impl<'a> InstanceService<'a> {
                 self.module.defs.path(declaration)
             ))
         })?;
+        let template_name = self.module.defs.path(declaration);
+        if type_args.len() != template.function.type_params.len() {
+            return Err(format!(
+                "generic direct callee `{template_name}` expects {} type argument(s), HIR supplied {}",
+                template.function.type_params.len(),
+                type_args.len()
+            )
+            .into());
+        }
+        // Check specialization type bounds before hashing, fact-closing, or
+        // mangling so polymorphic recursion (`T -> (T, T)`) fails in bounded
+        // time and memory instead of materializing exponential type trees.
+        for argument in &type_args {
+            super::check_type_specialization_bounds(argument, template_name)?;
+        }
         let key = SirInstanceKey {
             template: template.id.clone(),
             type_args,
@@ -1803,21 +1889,16 @@ impl<'a> InstanceService<'a> {
         if let Some(existing) = self.by_instance.get(&key).copied() {
             return Ok(existing);
         }
-        let template = template.clone();
-        if key.type_args.len() != template.function.type_params.len() {
-            return Err(format!(
-                "generic direct callee `{}` expects {} type argument(s), HIR supplied {}",
-                self.module.defs.path(declaration),
-                template.function.type_params.len(),
-                key.type_args.len()
-            )
-            .into());
+        if self.by_instance.len() >= SIR_GENERIC_INSTANCE_CAP {
+            return Err(SirLoweringError::Limit(format!(
+                "SIR generic instance cap ({SIR_GENERIC_INSTANCE_CAP}) exceeded while specializing `{template_name}`; refuse unbounded semantic specialization"
+            )));
         }
+        let template = template.clone();
         for (index, argument) in key.type_args.iter().enumerate() {
             if !is_supported_instance_type_arg(self.module, &self.checked_facts, argument) {
                 return Err(format!(
-                    "generic direct callee `{}` type argument {index} is `{}`; SIR generic instances require a concrete semantic value contract",
-                    self.module.defs.path(declaration),
+                    "generic direct callee `{template_name}` type argument {index} is `{}`; SIR generic instances require a concrete semantic value contract",
                     argument.user_facing()
                 ).into());
             }
@@ -1828,12 +1909,6 @@ impl<'a> InstanceService<'a> {
             }
         }
         self.used_templates.insert(key.template.clone());
-        if self.by_instance.len() >= SIR_GENERIC_INSTANCE_CAP {
-            return Err(SirLoweringError::Limit(format!(
-                "SIR generic instance cap ({SIR_GENERIC_INSTANCE_CAP}) exceeded while specializing `{}`; refuse unbounded semantic specialization",
-                self.module.defs.path(declaration)
-            )));
-        }
         let substitution =
             TypeSubstitution::for_instance(&self.module.defs, template.function, &key.type_args)?;
         let signature = callable_signature_with_substitution(
@@ -1983,6 +2058,7 @@ impl<'a> InstanceService<'a> {
             .map(|mut template| {
                 template.unconstrained_parameters =
                     callable_facts.unconstrained_parameters(template.id.declaration);
+                template.send_parameters = callable_facts.send_parameters(template.id.declaration);
                 template
             })
             .collect();

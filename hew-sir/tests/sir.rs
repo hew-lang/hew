@@ -2296,6 +2296,7 @@ fn verifier_refuses_a_generic_template_parameter_carrying_a_borrow_slot() {
     let declaration = DefId::for_test("borrow_template");
     module.generic_templates = vec![hew_sir::SemGenericTemplate {
         unconstrained_parameters: false,
+        send_parameters: Vec::new(),
         id: GenericTemplateId { declaration },
         function: ItemId(2),
         symbol: "borrow_template".to_string(),
@@ -2331,6 +2332,7 @@ fn verifier_admits_a_generic_template_parameter_with_a_read_only_slot() {
     let declaration = DefId::for_test("read_only_template");
     module.generic_templates = vec![hew_sir::SemGenericTemplate {
         unconstrained_parameters: false,
+        send_parameters: Vec::new(),
         id: GenericTemplateId { declaration },
         function: ItemId(2),
         symbol: "read_only_template".to_string(),

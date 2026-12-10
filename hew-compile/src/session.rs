@@ -317,14 +317,10 @@ impl Session {
                     site: None,
                 }
             })?;
+        require_complete_semantics(&sir, module.entry_exit_plan.is_some(), &module.defs)?;
         let mut sir =
             hew_sir::VerifiedModule::new(sir).map_err(SessionError::from_semantic_diagnostics)?;
         let semantic = &sir.lowered().module;
-        require_complete_semantics(
-            sir.lowered(),
-            module.entry_exit_plan.is_some(),
-            &module.defs,
-        )?;
         if semantic.test_entries.len() != module.test_entry_plans.len()
             || semantic
                 .test_entries
@@ -551,6 +547,7 @@ fn require_complete_semantics(
     // Bodies the program does not reach are refused as well; one reached
     // and swept alike is reported once.
     let mut refusals = sir.unreached_refusals.clone();
+    refusals.extend(sir.generator_send_refusals.iter().cloned());
     for (callable, status) in &sir.callable_statuses {
         // Each refused callable reports its source step; a compiler failure
         // is reported alone, named by its declaration.
@@ -591,7 +588,18 @@ fn require_complete_semantics(
         let at = |refusal: &hew_sir::SirSourceRefusal| {
             refusal.span.as_ref().map(|span| (span.start, span.end))
         };
-        refusals.sort_by(|a, b| a.source.cmp(&b.source).then_with(|| at(a).cmp(&at(b))));
+        let producer = |refusal: &hew_sir::SirSourceRefusal| {
+            refusal
+                .generator
+                .as_ref()
+                .map(|(site, _)| (site.span.start, site.span.end))
+        };
+        refusals.sort_by(|a, b| {
+            a.source
+                .cmp(&b.source)
+                .then_with(|| at(a).cmp(&at(b)))
+                .then_with(|| producer(a).cmp(&producer(b)))
+        });
         refusals.dedup();
         return Err(SessionError::Refusals(refusals));
     }
@@ -756,9 +764,37 @@ mod session_completion_tests {
                 message: "deliberate ownership refusal".into(),
                 span: None,
                 step: None,
+                generator: None,
                 source: hew_sir::FunctionSourceOrigin::Unknown,
             }]
         );
+    }
+
+    #[test]
+    fn generator_send_refusals_keep_distinct_producers_at_one_site() {
+        let source = include_str!(
+            "../../tests/core-acceptance/cases/generator-send-distinct-producers-reject.hew"
+        );
+        let program = parse_source(source, "distinct-producers.hew").unwrap();
+        let mut checker =
+            hew_types::Checker::new(hew_types::module_registry::ModuleRegistry::new(vec![]));
+        let tco = checker.check_program(&program);
+        assert!(tco.errors.is_empty(), "{:?}", tco.errors);
+        let result = Session::new(SessionTarget::native(), DiagnosticPolicy::default())
+            .lower_program(&program, &tco);
+        let Err(SessionError::Refusals(refusals)) = result else {
+            panic!("the Send demand must refuse both generators");
+        };
+        assert_eq!(refusals.len(), 2, "{refusals:?}");
+        assert_eq!(refusals[0].span, refusals[1].span);
+        assert!(refusals
+            .iter()
+            .all(|refusal| refusal.kind == hew_sir::SirOwnershipError::InvalidGeneratorSend));
+        let spans: Vec<_> = refusals
+            .iter()
+            .map(|refusal| &refusal.generator.as_ref().unwrap().0.span)
+            .collect();
+        assert_ne!(spans[0], spans[1], "{refusals:?}");
     }
 
     #[test]

@@ -187,6 +187,49 @@ impl LintId {
             LintId::TextDirectionCodepointInComment => LintLevel::Deny,
         }
     }
+
+    /// One-line reference description for generated diagnostic documentation.
+    #[must_use]
+    pub const fn doc_summary(self) -> &'static str {
+        match self {
+            LintId::NeedlessRangeLoop => {
+                "Range loop `for i in 0 .. xs.len()` only indexes `xs`; iterate `xs` directly."
+            }
+            LintId::RedundantElseAfterReturn => {
+                "`else` branch follows an `if` branch that unconditionally diverges."
+            }
+            LintId::NeedlessMatchToIfLet => {
+                "Two-arm `Option` match with an empty `.None` arm can be written with `if let`."
+            }
+            LintId::LenZeroComparison => {
+                "Comparing `.len()` against `0` or `1` where `.is_empty()` is clearer."
+            }
+            LintId::NeedlessBool => {
+                "`if c { true } else { false }` (or inverted) can be simplified to `c` or `!c`."
+            }
+            LintId::CloneOnCopy => "`.clone()` called on a `Copy` type is redundant.",
+            LintId::DeadCode => "Function is declared but never reached from any entry point.",
+            LintId::MustUse => "Machine step report was discarded in statement position.",
+            LintId::SleepLoopBlocksMailbox => {
+                "Actor receive handler sleeps in a loop, blocking mailbox delivery until it returns."
+            }
+            LintId::SemaphoreProgress => {
+                "Semaphore has an invalid constant capacity or cannot make progress."
+            }
+            LintId::TextDirectionCodepointInComment => {
+                "Comment contains a Unicode bidirectional text-control code point."
+            }
+            LintId::InvisibleCodepointInComment => {
+                "Comment contains an invisible or default-ignorable Unicode code point."
+            }
+            LintId::VarParamMutationLost => {
+                "Mutation to a by-value `var` parameter is never read afterwards."
+            }
+            LintId::ForkOutlivesTimedSelect => {
+                "Forked task awaited only in a timed `select` continues running after timeout."
+            }
+        }
+    }
 }
 
 /// The configured reporting level of a lint.

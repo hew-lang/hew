@@ -1,5 +1,5 @@
+use super::effects::{SendOperand, SendProjection};
 use super::types::MethodReceiver;
-
 #[allow(
     clippy::wildcard_imports,
     reason = "submodules mirror the legacy check namespace during the split"
@@ -31,6 +31,44 @@ pub(super) struct DynLayoutSlot {
 enum StructuralMethodStatus {
     Required,
     Provided,
+}
+
+fn collect_send_operands(
+    formal: &Ty,
+    param: crate::ParamHead,
+    index: usize,
+    projection: &mut Vec<SendProjection>,
+    operands: &mut Vec<SendOperand>,
+) {
+    match formal {
+        Ty::Named {
+            head: crate::TypeHead::Param(id),
+            args,
+        } if *id == param && args.is_empty() => {
+            operands.push(SendOperand::ParameterFromEnd {
+                index,
+                projection: projection.clone(),
+            });
+        }
+        Ty::Tuple(fields) => {
+            for (field, ty) in fields.iter().enumerate() {
+                projection.push(SendProjection::TupleField(field));
+                collect_send_operands(ty, param, index, projection, operands);
+                projection.pop();
+            }
+        }
+        Ty::Function { ret, .. } | Ty::Closure { ret, .. } => {
+            projection.push(SendProjection::CallableReturn);
+            collect_send_operands(ret, param, index, projection, operands);
+            projection.pop();
+        }
+        // No value projection is known for this constructor. Its Send status
+        // cannot establish the bound on the type argument.
+        _ if formal.mentions_type_param(param) && !operands.contains(&SendOperand::Type) => {
+            operands.push(SendOperand::Type);
+        }
+        _ => {}
+    }
 }
 
 impl Checker {
@@ -278,27 +316,14 @@ impl Checker {
     /// signature's binders, so they are instantiated with the same arguments.
     pub(super) fn enforce_signature_bounds(&mut self, sig: &FnSig, type_args: &[Ty], span: &Span) {
         let bounds = self.instantiate_bounds(&sig.type_params, &sig.bounds, type_args);
-        for (parameter, argument) in sig.type_params.iter().zip(type_args) {
-            if bounds
-                .of(parameter.id)
-                .any(|bound| self.trait_marker(bound.trait_id) == Some(MarkerTrait::Send))
-            {
-                self.effect_graph.conditional_send_bounds.push(
-                    super::generator_send::ConditionalSendBound {
-                        site: SpanKey::in_module(span, self.current_module_idx),
-                        parameter: *parameter,
-                        argument: argument.clone(),
-                        inputs: sig
-                            .params
-                            .iter()
-                            .map(|parameter| parameter.ty.clone())
-                            .collect(),
-                        source: self.current_module.clone(),
-                    },
-                );
-            }
-        }
-        self.enforce_named_type_param_bounds(&sig.type_params, &bounds, type_args, span, None);
+        self.enforce_application_bounds(
+            &sig.type_params,
+            &bounds,
+            type_args,
+            span,
+            None,
+            &sig.params,
+        );
     }
 
     /// Enforce the impl-level bounds on a method call's receiver
@@ -405,6 +430,18 @@ impl Checker {
         span: &Span,
         required_by: Option<&str>,
     ) {
+        self.enforce_application_bounds(type_params, bounds, type_args, span, required_by, &[]);
+    }
+
+    fn enforce_application_bounds(
+        &mut self,
+        type_params: &[crate::ParamHead],
+        bounds: &ParamBounds,
+        type_args: &[Ty],
+        span: &Span,
+        required_by: Option<&str>,
+        params: &[crate::CallableParameter<Ty>],
+    ) {
         for param in self.associated_schema_parameters.binders(type_params) {
             let param_bounds: Vec<TraitRef> = bounds.of(param.id).cloned().collect();
             if param_bounds.is_empty() {
@@ -438,6 +475,24 @@ impl Checker {
             let Some(type_arg) = type_arg else {
                 continue;
             };
+            let mut send_operands = Vec::new();
+            if param_bounds
+                .iter()
+                .any(|bound| self.trait_marker(bound.trait_id) == Some(MarkerTrait::Send))
+            {
+                for (index, formal) in params.iter().rev().enumerate() {
+                    collect_send_operands(
+                        &self.normalize_for_use(&formal.ty),
+                        param,
+                        index,
+                        &mut Vec::new(),
+                        &mut send_operands,
+                    );
+                }
+                if send_operands.is_empty() {
+                    send_operands.push(SendOperand::Type);
+                }
+            }
             let resolved_arg = self.normalize_for_use(&type_arg);
             // Skip bound enforcement for unresolved inference variables: the type
             // is not yet known, so we cannot evaluate the bound.  The parallel
@@ -458,6 +513,9 @@ impl Checker {
                     bounds: param_bounds,
                     type_arg: type_arg.clone(),
                     span: span.clone(),
+                    module_idx: self.current_module_idx,
+                    source_module: self.current_module.clone(),
+                    send_operands,
                     scope_bounds: self.active_param_bounds(),
                     required_by: required_by.map(str::to_owned),
                 });
@@ -479,6 +537,9 @@ impl Checker {
                     bounds: param_bounds,
                     type_arg,
                     span: span.clone(),
+                    module_idx: self.current_module_idx,
+                    source_module: self.current_module.clone(),
+                    send_operands,
                     scope_bounds: self.active_param_bounds(),
                     required_by: required_by.map(str::to_owned),
                 });
@@ -490,6 +551,7 @@ impl Checker {
                 &resolved_arg,
                 span,
                 required_by,
+                &send_operands,
             );
         }
     }
@@ -503,6 +565,8 @@ impl Checker {
             if resolved_arg.has_inference_var() {
                 continue;
             }
+            let module_idx = std::mem::replace(&mut self.current_module_idx, entry.module_idx);
+            let source_module = std::mem::replace(&mut self.current_module, entry.source_module);
             self.current_type_param_bounds.push(entry.scope_bounds);
             self.report_unsatisfied_type_param_bounds(
                 entry.type_param,
@@ -510,8 +574,11 @@ impl Checker {
                 &resolved_arg,
                 &entry.span,
                 entry.required_by.as_deref(),
+                &entry.send_operands,
             );
             self.current_type_param_bounds.pop();
+            self.current_module_idx = module_idx;
+            self.current_module = source_module;
         }
     }
 
@@ -522,6 +589,7 @@ impl Checker {
         resolved_arg: &Ty,
         span: &Span,
         required_by: Option<&str>,
+        send_operands: &[SendOperand],
     ) {
         for bound in bounds {
             let marker = self.trait_marker(bound.trait_id);
@@ -537,12 +605,12 @@ impl Checker {
                 continue;
             }
             if marker == Some(MarkerTrait::Send) && resolved_arg.contains_generator() {
-                self.record_send_obligation(resolved_arg, span);
+                self.record_send_obligation(resolved_arg, span, send_operands);
                 continue;
             }
             if self.type_satisfies_bound(resolved_arg, bound) {
                 if marker == Some(MarkerTrait::Send) {
-                    self.record_send_obligation(resolved_arg, span);
+                    self.record_send_obligation(resolved_arg, span, send_operands);
                 }
                 self.report_missing_dispatchable_supertrait_impls(
                     param,
@@ -1735,6 +1803,45 @@ impl Checker {
                 ));
                 None
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod send_operand_tests {
+    use super::{collect_send_operands, SendOperand, SendProjection, Ty};
+    use crate::{BuiltinType, ParamHead};
+
+    #[test]
+    fn a_wrapper_cannot_supply_operand_evidence_for_its_type_argument() {
+        let parameter = ParamHead::for_test("T");
+        let binder = Ty::param(parameter);
+        for wrapper in [
+            Ty::builtin_named(BuiltinType::Option, vec![binder.clone()]),
+            Ty::builtin_named(BuiltinType::Result, vec![Ty::I64, binder.clone()]),
+            Ty::builtin_named(BuiltinType::Vec, vec![binder.clone()]),
+            Ty::user_for_test("Wrapper", vec![binder.clone()]),
+            Ty::Array(Box::new(binder.clone()), 2),
+            Ty::Slice(Box::new(binder.clone())),
+        ] {
+            let mut operands = Vec::new();
+            collect_send_operands(
+                &Ty::Tuple(vec![wrapper, binder.clone()]),
+                parameter,
+                0,
+                &mut Vec::new(),
+                &mut operands,
+            );
+            assert_eq!(
+                operands,
+                [
+                    SendOperand::Type,
+                    SendOperand::ParameterFromEnd {
+                        index: 0,
+                        projection: vec![SendProjection::TupleField(1)],
+                    },
+                ],
+            );
         }
     }
 }

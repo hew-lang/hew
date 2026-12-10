@@ -19,24 +19,55 @@ pub enum FrontendDiagnosticKind {
     Hir(hew_hir::HirDiagnostic),
 }
 
+/// Compiler stage that authored a [`FrontendMessageDiagnostic`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DiagnosticSource {
+    /// Frontend admission, manifest, import resolution, or source selection.
+    Frontend,
+    /// Semantic lowering, verification, or ownership analysis (`hew-sir`).
+    Sir,
+}
+
+impl DiagnosticSource {
+    /// Canonical stage identifier for CLI JSON and LSP `source` fields.
+    #[must_use]
+    pub const fn as_source_str(self) -> &'static str {
+        match self {
+            Self::Frontend => "hew-compile",
+            Self::Sir => "hew-sir",
+        }
+    }
+
+    /// Canonical stage identifier for WASM playground and sandbox `phase` fields.
+    #[must_use]
+    pub const fn as_wasm_phase(self) -> &'static str {
+        match self {
+            Self::Frontend => "frontend",
+            Self::Sir => "sir",
+        }
+    }
+}
+
 /// A frontend failure that has no parser/type/HIR payload but still needs a
-/// stable machine-readable identity (for example package-module resolution).
+/// stable machine-readable identity (for example package-module resolution or
+/// semantic lowering diagnostics).
 ///
 /// `span`/`source` are `None` for the ordinary message-only sites (the code
 /// carries the identity, but there is nowhere in the source to point at —
 /// `E_IMPORT_AMBIGUOUS` spans two files, `E_PACKAGE_ROOT_MISSING` names a
-/// missing file on disk). A site that *does* have a location — today just
-/// `E_MODULE_NOT_FOUND`, pointing at the offending `import` — sets both so
-/// the renderers can locate it instead of falling back to a zero span.
+/// missing file on disk). A site that *does* have a location — such as
+/// `E_MODULE_NOT_FOUND`, ownership refusals, or specialization limits — sets
+/// both so every surface locates it instead of falling back to a zero span.
 #[derive(Debug, Clone)]
 pub struct FrontendMessageDiagnostic {
     pub code: String,
+    pub channel: hew_types::error::DiagChannel,
+    pub stage: DiagnosticSource,
     pub message: String,
     pub span: Option<Range<usize>>,
     pub source: Option<Arc<str>>,
     /// Secondary locations, each with its own file and span — an import
-    /// cycle's remaining edges, one per module on the path. Empty for every
-    /// other message-only site.
+    /// cycle's remaining edges or an ownership refusal's provoking step.
     pub notes: Vec<FrontendMessageNote>,
     /// `= help:` lines rendered after the primary location and its notes.
     pub help: Vec<String>,
@@ -66,36 +97,73 @@ pub struct FrontendDiagnostic {
 }
 
 impl FrontendDiagnostic {
-    pub(crate) fn message(message: impl Into<String>) -> Self {
-        Self {
-            source: None,
-            filename: None,
-            note_sources: Vec::new(),
-            kind: FrontendDiagnosticKind::Message(FrontendMessageDiagnostic {
-                code: "E_MESSAGE".to_string(),
-                message: message.into(),
-                span: None,
-                source: None,
-                notes: Vec::new(),
-                help: Vec::new(),
-            }),
+    /// Canonical machine-readable diagnostic code across every surface.
+    #[must_use]
+    pub fn code(&self) -> &str {
+        match &self.kind {
+            FrontendDiagnosticKind::Message(message) => &message.code,
+            FrontendDiagnosticKind::Parse(error) => error.kind.as_kind_str(),
+            FrontendDiagnosticKind::Type(error) => error.kind.as_kind_str(),
+            FrontendDiagnosticKind::Hir(error) => error.kind.code(),
         }
     }
 
-    pub(crate) fn coded_message(code: &str, message: impl Into<String>) -> Self {
-        Self {
-            source: None,
-            filename: None,
-            note_sources: Vec::new(),
-            kind: FrontendDiagnosticKind::Message(FrontendMessageDiagnostic {
-                code: code.to_string(),
-                message: message.into(),
-                span: None,
-                source: None,
-                notes: Vec::new(),
-                help: Vec::new(),
-            }),
+    /// Canonical diagnostic channel (determines exit code and text prefix).
+    #[must_use]
+    pub const fn channel(&self) -> hew_types::error::DiagChannel {
+        match &self.kind {
+            FrontendDiagnosticKind::Message(message) => message.channel,
+            FrontendDiagnosticKind::Parse(_) => hew_types::error::DiagChannel::User,
+            FrontendDiagnosticKind::Type(error) => error.kind.channel(),
+            FrontendDiagnosticKind::Hir(error) => error.kind.channel(),
         }
+    }
+
+    /// Canonical compiler stage name (`hew-parser`, `hew-types`, `hew-hir`,
+    /// `hew-sir`, or `hew-compile`).
+    #[must_use]
+    pub const fn source_stage(&self) -> &'static str {
+        match &self.kind {
+            FrontendDiagnosticKind::Message(message) => message.stage.as_source_str(),
+            FrontendDiagnosticKind::Parse(_) => "hew-parser",
+            FrontendDiagnosticKind::Type(_) => "hew-types",
+            FrontendDiagnosticKind::Hir(_) => "hew-hir",
+        }
+    }
+
+    /// Primary byte span in the attributed source file, when located.
+    #[must_use]
+    pub fn span(&self) -> Option<Range<usize>> {
+        match &self.kind {
+            FrontendDiagnosticKind::Message(message) => message.span.clone(),
+            FrontendDiagnosticKind::Parse(error) => Some(error.span.clone()),
+            FrontendDiagnosticKind::Type(error) => Some(error.span.clone()),
+            FrontendDiagnosticKind::Hir(error) => Some(error.span.clone()),
+        }
+    }
+
+    pub(crate) fn message(message: impl Into<String>) -> Self {
+        Self::stage_message(
+            "E_MESSAGE",
+            hew_types::error::DiagChannel::User,
+            DiagnosticSource::Frontend,
+            message,
+            None,
+            Vec::new(),
+            Vec::new(),
+        )
+    }
+
+    pub(crate) fn coded_message(code: &str, message: impl Into<String>) -> Self {
+        Self::stage_message(
+            code,
+            hew_types::error::DiagChannel::User,
+            DiagnosticSource::Frontend,
+            message,
+            None,
+            Vec::new(),
+            Vec::new(),
+        )
     }
 
     /// A coded message that also locates itself in source — the one shape
@@ -103,8 +171,7 @@ impl FrontendDiagnostic {
     /// diagnostic instead of a zero-span message. `filename` lands on the
     /// existing outer field (the same one `parse`/`type_` already populate)
     /// rather than a new one, so the renderers' `(source, filename)` pattern
-    /// keeps working unchanged. See [`FrontendFailure::coded_message_at`],
-    /// its only caller.
+    /// keeps working unchanged.
     pub(crate) fn coded_message_at(
         code: &str,
         message: impl Into<String>,
@@ -112,19 +179,15 @@ impl FrontendDiagnostic {
         source: impl Into<Arc<str>>,
         filename: &str,
     ) -> Self {
-        Self {
-            source: None,
-            filename: Some(filename.to_string()),
-            note_sources: Vec::new(),
-            kind: FrontendDiagnosticKind::Message(FrontendMessageDiagnostic {
-                code: code.to_string(),
-                message: message.into(),
-                span: Some(span),
-                source: Some(source.into()),
-                notes: Vec::new(),
-                help: Vec::new(),
-            }),
-        }
+        Self::stage_message(
+            code,
+            hew_types::error::DiagChannel::User,
+            DiagnosticSource::Frontend,
+            message,
+            Some((span, source.into(), filename.to_string())),
+            Vec::new(),
+            Vec::new(),
+        )
     }
 
     /// [`Self::coded_message_at`], with secondary same-diagnostic locations
@@ -138,15 +201,45 @@ impl FrontendDiagnostic {
         notes: Vec<FrontendMessageNote>,
         help: Vec<String>,
     ) -> Self {
+        Self::stage_message(
+            code,
+            hew_types::error::DiagChannel::User,
+            DiagnosticSource::Frontend,
+            message,
+            Some((span, source.into(), filename.to_string())),
+            notes,
+            help,
+        )
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one constructor keeps code, channel, stage, location, notes, and help coupled"
+    )]
+    pub(crate) fn stage_message(
+        code: &str,
+        channel: hew_types::error::DiagChannel,
+        stage: DiagnosticSource,
+        message: impl Into<String>,
+        located: Option<(Range<usize>, Arc<str>, String)>,
+        notes: Vec<FrontendMessageNote>,
+        help: Vec<String>,
+    ) -> Self {
+        let (span, source, filename) = match located {
+            Some((span, source, filename)) => (Some(span), Some(source), Some(filename)),
+            None => (None, None, None),
+        };
         Self {
             source: None,
-            filename: Some(filename.to_string()),
+            filename,
             note_sources: Vec::new(),
             kind: FrontendDiagnosticKind::Message(FrontendMessageDiagnostic {
                 code: code.to_string(),
+                channel,
+                stage,
                 message: message.into(),
-                span: Some(span),
-                source: Some(source.into()),
+                span,
+                source,
                 notes,
                 help,
             }),
@@ -393,6 +486,17 @@ pub struct SourceSnapshot {
 }
 
 impl SourceSnapshot {
+    /// Construct a snapshot containing only a root source unit.
+    #[must_use]
+    pub fn root_only(source: impl Into<Arc<str>>, filename: impl Into<String>) -> Self {
+        Self {
+            root_source: source.into(),
+            root_filename: filename.into(),
+            modules: HashMap::new(),
+            documents: SourceSet::in_memory(),
+        }
+    }
+
     /// Input fingerprints observed in this admission, including failed reads.
     #[must_use]
     pub fn inputs(&self) -> Vec<hew_types::compile_time::CompilationInput> {
@@ -649,6 +753,275 @@ pub fn hir_diagnostics_to_frontend(
         .collect()
 }
 
+/// Metadata row for a diagnostic code authored by [`crate::session_error_to_frontend`]
+/// or the frontend admission pipeline, consumed by `xtask diagnostics-docs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiagnosticCodeDoc {
+    pub code: &'static str,
+    pub channel: hew_types::error::DiagChannel,
+    pub stage: DiagnosticSource,
+    pub summary: &'static str,
+}
+
+/// Non-HIR, non-`E_OWN_*` diagnostic codes emitted by [`session_error_to_frontend`].
+/// Every `E_OWN_*` code comes from [`hew_sir::SirOwnershipError::ALL`], and every
+/// HIR code comes from [`hew_hir::HirDiagnosticKind::code`].
+pub const SESSION_DIAGNOSTIC_DOCS: &[DiagnosticCodeDoc] = &[
+    DiagnosticCodeDoc {
+        code: "E_LIMIT_SPECIALIZATION",
+        channel: hew_types::error::DiagChannel::Limitation,
+        stage: DiagnosticSource::Sir,
+        summary: "Generic specialization or polymorphic recursion exceeded the finite instance, type-depth, or type-complexity cap.",
+    },
+    DiagnosticCodeDoc {
+        code: "E_MUST_CONSUME",
+        channel: hew_types::error::DiagChannel::User,
+        stage: DiagnosticSource::Sir,
+        summary: "Linear value remained unconsumed at a normal scope exit or overwrite.",
+    },
+    DiagnosticCodeDoc {
+        code: "E_SOURCE_SELECTION",
+        channel: hew_types::error::DiagChannel::User,
+        stage: DiagnosticSource::Frontend,
+        summary: "Requested entry, host export, or live submission root could not be selected.",
+    },
+    DiagnosticCodeDoc {
+        code: "E_SIR_ICE",
+        channel: hew_types::error::DiagChannel::Internal,
+        stage: DiagnosticSource::Sir,
+        summary: "Semantic lowering encountered an internal compiler invariant violation.",
+    },
+    DiagnosticCodeDoc {
+        code: "E_SIR_VERIFY",
+        channel: hew_types::error::DiagChannel::Internal,
+        stage: DiagnosticSource::Sir,
+        summary: "Lowered SIR failed structural or semantic invariant verification.",
+    },
+];
+
+/// Frontend module-resolution, manifest, and host-admission codes authored by `hew-compile`.
+pub const FRONTEND_DIAGNOSTIC_DOCS: &[DiagnosticCodeDoc] = &[
+    DiagnosticCodeDoc {
+        code: "E_MODULE_NOT_FOUND",
+        channel: hew_types::error::DiagChannel::User,
+        stage: DiagnosticSource::Frontend,
+        summary: "Imported module could not be resolved on any configured search path.",
+    },
+    DiagnosticCodeDoc {
+        code: "E_ENTRY_FILE_IMPORT",
+        channel: hew_types::error::DiagChannel::User,
+        stage: DiagnosticSource::Frontend,
+        summary: "Import named a directory module's entry file instead of the directory itself.",
+    },
+    DiagnosticCodeDoc {
+        code: "E_PEER_IMPORT",
+        channel: hew_types::error::DiagChannel::User,
+        stage: DiagnosticSource::Frontend,
+        summary: "Import named a peer file inside a directory module directly.",
+    },
+    DiagnosticCodeDoc {
+        code: "E_IMPORT_AMBIGUOUS",
+        channel: hew_types::error::DiagChannel::User,
+        stage: DiagnosticSource::Frontend,
+        summary: "Import path resolved to more than one candidate module file.",
+    },
+    DiagnosticCodeDoc {
+        code: "E_IMPORT_CYCLE",
+        channel: hew_types::error::DiagChannel::User,
+        stage: DiagnosticSource::Frontend,
+        summary: "Module imports form a dependency cycle.",
+    },
+    DiagnosticCodeDoc {
+        code: "E_IMPORT_PATH_SEPARATOR",
+        channel: hew_types::error::DiagChannel::User,
+        stage: DiagnosticSource::Frontend,
+        summary: "Quoted file import used an invalid path separator.",
+    },
+    DiagnosticCodeDoc {
+        code: "E_PACKAGE_ROOT_MISSING",
+        channel: hew_types::error::DiagChannel::User,
+        stage: DiagnosticSource::Frontend,
+        summary: "Declared package root file or directory does not exist.",
+    },
+    DiagnosticCodeDoc {
+        code: "E_PACKAGE_MANIFEST",
+        channel: hew_types::error::DiagChannel::User,
+        stage: DiagnosticSource::Frontend,
+        summary: "Package manifest (`hew.toml`) could not be read or validated.",
+    },
+    DiagnosticCodeDoc {
+        code: "E_COMPILER_VERSION",
+        channel: hew_types::error::DiagChannel::User,
+        stage: DiagnosticSource::Frontend,
+        summary: "Package manifest requires a different Hew compiler version.",
+    },
+    DiagnosticCodeDoc {
+        code: "E_INCLUDE_OUTSIDE_PACKAGE",
+        channel: hew_types::error::DiagChannel::User,
+        stage: DiagnosticSource::Frontend,
+        summary: "Compile-time include path escapes the enclosing package directory.",
+    },
+    DiagnosticCodeDoc {
+        code: "E_INCLUDE_NOT_FOUND",
+        channel: hew_types::error::DiagChannel::User,
+        stage: DiagnosticSource::Frontend,
+        summary: "Compile-time include target file was not found.",
+    },
+    DiagnosticCodeDoc {
+        code: "E_CONFINED_AUTHORITY",
+        channel: hew_types::error::DiagChannel::User,
+        stage: DiagnosticSource::Frontend,
+        summary: "Confined host admission refused a disallowed ambient authority.",
+    },
+    DiagnosticCodeDoc {
+        code: "E_CONFINED_INDIRECT_CALL",
+        channel: hew_types::error::DiagChannel::User,
+        stage: DiagnosticSource::Frontend,
+        summary: "Confined host admission refused an unverified indirect call.",
+    },
+    DiagnosticCodeDoc {
+        code: "E_GENERATE_ENTRY",
+        channel: hew_types::error::DiagChannel::User,
+        stage: DiagnosticSource::Frontend,
+        summary: "Generate-mode admission requires a valid entry declaration.",
+    },
+    DiagnosticCodeDoc {
+        code: "E_GENERATE_EXTERN",
+        channel: hew_types::error::DiagChannel::User,
+        stage: DiagnosticSource::Frontend,
+        summary: "Generate-mode admission refused an `extern` declaration.",
+    },
+    DiagnosticCodeDoc {
+        code: "E_GENERATE_HOST_OPERATION",
+        channel: hew_types::error::DiagChannel::User,
+        stage: DiagnosticSource::Frontend,
+        summary: "Generate-mode admission refused a host I/O or ambient operation.",
+    },
+    DiagnosticCodeDoc {
+        code: "E_GENERATE_INDIRECT_CALL",
+        channel: hew_types::error::DiagChannel::User,
+        stage: DiagnosticSource::Frontend,
+        summary: "Generate-mode admission refused an indirect call across the host boundary.",
+    },
+    DiagnosticCodeDoc {
+        code: "E_GENERATE_TYPECHECK_REQUIRED",
+        channel: hew_types::error::DiagChannel::User,
+        stage: DiagnosticSource::Frontend,
+        summary: "Generate-mode admission requires full type checking.",
+    },
+    DiagnosticCodeDoc {
+        code: "E_DETERMINISTIC_ENTRY",
+        channel: hew_types::error::DiagChannel::User,
+        stage: DiagnosticSource::Frontend,
+        summary: "Deterministic host admission requires a valid entry declaration.",
+    },
+    DiagnosticCodeDoc {
+        code: "E_DETERMINISTIC_HOST_OPERATION",
+        channel: hew_types::error::DiagChannel::User,
+        stage: DiagnosticSource::Frontend,
+        summary: "Deterministic host admission refused a non-deterministic host operation.",
+    },
+    DiagnosticCodeDoc {
+        code: "E_DETERMINISTIC_INDIRECT_CALL",
+        channel: hew_types::error::DiagChannel::User,
+        stage: DiagnosticSource::Frontend,
+        summary: "Deterministic host admission refused an unverified indirect call.",
+    },
+    DiagnosticCodeDoc {
+        code: "E_DETERMINISTIC_TYPECHECK_REQUIRED",
+        channel: hew_types::error::DiagChannel::User,
+        stage: DiagnosticSource::Frontend,
+        summary: "Deterministic host admission requires full type checking.",
+    },
+];
+
+/// Single authority converting any [`crate::SessionError`] into surface-ready
+/// [`FrontendDiagnostic`] records carrying exact code, channel, stage, and span.
+///
+/// Every consumer (CLI text, CLI `--format=json`, LSP, WASM playground, WASM
+/// sandbox, and live frontend) calls this conversion rather than maintaining
+/// its own `SessionError` classification or `E_SIR_VERIFY` fallback.
+#[must_use]
+pub fn session_error_to_frontend(
+    error: crate::SessionError,
+    sources: &SourceSnapshot,
+) -> Vec<FrontendDiagnostic> {
+    use hew_sir::SirLoweringError;
+    use hew_types::error::DiagChannel;
+
+    match error {
+        crate::SessionError::Hir(diagnostics) => hir_diagnostics_to_frontend(diagnostics, sources),
+        crate::SessionError::Ownership(diagnostics) => {
+            ownership_diagnostics_to_frontend(diagnostics, sources)
+        }
+        crate::SessionError::Refusals(refusals) => refusals_to_frontend(refusals, sources),
+        crate::SessionError::Semantic(diagnostics) => {
+            let message = crate::SessionError::Semantic(diagnostics).to_string();
+            vec![FrontendDiagnostic::stage_message(
+                "E_SIR_VERIFY",
+                DiagChannel::Internal,
+                DiagnosticSource::Sir,
+                message,
+                None,
+                Vec::new(),
+                Vec::new(),
+            )]
+        }
+        crate::SessionError::Selection(message) => vec![FrontendDiagnostic::stage_message(
+            "E_SOURCE_SELECTION",
+            DiagChannel::User,
+            DiagnosticSource::Frontend,
+            message,
+            None,
+            Vec::new(),
+            Vec::new(),
+        )],
+        crate::SessionError::Lowering { error, site, .. } => {
+            let (channel, code, message, ownership_span, ownership_step) = match error {
+                SirLoweringError::Internal(message) => {
+                    (DiagChannel::Internal, "E_SIR_ICE", message, None, None)
+                }
+                SirLoweringError::Limit(message) => (
+                    DiagChannel::Limitation,
+                    "E_LIMIT_SPECIALIZATION",
+                    message,
+                    None,
+                    None,
+                ),
+                SirLoweringError::Ownership {
+                    kind,
+                    message,
+                    span,
+                    step,
+                } => (DiagChannel::User, kind.code(), message, span, step),
+            };
+            let located = site.and_then(|site| {
+                let (source, filename) = sources.unit_source(&site.source)?;
+                let span = ownership_span.unwrap_or(site.span);
+                Some((span, source, filename))
+            });
+            let notes = match (&located, ownership_step) {
+                (Some((_, source, filename)), Some(step)) => vec![FrontendMessageNote {
+                    message: step.message,
+                    span: step.span,
+                    source: Arc::clone(source),
+                    filename: filename.clone(),
+                }],
+                _ => Vec::new(),
+            };
+            vec![FrontendDiagnostic::stage_message(
+                code,
+                channel,
+                DiagnosticSource::Sir,
+                message,
+                located,
+                notes,
+                Vec::new(),
+            )]
+        }
+    }
+}
+
 /// Locate each ownership refusal in the file that declares its function.
 #[must_use]
 pub fn refusals_to_frontend(
@@ -659,30 +1032,40 @@ pub fn refusals_to_frontend(
         .into_iter()
         .map(|refusal| {
             let code = refusal.kind.code();
-            match (refusal.span, sources.unit_source(&refusal.source)) {
-                (Some(span), Some((source, filename))) => {
-                    let notes = refusal
-                        .step
-                        .map(|note| FrontendMessageNote {
-                            message: note.message,
-                            span: note.span,
-                            source: source.clone(),
-                            filename: filename.clone(),
+            let located = refusal
+                .span
+                .zip(sources.unit_source(&refusal.source))
+                .map(|(span, (source, filename))| (span, source, filename));
+            let notes = match &located {
+                Some((_, source, filename)) => {
+                    let step = refusal.step.map(|note| FrontendMessageNote {
+                        message: note.message,
+                        span: note.span,
+                        source: Arc::clone(source),
+                        filename: filename.clone(),
+                    });
+                    let generator = refusal.generator.and_then(|(site, _)| {
+                        let (source, filename) = sources.unit_source(&site.source)?;
+                        Some(FrontendMessageNote {
+                            message: "this generator is constructed here".into(),
+                            span: site.span,
+                            source,
+                            filename,
                         })
-                        .into_iter()
-                        .collect();
-                    FrontendDiagnostic::coded_message_with_notes(
-                        code,
-                        refusal.message,
-                        span,
-                        source,
-                        &filename,
-                        notes,
-                        Vec::new(),
-                    )
+                    });
+                    step.into_iter().chain(generator).collect()
                 }
-                _ => FrontendDiagnostic::coded_message(code, refusal.message),
-            }
+                None => Vec::new(),
+            };
+            FrontendDiagnostic::stage_message(
+                code,
+                hew_types::error::DiagChannel::User,
+                DiagnosticSource::Sir,
+                refusal.message,
+                located,
+                notes,
+                Vec::new(),
+            )
         })
         .collect()
 }
@@ -695,51 +1078,290 @@ pub fn ownership_diagnostics_to_frontend(
 ) -> Vec<FrontendDiagnostic> {
     diagnostics
         .into_iter()
-        .map(|diagnostic| {
-            if let hew_sir::SirDiagnosticKind::InvalidGeneratorSend { message, site } =
-                &diagnostic.kind
-            {
-                return sources.unit_source(&site.source).map_or_else(
-                    || FrontendDiagnostic::coded_message("InvalidSend", message.clone()),
-                    |(source, filename)| FrontendDiagnostic {
-                        source: Some(source),
-                        filename: Some(filename),
-                        note_sources: Vec::new(),
-                        kind: FrontendDiagnosticKind::Type(hew_types::TypeError::new(
-                            hew_types::error::TypeErrorKind::InvalidSend,
-                            site.span.clone(),
-                            message.clone(),
-                        )),
-                    },
-                );
+        .map(|diagnostic| match diagnostic.kind {
+            hew_sir::SirDiagnosticKind::InvalidGeneratorSend { message, site } => {
+                let located = sources
+                    .unit_source(&site.source)
+                    .map(|(source, filename)| (site.span, source, filename));
+                FrontendDiagnostic::stage_message(
+                    "InvalidSend",
+                    hew_types::error::DiagChannel::User,
+                    DiagnosticSource::Sir,
+                    message,
+                    located,
+                    Vec::new(),
+                    Vec::new(),
+                )
             }
-            let hew_sir::SirDiagnosticKind::UnconsumedLinear {
+            hew_sir::SirDiagnosticKind::UnconsumedLinear {
                 binding,
                 span,
                 source_origin,
                 ..
-            } = diagnostic.kind
-            else {
-                unreachable!("SessionError::Ownership contains source ownership findings");
-            };
-            let message = binding.map_or_else(
-                || "linear value must be consumed before this normal exit".to_string(),
-                |binding| {
-                    format!("linear value `{binding}` must be consumed before this normal exit")
-                },
-            );
-            sources.unit_source(&source_origin).map_or_else(
-                || FrontendDiagnostic::coded_message("E_MUST_CONSUME", message.clone()),
-                |(source, filename)| {
-                    FrontendDiagnostic::coded_message_at(
-                        "E_MUST_CONSUME",
-                        message.clone(),
-                        span,
-                        source,
-                        &filename,
-                    )
-                },
-            )
+            } => {
+                let message = binding.map_or_else(
+                    || "linear value must be consumed before this normal exit".to_string(),
+                    |binding| {
+                        format!("linear value `{binding}` must be consumed before this normal exit")
+                    },
+                );
+                let located = sources
+                    .unit_source(&source_origin)
+                    .map(|(source, filename)| (span, source, filename));
+                FrontendDiagnostic::stage_message(
+                    "E_MUST_CONSUME",
+                    hew_types::error::DiagChannel::User,
+                    DiagnosticSource::Sir,
+                    message,
+                    located,
+                    Vec::new(),
+                    Vec::new(),
+                )
+            }
+            _ => unreachable!("SessionError::Ownership contains source ownership findings"),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod session_error_totality_tests {
+    use std::collections::HashSet;
+
+    use super::*;
+    use crate::SessionError;
+    use hew_hir::{HirDiagnostic, HirDiagnosticKind};
+    use hew_sir::{
+        FunctionSourceOrigin, SirDiagnostic, SirDiagnosticKind, SirLoweringError,
+        SirOwnershipError, SirRefusalNote, SirSourceRefusal, SourceSite,
+    };
+    use hew_types::error::DiagChannel;
+
+    fn test_sources() -> SourceSnapshot {
+        SourceSnapshot::root_only("fn main() {\n    let x = 1;\n}\n", "main.hew")
+    }
+
+    fn verify_frontend_diagnostic(
+        diagnostic: &FrontendDiagnostic,
+        documented_codes: &HashSet<&'static str>,
+    ) {
+        let code = diagnostic.code();
+        assert!(!code.is_empty(), "empty diagnostic code: {diagnostic:?}");
+        assert!(
+            !code.chars().any(char::is_whitespace) && !code.contains('{'),
+            "diagnostic code must be a canonical token: {code:?}"
+        );
+        assert_ne!(code, "E_HIR", "phantom E_HIR must never be produced");
+        assert!(
+            DiagChannel::ALL.contains(&diagnostic.channel()),
+            "invalid channel for {code}"
+        );
+        assert!(
+            matches!(
+                diagnostic.source_stage(),
+                "hew-parser" | "hew-types" | "hew-hir" | "hew-sir" | "hew-compile"
+            ),
+            "unexpected source stage {} for {code}",
+            diagnostic.source_stage()
+        );
+        assert!(
+            documented_codes.contains(code),
+            "session_error_to_frontend code `{code}` is missing from generated diagnostic docs"
+        );
+    }
+
+    /// Exhaustively covers every [`SessionError`] variant and every
+    /// [`HirDiagnosticKind`] / [`SirOwnershipError`] sub-variant so no new
+    /// failure path can silently collapse to a fallback code or skip docs.
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exhaustive totality test exercises every SessionError variant in one pass"
+    )]
+    fn session_error_to_frontend_covers_every_variant_with_canonical_code_channel_and_docs() {
+        let sources = test_sources();
+        let documented_codes: HashSet<&'static str> = SESSION_DIAGNOSTIC_DOCS
+            .iter()
+            .map(|doc| doc.code)
+            .chain(SirOwnershipError::ALL.iter().map(|kind| kind.code()))
+            .chain(
+                HirDiagnosticKind::all_sample_variants()
+                    .iter()
+                    .map(HirDiagnosticKind::code),
+            )
+            .collect();
+
+        let root_site = SourceSite {
+            span: 16..26,
+            source: FunctionSourceOrigin::RootUnit,
+        };
+        let step = SirRefusalNote {
+            span: 16..21,
+            message: "value moved here".into(),
+        };
+
+        let mut cases: Vec<(SessionError, Option<Range<usize>>)> = Vec::new();
+
+        // 1. SessionError::Hir — every HirDiagnosticKind variant.
+        for kind in HirDiagnosticKind::all_sample_variants() {
+            assert_ne!(
+                kind.code(),
+                "E_CONST_INITIALIZER",
+                "HIR must not duplicate checker E_CONST_INITIALIZER"
+            );
+            cases.push((
+                SessionError::Hir(vec![HirDiagnostic::new(kind, 16..26, "hir probe")]),
+                Some(16..26),
+            ));
+        }
+
+        // 2. SessionError::Ownership — UnconsumedLinear and InvalidGeneratorSend.
+        cases.push((
+            SessionError::Ownership(vec![SirDiagnostic {
+                function: "main".into(),
+                callable: None,
+                kind: SirDiagnosticKind::UnconsumedLinear {
+                    binding: Some("token".into()),
+                    span: 16..26,
+                    source_origin: FunctionSourceOrigin::RootUnit,
+                },
+            }]),
+            Some(16..26),
+        ));
+        cases.push((
+            SessionError::Ownership(vec![SirDiagnostic {
+                function: "main".into(),
+                callable: None,
+                kind: SirDiagnosticKind::InvalidGeneratorSend {
+                    message: "generator captures non-Send value".into(),
+                    site: root_site.clone(),
+                },
+            }]),
+            Some(16..26),
+        ));
+
+        // 3. SessionError::Refusals — every SirOwnershipError variant.
+        for &kind in SirOwnershipError::ALL {
+            cases.push((
+                SessionError::Refusals(vec![SirSourceRefusal {
+                    kind,
+                    message: format!("refusal for {}", kind.code()),
+                    source: FunctionSourceOrigin::RootUnit,
+                    span: Some(16..26),
+                    step: Some(step.clone()),
+                    generator: None,
+                }]),
+                Some(16..26),
+            ));
+        }
+
+        // 4. SessionError::Lowering — Internal, Limit, and every Ownership kind (located + unlocated).
+        cases.push((
+            SessionError::Lowering {
+                callable: None,
+                error: SirLoweringError::Internal("invariant probe".into()),
+                site: Some(root_site.clone()),
+            },
+            Some(16..26),
+        ));
+        cases.push((
+            SessionError::Lowering {
+                callable: None,
+                error: SirLoweringError::Limit("specialization cap exceeded".into()),
+                site: Some(root_site.clone()),
+            },
+            Some(16..26),
+        ));
+        cases.push((
+            SessionError::Lowering {
+                callable: None,
+                error: SirLoweringError::Limit("unlocated limit".into()),
+                site: None,
+            },
+            None,
+        ));
+        for &kind in SirOwnershipError::ALL {
+            cases.push((
+                SessionError::Lowering {
+                    callable: None,
+                    error: SirLoweringError::Ownership {
+                        kind,
+                        message: format!("lowering ownership {}", kind.code()),
+                        span: Some(16..26),
+                        step: Some(Box::new(step.clone())),
+                    },
+                    site: Some(root_site.clone()),
+                },
+                Some(16..26),
+            ));
+        }
+
+        // 5. SessionError::Semantic — SIR structural verification failure.
+        cases.push((
+            SessionError::Semantic(vec![SirDiagnostic {
+                function: "main".into(),
+                callable: None,
+                kind: SirDiagnosticKind::DuplicateFunctionName("main".into()),
+            }]),
+            None,
+        ));
+
+        // 6. SessionError::Selection — entry/root selection error.
+        cases.push((SessionError::Selection("no selectable root".into()), None));
+
+        // Compile-time exhaustiveness guard over every SessionError arm.
+        let mut saw = [false; 6];
+        for (error, expected_span) in cases {
+            match &error {
+                SessionError::Hir(_) => saw[0] = true,
+                SessionError::Ownership(_) => saw[1] = true,
+                SessionError::Refusals(_) => saw[2] = true,
+                SessionError::Lowering { .. } => saw[3] = true,
+                SessionError::Semantic(_) => saw[4] = true,
+                SessionError::Selection(_) => saw[5] = true,
+            }
+            let is_gen_send = matches!(
+                &error,
+                SessionError::Ownership(diags)
+                    if matches!(
+                        diags.first().map(|d| &d.kind),
+                        Some(SirDiagnosticKind::InvalidGeneratorSend { .. })
+                    )
+            );
+            let is_limit = matches!(
+                &error,
+                SessionError::Lowering {
+                    error: SirLoweringError::Limit(_),
+                    ..
+                }
+            );
+            let diagnostics = session_error_to_frontend(error, &sources);
+            assert_eq!(diagnostics.len(), 1);
+            let diag = &diagnostics[0];
+            verify_frontend_diagnostic(diag, &documented_codes);
+            assert_eq!(
+                diag.span(),
+                expected_span,
+                "span mismatch for {}",
+                diag.code()
+            );
+            if is_gen_send {
+                assert!(
+                    matches!(diag.kind, FrontendDiagnosticKind::Message(_)),
+                    "generator InvalidSend must be a clean Sir message, not a fake TypeError"
+                );
+                assert_eq!(diag.code(), "InvalidSend");
+                assert_eq!(diag.channel(), DiagChannel::User);
+                assert_eq!(diag.source_stage(), "hew-sir");
+            }
+            if is_limit {
+                assert_eq!(diag.code(), "E_LIMIT_SPECIALIZATION");
+                assert_eq!(diag.channel(), DiagChannel::Limitation);
+                assert_eq!(diag.source_stage(), "hew-sir");
+            }
+        }
+        assert!(
+            saw.iter().all(|&seen| seen),
+            "every SessionError variant must be exercised: {saw:?}"
+        );
+    }
 }

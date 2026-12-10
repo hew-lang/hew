@@ -1793,8 +1793,14 @@ impl TypeFactService {
     fn contextual_facts(&self, ty: &ResolvedTy) -> Result<TypeFacts, ClassError> {
         let as_ty = ty.to_ty();
         let send = self.send_fact(ty, &as_ty);
-        let hash = self.select_capability(ty, ValueCapability::Hash)?.is_some();
-        let eq = self.select_capability(ty, ValueCapability::Eq)?.is_some();
+        let mut walk = CapabilityWalk::default();
+        let mut calls = Vec::new();
+        let hash = self
+            .select_capability_inner(ty, ValueCapability::Hash, &mut walk, &mut calls)?
+            .is_some();
+        let eq = self
+            .select_capability_inner(ty, ValueCapability::Eq, &mut walk, &mut calls)?
+            .is_some();
         let partial_ord = [
             ValueCapability::Less,
             ValueCapability::LessEqual,
@@ -1803,7 +1809,7 @@ impl TypeFactService {
         ]
         .into_iter()
         .all(|capability| {
-            self.select_capability(ty, capability)
+            self.select_capability_inner(ty, capability, &mut walk, &mut calls)
                 .is_ok_and(|plan| plan.is_some())
         });
         let (class, clone) = self.classify(ty)?;

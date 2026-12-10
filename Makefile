@@ -185,6 +185,12 @@ observe-protocol-check: ## Check: validate Observe v1 generated bindings are cur
 
 LINT_GATES += observe-protocol-check
 
+.PHONY: docs-links-check
+docs-links-check: ## Check: relative links and heading anchors in tracked Markdown resolve
+	@$(PYTHON) scripts/check-doc-links.py
+
+LINT_GATES += docs-links-check
+
 # Installer ordering belongs to release validation, not general source lint.
 test-install-version-resolution:
 	@sh installers/test-pick-newest-tag.sh
@@ -873,12 +879,19 @@ playground-manifest: wasm-capability
 playground-manifest-check: wasm-capability-check
 	$(PYTHON) scripts/gen-playground-manifest.py --check
 
-.PHONY: syntax-data syntax-data-check editor-syntax
+.PHONY: syntax-data syntax-data-check editor-syntax diagnostics-docs diagnostics-docs-check
 syntax-data: $(XTASK_PREREQ)
 	$(XTASK) syntax-data --write
 
 syntax-data-check: $(XTASK_PREREQ)
 	$(XTASK) syntax-data --check
+
+diagnostics-docs: $(XTASK_PREREQ) ## Generate: docs/diagnostics/README.md from compiler diagnostic enums
+	$(XTASK) diagnostics-docs --write
+
+LINT_GATES += diagnostics-docs-check
+diagnostics-docs-check: $(XTASK_PREREQ) ## Check: docs/diagnostics/README.md matches compiler diagnostic enums
+	$(XTASK) diagnostics-docs --check
 
 editor-syntax: syntax-data
 	node tools/downstream/generate-nano.mjs
@@ -923,9 +936,9 @@ release-checks: dependency-policy licenses-check test-install-version-resolution
 # Deterministic generated repository artifacts. Behavioral ratchets remain
 # owned by their named test targets; they are intentionally not re-recorded by
 # a generic command from observed compiler output.
-baselines: node-protocol editor-syntax sandbox-bytecode wasm-capability playground-manifest licenses cabi-surface
+baselines: node-protocol editor-syntax diagnostics-docs sandbox-bytecode wasm-capability playground-manifest licenses cabi-surface
 
-baselines-check: version-locks-check llvm-version-check node-protocol-check syntax-data-check sandbox-bytecode-check wasm-capability-check playground-manifest-check sandbox-fixtures-check licenses-check cabi-surface-check ## Check: verify deterministic generated artifacts are current
+baselines-check: version-locks-check llvm-version-check node-protocol-check syntax-data-check diagnostics-docs-check sandbox-bytecode-check wasm-capability-check playground-manifest-check sandbox-fixtures-check licenses-check cabi-surface-check ## Check: verify deterministic generated artifacts are current
 
 
 # Check every tracked lock containing a local workspace package.
@@ -1525,9 +1538,16 @@ core-safety-build:
 		RUSTUP_TOOLCHAIN=nightly CARGO_TARGET_DIR="$(abspath $(CORE_SAFETY_TARGET_DIR))" \
 		RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes -Cunsafe-allow-abi-mismatch=sanitizer"
 
+# The safety compiler is itself a debug build under ASan, and it instruments
+# and writes out each program's LLVM IR. The largest case, the owned pipeline
+# at O2, takes about 45 seconds even on an idle 4-core host and ran past the
+# default 120-second compile deadline on a loaded hosted runner. The deadline
+# is there to catch a hung compiler, so give this suite 300 seconds.
+CORE_SAFETY_COMPILE_TIMEOUT ?= 300
 core-safety: core-safety-build $(XTASK_PREREQ) ## Test: run native ownership cases with generated and runtime ASan/LSan
 	ASAN_SYMBOLIZER_PATH="$(ASAN_SYMBOLIZER)" $(XTASK) core-acceptance --suite safety \
-		--hew-bin "$(abspath $(CORE_SAFETY_TARGET_DIR))/$(SANITIZER_RUST_TARGET)/debug/hew" $(CORE_ACCEPTANCE_ARGS)
+		--hew-bin "$(abspath $(CORE_SAFETY_TARGET_DIR))/$(SANITIZER_RUST_TARGET)/debug/hew" \
+		--compile-timeout-seconds $(CORE_SAFETY_COMPILE_TIMEOUT) $(CORE_ACCEPTANCE_ARGS)
 
 .PHONY: test-host-safety
 test-host-safety: core-safety-build ## Test: instrument compiled Hew, C/C++ clients and Rust host runtime
@@ -1850,6 +1870,7 @@ test-build-harness:
 	$(PYTHON) scripts/tests/test_release_qualification.py
 	$(PYTHON) scripts/tests/test_release_notes_body.py
 	$(PYTHON) scripts/tests/test_packaged_debug_sdk.py
+	$(PYTHON) scripts/tests/test_check_doc_links.py
 	$(MAKE) test-release-channels
 
 .PHONY: test-release-channels

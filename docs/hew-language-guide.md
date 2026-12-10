@@ -2,8 +2,8 @@
 
 A guide to Hew's language surface. See the
 [published releases](https://github.com/hew-lang/hew/releases) for released
-toolchains and [Unreleased](releases/UNRELEASED.md) for changes in development. The
-[language specification](specs/HEW-SPEC-2026.md) for the full contract.
+toolchains and [Unreleased](releases/UNRELEASED.md) for changes in development.
+The [language specification](specs/HEW-SPEC-2026.md) has the full contract.
 
 An actor gets its own handle by writing `self`, so it can hand another actor a way to call back:
 
@@ -3817,8 +3817,8 @@ fn main() {
 ```
 
 `println(x)` called directly on a user type (without an f-string or a `<T:
-Display>` wrapper) does not dispatch — the checker emits
-`E_HIR: builtin call has no registered monomorphic overload`. Two correct
+Display>` wrapper) does not dispatch — the compiler emits
+`UnresolvedBuiltinOverload: builtin call has no registered monomorphic overload`. Two correct
 forms: `println(f"{val}")` (f-string interpolation) or a generic function
 that takes `T: Display` and calls `println` internally. The `fmt` method is
 also callable directly: `val.fmt()` returns the string representation.

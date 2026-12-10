@@ -1844,6 +1844,10 @@ pub enum HirExprKind {
         ret_ty: ResolvedTy,
         body: Box<HirExpr>,
         captures: Vec<HirClosureCapture>,
+        /// Conservative escape classification recorded by the checker's
+        /// `closure_escape_facts` side-table. SIR reads it to mark closures
+        /// that are only invoked locally.
+        escape_kind: hew_types::ClosureEscapeKind,
     },
     /// `gen { ... }` generator literal.
     ///
@@ -2607,8 +2611,9 @@ pub struct HirClosureCapture {
 }
 
 /// A binding captured by an ordinary generator. A `gen fn` captures its
-/// parameters; a `gen { ... }` captures enclosing bindings. SIR selects the
-/// snapshot or ownership transfer and realizes the private environment.
+/// parameters; a `gen { ... }` captures enclosing bindings. Carries the
+/// checker-owned acquisition, access, and consumption decisions directly to
+/// SIR.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HirGenCapture {
     /// The captured binding's id in the enclosing HIR scope.
@@ -2617,9 +2622,16 @@ pub struct HirGenCapture {
     pub name: String,
     /// Checked capture type used by SIR's ownership and environment contract.
     pub ty: ResolvedTy,
-    /// The captured binding was declared `var`, so the body may assign its
-    /// private environment field.
-    pub mutable: bool,
+    /// Checker-selected acquisition at environment construction.
+    pub acquisition: hew_types::ClosureCaptureAcquisition,
+    /// Permission to mutate this private environment field.
+    pub access: hew_types::ClosureCaptureAccess,
+    /// Invocation-time consumption of ownership from this field.
+    pub consumption: hew_types::ClosureCaptureConsumption,
+    /// Whether the captured type satisfies the checker-owned Send contract.
+    pub is_send: bool,
+    /// Whether the captured type satisfies the checker-owned `Sync` contract.
+    pub is_sync: bool,
 }
 
 /// Capture-strength selector for an `HirLambdaCapture`. Mirrors

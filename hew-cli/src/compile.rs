@@ -194,16 +194,7 @@ pub(crate) fn render_frontend_diagnostics(
     use hew_types::error::DiagChannel;
 
     crate::source_paths::register_diagnostics(diagnostics);
-    let worst = diagnostics
-        .iter()
-        .map(|diagnostic| match &diagnostic.kind {
-            FrontendDiagnosticKind::Hir(error) => error.kind.channel(),
-            FrontendDiagnosticKind::Type(error) => error.kind.channel(),
-            FrontendDiagnosticKind::Message(_) | FrontendDiagnosticKind::Parse(_) => {
-                DiagChannel::User
-            }
-        })
-        .max();
+    let worst = diagnostics.iter().map(FrontendDiagnostic::channel).max();
     let _lines = crate::diagnostic::LineIndexScope::new();
     if crate::diagnostic_json::json_output_active() {
         push_frontend_diagnostics_json(diagnostics);
@@ -217,15 +208,22 @@ pub(crate) fn render_frontend_diagnostics(
     for diagnostic in crate::diagnostic::limit_diagnostics(diagnostics, is_error) {
         match &diagnostic.kind {
             FrontendDiagnosticKind::Message(inner) => {
+                let prefix = inner.channel.prefix();
+                let mut help = inner.help.clone();
+                if inner.channel == DiagChannel::Internal {
+                    crate::diagnostic::push_lowering_invariant_notes(&mut help, None);
+                }
                 match (
                     &inner.span,
                     inner.source.as_deref(),
                     diagnostic.filename.as_deref(),
                 ) {
-                    (Some(span), Some(source), Some(filename)) => {
+                    (Some(span), Some(source), Some(filename)) if span.start < source.len() => {
+                        let clamped = span.start..span.end.min(source.len());
                         let notes: Vec<crate::diagnostic::DiagnosticNote<'_>> = inner
                             .notes
                             .iter()
+                            .filter(|note| note.span.end <= note.source.len())
                             .map(|note| crate::diagnostic::DiagnosticNote {
                                 source: note.source.as_ref(),
                                 filename: &note.filename,
@@ -237,25 +235,53 @@ pub(crate) fn render_frontend_diagnostics(
                             crate::diagnostic::render_diagnostic(
                                 source,
                                 filename,
-                                span,
-                                &inner.message,
+                                &clamped,
+                                &format!("{prefix}{}", inner.message),
                                 &notes,
-                                &inner.help,
+                                &help,
+                            );
+                        } else if inner.stage == hew_compile::DiagnosticSource::Sir
+                            || inner.channel != DiagChannel::User
+                        {
+                            crate::diagnostic::render_diagnostic(
+                                source,
+                                filename,
+                                &clamped,
+                                &format!("{prefix}{}: {}", inner.code, inner.message),
+                                &notes,
+                                &help,
                             );
                         } else {
                             crate::diagnostic::render_coded_diagnostic(
                                 source,
                                 filename,
-                                span,
+                                &clamped,
                                 &inner.code,
                                 &inner.message,
                                 &notes,
-                                &inner.help,
+                                &help,
                             );
                         }
                     }
                     _ if inner.code == "E_MESSAGE" => {
-                        crate::diagnostic::emit_plain_diagnostic_line(&inner.message);
+                        crate::diagnostic::emit_plain_diagnostic_line(&format!(
+                            "{prefix}{}",
+                            inner.message
+                        ));
+                    }
+                    _ if inner.stage == hew_compile::DiagnosticSource::Sir
+                        || inner.channel != DiagChannel::User
+                        || inner.code == "E_SOURCE_SELECTION" =>
+                    {
+                        crate::diagnostic::emit_plain_diagnostic_line(&format!(
+                            "{prefix}{}: {}",
+                            inner.code, inner.message
+                        ));
+                        for note in &help {
+                            crate::diagnostic::emit_plain_diagnostic_line(&format!(
+                                "  = note: {note}"
+                            ));
+                        }
                     }
                     _ => crate::diagnostic::emit_plain_diagnostic_line(&format!(
                         "error[{}]: {}",

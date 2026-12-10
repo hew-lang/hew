@@ -198,10 +198,38 @@ unsafe fn advance_group_restart(
     // Each completion still stopping was registered before its stop, so its
     // finish signals this supervisor after the group is back in the roster.
     // SAFETY: the caller keeps `sup` live for this roster update.
-    unsafe { &(*sup).roster }
-        .lock_or_recover()
-        .pending_group_restart = Some(group);
+    unsafe { return_group_restart(sup, group) };
     None
+}
+
+/// Put a pending group restart back in the roster to wait.
+///
+/// A stop that cancels the supervisor settles the records of the group it
+/// finds in the roster. While a dispatch holds the group, that stop finds
+/// none, so a dispatch returning the group after the cancellation settles
+/// them itself: the group will never run, and an armed restart left open
+/// would keep the program from ever finding the stall that ends the stop.
+/// The cancellation is published before the stop takes the roster lock, so
+/// one of the two always sees the other.
+///
+/// # Safety
+/// `sup` is live.
+unsafe fn return_group_restart(sup: *mut HewSupervisor, mut group: PendingGroupRestart) {
+    let abandoned = {
+        // SAFETY: the caller keeps `sup` live; the guard ends with this block.
+        let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
+        // SAFETY: as above.
+        let abandoned = if unsafe { (*sup).cancelled.load(Ordering::Acquire) } {
+            std::mem::take(&mut group.failures)
+        } else {
+            Vec::new()
+        };
+        roster.pending_group_restart = Some(group);
+        abandoned
+    };
+    for (_, record) in abandoned {
+        crate::exit_status::settle_supervised_fault(record, FaultRuling::Unrecovered);
+    }
 }
 
 /// Resume the construction phase of the same pending group transaction.
@@ -220,9 +248,7 @@ unsafe fn advance_native_construction(
     };
     let Some(complete) = complete else {
         // SAFETY: This serialized supervisor dispatch retains the parent and exclusively owns its pending restart transaction.
-        unsafe { &(*sup).roster }
-            .lock_or_recover()
-            .pending_group_restart = Some(group);
+        unsafe { return_group_restart(sup, group) };
         return None;
     };
     group.construction.take();
@@ -1005,9 +1031,7 @@ pub(crate) unsafe fn dispatch_group_restart(sup: *mut HewSupervisor) {
     };
     if !group.advance_stops() {
         // SAFETY: the dispatch keeps `sup` live for this roster update.
-        unsafe { &(*sup).roster }
-            .lock_or_recover()
-            .pending_group_restart = Some(group);
+        unsafe { return_group_restart(sup, group) };
         return;
     }
     if !crate::program_end::permits_restart() {
@@ -1019,9 +1043,7 @@ pub(crate) unsafe fn dispatch_group_restart(sup: *mut HewSupervisor) {
             // SAFETY: this serialized dispatch keeps `sup` live and owns `group`.
             if !unsafe { construction.drain_cancelled(sup) } {
                 // SAFETY: the dispatch keeps `sup` live for this roster update.
-                unsafe { &(*sup).roster }
-                    .lock_or_recover()
-                    .pending_group_restart = Some(group);
+                unsafe { return_group_restart(sup, group) };
                 return;
             }
             group.construction.take();

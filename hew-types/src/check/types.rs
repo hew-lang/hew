@@ -600,6 +600,11 @@ pub struct TypeCheckOutput {
     /// declaration. Downstream stages read this by identity instead of
     /// scanning for `"close"`.
     pub resource_close: HashMap<crate::NominalId, crate::DefId>,
+    /// Checker-owned `#[linear]` abandonment authority: maps each validated
+    /// user `#[linear]` nominal to its one inherent `#[on(abandon)]` method.
+    /// HIR admits it as the release lifecycle that runs on every implicit
+    /// release; normal exits still need an explicit consuming call.
+    pub linear_abandon: HashMap<crate::NominalId, crate::DefId>,
     /// Receiver-identity calls whose result is discarded through a borrowing
     /// method chain. HIR lowers these receivers as reads, returning the sole
     /// ownership obligation to the original binding.
@@ -3277,6 +3282,8 @@ pub struct ImplMethodProvenance {
     pub name: String,
     pub is_inherent: bool,
     pub span: Span,
+    /// The written `#[on(kind)]` attribute: its kind and span.
+    pub on_hook: Option<(String, Span)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3843,6 +3850,8 @@ pub struct Checker {
     pub(super) method_call_preserves_receiver_identity: HashSet<SpanKey>,
     /// Checker-owned `#[resource]` close authority (`NominalId -> DefId`).
     pub(super) resource_close: HashMap<crate::NominalId, crate::DefId>,
+    /// Checker-owned `#[linear]` abandonment authority (`NominalId -> DefId`).
+    pub(super) linear_abandon: HashMap<crate::NominalId, crate::DefId>,
     /// Source extern declarations retained until the output boundary, where
     /// they are joined to the generated FFI ownership graph.
     pub(super) source_extern_declarations: Vec<SourceExternDeclaration>,
@@ -4927,6 +4936,7 @@ impl Checker {
             method_call_discharges_receiver: HashSet::new(),
             method_call_preserves_receiver_identity: HashSet::new(),
             resource_close: HashMap::new(),
+            linear_abandon: HashMap::new(),
             source_extern_declarations: Vec::new(),
             pending_offloads: Vec::new(),
             current_module_direct_imports: BTreeSet::new(),

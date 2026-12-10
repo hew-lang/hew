@@ -1,0 +1,22 @@
+#[linear]
+enum Step {
+    Pending(i64);
+    Done;
+}
+
+impl Step {
+    #[on(abandon)]
+    fn void(consume self) {}
+}
+
+#[linear]
+#[opaque]
+type Handle {
+}
+
+impl Handle {
+    #[on(abandon)]
+    fn void(consume self) {}
+}
+
+fn main() {}

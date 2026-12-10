@@ -312,7 +312,7 @@ impl FunctionLowerer<'_> {
                     action: self.clone_action(ty)?,
                 })
             }
-            SemOpKind::DestroyValue { value } => {
+            SemOpKind::DestroyValue { value } | SemOpKind::Abandon { value } => {
                 Self::no_results(operation)?;
                 let source = self.value(value.value)?;
                 one(PhysicalOp::Destroy {

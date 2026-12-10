@@ -684,6 +684,8 @@ struct LowerCtx<'checked> {
     opaque_resource_candidates: hew_types::OpaqueResourceCandidateGraph,
     /// Checker-validated `#[resource]` close authority (`NominalId -> DefId`).
     resource_close: &'checked HashMap<hew_types::NominalId, hew_types::DefId>,
+    /// Checker-validated `#[linear]` abandonment authority (`NominalId -> DefId`).
+    linear_abandon: &'checked HashMap<hew_types::NominalId, hew_types::DefId>,
     diagnostics: Vec<HirDiagnostic>,
     /// Checker-owned function and method signatures used for iterator dispatch
     /// and concrete call instantiation.

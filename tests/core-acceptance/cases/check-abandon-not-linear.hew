@@ -1,0 +1,51 @@
+#[resource]
+type Handle {
+    fd: i64;
+}
+
+impl Handle {
+    fn close(consume self) {}
+
+    #[on(abandon)]
+    fn drop_handle(consume self) {}
+}
+
+type Plain {
+    id: i64;
+}
+
+impl Plain {
+    #[on(abandon)]
+    fn void(consume self) {}
+
+    #[on(start)]
+    fn begin(self) {}
+}
+
+trait Voidable {
+    fn void(consume self);
+}
+
+#[linear]
+type Ticket {
+    id: i64;
+}
+
+impl Ticket {
+    #[on(abandon)]
+    fn cancel(consume self) {}
+}
+
+impl Voidable for Ticket {
+    #[on(abandon)]
+    fn void(consume self) {
+        self.cancel();
+    }
+}
+
+actor Worker {
+    #[on(abandon)]
+    fn tidy() {}
+}
+
+fn main() {}

@@ -1,0 +1,48 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+actor Holder {
+    var held: Txn;
+
+    receive fn fail() -> i64 {
+        panic("holder failed");
+    }
+
+    receive fn id() -> i64 {
+        held.id
+    }
+}
+
+supervisor Rack {
+    strategy: one_for_one;
+    intensity: 3 within 60s;
+    child holder: Holder { held: Txn { id: 1 } };
+}
+
+fn main() {
+    let rack = spawn Rack;
+    let _ = rack.holder.fail();
+    let holder = rack.holder;
+    restarted(holder);
+    println("restarted");
+    match rack.holder.id() {
+        .Ok(id) => println(f"id {id}"),
+        .Err(_) => println("unavailable"),
+    }
+    stop(rack);
+    stopped(rack);
+    println("stopped");
+}

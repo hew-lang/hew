@@ -9,6 +9,9 @@
 - A type written with the wrong number of type arguments is refused. It
   compiled when unused, and otherwise failed with a mismatch such as
   ``expected `Vec<i64>`, found `Vec<i64>` `` or an internal compiler error.
+- A `#[linear]` type marks one `#[on(abandon)]` method, which runs when a live
+  value is released by a fault, a cancellation or an undelivered message;
+  `abandon(value)` runs it explicitly.
 - The `std.net.http` server closes a client that does not send a request
   head within the request timeout (30 seconds by default), including an idle
   kept-alive connection, and serves at most 1024 clients at once.

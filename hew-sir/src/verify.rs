@@ -25,6 +25,13 @@ pub enum SirDiagnosticKind {
         span: std::ops::Range<usize>,
         source_origin: crate::FunctionSourceOrigin,
     },
+    /// A consuming method of a linear type releases a binding that may hold
+    /// its receiver or another linear value.
+    ReceiverAmbiguous {
+        binding: Option<String>,
+        span: std::ops::Range<usize>,
+        source_origin: crate::FunctionSourceOrigin,
+    },
     DuplicateFunctionName(String),
     DuplicateFunctionDeclaration(String),
     DuplicateCallableId(CallableId),
@@ -1794,7 +1801,7 @@ fn check_function_with_context(
             );
         }
         diagnostics.extend(analysis.violations.into_iter().map(|violation| {
-            if violation.linear_obligation {
+            if violation.obligation != crate::lifetime::Obligation::None {
                 let binding = violation
                     .value
                     .and_then(|value| function.binding_naming(value))
@@ -1814,13 +1821,24 @@ fn check_function_with_context(
                             }
                         })
                     });
+                let name = binding.map(|binding| binding.name.clone());
+                let span =
+                    binding.map_or_else(|| function.span.clone(), |binding| binding.span.clone());
+                let source_origin = function.source_origin.clone();
                 return diag(
                     function,
-                    SirDiagnosticKind::UnconsumedLinear {
-                        binding: binding.map(|binding| binding.name.clone()),
-                        span: binding
-                            .map_or_else(|| function.span.clone(), |binding| binding.span.clone()),
-                        source_origin: function.source_origin.clone(),
+                    if violation.obligation == crate::lifetime::Obligation::Linear {
+                        SirDiagnosticKind::UnconsumedLinear {
+                            binding: name,
+                            span,
+                            source_origin,
+                        }
+                    } else {
+                        SirDiagnosticKind::ReceiverAmbiguous {
+                            binding: name,
+                            span,
+                            source_origin,
+                        }
                     },
                 );
             }
@@ -3655,6 +3673,7 @@ fn verify_operation_shape(
             | SemOpKind::TaskScopeClose { .. }
             | SemOpKind::RegisterDefer { .. }
             | SemOpKind::DestroyValue { .. }
+            | SemOpKind::Abandon { .. }
             | SemOpKind::AllocPlace { .. }
             | SemOpKind::EndBorrow { .. }
             | SemOpKind::StoreInit { .. }
@@ -3671,7 +3690,7 @@ fn verify_operation_shape(
         ));
         return;
     }
-    if let SemOpKind::DestroyValue { value } = &operation.kind {
+    if let SemOpKind::DestroyValue { value } | SemOpKind::Abandon { value } = &operation.kind {
         if let Some(ty) = types.get(&value.value) {
             if crate::OwnKind::of_ty(ty, facts) != Ok(crate::OwnKind::Owned) {
                 invalid_operation(
@@ -4517,6 +4536,7 @@ fn verify_operation_shape(
         | SemOpKind::LoadBorrow { .. }
         | SemOpKind::EndBorrow { .. }
         | SemOpKind::DestroyValue { .. }
+        | SemOpKind::Abandon { .. }
         | SemOpKind::Fork { .. }
         | SemOpKind::Destructure { .. }
         | SemOpKind::VariantDestructure { .. }

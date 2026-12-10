@@ -958,7 +958,7 @@ fn positional_call_target(target: &CallTarget) -> bool {
         }
         | CallTarget::Runtime(hew_types::RuntimeCallFamily::SupervisorStop) => true,
         CallTarget::Builtin { endpoint } => {
-            matches!(endpoint.as_str(), "sleep" | "sleep_until")
+            matches!(endpoint.as_str(), "sleep" | "sleep_until" | "abandon")
         }
         _ => false,
     }

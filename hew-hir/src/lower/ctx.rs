@@ -56,6 +56,7 @@ impl<'checked> LowerCtx<'checked> {
             type_classes,
             opaque_resource_candidates: tc_output.opaque_resource_candidates.clone(),
             resource_close: &tc_output.resource_close,
+            linear_abandon: &tc_output.linear_abandon,
             diagnostics: Vec::new(),
             // Resolution spellings remain a checker lookup index. Declaration
             // identity comes only from `tc_output.defs`; HIR must never

@@ -1,0 +1,38 @@
+#[resource]
+type Audit {
+    id: i64;
+}
+
+impl Audit {
+    fn close(consume self) {
+        println(f"close audit {self.id}");
+    }
+}
+
+#[linear]
+type Txn {
+    id: i64;
+    audit: Audit;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+        panic("rollback failed");
+    }
+}
+
+fn main() {
+    let first = Txn { id: 1, audit: Audit { id: 1 } };
+    let second = Txn { id: 2, audit: Audit { id: 2 } };
+    if first.id > 0 {
+        panic("main failed");
+    }
+    first.commit();
+    second.commit();
+}

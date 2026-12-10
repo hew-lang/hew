@@ -7,7 +7,7 @@ timeout_seconds = 30
 kind = "check"
 
 [[case.expected.diagnostics]]
-code = "E_LINEAR_NO_CONSUMING_METHODS"
+code = "E_LINEAR_MISSING_ABANDON"
 file = "file-import-lowered-once/handle.hew"
 line = 4
 column = 1

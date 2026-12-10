@@ -136,6 +136,9 @@ impl Txn {
     fn commit(consume self) -> i64 {
         0
     }
+
+    #[on(abandon)]
+    fn void(consume self) {}
 }
 
 fn mk() -> Txn {

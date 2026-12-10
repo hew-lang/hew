@@ -42,6 +42,7 @@ a limitation from a program's own `exit(3)` runs `hew check` first.
 | `E_OWN_USE_AFTER_MOVE`   | User       | `hew-sir`     | Reading, borrowing, or moving an owned local place after a previous move.                                         |
 | `E_LIMIT_SPECIALIZATION` | Limitation | `hew-sir`     | Generic specialization or polymorphic recursion exceeded the finite instance, type-depth, or type-complexity cap. |
 | `E_MUST_CONSUME`         | User       | `hew-sir`     | Linear value remained unconsumed at a normal scope exit or overwrite.                                             |
+| `E_RECEIVER_AMBIGUOUS`   | User       | `hew-sir`     | Consuming method of a linear type releases a binding that may hold its receiver or another linear value.          |
 | `E_SOURCE_SELECTION`     | User       | `hew-compile` | Requested entry, host export, or live submission root could not be selected.                                      |
 | `E_SIR_ICE`              | Internal   | `hew-sir`     | Semantic lowering encountered an internal compiler invariant violation.                                           |
 | `E_SIR_VERIFY`           | Internal   | `hew-sir`     | Lowered SIR failed structural or semantic invariant verification.                                                 |
@@ -207,8 +208,12 @@ a limitation from a program's own `exit(3)` runs `hew check` first.
 | `E_RESOURCE_CLOSE_MUST_CONSUME`       | User       | `#[resource]` or `#[opaque]` `close` method must take `consume self`.                                                  |
 | `E_RESOURCE_MISSING_CLOSE`            | User       | `#[resource]` type has no inherent `close` method.                                                                     |
 | `E_RESOURCE_CLOSE_MUST_RETURN_UNIT`   | User       | `#[resource]` type's inherent `close` method declares a non-unit return type.                                          |
-| `E_RESOURCE_GENERIC_UNSUPPORTED`      | User       | Generic `#[opaque]` type declares `#[resource]` or `#[linear]` without a per-instance release ABI.                     |
-| `E_LINEAR_NO_CONSUMING_METHODS`       | User       | `#[linear]` type has no inherent `consume self` method.                                                                |
+| `E_RESOURCE_GENERIC_UNSUPPORTED`      | User       | Generic `#[opaque]` type declares `#[resource]` without a per-instance release ABI.                                    |
+| `E_LINEAR_MISSING_ABANDON`            | User       | `#[linear]` type marks no inherent method `#[on(abandon)]`.                                                            |
+| `E_LINEAR_DUPLICATE_ABANDON`          | User       | `#[linear]` type marks more than one method `#[on(abandon)]`.                                                          |
+| `E_ABANDON_SIGNATURE`                 | User       | `#[on(abandon)]` method is not `fn name(consume self)` with no other parameters and a unit return.                     |
+| `E_ABANDON_NOT_LINEAR`                | User       | `#[on(abandon)]` is not on an inherent method of a `#[linear]` type.                                                   |
+| `E_LINEAR_NOT_RECORD`                 | User       | `#[linear]` marks an enum or an `#[opaque]` type; only a record can be linear.                                         |
 | `E_BOUNDARY_RESOURCE_MUST_CONSUME`    | User       | `#[resource]` or `#[linear]` value parameter on an `extern` fn or bodyless trait method must say `consume`.            |
 | `YieldOutsideGenerator`               | User       | `yield` appeared outside a generator body.                                                                             |
 | `E_GEN_RETURN_SPELLING`               | User       | `gen fn` return type spelled `Generator<Y, R>` instead of the yield type `Y`.                                          |

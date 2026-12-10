@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// The checker-validated release method of each record type: a resource's
+/// `close` and a linear type's `#[on(abandon)]` action.
+pub(super) struct ReleaseMethods<'a> {
+    pub close: &'a HashMap<hew_types::NominalId, hew_types::DefId>,
+    pub abandon: &'a HashMap<hew_types::NominalId, hew_types::DefId>,
+}
+
 /// Admit field-bearing lifecycles for declarations lowered from this program.
 /// Checker-only prelude metadata has no executable source in an inline program.
 /// Every selected declaration still requires its exact close declaration/body.
@@ -10,15 +17,29 @@ pub(super) fn admit_resource_record_lifecycles(
     lowered_declarations: &HashSet<hew_types::DefId>,
     facts: &hew_types::TypeFactContext,
     identity: &hew_types::DefTable,
-    resource_close: &HashMap<hew_types::NominalId, hew_types::DefId>,
+    release: &ReleaseMethods<'_>,
     type_classes: &mut crate::value_class::TypeClassTable,
     diagnostics: &mut Vec<HirDiagnostic>,
 ) {
+    use hew_types::value_class::DeclarationMarker;
     for (nominal, decl) in facts.declarations() {
         let declaration = nominal.declaration();
+        // A `#[linear]` record releases through its `#[on(abandon)]` method
+        // exactly as a `#[resource]` record releases through `close`; the
+        // linear class still demands an explicit consume on normal exits.
+        // The built-in `Call` and `Outcome` keep their runtime abandonment.
+        let release_methods = match decl.marker {
+            DeclarationMarker::Resource => release.close,
+            DeclarationMarker::Linear
+                if declaration != hew_types::DefTable::known(hew_types::KnownDecl::Call)
+                    && declaration != hew_types::DefTable::known(hew_types::KnownDecl::Outcome) =>
+            {
+                release.abandon
+            }
+            _ => continue,
+        };
         if !lowered_declarations.contains(&declaration)
             || decl.is_opaque
-            || decl.marker != hew_types::value_class::DeclarationMarker::Resource
             || !facts
                 .types()
                 .type_defs
@@ -31,7 +52,7 @@ pub(super) fn admit_resource_record_lifecycles(
             .site(declaration)
             .map_or(0..0, hew_types::DeclarationOccurrence::span);
         let exact_owner = identity.path(declaration);
-        let Some(close_declaration) = resource_close.get(nominal) else {
+        let Some(close_declaration) = release_methods.get(nominal) else {
             diagnostics.push(resource_lifecycle_boundary_diagnostic(
                 exact_owner,
                 "resource record is missing a checker-validated inherent close declaration"

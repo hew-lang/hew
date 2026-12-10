@@ -20,6 +20,11 @@ impl Tx {
         println(self.label);
         panic("commit failed");
     }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.label}");
+    }
 }
 
 fn main() {

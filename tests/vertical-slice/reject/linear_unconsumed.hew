@@ -11,3 +11,8 @@ fn main() {
     let t = Tx { id: 1 };
     println(f"have {t.id}");
 }
+
+impl Tx {
+    #[on(abandon)]
+    fn discard(consume self) {}
+}

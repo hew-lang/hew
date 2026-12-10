@@ -1,0 +1,16 @@
+#[linear]
+type Ticket {
+    id: i64;
+}
+
+impl Ticket {
+    #[on(abandon)]
+    fn void(consume self) {}
+
+    #[on(abandon)]
+    fn cancel(consume self) {}
+}
+
+fn main() {
+    Ticket { id: 1 }.void();
+}

@@ -1,0 +1,11 @@
+[[case]]
+id = "linear-abandon-action-traps"
+intent = "An abandonment action that traps is a secondary failure, like a failing `close`: release continues, and the members of each value are still released."
+source = "cases/linear-abandon-action-traps.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "rollback 2\nclose audit 2\nrollback 1\nclose audit 1\n"
+exit = 1

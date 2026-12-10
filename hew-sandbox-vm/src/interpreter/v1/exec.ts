@@ -3419,6 +3419,12 @@ class ExecutorV1 {
   }
 
   private takeEdge(act: Activation, edge: Edge): void {
+    // A cancellation reaches its frame on a cancel edge with no capture first,
+    // and its cleanup runs inside the window it opens.
+    if (act.fault)
+      act.context.actor?.budget?.claimCleanupReserve(
+        act.fault.primary ?? act.fault,
+      );
     // Read every argument before rebinding, so a block that branches to itself
     // with permuted parameters binds the incoming values, not the rebound ones.
     const args = edge.args.map((id) => this.refOf(act, id));
@@ -4061,6 +4067,7 @@ class ExecutorV1 {
     this.captureFault(act, fault);
     if (!unwind) {
       this.running = false;
+      this.settleCancellation(act, fault);
       act.context.failed(fault);
       return;
     }
@@ -4085,6 +4092,7 @@ class ExecutorV1 {
     const caller = act.caller;
     if (!caller) {
       this.running = false;
+      this.settleCancellation(act, fault);
       act.context.failed(fault, handback);
       for (const lease of act.managedInputs.splice(0)) lease.release();
       return;
@@ -5889,13 +5897,26 @@ class ExecutorV1 {
   /// up to the native snapshot's 48 physical activations at the origin, before
   /// unwind replaces them. The VM always captures available frames; it has no
   /// environment-variable trace policy. Repeated frames retain their count.
+  /// A cancellation's cleanup window closes once its cleanup has unwound the
+  /// whole chain, with any failure that cleanup raised under it. A failure's
+  /// stays open until recovery or terminal cleanup settles it.
+  private settleCancellation(act: Activation, fault: Fault): void {
+    const origin = fault.primary ?? fault;
+    if (!(origin.kind === "panic" && (origin.cancelled || origin.deadline)))
+      return;
+    act.context.actor?.budget?.settleCleanup(
+      [origin, ...(fault.secondary ?? [])].map(
+        (diagnostic) => diagnostic.primary ?? diagnostic,
+      ),
+    );
+  }
+
   private captureFault(act: Activation, fault: Fault): void {
     const origin = fault.primary ?? fault;
     if (origin.frames !== undefined) return;
-    // A failure beginning to leave a frame opens its account's cleanup
-    // window; cancellation and deadlines are not failures.
-    if (!(origin.kind === "panic" && (origin.cancelled || origin.deadline)))
-      act.context.actor?.budget?.claimCleanupReserve(origin);
+    // A failure or a cancellation beginning to leave a frame opens its
+    // account's cleanup window.
+    act.context.actor?.budget?.claimCleanupReserve(origin);
     origin.frames = [];
     let previous: number | undefined;
     let previousInstruction: OpV1 | TermV1 | undefined;

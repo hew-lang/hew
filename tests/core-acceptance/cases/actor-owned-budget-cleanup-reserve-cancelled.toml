@@ -1,0 +1,11 @@
+[[case]]
+id = "actor-owned-budget-cleanup-reserve-cancelled"
+intent = "A deadline that cuts a suspended handler body and a race that cancels its losing branch each open the cleanup window, so a close beyond the limit still runs; the window closes when that cleanup ends."
+source = "cases/actor-owned-budget-cleanup-reserve-cancelled.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "close wide 1 300\nclose wide 2 300\ndeadline 1\nrace 7\nafter cancellation 0\nok 8\n"
+exit = 0

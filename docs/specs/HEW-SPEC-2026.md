@@ -849,8 +849,10 @@ remaining owners are still released. Outside the window the budget is `N`; an
 actor that leaves the window above `N` admits nothing more until it falls below
 `N`. Cleanup with no failure active is charged as usual: a `close` that exceeds
 the budget there faults with `HeapExceeded`, and the reserve then covers the
-rest of that cleanup. Cancellation and deadlines are not failures and open no
-window.
+rest of that cleanup. A cancellation, a race's cancelled branch and an expired
+deadline open the window too, as they begin to leave a frame; it closes when
+the cancelled frame's cleanup has ended, or at the end of terminal cleanup. They
+share the same reserve under the same cap.
 
 An operation that would exceed the budget faults the owning actor with
 `ExitReason::HeapExceeded` and the `HEW_TRAP_HEAP_EXCEEDED` trap discriminator.

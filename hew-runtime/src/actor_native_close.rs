@@ -406,6 +406,11 @@ pub(crate) unsafe fn finish_native_terminal_after_terminate(actor: &HewActor) {
         // Terminal cleanup may hand the actor back to the scheduler to run its
         // crash hook, so the end is recorded before its state stops saying so.
         native.completion.begin(EndCause::Crash);
+        // Every crash writes its failure line (spec 5.8), before the secondary
+        // failures its terminal cleanup may raise.
+        if let Some(fault) = native.fault.lock_or_recover().as_ref() {
+            fault.report_unreported();
+        }
         if let Some(owner) = &native.cleanup.value_owner {
             owner.begin_terminal_cleanup();
         }

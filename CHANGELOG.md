@@ -12,9 +12,10 @@
 
 ### Language and tooling
 
-- Cleanup after a fault in a `#[max_heap(N)]` actor has a 512-byte reserve,
-  so `defer` blocks and `close` methods run after `HeapExceeded` instead of
-  faulting on their first allocation.
+- Cleanup after a fault, a cancellation or an expired deadline in a
+  `#[max_heap(N)]` actor has a 512-byte reserve, so `defer` blocks and `close`
+  methods run after `HeapExceeded` instead of faulting on their first
+  allocation.
 
 ### Documentation
 

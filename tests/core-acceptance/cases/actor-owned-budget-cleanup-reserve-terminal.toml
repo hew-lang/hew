@@ -4,7 +4,7 @@ intent = "A crash from a mailbox admission refusal, with no failing handler fram
 source = "cases/actor-owned-budget-cleanup-reserve-terminal.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads"]
+engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "close wide 1 100\nadmission refused\n"

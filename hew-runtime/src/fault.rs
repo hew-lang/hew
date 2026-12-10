@@ -156,11 +156,17 @@ fn is_failure(code: i32) -> bool {
     code > 0
 }
 
-/// A failure beginning to leave a frame opens the cleanup window of the
-/// account that frame charges: the context's explicit owner, its task scope's,
-/// or its actor's. Completion markers are not failures and open none.
+/// A failure or a cancellation beginning to leave a frame opens the cleanup
+/// window of the account that frame charges: the context's explicit owner, its
+/// task scope's, or its actor's. The window stays open while the fault is
+/// held, so a cancellation's closes when its cleanup has ended and the marker
+/// is consumed. A refused delivery runs no cleanup and opens none.
 fn cleanup_reserve(code: i32) -> Option<crate::owned_value_budget::CleanupReserve> {
-    if !is_failure(code) {
+    let cancellation = matches!(
+        code,
+        HEW_FAULT_CANCELLED | HEW_FAULT_DEADLINE | HEW_FAULT_RACE_LOST | CHILD_FAULT_CANCELS_SCOPE
+    );
+    if !is_failure(code) && !cancellation {
         return None;
     }
     crate::owned_value_budget::current_owner()?.claim_cleanup_reserve()
@@ -325,6 +331,14 @@ impl HewFault {
             .unwrap_or_else(|| fault_reason(self.code()))
     }
 
+    /// Write each diagnostic no observer has reported yet. A crash that no
+    /// handler frame saw, such as a mailbox admission refusal, reaches stderr
+    /// here; one already reported writes nothing.
+    pub(crate) fn report_unreported(&self) {
+        let mut report = crate::output::Report::new(crate::output::Stream::Err);
+        let _ = write_unreported(self, &mut report);
+    }
+
     /// Raise every diagnostic that has not been raised yet.
     pub(crate) fn raise(&self) {
         for diagnostic in self.diagnostics() {
@@ -361,7 +375,8 @@ impl HewFault {
     pub(crate) fn append(&mut self, secondary: Self) {
         self.secondary.push(secondary.primary);
         self.secondary.extend(secondary.secondary);
-        // A cleanup failure under a cancellation keeps its window open.
+        // A primary that opened no window, such as a refusal, keeps its
+        // cleanup failure's open.
         if self.reserve.is_none() {
             self.reserve = secondary.reserve;
         }

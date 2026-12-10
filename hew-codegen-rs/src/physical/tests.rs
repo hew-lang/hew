@@ -426,6 +426,7 @@ fn collection_operation_module(family: hew_types::RuntimeCallFamily) -> SemModul
         });
     }
     module.type_facts = facts.into_rows();
+    module.release_effects = module.derive_release_effects();
     module
 }
 
@@ -694,6 +695,7 @@ fn scalar_entry_module() -> SemModule {
         actors: Vec::new(),
         supervisors: Vec::new(),
         resources: BTreeMap::new(),
+        release_effects: BTreeMap::new(),
         closures: Vec::new(),
         callable_specializations: Vec::new(),
         vtables: Vec::new(),

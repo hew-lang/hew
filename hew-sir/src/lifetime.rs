@@ -119,7 +119,7 @@ impl std::ops::Index<usize> for Cells {
 #[derive(Clone)]
 struct State {
     values: Cells,
-    /// Scalars defined on some path here, indexed by `Flow::scalar_indices`.
+    /// Debug values and generator scalars, indexed by `Flow::scalar_indices`.
     scalar_values: Cells,
     fault: u8,
     places: Cells,
@@ -185,6 +185,9 @@ impl LeafContents {
 /// Rebuild after changing its operations or control flow.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaceLifetimes {
+    debug: BTreeMap<BlockId, BlockDebugAvailability>,
+    /// Potentially occupied owners and leaves before candidate park points.
+    suspension_owners: BTreeMap<(BlockId, usize), BTreeSet<PlaceBase>>,
     operations: BTreeMap<crate::OpId, CleanupMode>,
     /// Merged availability bits per content leaf at each cleanup site.
     contents: BTreeMap<crate::OpId, BTreeMap<crate::PlaceId, u8>>,
@@ -194,6 +197,84 @@ pub struct PlaceLifetimes {
     reachable: BTreeSet<BlockId>,
     /// Existing owners, loans and initialized scalars after a yielded value transfers.
     generator_residency: BTreeMap<BlockId, BTreeSet<PlaceBase>>,
+}
+
+/// Named bindings definitely available at entry and changes after each operation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BlockDebugAvailability {
+    pub entry: BTreeSet<PlaceBase>,
+    pub changes: Vec<DebugAvailabilityChange>,
+}
+
+/// Bindings made available or unavailable by one operation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DebugAvailabilityChange {
+    pub added: Vec<PlaceBase>,
+    pub removed: Vec<PlaceBase>,
+}
+
+impl DebugAvailabilityChange {
+    fn apply(&self, available: &mut BTreeSet<PlaceBase>) {
+        for base in &self.removed {
+            available.remove(base);
+        }
+        available.extend(&self.added);
+    }
+}
+
+/// Record one fixed-point alternative, intersecting it with the previous
+/// alternatives as their deltas are replayed in operation order.
+struct DebugRecorder {
+    previous: Option<BlockDebugAvailability>,
+    current: BTreeSet<PlaceBase>,
+    result: BlockDebugAvailability,
+}
+
+impl DebugRecorder {
+    fn new(previous: Option<BlockDebugAvailability>) -> Self {
+        Self {
+            previous,
+            current: BTreeSet::new(),
+            result: BlockDebugAvailability::default(),
+        }
+    }
+
+    fn record(&mut self, position: usize, flow: &Flow<'_>, state: &State) {
+        if let Some(previous) = &mut self.previous {
+            if position > 0 {
+                previous.changes[position - 1].apply(&mut previous.entry);
+            }
+        }
+        let candidates = self
+            .previous
+            .as_ref()
+            .map_or(&flow.debug_bindings, |previous| &previous.entry);
+        if position == 0 {
+            self.current.extend(
+                candidates
+                    .iter()
+                    .copied()
+                    .filter(|&base| flow.debug_contents(base, state)),
+            );
+            self.result.entry = self.current.clone();
+            return;
+        }
+        let mut change = DebugAvailabilityChange::default();
+        self.current.retain(|base| {
+            let retained = candidates.contains(base) && flow.debug_contents(*base, state);
+            if !retained {
+                change.removed.push(*base);
+            }
+            retained
+        });
+        for &base in candidates {
+            if !self.current.contains(&base) && flow.debug_contents(base, state) {
+                self.current.insert(base);
+                change.added.push(base);
+            }
+        }
+        self.result.changes.push(change);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,6 +287,8 @@ struct CloseReceiver {
 impl PlaceLifetimes {
     fn new() -> Self {
         Self {
+            debug: BTreeMap::new(),
+            suspension_owners: BTreeMap::new(),
             operations: BTreeMap::new(),
             contents: BTreeMap::new(),
             local_release_inputs: BTreeMap::new(),
@@ -214,6 +297,35 @@ impl PlaceLifetimes {
             reachable: BTreeSet::new(),
             generator_residency: BTreeMap::new(),
         }
+    }
+
+    /// Bindings initialized on every feasible alternative at a block position.
+    #[must_use]
+    pub fn debug_at(&self, block: BlockId, position: usize) -> Option<BTreeSet<PlaceBase>> {
+        let block = self.debug_block(block)?;
+        let changes = block.changes.get(..position)?;
+        let mut available = block.entry.clone();
+        for change in changes {
+            change.apply(&mut available);
+        }
+        Some(available)
+    }
+
+    /// Read availability in operation order without reconstructing snapshots.
+    #[must_use]
+    pub fn debug_block(&self, block: BlockId) -> Option<&BlockDebugAvailability> {
+        self.debug.get(&block)
+    }
+
+    /// Owners potentially present before the operation or terminator at this
+    /// position. The backend selects which of these sites actually suspend.
+    #[must_use]
+    pub fn suspension_owners(
+        &self,
+        block: BlockId,
+        position: usize,
+    ) -> Option<&BTreeSet<PlaceBase>> {
+        self.suspension_owners.get(&(block, position))
     }
 
     /// Whether some verified fault/park alternative reaches this block.
@@ -356,38 +468,42 @@ impl PlaceLifetimes {
 /// which is the same type physical MIR resolves its release glue from.
 fn fault_releases(
     function: &SemFunction,
-    release_may_fault: &dyn Fn(&hew_types::ResolvedTy) -> bool,
+    lifetimes: &PlaceLifetimes,
+    release_may_fault: &dyn Fn(&hew_types::ResolvedTy, ReleaseDisposition) -> bool,
 ) -> (BTreeSet<crate::OpId>, BTreeSet<crate::PlaceId>) {
     let types = function.value_types();
-    // One function releases the same few types many times over, and each
-    // answer walks the type's whole published shape.
-    let mut answers: std::collections::HashMap<hew_types::ResolvedTy, bool> =
-        std::collections::HashMap::new();
-    let mut may_fault = |ty: &hew_types::ResolvedTy| -> bool {
-        if let Some(answer) = answers.get(ty) {
-            return *answer;
-        }
-        let answer = release_may_fault(ty);
-        answers.insert(ty.clone(), answer);
-        answer
-    };
+    let places: BTreeSet<_> = function
+        .places
+        .iter()
+        .filter_map(|place| {
+            release_may_fault(
+                &place.ty,
+                lifetimes.release_disposition(PlaceBase::Place(place.id)),
+            )
+            .then_some(place.id)
+        })
+        .collect();
     let mut releases = BTreeSet::new();
     for block in &function.blocks {
         for op in block.operations() {
-            let ty = match &op.kind {
+            let may_fault = match &op.kind {
                 SemOpKind::EndLifetime { place } | SemOpKind::StoreAssign { place, .. } => {
-                    crate::projection::declaration(&function.places, *place).map(|place| &place.ty)
+                    places.contains(place)
                 }
-                SemOpKind::DestroyValue { value } => types.get(&value.value).copied(),
-                _ => None,
+                SemOpKind::DestroyValue { value } => types.get(&value.value).is_some_and(|ty| {
+                    release_may_fault(
+                        ty,
+                        lifetimes.release_disposition(PlaceBase::Value(value.value)),
+                    )
+                }),
+                _ => false,
             };
-            if ty.is_some_and(&mut may_fault) {
+            if may_fault {
                 releases.insert(op.id);
             }
         }
-        // A runtime mutation can release receiver-typed contents inside the
-        // call, so its normal edge can own a fault just like an ordinary release.
-        if let crate::SemTerminator::RtCall {
+        // A runtime mutation may release the contents it displaced.
+        if let SemTerminator::RtCall {
             id, family, args, ..
         } = &block.terminator
         {
@@ -396,16 +512,11 @@ fn fault_releases(
                 .then_some(args)
                 .and_then(|args| args.first())
                 .and_then(|arg| types.get(&arg.operand.value).copied());
-            if receiver.is_some_and(&mut may_fault) {
+            if receiver.is_some_and(|ty| release_may_fault(ty, ReleaseDisposition::Whole)) {
                 releases.insert(*id);
             }
         }
     }
-    let places = function
-        .places
-        .iter()
-        .filter_map(|place| may_fault(&place.ty).then_some(place.id))
-        .collect();
     (releases, places)
 }
 
@@ -427,8 +538,10 @@ pub(crate) fn verify(
     shapes: &[crate::SemAggregateShape],
     cleanup_suffixes: BTreeMap<BlockId, usize>,
     resources: &BTreeMap<hew_types::ResolvedTy, crate::ResourceRelease>,
-    release_may_fault: &dyn Fn(&hew_types::ResolvedTy) -> bool,
+    release_may_fault: &dyn Fn(&hew_types::ResolvedTy, ReleaseDisposition) -> bool,
 ) -> Analysis {
+    let mut lifetimes = PlaceLifetimes::new();
+    lifetimes.own_close = PlaceLifetimes::own_close_for(function, resources);
     let flow = Flow::new(
         function,
         actor,
@@ -436,10 +549,8 @@ pub(crate) fn verify(
         facts,
         shapes,
         cleanup_suffixes,
-        release_may_fault,
+        fault_releases(function, &lifetimes, release_may_fault),
     );
-    let mut lifetimes = PlaceLifetimes::new();
-    lifetimes.own_close = PlaceLifetimes::own_close_for(function, resources);
     let opaque_receiver = lifetimes
         .own_close
         .filter(|receiver| receiver.release == ReleaseDisposition::MustConsume)
@@ -452,7 +563,7 @@ pub(crate) fn verify(
     }
     let mut initial = State {
         values: Cells::new(flow.values.len(), DEAD),
-        scalar_values: Cells::new(flow.scalars.len(), 0),
+        scalar_values: Cells::new(flow.scalars.len(), DEAD),
         fault: DEAD,
         exit: ORDINARY,
         defers: crate::defer::Schedule::default(),
@@ -523,6 +634,7 @@ pub(crate) fn verify(
                 cleanup_exit,
                 &mut |_| {},
                 &mut lifetimes,
+                None,
             ) {
                 let alternatives = incoming.entry(target).or_default();
                 let incompatible = alternatives
@@ -573,15 +685,22 @@ pub(crate) fn verify(
         let cleanup_exit = alternatives
             .iter()
             .fold(0, |causes, state| causes | state.exit);
+        let mut availability = None;
         for state in alternatives {
+            let mut recorder = DebugRecorder::new(availability);
             flow.block(
                 block,
                 state,
                 cleanup_exit,
                 &mut |v| violations.push(v),
                 &mut lifetimes,
+                Some(&mut recorder),
             );
+            availability = Some(recorder.result);
         }
+        lifetimes
+            .debug
+            .extend(availability.map(|recorded| (block, recorded)));
     }
     Analysis {
         violations,
@@ -725,6 +844,7 @@ struct Flow<'a> {
     // Derived lookup index over the same canonical dependency graph.
     dependents: BTreeMap<PlaceBase, Vec<PlaceBase>>,
     local_indices: BTreeMap<crate::PlaceId, usize>,
+    debug_bindings: BTreeSet<PlaceBase>,
     /// The local each `local_indices` position names.
     local_places: Vec<crate::PlaceId>,
     local_release_places: BTreeSet<crate::PlaceId>,
@@ -767,9 +887,8 @@ impl<'a> Flow<'a> {
         facts: &crate::ownership::TypeFactTable,
         shapes: &[crate::SemAggregateShape],
         cleanup_suffixes: BTreeMap<BlockId, usize>,
-        release_may_fault: &dyn Fn(&hew_types::ResolvedTy) -> bool,
+        (fault_releases, fault_release_places): (BTreeSet<crate::OpId>, BTreeSet<crate::PlaceId>),
     ) -> Self {
-        let (fault_releases, fault_release_places) = fault_releases(function, release_may_fault);
         let mut values = BTreeSet::new();
         let mut scalars = BTreeSet::new();
         let has_yield = function.blocks.iter().any(|block| {
@@ -781,6 +900,14 @@ impl<'a> Flow<'a> {
                 }
             )
         });
+        let debug_bindings: BTreeSet<_> = function
+            .bindings
+            .iter()
+            .map(|binding| match binding.target {
+                crate::BindingTarget::Place(place) => PlaceBase::Place(place),
+                crate::BindingTarget::Value(value) => PlaceBase::Value(value),
+            })
+            .collect();
         let mut guaranteed = BTreeSet::new();
         let mut linear_values = BTreeSet::new();
         let mut record = |value, own, ty: &hew_types::ResolvedTy| {
@@ -792,9 +919,13 @@ impl<'a> Flow<'a> {
             }
             if own == OwnKind::Owned {
                 values.insert(value);
-            } else if own == OwnKind::Guaranteed {
+            }
+            if own == OwnKind::Guaranteed {
                 guaranteed.insert(value);
-            } else if has_yield {
+            }
+            if (has_yield && own == OwnKind::None)
+                || (own != OwnKind::Owned && debug_bindings.contains(&PlaceBase::Value(value)))
+            {
                 scalars.insert(value);
             }
         };
@@ -1038,6 +1169,7 @@ impl<'a> Flow<'a> {
             parents,
             dependents,
             local_indices,
+            debug_bindings,
             local_places,
             local_release_places,
             linear_places,
@@ -1372,6 +1504,100 @@ impl<'a> Flow<'a> {
         Some((edge.target, state))
     }
 
+    fn debug_contents(&self, base: PlaceBase, state: &State) -> bool {
+        let root_is_live = |root| match root {
+            OwnerRoot::Local(place) => state.locals[self.local_indices[&place]] == LIVE,
+            OwnerRoot::Session(_) => true,
+            OwnerRoot::Value(value) => self.debug_value(value, state),
+        };
+        match base {
+            PlaceBase::Value(value) => {
+                self.debug_value(value, state)
+                    && self
+                        .projections
+                        .leaves(OwnerRoot::Value(value))
+                        .is_none_or(|leaves| {
+                            leaves
+                                .iter()
+                                .all(|leaf| state.places[self.place_indices[leaf]] == LIVE)
+                        })
+            }
+            PlaceBase::Place(place) => {
+                self.projections
+                    .projection(place)
+                    .is_some_and(|projection| {
+                        root_is_live(projection.root)
+                            && projection
+                                .leaves
+                                .iter()
+                                .all(|leaf| state.places[self.place_indices[leaf]] == LIVE)
+                    })
+            }
+        }
+    }
+
+    fn debug_value(&self, value: ValueId, state: &State) -> bool {
+        if let Some(&index) = self.indices.get(&value) {
+            state.values[index] == LIVE
+        } else if let Some(&index) = self.scalar_indices.get(&value) {
+            state.scalar_values[index] == LIVE
+        } else {
+            self.guaranteed.contains(&value)
+        }
+    }
+
+    fn record_suspension_owners(
+        &self,
+        block: BlockId,
+        position: usize,
+        state: &State,
+        lifetimes: &mut PlaceLifetimes,
+    ) {
+        let block = self.blocks[&block];
+        let may_park = match block.ops.get(position).map(|op| &op.kind) {
+            Some(kind) => matches!(
+                kind,
+                SemOpKind::DestroyValue { .. }
+                    | SemOpKind::EndLifetime { .. }
+                    | SemOpKind::StoreAssign { .. }
+                    | SemOpKind::TaskScopeEnter { .. }
+            ),
+            None => matches!(
+                block.terminator,
+                SemTerminator::Call { .. }
+                    | SemTerminator::IndirectCall { .. }
+                    | SemTerminator::DynCall { .. }
+                    | SemTerminator::ValueCall { .. }
+                    | SemTerminator::ActorCall { .. }
+                    | SemTerminator::RtCall { .. }
+                    | SemTerminator::ExternCall { .. }
+                    | SemTerminator::WireCodec { .. }
+                    | SemTerminator::Safepoint { .. }
+                    | SemTerminator::Suspend { .. }
+                    | SemTerminator::RecoverFault { .. }
+                    | SemTerminator::Materialize { .. }
+            ),
+        };
+        if may_park {
+            let owners = lifetimes
+                .suspension_owners
+                .entry((block.id, position))
+                .or_default();
+            owners.extend(
+                state
+                    .values
+                    .positions(LIVE)
+                    .map(|index| PlaceBase::Value(self.values[index])),
+            );
+            owners.extend(
+                state
+                    .places
+                    .positions(LIVE)
+                    .map(|index| PlaceBase::Place(self.places[index].0)),
+            );
+        }
+    }
+
     #[allow(
         clippy::too_many_lines,
         reason = "keep ownership and fault transitions in one exhaustive terminator match"
@@ -1383,6 +1609,7 @@ impl<'a> Flow<'a> {
         cleanup_exit: u8,
         emit: &mut impl FnMut(Violation),
         lifetimes: &mut PlaceLifetimes,
+        mut debug: Option<&mut DebugRecorder>,
     ) -> Vec<(BlockId, State)> {
         let block = self.blocks[&id];
         if state.defers.invalid_join {
@@ -1397,7 +1624,19 @@ impl<'a> Flow<'a> {
                 Self::defer_error(id, "defer body entered without its region boundary", emit);
             }
         }
-        self.operations(id, &block.ops, &mut state, cleanup_exit, emit, lifetimes);
+        self.operations(
+            id,
+            &block.ops,
+            &mut state,
+            cleanup_exit,
+            emit,
+            lifetimes,
+            debug.as_deref_mut(),
+        );
+        if let Some(debug) = debug {
+            debug.record(block.ops.len(), self, &state);
+            self.record_suspension_owners(id, block.ops.len(), &state, lifetimes);
+        }
         let failure_inputs = match &block.terminator {
             SemTerminator::RtCall { family, .. }
                 if family.semantic_contract().is_some_and(
@@ -1421,7 +1660,9 @@ impl<'a> Flow<'a> {
                 state
                     .scalar_values
                     .positions(LIVE)
-                    .map(|index| PlaceBase::Value(self.scalars[index])),
+                    .map(|index| self.scalars[index])
+                    .filter(|value| !self.guaranteed.contains(value))
+                    .map(PlaceBase::Value),
             );
             for index in state.values.positions(LIVE) {
                 let value = self.values[index];
@@ -1449,6 +1690,7 @@ impl<'a> Flow<'a> {
                     cleanup_exit,
                     emit,
                     lifetimes,
+                    None,
                 );
                 successors.extend(self.edge(id, normal, acquired, emit));
                 // The failure block raises HeapExceeded before cleanup. No
@@ -1878,6 +2120,7 @@ impl<'a> Flow<'a> {
 
     #[expect(
         clippy::too_many_lines,
+        clippy::too_many_arguments,
         reason = "apply cleanup, loan and value transitions for one ordered operation stream"
     )]
     fn operations(
@@ -1888,8 +2131,13 @@ impl<'a> Flow<'a> {
         cleanup_exit: u8,
         emit: &mut impl FnMut(Violation),
         lifetimes: &mut PlaceLifetimes,
+        mut debug: Option<&mut DebugRecorder>,
     ) {
         for (index, op) in operations.iter().enumerate() {
+            if let Some(debug) = debug.as_deref_mut() {
+                debug.record(index, self, state);
+                self.record_suspension_owners(id, index, state, lifetimes);
+            }
             if matches!(op.kind, SemOpKind::FinishLinearReceiver) {
                 state.receiver_return = self.terminal_receiver.is_some();
             }
@@ -2757,14 +3005,14 @@ mod tests {
             &[],
             super::cleanup_suffixes(function),
             &std::collections::BTreeMap::new(),
-            &|_| false,
+            &|_, _| false,
         )
         .violations
     }
     use crate::{
         BlockArg, BlockId, BoundaryDecision, BoundaryOperand, CallResult, CallUnwind, CallableId,
-        Edge, FunctionSourceOrigin, OpId, Operand, OwnKind, Provenance, SemBlock, SemFunction,
-        SemOp, SemOpKind, SemTerminator, StringLiteralId, ValueDef, ValueId,
+        Edge, FunctionSourceOrigin, OpId, Operand, OwnKind, Provenance, ReleaseDisposition,
+        SemBlock, SemFunction, SemOp, SemOpKind, SemTerminator, StringLiteralId, ValueDef, ValueId,
     };
     use hew_hir::ItemId;
     use hew_types::{DefId, ResolvedTy};
@@ -2857,6 +3105,171 @@ mod tests {
         SemTerminator::Return { value: None }
     }
 
+    fn integer(id: u32) -> SemOp {
+        op(
+            id,
+            SemOpKind::ConstInteger(i128::from(id)),
+            vec![ValueDef {
+                id: ValueId(id),
+                ty: ResolvedTy::I64,
+                own: OwnKind::None,
+            }],
+        )
+    }
+
+    fn debug_lifetimes(
+        mut body: SemFunction,
+        targets: &[super::PlaceBase],
+    ) -> super::PlaceLifetimes {
+        body.bindings = targets
+            .iter()
+            .enumerate()
+            .map(|(index, target)| crate::Binding {
+                id: crate::BindingId(u32::try_from(index).unwrap()),
+                name: format!("binding{index}"),
+                span: 0..0,
+                mutable: false,
+                target: match *target {
+                    super::PlaceBase::Value(value) => crate::BindingTarget::Value(value),
+                    super::PlaceBase::Place(place) => crate::BindingTarget::Place(place),
+                },
+            })
+            .collect();
+        let mut facts = hew_types::TypeFactService::new(
+            hew_types::TypeFactContext::default(),
+            std::collections::BTreeMap::new(),
+        );
+        facts.require(&ResolvedTy::String).unwrap();
+        let plan =
+            crate::place_plan(&hew_types::DefTable::new(), &body, &[], facts.rows()).unwrap();
+        let analysis = super::verify(
+            &body,
+            None,
+            &plan,
+            facts.rows(),
+            &[],
+            super::cleanup_suffixes(&body),
+            &std::collections::BTreeMap::new(),
+            &|_, _| false,
+        );
+        assert!(analysis.violations.is_empty(), "{:?}", analysis.violations);
+        analysis.lifetimes
+    }
+
+    #[test]
+    fn debug_availability_replays_branches_loops_moves_and_rebinding() {
+        use super::PlaceBase::{Place, Value};
+        let place = crate::PlaceId(0);
+        let store = |id, value| {
+            op(
+                id,
+                SemOpKind::StoreInit {
+                    place,
+                    value: operand(value),
+                },
+                vec![],
+            )
+        };
+        let take = |id, value| op(id, SemOpKind::LoadTake { place }, vec![owned(value)]);
+        let branch = |then_block, else_block| SemTerminator::Branch {
+            condition: operand(99),
+            then_target: edge(then_block, &[]),
+            else_target: edge(else_block, &[]),
+        };
+        let mut body = function(vec![
+            block(
+                0,
+                vec![
+                    op(10, SemOpKind::AllocPlace { place }, vec![]),
+                    store(11, 0),
+                    integer(100),
+                ],
+                branch(1, 2),
+            ),
+            block(
+                1,
+                vec![take(12, 1), store(13, 1), integer(101)],
+                SemTerminator::Goto(edge(3, &[])),
+            ),
+            block(2, vec![], SemTerminator::Goto(edge(3, &[]))),
+            block(3, vec![], branch(4, 5)),
+            block(
+                4,
+                vec![take(14, 2), store(15, 2)],
+                SemTerminator::Goto(edge(3, &[])),
+            ),
+            block(5, vec![local_end()], done()),
+        ]);
+        body.places.push(crate::PlaceDecl {
+            id: place,
+            ty: ResolvedTy::String,
+            origin: crate::PlaceOrigin::Local,
+        });
+        let (owner, local, moved, loop_moved, scalar, branch_scalar) = (
+            Value(ValueId(0)),
+            Place(place),
+            Value(ValueId(1)),
+            Value(ValueId(2)),
+            Value(ValueId(100)),
+            Value(ValueId(101)),
+        );
+        let lifetimes = debug_lifetimes(
+            body,
+            &[owner, local, moved, loop_moved, scalar, branch_scalar],
+        );
+        let expected: &[&[&[super::PlaceBase]]] = &[
+            &[&[owner], &[owner], &[local], &[local, scalar]],
+            &[
+                &[local, scalar],
+                &[moved, scalar],
+                &[local, scalar],
+                &[local, scalar, branch_scalar],
+            ],
+            &[&[local, scalar]],
+            &[&[local, scalar]],
+            &[&[local, scalar], &[loop_moved, scalar], &[local, scalar]],
+            &[&[local, scalar], &[scalar]],
+        ];
+        for (index, points) in expected.iter().enumerate() {
+            let block = BlockId(u32::try_from(index).unwrap());
+            for (position, bindings) in points.iter().enumerate() {
+                assert_eq!(
+                    lifetimes.debug_at(block, position),
+                    Some(bindings.iter().copied().collect()),
+                    "{block:?} before operation {position}"
+                );
+            }
+            assert_eq!(lifetimes.debug_at(block, points.len()), None);
+        }
+        assert_eq!(lifetimes.debug_at(BlockId(99), 0), None);
+    }
+
+    #[test]
+    fn straight_line_debug_availability_stores_one_entry_per_binding() {
+        for count in [1024, 2048] {
+            let mut body = function(vec![block(0, (0..count).map(integer).collect(), done())]);
+            body.params.clear();
+            let bindings: Vec<_> = (0..count)
+                .map(|id| super::PlaceBase::Value(ValueId(id)))
+                .collect();
+            let lifetimes = debug_lifetimes(body, &bindings);
+            let debug = lifetimes.debug_block(BlockId(0)).unwrap();
+            assert!(debug.entry.is_empty());
+            assert_eq!(debug.changes.len(), bindings.len());
+            let entries = debug.entry.len()
+                + debug
+                    .changes
+                    .iter()
+                    .map(|change| change.added.len() + change.removed.len())
+                    .sum::<usize>();
+            assert_eq!(entries, bindings.len());
+            assert_eq!(
+                lifetimes.debug_at(BlockId(0), bindings.len()),
+                Some(bindings.into_iter().collect())
+            );
+        }
+    }
+
     fn begin_borrow(id: u32, owner: u32, loan: u32) -> SemOp {
         op(
             id,
@@ -2881,12 +3294,12 @@ mod tests {
     }
 
     fn cleanup_analysis(blocks: Vec<SemBlock>) -> super::Analysis {
-        cleanup_analysis_with_release(blocks, &|_| false)
+        cleanup_analysis_with_release(blocks, &|_, _| false)
     }
 
     fn cleanup_analysis_with_release(
         blocks: Vec<SemBlock>,
-        release_may_fault: &dyn Fn(&ResolvedTy) -> bool,
+        release_may_fault: &dyn Fn(&ResolvedTy, ReleaseDisposition) -> bool,
     ) -> super::Analysis {
         let mut f = function(blocks);
         let mut facts = hew_types::TypeFactService::new(
@@ -2943,9 +3356,9 @@ mod tests {
     #[test]
     fn a_release_that_can_fault_cannot_resume_a_normal_return() {
         let blocks = || vec![block(0, vec![local_end()], done())];
-        let clean = cleanup_analysis_with_release(blocks(), &|_| false);
+        let clean = cleanup_analysis_with_release(blocks(), &|_, _| false);
         assert!(clean.violations.is_empty(), "{:?}", clean.violations);
-        let fallible = cleanup_analysis_with_release(blocks(), &|_| true);
+        let fallible = cleanup_analysis_with_release(blocks(), &|_, _| true);
         assert!(
             fallible
                 .violations
@@ -2978,11 +3391,11 @@ mod tests {
                 block(1, vec![], done()),
             ]
         };
-        let clean = cleanup_analysis_with_release(blocks(), &|_| false);
+        let clean = cleanup_analysis_with_release(blocks(), &|_, _| false);
         assert!(clean.violations.is_empty(), "{:?}", clean.violations);
         // Only the displaced argument's type can fault here, so the violation
         // is the call's own and not the local release beside it.
-        let fallible = cleanup_analysis_with_release(blocks(), &|ty| *ty == ResolvedTy::Bool);
+        let fallible = cleanup_analysis_with_release(blocks(), &|ty, _| *ty == ResolvedTy::Bool);
         assert!(
             fallible
                 .violations

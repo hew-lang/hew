@@ -1,12 +1,11 @@
-//! Independently verify deferred-region storage and optional fault carriers.
+//! Verify physical defer boundaries and fault park carriers.
 
-use super::storage_uses::{operation_storage, terminator_storage};
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     apply_edge, storage, BlockId, CallableId, DeferId, DeferScopeId, FaultParkId, FaultState,
-    FlowState, InitState, OwnKind, PhysicalBlock, PhysicalEdge, PhysicalError, PhysicalFunction,
-    PhysicalModule, PhysicalOp, PhysicalTerminator, StorageId, StorageOrigin, TrapKind,
+    FlowState, PhysicalBlock, PhysicalEdge, PhysicalError, PhysicalFunction, PhysicalModule,
+    PhysicalOp, PhysicalTerminator, TrapKind,
 };
 
 pub(super) const ORDINARY: u8 = 1;
@@ -17,7 +16,6 @@ pub(super) const CANCEL: u8 = 4;
 pub(super) struct Pending {
     defer: DeferId,
     scope: DeferScopeId,
-    dependencies: Vec<StorageId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,12 +72,7 @@ impl State {
         *self != before
     }
 
-    pub fn register(
-        &mut self,
-        defer: DeferId,
-        scope: DeferScopeId,
-        dependencies: &[StorageId],
-    ) -> Result<(), PhysicalError> {
+    pub fn register(&mut self, defer: DeferId, scope: DeferScopeId) -> Result<(), PhysicalError> {
         if self.pending.iter().any(|p| p.defer == defer)
             || self
                 .active
@@ -90,19 +83,13 @@ impl State {
                 "physical defer registration is reused or not in a nested scope",
             ));
         }
-        self.pending.push(Pending {
-            defer,
-            scope,
-            dependencies: dependencies.to_vec(),
-        });
+        self.pending.push(Pending { defer, scope });
         Ok(())
     }
 }
 
 pub(crate) struct Region {
     blocks: BTreeSet<BlockId>,
-    locals: BTreeSet<StorageId>,
-    values: BTreeSet<StorageId>,
 }
 
 pub(super) type Plan = BTreeMap<BlockId, Region>;
@@ -437,27 +424,20 @@ pub(super) fn verify_regions(
             continue;
         };
         // A source action has a registration; a compiler-made body has none.
-        let dependencies = match defer {
-            Some(defer) => {
-                let (scope, dependencies) = registrations.get(defer).ok_or_else(|| {
-                    PhysicalError::new("physical defer entry has no registration")
-                })?;
-                if parks.insert(*scope, *park).is_some_and(|old| old != *park) {
-                    return Err(PhysicalError::new(
-                        "physical cleanup scope does not reuse its fault park",
-                    ));
-                }
-                entered.insert(*defer);
-                Some(dependencies)
+        if let Some(defer) = defer {
+            let (scope, _) = registrations
+                .get(defer)
+                .ok_or_else(|| PhysicalError::new("physical defer entry has no registration"))?;
+            if parks.insert(*scope, *park).is_some_and(|old| old != *park) {
+                return Err(PhysicalError::new(
+                    "physical cleanup scope does not reuse its fault park",
+                ));
             }
-            None => None,
-        };
+            entered.insert(*defer);
+        }
         let mut region = Region {
             blocks: BTreeSet::new(),
-            locals: BTreeSet::new(),
-            values: BTreeSet::new(),
         };
-        let mut used = BTreeSet::new();
         let mut pending = vec![body.target];
         let mut finish = false;
         let mut diverged = false;
@@ -468,11 +448,6 @@ pub(super) fn verify_regions(
             let block = blocks
                 .get(&id)
                 .ok_or_else(|| PhysicalError::new("physical defer body has an unknown block"))?;
-            region.values.extend(&block.arguments);
-            for op in &block.ops {
-                operation_storage(op, &mut used, &mut region.values, &mut region.locals);
-            }
-            terminator_storage(&block.terminator, &mut used);
             if let PhysicalTerminator::Call { unwind, .. } = &block.terminator {
                 if !unwind
                     .as_ref()
@@ -482,40 +457,6 @@ pub(super) fn verify_regions(
                         "physical defer call failure bypasses bounded cleanup",
                     ));
                 }
-            }
-            match &block.terminator {
-                PhysicalTerminator::Materialize { operations, .. } => {
-                    for operation in operations {
-                        operation_storage(
-                            operation,
-                            &mut used,
-                            &mut region.values,
-                            &mut region.locals,
-                        );
-                    }
-                }
-                PhysicalTerminator::CheckedBinary { result, .. }
-                | PhysicalTerminator::NativeIo { result, .. }
-                | PhysicalTerminator::SemaphoreAcquire { result, .. }
-                | PhysicalTerminator::ServiceAcquire { result, .. }
-                | PhysicalTerminator::StreamNext { result, .. }
-                | PhysicalTerminator::WireCodec { result, .. }
-                | PhysicalTerminator::ValueCall { result, .. } => {
-                    region.values.insert(*result);
-                }
-                PhysicalTerminator::Call { result, .. }
-                | PhysicalTerminator::Offload { result, .. }
-                | PhysicalTerminator::IndirectCall { result, .. }
-                | PhysicalTerminator::DynCall { result, .. }
-                | PhysicalTerminator::RuntimeCall { result, .. } => {
-                    region.values.extend(result);
-                }
-                PhysicalTerminator::SwitchVariant { arms, .. } => {
-                    for arm in arms {
-                        region.values.extend(&arm.fields);
-                    }
-                }
-                _ => {}
             }
             match &block.terminator {
                 PhysicalTerminator::FinishDefer {
@@ -550,21 +491,6 @@ pub(super) fn verify_regions(
         if !finish && !diverged {
             return Err(PhysicalError::new("physical defer body has no finish"));
         }
-        let is_place = |id| storage(function, id).is_ok_and(|s| s.origin.is_place());
-        let local = |id: StorageId| {
-            let root = function.place_storage.get(&id).map_or(id, |p| p.root);
-            region.locals.contains(&root) || (region.values.contains(&root) && !is_place(root))
-        };
-        used.retain(|id| is_place(*id) && !local(*id));
-        // SIR's exact dependencies remain reserved after impossible fault
-        // alternatives are erased. Physical verification must still cover
-        // every remaining free place; it must not weaken that reservation.
-        if dependencies.is_some_and(|dependencies| !used.is_subset(dependencies)) {
-            return Err(PhysicalError::new(
-                "physical defer dependencies omit free storage places",
-            ));
-        }
-        region.values.retain(|id| !is_place(*id));
         plan.insert(entry.id, region);
     }
     if entered.len() != registrations.len() {
@@ -752,43 +678,6 @@ pub(super) fn verify_entry_phase(
     Ok(())
 }
 
-pub(super) fn require_unreserved(
-    function: &PhysicalFunction,
-    state: &FlowState,
-    source: StorageId,
-) -> Result<(), PhysicalError> {
-    for pending in &state.defers.pending {
-        for dependency in &pending.dependencies {
-            let owned = storage(function, *dependency).is_ok_and(|s| {
-                matches!(s.origin,
-                StorageOrigin::Capture { environment: owner, .. }
-                | StorageOrigin::ActorState { state: owner, .. } if owner == source)
-            });
-            let overlaps = source == *dependency
-                || owned
-                || match (
-                    function.place_storage.get(&source),
-                    function.place_storage.get(dependency),
-                ) {
-                    (Some(a), Some(b)) => {
-                        a.root == b.root
-                            && a.leaves.iter().any(|leaf| {
-                                b.leaves.iter().any(|other| leaf.storage == other.storage)
-                            })
-                    }
-                    (None, Some(b)) => source == b.root,
-                    _ => false,
-                };
-            if overlaps {
-                return Err(PhysicalError::new(
-                    "physical consume or end invalidates a pending defer dependency",
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
 #[allow(
     clippy::too_many_lines,
     reason = "keep optional fault and defer phase transitions together"
@@ -796,7 +685,6 @@ pub(super) fn require_unreserved(
 pub(super) fn successors(
     function: &PhysicalFunction,
     borrows: &super::BorrowDependents,
-    plan: &Plan,
     terminator: &PhysicalTerminator,
     mut state: FlowState,
     block: BlockId,
@@ -824,14 +712,6 @@ pub(super) fn successors(
                         return Err(PhysicalError::new(
                             "physical defer entry skips the top action",
                         ));
-                    }
-                    for dependency in &pending.dependencies {
-                        super::verify_ops::require_defer_owner(
-                            function,
-                            &state,
-                            *dependency,
-                            block,
-                        )?;
                     }
                     let scope = pending.scope;
                     state.defers.pending.pop();
@@ -862,20 +742,6 @@ pub(super) fn successors(
             {
                 return Err(PhysicalError::new(
                     "physical defer finish mismatches its park or leaves nested actions",
-                ));
-            }
-            let region = &plan[&active.entry];
-            if region
-                .locals
-                .iter()
-                .any(|id| state.active[id.0 as usize] != InitState::Uninitialized)
-                || region.values.iter().any(|id| {
-                    function.storage[id.0 as usize].own != OwnKind::None
-                        && state.slots[id.0 as usize] != InitState::Uninitialized
-                })
-            {
-                return Err(PhysicalError::new(
-                    "physical defer finish leaves body-local storage, owners or loans live",
                 ));
             }
             state.fault = match (active.fault, state.fault) {

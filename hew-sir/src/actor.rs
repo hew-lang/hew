@@ -149,6 +149,7 @@ pub struct SemCoalesceKey {
     pub message: u32,
     /// Index into [`SemActorHandler::params`].
     pub param: u32,
+    pub equality: hew_types::actor_protocol::CoalesceEq,
 }
 
 /// The checked coalescing contract for one actor.

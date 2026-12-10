@@ -174,7 +174,10 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                             self.module,
                             &format!("{name}_release"),
                             |values, frame, environment| {
-                                for (index, field) in glue.fields.iter().enumerate().rev() {
+                                for index in
+                                    hew_mir::physical::release_field_indices(glue.fields.len())
+                                {
+                                    let field = &glue.fields[index];
                                     let index = index as u32;
                                     let live = environment_mask_bit(
                                         self.ctx,
@@ -277,7 +280,8 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             value: function,
             fault_sink: Some(record),
         };
-        for (index, field) in glue.fields.iter().enumerate().rev() {
+        for index in hew_mir::physical::release_field_indices(glue.fields.len()) {
+            let field = &glue.fields[index];
             let index = u32::try_from(index)
                 .map_err(|_| CodegenError::FailClosed("capture field index exceeds u32".into()))?;
             let live = environment_mask_bit(self.ctx, &builder, environment, index)?;

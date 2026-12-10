@@ -567,6 +567,56 @@ pub struct SemGenericTemplate {
     pub signature: SemSignature,
 }
 
+impl SemGenericTemplate {
+    pub(crate) fn instantiate_signature<E>(
+        &self,
+        key: &SirInstanceKey,
+        mut ownership: impl FnMut(&ResolvedTy) -> Result<OwnKind, E>,
+    ) -> Result<SemSignature, E> {
+        Ok(SemSignature {
+            failure_domain: self.signature.failure_domain,
+            params: self
+                .signature
+                .params
+                .iter()
+                .map(|parameter| {
+                    let ty = hew_types::substitute_type_params(
+                        &parameter.ty,
+                        &self.type_params,
+                        &key.type_args,
+                    );
+                    let own = ownership(&ty)?;
+                    Ok(crate::SemAbiParam {
+                        ty,
+                        passing: if own == crate::OwnKind::Owned {
+                            if parameter.passing == SemParamPassing::Consume {
+                                SemParamPassing::Consume
+                            } else {
+                                SemParamPassing::Borrow
+                            }
+                        } else {
+                            SemParamPassing::ReadOnly
+                        },
+                        caller_visible_projection: parameter.caller_visible_projection,
+                    })
+                })
+                .collect::<Result<Vec<_>, E>>()?,
+            return_ty: hew_types::substitute_type_params(
+                &self.signature.return_ty,
+                &self.type_params,
+                &key.type_args,
+            ),
+        })
+    }
+
+    /// `id` is the module-local identity interned for the full instance key.
+    /// The template name is retained for debugging. The reserved suffix
+    /// distinguishes all specializations independently of their type spelling.
+    pub(crate) fn instance_symbol(&self, id: CallableId) -> String {
+        format!("{}$instance${}", self.symbol, id.0)
+    }
+}
+
 /// One checker-resolved, ABI-neutral SIR callable.
 ///
 /// This table is the sole SIR authority for a direct call's stable semantic
@@ -1003,6 +1053,8 @@ pub struct SemModule {
     pub supervisors: Vec<crate::SemSupervisor>,
     /// Exact resource release recipes; ownership remains in SSA and places.
     pub resources: BTreeMap<ResolvedTy, crate::ResourceRelease>,
+    /// Release effects keyed by exact semantic value type.
+    pub release_effects: BTreeMap<ResolvedTy, crate::TypeReleaseEffects>,
     /// Concrete environments in canonical module-local identity order.
     pub closures: Vec<SemClosure>,
     pub callable_specializations: Vec<Vec<ResolvedTy>>,

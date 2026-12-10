@@ -77,6 +77,157 @@ function stdout(trace) {
   return trace.final_state.stdout.join("");
 }
 
+test("v1: a suspending envelope release surfaces the child's panic", async () => {
+  const trace = await run(
+    pkg({
+      strings: ["child close panicked"],
+      aggregates: [
+        { id: 0, name: "Child", fields: [] },
+        { id: 1, name: "Envelope", fields: ["child"] },
+      ],
+      resources: [{ kind: "record", shape: 0, close: 1 }],
+      runtime_families: [{ id: 0, family: "ActorRequestRelease" }],
+      suspend_kinds: ["Sleep"],
+      functions: [
+        fn(0, "main", [
+          block(
+            0,
+            [
+              { op: "aggregate.make", dst: 0, shape: 0, fields: [], span: null },
+              {
+                op: "aggregate.make",
+                dst: 1,
+                shape: 1,
+                fields: [0],
+                span: null,
+              },
+            ],
+            {
+              op: "runtime.call",
+              family: 0,
+              args: [{ value: 1, decision: "move" }],
+              result: null,
+              result_shape: null,
+              normal: { to: 1, args: [] },
+              unwind: null,
+              span: null,
+            },
+          ),
+          block(1, [], RETURN_UNIT),
+        ]),
+        fn(
+          1,
+          "Child.close",
+          [
+            block(
+              0,
+              [
+                {
+                  op: "const.int",
+                  dst: 1,
+                  value: "1000000",
+                  ty: "i64",
+                  span: null,
+                },
+              ],
+              {
+                op: "suspend",
+                kind: "Sleep",
+                inputs: [{ value: 1, decision: "copy" }],
+                result: null,
+                resumes: [{ to: 1, args: [] }],
+                cancel: { to: 2, args: [] },
+                unwind: null,
+                span: null,
+              },
+            ),
+            block(
+              1,
+              [{ op: "const.str", dst: 2, str: 0, span: null }],
+              {
+                op: "panic",
+                message: { value: 2, decision: "move" },
+                cleanup: { to: 2, args: [] },
+                span: null,
+              },
+            ),
+            block(2, [], { op: "resume_unwind", span: null }),
+          ],
+          { params: [{ value: 0, own: "owned" }] },
+        ),
+      ],
+    }),
+  );
+  const failures = trace.final_state.runtime_failures;
+  assert.equal(trace.result, "panic", JSON.stringify(failures));
+  assert.equal(failures.length, 1);
+  assert.equal(failures[0].hew_fault.kind, "UserPanic");
+  assert.equal(failures[0].message, "child close panicked");
+});
+
+test("v1: legacy binary equality compares actor handle identities", async () => {
+  const spawn = (value, to) => ({
+    op: "actor.call",
+    operation: { op: "spawn", actor: 0 },
+    args: [],
+    result: { value, own: "none" },
+    result_shape: null,
+    error_shape: null,
+    normal: { to, args: [] },
+    unwind: null,
+    span: null,
+  });
+  const comparisons = [
+    ["Equal", 0],
+    ["Equal", 1],
+    ["NotEqual", 0],
+    ["NotEqual", 1],
+  ];
+  const trace = await run(
+    pkg({
+      actors: [
+        {
+          id: 0,
+          name: "Worker",
+          state_fields: [],
+          handlers: [],
+          stop: [],
+          overflow: "block",
+        },
+      ],
+      runtime_families: [
+        { id: 0, family: "Print", detail: { kind: "Bool", newline: true } },
+      ],
+      functions: [
+        fn(0, "main", [
+          block(0, [], spawn(0, 1)),
+          block(1, [], spawn(1, 2)),
+          ...comparisons.map(([binary_op, rhs], index) =>
+            block(
+              index + 2,
+              [
+                {
+                  op: "binary",
+                  binary_op,
+                  lhs: 0,
+                  rhs,
+                  dst: index + 2,
+                  ty: "Worker",
+                  span: null,
+                },
+              ],
+              printTerm(index + 2, index + 3),
+            ),
+          ),
+          block(6, [], RETURN_UNIT),
+        ]),
+      ],
+    }),
+  );
+  assert.equal(trace.result, "ok", JSON.stringify(trace.final_state));
+  assert.equal(stdout(trace), "true\nfalse\nfalse\ntrue\n");
+});
+
 test("v1: a package prints its string literal and exits 0", async () => {
   const trace = await run(
     pkg({

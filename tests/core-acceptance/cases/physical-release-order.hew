@@ -1,0 +1,79 @@
+#[resource]
+type Ticket {
+    name: string;
+}
+
+impl Ticket {
+    fn close(consume self) {
+        println(f"close {self.name}");
+    }
+}
+
+type Row {
+    left: Ticket;
+    right: Ticket;
+}
+
+enum Pair {
+    Both(Ticket, Ticket);
+    Empty;
+}
+
+#[resource]
+type Child {
+    name: string;
+    wait: bool;
+    fail: bool;
+}
+
+impl Child {
+    fn close(consume self) {
+        if self.wait {
+            println(f"wait {self.name}");
+            sleep(1ms);
+        }
+        println(f"close {self.name}");
+        if self.fail {
+            panic(f"fault {self.name}");
+        }
+    }
+}
+
+type FaultRow {
+    left: Child;
+    middle: Child;
+    right: Child;
+}
+
+enum FaultVariant {
+    Empty;
+    Nested(FaultRow, (Child, Child, Child), [Child; 3], Child);
+}
+
+fn child(name: string, wait: bool, fail: bool) -> Child {
+    Child { name: name, wait: wait, fail: fail }
+}
+
+fn plain() {
+    let _row = Row { left: Ticket { name: "r0" }, right: Ticket { name: "r1" } };
+    let _tuple = (Ticket { name: "t0" }, Ticket { name: "t1" });
+    let _enum = Pair.Both(Ticket { name: "e0" }, Ticket { name: "e1" });
+}
+
+fn main() {
+    plain();
+    let _nested = (
+        child("tail", false, false),
+        FaultVariant.Nested(
+            FaultRow {
+                left: child("row0", false, false),
+                middle: child("row1", true, true),
+                right: child("row2", false, false),
+            },
+            (child("tuple0", false, false), child("tuple1", true, true), child("tuple2", false, false)),
+            [child("array0", false, false), child("array1", true, true), child("array2", false, false)],
+            child("variant", true, true),
+        ),
+    );
+    println("drain");
+}

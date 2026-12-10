@@ -1106,7 +1106,7 @@ pub struct MachineListArgs {
 
 #[derive(Debug, Args)]
 pub struct FmtArgs {
-    /// Hew source files or directories to format in-place (use --root for directory migration).
+    /// Hew source files or directories to format in place.
     #[arg(value_name = "PATH")]
     pub files: Vec<PathBuf>,
     /// Read source from stdin and write formatted output to stdout (cannot be used with PATHS).
@@ -1115,16 +1115,6 @@ pub struct FmtArgs {
     /// Check formatting without writing (paths or stdin; exit 1 if unformatted).
     #[arg(long)]
     pub check: bool,
-    /// Rewrite legacy path and variant syntax before formatting.
-    #[arg(long, conflicts_with = "stdin")]
-    pub migrate: bool,
-    /// Recursively migrate every Hew source below this directory.
-    #[arg(long, value_name = "DIR", conflicts_with_all = ["stdin", "files"])]
-    pub root: Option<PathBuf>,
-    /// Leave this file, or every source below this directory, out of the
-    /// migration (repeatable).
-    #[arg(long, value_name = "PATH", requires = "migrate")]
-    pub exclude: Vec<PathBuf>,
 }
 
 // ---------------------------------------------------------------------------

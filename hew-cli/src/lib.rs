@@ -45,9 +45,6 @@ mod inspection;
 mod link;
 mod live;
 mod machine;
-mod migrate_checks;
-mod migrate_fails;
-mod migrate_variants;
 mod native_link;
 mod node;
 mod package;
@@ -2471,31 +2468,18 @@ fn cmd_fmt(a: &args::FmtArgs) {
         return;
     }
 
-    if a.root.is_some() && !a.migrate {
-        eprintln!("Error: --root requires --migrate");
-        std::process::exit(2);
-    }
-
-    if a.files.is_empty() && !a.migrate {
+    if a.files.is_empty() {
         eprintln!("Usage: hew fmt [--check] (--stdin | <path>...)");
         std::process::exit(1);
     }
 
-    let files = match resolve_format_files(a) {
+    let files = match format_input_files(&a.files) {
         Ok(files) => files,
         Err(error) => {
             eprintln!("Error: {error}");
             std::process::exit(1);
         }
     };
-
-    if a.migrate {
-        match migrate_files(&files, &a.exclude, a.check) {
-            Ok(false) => {}
-            Ok(true) | Err(()) => std::process::exit(1),
-        }
-        return;
-    }
 
     let mut had_errors = false;
     let mut needs_formatting = false;
@@ -2646,26 +2630,6 @@ fn format_files_parallel(files: &[PathBuf]) -> Vec<FormatFileOutcome<'_>> {
         .collect()
 }
 
-fn resolve_format_files(a: &args::FmtArgs) -> Result<Vec<PathBuf>, String> {
-    if a.migrate && a.files.is_empty() {
-        let root = a.root.clone().unwrap_or_else(|| PathBuf::from("."));
-        migration_files(&root)
-    } else if a.migrate {
-        for input in &a.files {
-            if input.is_dir() {
-                return Err(format!(
-                    "directory migration input `{}` requires `--root`; run `hew fmt --migrate --root {}`",
-                    input.display(),
-                    input.display()
-                ));
-            }
-        }
-        Ok(a.files.clone())
-    } else {
-        format_input_files(&a.files)
-    }
-}
-
 /// Expand explicit formatter inputs into a stable source list.
 ///
 /// A directory is a project input: every regular `.hew` file below it is
@@ -2758,339 +2722,6 @@ fn collect_format_directory(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), 
     Ok(())
 }
 
-fn migration_files(root: &Path) -> Result<Vec<PathBuf>, String> {
-    if !root.is_dir() {
-        return Err(format!(
-            "migration root `{}` is not a directory",
-            root.display()
-        ));
-    }
-
-    // A file reached through a symbolic link as well as directly migrates
-    // once, under the path that is not a link.
-    let mut by_identity = std::collections::BTreeMap::<PathBuf, PathBuf>::new();
-    let mut pending = vec![root.to_path_buf()];
-    let mut linked = Vec::new();
-    let mut visited = std::collections::BTreeSet::new();
-    while let Some(dir) = pending.pop().or_else(|| linked.pop()) {
-        let identity = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
-        if !visited.insert(identity) {
-            continue;
-        }
-        let entries = std::fs::read_dir(&dir)
-            .map_err(|error| format!("cannot read `{}`: {error}", dir.display()))?;
-        for entry in entries {
-            let entry = entry.map_err(|error| format!("cannot read directory entry: {error}"))?;
-            let path = entry.path();
-            if path.is_dir() {
-                if !skip_format_directory(&path) {
-                    if entry.file_type().is_ok_and(|kind| kind.is_symlink()) {
-                        linked.push(path);
-                    } else {
-                        pending.push(path);
-                    }
-                }
-            } else if path.extension().is_some_and(|extension| extension == "hew") {
-                let identity = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-                let direct = std::path::absolute(&path).is_ok_and(|path| path == identity);
-                match by_identity.entry(identity) {
-                    std::collections::btree_map::Entry::Vacant(slot) => {
-                        slot.insert(path);
-                    }
-                    std::collections::btree_map::Entry::Occupied(mut slot) => {
-                        if direct {
-                            slot.insert(path);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let mut files: Vec<_> = by_identity.into_values().collect();
-    files.sort();
-    if files.is_empty() {
-        return Err(format!(
-            "migration root `{}` contains no .hew files",
-            root.display()
-        ));
-    }
-    Ok(files)
-}
-
-/// Rewrite each file's retired syntax to its current spelling.
-///
-/// Files at or below an `exclude` path are left out. A file that does not
-/// parse is skipped, and one whose rewrite the checker refuses is left as it
-/// is; both are named while the others migrate, and the run then fails.
-/// Every selected file is migrated in memory first; a file that changed on
-/// disk while it was being migrated leaves every file unwritten. `check`
-/// previews the same report without writing. Each file is replaced
-/// atomically; an I/O failure stops the run and names what was and was not
-/// written. A second run changes nothing.
-#[expect(
-    clippy::too_many_lines,
-    reason = "keeps per-file migration checks, diagnostics and write decisions together"
-)]
-fn migrate_files(files: &[PathBuf], exclude: &[PathBuf], check: bool) -> Result<bool, ()> {
-    let excluded_roots = exclude
-        .iter()
-        .map(|path| {
-            std::fs::canonicalize(path).map_err(|error| {
-                eprintln!(
-                    "Error: cannot resolve exclusion {}: {error}",
-                    path.display()
-                );
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut excluded = 0usize;
-    let mut skipped = 0usize;
-    let mut planned = Vec::new();
-    for file in files {
-        let canonical = std::fs::canonicalize(file).unwrap_or_else(|_| file.clone());
-        if excluded_roots
-            .iter()
-            .any(|root| canonical.starts_with(root))
-        {
-            excluded += 1;
-            continue;
-        }
-        let original = std::fs::read(file).map_err(|error| {
-            eprintln!("Error: cannot read {}: {error}", file.display());
-        })?;
-        let Ok(source) = std::str::from_utf8(&original) else {
-            skipped += 1;
-            eprintln!(
-                "Error: migration skipped {}: not UTF-8 text",
-                file.display()
-            );
-            continue;
-        };
-        if hew_pkg::generate::is_generated(source) {
-            continue;
-        }
-        match hew_parser::fmt::migrate_syntax(source) {
-            Ok(migrated) => planned.push((file, original, migrated)),
-            Err(error) => {
-                // A file the migrator cannot read is left as it is; the
-                // others migrate without it.
-                skipped += 1;
-                for site in error.refusals {
-                    let (line, column) =
-                        crate::diagnostic::offset_to_line_col(source, site.span.start);
-                    eprintln!(
-                        "Error: migration skipped {}:{line}:{column}: {}",
-                        file.display(),
-                        site.reason
-                    );
-                }
-            }
-        }
-    }
-    let refused_files = migrate_by_the_checker(&mut planned);
-    let refused = refused_files.len();
-    let (changed, unchanged): (Vec<_>, Vec<_>) = planned
-        .into_iter()
-        .filter(|(file, _, _)| !refused_files.contains(*file))
-        .partition(|(_, original, migrated)| migrated.as_bytes() != original.as_slice());
-    let unchanged = unchanged.len();
-    let summary = |verb: &str| {
-        let skipped = if skipped == 0 {
-            String::new()
-        } else {
-            format!(", {skipped} skipped")
-        };
-        let refused = if refused == 0 {
-            String::new()
-        } else {
-            format!(", {refused} refused")
-        };
-        eprintln!(
-            "migration: {} {verb}, {unchanged} unchanged, {excluded} excluded{skipped}{refused}",
-            changed.len()
-        );
-    };
-    if check {
-        for (file, _, _) in &changed {
-            eprintln!("{}: needs migration", file.display());
-        }
-        summary("to migrate");
-        return if skipped == 0 && refused == 0 {
-            Ok(!changed.is_empty())
-        } else {
-            Err(())
-        };
-    }
-    apply_migrations(&changed)?;
-    summary("migrated");
-    if skipped > 0 {
-        eprintln!("the skipped files do not parse; fix them and run the migration again");
-    }
-    if refused > 0 {
-        eprintln!(
-            "the refused files are left as they are; convert them by hand or fix the \
-             reported sites and run the migration again"
-        );
-    }
-    if skipped > 0 || refused > 0 {
-        return Err(());
-    }
-    Ok(false)
-}
-
-/// The checker-driven passes over every file's syntax-migrated text: bare
-/// variants respell by the type their context expects, then failing
-/// callables move to their failure edge. Returns the files either pass
-/// refused, which keep their text on disk.
-fn migrate_by_the_checker(
-    planned: &mut [(&PathBuf, Vec<u8>, String)],
-) -> std::collections::BTreeSet<PathBuf> {
-    let mut texts: Vec<(PathBuf, String)> = planned
-        .iter()
-        .map(|(file, _, migrated)| ((*file).clone(), migrated.clone()))
-        .collect();
-    let sources: Vec<(&Path, &[u8])> = planned
-        .iter()
-        .map(|(file, original, _)| (file.as_path(), original.as_slice()))
-        .collect();
-    let mut refused = std::collections::BTreeSet::new();
-    for refusal in migrate_variants::respell_bare_variants(&mut texts) {
-        eprintln!(
-            "Error: migration refused {}: {}",
-            refusal_site(
-                &sources,
-                &texts,
-                &refusal.file,
-                refusal.line,
-                refusal.column
-            ),
-            refusal.reason
-        );
-        refused.insert(refusal.file);
-    }
-    // A callable that fails through `?` or `return error` declares its
-    // failure edge; which exits move with it is the checker's call too.
-    let unconverted = texts.clone();
-    let (refusals, notes) = migrate_fails::convert_failure_edges(&mut texts);
-    for (refusal, prefix) in refusals
-        .iter()
-        .map(|refusal| (refusal, "Error: migration refused"))
-        .chain(notes.iter().map(|note| (note, "note:")))
-    {
-        eprintln!(
-            "{prefix} {}: {}",
-            refusal_site(
-                &sources,
-                &unconverted,
-                &refusal.file,
-                refusal.line,
-                refusal.column
-            ),
-            refusal.message
-        );
-    }
-    refused.extend(refusals.into_iter().map(|refusal| refusal.file));
-    for ((_, _, migrated), (_, respelled)) in planned.iter_mut().zip(texts) {
-        *migrated = respelled;
-    }
-    refused
-}
-
-/// Where a position in a file's migrated text sits in the file itself. The
-/// migrated text holds the file's tokens, reformatted and with retired
-/// spellings respelled, so the two token streams are walked together.
-fn refusal_site(
-    sources: &[(&Path, &[u8])],
-    texts: &[(PathBuf, String)],
-    file: &Path,
-    line: usize,
-    column: usize,
-) -> String {
-    let canonical = |path: &Path| std::fs::canonicalize(path).ok();
-    let wanted_file = canonical(file);
-    let Some(index) = sources.iter().position(|(path, _)| {
-        *path == file || (wanted_file.is_some() && canonical(path) == wanted_file)
-    }) else {
-        return format!("{}:{line}:{column}", file.display());
-    };
-    let (shown, original) = sources[index];
-    let position = std::str::from_utf8(original).ok().and_then(|original| {
-        let (_, migrated) = texts.get(index)?;
-        let offset = line_col_to_offset(migrated, line, column);
-        let offset = original_offset(original, migrated, offset)?;
-        Some(crate::diagnostic::offset_to_line_col(original, offset))
-    });
-    match position {
-        Some((line, column)) => format!("{}:{line}:{column}", shown.display()),
-        None => format!(
-            "{}:{line}:{column} (in the formatted text)",
-            shown.display()
-        ),
-    }
-}
-
-/// The byte offset of a one-based line and column in `text`.
-fn line_col_to_offset(text: &str, line: usize, column: usize) -> usize {
-    let start = if line <= 1 {
-        0
-    } else {
-        text.match_indices('\n')
-            .nth(line - 2)
-            .map_or(text.len(), |(offset, _)| offset + 1)
-    };
-    let line_text = text[start..].split('\n').next().unwrap_or_default();
-    let within = line_text
-        .char_indices()
-        .nth(column.saturating_sub(1))
-        .map_or(line_text.len(), |(offset, _)| offset);
-    start + within
-}
-
-/// The offset in `original` of the token `offset` in `migrated` came from.
-/// The token streams agree apart from the syntax migration's respellings; a
-/// short look-ahead resynchronizes them past each one.
-fn original_offset(original: &str, migrated: &str, offset: usize) -> Option<usize> {
-    const LOOK_AHEAD: usize = 12;
-    let tokens = |text: &str| -> Vec<std::ops::Range<usize>> {
-        hew_lexer::Lexer::new(text)
-            .map(|(_, span)| span.start..span.end)
-            .collect()
-    };
-    let (from, to) = (tokens(original), tokens(migrated));
-    let same = |i: usize, j: usize| match (from.get(i), to.get(j)) {
-        (Some(a), Some(b)) => original[a.clone()] == migrated[b.clone()],
-        _ => false,
-    };
-    let (mut i, mut j) = (0, 0);
-    while let Some(token) = to.get(j) {
-        if same(i, j) {
-            if offset < token.end {
-                let within = offset.saturating_sub(token.start);
-                return Some(from[i].start + within.min(from[i].len()));
-            }
-            i += 1;
-            j += 1;
-            continue;
-        }
-        let (skip_from, skip_to) = (0..=LOOK_AHEAD * 2)
-            .flat_map(|total| (0..=total).map(move |a| (a, total - a)))
-            .find(|&(a, b)| a <= LOOK_AHEAD && b <= LOOK_AHEAD && same(i + a, j + b))?;
-        if to[j..j + skip_to].iter().any(|token| offset < token.end) {
-            return from.get(i).map(|token| token.start);
-        }
-        i += skip_from;
-        j += skip_to;
-    }
-    Some(original.len())
-}
-
-/// Apply a migration plan: nothing is written unless every planned file still
-/// holds the bytes the plan was built from.
-fn apply_migrations(changed: &[(&PathBuf, Vec<u8>, String)]) -> Result<(), ()> {
-    refuse_stale_inputs(changed)?;
-    write_source_changes(changed, "Migrated")
-}
-
 /// The apply phase rereads every planned file; any file whose bytes differ
 /// from the ones the plan was built from stops the whole run before a write.
 fn stale_source_inputs(changed: &[(&PathBuf, Vec<u8>, String)]) -> Vec<String> {
@@ -3101,23 +2732,11 @@ fn stale_source_inputs(changed: &[(&PathBuf, Vec<u8>, String)]) -> Vec<String> {
         .collect::<Vec<_>>()
 }
 
-fn refuse_stale_inputs(changed: &[(&PathBuf, Vec<u8>, String)]) -> Result<(), ()> {
-    let stale = stale_source_inputs(changed);
-    if stale.is_empty() {
-        return Ok(());
-    }
-    for file in &stale {
-        eprintln!("Error: {file} changed while it was being migrated");
-    }
-    eprintln!("no files were written; run the migration again");
-    Err(())
-}
-
 /// Write each changed file in order. An I/O failure stops at that file and
 /// names the files already updated and those still to do.
 fn write_source_changes(changed: &[(&PathBuf, Vec<u8>, String)], action: &str) -> Result<(), ()> {
-    for (index, (file, _, migrated)) in changed.iter().enumerate() {
-        if let Err(error) = replace_file(file, migrated) {
+    for (index, (file, _, updated)) in changed.iter().enumerate() {
+        if let Err(error) = replace_file(file, updated) {
             eprintln!("Error: cannot write {}: {error}", file.display());
             let names = |files: &[(&PathBuf, Vec<u8>, String)]| {
                 files
@@ -3150,7 +2769,7 @@ fn list_or_none(files: &[String]) -> String {
 
 /// Replace `path` with `contents` through a temporary file beside the file it
 /// names, so a failed write never leaves a truncated source. The file keeps
-/// its permissions, and a symbolic link keeps pointing at the migrated file.
+/// its permissions, and a symbolic link keeps pointing at the rewritten file.
 fn replace_file(path: &Path, contents: &str) -> std::io::Result<()> {
     let target = std::fs::canonicalize(path)?;
     let directory = target.parent().unwrap_or_else(|| Path::new("."));
@@ -3365,39 +2984,6 @@ mod embedded_stdlib_tests {
             &root.join("std/prelude.hew").display().to_string(),
             "std/builtins.hew"
         ));
-    }
-}
-
-#[cfg(test)]
-mod migration_apply_tests {
-    use super::apply_migrations;
-    use std::path::PathBuf;
-
-    #[test]
-    fn an_input_changed_after_planning_leaves_every_file_unwritten() {
-        let dir = tempfile::tempdir().unwrap();
-        let first = dir.path().join("first.hew");
-        let second = dir.path().join("second.hew");
-        std::fs::write(&first, "before one").unwrap();
-        std::fs::write(&second, "before two").unwrap();
-        let plan: Vec<(&PathBuf, Vec<u8>, String)> = vec![
-            (&first, b"before one".to_vec(), "after one".to_string()),
-            (&second, b"before two".to_vec(), "after two".to_string()),
-        ];
-
-        std::fs::write(&second, "edited since the preview").unwrap();
-        assert!(apply_migrations(&plan).is_err());
-        assert_eq!(std::fs::read_to_string(&first).unwrap(), "before one");
-        assert_eq!(
-            std::fs::read_to_string(&second).unwrap(),
-            "edited since the preview"
-        );
-
-        // Negative control: with the inputs as planned, both files are written.
-        std::fs::write(&second, "before two").unwrap();
-        assert!(apply_migrations(&plan).is_ok());
-        assert_eq!(std::fs::read_to_string(&first).unwrap(), "after one");
-        assert_eq!(std::fs::read_to_string(&second).unwrap(), "after two");
     }
 }
 

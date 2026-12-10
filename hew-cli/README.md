@@ -75,9 +75,6 @@ formatted, including files below those directories. When a file is rewritten,
 `hew fmt` prints `Formatted <file>` on stderr; already-formatted files produce
 no output.
 
-Directory migration remains a separate transactional mode; use
-`hew fmt --migrate --root <directory>` for that workflow.
-
 Use `--stdin` for editor integrations or shell pipelines. It reads from stdin,
 writes the formatted result to stdout, and cannot be combined with file
 arguments.

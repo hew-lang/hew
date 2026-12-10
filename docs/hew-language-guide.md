@@ -1865,7 +1865,7 @@ fn main() {
 }
 ```
 
-Use `var` for fields a handler mutates (give a default), `let` for fields set once at spawn. A spawn is written like a record literal: its keys go in braces, by name and in any order, with the same shorthand (`spawn Bank { balance }`). Every field without a default that `init` does not assign is a required key, and so is every `init` parameter. An actor with no keys to supply is spawned by name alone: `spawn Logger`. Parentheses are for positional arguments, so `spawn Bank(balance: 100)` is refused with a fix-it, and `hew fmt --migrate` rewrites it.
+Use `var` for fields a handler mutates (give a default), `let` for fields set once at spawn. A spawn is written like a record literal: its keys go in braces, by name and in any order, with the same shorthand (`spawn Bank { balance }`). Every field without a default that `init` does not assign is a required key, and so is every `init` parameter. An actor with no keys to supply is spawned by name alone: `spawn Logger`. Parentheses are for positional arguments, so `spawn Bank(balance: 100)` is refused with a fix-it.
 
 ### Fields initialized by init
 

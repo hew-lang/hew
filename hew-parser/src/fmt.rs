@@ -212,123 +212,6 @@ pub fn format_checked(source: &str, program: &Program) -> Result<String, fidelit
     Ok(formatted)
 }
 
-/// A source location the legacy-syntax migrator deliberately declined to edit.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MigrationRefusal {
-    pub span: Range<usize>,
-    pub reason: String,
-}
-
-/// Failure returned when the migrator cannot prove a requested source edit.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MigrationError {
-    pub refusals: Vec<MigrationRefusal>,
-}
-
-impl std::fmt::Display for MigrationError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "legacy syntax migration refused {} site(s)",
-            self.refusals.len()
-        )
-    }
-}
-
-impl std::error::Error for MigrationError {}
-
-/// Rewrite retired spellings to their current form.
-///
-/// Every rewrite is syntactic: the parser recovers retired punctuation and
-/// `::` path separators with a fix-it, and the formatter prints the current
-/// spelling of each construct. Any other parse error refuses the file, and the
-/// result must parse cleanly back to the same program.
-///
-/// # Errors
-///
-/// Returns every unrelated parse error, or an error if the rewrite would
-/// change the parsed program.
-pub fn migrate_syntax(source: &str) -> Result<String, MigrationError> {
-    use crate::parser::{ParseDiagnosticKind, Severity};
-
-    let parsed = crate::parse(source);
-    let refusals = parsed
-        .errors
-        .iter()
-        .filter(|error| {
-            error.severity == Severity::Error
-                && !matches!(
-                    error.kind,
-                    ParseDiagnosticKind::MemberTerminator
-                        | ParseDiagnosticKind::SeparatorAfterBody
-                        | ParseDiagnosticKind::ListSeparator
-                        | ParseDiagnosticKind::ActorFieldBinding
-                        | ParseDiagnosticKind::LegacyPathSeparator
-                        | ParseDiagnosticKind::LegacyTurbofish
-                        | ParseDiagnosticKind::UnitFailsArrow
-                        | ParseDiagnosticKind::LegacySerialSpelling
-                        | ParseDiagnosticKind::LegacyRaceBraces
-                        | ParseDiagnosticKind::LegacySpawnArgs
-                        | ParseDiagnosticKind::LegacyChildArgs
-                        | ParseDiagnosticKind::LegacyEventHead
-                        | ParseDiagnosticKind::EmptyKeyBraces
-                )
-        })
-        .map(|error| MigrationRefusal {
-            span: error.span.clone(),
-            reason: error.message.clone(),
-        })
-        .collect::<Vec<_>>();
-    if !refusals.is_empty() {
-        return Err(MigrationError { refusals });
-    }
-    let formatted = rewrite_path_separators(&format_source(source, &parsed.program));
-    let checked = crate::parse(&formatted);
-    // Refusals name a place in the source being migrated: the item whose
-    // rewrite went wrong, not an offset into text that was never written.
-    let changed_item =
-        || crate::ast_eq::first_item_difference(&parsed.program, &checked.program).unwrap_or(0..0);
-    let refusals = checked
-        .errors
-        .iter()
-        .filter(|error| error.severity == Severity::Error)
-        .map(|error| MigrationRefusal {
-            span: changed_item(),
-            reason: format!("the migrated item does not parse: {}", error.message),
-        })
-        .collect::<Vec<_>>();
-    if !refusals.is_empty() {
-        return Err(MigrationError { refusals });
-    }
-    if !crate::ast_eq::program_eq_ignoring_spans(&parsed.program, &checked.program) {
-        return Err(MigrationError {
-            refusals: vec![MigrationRefusal {
-                span: changed_item(),
-                reason: "migration would change the meaning of this item".to_string(),
-            }],
-        });
-    }
-    Ok(formatted)
-}
-
-/// Replace each `::` path separator with `.` and drop the `::` of a
-/// Rust-style `::<...>` application. Edits are anchored to lexer tokens, so
-/// comments and string literals never change.
-fn rewrite_path_separators(source: &str) -> String {
-    let tokens = hew_lexer::lex(source);
-    let mut migrated = source.to_string();
-    for (index, (token, span)) in tokens.iter().enumerate().rev() {
-        if !matches!(token, hew_lexer::Token::DoubleColon) {
-            continue;
-        }
-        let is_turbofish = tokens
-            .get(index + 1)
-            .is_some_and(|(next, _)| matches!(next, hew_lexer::Token::Less));
-        migrated.replace_range(span.start..span.end, if is_turbofish { "" } else { "." });
-    }
-    migrated
-}
-
 struct Formatter<'a> {
     output: String,
     show_contexts: bool,
@@ -1344,7 +1227,6 @@ impl<'a> Formatter<'a> {
             return false;
         };
         let mut tokens = hew_lexer::Lexer::new(rest).peekable();
-        let mut legacy_serial = false;
         loop {
             match tokens.peek() {
                 // A doc comment prints in place with the other comments.
@@ -1370,10 +1252,6 @@ impl<'a> Formatter<'a> {
                     }
                     self.flush_comments_before(start);
                     let text = self.attribute_text(&(start..end));
-                    let Some(text) = Self::migrate_serial_attribute(text, &mut legacy_serial)
-                    else {
-                        continue;
-                    };
                     self.write_indent();
                     self.write(&text);
                     self.newline();
@@ -1386,31 +1264,6 @@ impl<'a> Formatter<'a> {
                 None => return true,
             }
         }
-    }
-
-    /// Rewrite a retired `#[json(..)]`/`#[yaml(..)]` naming attribute: the
-    /// first becomes `#[serial(case = "..")]`, as the parser reads it, and
-    /// any later one is dropped. Every other attribute prints unchanged.
-    fn migrate_serial_attribute(text: String, seen: &mut bool) -> Option<String> {
-        let tokens = hew_lexer::lex(&text);
-        let is_legacy = matches!(
-            tokens.get(1),
-            Some((hew_lexer::Token::Identifier("json" | "yaml"), _))
-        );
-        if !is_legacy {
-            return Some(text);
-        }
-        if std::mem::replace(seen, true) {
-            return None;
-        }
-        let case = tokens.iter().find_map(|(token, _)| match token {
-            hew_lexer::Token::Identifier(word) => NamingCase::parse_legacy(word),
-            hew_lexer::Token::StringLit(word) => {
-                NamingCase::parse_legacy(crate::parser::unquote_str(word))
-            }
-            _ => None,
-        })?;
-        Some(format!("#[serial(case = \"{}\")]", case.as_str()))
     }
 
     /// The attribute at `span` with canonical spacing and its source
@@ -6298,46 +6151,18 @@ mod tests {
     use super::*;
     use crate::parse;
 
-    #[test]
-    fn migrates_legacy_paths_and_turbofish_outside_comments_and_strings() {
-        let source = concat!(
-            "import a::b::{C};\n",
-            "fn main() {\n",
-            "    f::<T>();\n",
-            "    HashMap::<string, i64>::new();\n",
-            "    Vec::new::<i64>();\n",
-            "    // keep a::b and f::<T>() in comments\n",
-            "    println(\"a::b and f::<T>()\");\n",
-            "}\n"
-        );
-        let migrated = migrate_syntax(source).unwrap();
-
-        assert_eq!(
-            migrated,
-            concat!(
-                "import a.b.{C};\n",
-                "\n",
-                "fn main() {\n",
-                "    f<T>();\n",
-                "    HashMap<string, i64>.new();\n",
-                "    Vec.new<i64>();\n",
-                "    // keep a::b and f::<T>() in comments\n",
-                "    println(\"a::b and f::<T>()\");\n",
-                "}\n"
-            )
-        );
-        assert_eq!(migrate_syntax(&migrated).unwrap(), migrated);
-    }
-
     /// A final `match` or `if` followed by `;` is a discarded statement,
     /// not the block's value; formatting keeps the `;` that says so.
     #[test]
     fn a_final_block_statement_keeps_its_discarding_semicolon() {
+        // The trailing `;` draws an "unnecessary semicolon" warning, so this
+        // formats past warnings rather than through `roundtrip_source`.
+        let format = |source: &str| format_source(source, &parse(source).program);
         let source =
             "fn main() { let p = 1; match p { 1 => println(\"a\"), _ => println(\"b\"), }; }\n";
-        let migrated = migrate_syntax(source).unwrap();
+        let formatted = format(source);
         assert_eq!(
-            migrated,
+            formatted,
             concat!(
                 "fn main() {\n",
                 "    let p = 1;\n",
@@ -6348,9 +6173,9 @@ mod tests {
                 "}\n"
             )
         );
-        assert_eq!(migrate_syntax(&migrated).unwrap(), migrated);
+        assert_eq!(format(&formatted), formatted);
         let tail_if = "fn pick(c: bool) {\n    if c {\n        println(1)\n    } else {\n        println(2)\n    };\n}\n";
-        assert_eq!(migrate_syntax(tail_if).unwrap(), tail_if);
+        assert_eq!(format(tail_if), tail_if);
     }
 
     fn roundtrip(src: &str) -> String {
@@ -6697,17 +6522,14 @@ trait Fluent {
     }
 
     #[test]
-    fn short_fails_form_round_trips_and_migrate_rewrites_the_arrow() {
+    fn short_fails_form_round_trips() {
         let short =
             "fn load(path: string) fails LoadError {\n    return error LoadError.Missing;\n}\n";
         assert_eq!(roundtrip_source(short), short);
 
-        let long = "fn load(path: string) -> () fails LoadError {\n    return error LoadError.Missing;\n}\n";
-        assert_eq!(migrate_syntax(long).unwrap(), short);
-
         // A success type other than unit keeps its arrow.
         let valued = "fn load(path: string) -> string fails LoadError {\n    path\n}\n";
-        assert_eq!(migrate_syntax(valued).unwrap(), valued);
+        assert_eq!(roundtrip_source(valued), valued);
     }
 
     #[test]

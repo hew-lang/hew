@@ -1998,7 +1998,7 @@ impl NamingCase {
     }
 
     /// Parse a retired `#[json(..)]`/`#[yaml(..)]` argument, short aliases
-    /// included, for `hew fmt --migrate`.
+    /// included, so the refused attribute still names a case.
     #[must_use]
     pub fn parse_legacy(s: &str) -> Option<Self> {
         Self::parse(s).or(match s {

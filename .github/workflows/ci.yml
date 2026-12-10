@@ -556,9 +556,9 @@ jobs:
       - name: Run C extern and host client integrations
         if: ${{ !cancelled() && steps.native_bundle.outcome == 'success' && matrix.shard == 2 }}
         run: make -k -o hew-native test-extern-bytes test-host-client-c
-      - name: Run migration and MQTT integrations
+      - name: Run MQTT integration
         if: ${{ !cancelled() && steps.native_bundle.outcome == 'success' && matrix.shard == 3 }}
-        run: make -k -o hew-native test-migrate-corpus mqtt-broker-e2e
+        run: make -k -o hew-native mqtt-broker-e2e
 
   doc-examples:
     name: Documentation examples

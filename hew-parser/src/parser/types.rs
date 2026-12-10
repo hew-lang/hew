@@ -566,7 +566,7 @@ impl Parser<'_> {
                     self.error_at_with_kind_and_hint(
                         "E_FAILS_UNIT_ARROW: a function that only fails omits `-> ()`".to_string(),
                         arrow_start..end,
-                        "write `fails E`; `hew fmt --migrate` rewrites it",
+                        "write `fails E` without `-> ()`",
                         ParseDiagnosticKind::UnitFailsArrow,
                     );
                 }

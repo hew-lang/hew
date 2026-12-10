@@ -496,7 +496,7 @@ name, never by position:
   (`E_EMPTY_KEY_BRACES`), and so is `..base` (`E_SPAWN_BASE`): an actor has no
   value to spread from.
 - The retired parenthesised list `spawn Pair(a: 1, b: 2)` is refused with
-  `E_SPAWN_PAREN_ARGS` and a fix-it; `hew fmt --migrate` rewrites it.
+  `E_SPAWN_PAREN_ARGS` and a fix-it.
 - Where a block follows an expression, spawn braces follow the record-literal
   rule of the shorthand section: write `(spawn Gen { n })` there.
 
@@ -1031,10 +1031,6 @@ its `Result` is a mismatch, never wrapped.
 Both forms nest without ambiguity: in `-> Result<i64, E1> fails E2` the
 success value is the `Result<i64, E1>`, so a tail `.Ok(x)` is that inner
 value and `return error e` fails with `E2`.
-
-`hew fmt --migrate` converts a `-> Result<T, E>` callable that uses `?` or
-`return error` to `-> T fails E`, rewriting `.Ok(v)` exits to `v` and `.Err(e)`
-exits to `return error e`, and leaves a value return as written.
 
 **Failure-edge conversions (normative).** An error crosses an edge, by `?` or
 `return error`, in this order; the first rule that applies is taken and none
@@ -5691,8 +5687,7 @@ companion types:
 
 `emit` appends output data in evaluation order; it never feeds an input event
 back in or performs the represented work. A unit output is emitted by its name
-alone, `emit Ready;`; `emit Ready {}` is refused (`E_EMPTY_KEY_BRACES`) and
-`hew fmt --migrate` rewrites it. Without an `emits` header,
+alone, `emit Ready;`; `emit Ready {}` is refused (`E_EMPTY_KEY_BRACES`). Without an `emits` header,
 `NameOutput` is an empty enum and the report's vector is empty. There is no
 dummy output variant and no hidden queue.
 

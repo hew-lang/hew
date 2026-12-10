@@ -20,7 +20,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         function: &'a PhysicalFunction,
         callable: &PhysicalCallable,
         value: FunctionValue<'ctx>,
-        placed: bool,
+        start_in_resume: bool,
     ) -> CodegenResult<Self> {
         let ctx = module.ctx;
         let target_data = module.target_data;
@@ -259,7 +259,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 builder.set_current_debug_location(emitter.location(ctx, function_debug, offset));
             }
         }
-        if let Some(frame) = frame.as_ref().filter(|_| placed) {
+        if let Some(frame) = frame.as_ref().filter(|_| start_in_resume) {
             frame.start_in_resume_body(ctx, &module.llvm, &builder)?;
         }
         builder

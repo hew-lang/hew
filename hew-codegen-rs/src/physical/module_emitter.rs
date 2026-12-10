@@ -828,13 +828,11 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             .iter()
             .map(|function| function.callable)
             .collect();
-        let mut placed = std::collections::BTreeSet::new();
         for function in &self.module.functions {
             if self.ramps.contains_key(&function.callable) && self.module.coverage.is_empty() {
                 let mut plan = function.loop_plan(self.module);
                 if place_frames {
                     plan.calls.retain(|_, callee| bodies.contains(callee));
-                    placed.extend(plan.calls.values().copied());
                 } else {
                     plan.calls.clear();
                 }
@@ -857,12 +855,16 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 ))
             })?;
             let plan = plans.remove(&function.callable).unwrap_or_default();
+            // A ramp that ran the body up to its first suspension would hold
+            // a third copy of it beside the resume and destroy clones. Every
+            // authored body instead suspends at entry and its ramp resumes it
+            // once, so the body is emitted only in its resume part.
             FunctionEmitter::new(
                 self,
                 function,
                 callable,
                 value,
-                placed.contains(&function.callable),
+                callable.is_resumable && self.module.coverage.is_empty(),
             )?
             .emit(&plan)?;
             if callable.is_resumable {

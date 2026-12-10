@@ -147,7 +147,8 @@ impl Checker {
             self.select_method(receiver_ty, method),
             crate::check::dispatch_table::MethodSelection::Unique(
                 crate::check::dispatch_table::MethodOwner::Inherent,
-                _
+                _,
+                _,
             )
         ) {
             if let Some(ret_ty) = self.try_resolve_source_method(receiver_ty, method, args, span) {

@@ -31,10 +31,10 @@ use crate::{BuiltinType, ResolvedTy};
 pub use file_resources::{FileReadHandleKind, FileReadOp};
 
 mod declared;
+pub(crate) use declared::actor_ingress_runtime_contract;
 pub use declared::{
-    declared_direct_runtime_method, declared_runtime_method, DeclaredDirectRuntimeMethod,
-    DeclaredRuntimeMethod, DeclaredRuntimeTarget, DECLARED_DIRECT_RUNTIME_METHODS,
-    DECLARED_RUNTIME_EXPORTS_TOML,
+    declared_direct_runtime_method, DeclaredDirectRuntimeMethod, DeclaredRuntimeMethod,
+    DeclaredRuntimeTarget, DECLARED_DIRECT_RUNTIME_METHODS, DECLARED_RUNTIME_EXPORTS_TOML,
 };
 
 // Value/argument/result kinds and the ownership-verdict vocabulary shared by

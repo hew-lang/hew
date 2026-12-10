@@ -1,0 +1,10 @@
+[[case]]
+id = "partial-eq-string-first"
+intent = "Both disjoint partial Eq implementations run when the string receiver pattern is declared first."
+source = "cases/partial-eq-string-first.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "true\ntrue\ntrue\n"
+exit = 0

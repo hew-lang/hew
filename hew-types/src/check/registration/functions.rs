@@ -546,6 +546,7 @@ impl Checker {
                                     id.where_clause.as_ref(),
                                     &mut Vec::new(),
                                 );
+                                let row_bounds = default_bounds.clone();
                                 if let Some(signature) = &registered {
                                     default_bounds.extend(&signature.bounds);
                                 }
@@ -616,22 +617,36 @@ impl Checker {
                                 let receiver = ResolvedTy::from_ty(&target)
                                     .ok()
                                     .and_then(|ty| ty.impl_receiver_instance());
-                                let default_body =
-                                    if let (Some(receiver), Some((declaring_trait, _))) = (
-                                        receiver,
-                                        self.trait_method_ids_of(trait_id, m.name.name.as_str()),
-                                    ) {
-                                        Some(self.defs.mint_default_impl_body(
-                                            declaring_trait,
-                                            &receiver,
-                                            m.name.name,
-                                        ))
-                                    } else {
-                                        None
-                                    };
-                                if let Some(declaration) = default_body {
-                                    self.impl_method_binders
-                                        .insert(declaration, default_binders.clone());
+                                let default_body = if let (
+                                    Some(implementation),
+                                    Some(receiver),
+                                    Some((_, slot)),
+                                ) = (
+                                    self.source_impl_declaration(span),
+                                    receiver,
+                                    self.trait_method_ids_of(trait_id, m.name.name.as_str()),
+                                ) {
+                                    Some(self.defs.mint_default_impl_body(
+                                        implementation,
+                                        slot,
+                                        &receiver,
+                                        &trait_ref.args,
+                                    ))
+                                } else {
+                                    None
+                                };
+                                if let (Some(declaration), Some((_, slot))) = (
+                                    default_body,
+                                    self.trait_method_ids_of(trait_id, m.name.name.as_str()),
+                                ) {
+                                    self.record_trait_method_body(
+                                        &target,
+                                        trait_ref,
+                                        default_binders.impl_params.clone(),
+                                        row_bounds,
+                                        crate::type_facts::ImplMethodSlot::Declared(slot),
+                                        declaration,
+                                    );
                                 }
                                 let mut sig = FnSig {
                                     impl_method: default_body.map(|declaration| {
@@ -1414,27 +1429,26 @@ impl Checker {
             if let Some(owner) = self.impl_method_owner(trait_bound) {
                 self.record_from_impl(owner, bound, &receiver, &impl_parameters, declaration_id);
             }
-            if let (Some(slot), Ok(receiver)) = (
-                implemented_trait.and_then(|trait_id| {
-                    self.impl_method_slot(trait_id, method.name.name.as_str())
-                }),
-                ResolvedTy::from_ty(&receiver),
-            ) {
-                self.trait_impl_method_declaration_ids.insert(
-                    crate::type_facts::ImplMethodKey::new(
-                        &receiver,
-                        slot,
-                        impl_type_params.is_some_and(|params| !params.is_empty()),
-                    ),
-                    declaration_id,
-                );
-            }
         }
         // Push impl-level bounds onto the resolver's stack so the method
         // signature can reference `T.Bar` where `T` is an impl type param
         // (e.g. `impl<I: Iterator> Foo for X { fn next() -> I.Item }`).
         let impl_bounds =
             self.collect_type_param_bounds(impl_type_params, impl_where_clause, &mut Vec::new());
+        if let Some(implemented) = implemented_trait_ref.as_ref() {
+            if let Some(slot) =
+                self.impl_method_slot(implemented.trait_id, method.name.name.as_str())
+            {
+                self.record_trait_method_body(
+                    &receiver,
+                    implemented,
+                    impl_parameters.clone(),
+                    impl_bounds.clone(),
+                    slot,
+                    declaration_id,
+                );
+            }
+        }
         let pushed_impl_bounds = !impl_bounds.is_empty();
         if pushed_impl_bounds {
             self.current_type_param_bounds.push(impl_bounds.clone());
@@ -1599,6 +1613,30 @@ impl Checker {
         // and reinserting the annotation here would create an unrelated hole
         // that can never be resolved by the method body.
         self.insert_fn_sig(declaration_id, sig.clone());
+        if method
+            .attributes
+            .iter()
+            .any(|attribute| attribute.name == "runtime")
+            && self
+                .defs
+                .module(declaration_id)
+                .is_some_and(|module| self.defs.is_standard_library(module))
+        {
+            if let Some(contract) = receiver
+                .head()
+                .and_then(crate::TypeHead::nominal)
+                .and_then(crate::KnownDecl::of)
+                .and_then(|receiver| {
+                    crate::runtime_call::actor_ingress_runtime_contract(
+                        receiver,
+                        method.name.name.as_str(),
+                    )
+                })
+            {
+                self.extern_table
+                    .bind_actor_ingress(declaration_id, contract);
+            }
+        }
         if sig.extern_symbol.is_some() {
             let declaring_module = self
                 .registration_origin_module
@@ -1610,6 +1648,14 @@ impl Checker {
                     .is_some_and(|module| self.checking_canonical_stdlib_source(module));
             let origin = (declaring_module, trusted_compiled_stdlib);
             self.extern_method_origins.insert(declaration_id, origin);
+            if trait_bound.is_none() && trusted_compiled_stdlib {
+                self.bind_std_runtime_extern_method(
+                    declaration_id,
+                    &receiver,
+                    &sig,
+                    &method.decl_span,
+                );
+            }
         }
         // Concrete-specialised-impl dual registration (#2270).
         //
@@ -1645,7 +1691,12 @@ impl Checker {
         method: crate::DefId,
     ) {
         let receiver = match receiver {
-            Ty::Named { head, .. } if impl_is_generic => Ty::named_head(*head, Vec::new()),
+            Ty::Named { head, .. }
+                if impl_is_generic
+                    && owner == crate::check::dispatch_table::MethodOwner::Inherent =>
+            {
+                Ty::named_head(*head, Vec::new())
+            }
             receiver => receiver.clone(),
         };
         let Some(instance) = ResolvedTy::from_ty(&receiver)
@@ -1654,7 +1705,7 @@ impl Checker {
         else {
             return;
         };
-        if impl_is_generic || instance.args.is_empty() {
+        if instance.args.is_empty() {
             self.dispatch
                 .insert_generic(instance.head, owner, name, method);
         } else {

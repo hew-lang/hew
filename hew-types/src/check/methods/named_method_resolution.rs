@@ -27,15 +27,23 @@ use crate::BuiltinType;
 
 impl Checker {
     pub(in crate::check) fn lookup_named_method_sig(
-        &self,
+        &mut self,
         head: crate::TypeHead,
         type_args: &[Ty],
         method: &str,
     ) -> Option<FnSig> {
         let receiver = Ty::named_head(head, type_args.to_vec());
         match self.select_method(&receiver, method) {
-            crate::check::dispatch_table::MethodSelection::Unique(_, declaration) => {
-                return self.selected_method_sig(&receiver, declaration);
+            crate::check::dispatch_table::MethodSelection::Unique(
+                _,
+                declaration,
+                impl_arguments,
+            ) => {
+                return self.selected_dot_method_sig(
+                    &receiver,
+                    declaration,
+                    impl_arguments.as_deref(),
+                );
             }
             crate::check::dispatch_table::MethodSelection::Ambiguous(_) => return None,
             crate::check::dispatch_table::MethodSelection::Missing => {}
@@ -114,19 +122,123 @@ impl Checker {
         Some((head, instance))
     }
 
-    /// Select the source method a dot call `receiver.method()` reaches (R1).
+    /// Select a dot-call method. Dispatch discovers the owners, then the
+    /// impl proof tests each owner's applicable receiver patterns.
     pub(in crate::check) fn select_method(
-        &self,
+        &mut self,
         receiver: &Ty,
         method: &str,
     ) -> crate::check::dispatch_table::MethodSelection {
-        match self.dispatch_receiver(receiver) {
-            Some((head, instance)) => {
-                self.dispatch
-                    .select(head, instance.as_ref(), Symbol::intern(method))
-            }
-            None => crate::check::dispatch_table::MethodSelection::Missing,
+        use crate::check::dispatch_table::{MethodOwner, MethodSelection};
+        let Some((head, instance)) = self.dispatch_receiver(receiver) else {
+            return MethodSelection::Missing;
+        };
+        let name = Symbol::intern(method);
+        if let Some(declaration) = self.dispatch.inherent_method(head, instance.as_ref(), name) {
+            return MethodSelection::Unique(MethodOwner::Inherent, declaration, None);
         }
+        let mut owners: Vec<_> = self
+            .dispatch
+            .methods_of(head)
+            .filter_map(|(entry_name, owner, _)| match owner {
+                MethodOwner::Trait(trait_id) if entry_name == name => Some(trait_id),
+                _ => None,
+            })
+            .collect();
+        owners.sort_unstable();
+        owners.dedup();
+        let mut candidates = Vec::new();
+        let mut bindings = None;
+        for owner in owners {
+            match self.select_trait_method_by_name(receiver, owner, method) {
+                MethodSelection::Unique(_, declaration, impl_arguments) => {
+                    candidates.push((owner, declaration));
+                    bindings = impl_arguments;
+                }
+                MethodSelection::Ambiguous(methods) => candidates.extend(methods),
+                MethodSelection::Missing => {}
+            }
+        }
+        match candidates.as_slice() {
+            [] => MethodSelection::Missing,
+            [(owner, declaration)] => {
+                MethodSelection::Unique(MethodOwner::Trait(*owner), *declaration, bindings)
+            }
+            _ => MethodSelection::Ambiguous(candidates),
+        }
+    }
+
+    pub(in crate::check) fn select_trait_method_by_name(
+        &mut self,
+        receiver: &Ty,
+        owner: crate::DefId,
+        method: &str,
+    ) -> crate::check::dispatch_table::MethodSelection {
+        use crate::check::dispatch_table::{MethodOwner, MethodSelection};
+        let Some(slot) = self.impl_method_slot(owner, method) else {
+            return MethodSelection::Missing;
+        };
+        let candidates = self.impl_method_candidates(receiver, &TraitRef::bare(owner), slot);
+        match candidates.as_slice() {
+            [] => MethodSelection::Missing,
+            [(declaration, impl_arguments)] => MethodSelection::Unique(
+                MethodOwner::Trait(owner),
+                *declaration,
+                Some(impl_arguments.clone()),
+            ),
+            _ => MethodSelection::Ambiguous(
+                candidates
+                    .into_iter()
+                    .map(|(declaration, _)| (owner, declaration))
+                    .collect(),
+            ),
+        }
+    }
+
+    pub(in crate::check) fn checked_method_sig(
+        &mut self,
+        receiver: &Ty,
+        method: &str,
+    ) -> Option<FnSig> {
+        let crate::check::dispatch_table::MethodSelection::Unique(_, declaration, impl_arguments) =
+            self.select_method(receiver, method)
+        else {
+            return None;
+        };
+        self.selected_dot_method_sig(receiver, declaration, impl_arguments.as_deref())
+    }
+
+    pub(super) fn selected_source_call_sig(
+        &self,
+        receiver: &Ty,
+        declaration: crate::DefId,
+        impl_arguments: Option<&[Ty]>,
+    ) -> Option<FnSig> {
+        if impl_arguments.is_some() {
+            self.fn_sigs.get(&declaration).cloned()
+        } else {
+            self.selected_method_sig(receiver, declaration)
+        }
+    }
+
+    /// Instantiate a signature for callers that inspect it without applying a call.
+    pub(in crate::check) fn selected_dot_method_sig(
+        &self,
+        receiver: &Ty,
+        declaration: crate::DefId,
+        impl_arguments: Option<&[Ty]>,
+    ) -> Option<FnSig> {
+        let Some(arguments) = impl_arguments else {
+            return self.selected_method_sig(receiver, declaration);
+        };
+        let sig = self.fn_sigs.get(&declaration)?.clone();
+        let substitutions = sig
+            .type_params
+            .iter()
+            .copied()
+            .zip(arguments.iter().cloned())
+            .collect();
+        Some(crate::method_resolution::apply_method_receiver_substitution(sig, &substitutions))
     }
 
     /// The signature of a selected source method, instantiated for the
@@ -218,11 +330,19 @@ impl Checker {
         let canonical_name = self
             .canonical_nominal_name(name)
             .unwrap_or_else(|| name.to_string());
-        let (sig, selected) = match self.select_method(receiver_ty, method) {
-            crate::check::dispatch_table::MethodSelection::Unique(_, declaration) => (
-                self.selected_method_sig(receiver_ty, declaration)?,
-                Some(declaration),
-            ),
+        let (sig, selected, impl_arguments) = match self.select_method(receiver_ty, method) {
+            crate::check::dispatch_table::MethodSelection::Unique(
+                _,
+                declaration,
+                impl_arguments,
+            ) => {
+                let sig = self.selected_source_call_sig(
+                    receiver_ty,
+                    declaration,
+                    impl_arguments.as_deref(),
+                )?;
+                (sig, Some(declaration), impl_arguments)
+            }
             crate::check::dispatch_table::MethodSelection::Ambiguous(traits) => {
                 for arg in args {
                     let (expr, arg_span) = arg.expr();
@@ -236,6 +356,7 @@ impl Checker {
             {
                 (
                     self.lookup_named_method_sig(receiver_ty.head()?, type_args, method)?,
+                    None,
                     None,
                 )
             }
@@ -256,10 +377,13 @@ impl Checker {
                 },
                 true,
                 Some(GenericCallee::Method {
-                    declaration: None,
+                    declaration: selected,
                     type_name: &canonical_name,
                     method,
-                    owner_type_args: type_args,
+                    receiver: impl_arguments.as_deref().map_or(
+                        crate::check::types::MethodReceiver::TypeArguments(type_args),
+                        crate::check::types::MethodReceiver::ImplArguments,
+                    ),
                 }),
             )
             .return_type;
@@ -421,7 +545,13 @@ impl Checker {
                     MethodCallReceiverKind::NamedTypeInstance { head: *head },
                 );
             }
-            self.record_handle_method_call_rewrite_if_any(receiver_ty, method_name, args, span);
+            self.record_handle_method_call_rewrite_if_any(
+                receiver_ty,
+                method_name,
+                None,
+                args,
+                span,
+            );
             return ty;
         }
 

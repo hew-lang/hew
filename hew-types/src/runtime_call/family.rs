@@ -490,6 +490,7 @@ pub enum CanonicalExternTy {
     Char,
     U8,
     I64,
+    U64,
     Bool,
     String,
     Unit,
@@ -510,6 +511,7 @@ impl CanonicalExternTy {
             Self::Char => matches!(ty, crate::Ty::Char),
             Self::U8 => matches!(ty, crate::Ty::U8),
             Self::I64 => matches!(ty, crate::Ty::I64),
+            Self::U64 => matches!(ty, crate::Ty::U64),
             Self::Bool => matches!(ty, crate::Ty::Bool),
             Self::String => matches!(ty, crate::Ty::String),
             Self::Unit => matches!(ty, crate::Ty::Unit),
@@ -546,22 +548,37 @@ impl CanonicalExternTy {
     }
 }
 
-/// One exact stdlib extern declaration that is eligible for a typed runtime
-/// carrier. `family: None` records a real canonical source method whose
-/// dedicated codegen path remains an open-set extern call; it prevents that
-/// row from being silently treated as an omitted declaration.
+/// The expected signature of a shipped extern method. The checker binds
+/// this contract to the declaration before checking callers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CanonicalStdlibExternSignature {
-    pub module: &'static str,
-    pub signature_key: &'static str,
+    pub receiver: CanonicalExternTy,
+    pub has_receiver: bool,
+    pub name: &'static str,
     pub symbol: &'static str,
-    pub family: Option<RuntimeCallFamily>,
+    pub family: RuntimeCallFamily,
     pub params: &'static [CanonicalExternTy],
     pub result: CanonicalExternTy,
 }
 
-// `FnSig` omits an inherent method's receiver; `signature_key` provides that
-// exact `bytes` receiver identity, so these are the remaining source args.
+impl CanonicalStdlibExternSignature {
+    pub(crate) fn matches_signature(
+        self,
+        endpoint: &str,
+        params: &[crate::CallableParameter<crate::Ty>],
+        result: &crate::Ty,
+    ) -> bool {
+        endpoint == self.symbol
+            && params.len() == self.params.len()
+            && self.params.iter().zip(params).all(|(expected, actual)| {
+                expected.matches(&actual.ty)
+                    && actual.ownership == crate::ParameterOwnership::Borrow
+            })
+            && self.result.matches(result)
+    }
+}
+
+// The checked method signature omits its receiver.
 const EMPTY: &[CanonicalExternTy] = &[];
 const U8: &[CanonicalExternTy] = &[CanonicalExternTy::U8];
 const I64: &[CanonicalExternTy] = &[CanonicalExternTy::I64];
@@ -573,338 +590,380 @@ const STRING: &[CanonicalExternTy] = &[CanonicalExternTy::String];
 /// Admission still requires exact source signatures and trusted modules.
 const HANDWRITTEN_STD_IO_EXTERN_SIGNATURES: &[CanonicalStdlibExternSignature] = &[
     CanonicalStdlibExternSignature {
-        module: "std.builtins",
-        signature_key: "char::is_digit",
+        receiver: CanonicalExternTy::Char,
+        has_receiver: true,
+        name: "is_digit",
         symbol: "hew_char_is_digit",
-        family: Some(RuntimeCallFamily::CharIsDigit),
+        family: RuntimeCallFamily::CharIsDigit,
         params: EMPTY,
         result: CanonicalExternTy::Bool,
     },
     CanonicalStdlibExternSignature {
-        module: "std.builtins",
-        signature_key: "char::is_letter",
+        receiver: CanonicalExternTy::Char,
+        has_receiver: true,
+        name: "is_letter",
         symbol: "hew_char_is_letter",
-        family: Some(RuntimeCallFamily::CharIsLetter),
+        family: RuntimeCallFamily::CharIsLetter,
         params: EMPTY,
         result: CanonicalExternTy::Bool,
     },
     CanonicalStdlibExternSignature {
-        module: "std.builtins",
-        signature_key: "char::is_alphanumeric",
+        receiver: CanonicalExternTy::Char,
+        has_receiver: true,
+        name: "is_alphanumeric",
         symbol: "hew_char_is_alphanumeric",
-        family: Some(RuntimeCallFamily::CharIsAlphanumeric),
+        family: RuntimeCallFamily::CharIsAlphanumeric,
         params: EMPTY,
         result: CanonicalExternTy::Bool,
     },
     CanonicalStdlibExternSignature {
-        module: "std.builtins",
-        signature_key: "char::is_whitespace",
+        receiver: CanonicalExternTy::Char,
+        has_receiver: true,
+        name: "is_whitespace",
         symbol: "hew_char_is_whitespace",
-        family: Some(RuntimeCallFamily::CharIsWhitespace),
+        family: RuntimeCallFamily::CharIsWhitespace,
         params: EMPTY,
         result: CanonicalExternTy::Bool,
     },
     CanonicalStdlibExternSignature {
-        module: "std.builtins",
-        signature_key: "char::is_upper",
+        receiver: CanonicalExternTy::Char,
+        has_receiver: true,
+        name: "is_upper",
         symbol: "hew_char_is_upper",
-        family: Some(RuntimeCallFamily::CharIsUpper),
+        family: RuntimeCallFamily::CharIsUpper,
         params: EMPTY,
         result: CanonicalExternTy::Bool,
     },
     CanonicalStdlibExternSignature {
-        module: "std.builtins",
-        signature_key: "char::is_lower",
+        receiver: CanonicalExternTy::Char,
+        has_receiver: true,
+        name: "is_lower",
         symbol: "hew_char_is_lower",
-        family: Some(RuntimeCallFamily::CharIsLower),
+        family: RuntimeCallFamily::CharIsLower,
         params: EMPTY,
         result: CanonicalExternTy::Bool,
     },
     CanonicalStdlibExternSignature {
-        module: "std.builtins",
-        signature_key: "char::is_punctuation",
+        receiver: CanonicalExternTy::Char,
+        has_receiver: true,
+        name: "is_punctuation",
         symbol: "hew_char_is_punctuation",
-        family: Some(RuntimeCallFamily::CharIsPunctuation),
+        family: RuntimeCallFamily::CharIsPunctuation,
         params: EMPTY,
         result: CanonicalExternTy::Bool,
     },
     CanonicalStdlibExternSignature {
-        module: "std.builtins",
-        signature_key: "char::is_control",
+        receiver: CanonicalExternTy::Char,
+        has_receiver: true,
+        name: "is_control",
         symbol: "hew_char_is_control",
-        family: Some(RuntimeCallFamily::CharIsControl),
+        family: RuntimeCallFamily::CharIsControl,
         params: EMPTY,
         result: CanonicalExternTy::Bool,
     },
     CanonicalStdlibExternSignature {
-        module: "std.builtins",
-        signature_key: "char::is_ascii",
+        receiver: CanonicalExternTy::Char,
+        has_receiver: true,
+        name: "is_ascii",
         symbol: "hew_char_is_ascii",
-        family: Some(RuntimeCallFamily::CharIsAscii),
+        family: RuntimeCallFamily::CharIsAscii,
         params: EMPTY,
         result: CanonicalExternTy::Bool,
     },
     CanonicalStdlibExternSignature {
-        module: "std.builtins",
-        signature_key: "char::to_upper",
+        receiver: CanonicalExternTy::Char,
+        has_receiver: true,
+        name: "to_upper",
         symbol: "hew_char_to_upper",
-        family: Some(RuntimeCallFamily::CharToUpper),
+        family: RuntimeCallFamily::CharToUpper,
         params: EMPTY,
         result: CanonicalExternTy::Char,
     },
     CanonicalStdlibExternSignature {
-        module: "std.builtins",
-        signature_key: "char::to_lower",
+        receiver: CanonicalExternTy::Char,
+        has_receiver: true,
+        name: "to_lower",
         symbol: "hew_char_to_lower",
-        family: Some(RuntimeCallFamily::CharToLower),
+        family: RuntimeCallFamily::CharToLower,
         params: EMPTY,
         result: CanonicalExternTy::Char,
     },
     CanonicalStdlibExternSignature {
-        module: "std.builtins",
-        signature_key: "char::to_title",
+        receiver: CanonicalExternTy::Char,
+        has_receiver: true,
+        name: "to_title",
         symbol: "hew_char_to_title",
-        family: Some(RuntimeCallFamily::CharToTitle),
+        family: RuntimeCallFamily::CharToTitle,
         params: EMPTY,
         result: CanonicalExternTy::Char,
     },
     CanonicalStdlibExternSignature {
-        module: "std.builtins",
-        signature_key: "char::len_utf8",
+        receiver: CanonicalExternTy::Char,
+        has_receiver: true,
+        name: "len_utf8",
         symbol: "hew_char_len_utf8",
-        family: Some(RuntimeCallFamily::CharLenUtf8),
+        family: RuntimeCallFamily::CharLenUtf8,
         params: EMPTY,
         result: CanonicalExternTy::I64,
     },
     CanonicalStdlibExternSignature {
-        module: "std.builtins",
-        signature_key: "char::to_digit",
+        receiver: CanonicalExternTy::Char,
+        has_receiver: true,
+        name: "to_digit",
         symbol: "hew_char_to_digit",
-        family: Some(RuntimeCallFamily::CharToDigit),
+        family: RuntimeCallFamily::CharToDigit,
         params: I64,
         result: CanonicalExternTy::OptionI64,
     },
     CanonicalStdlibExternSignature {
-        module: "std.builtins",
-        signature_key: "i64::try_to_char",
+        receiver: CanonicalExternTy::I64,
+        has_receiver: true,
+        name: "try_to_char",
         symbol: "hew_char_from_i64",
-        family: Some(RuntimeCallFamily::CharFromI64),
+        family: RuntimeCallFamily::CharFromI64,
         params: EMPTY,
         result: CanonicalExternTy::OptionChar,
     },
     CanonicalStdlibExternSignature {
-        module: "std.builtins",
-        signature_key: "u64::try_to_char",
+        receiver: CanonicalExternTy::U64,
+        has_receiver: true,
+        name: "try_to_char",
         symbol: "hew_char_from_u64",
-        family: Some(RuntimeCallFamily::CharFromU64),
+        family: RuntimeCallFamily::CharFromU64,
         params: EMPTY,
         result: CanonicalExternTy::OptionChar,
     },
     CanonicalStdlibExternSignature {
-        module: "std.io",
-        signature_key: "bytes::append",
+        receiver: CanonicalExternTy::Bytes,
+        has_receiver: true,
+        name: "append",
         symbol: "hew_bytes_append",
-        family: Some(RuntimeCallFamily::BytesAppend),
+        family: RuntimeCallFamily::BytesAppend,
         params: BYTES,
         result: CanonicalExternTy::Unit,
     },
     CanonicalStdlibExternSignature {
-        module: "std.io",
-        signature_key: "bytes::clear",
+        receiver: CanonicalExternTy::Bytes,
+        has_receiver: true,
+        name: "clear",
         symbol: "hew_bytes_clear",
-        family: Some(RuntimeCallFamily::BytesClear),
+        family: RuntimeCallFamily::BytesClear,
         params: EMPTY,
         result: CanonicalExternTy::Unit,
     },
     CanonicalStdlibExternSignature {
-        module: "std.io",
-        signature_key: "bytes::get",
+        receiver: CanonicalExternTy::Bytes,
+        has_receiver: true,
+        name: "get",
         symbol: "hew_bytes_get",
-        family: Some(RuntimeCallFamily::BytesGet),
+        family: RuntimeCallFamily::BytesGet,
         params: I64,
         result: CanonicalExternTy::OptionU8,
     },
     CanonicalStdlibExternSignature {
-        module: "std.io",
-        signature_key: "bytes::pop",
+        receiver: CanonicalExternTy::Bytes,
+        has_receiver: true,
+        name: "pop",
         symbol: "hew_bytes_pop",
-        family: Some(RuntimeCallFamily::BytesPop),
+        family: RuntimeCallFamily::BytesPop,
         params: EMPTY,
         result: CanonicalExternTy::OptionU8,
     },
     CanonicalStdlibExternSignature {
-        module: "std.io",
-        signature_key: "bytes::push",
+        receiver: CanonicalExternTy::Bytes,
+        has_receiver: true,
+        name: "push",
         symbol: "hew_bytes_push",
-        family: Some(RuntimeCallFamily::BytesPush),
+        family: RuntimeCallFamily::BytesPush,
         params: U8,
         result: CanonicalExternTy::Unit,
     },
     CanonicalStdlibExternSignature {
-        module: "std.io",
-        signature_key: "bytes::set",
+        receiver: CanonicalExternTy::Bytes,
+        has_receiver: true,
+        name: "set",
         symbol: "hew_bytes_set",
-        family: Some(RuntimeCallFamily::BytesSet),
+        family: RuntimeCallFamily::BytesSet,
         params: I64_U8,
         result: CanonicalExternTy::Unit,
     },
     CanonicalStdlibExternSignature {
-        module: "std.string",
-        signature_key: "string::byte_len",
+        receiver: CanonicalExternTy::String,
+        has_receiver: true,
+        name: "byte_len",
         symbol: "hew_string_byte_length",
-        family: Some(RuntimeCallFamily::StringByteLen),
+        family: RuntimeCallFamily::StringByteLen,
         params: EMPTY,
         result: CanonicalExternTy::I64,
     },
     CanonicalStdlibExternSignature {
-        module: "std.string",
-        signature_key: "string::contains",
+        receiver: CanonicalExternTy::String,
+        has_receiver: true,
+        name: "contains",
         symbol: "hew_string_contains",
-        family: Some(RuntimeCallFamily::StringContains),
+        family: RuntimeCallFamily::StringContains,
         params: STRING,
         result: CanonicalExternTy::Bool,
     },
     CanonicalStdlibExternSignature {
-        module: "std.string",
-        signature_key: "string::starts_with",
+        receiver: CanonicalExternTy::String,
+        has_receiver: true,
+        name: "starts_with",
         symbol: "hew_string_starts_with",
-        family: Some(RuntimeCallFamily::StringStartsWith),
+        family: RuntimeCallFamily::StringStartsWith,
         params: STRING,
         result: CanonicalExternTy::Bool,
     },
     CanonicalStdlibExternSignature {
-        module: "std.string",
-        signature_key: "string::ends_with",
+        receiver: CanonicalExternTy::String,
+        has_receiver: true,
+        name: "ends_with",
         symbol: "hew_string_ends_with",
-        family: Some(RuntimeCallFamily::StringEndsWith),
+        family: RuntimeCallFamily::StringEndsWith,
         params: STRING,
         result: CanonicalExternTy::Bool,
     },
     CanonicalStdlibExternSignature {
-        module: "std.string",
-        signature_key: "string::is_empty",
+        receiver: CanonicalExternTy::String,
+        has_receiver: true,
+        name: "is_empty",
         symbol: "hew_string_is_empty",
-        family: Some(RuntimeCallFamily::StringIsEmpty),
+        family: RuntimeCallFamily::StringIsEmpty,
         params: EMPTY,
         result: CanonicalExternTy::Bool,
     },
     CanonicalStdlibExternSignature {
-        module: "std.string",
-        signature_key: "string::find",
+        receiver: CanonicalExternTy::String,
+        has_receiver: true,
+        name: "find",
         symbol: "hew_string_find",
-        family: Some(RuntimeCallFamily::StringFind),
+        family: RuntimeCallFamily::StringFind,
         params: STRING,
         result: CanonicalExternTy::OptionI64,
     },
     CanonicalStdlibExternSignature {
-        module: "std.string",
-        signature_key: "string::push",
+        receiver: CanonicalExternTy::String,
+        has_receiver: true,
+        name: "push",
         symbol: "hew_string_push",
-        family: Some(RuntimeCallFamily::StringPush),
+        family: RuntimeCallFamily::StringPush,
         params: &[CanonicalExternTy::Char],
         result: CanonicalExternTy::Unit,
     },
     CanonicalStdlibExternSignature {
-        module: "std.string",
-        signature_key: "string::clear",
+        receiver: CanonicalExternTy::String,
+        has_receiver: true,
+        name: "clear",
         symbol: "hew_string_clear",
-        family: Some(RuntimeCallFamily::StringClear),
+        family: RuntimeCallFamily::StringClear,
         params: EMPTY,
         result: CanonicalExternTy::Unit,
     },
     CanonicalStdlibExternSignature {
-        module: "std.string",
-        signature_key: "string::find_from",
+        receiver: CanonicalExternTy::String,
+        has_receiver: true,
+        name: "find_from",
         symbol: "hew_string_find_from",
-        family: Some(RuntimeCallFamily::StringFindFrom),
+        family: RuntimeCallFamily::StringFindFrom,
         params: &[CanonicalExternTy::String, CanonicalExternTy::I64],
         result: CanonicalExternTy::OptionI64,
     },
     CanonicalStdlibExternSignature {
-        module: "std.string",
-        signature_key: "string::get",
+        receiver: CanonicalExternTy::String,
+        has_receiver: true,
+        name: "get",
         symbol: "hew_string_get",
-        family: Some(RuntimeCallFamily::StringGet),
+        family: RuntimeCallFamily::StringGet,
         params: I64,
         result: CanonicalExternTy::OptionChar,
     },
     CanonicalStdlibExternSignature {
-        module: "std.string",
-        signature_key: "string::len",
+        receiver: CanonicalExternTy::String,
+        has_receiver: true,
+        name: "len",
         symbol: "hew_string_length",
-        family: Some(RuntimeCallFamily::StringLen),
+        family: RuntimeCallFamily::StringLen,
         params: EMPTY,
         result: CanonicalExternTy::I64,
     },
     CanonicalStdlibExternSignature {
-        module: "std.string",
-        signature_key: "string::to_bytes",
+        receiver: CanonicalExternTy::String,
+        has_receiver: true,
+        name: "to_bytes",
         symbol: "hew_string_to_bytes",
-        family: Some(RuntimeCallFamily::StringToBytes),
+        family: RuntimeCallFamily::StringToBytes,
         params: EMPTY,
         result: CanonicalExternTy::Bytes,
     },
     CanonicalStdlibExternSignature {
-        module: "std.string",
-        signature_key: "string::to_upper",
+        receiver: CanonicalExternTy::String,
+        has_receiver: true,
+        name: "to_upper",
         symbol: "hew_string_to_uppercase",
-        family: Some(RuntimeCallFamily::StringToUppercase),
+        family: RuntimeCallFamily::StringToUppercase,
         params: EMPTY,
         result: CanonicalExternTy::String,
     },
     CanonicalStdlibExternSignature {
-        module: "std.string",
-        signature_key: "string::to_lower",
+        receiver: CanonicalExternTy::String,
+        has_receiver: true,
+        name: "to_lower",
         symbol: "hew_string_to_lowercase",
-        family: Some(RuntimeCallFamily::StringToLowercase),
+        family: RuntimeCallFamily::StringToLowercase,
         params: EMPTY,
         result: CanonicalExternTy::String,
     },
     CanonicalStdlibExternSignature {
-        module: "std.string",
-        signature_key: "string::repeat",
+        receiver: CanonicalExternTy::String,
+        has_receiver: true,
+        name: "repeat",
         symbol: "hew_string_repeat",
-        family: Some(RuntimeCallFamily::StringRepeat),
+        family: RuntimeCallFamily::StringRepeat,
         params: &[CanonicalExternTy::I64],
         result: CanonicalExternTy::String,
     },
     CanonicalStdlibExternSignature {
-        module: "std.string",
-        signature_key: "string::split",
+        receiver: CanonicalExternTy::String,
+        has_receiver: true,
+        name: "split",
         symbol: "hew_string_split",
-        family: Some(RuntimeCallFamily::StringSplit),
+        family: RuntimeCallFamily::StringSplit,
         params: &[CanonicalExternTy::String],
         result: CanonicalExternTy::VecString,
     },
     CanonicalStdlibExternSignature {
-        module: "std.string",
-        signature_key: "string::lines",
+        receiver: CanonicalExternTy::String,
+        has_receiver: true,
+        name: "lines",
         symbol: "hew_string_lines",
-        family: Some(RuntimeCallFamily::StringLines),
+        family: RuntimeCallFamily::StringLines,
         params: EMPTY,
         result: CanonicalExternTy::VecString,
     },
     CanonicalStdlibExternSignature {
-        module: "std.string",
-        signature_key: "string::replace",
+        receiver: CanonicalExternTy::String,
+        has_receiver: true,
+        name: "replace",
         symbol: "hew_string_replace",
-        family: Some(RuntimeCallFamily::StringReplace),
+        family: RuntimeCallFamily::StringReplace,
         params: &[CanonicalExternTy::String, CanonicalExternTy::String],
         result: CanonicalExternTy::String,
     },
     CanonicalStdlibExternSignature {
-        module: "std.string",
-        signature_key: "string::clone",
+        receiver: CanonicalExternTy::String,
+        has_receiver: true,
+        name: "clone",
         symbol: "hew_string_clone",
-        family: Some(RuntimeCallFamily::StringClone),
+        family: RuntimeCallFamily::StringClone,
         params: EMPTY,
         result: CanonicalExternTy::String,
     },
     CanonicalStdlibExternSignature {
-        module: "std.string",
-        signature_key: "string::trim",
+        receiver: CanonicalExternTy::String,
+        has_receiver: true,
+        name: "trim",
         symbol: "hew_string_trim",
-        family: Some(RuntimeCallFamily::StringTrim),
+        family: RuntimeCallFamily::StringTrim,
         params: EMPTY,
         result: CanonicalExternTy::String,
     },
@@ -922,48 +981,15 @@ static CANONICAL_STD_IO_EXTERN_SIGNATURES: std::sync::LazyLock<
     entries
 });
 
-/// Return a canonical stdlib extern declaration when its source identity,
-/// endpoint, parameter sequence, and result type all agree.
+/// Find the contract to bind to an inherent method during registration.
 #[must_use]
-pub fn canonical_std_io_extern_signature(
-    signature_key: &str,
-    symbol: &str,
-    params: &[crate::Ty],
-    result: &crate::Ty,
+pub(crate) fn std_extern_method_contract(
+    receiver: &crate::Ty,
+    name: &str,
 ) -> Option<&'static CanonicalStdlibExternSignature> {
-    CANONICAL_STD_IO_EXTERN_SIGNATURES.iter().find(|entry| {
-        let params_match = entry.params.len() == params.len()
-            && entry
-                .params
-                .iter()
-                .zip(params)
-                .all(|(expected, actual)| expected.matches(actual));
-        // Most method signatures have their receiver removed during
-        // registration. Directly checked shipped stdlib roots retain the
-        // explicit first receiver parameter in a few registration paths; the
-        // declaration remains exact after accounting for that source form.
-        let explicit_receiver = entry
-            .signature_key
-            .split_once("::")
-            .and_then(|(receiver, _)| match receiver {
-                "bytes" => Some(CanonicalExternTy::Bytes),
-                "string" => Some(CanonicalExternTy::String),
-                _ => None,
-            });
-        let params_with_receiver_match = explicit_receiver.is_some_and(|receiver| {
-            params.len() == entry.params.len() + 1
-                && receiver.matches(&params[0])
-                && entry
-                    .params
-                    .iter()
-                    .zip(&params[1..])
-                    .all(|(expected, actual)| expected.matches(actual))
-        });
-        entry.signature_key == signature_key
-            && entry.symbol == symbol
-            && (params_match || params_with_receiver_match)
-            && entry.result.matches(result)
-    })
+    canonical_std_io_extern_signatures()
+        .iter()
+        .find(|entry| entry.name == name && entry.receiver.matches(receiver))
 }
 
 #[must_use]
@@ -1009,65 +1035,42 @@ impl RuntimeCallFamily {
         }
     }
 
-    /// Admit deque pops only through their exact shipped source declaration.
-    /// The checker separately proves the module's canonical source provenance.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "each part of the extern declaration is matched independently"
-    )]
-    #[must_use]
-    pub fn matches_deque_extern(
-        self,
-        defs: &crate::DefTable,
-        module: &str,
-        declaration: &str,
-        symbol: &str,
-        params: &[ResolvedTy],
-        result: &ResolvedTy,
-        consuming: &[bool],
-    ) -> bool {
-        matches!(self, Self::DequePopFront | Self::DequePopBack)
-            && module == "std.deque"
-            && symbol == self.c_symbol()
-            && declaration == format!("{module}.{symbol}")
-            && consuming == [false]
-            && self
-                .semantic_contract()
-                .is_some_and(|contract| contract.matches_signature(defs, params, result))
+    /// Families backed by checked, monomorphic std extern declarations.
+    pub(crate) const fn is_std_extern_family(self) -> bool {
+        matches!(
+            self,
+            Self::Encoding { .. }
+                | Self::DequePopFront
+                | Self::DequePopBack
+                | Self::FileRead(_)
+                | Self::StreamClose
+                | Self::Tcp(_)
+                | Self::Semaphore(_)
+                | Self::AsyncIo(_)
+        )
     }
 
-    /// Admit an encoding extern only at its exact declaring identity and ABI.
-    /// The caller must additionally prove the module is the shipped source.
-    /// A C-void mutation retains its semantic updated-owner result; only the
-    /// child is consumed by the source ABI, while SIR also moves the receiver.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "each part of the extern declaration is matched independently"
-    )]
+    /// Compare the runtime family against the ABI of its checked declaration.
+    /// Encoding mutations return an updated owner in SIR and use a borrowed
+    /// receiver and void result at the source extern boundary.
     #[must_use]
-    pub fn matches_encoding_extern(
+    pub(crate) fn matches_source_extern_signature(
         self,
         defs: &crate::DefTable,
-        module: &str,
-        declaration: &str,
-        symbol: &str,
         params: &[ResolvedTy],
         result: &ResolvedTy,
         consuming: &[bool],
     ) -> bool {
-        let Some(format) = self.encoding_format() else {
-            return false;
-        };
-        if module != format.module()
-            || symbol != self.c_symbol()
-            || declaration != format!("{module}.{symbol}")
-        {
-            return false;
-        }
         let Some(contract) = self.semantic_contract() else {
             return false;
         };
-        let updates_receiver = matches!(contract.result, RuntimeResultEffect::UpdatedReceiver(_));
+        let updates_receiver = matches!(
+            (self, contract.result),
+            (
+                Self::Encoding { .. },
+                RuntimeResultEffect::UpdatedReceiver(_)
+            )
+        );
         if consuming.len() != contract.arguments.len()
             || !consuming.iter().zip(contract.arguments).enumerate().all(
                 |(index, (actual, argument))| {
@@ -1079,6 +1082,14 @@ impl RuntimeCallFamily {
         {
             return false;
         }
+        let result = if let Self::Semaphore(operation) = self {
+            let Some(semantic_result) = operation.source_extern_result(result) else {
+                return false;
+            };
+            semantic_result
+        } else {
+            result
+        };
         if updates_receiver {
             *result == ResolvedTy::Unit
                 && params

@@ -6,6 +6,44 @@
     reason = "submodules mirror the legacy check namespace during the split"
 )]
 use super::*;
+use crate::type_facts::{ImplMethodSlot, SelectedTraitMethod, ValueCapability};
+
+struct MatchedTraitImpl {
+    declared: crate::DefId,
+    methods: HashMap<ImplMethodSlot, crate::DefId>,
+    arguments: Vec<Ty>,
+    /// The impl's self type and the inference variables standing for its
+    /// parameters, used to bind `arguments` to an open-literal receiver.
+    target: Ty,
+    parameters: Vec<Ty>,
+    refused_method: Option<crate::DefId>,
+}
+
+impl MatchedTraitImpl {
+    /// The proof runs on the receiver's literal defaults, so an impl
+    /// parameter bound to an open literal (`T` in `Vec<T>` for `[1, 2]`)
+    /// is reported at its default width. Bind it to the literal itself so
+    /// the selected body follows the width the literal finally takes.
+    fn reopen_literal_arguments(&mut self, receiver: &Ty) {
+        let mut scratch = crate::ty::Substitution::new();
+        if crate::unify::unify(&mut scratch, &self.target, receiver).is_err() {
+            return;
+        }
+        for (argument, parameter) in self.arguments.iter_mut().zip(&self.parameters) {
+            let bound = scratch.resolve(parameter);
+            if bound.contains_open_literal() {
+                *argument = bound;
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ImplProof {
+    First,
+    All,
+    Capability(ValueCapability),
+}
 
 impl Checker {
     /// Resolve the bounds written on a declaration's binders, inline
@@ -264,10 +302,15 @@ impl Checker {
         let mut found: Vec<TraitRef> = Vec::new();
         let frames = self.current_type_param_bounds.iter();
         let signature = self.checking_signature().map(|sig| &sig.bounds);
-        let declaration = param
-            .declaration_owner()
-            .and_then(|owner| self.fn_sigs.get(&owner))
-            .map(|sig| &sig.bounds);
+        // The binder's own declaration: a function's signature, or a type
+        // or actor whose bounds hold in every body it encloses.
+        let declaration = param.declaration_owner().and_then(|owner| {
+            self.fn_sigs.get(&owner).map(|sig| &sig.bounds).or_else(|| {
+                self.type_defs
+                    .get(&crate::NominalId::of_declaration(owner))
+                    .map(|definition| &definition.bounds)
+            })
+        });
         for bounds in frames.chain(signature).chain(declaration) {
             for bound in bounds.of(param) {
                 if !found.contains(bound) {
@@ -634,21 +677,54 @@ impl Checker {
         params: Vec<crate::ParamHead>,
         bounds: ParamBounds,
     ) {
-        let Some(key) = Self::impl_self_key(target) else {
-            return;
-        };
-        let row = TraitImplArgs {
-            target: target.clone(),
-            args: trait_ref.args.clone(),
-            params,
-            bounds,
-        };
+        self.trait_impl_row(target, trait_ref, params, bounds);
+    }
+
+    pub(in crate::check) fn trait_impl_row(
+        &mut self,
+        target: &Ty,
+        trait_ref: &TraitRef,
+        params: Vec<crate::ParamHead>,
+        bounds: ParamBounds,
+    ) -> Option<&mut TraitImplArgs> {
+        let key = Self::impl_self_key(target)?;
         let rows = self
             .trait_impls
             .entry((key, trait_ref.trait_id))
             .or_default();
-        if !rows.contains(&row) {
-            rows.push(row);
+        let index = rows
+            .iter()
+            .position(|row| {
+                row.target == *target
+                    && row.args == trait_ref.args
+                    && row.params == params
+                    && row.bounds == bounds
+            })
+            .unwrap_or_else(|| {
+                let index = rows.len();
+                rows.push(TraitImplArgs {
+                    target: target.clone(),
+                    args: trait_ref.args.clone(),
+                    params,
+                    bounds,
+                    methods: HashMap::new(),
+                });
+                index
+            });
+        Some(&mut rows[index])
+    }
+
+    pub(in crate::check) fn record_trait_method_body(
+        &mut self,
+        target: &Ty,
+        trait_ref: &TraitRef,
+        params: Vec<crate::ParamHead>,
+        bounds: ParamBounds,
+        slot: ImplMethodSlot,
+        declaration: crate::DefId,
+    ) {
+        if let Some(row) = self.trait_impl_row(target, trait_ref, params, bounds) {
+            row.methods.insert(slot, declaration);
         }
     }
 
@@ -689,21 +765,39 @@ impl Checker {
         ty: &Ty,
         bound: &TraitRef,
     ) -> bool {
-        self.with_trait_proof(
-            TraitProofKind::DeclaredImpl,
-            ty,
-            bound,
-            Self::prove_trait_impl_ref,
-        )
+        !self
+            .matched_trait_impls(ty, bound, ImplProof::First)
+            .is_empty()
     }
 
-    fn with_trait_proof(
+    fn matched_trait_impls(
+        &mut self,
+        receiver: &Ty,
+        bound: &TraitRef,
+        proof: ImplProof,
+    ) -> Vec<MatchedTraitImpl> {
+        let mut matches = self.with_trait_proof(
+            TraitProofKind::DeclaredImpl,
+            receiver,
+            bound,
+            |checker, receiver, bound| checker.prove_trait_impl_ref(receiver, bound, proof),
+        );
+        if receiver.contains_open_literal() {
+            let receiver = self.normalize_preserving_aliases(receiver);
+            for matched in &mut matches {
+                matched.reopen_literal_arguments(&receiver);
+            }
+        }
+        matches
+    }
+
+    fn with_trait_proof<T: Default>(
         &mut self,
         kind: TraitProofKind,
         ty: &Ty,
         bound: &TraitRef,
-        prove: impl FnOnce(&mut Self, &Ty, &TraitRef) -> bool,
-    ) -> bool {
+        prove: impl FnOnce(&mut Self, &Ty, &TraitRef) -> T,
+    ) -> T {
         // Each ordinary obligation may open both a conformance query and an
         // impl query. Bound strictly growing chains as well as equal cycles.
         const MAX_PROOF_QUERIES: usize = 128;
@@ -711,7 +805,7 @@ impl Checker {
             self.trait_proof_limit_reached = false;
         }
         if self.trait_proof_limit_reached {
-            return false;
+            return T::default();
         }
         if self.active_trait_proofs.len() >= MAX_PROOF_QUERIES {
             self.trait_proof_limit_reached = true;
@@ -727,7 +821,7 @@ impl Checker {
                 self.trait_ref_display(requested),
             );
             self.report_error(TypeErrorKind::InvalidOperation, &span, message);
-            return false;
+            return T::default();
         }
         let receiver = self
             .normalize_preserving_aliases(ty)
@@ -747,7 +841,7 @@ impl Checker {
         };
         let query = (kind, receiver.clone(), bound.clone());
         if self.active_trait_proofs.contains(&query) {
-            return false;
+            return T::default();
         }
         self.active_trait_proofs.push(query);
         let implemented = prove(self, &receiver, &bound);
@@ -808,14 +902,19 @@ impl Checker {
             })
     }
 
-    fn prove_trait_impl_ref(&mut self, receiver: &Ty, bound: &TraitRef) -> bool {
+    fn prove_trait_impl_ref(
+        &mut self,
+        receiver: &Ty,
+        bound: &TraitRef,
+        proof: ImplProof,
+    ) -> Vec<MatchedTraitImpl> {
         if matches!(receiver, Ty::Generator { .. })
             && !self.trait_preserves_generator_producers(receiver, bound)
         {
-            return false;
+            return Vec::new();
         }
         let Some(key) = Self::impl_self_key(receiver) else {
-            return false;
+            return Vec::new();
         };
         let rows: Vec<_> = self
             .trait_impls
@@ -825,7 +924,8 @@ impl Checker {
             })
             .flat_map(|((_, declared), rows)| rows.iter().cloned().map(move |row| (*declared, row)))
             .collect();
-        let implemented = rows.into_iter().any(|(declared, row)| {
+        let mut matches = Vec::new();
+        for (declared, row) in rows {
             let substitutions: HashMap<_, _> = row
                 .params
                 .iter()
@@ -842,32 +942,251 @@ impl Checker {
                     .collect(),
                 assoc: Vec::new(),
             };
-            let candidates = self.applied_trait_closure(&declared_bound, Some(receiver));
-            candidates
-                .into_iter()
-                .filter(|candidate| candidate.trait_id == bound.trait_id)
-                .any(|candidate| {
-                    let snapshot = self.subst.snapshot();
-                    let matches = self.impl_receiver_matches(&target, receiver)
-                        && (bound.args.is_empty()
-                            || (candidate.args.len() == bound.args.len()
-                                && candidate.args.iter().zip(&bound.args).all(
-                                    |(actual, expected)| self.bound_types_agree(actual, expected),
-                                )))
-                        && self.impl_bounds_satisfied(&row.bounds, &substitutions);
-                    self.subst.restore(snapshot);
-                    matches
-                })
-        });
-        if implemented {
-            return true;
-        }
-        if let Ty::Named { head, args } = receiver {
-            if let Some(target) = self.alias_target_for_instance(*head, args) {
-                return self.type_implements_trait_ref(&target, bound);
+            // Capability dispatch calls the body, so its method-level
+            // where clauses are part of the proof as well.
+            let capability_method = match proof {
+                ImplProof::Capability(capability) => {
+                    let Some(method) = row.methods.get(&ImplMethodSlot::Value(capability)) else {
+                        continue;
+                    };
+                    Some(*method)
+                }
+                _ => None,
+            };
+            let method_bounds = capability_method
+                .and_then(|method| self.fn_sigs.get(&method).map(|sig| sig.bounds.clone()));
+            let bounds = method_bounds.as_ref().unwrap_or(&row.bounds);
+            for candidate in self.applied_trait_closure(&declared_bound, Some(receiver)) {
+                if candidate.trait_id != bound.trait_id {
+                    continue;
+                }
+                let snapshot = self.subst.snapshot();
+                let receiver_matches = self.impl_receiver_matches(&target, receiver)
+                    && (bound.args.is_empty()
+                        || (candidate.args.len() == bound.args.len()
+                            && candidate.args.iter().zip(&bound.args).all(
+                                |(actual, expected)| self.bound_types_agree(actual, expected),
+                            )));
+                let applies = receiver_matches
+                    && self.impl_bounds_match(
+                        bounds,
+                        &substitutions,
+                        matches!(proof, ImplProof::All)
+                            && receiver.has_inference_var()
+                            && Self::canonical_primitive_or_builtin_key(receiver).is_some(),
+                    );
+                if applies || (receiver_matches && capability_method.is_some()) {
+                    let arguments = row
+                        .params
+                        .iter()
+                        .map(|parameter| {
+                            self.normalize_preserving_aliases(&substitutions[parameter])
+                        })
+                        .collect();
+                    matches.push(MatchedTraitImpl {
+                        declared,
+                        methods: row.methods.clone(),
+                        arguments,
+                        target: target.clone(),
+                        parameters: row
+                            .params
+                            .iter()
+                            .map(|parameter| substitutions[parameter].clone())
+                            .collect(),
+                        refused_method: if applies { None } else { capability_method },
+                    });
+                }
+                self.subst.restore(snapshot);
+                if applies && matches!(proof, ImplProof::First) {
+                    return matches;
+                }
             }
         }
-        false
+        if matches.is_empty() {
+            if let Ty::Named { head, args } = receiver {
+                if let Some(target) = self.alias_target_for_instance(*head, args) {
+                    return self.matched_trait_impls(&target, bound, proof);
+                }
+            }
+        }
+        matches
+    }
+
+    /// Select body candidates from the same rows that prove conformance.
+    /// An omitted application is used for dot calls, which can be ambiguous.
+    pub(super) fn impl_method_candidates(
+        &mut self,
+        receiver: &Ty,
+        bound: &TraitRef,
+        slot: ImplMethodSlot,
+    ) -> Vec<(crate::DefId, Vec<Ty>)> {
+        let rows = self.matched_trait_impls(receiver, bound, ImplProof::All);
+        self.applicable_impl_methods(bound, slot, rows)
+    }
+
+    fn applicable_impl_methods(
+        &self,
+        bound: &TraitRef,
+        slot: ImplMethodSlot,
+        rows: Vec<MatchedTraitImpl>,
+    ) -> Vec<(crate::DefId, Vec<Ty>)> {
+        let mut candidates: Vec<_> = rows
+            .into_iter()
+            .filter(|row| row.refused_method.is_none())
+            .filter_map(|row| Some((row.declared, *row.methods.get(&slot)?, row.arguments)))
+            .collect();
+        // An explicit impl of the declaring trait supplies its own slot.
+        // A subtrait's body can fill that slot when no such impl applies.
+        if candidates
+            .iter()
+            .any(|(declared, _, _)| *declared == bound.trait_id)
+        {
+            candidates.retain(|(declared, _, _)| *declared == bound.trait_id);
+        }
+        // An explicit source override of a prelude impl owns the body.
+        let authored = |method| {
+            self.defs.module(method).is_some_and(|module| {
+                self.defs.module_package(module)
+                    != &crate::def_table::PackageOrigin::StandardLibrary
+            })
+        };
+        if candidates.iter().any(|(_, method, _)| authored(*method)) {
+            candidates.retain(|(_, method, _)| authored(*method));
+        }
+        candidates.sort_by_key(|(_, declaration, _)| *declaration);
+        let mut selected = Vec::new();
+        for (_, declaration, arguments) in candidates {
+            if !selected.contains(&(declaration, arguments.clone())) {
+                selected.push((declaration, arguments));
+            }
+        }
+        selected
+    }
+
+    /// Resolve one statically dispatched trait slot, including the bindings
+    /// established while proving the receiver and applied trait together.
+    pub(crate) fn select_trait_method(
+        &mut self,
+        declaring_trait: crate::DefId,
+        method: crate::DefId,
+        receiver: &ResolvedTy,
+        trait_args: &[ResolvedTy],
+    ) -> Option<crate::type_facts::SelectedTraitMethod> {
+        if self.trait_info(declaring_trait)?.type_params.len() != trait_args.len() {
+            return None;
+        }
+        let bound = TraitRef {
+            trait_id: declaring_trait,
+            args: trait_args.iter().map(ResolvedTy::to_ty).collect(),
+            assoc: Vec::new(),
+        };
+        let candidates = self.impl_method_candidates(
+            &receiver.to_ty(),
+            &bound,
+            ImplMethodSlot::Declared(method),
+        );
+        let (declaration, impl_arguments) = match candidates.as_slice() {
+            [(declaration, arguments)] => (
+                *declaration,
+                resolve_impl_arguments(arguments, receiver, trait_args)?,
+            ),
+            [] => {
+                let instance = receiver.impl_receiver_instance()?;
+                let selected_witness = |checker: &Self| {
+                    checker.structural_witnesses.iter().find_map(|witness| {
+                        (witness.self_type == instance
+                            && witness.trait_args == trait_args
+                            && (witness.declaring_trait, witness.method)
+                                == (declaring_trait, method))
+                            .then_some(witness.inherent)
+                    })
+                };
+                let declaration = selected_witness(self).or_else(|| {
+                    // A generic call may introduce a concrete receiver for
+                    // which the original body never needed a witness.
+                    self.with_trait_proof(
+                        TraitProofKind::Conformance,
+                        &receiver.to_ty(),
+                        &bound,
+                        Self::type_structurally_satisfies_bound,
+                    )
+                    .then(|| selected_witness(self))
+                    .flatten()
+                })?;
+                let args = self
+                    .impl_method_binders
+                    .get(&declaration)?
+                    .receiver_arguments(&self.defs, declaration, receiver)
+                    .ok()?;
+                (declaration, args)
+            }
+            _ => return None,
+        };
+        Some(crate::type_facts::SelectedTraitMethod {
+            declaration,
+            impl_arguments,
+        })
+    }
+
+    pub(super) fn value_method_candidate(
+        &mut self,
+        receiver: &Ty,
+        capability: ValueCapability,
+    ) -> Result<Option<(crate::DefId, Vec<Ty>)>, crate::value_class::ClassError> {
+        use crate::Predicate;
+        let predicates: &[_] = match capability {
+            ValueCapability::Eq => &[Predicate::Eq],
+            ValueCapability::Hash => &[Predicate::Hash],
+            _ => &[Predicate::PartialOrd, Predicate::Ord],
+        };
+        let mut refused = None;
+        for predicate in predicates {
+            let bound = TraitRef::bare(crate::DefTable::predicate(*predicate));
+            let rows =
+                self.matched_trait_impls(receiver, &bound, ImplProof::Capability(capability));
+            refused = refused
+                .into_iter()
+                .chain(rows.iter().filter_map(|row| row.refused_method))
+                .min();
+            let candidates =
+                self.applicable_impl_methods(&bound, ImplMethodSlot::Value(capability), rows);
+            match candidates.as_slice() {
+                [] => {}
+                [_] => return Ok(candidates.into_iter().next()),
+                [(declaration, _), ..] => {
+                    refused = Some(*declaration);
+                    break;
+                }
+            }
+        }
+        match refused {
+            Some(method) => Err(crate::value_class::ClassError::UnknownDeclaration {
+                name: self.defs.display(method).to_string(),
+            }),
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) fn select_value_method(
+        &mut self,
+        receiver: &ResolvedTy,
+        capability: ValueCapability,
+    ) -> Result<Option<SelectedTraitMethod>, crate::value_class::ClassError> {
+        let Some((declaration, arguments)) =
+            self.value_method_candidate(&receiver.to_ty(), capability)?
+        else {
+            return Ok(None);
+        };
+        let impl_arguments =
+            resolve_impl_arguments(&arguments, receiver, &[]).ok_or_else(|| {
+                crate::value_class::ClassError::UnknownDeclaration {
+                    name: self.defs.display(declaration).to_string(),
+                }
+            })?;
+        Ok(Some(SelectedTraitMethod {
+            declaration,
+            impl_arguments,
+        }))
     }
 
     pub(in crate::check) fn impl_bounds_satisfied(
@@ -875,15 +1194,25 @@ impl Checker {
         bounds: &ParamBounds,
         substitutions: &HashMap<crate::ParamHead, Ty>,
     ) -> bool {
+        self.impl_bounds_match(bounds, substitutions, false)
+    }
+
+    fn impl_bounds_match(
+        &mut self,
+        bounds: &ParamBounds,
+        substitutions: &HashMap<crate::ParamHead, Ty>,
+        permit_open: bool,
+    ) -> bool {
         let bounds = bounds.map_types(|ty| ty.substitute_type_params_parallel(substitutions));
-        let satisfied = bounds.iter().all(|(subject, condition)| {
+        let matched = bounds.iter().all(|(subject, condition)| {
             self.impl_bound_subject(*subject, substitutions, &bounds)
                 .is_some_and(|argument| {
-                    self.type_satisfies_bound(&argument, condition)
-                        && self.bound_associated_types_agree(&argument, condition)
+                    (permit_open && argument.has_inference_var())
+                        || (self.type_satisfies_bound(&argument, condition)
+                            && self.bound_associated_types_agree(&argument, condition))
                 })
         });
-        satisfied
+        matched
     }
 
     pub(in crate::check) fn impl_bound_subject(
@@ -1181,7 +1510,10 @@ impl Checker {
             Some(MarkerTrait::Eq) if !ty.has_type_parameters() => {
                 let ty = self.normalize_for_use(ty).materialize_literal_defaults();
                 return Self::selected_eq_available(
-                    &mut TypeFactService::new(self.type_fact_context(), BTreeMap::new()),
+                    &mut TypeFactService::new(
+                        self.type_fact_context_with_selection(),
+                        BTreeMap::new(),
+                    ),
                     &ty,
                 );
             }
@@ -1371,4 +1703,34 @@ impl Checker {
         );
         self.record_trait_impl(&target, trait_ref, params, bounds);
     }
+}
+
+/// Preserve boundary types from the matched receiver and trait application,
+/// including opacity inside nested arguments.
+fn resolve_impl_arguments(
+    arguments: &[Ty],
+    receiver: &ResolvedTy,
+    trait_args: &[ResolvedTy],
+) -> Option<Vec<ResolvedTy>> {
+    if arguments.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut components = vec![receiver.clone()];
+    components.extend_from_slice(trait_args);
+    let mut concrete = HashMap::new();
+    while let Some(ty) = components.pop() {
+        concrete.entry(ty.to_ty()).or_insert_with(|| {
+            crate::type_facts::push_type_components(&ty, &mut components);
+            ty
+        });
+    }
+    arguments
+        .iter()
+        .map(|ty| {
+            concrete
+                .get(ty)
+                .cloned()
+                .or_else(|| ResolvedTy::from_ty(ty).ok())
+        })
+        .collect()
 }

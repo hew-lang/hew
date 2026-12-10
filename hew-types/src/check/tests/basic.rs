@@ -2757,3 +2757,63 @@ fn user_ordering_trait_names_do_not_block_derived_ordering() {
         assert!(output.errors.is_empty(), "{:?}", output.errors);
     }
 }
+
+#[test]
+fn disjoint_capability_impls_bind_the_matching_receiver_in_either_order() {
+    use crate::{ValueCapability, ValueMethodPlan};
+
+    let implementation = |head: &str, ordering: &str| {
+        format!(
+            r"
+impl<T> Eq for Pair<{head}, T> {{
+    fn eq(self, other: Pair<{head}, T>) -> bool {{ true }}
+}}
+impl<T> Hash for Pair<{head}, T> {{
+    fn hash(self) -> i64 {{ 1 }}
+}}
+impl<T> {ordering} for Pair<{head}, T> {{
+    fn lt(self, other: Pair<{head}, T>) -> bool {{ true }}
+    fn le(self, other: Pair<{head}, T>) -> bool {{ true }}
+    fn gt(self, other: Pair<{head}, T>) -> bool {{ false }}
+    fn ge(self, other: Pair<{head}, T>) -> bool {{ false }}
+}}
+"
+        )
+    };
+    let text = implementation("string", "Ord");
+    let flag = implementation("bool", "PartialOrd");
+    for [first, second] in [[&text, &flag], [&flag, &text]] {
+        let output = check_source(&format!(
+            "type Pair<A, B> {{ first: A; second: B; }}\n{first}\n{second}"
+        ));
+        assert!(output.errors.is_empty(), "{:?}", output.errors);
+        let mut service = crate::TypeFactService::new(output.type_fact_context, output.type_facts);
+        for (head, pattern, ordering) in [
+            (ResolvedTy::String, "string", "Ord"),
+            (ResolvedTy::Bool, "bool", "PartialOrd"),
+        ] {
+            let pair = ResolvedTy::named_for_test("Pair", vec![head, ResolvedTy::I64]);
+            for (capability, owner, method) in [
+                (ValueCapability::Eq, "Eq", "eq"),
+                (ValueCapability::Hash, "Hash", "hash"),
+                (ValueCapability::Less, ordering, "lt"),
+                (ValueCapability::LessEqual, ordering, "le"),
+                (ValueCapability::Greater, ordering, "gt"),
+                (ValueCapability::GreaterEqual, ordering, "ge"),
+            ] {
+                let path = format!("Pair::<impl {owner} for Pair<{pattern}, T>>::{method}");
+                let selected = service.capability_plan(&pair, capability).unwrap().unwrap();
+                assert_eq!(
+                    selected.plan(),
+                    &ValueMethodPlan::User {
+                        method: service
+                            .defs()
+                            .lookup_path(&path)
+                            .unwrap_or_else(|| panic!("{path}")),
+                        type_args: vec![ResolvedTy::I64],
+                    }
+                );
+            }
+        }
+    }
+}

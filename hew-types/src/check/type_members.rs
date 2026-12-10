@@ -323,7 +323,7 @@ impl Checker {
                 .collect()
         });
         let receiver = head.receiver_type(owner_args.clone().unwrap_or_default());
-        let crate::check::dispatch_table::MethodSelection::Unique(_, declaration) =
+        let crate::check::dispatch_table::MethodSelection::Unique(_, declaration, _) =
             self.select_method(&receiver, member)
         else {
             return None;
@@ -679,7 +679,7 @@ impl Checker {
 
         let receiver = head.receiver_type(Vec::new());
         let source_method = match self.select_method(&receiver, method) {
-            crate::check::dispatch_table::MethodSelection::Unique(_, declaration) => self
+            crate::check::dispatch_table::MethodSelection::Unique(_, declaration, _) => self
                 .fn_sigs
                 .get(&declaration)
                 .cloned()
@@ -746,7 +746,7 @@ impl Checker {
                 declaration,
                 type_name: &head.canonical_type,
                 method,
-                owner_type_args: &explicit_owner_args,
+                receiver: crate::check::types::MethodReceiver::TypeArguments(&explicit_owner_args),
             }),
         );
         if !explicit_owner_args.is_empty() {

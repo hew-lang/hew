@@ -1,0 +1,10 @@
+[[case]]
+id = "trait-dot-call-impl-bindings"
+intent = "A dot call infers the selected trait impl's parameter from the argument when the receiver has no type parameters."
+source = "cases/trait-dot-call-impl-bindings.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "42\n"
+exit = 0

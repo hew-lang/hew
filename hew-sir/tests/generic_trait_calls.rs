@@ -1,8 +1,9 @@
 //! Static trait calls retain checked method arguments until impl selection.
 
 use hew_hir::{lower_program_host_target, HirItem, ResolutionCtx};
-use hew_sir::{lower_module, verify_module, SirLoweringStatus};
-use hew_types::{module_registry::ModuleRegistry, Checker, ResolvedTy};
+use hew_sir::{lower_module, verify_module, CallableInstance, SemTerminator, SirLoweringStatus};
+use hew_types::{module_registry::ModuleRegistry, CallTarget, Checker, ResolvedTy};
+use proptest::prelude::*;
 
 fn checked_hir(source: &str) -> (hew_hir::HirModule, hew_types::TypeCheckOutput) {
     let parsed = hew_parser::parse(source);
@@ -151,9 +152,10 @@ fn structural_trait_calls_retain_the_exact_filler_witness() {
         r"trait Ready { fn ready(self) -> i64; }
 trait Other { fn ready(self) -> i64; }
 type Wrap<T> { value: T; }
-impl<T> Other for Wrap<T> { fn ready(self) -> i64 { 42 } }
+impl Other for Wrap<i64> { fn ready(self) -> i64 { 42 } }
+impl Other for Wrap<bool> { fn ready(self) -> i64 { 9 } }
 fn ready<R: Ready>(value: R) -> i64 { value.ready() }
-fn main() -> i64 { ready(Wrap { value: 7 }) }
+fn main() -> i64 { ready(Wrap { value: 7 }) + ready(Wrap { value: true }) }
 ",
     );
     let lowered = lower_module(&hir, &checked);
@@ -234,5 +236,139 @@ fn main() -> i64 {
             "{:?}",
             lowered.callable_statuses
         );
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(16))]
+    #[test]
+    fn partial_impl_order_preserves_selection(order in Just(vec![0, 1, 2]).prop_shuffle()) {
+        let rows = [
+            r#"impl Show for Pair<i64, bool> { fn show(self) -> string { "int-first" } }"#,
+            r#"impl<T: Copy> Show for Pair<string, T> { fn show(self) -> string { "str-first" } }"#,
+            r#"impl<T: Clone> Show for Pair<bool, T> { fn show(self) -> string { "bool-first" } }"#,
+        ];
+        let mut source = String::from(concat!(
+            "trait Show { fn show(self) -> string; }\n",
+            "type Pair<A, B> { first: A; second: B; }\n",
+        ));
+        for row in order {
+            source.push_str(rows[row]);
+            source.push('\n');
+        }
+        source.push_str(r#"
+fn via<T: Show>(value: T) -> string { value.show() }
+fn int_first(value: Pair<i64, bool>) -> string { value.show() }
+fn str_first(value: Pair<string, i64>) -> string { value.show() }
+fn bool_first(value: Pair<bool, i64>) -> string { value.show() }
+
+fn main() {
+    let i = Pair { first: 7, second: true };
+    let s = Pair { first: "left", second: 9 };
+    let b = Pair { first: true, second: 11 };
+    println(int_first(i));
+    println(str_first(s));
+    println(bool_first(b));
+    println(via(i));
+    println(via(s));
+    println(via(b));
+}
+"#);
+        let (hir, checked) = checked_hir(&source);
+        let lowered = lower_module(&hir, &checked);
+        let module = &lowered.module;
+        let errors = verify_module(module);
+        prop_assert!(errors.is_empty(), "{errors:?}");
+        let trait_id = checked.defs.lookup_path("Show").expect("trait");
+        let method = checked.defs.lookup_path("Show::show").expect("trait slot");
+        let via = checked.defs.lookup_path("via").expect("generic caller");
+        for (caller, expected_args) in [
+            ("int_first", vec![]),
+            ("str_first", vec![ResolvedTy::I64]),
+            ("bool_first", vec![ResolvedTy::I64]),
+        ] {
+            let direct = hir.items.iter().find_map(|item| match item {
+                HirItem::Function(function) if function.name == caller => Some(function),
+                _ => None,
+            }).expect("direct caller");
+            let receiver = &direct.params[0].ty;
+            let selection = checked.type_fact_context
+                .select_trait_method(trait_id, method, receiver, &[])
+                .expect("one applicable implementation");
+            prop_assert_eq!(&selection.impl_arguments, &expected_args);
+            let target = CallTarget::ImplMethod(selection.declaration);
+            let call = direct.body.tail.as_ref().expect("direct call");
+            let span = &hir.checked_sites[&call.site];
+            let Some(hew_types::MethodCallRewrite::RewriteToFunction { target: checked_target, .. }) =
+                checked.method_call_rewrites.get(span)
+            else {
+                return Err(TestCaseError::fail("expected a selected checker method"));
+            };
+            prop_assert_eq!(checked_target, &target);
+            let hew_hir::HirExprKind::Call { target: hir_target, .. } = &call.kind else {
+                return Err(TestCaseError::fail("expected direct HIR call"));
+            };
+            prop_assert_eq!(hir_target, &target);
+
+            let instance = module.callables.iter().find(|callable| {
+                callable.declaration == via && matches!(&callable.instance,
+                    CallableInstance::Generic(key) if key.type_args == [receiver.clone()])
+            }).expect("concrete generic caller");
+            let function = module.functions.iter().find(|function| function.callable == instance.id)
+                .expect("generic caller lowered successfully");
+            let callee = function.blocks.iter().find_map(|block| match &block.terminator {
+                SemTerminator::Call { callee, .. } => Some(&module.callables[callee.0 as usize]),
+                _ => None,
+            }).expect("selected SIR call");
+            prop_assert_eq!(callee.declaration, selection.declaration);
+            match &callee.instance {
+                CallableInstance::Monomorphic => prop_assert!(expected_args.is_empty()),
+                CallableInstance::Generic(key) => prop_assert_eq!(&key.type_args, &expected_args),
+                _ => return Err(TestCaseError::fail("unexpected impl callable kind")),
+            }
+        }
+    }
+}
+
+#[test]
+fn applied_trait_default_bodies_keep_their_impl_identity() {
+    let (hir, checked) = checked_hir(
+        r"trait Tag<T> { fn tag(self) -> i64 { 7 } }
+type Token {}
+impl Tag<i64> for Token {}
+impl Tag<bool> for Token {}
+fn with_int<T: Tag<i64>>(token: T) -> i64 { token.tag() }
+fn with_bool<T: Tag<bool>>(token: T) -> i64 { token.tag() }
+fn main() { println(with_int(Token {})); println(with_bool(Token {})); }
+",
+    );
+    let trait_id = checked.defs.lookup_path("Tag").expect("trait");
+    let method_id = checked.defs.lookup_path("Tag::tag").expect("slot");
+    let receiver = ResolvedTy::from_ty(&hew_types::Ty::named_in(&checked.defs, "Token", vec![]))
+        .expect("concrete receiver");
+    let [int, boolean] = [ResolvedTy::I64, ResolvedTy::Bool].map(|argument| {
+        checked
+            .type_fact_context
+            .select_trait_method(trait_id, method_id, &receiver, &[argument])
+            .expect("one applied default")
+            .declaration
+    });
+    assert_ne!(int, boolean);
+    let lowered = lower_module(&hir, &checked);
+    assert!(verify_module(&lowered.module).is_empty());
+    assert!(
+        lowered
+            .callable_statuses
+            .iter()
+            .all(|(_, status)| !matches!(status, SirLoweringStatus::Failed { .. })),
+        "{:?}",
+        lowered.callable_statuses
+    );
+    for declaration in [int, boolean] {
+        assert!(lowered
+            .module
+            .functions
+            .iter()
+            .any(|function| function.declaration == declaration));
     }
 }

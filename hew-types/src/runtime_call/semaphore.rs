@@ -1,8 +1,8 @@
 //! The existing standard-library semaphore waits are owned suspension points.
 
 use super::{
-    RuntimeArgumentContract, RuntimeArgumentEffect, RuntimeCallFamily, RuntimeResultEffect,
-    RuntimeSemanticContract, RuntimeValueKind,
+    RuntimeArgumentContract, RuntimeArgumentEffect, RuntimeResultEffect, RuntimeSemanticContract,
+    RuntimeValueKind,
 };
 use crate::ResolvedTy;
 use serde::{Deserialize, Serialize};
@@ -38,10 +38,20 @@ impl SemaphoreOp {
         }
     }
 
+    /// Map the source extern's C carrier to the suspension result type.
+    #[must_use]
+    pub fn source_extern_result(self, result: &ResolvedTy) -> Option<&ResolvedTy> {
+        match (self, result) {
+            (Self::AcquireTimeout, ResolvedTy::I32) => Some(&ResolvedTy::Bool),
+            (Self::AcquireTimeout, _) => None,
+            (Self::Acquire, result) => Some(result),
+        }
+    }
+
     #[must_use]
     pub const fn contract(self) -> RuntimeSemanticContract {
         const HANDLE: RuntimeArgumentContract = RuntimeArgumentContract {
-            ty: RuntimeValueKind::NominalArgument("std.semaphore.SemaphoreHandle"),
+            ty: RuntimeValueKind::NominalArgument(crate::KnownDecl::SemaphoreHandle),
             effect: RuntimeArgumentEffect::Borrow,
         };
         RuntimeSemanticContract {
@@ -61,40 +71,5 @@ impl SemaphoreOp {
             },
             failures: &[],
         }
-    }
-}
-
-impl RuntimeCallFamily {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "each part of the extern declaration is matched independently"
-    )]
-    #[must_use]
-    pub fn matches_semaphore_extern(
-        self,
-        defs: &crate::DefTable,
-        module: &str,
-        declaration: &str,
-        symbol: &str,
-        params: &[ResolvedTy],
-        result: &ResolvedTy,
-        consuming: &[bool],
-    ) -> bool {
-        let Self::Semaphore(operation) = self else {
-            return false;
-        };
-        let semantic_result = match (operation, result) {
-            (SemaphoreOp::AcquireTimeout, ResolvedTy::I32) => &ResolvedTy::Bool,
-            (SemaphoreOp::AcquireTimeout, _) => return false,
-            (SemaphoreOp::Acquire, result) => result,
-        };
-        module == "std.semaphore"
-            && declaration == format!("{module}.{}", operation.c_symbol())
-            && symbol == operation.c_symbol()
-            && consuming.len() == params.len()
-            && consuming.iter().all(|consume| !consume)
-            && operation
-                .contract()
-                .matches_signature(defs, params, semantic_result)
     }
 }

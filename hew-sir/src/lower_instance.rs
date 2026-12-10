@@ -1498,11 +1498,8 @@ impl<'a> InstanceService<'a> {
     /// Select the implementation a static trait call reaches, from the
     /// `Self` type and trait arguments this instance's substitution produced.
     ///
-    /// The generic template could not name it: `it.next()` under
-    /// `I: Iterator<Item = A>` has no implementation until `I` is bound. The
-    /// selection reads HIR's structured impl index by declaration identity —
-    /// never a symbol spelling — and then enters the ordinary direct-call
-    /// admission for the implementation it found.
+    /// The generic template could not name it until its receiver was bound.
+    /// The checker selects the body and binds its impl parameters.
     pub(super) fn resolve_static_trait_call(
         &mut self,
         declaring_trait: DefId,
@@ -1512,33 +1509,24 @@ impl<'a> InstanceService<'a> {
         site: hew_hir::SiteId,
         substitution: &TypeSubstitution,
     ) -> Result<SemCallable, SirLoweringError> {
-        let self_type = self_ty.impl_receiver_instance().ok_or_else(|| {
-            SirLoweringError::from(format!(
-                "static trait `Self` type `{}` cannot anchor an implementation",
-                self_ty.user_facing()
-            ))
-        })?;
-        let entry = hew_hir::dispatch::lookup_trait_impl_entry_by_id(
-            &self.table.trait_impls,
-            &declaring_trait,
-            &self_type,
-            trait_args,
-            &method,
-        )
-        .cloned()
-        .ok_or_else(|| {
-            SirLoweringError::from(format!(
-                "no single implementation of `{}` for `{}` provides `{}`",
-                self.module.defs.path(declaring_trait),
-                self_ty.user_facing(),
-                self.module.defs.path(method)
-            ))
-        })?;
-        if !self.table.templates.contains_key(&entry.method) {
-            let id = self.admit_monomorphic(entry.method).map_err(|reason| {
+        let selection = self
+            .checked_facts
+            .context()
+            .select_trait_method(declaring_trait, method, self_ty, trait_args)
+            .ok_or_else(|| {
+                SirLoweringError::from(format!(
+                    "no single implementation of `{}` for `{}` provides `{}`",
+                    self.module.defs.path(declaring_trait),
+                    self_ty.user_facing(),
+                    self.module.defs.path(method)
+                ))
+            })?;
+        let declaration = selection.declaration;
+        if !self.table.templates.contains_key(&declaration) {
+            let id = self.admit_monomorphic(declaration).map_err(|reason| {
                 reason.with_context(&format!(
                     "static trait callee `{}` has no scalar default-call SIR callable",
-                    self.module.defs.path(entry.method)
+                    self.module.defs.path(declaration)
                 ))
             })?;
             self.request_body(id);
@@ -1548,15 +1536,8 @@ impl<'a> InstanceService<'a> {
                 ))
             });
         }
-        let type_args = self.static_trait_instance_args(
-            &entry,
-            self_ty,
-            (declaring_trait, method),
-            trait_args,
-            site,
-            substitution,
-        )?;
-        let id = self.request_instance(entry.method, type_args)?;
+        let type_args = self.static_trait_instance_args(selection, site, substitution)?;
+        let id = self.request_instance(declaration, type_args)?;
         self.callable(id).cloned().ok_or_else(|| {
             SirLoweringError::from(format!(
                 "requested SIR generic callable {} disappeared from its table",
@@ -1569,10 +1550,7 @@ impl<'a> InstanceService<'a> {
     /// the selected implementation, retaining explicit method arguments.
     pub(super) fn static_trait_instance_args(
         &self,
-        entry: &hew_hir::dispatch::TraitImplMethodEntry,
-        self_type: &ResolvedTy,
-        trait_method: (DefId, DefId),
-        trait_arguments: &[ResolvedTy],
+        selection: hew_types::type_facts::SelectedTraitMethod,
         site: hew_hir::SiteId,
         substitution: &TypeSubstitution,
     ) -> Result<Vec<ResolvedTy>, SirLoweringError> {
@@ -1584,20 +1562,14 @@ impl<'a> InstanceService<'a> {
             .flatten()
             .map(|argument| substitution.apply(argument))
             .collect();
+        let declaration = selection.declaration;
         self.checked_facts
             .context()
-            .trait_method_instance_arguments(
-                entry.method,
-                self_type,
-                trait_method,
-                trait_arguments,
-                &method_args,
-                &self.module.structural_witnesses,
-            )
+            .trait_method_instance_arguments(selection, &method_args)
             .map_err(|reason| {
                 SirLoweringError::from(reason).with_context(&format!(
                     "static trait call to `{}` at SIR site {}",
-                    self.module.defs.path(entry.method),
+                    self.module.defs.path(declaration),
                     site.0,
                 ))
             })

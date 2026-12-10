@@ -454,10 +454,34 @@ pub enum KnownDecl {
     Timer,
     SemaphoreHandle,
     NodeTransport,
+    NetConnection,
+    NetListener,
+    TlsStream,
+    ReadFile,
+    WriteFile,
+    ReadDir,
+    WriteDir,
+    WebSocketServer,
+    WebSocketConnection,
+    HttpServer,
+    HttpRequest,
+    HttpResponse,
+    QuicEndpoint,
+    QuicConnection,
+    QuicStream,
+    SmtpConnection,
+    FileReadStream,
+    DequeHandle,
+    QuicEventHandle,
+    TlsReadFfiResult,
+    TlsWriteFfiResult,
+    RegexPatternHandle,
+    StreamPair,
+    Utf8Error,
 }
 
 impl KnownDecl {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 53] = [
         Self::ActorError,
         Self::Never,
         Self::ActorMailbox,
@@ -487,9 +511,33 @@ impl KnownDecl {
         Self::Timer,
         Self::SemaphoreHandle,
         Self::NodeTransport,
+        Self::NetConnection,
+        Self::NetListener,
+        Self::TlsStream,
+        Self::ReadFile,
+        Self::WriteFile,
+        Self::ReadDir,
+        Self::WriteDir,
+        Self::WebSocketServer,
+        Self::WebSocketConnection,
+        Self::HttpServer,
+        Self::HttpRequest,
+        Self::HttpResponse,
+        Self::QuicEndpoint,
+        Self::QuicConnection,
+        Self::QuicStream,
+        Self::SmtpConnection,
+        Self::FileReadStream,
+        Self::DequeHandle,
+        Self::QuicEventHandle,
+        Self::TlsReadFfiResult,
+        Self::TlsWriteFfiResult,
+        Self::RegexPatternHandle,
+        Self::StreamPair,
+        Self::Utf8Error,
     ];
 
-    /// The declaration's canonical path in `std.builtins`.
+    /// The declaration's canonical path in the standard library.
     #[must_use]
     pub const fn path(self) -> &'static str {
         match self {
@@ -522,41 +570,44 @@ impl KnownDecl {
             Self::Outcome => "std.builtins.Outcome",
             Self::PeerSession => "std.net.PeerSession",
             Self::ServiceExport => "std.net.Export",
+            Self::NetConnection => "std.net.Connection",
+            Self::NetListener => "std.net.Listener",
+            Self::TlsStream => "std.net.tls.TlsStream",
+            Self::ReadFile => "std.fs.ReadFile",
+            Self::WriteFile => "std.fs.WriteFile",
+            Self::ReadDir => "std.fs.ReadDir",
+            Self::WriteDir => "std.fs.WriteDir",
+            Self::WebSocketServer => "std.net.websocket.Server",
+            Self::WebSocketConnection => "std.net.websocket.Conn",
+            Self::HttpServer => "std.net.http.server.Server",
+            Self::HttpRequest => "std.net.http.server.Request",
+            Self::HttpResponse => "std.net.http.client.Response",
+            Self::QuicEndpoint => "std.net.quic.QUICEndpoint",
+            Self::QuicConnection => "std.net.quic.QUICConnection",
+            Self::QuicStream => "std.net.quic.QUICStream",
+            Self::SmtpConnection => "std.net.smtp.Conn",
+            Self::FileReadStream => "std.fs.FileReadStream",
+            Self::DequeHandle => "std.deque.DequeHandle",
+            Self::QuicEventHandle => "std.net.quic.QUICEventHandle",
+            Self::TlsReadFfiResult => "std.net.tls.TlsReadFfiResult",
+            Self::TlsWriteFfiResult => "std.net.tls.TlsWriteFfiResult",
+            Self::RegexPatternHandle => "std.text.regex.PatternHandle",
+            Self::StreamPair => "std.stream.StreamPair",
+            Self::Utf8Error => "std.encoding.utf8.Utf8Error",
         }
     }
 
-    const fn leaf(self) -> &'static str {
-        match self {
-            Self::SourceLocation => "SourceLocation",
-            Self::ActorError => "ActorError",
-            Self::Never => "Never",
-            Self::ActorMailbox => "ActorMailbox",
-            Self::ActorTimerMailbox => "ActorTimerMailbox",
-            Self::Timer => "Timer",
-            Self::SemaphoreHandle => "SemaphoreHandle",
-            Self::ActorPolicy => "ActorPolicy",
-            Self::Message => "Message",
-            Self::SendFailure => "SendFailure",
-            Self::Delivery => "Delivery",
-            Self::OnFull => "OnFull",
-            Self::RejectSend => "RejectSend",
-            Self::WaitSend => "WaitSend",
-            Self::DropNewestSend => "DropNewestSend",
-            Self::ActorRequest => "ActorRequest",
-            Self::ActorRequestOwner => "ActorRequestOwner",
-            Self::ActorRequestAdmission => "ActorRequestAdmission",
-            Self::VecIter => "VecIter",
-            Self::HashMapIter => "HashMapIter",
-            Self::NodeConfig => "NodeConfig",
-            Self::NodeTransport => "NodeTransport",
-            Self::PartitionPolicy => "PartitionPolicy",
-            Self::ActorId => "ActorId",
-            Self::Caller => "Caller",
-            Self::Call => "Call",
-            Self::Outcome => "Outcome",
-            Self::PeerSession => "PeerSession",
-            Self::ServiceExport => "Export",
-        }
+    fn leaf(self) -> &'static str {
+        self.path()
+            .rsplit('.')
+            .next()
+            .expect("known declaration has a name")
+    }
+
+    /// The source row is reserved for the standard library. A module with
+    /// the same name outside the std package gets its own nominal identity.
+    fn requires_std_package(self) -> bool {
+        matches!(self, Self::SemaphoreHandle) || self as usize >= Self::NetConnection as usize
     }
 
     /// The nominal identity of this declaration in every table.
@@ -590,8 +641,13 @@ impl KnownDecl {
     #[must_use]
     pub fn of(nominal: NominalId) -> Option<Self> {
         Self::ALL
-            .into_iter()
-            .find(|known| known.nominal() == nominal)
+            .get(
+                nominal
+                    .declaration()
+                    .index()
+                    .checked_sub(Predicate::ALL.len())?,
+            )
+            .copied()
     }
 }
 
@@ -646,9 +702,8 @@ struct DefRow {
     path: String,
 }
 
-/// Key of a trait default materialized for one concrete receiver: the
-/// declaring trait, the receiver instance and the method spelling.
-type DefaultBodyKey = (DefId, ReceiverInstance, Symbol);
+/// Source impl block and trait method slot of a materialized default.
+type DefaultBodyKey = (DefId, DefId);
 
 /// The per-compilation declaration table: the single minting authority for
 /// module and declaration identity. The checker owns it mutably while it
@@ -1476,7 +1531,12 @@ impl DefTable {
         }
         if let Some(&established) = self.by_path.get(&path) {
             // A known declaration's pre-minted row is adopted by its source.
-            if self.row(established).site.is_none() {
+            let reserved_for_std = KnownDecl::of(NominalId::from_minted_declaration(established))
+                .is_some_and(KnownDecl::requires_std_package)
+                && !occurrence
+                    .module()
+                    .is_some_and(|module| self.is_standard_library(module));
+            if self.row(established).site.is_none() && !reserved_for_std {
                 let row = &mut self.defs[established.index()];
                 row.name = name;
                 row.kind = occurrence.kind();
@@ -1492,13 +1552,13 @@ impl DefTable {
                 self.by_occurrence.insert(occurrence, established);
                 return Ok(established);
             }
-            return Err(DeclarationIdentityError::PathAlreadyDeclared {
-                path,
-                established_occurrence: self
-                    .site(established)
-                    .expect("a path-indexed declaration has a source occurrence"),
-                conflicting_occurrence: occurrence,
-            });
+            if let Some(established_occurrence) = self.site(established) {
+                return Err(DeclarationIdentityError::PathAlreadyDeclared {
+                    path,
+                    established_occurrence,
+                    conflicting_occurrence: occurrence,
+                });
+            }
         }
         let id = self.push_row(DefRow {
             name,
@@ -1558,16 +1618,17 @@ impl DefTable {
         *self.by_occurrence.entry(occurrence).or_insert(established)
     }
 
-    /// Mint the body identity of a trait default materialized for one
-    /// concrete receiver. The trait method identity remains the dispatch key;
-    /// this row names the body emitted for the exact receiver instance.
+    /// Mint one body for the trait slot in this exact source impl block.
     pub(crate) fn mint_default_impl_body(
         &mut self,
-        declaring_trait: DefId,
+        implementation: DefId,
+        slot: DefId,
         receiver: &ReceiverInstance,
-        method: Symbol,
+        trait_args: &[crate::Ty],
     ) -> DefId {
-        let key = (declaring_trait, receiver.clone(), method);
+        let key = (implementation, slot);
+        let method = self.name(slot);
+        let declaring_trait = self.owner(slot).expect("a trait owns its method slot");
         if let Some(&established) = self.default_bodies.get(&key) {
             return established;
         }
@@ -1594,9 +1655,20 @@ impl DefTable {
                     .join(", ")
             )
         };
+        let mut applied_trait = self.path(declaring_trait).to_string();
+        if !trait_args.is_empty() {
+            applied_trait.push('<');
+            applied_trait.push_str(
+                &trait_args
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+            applied_trait.push('>');
+        }
         let path = format!(
-            "{receiver_path}::<default impl {} for {rendered_receiver}>::{method}",
-            self.path(declaring_trait),
+            "{receiver_path}::<default impl {applied_trait} for {rendered_receiver}>::{method}",
         );
         let id = self.push_row(DefRow {
             name,
@@ -1628,18 +1700,10 @@ impl DefTable {
         id
     }
 
-    /// The body identity the checker minted for a trait default materialized
-    /// on `receiver`.
+    /// The body identity the checker minted for this source impl and slot.
     #[must_use]
-    pub fn default_impl_body(
-        &self,
-        declaring_trait: DefId,
-        receiver: &ReceiverInstance,
-        method: Symbol,
-    ) -> Option<DefId> {
-        self.default_bodies
-            .get(&(declaring_trait, receiver.clone(), method))
-            .copied()
+    pub fn default_impl_body(&self, implementation: DefId, slot: DefId) -> Option<DefId> {
+        self.default_bodies.get(&(implementation, slot)).copied()
     }
 
     /// Resolve an exact source occurrence.
@@ -1810,19 +1874,25 @@ mod tests {
                 "pkg.mod.Order::run",
             )
             .unwrap();
+        let impl_occ =
+            DeclarationOccurrence::new(Some(module), &(32..39), DeclarationKind::ImplBlock, 0);
+        let implementation = table
+            .declare(impl_occ, Ident::new("impl"), None, "pkg.mod.example_impl")
+            .unwrap();
         let builtin_default = table.mint_default_impl_body(
-            trait_id,
+            implementation,
+            method,
             &crate::ReceiverInstance {
                 head: crate::TypeHead::Builtin(crate::BuiltinType::I64),
                 args: Vec::new(),
             },
-            Symbol::intern("fmt"),
+            &[],
         );
 
         assert_eq!(table.display(trait_id), "Order");
         assert_eq!(table.display(event), "Order.Event");
         assert_eq!(table.display(method), "Order::run");
-        assert_eq!(table.display(builtin_default), "i64::fmt");
+        assert_eq!(table.display(builtin_default), "i64::run");
     }
 
     #[test]

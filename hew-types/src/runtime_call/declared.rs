@@ -4,8 +4,8 @@ use super::{RuntimeCallFamily, RuntimeOpRow};
 
 #[derive(Debug, Clone, Copy)]
 pub struct DeclaredRuntimeMethod {
-    pub module: &'static str,
-    pub declaration: &'static str,
+    pub receiver: crate::KnownDecl,
+    pub name: &'static str,
     pub family: RuntimeCallFamily,
     pub data_handler: &'static str,
     pub close_handler: &'static str,
@@ -34,16 +34,19 @@ pub fn declared_direct_runtime_method(
 ) -> Option<&'static DeclaredDirectRuntimeMethod> {
     DECLARED_DIRECT_RUNTIME_METHODS
         .iter()
-        .find(|method| method.signature.family == Some(family))
+        .find(|method| method.signature.family == family)
 }
 
 include!(concat!(env!("OUT_DIR"), "/declared_runtime_methods.rs"));
 
 #[must_use]
-pub fn declared_runtime_method(signature_key: &str) -> Option<&'static DeclaredRuntimeMethod> {
+pub(crate) fn actor_ingress_runtime_contract(
+    receiver: crate::KnownDecl,
+    name: &str,
+) -> Option<&'static DeclaredRuntimeMethod> {
     DECLARED_RUNTIME_METHODS
         .iter()
-        .find(|method| method.declaration == signature_key)
+        .find(|method| method.receiver == receiver && method.name == name)
 }
 
 /// Deterministic tooling projection of the same parsed declaration contracts.

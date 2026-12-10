@@ -1870,6 +1870,30 @@ fn literal_coercion_array_to_i32_vec() {
 }
 
 #[test]
+fn a_fixed_nonnumeric_impl_argument_keeps_numeric_arguments_contextual() {
+    let output = check_source(
+        r#"
+        trait Inspect { fn inspect(self) -> Option<i64>; }
+        type Pair<A, B> { key: A; value: B; }
+        impl<T> Inspect for Pair<string, T> {
+            fn inspect(self) -> Option<i64> { .Some(1) }
+        }
+        impl Inspect for Pair<i64, bool> {
+            fn inspect(self) -> Option<i64> { .None }
+        }
+        fn main() {
+            let pair = Pair { key: "name", value: 7 };
+            match pair.inspect() {
+                .Some(value) => println(value),
+                .None => {},
+            }
+        }
+        "#,
+    );
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+}
+
+#[test]
 fn array_literal_methods_index_and_get_resolve() {
     let output = check_source(
         r"

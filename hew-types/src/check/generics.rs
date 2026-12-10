@@ -1,4 +1,5 @@
 use super::effects::{SendOperand, SendProjection};
+use super::types::MethodReceiver;
 #[allow(
     clippy::wildcard_imports,
     reason = "submodules mirror the legacy check namespace during the split"
@@ -166,6 +167,25 @@ impl Checker {
         span: &Span,
         receiver_type_args: &[Ty],
     ) -> (Vec<Ty>, Ty, Vec<Ty>) {
+        self.instantiate_fn_sig_for_method_call(
+            sig,
+            type_args,
+            span,
+            MethodReceiver::TypeArguments(receiver_type_args),
+        )
+    }
+
+    pub(super) fn instantiate_fn_sig_for_method_call(
+        &mut self,
+        sig: &FnSig,
+        type_args: Option<&[Spanned<TypeExpr>]>,
+        span: &Span,
+        receiver: MethodReceiver<'_>,
+    ) -> (Vec<Ty>, Ty, Vec<Ty>) {
+        let (receiver_type_args, impl_arguments) = match receiver {
+            MethodReceiver::TypeArguments(args) => (args, &[][..]),
+            MethodReceiver::ImplArguments(args) => (&[][..], args),
+        };
         let mut params: Vec<_> = sig
             .params
             .iter()
@@ -174,36 +194,29 @@ impl Checker {
         let mut ret = self.subst.resolve(&sig.return_type);
         let mut resolved_type_args = Vec::new();
 
-        if let Some(type_args) = type_args {
-            if sig.type_params.is_empty() {
-                self.report_error(
-                    TypeErrorKind::ArityMismatch,
-                    span,
-                    format!(
-                        "this function takes 0 type parameter(s) but {} type argument(s) were supplied",
-                        type_args.len()
-                    ),
-                );
-            } else if type_args.len() != sig.type_params.len() {
-                self.report_error(
-                    TypeErrorKind::ArityMismatch,
-                    span,
-                    format!(
-                        "this function takes {} type parameter(s) but {} type argument(s) were supplied",
-                        sig.type_params.len(),
-                        type_args.len()
-                    ),
-                );
-            }
+        let authored_count = sig.type_params.len() - impl_arguments.len();
+        if let Some(type_args) =
+            type_args.filter(|args| args.len() != authored_count || authored_count == 0)
+        {
+            self.report_error(
+                TypeErrorKind::ArityMismatch,
+                span,
+                format!(
+                    "this function takes {authored_count} type parameter(s) but {} type argument(s) were supplied",
+                    type_args.len(),
+                ),
+            );
         }
 
         if !sig.type_params.is_empty() {
-            resolved_type_args = type_args.map_or(vec![], |args| {
-                args.iter()
-                    .take(sig.type_params.len())
-                    .map(|type_arg| self.resolve_type_expr(type_arg))
-                    .collect::<Vec<_>>()
-            });
+            resolved_type_args.extend_from_slice(impl_arguments);
+            resolved_type_args.extend(
+                type_args
+                    .into_iter()
+                    .flatten()
+                    .take(authored_count)
+                    .map(|type_arg| self.resolve_type_expr(type_arg)),
+            );
             while resolved_type_args.len() < sig.type_params.len() {
                 resolved_type_args.push(Ty::Var(TypeVar::fresh()));
             }
@@ -236,7 +249,7 @@ impl Checker {
         // Freshening them would detach `factory().expect(...)` from later
         // constraints on the extracted value.
         let mut receiver_vars = HashSet::new();
-        for argument in receiver_type_args {
+        for argument in receiver_type_args.iter().chain(impl_arguments) {
             collect_unresolved_inference_vars(&self.subst.resolve(argument), &mut receiver_vars);
         }
         // A quantified callable generalizes only its own binders. Any free
@@ -272,7 +285,7 @@ impl Checker {
         // enforce_type_param_bounds to resolve concrete types from the args.
         for ta in &resolved_type_args {
             if let Ty::Var(v) = ta {
-                if let Some(fresh_ty) = mapping.get(&v.0) {
+                if let Some(fresh_ty) = mapping.get(&v.0).filter(|fresh| *fresh != ta) {
                     self.subst.insert(*v, fresh_ty).expect(
                         "freshening an unresolved type variable must not create a substitution cycle",
                     );
@@ -284,7 +297,10 @@ impl Checker {
             sig,
             freshened_ret,
             &resolved_type_args,
-            receiver_type_args,
+            match receiver {
+                MethodReceiver::TypeArguments(args) => Some(args),
+                MethodReceiver::ImplArguments(_) => None,
+            },
             span,
         );
         (freshened_params, freshened_ret, resolved_type_args)
@@ -919,13 +935,8 @@ impl Checker {
                 continue;
             };
 
-            let Some(type_sig) = shared_lookup_method_sig(
-                &self.defs,
-                &self.type_defs,
-                self.sigs(),
-                &concrete_ty,
-                method_name,
-            ) else {
+            let Some(type_sig) = self.structural_receiver_signature(&concrete_ty, method_name)
+            else {
                 missing.push(format!("`{method_name}`"));
                 continue;
             };
@@ -1141,6 +1152,7 @@ impl Checker {
         // The concrete type, used for Self substitution in trait signatures.
         let concrete_ty = ty.clone();
 
+        let mut fillers = Vec::new();
         for method_name in &required {
             // Resolve the trait method's expected signature.
             // lookup_trait_method strips the receiver and walks super-traits.
@@ -1152,13 +1164,8 @@ impl Checker {
 
             // Look up the concrete type's method using the shared builtin-aware
             // resolver so imported stdlib stubs cannot shadow intrinsic surfaces.
-            let Some(type_sig) = shared_lookup_method_sig(
-                &self.defs,
-                &self.type_defs,
-                self.sigs(),
-                &concrete_ty,
-                method_name,
-            ) else {
+            let Some(type_sig) = self.structural_receiver_signature(&concrete_ty, method_name)
+            else {
                 return false;
             };
 
@@ -1199,10 +1206,20 @@ impl Checker {
                         return false;
                     }
                 }
+                fillers.extend(self.structural_witness(
+                    &concrete_ty,
+                    applied,
+                    method_name,
+                    &type_sig,
+                ));
             }
         }
 
-        self.record_structural_witnesses(trait_id, &concrete_ty, &required);
+        for witness in fillers {
+            if !self.structural_witnesses.contains(&witness) {
+                self.structural_witnesses.push(witness);
+            }
+        }
         true
     }
 
@@ -1270,42 +1287,47 @@ impl Checker {
         self.type_structurally_satisfies_bound(ty, &TraitRef::bare(trait_id))
     }
 
-    /// Publish the inherent method that fills each required method of
-    /// `trait_id` or one of its super-traits for `concrete_ty`.
-    fn record_structural_witnesses(
-        &mut self,
-        trait_id: crate::DefId,
-        concrete_ty: &Ty,
-        required: &[String],
-    ) {
-        let Some(self_type) = ResolvedTy::from_ty(concrete_ty)
-            .ok()
-            .and_then(|ty| ty.impl_receiver_instance())
-            .map(|instance| instance.head)
-        else {
-            return;
-        };
-        for method_name in required {
-            let Some((declaring, _)) = self.lookup_trait_method_with_origin(trait_id, method_name)
-            else {
-                continue;
-            };
-            let (Some((declaring_trait, method)), Some(inherent)) = (
-                self.trait_method_ids_of(declaring, method_name),
-                self.inherent_impl_method_declaration(concrete_ty, method_name),
-            ) else {
-                continue;
-            };
-            let witness = StructuralWitness {
-                declaring_trait,
-                self_type,
-                method,
-                inherent,
-            };
-            if !self.structural_witnesses.contains(&witness) {
-                self.structural_witnesses.push(witness);
+    fn structural_receiver_signature(&mut self, receiver: &Ty, method: &str) -> Option<FnSig> {
+        match receiver {
+            Ty::Named {
+                head: crate::TypeHead::Nominal(head),
+                args,
+            } => self.lookup_named_method_sig(crate::TypeHead::Nominal(*head), args, method),
+            _ => {
+                shared_lookup_method_sig(&self.defs, &self.type_defs, self.sigs(), receiver, method)
             }
         }
+    }
+
+    /// Record the already-checked body and its full application for this slot.
+    fn structural_witness(
+        &self,
+        receiver: &Ty,
+        bound: &TraitRef,
+        name: &str,
+        signature: &FnSig,
+    ) -> Option<StructuralWitness> {
+        let (declaring_trait, method) = self.trait_method_ids_of(bound.trait_id, name)?;
+        let inherent = signature
+            .impl_method
+            .as_ref()
+            .map(|origin| origin.declaration)
+            .or_else(|| self.inherent_impl_method_declaration(receiver, name))?;
+        let self_type = ResolvedTy::from_ty(&receiver.materialize_literal_defaults())
+            .ok()?
+            .impl_receiver_instance()?;
+        let trait_args = bound
+            .args
+            .iter()
+            .map(|ty| ResolvedTy::from_ty(&ty.materialize_literal_defaults()).ok())
+            .collect::<Option<_>>()?;
+        Some(StructuralWitness {
+            declaring_trait,
+            self_type,
+            trait_args,
+            method,
+            inherent,
+        })
     }
 
     /// Run `f` with the lexical scope of the module that declared `trait_id`.

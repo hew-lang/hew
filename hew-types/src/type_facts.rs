@@ -230,18 +230,6 @@ impl BuiltinDisplayPlan {
 
 type CapabilityWalk = crate::capability_walk::CapabilityWalk<CapabilityResult>;
 
-type DisplayResult = Result<Option<(crate::DefId, Vec<ResolvedTy>)>, ClassError>;
-
-#[derive(Default)]
-struct DisplayWalk {
-    states: HashMap<(ResolvedTy, ResolvedTy), DisplayState>,
-}
-
-enum DisplayState {
-    Visiting,
-    Complete(DisplayResult),
-}
-
 /// A checker-selected implementation bound to its concrete type and capability.
 ///
 /// Only [`TypeFactService::capability_plan`] creates selections. Consumers can
@@ -394,7 +382,7 @@ impl ImplMethodBinders {
         self.receiver_arguments(defs, method, receiver)
     }
 
-    fn receiver_arguments(
+    pub(crate) fn receiver_arguments(
         &self,
         defs: &crate::DefTable,
         method: crate::DefId,
@@ -486,49 +474,11 @@ fn require_concrete_capability_type(ty: &ResolvedTy) -> Result<(), ClassError> {
     Ok(())
 }
 
-/// Shared exact-specialization-then-nominal lookup over checker registration.
+/// An authored method body attached to a checked trait impl row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum ImplMethodSlot {
     Declared(crate::DefId),
     Value(ValueCapability),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct ImplMethodKey {
-    receiver: ResolvedTy,
-    arguments: Option<Vec<ResolvedTy>>,
-    method: ImplMethodSlot,
-}
-
-impl ImplMethodKey {
-    pub(crate) fn new(receiver: &ResolvedTy, method: ImplMethodSlot, generic: bool) -> Self {
-        let (receiver, arguments) = match receiver {
-            ResolvedTy::Named { head, args, .. } => (
-                ResolvedTy::Named {
-                    head: *head,
-                    args: Vec::new(),
-                    is_opaque: false,
-                },
-                (!generic).then(|| args.clone()),
-            ),
-            receiver => (receiver.clone(), (!generic).then(Vec::new)),
-        };
-        Self {
-            receiver,
-            arguments,
-            method,
-        }
-    }
-}
-
-pub(crate) fn selected_impl_method(
-    ids: &HashMap<ImplMethodKey, crate::DefId>,
-    receiver: &ResolvedTy,
-    method: ImplMethodSlot,
-) -> Option<crate::DefId> {
-    ids.get(&ImplMethodKey::new(receiver, method, false))
-        .or_else(|| ids.get(&ImplMethodKey::new(receiver, method, true)))
-        .copied()
 }
 
 fn is_authored_display_method(defs: &crate::DefTable, method: Option<crate::DefId>) -> bool {
@@ -539,17 +489,14 @@ fn is_authored_display_method(defs: &crate::DefTable, method: Option<crate::DefI
         })
 }
 
-pub(crate) fn select_builtin_display_plan(
-    ty: &ResolvedTy,
-    defs: &crate::DefTable,
-    methods: &HashMap<ImplMethodKey, crate::DefId>,
-    display_method: Option<crate::DefId>,
-) -> Option<BuiltinDisplayPlan> {
-    let plan = BuiltinDisplayPlan::for_type(ty)?;
-    let selected = display_method
-        .and_then(|method| selected_impl_method(methods, ty, ImplMethodSlot::Declared(method)));
-    (!is_authored_display_method(defs, selected)).then_some(plan)
+/// A checked implementation body and its impl-level arguments in binder order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectedTraitMethod {
+    pub declaration: crate::DefId,
+    pub impl_arguments: Vec<ResolvedTy>,
 }
+
+pub(crate) type TraitSelection = std::sync::Arc<std::sync::Mutex<crate::Checker>>;
 
 /// Checker-owned declaration context for concrete fact expansion.
 ///
@@ -563,10 +510,9 @@ pub struct TypeFactContext {
     associated_types: crate::check::AssociatedTypeSchemas,
     registry: TraitRegistry,
     type_defs: HashMap<crate::NominalId, TypeDef>,
-    method_ids: HashMap<ImplMethodKey, crate::DefId>,
     method_binders: HashMap<crate::DefId, ImplMethodBinders>,
-    /// Applied supertrait patterns from the checker's substitution authority.
-    method_trait_applications: HashMap<crate::DefId, Vec<crate::check::TraitRef>>,
+    /// The checker proof state for concrete trait slots demanded by lowering.
+    pub(crate) trait_selection: Option<TraitSelection>,
     /// The declaration table every `DefId` above indexes.
     defs: std::sync::Arc<crate::DefTable>,
     display_method: Option<crate::DefId>,
@@ -644,22 +590,51 @@ impl TypeFactContext {
             .map(ImplMethodBinders::source_parameters)
     }
 
-    /// Instantiate a selected trait implementation's body schema. Call-site
-    /// arguments contain only authored method binders; associated projections
-    /// are supplied by the checker's registered schema after receiver binding.
-    ///
-    /// # Errors
-    /// Returns an error for absent binder metadata, incorrect method arity or
-    /// receiver/projection arguments that cannot be resolved from checked facts.
-    pub fn trait_method_instance_arguments(
+    pub(crate) fn with_trait_selection(mut self, selection: Option<TraitSelection>) -> Self {
+        self.trait_selection = selection;
+        self
+    }
+
+    /// Resolve a concrete static trait slot through the checker's impl proof.
+    #[must_use]
+    pub fn select_trait_method(
         &self,
+        declaring_trait: crate::DefId,
         method: crate::DefId,
         receiver: &ResolvedTy,
-        trait_method: (crate::DefId, crate::DefId),
-        trait_arguments: &[ResolvedTy],
+        trait_args: &[ResolvedTy],
+    ) -> Option<SelectedTraitMethod> {
+        let mut checker = self.trait_selection.as_ref()?.lock().ok()?;
+        checker.select_trait_method(declaring_trait, method, receiver, trait_args)
+    }
+
+    fn select_value_method(
+        &self,
+        receiver: &ResolvedTy,
+        capability: ValueCapability,
+    ) -> Result<Option<SelectedTraitMethod>, ClassError> {
+        let Some(selection) = &self.trait_selection else {
+            return Ok(None);
+        };
+        let mut checker = selection
+            .lock()
+            .map_err(|_| ClassError::UnknownDeclaration {
+                name: receiver.user_facing().to_string(),
+            })?;
+        checker.select_value_method(receiver, capability)
+    }
+
+    /// Instantiate the selected body schema, resolving associated projections
+    /// after binding the authored impl and method parameters.
+    ///
+    /// # Errors
+    /// Refuses missing checked binder metadata or inconsistent argument arity.
+    pub fn trait_method_instance_arguments(
+        &self,
+        selection: SelectedTraitMethod,
         method_arguments: &[ResolvedTy],
-        structural_witnesses: &[crate::check::StructuralWitness],
     ) -> Result<Vec<ResolvedTy>, String> {
+        let method = selection.declaration;
         let binders = self.method_binders.get(&method).ok_or_else(|| {
             format!(
                 "implementation `{}` has no checked binder schema",
@@ -673,48 +648,7 @@ impl TypeFactContext {
                 method_arguments.len()
             ));
         }
-        let structurally_selected = receiver.impl_receiver_instance().is_some_and(|receiver| {
-            structural_witnesses.iter().any(|witness| {
-                witness.self_type == receiver.head
-                    && (witness.declaring_trait, witness.method) == trait_method
-                    && witness.inherent == method
-            })
-        });
-        let mut arguments = if structurally_selected {
-            binders
-                .receiver_arguments(&self.defs, method, receiver)
-                .map_err(|error| error.to_string())?
-        } else {
-            let mut candidates = self
-                .method_trait_applications
-                .get(&method)
-                .into_iter()
-                .flatten()
-                .filter(|bound| bound.trait_id == trait_method.0)
-                .filter_map(|bound| {
-                    binders
-                        .bound_arguments(
-                            &self.defs,
-                            method,
-                            receiver,
-                            Some((&bound.args, trait_arguments)),
-                        )
-                        .ok()
-                });
-            let arguments = candidates.next().ok_or_else(|| {
-                format!(
-                    "implementation `{}` cannot bind its receiver and applied trait arguments",
-                    self.defs.path(method),
-                )
-            })?;
-            if candidates.any(|candidate| candidate != arguments) {
-                return Err(format!(
-                    "implementation `{}` has ambiguous applied trait bindings",
-                    self.defs.path(method)
-                ));
-            }
-            arguments
-        };
+        let mut arguments = selection.impl_arguments;
         arguments.extend_from_slice(method_arguments);
         let parameters = binders.source_parameters();
         self.associated_types
@@ -755,9 +689,8 @@ impl TypeFactContext {
             associated_types: crate::check::AssociatedTypeSchemas::default(),
             registry,
             type_defs,
-            method_ids: HashMap::new(),
             method_binders: HashMap::new(),
-            method_trait_applications: HashMap::new(),
+            trait_selection: None,
             defs: std::sync::Arc::default(),
             display_method: None,
             aliases: HashMap::new(),
@@ -794,21 +727,11 @@ impl TypeFactContext {
         ))
     }
 
-    pub(crate) fn with_impl_methods(
+    pub(crate) fn with_impl_method_binders(
         mut self,
-        ids: HashMap<ImplMethodKey, crate::DefId>,
         binders: HashMap<crate::DefId, ImplMethodBinders>,
     ) -> Self {
-        self.method_ids = ids;
         self.method_binders = binders;
-        self
-    }
-
-    pub(crate) fn with_method_trait_applications(
-        mut self,
-        applications: HashMap<crate::DefId, Vec<crate::check::TraitRef>>,
-    ) -> Self {
-        self.method_trait_applications = applications;
         self
     }
 
@@ -876,6 +799,11 @@ pub struct TypeFactService {
     context: TypeFactContext,
     rows: BTreeMap<TypeInstanceKey, TypeFacts>,
     classes: std::cell::RefCell<crate::value_class::Walk>,
+    /// Checker-selected value methods by receiver and capability. Lowering
+    /// asks for the same receivers once per specialization, and each answer
+    /// needs a full impl proof.
+    value_methods:
+        std::cell::RefCell<HashMap<(ResolvedTy, ValueCapability), Option<SelectedTraitMethod>>>,
 }
 
 impl crate::value_class::ClassDeclarations for TypeFactContext {
@@ -911,6 +839,7 @@ impl TypeFactService {
             context,
             rows,
             classes: std::cell::RefCell::default(),
+            value_methods: std::cell::RefCell::default(),
         }
     }
 
@@ -1116,7 +1045,6 @@ impl TypeFactService {
         method: crate::DefId,
         receiver: &ResolvedTy,
     ) -> Result<Vec<ResolvedTy>, ClassError> {
-        let mut display = DisplayWalk::default();
         self.context
             .method_binders
             .get(&method)
@@ -1133,7 +1061,7 @@ impl TypeFactService {
                         Ok(self.is_serializable(ty, &|_, _| false))
                     }
                     _ => self
-                        .select_display_method(ty, ty, &mut display)
+                        .display_method_for_type(ty, ty)
                         .map(|selected| selected.is_some()),
                 },
             )
@@ -1149,7 +1077,8 @@ impl TypeFactService {
         value: &ResolvedTy,
         source: &ResolvedTy,
     ) -> Result<Option<(crate::DefId, Vec<ResolvedTy>)>, ClassError> {
-        self.select_display_method(value, source, &mut DisplayWalk::default())
+        require_concrete_capability_type(value)?;
+        self.display_method_for_checked_type(value, source)
     }
 
     /// Select a Display implementation whose bounds the live checker admitted.
@@ -1184,7 +1113,6 @@ impl TypeFactService {
         source: &ResolvedTy,
     ) -> Result<Vec<(crate::DefId, Vec<ResolvedTy>)>, String> {
         let mut calls = Vec::new();
-        let mut display = DisplayWalk::default();
         let mut pending = vec![source.clone()];
         let mut seen = HashSet::new();
         while let Some(source) = pending.pop() {
@@ -1192,7 +1120,7 @@ impl TypeFactService {
                 continue;
             }
             if let Some(call) = self
-                .select_display_method(&source, &source, &mut display)
+                .display_method_for_type(&source, &source)
                 .map_err(|error| error.to_string())?
             {
                 calls.push(call);
@@ -1234,73 +1162,20 @@ impl TypeFactService {
     /// Select the intrinsic path, preserving an authored Display override.
     #[must_use]
     pub fn builtin_display_plan(&self, source: &ResolvedTy) -> Option<BuiltinDisplayPlan> {
-        select_builtin_display_plan(
-            source,
-            &self.context.defs,
-            &self.context.method_ids,
-            self.context.display_method,
-        )
+        let plan = BuiltinDisplayPlan::for_type(source)?;
+        (!self.has_explicit_display_impl(source)).then_some(plan)
+    }
+
+    fn proved_display_method(&self, receiver: &ResolvedTy) -> Option<SelectedTraitMethod> {
+        let method = self.context.display_method?;
+        let trait_id = self.context.defs.owner(method)?;
+        self.context
+            .select_trait_method(trait_id, method, receiver, &[])
     }
 
     fn selected_display_method(&self, source: &ResolvedTy) -> Option<crate::DefId> {
-        let slot = ImplMethodSlot::Declared(self.context.display_method?);
-        selected_impl_method(&self.context.method_ids, source, slot).or_else(|| {
-            let expanded = self.rendering_source(source).ok()?;
-            selected_impl_method(&self.context.method_ids, &expanded, slot)
-        })
-    }
-
-    fn select_display_method(
-        &self,
-        ty: &ResolvedTy,
-        source: &ResolvedTy,
-        walk: &mut DisplayWalk,
-    ) -> DisplayResult {
-        let key = (ty.clone(), source.clone());
-        match walk.states.get(&key) {
-            Some(DisplayState::Complete(result)) => return result.clone(),
-            Some(DisplayState::Visiting) => return Ok(None),
-            None => {}
-        }
-        walk.states.insert(key.clone(), DisplayState::Visiting);
-        let result = self.select_display_method_uncached(ty, source, walk);
-        walk.states
-            .insert(key, DisplayState::Complete(result.clone()));
-        result
-    }
-
-    fn select_display_method_uncached(
-        &self,
-        ty: &ResolvedTy,
-        source: &ResolvedTy,
-        walk: &mut DisplayWalk,
-    ) -> DisplayResult {
-        require_concrete_capability_type(ty)?;
-        let Some(method) = self.selected_display_method(source) else {
-            return Ok(None);
-        };
-        let binders = self.context.method_binders.get(&method).ok_or_else(|| {
-            ClassError::UnknownDeclaration {
-                name: self.context.defs.display(method).to_string(),
-            }
-        })?;
-        let args = binders.instantiate_with(
-            &self.context.defs,
-            method,
-            ty,
-            &self.context.registry,
-            &mut |ty, bound| match bound {
-                ImplMethodObligation::Serializable => Ok(self.is_serializable(ty, &|_, _| false)),
-                _ => self
-                    .select_display_method(ty, ty, walk)
-                    .map(|selected| selected.is_some()),
-            },
-        );
-        match args {
-            Ok(args) => Ok(Some((method, args))),
-            Err(ClassError::UnknownDeclaration { .. }) => Ok(None),
-            Err(error) => Err(error),
-        }
+        self.proved_display_method(source)
+            .map(|selected| selected.declaration)
     }
 
     /// Expand only a source alias's head through its checked declaration.
@@ -1395,11 +1270,7 @@ impl TypeFactService {
         calls: &mut Vec<(crate::DefId, Vec<ResolvedTy>)>,
     ) -> CapabilityResult {
         use crate::capability_walk::CapabilityVisit;
-        let method = selected_impl_method(
-            &self.context.method_ids,
-            ty,
-            ImplMethodSlot::Value(capability),
-        );
+        let method = self.select_value_method(ty, capability)?;
         let entry = match walk.enter(ty, capability, method.is_none()) {
             CapabilityVisit::Complete(result) => return result,
             CapabilityVisit::Recursive
@@ -1420,17 +1291,35 @@ impl TypeFactService {
         result
     }
 
+    fn select_value_method(
+        &self,
+        ty: &ResolvedTy,
+        capability: ValueCapability,
+    ) -> Result<Option<SelectedTraitMethod>, ClassError> {
+        let key = (ty.clone(), capability);
+        if let Some(method) = self.value_methods.borrow().get(&key) {
+            return Ok(method.clone());
+        }
+        let method = self.context.select_value_method(ty, capability)?;
+        self.value_methods.borrow_mut().insert(key, method.clone());
+        Ok(method)
+    }
+
     fn select_capability_uncached(
         &self,
         ty: &ResolvedTy,
         capability: ValueCapability,
-        method: Option<crate::DefId>,
+        method: Option<SelectedTraitMethod>,
         walk: &mut CapabilityWalk,
         calls: &mut Vec<(crate::DefId, Vec<ResolvedTy>)>,
     ) -> Result<Option<ValueMethodPlan>, ClassError> {
         self.classify(ty)?;
         require_concrete_capability_type(ty)?;
-        if let Some(method) = method {
+        if let Some(SelectedTraitMethod {
+            declaration: method,
+            impl_arguments: type_args,
+        }) = method
+        {
             if capability == ValueCapability::Hash {
                 let admitted_shape = match ty {
                     ResolvedTy::Named {
@@ -1461,16 +1350,9 @@ impl TypeFactService {
                     name: self.context.defs.display(method).to_string(),
                 }
             })?;
-            let type_args = binders.instantiate_with(
-                &self.context.defs,
-                method,
-                ty,
-                &self.context.registry,
-                &mut |ty, bound| {
-                    Ok(matches!(bound, ImplMethodObligation::Serializable)
-                        && self.is_serializable(ty, &|_, _| false))
-                },
-            )?;
+            if let Some(&param) = binders.method_params.first() {
+                return Err(ClassError::TypeParam { param });
+            }
             calls.push((method, type_args.clone()));
             return Ok(Some(ValueMethodPlan::User { method, type_args }));
         }
@@ -1488,7 +1370,7 @@ impl TypeFactService {
         walk: &mut CapabilityWalk,
         calls: &mut Vec<(crate::DefId, Vec<ResolvedTy>)>,
     ) -> Result<bool, ClassError> {
-        match self.derived_eq_members(ty)? {
+        match self.structural_eq_members(ty)? {
             Some(members) => {
                 self.members_have_capability(&members, ValueCapability::Eq, walk, calls)
             }
@@ -1497,23 +1379,28 @@ impl TypeFactService {
     }
 
     /// The member demands of structural equality, also used before generic substitution.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one exhaustive authority for structural equality member demands"
-    )]
     pub(crate) fn derived_eq_members(
         &self,
         ty: &ResolvedTy,
     ) -> Result<Option<Vec<ResolvedTy>>, ClassError> {
-        if selected_impl_method(
-            &self.context.method_ids,
-            ty,
-            ImplMethodSlot::Value(ValueCapability::Eq),
-        )
-        .is_some()
+        if self
+            .context
+            .select_value_method(ty, ValueCapability::Eq)?
+            .is_some()
         {
             return Ok(None);
         }
+        self.structural_eq_members(ty)
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one exhaustive authority for structural equality member demands"
+    )]
+    fn structural_eq_members(
+        &self,
+        ty: &ResolvedTy,
+    ) -> Result<Option<Vec<ResolvedTy>>, ClassError> {
         match ty {
             ResolvedTy::Tuple(members) => Ok(Some(members.clone())),
             ResolvedTy::Named {
@@ -2138,9 +2025,7 @@ pub fn push_type_components(ty: &ResolvedTy, out: &mut Vec<ResolvedTy>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        selected_impl_method, CapabilityWalk, ImplMethodKey, ValueCapability, ValueMethodPlan,
-    };
+    use super::{CapabilityWalk, ValueCapability, ValueMethodPlan};
     use std::collections::BTreeMap;
     use std::collections::{HashMap, HashSet};
 
@@ -2220,37 +2105,6 @@ mod tests {
     }
 
     #[test]
-    fn method_selection_keeps_declarations_and_specializations_distinct() {
-        let mut defs = crate::DefTable::new();
-        let left = crate::NominalId::of_declaration(defs.mint_for_test("left.Box"));
-        let right = crate::NominalId::of_declaration(defs.mint_for_test("right.Box"));
-        let slot = super::ImplMethodSlot::Declared(defs.mint_for_test("Show::show"));
-        let other_slot = super::ImplMethodSlot::Declared(defs.mint_for_test("OtherShow::show"));
-        let generic = defs.mint_for_test("left.generic");
-        let exact = defs.mint_for_test("left.i64");
-        let receiver = |id, args| ResolvedTy::Named {
-            head: crate::TypeHead::Nominal(crate::NominalHead::new(id, "Box")),
-            args,
-            is_opaque: false,
-        };
-        let concrete = receiver(left, vec![ResolvedTy::I64]);
-        let methods = HashMap::from([
-            (ImplMethodKey::new(&concrete, slot, true), generic),
-            (ImplMethodKey::new(&concrete, slot, false), exact),
-        ]);
-        assert_eq!(selected_impl_method(&methods, &concrete, slot), Some(exact));
-        assert_eq!(
-            selected_impl_method(&methods, &receiver(left, vec![ResolvedTy::String]), slot),
-            Some(generic)
-        );
-        assert_eq!(
-            selected_impl_method(&methods, &receiver(right, vec![ResolvedTy::I64]), slot),
-            None
-        );
-        assert_eq!(selected_impl_method(&methods, &concrete, other_slot), None);
-    }
-
-    #[test]
     fn shared_display_bounds_preserve_arguments_and_refusal() {
         let parsed = hew_parser::parse(
             r#"type Leaf {}
@@ -2264,11 +2118,7 @@ fn main() {}"#,
         let mut checker = crate::Checker::new(crate::module_registry::ModuleRegistry::new(vec![]));
         let output = checker.check_program(&parsed.program);
         assert!(output.errors.is_empty(), "{:?}", output.errors);
-        let mut service = TypeFactService::new(output.type_fact_context, output.type_facts);
-        // Repeated obligations model a shared proof edge without duplicating the owned type tree.
-        for binders in service.context.method_binders.values_mut() {
-            binders.obligations.extend(binders.obligations.clone());
-        }
+        let service = TypeFactService::new(output.type_fact_context, output.type_facts);
         let wrap = |leaf: ResolvedTy| {
             (0..28).fold(leaf, |ty, _| {
                 ResolvedTy::named_head(

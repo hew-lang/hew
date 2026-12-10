@@ -858,14 +858,9 @@ impl LowerCtx<'_> {
                 if requires_mutable_receiver {
                     let lowered_receiver = self.lower_expr(receiver, IntentKind::Consume);
                     let receiver_ty = lowered_receiver.ty.clone();
-                    self.record_method_call_type_args(
-                        &c_symbol,
-                        &target,
-                        &receiver_ty,
-                        &span,
-                        Some(&span),
-                        site,
-                    );
+                    if matches!(target, CallTarget::ImplMethod(_)) {
+                        self.record_call_type_args(&span, site);
+                    }
                     let lowered_args = self.lower_call_args(args, &span);
                     return (
                         HirExprKind::VarSelfMethodCall {
@@ -906,14 +901,9 @@ impl LowerCtx<'_> {
                 // call, just as the mutable-receiver branch does above. SIR
                 // substitutes enclosing template arguments before requesting
                 // the exact callable instance.
-                self.record_method_call_type_args(
-                    &c_symbol,
-                    &target,
-                    &lowered_receiver.ty,
-                    &span,
-                    Some(&span),
-                    site,
-                );
+                if matches!(target, CallTarget::ImplMethod(_)) {
+                    self.record_call_type_args(&span, site);
+                }
                 let method_args = self.lower_call_args(args, &span);
                 let evaluation_order = method_args.order_after_receiver();
                 let mut lowered_args = vec![lowered_receiver];
@@ -1119,15 +1109,9 @@ impl LowerCtx<'_> {
                                 _ => c_symbol,
                             };
 
-                            self.record_method_call_type_args(
-                                &c_symbol,
-                                &concrete_target,
-                                // receiver type will be the concrete self type
-                                &self_ty,
-                                &span,
-                                Some(&span),
-                                site,
-                            );
+                            if matches!(concrete_target, CallTarget::ImplMethod(_)) {
+                                self.record_call_type_args(&span, site);
+                            }
                             let preserves_receiver = returns_receiver_identity
                                 && self.method_call_preserves_receiver_identity.contains(&key);
                             let receiver_intent = self.method_receiver_intent(

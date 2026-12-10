@@ -66,6 +66,7 @@ enum Pending {
         iterator: crate::DefId,
         into_iterator: crate::DefId,
         item: Ty,
+        deferred: bool,
     },
     Extern {
         owner: String,
@@ -337,10 +338,9 @@ impl Checker {
         } else if let Some((head, _)) = self.dispatch_receiver(open) {
             self.dispatch
                 .instances(head, Symbol::intern(method))
-                .map(|instance| instance.to_resolved_ty().to_ty())
-                .filter(|candidate| {
-                    crate::unify::unify(&mut crate::ty::Substitution::new(), open, candidate)
-                        .is_ok()
+                .filter_map(|instance| {
+                    let (receiver, _) = super::probe_method_receiver(open, instance)?;
+                    Some(receiver.materialize_literal_defaults())
                 })
                 .collect()
         } else {
@@ -379,6 +379,7 @@ impl Checker {
                 iterator,
                 into_iterator,
                 item: item.clone(),
+                deferred: self.deferred_body.is_some(),
             },
         );
         Some(item)
@@ -398,32 +399,35 @@ impl Checker {
                 self.select_primitive_trait_method(&candidate, method, qualified)
                     .ok()
                     .flatten()
-                    .map(|(_, sig)| sig)
+                    .map(|(_, sig, _)| sig)
                     .or_else(|| match self.select_method(&candidate, method) {
-                        super::super::dispatch_table::MethodSelection::Unique(_, declaration)
-                            if qualified.is_none() =>
-                        {
-                            self.selected_method_sig(&candidate, declaration)
-                        }
+                        super::super::dispatch_table::MethodSelection::Unique(
+                            _,
+                            declaration,
+                            impl_arguments,
+                        ) if qualified.is_none() => self.selected_dot_method_sig(
+                            &candidate,
+                            declaration,
+                            impl_arguments.as_deref(),
+                        ),
                         _ => None,
                     })
             } else {
                 let selection = if let Some(trait_id) = qualified {
-                    self.dispatch_receiver(&candidate).map(|(head, instance)| {
-                        self.dispatch.select_trait(
-                            head,
-                            instance.as_ref(),
-                            trait_id,
-                            Symbol::intern(method),
-                        )
-                    })
+                    self.select_trait_method_by_name(&candidate, trait_id, method)
                 } else {
-                    Some(self.select_method(&candidate, method))
+                    self.select_method(&candidate, method)
                 };
                 match selection {
-                    Some(super::super::dispatch_table::MethodSelection::Unique(_, declaration)) => {
-                        self.selected_method_sig(&candidate, declaration)
-                    }
+                    super::super::dispatch_table::MethodSelection::Unique(
+                        _,
+                        declaration,
+                        impl_arguments,
+                    ) => self.selected_dot_method_sig(
+                        &candidate,
+                        declaration,
+                        impl_arguments.as_deref(),
+                    ),
                     _ => None,
                 }
             };
@@ -508,14 +512,19 @@ impl Checker {
                     iterator,
                     into_iterator,
                     item,
+                    deferred,
                 } => {
                     let selected = checker
                         .subst
                         .resolve(&receiver)
                         .materialize_literal_defaults();
-                    if let Some(actual) =
-                        checker.record_iterator_plan(&selected, iterator, into_iterator, &span)
-                    {
+                    if let Some(actual) = checker.record_iterator_plan(
+                        &selected,
+                        iterator,
+                        into_iterator,
+                        &span,
+                        deferred,
+                    ) {
                         checker.expect_type(&item, &actual, &span);
                     } else {
                         checker.report_error(

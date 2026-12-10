@@ -121,6 +121,12 @@ pub struct ExternTable {
     /// Declarations marked `#[offload]`: a call parks its task and runs the
     /// C function on the blocking pool. Per declaration, like provenance.
     offloaded: HashSet<DefId>,
+    /// Runtime families selected and validated at their canonical source
+    /// declarations. An invalid declaration stays in the index so normal
+    /// call resolution cannot turn it into a blocking FFI call.
+    runtime_families: HashMap<DefId, Result<crate::RuntimeCallFamily, ()>>,
+    /// Source methods whose checked declaration uses the actor ingress ABI.
+    actor_ingress: HashMap<DefId, &'static crate::runtime_call::DeclaredRuntimeMethod>,
 }
 
 impl ExternTable {
@@ -251,6 +257,43 @@ impl ExternTable {
                 .or_insert_with(|| declaration);
         }
         self.declarations.insert(declaration, record);
+    }
+
+    /// Record the checked binding, returning true for its first refusal.
+    /// A later visit cannot repair a declaration whose ABI was rejected.
+    pub(crate) fn bind_runtime_family(
+        &mut self,
+        declaration: DefId,
+        family: Result<crate::RuntimeCallFamily, ()>,
+    ) -> bool {
+        if matches!(self.runtime_families.get(&declaration), Some(Err(()))) {
+            return false;
+        }
+        self.runtime_families.insert(declaration, family);
+        family.is_err()
+    }
+
+    #[must_use]
+    pub(crate) fn runtime_family(
+        &self,
+        declaration: DefId,
+    ) -> Option<Result<crate::RuntimeCallFamily, ()>> {
+        self.runtime_families.get(&declaration).copied()
+    }
+
+    pub(crate) fn bind_actor_ingress(
+        &mut self,
+        declaration: DefId,
+        contract: &'static crate::runtime_call::DeclaredRuntimeMethod,
+    ) {
+        self.actor_ingress.insert(declaration, contract);
+    }
+
+    pub(crate) fn actor_ingress(
+        &self,
+        declaration: DefId,
+    ) -> Option<&'static crate::runtime_call::DeclaredRuntimeMethod> {
+        self.actor_ingress.get(&declaration).copied()
     }
 
     /// Mark a validated `#[offload]` declaration.

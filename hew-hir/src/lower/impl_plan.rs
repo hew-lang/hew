@@ -8,8 +8,9 @@ use super::*;
 /// declaration selection still comes from exact occurrences and `DefId`.
 pub(super) fn impl_method_symbol_collisions(
     defs: &hew_types::DefTable,
+    signatures: &HashMap<hew_types::DefId, hew_types::FnSig>,
 ) -> HashSet<hew_types::DefId> {
-    let mut groups: HashMap<(&str, &str, &str), Vec<hew_types::DefId>> = HashMap::new();
+    let mut groups: HashMap<(&str, Option<&str>, &str), Vec<hew_types::DefId>> = HashMap::new();
     for id in defs.ids() {
         if !matches!(
             defs.kind(id),
@@ -30,8 +31,17 @@ pub(super) fn impl_method_symbol_collisions(
         let Some((_, declared_receiver)) = impl_name.split_once(" for ") else {
             continue;
         };
+        // Only a concrete specialization with receiver arguments mangles the
+        // owner. A generic impl and a monomorphic impl for Boxed both use Boxed.
+        let concrete_receiver = signatures
+            .get(&id)
+            .and_then(|signature| signature.impl_method.as_ref())
+            .map_or(declared_receiver != receiver, |origin| {
+                origin.receiver_parameters.is_empty() && !origin.receiver_args.is_empty()
+            })
+            .then_some(declared_receiver);
         groups
-            .entry((receiver, declared_receiver, method))
+            .entry((receiver, concrete_receiver, method))
             .or_default()
             .push(id);
     }
@@ -347,6 +357,7 @@ pub(super) fn record_impl_body_owner(
 pub(super) fn plan_impl_block_symbols(
     ctx: &mut LowerCtx,
     impl_decl: &hew_parser::ast::ImplDecl,
+    span: &Span,
     base_symbol_self_name: &str,
     skip_methods: &HashSet<hew_types::DefId>,
 ) {
@@ -399,7 +410,7 @@ pub(super) fn plan_impl_block_symbols(
     }
     // A trait default the impl does NOT override is materialised as its own
     // body by `lower_impl_block`, under the checker's materialized-default
-    // row (`synthetic_default_impl_body_declaration`) — the impl AST has no
+    // row — the impl AST has no
     // method for the explicit-method loop above to reach. Plan those ids on the same authority: an imported module's
     // bodies are emitted in the fourth pass, so a ROOT call to a materialised
     // default (`d.greet()` on a type from `import gm;`) is lowered before its
@@ -407,6 +418,7 @@ pub(super) fn plan_impl_block_symbols(
     planned.extend(materialized_default_body_plan(
         ctx,
         impl_decl,
+        span,
         &symbol_self_name,
     ));
     let declaration_key = impl_decl as *const _;
@@ -426,11 +438,12 @@ pub(super) fn plan_impl_block_symbols(
 /// block materialises rather than overrides.
 ///
 /// Mirrors the synthesis in `lower_impl_block` exactly — same owner key, same
-/// non-overridden filter, same `synthetic_default_impl_body_declaration` row,
+/// non-overridden filter, same source impl and method slot,
 /// same `method_symbol` — so the plan and the later emission cannot disagree.
 pub(super) fn materialized_default_body_plan(
     ctx: &mut LowerCtx,
     impl_decl: &hew_parser::ast::ImplDecl,
+    span: &Span,
     symbol_self_name: &str,
 ) -> Vec<(hew_types::DefId, String)> {
     let Some(trait_bound) = &impl_decl.trait_bound else {
@@ -447,23 +460,20 @@ pub(super) fn materialized_default_body_plan(
         .iter()
         .map(|m| m.name.name.as_str())
         .collect();
-    // Planning is a read-only projection: `lower_impl_block` lowers this exact
-    // target type again and owns every diagnostic that resolution produces.
-    // Discard anything emitted here so the plan cannot duplicate one.
-    let diagnostics_before = ctx.diagnostics.len();
-    let self_ty = ctx.lower_type(&impl_decl.target_type);
-    ctx.diagnostics.truncate(diagnostics_before);
+    let Some(implementation) =
+        ctx.source_declaration(span, hew_types::DeclarationKind::ImplBlock, 0)
+    else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     for default_method in &defaults {
         if overridden.contains(default_method.method.name.name.as_str()) {
             continue;
         }
-        let declaring_trait = &default_method.trait_id;
-        let Some(declaration) = ctx.synthetic_default_impl_body_declaration(
-            *declaring_trait,
-            Some(&self_ty),
-            default_method.method.name.name,
-        ) else {
+        let Some(declaration) = ctx
+            .defs
+            .default_impl_body(implementation, default_method.method_id)
+        else {
             continue;
         };
         let symbol = ctx.emitted_impl_method_symbol(
@@ -496,11 +506,11 @@ pub(super) fn plan_imported_impl_bodies(
 ) {
     let empty_skips = HashSet::new();
     // Root impl bodies may be called before their item is emitted.
-    for (item_idx, (item, _)) in program.items.iter().enumerate() {
+    for (item_idx, (item, span)) in program.items.iter().enumerate() {
         ctx.current_item_ordinal = item_idx;
         if let Item::Impl(impl_decl) = item {
             if let Some(name) = ctx.impl_target_symbol_owner(&impl_decl.target_type) {
-                plan_impl_block_symbols(ctx, impl_decl, &name, &empty_skips);
+                plan_impl_block_symbols(ctx, impl_decl, span, &name, &empty_skips);
             }
         }
     }
@@ -519,7 +529,7 @@ pub(super) fn plan_imported_impl_bodies(
         }
         let previous_module = ctx.current_module_name.replace(source_module.clone());
         let previous_module_idx = ctx.current_module_idx;
-        for (item_idx, (item, _)) in module.items.iter().enumerate() {
+        for (item_idx, (item, span)) in module.items.iter().enumerate() {
             ctx.current_item_ordinal = item_idx;
             ctx.current_module_idx = span_indices
                 .item_index(module_id, item_idx)
@@ -535,7 +545,7 @@ pub(super) fn plan_imported_impl_bodies(
             };
             let skip_methods = ctx.imported_impl_skip_methods(impl_decl);
             let base_symbol_self_name = imported_impl_symbol_self_name(&source_module, &name);
-            plan_impl_block_symbols(ctx, impl_decl, &base_symbol_self_name, &skip_methods);
+            plan_impl_block_symbols(ctx, impl_decl, span, &base_symbol_self_name, &skip_methods);
         }
         ctx.current_module_idx = previous_module_idx;
         ctx.current_module_name = previous_module;
@@ -743,6 +753,9 @@ impl BuiltinMethodDemands {
             if !admits(key) {
                 continue;
             }
+            let hew_types::CheckedForLoopKind::Iterator(plan) = &plan.kind else {
+                continue;
+            };
             for call in plan.into_iter.iter().chain(std::iter::once(&plan.next)) {
                 self.add(&call.target);
             }

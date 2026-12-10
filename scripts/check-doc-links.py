@@ -14,7 +14,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-LINK = re.compile(r"!?\[(?:[^\[\]]|\[[^\]]*\])*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
+LINK = re.compile(
+    r"!?\[(?:[^\[\]]|\[[^\]]*\])*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)"
+)
 REFERENCE = re.compile(r"^\s{0,3}\[[^\]]+\]:\s+<?(\S+?)>?(?:\s+.*)?$")
 HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$")
 HTML_ANCHOR = re.compile(r"<a\s+[^>]*(?:name|id)=\"([^\"]+)\"", re.IGNORECASE)
@@ -34,7 +36,9 @@ def github_slug(text: str) -> str:
 
 def prose_lines(path: Path):
     fence: str | None = None
-    for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+    for number, line in enumerate(
+        path.read_text(encoding="utf-8", errors="replace").splitlines(), 1
+    ):
         match = FENCE.match(line)
         if match:
             marker = match.group(1)
@@ -112,7 +116,9 @@ def check(root: Path, files: list[Path]) -> list[str]:
             try:
                 destination.relative_to(root)
             except ValueError:
-                problems.append(f"{where}: {target} leaves the repository; use an absolute URL")
+                problems.append(
+                    f"{where}: {target} leaves the repository; use an absolute URL"
+                )
                 continue
             if not destination.exists():
                 problems.append(f"{where}: {target} does not exist")

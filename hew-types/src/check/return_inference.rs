@@ -91,7 +91,7 @@ impl super::Checker {
         sig: &super::FnSig,
         result: super::Ty,
         resolved_type_args: &[super::Ty],
-        receiver_type_args: &[super::Ty],
+        receiver_type_args: Option<&[super::Ty]>,
         span: &Span,
     ) -> super::Ty {
         if !sig.inferred_return {
@@ -107,7 +107,7 @@ impl super::Checker {
             crate::method_resolution::impl_receiver_substitution(
                 &method.receiver_parameters,
                 &method.receiver_args,
-                receiver_type_args,
+                receiver_type_args?,
             )
         }) {
             arguments.extend(receiver);

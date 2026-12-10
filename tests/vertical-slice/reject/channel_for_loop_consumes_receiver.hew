@@ -1,6 +1,6 @@
 // Reject: the drain loop consumes the read half, so a later `rx.close()` is a
-// use of a moved value. The checker owns this wall; without it the program
-// reached SIR and failed there as an unbalanced place lifetime.
+// use of a moved value. SIR reports the use at the source binding and
+// names the inferred element type of the stream.
 import std.stream;
 
 fn main() {

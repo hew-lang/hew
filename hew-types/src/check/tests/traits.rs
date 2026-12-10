@@ -176,6 +176,64 @@ fn main() {
 }
 
 #[test]
+fn discarded_receiver_chain_uses_the_selected_method_ownership() {
+    let source = r"#[resource]
+type Builder {
+    value: i64;
+}
+
+impl Builder {
+    fn close(consume self) {}
+    fn finish(self) -> i64 { self.value }
+}
+
+trait Fluent {
+    #[returns_receiver]
+    fn touch(consume self) -> Self;
+    fn finish(consume self) -> i64;
+}
+
+impl Fluent for Builder {
+    #[returns_receiver]
+    fn touch(consume self) -> Builder { self }
+    fn finish(consume self) -> i64 { self.value }
+}
+
+fn concrete(consume value: Builder) {
+    value.touch().finish();
+}
+
+fn generic<T: Fluent>(consume value: T) {
+    value.touch().finish();
+}
+";
+    let output = check_source(source);
+    assert!(output.errors.is_empty(), "{:#?}", output.errors);
+    let receiver = "value.touch()";
+    let chain = "value.touch().finish()";
+    let concrete = source.find(chain).unwrap();
+    let generic = source.rfind(chain).unwrap();
+    let key = |start, expr: &str| SpanKey::in_module(&(start..start + expr.len()), 0);
+    assert!(matches!(
+        output.method_call_rewrites.get(&key(concrete, chain)),
+        Some(MethodCallRewrite::RewriteToFunction {
+            consumes_receiver: false,
+            ..
+        })
+    ));
+    assert!(matches!(
+        output.method_call_rewrites.get(&key(generic, chain)),
+        Some(MethodCallRewrite::StaticTraitDispatch {
+            consumes_receiver: true,
+            ..
+        })
+    ));
+    let preserved = &output.method_call_preserves_receiver_identity;
+    assert!(preserved.contains(&key(concrete, receiver)));
+    assert!(!preserved.contains(&key(generic, receiver)));
+}
+
+#[test]
 fn receiver_identity_rejects_fresh_or_alternate_return_bodies() {
     for source in [
         r"type Builder {

@@ -11,7 +11,9 @@ import textwrap
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-SPEC = importlib.util.spec_from_file_location("check_doc_links", ROOT / "scripts/check-doc-links.py")
+SPEC = importlib.util.spec_from_file_location(
+    "check_doc_links", ROOT / "scripts/check-doc-links.py"
+)
 assert SPEC and SPEC.loader
 check_doc_links = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(check_doc_links)
@@ -73,13 +75,19 @@ class CheckDocLinksTest(unittest.TestCase):
                 "docs/b.md": "# B\n",
             }
         )
-        self.assertEqual(problems, ["docs/a.md:3: b.md#nowhere names no heading in docs/b.md"])
+        self.assertEqual(
+            problems, ["docs/a.md:3: b.md#nowhere names no heading in docs/b.md"]
+        )
 
     def test_paths_outside_the_repository_need_absolute_urls(self) -> None:
-        problems = self.problems({"docs/runbook.md": "[CI](../../actions/workflows/ci.yml)\n"})
+        problems = self.problems(
+            {"docs/runbook.md": "[CI](../../actions/workflows/ci.yml)\n"}
+        )
         self.assertEqual(
             problems,
-            ["docs/runbook.md:1: ../../actions/workflows/ci.yml leaves the repository; use an absolute URL"],
+            [
+                "docs/runbook.md:1: ../../actions/workflows/ci.yml leaves the repository; use an absolute URL"
+            ],
         )
 
     def test_code_absolute_and_external_links_are_ignored(self) -> None:

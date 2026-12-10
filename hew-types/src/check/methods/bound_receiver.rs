@@ -12,23 +12,22 @@ impl Checker {
         span: &Span,
     ) -> Option<Ty> {
         let receiver = &self.method_receiver_type(receiver, "at", span);
-        let (head, instance) = self.dispatch_receiver(receiver)?;
-        let declaration = match self.dispatch.select_trait(
-            head,
-            instance.as_ref(),
-            trait_id,
-            crate::Symbol::intern("at"),
-        ) {
-            super::super::dispatch_table::MethodSelection::Unique(_, declaration) => declaration,
-            super::super::dispatch_table::MethodSelection::Ambiguous(traits) => {
-                self.synthesize(&index.0, &index.1);
-                self.report_ambiguous_method(receiver, "at", &traits, span);
-                return Some(Ty::Error);
-            }
-            super::super::dispatch_table::MethodSelection::Missing => return None,
-        };
-        let signature = self.selected_method_sig(receiver, declaration)?;
-        let Ty::Named { head, args } = receiver else {
+        let (declaration, impl_arguments) =
+            match self.select_trait_method_by_name(receiver, trait_id, "at") {
+                super::super::dispatch_table::MethodSelection::Unique(
+                    _,
+                    declaration,
+                    impl_arguments,
+                ) => (declaration, impl_arguments?),
+                super::super::dispatch_table::MethodSelection::Ambiguous(traits) => {
+                    self.synthesize(&index.0, &index.1);
+                    self.report_ambiguous_method(receiver, "at", &traits, span);
+                    return Some(Ty::Error);
+                }
+                super::super::dispatch_table::MethodSelection::Missing => return None,
+            };
+        let signature = self.fn_sigs.get(&declaration)?.clone();
+        let Ty::Named { head, .. } = receiver else {
             return None;
         };
         let applied = self.apply_instantiated_call_signature_with_assoc(
@@ -44,7 +43,7 @@ impl Checker {
                 declaration: Some(declaration),
                 type_name: head.registry_key(),
                 method: "at",
-                owner_type_args: args,
+                receiver: crate::check::types::MethodReceiver::ImplArguments(&impl_arguments),
             }),
         );
         self.record_method_call_receiver_kind(

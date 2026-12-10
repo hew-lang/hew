@@ -451,7 +451,7 @@ fn main() -> i64 {
 }
 
 #[test]
-fn value_capabilities_substitute_nested_impl_patterns_and_refuse_a_nonmatching_receiver() {
+fn value_capabilities_substitute_nested_impl_patterns_and_derive_for_a_nonmatching_receiver() {
     use hew_types::{ValueCapability::Hash, ValueMethodPlan::User};
     let mut service = facts(
         r"type Key<T> {
@@ -485,9 +485,12 @@ fn main() -> i64 {
         panic!("nested binder")
     };
     assert_eq!(type_args, vec![ResolvedTy::I64]);
-    assert!(service
-        .capability_plan(&root_type(&service, "Key", vec![ResolvedTy::I64]), Hash)
-        .is_err());
+    let nonmatching = root_type(&service, "Key", vec![ResolvedTy::I64]);
+    let selected = service
+        .capability_plan(&nonmatching, Hash)
+        .unwrap()
+        .unwrap();
+    assert_eq!(selected.plan(), &hew_types::ValueMethodPlan::Derived);
 }
 
 #[test]
@@ -691,11 +694,9 @@ fn main() -> i64 {
         assert!(service.capability_plan(&bad, capability).is_err());
         assert!(service.require(&bad).is_err());
     }
-    // The immutable context has no general trait solver: a custom bound needs
-    // an explicit refusal even when a live checker could establish it.
-    assert!(service
-        .capability_plan(&root_type(&service, "Custom", vec![ResolvedTy::I64]), Hash)
-        .is_err());
+    let custom = root_type(&service, "Custom", vec![ResolvedTy::I64]);
+    let selected = service.capability_plan(&custom, Hash).unwrap().unwrap();
+    assert!(matches!(selected.plan(), User { type_args, .. } if type_args == &[ResolvedTy::I64]));
 }
 
 #[test]

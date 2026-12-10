@@ -129,23 +129,11 @@ impl Checker {
         expr_span: &Span,
     ) {
         if matches!(op, BinaryOp::Equal | BinaryOp::NotEqual) {
-            // Preserve the exact top-level user-method dispatch route. Nested
-            // user methods are selected recursively by TypeFactService.
-            if let Ty::Named {
-                head: crate::TypeHead::Nominal(_) | crate::TypeHead::Param(_),
-                ..
-            } = left_resolved
+            if self
+                .select_user_comparison(left_resolved, crate::ValueCapability::Eq, expr_span)
+                .is_ok_and(|selected| selected)
             {
-                if let Some(method) = self.impl_method_declaration_for_slot(
-                    left_resolved,
-                    crate::type_facts::ImplMethodSlot::Value(crate::ValueCapability::Eq),
-                ) {
-                    self.record_user_comparison_dispatch(
-                        expr_span,
-                        UserComparisonDispatch::Eq { method },
-                    );
-                    return;
-                }
+                return;
             }
             self.record_eq_requirement(left_resolved, expr_span);
             return;
@@ -157,18 +145,17 @@ impl Checker {
             BinaryOp::GreaterEqual => crate::ValueCapability::GreaterEqual,
             _ => return,
         };
-        if let Ty::Named {
-            head: crate::TypeHead::Nominal(_) | crate::TypeHead::Param(_),
-            ..
-        } = left_resolved
-        {
-            if let Some(method) = self.impl_method_declaration_for_slot(
-                left_resolved,
-                crate::type_facts::ImplMethodSlot::Value(capability),
-            ) {
-                self.record_user_comparison_dispatch(
+        match self.select_user_comparison(left_resolved, capability, expr_span) {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(_) => {
+                self.report_error(
+                    TypeErrorKind::InvalidOperation,
                     expr_span,
-                    UserComparisonDispatch::Ordering { method },
+                    format!(
+                        "`{op}` has no applicable ordering implementation for `{}`",
+                        left_resolved.user_facing(),
+                    ),
                 );
                 return;
             }
@@ -227,6 +214,50 @@ impl Checker {
         } else {
             self.report_error(TypeErrorKind::InvalidOperation, &span, message);
         }
+    }
+
+    fn select_user_comparison(
+        &mut self,
+        receiver: &Ty,
+        capability: crate::ValueCapability,
+        span: &Span,
+    ) -> Result<bool, crate::value_class::ClassError> {
+        if receiver.has_inference_var()
+            || !matches!(
+                receiver,
+                Ty::Named {
+                    head: crate::TypeHead::Nominal(_),
+                    ..
+                }
+            )
+        {
+            return Ok(false);
+        }
+        let Some((method, arguments)) = self.value_method_candidate(receiver, capability)? else {
+            return Ok(false);
+        };
+        let Some(signature) = self.fn_sigs.get(&method) else {
+            return Ok(false);
+        };
+        if signature.type_params.len() != arguments.len() {
+            return Ok(false);
+        }
+        let parameters = signature.type_params.clone();
+        self.record_generic_application(
+            GenericCallee::Function {
+                declaration: method,
+            },
+            &parameters,
+            &arguments,
+            span,
+        );
+        let dispatch = if capability == crate::ValueCapability::Eq {
+            UserComparisonDispatch::Eq { method }
+        } else {
+            UserComparisonDispatch::Ordering { method }
+        };
+        self.record_user_comparison_dispatch(span, dispatch);
+        Ok(true)
     }
 
     /// Record that the binary expression at `span` must dispatch to a user
@@ -311,7 +342,10 @@ impl Checker {
             let mentioned_owners = self.generic_obligation_owners(&[ty]);
             if mentioned_owners.len() > 1 && kind == GenericRequirementKind::Eq {
                 if let Ok(resolved) = ResolvedTy::from_ty(ty) {
-                    let service = TypeFactService::new(self.type_fact_context(), BTreeMap::new());
+                    let service = TypeFactService::new(
+                        self.type_fact_context_with_selection(),
+                        BTreeMap::new(),
+                    );
                     if crate::check::declaration_walk_terminates(
                         &resolved,
                         service.context().types(),
@@ -379,9 +413,15 @@ impl Checker {
             GenericCallee::Function { declaration } => (Some(declaration), None),
             GenericCallee::Method {
                 declaration,
-                owner_type_args,
+                receiver,
                 ..
-            } => (declaration, Some(owner_type_args)),
+            } => {
+                let owner_args = match receiver {
+                    super::super::types::MethodReceiver::TypeArguments(args) => Some(args),
+                    super::super::types::MethodReceiver::ImplArguments(_) => None,
+                };
+                (declaration, owner_args)
+            }
         };
         let Some((declaration, signature)) =
             declaration.and_then(|id| Some((id, self.fn_sigs.get(&id)?)))
@@ -1104,7 +1144,8 @@ impl Checker {
             return (generic, settled_edges);
         }
 
-        let mut service = TypeFactService::new(self.type_fact_context(), BTreeMap::new());
+        let mut service =
+            TypeFactService::new(self.type_fact_context_with_selection(), BTreeMap::new());
         let mut resource_roots = Vec::new();
         let mut new_errors = self.check_concrete_generic_requirements(
             &requirements,

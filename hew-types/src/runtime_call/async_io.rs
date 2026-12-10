@@ -1,10 +1,10 @@
 //! Canonical source operations implemented by owned native I/O requests.
 
 use crate::runtime_call::{
-    runtime_semantic_contract, RuntimeArgumentContract, RuntimeArgumentEffect, RuntimeCallFamily,
-    RuntimeResultEffect, RuntimeSemanticContract, RuntimeValueKind,
+    runtime_semantic_contract, RuntimeArgumentContract, RuntimeArgumentEffect, RuntimeResultEffect,
+    RuntimeSemanticContract, RuntimeValueKind,
 };
-use crate::ResolvedTy;
+use crate::{KnownDecl, ResolvedTy};
 use serde::{Deserialize, Serialize};
 use strum::{EnumIter, IntoEnumIterator};
 
@@ -31,27 +31,31 @@ pub enum IoHandleKind {
 
 impl IoHandleKind {
     #[must_use]
+    pub const fn declaration(self) -> KnownDecl {
+        match self {
+            Self::Connection => KnownDecl::NetConnection,
+            Self::Listener => KnownDecl::NetListener,
+            Self::TlsStream => KnownDecl::TlsStream,
+            Self::ReadFile => KnownDecl::ReadFile,
+            Self::WriteFile => KnownDecl::WriteFile,
+            Self::ReadDir => KnownDecl::ReadDir,
+            Self::WriteDir => KnownDecl::WriteDir,
+            Self::WebSocketServer => KnownDecl::WebSocketServer,
+            Self::WebSocketConnection => KnownDecl::WebSocketConnection,
+            Self::HttpServer => KnownDecl::HttpServer,
+            Self::HttpRequest => KnownDecl::HttpRequest,
+            Self::HttpResponse => KnownDecl::HttpResponse,
+            Self::QuicEndpoint => KnownDecl::QuicEndpoint,
+            Self::QuicConnection => KnownDecl::QuicConnection,
+            Self::QuicStream => KnownDecl::QuicStream,
+            Self::SmtpConnection => KnownDecl::SmtpConnection,
+        }
+    }
+
+    #[must_use]
     pub fn matches(self, ty: &ResolvedTy) -> bool {
-        let expected = match self {
-            Self::Connection => "std.net.Connection",
-            Self::Listener => "std.net.Listener",
-            Self::TlsStream => "std.net.tls.TlsStream",
-            Self::ReadFile => "std.fs.ReadFile",
-            Self::WriteFile => "std.fs.WriteFile",
-            Self::ReadDir => "std.fs.ReadDir",
-            Self::WriteDir => "std.fs.WriteDir",
-            Self::WebSocketServer => "std.net.websocket.Server",
-            Self::WebSocketConnection => "std.net.websocket.Conn",
-            Self::HttpServer => "std.net.http.server.Server",
-            Self::HttpRequest => "std.net.http.server.Request",
-            Self::HttpResponse => "std.net.http.client.Response",
-            Self::QuicEndpoint => "std.net.quic.QUICEndpoint",
-            Self::QuicConnection => "std.net.quic.QUICConnection",
-            Self::QuicStream => "std.net.quic.QUICStream",
-            Self::SmtpConnection => "std.net.smtp.Conn",
-        };
         matches!(ty, ResolvedTy::Named { head, args, .. }
-            if head.registry_key() == expected && args.is_empty())
+            if *head == self.declaration().head() && args.is_empty())
     }
 
     #[must_use]
@@ -461,7 +465,7 @@ impl AsyncIoOp {
             effect: RuntimeArgumentEffect::Borrow,
         };
         const QUIC_EVENT: RuntimeValueKind =
-            RuntimeValueKind::NamedOpaque("std.net.quic.QUICEventHandle");
+            RuntimeValueKind::NamedOpaque(KnownDecl::QuicEventHandle);
         const SMTP: RuntimeArgumentContract = RuntimeArgumentContract {
             ty: IoHandle(IoHandleKind::SmtpConnection),
             effect: RuntimeArgumentEffect::Borrow,
@@ -606,12 +610,12 @@ impl AsyncIoOp {
             ),
             Self::TlsRead => runtime_semantic_contract(
                 &[TLS, INTEGER],
-                FreshOwned(RuntimeValueKind::Named("std.net.tls.TlsReadFfiResult")),
+                FreshOwned(RuntimeValueKind::Named(KnownDecl::TlsReadFfiResult)),
                 &[],
             ),
             Self::TlsWrite => runtime_semantic_contract(
                 &[TLS, DATA],
-                BitCopy(RuntimeValueKind::Named("std.net.tls.TlsWriteFfiResult")),
+                BitCopy(RuntimeValueKind::Named(KnownDecl::TlsWriteFfiResult)),
                 &[],
             ),
             Self::SinkFinish => runtime_semantic_contract(
@@ -645,227 +649,40 @@ impl AsyncIoOp {
     }
 }
 
-impl RuntimeCallFamily {
-    /// The checker must first establish canonical module source provenance.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "each part of the extern declaration is matched independently"
-    )]
-    #[must_use]
-    pub fn matches_async_io_extern(
-        self,
-        defs: &crate::DefTable,
-        module: &str,
-        declaration: &str,
-        symbol: &str,
-        params: &[ResolvedTy],
-        result: &ResolvedTy,
-        consuming: &[bool],
-    ) -> bool {
-        let Self::AsyncIo(op) = self else {
-            return false;
-        };
-        let owner = match op {
-            AsyncIoOp::TcpRead
-            | AsyncIoOp::TcpWrite
-            | AsyncIoOp::TcpAccept
-            | AsyncIoOp::TcpConnect
-            | AsyncIoOp::TcpConnectTimeout => "std.net",
-            AsyncIoOp::WaitForShutdown => "std.os",
-            AsyncIoOp::StdinReadLine => "std.io",
-            AsyncIoOp::StreamOpenFile | AsyncIoOp::SinkFinish => "std.stream",
-            AsyncIoOp::TlsConnect | AsyncIoOp::TlsRead | AsyncIoOp::TlsWrite => "std.net.tls",
-            AsyncIoOp::DirectoryOpenReadFile
-            | AsyncIoOp::DirectoryOpenWriteFile
-            | AsyncIoOp::FileOpenRead
-            | AsyncIoOp::FileOpenWrite
-            | AsyncIoOp::FileRead
-            | AsyncIoOp::FileWrite => "std.fs",
-            AsyncIoOp::WebSocketAccept
-            | AsyncIoOp::WebSocketSendText
-            | AsyncIoOp::WebSocketSendBinary
-            | AsyncIoOp::WebSocketConnect
-            | AsyncIoOp::WebSocketRecv => "std.net.websocket",
-            AsyncIoOp::HttpAccept | AsyncIoOp::HttpRequestBody | AsyncIoOp::HttpRespond => {
-                "std.net.http.server"
-            }
-            AsyncIoOp::HttpSend => "std.net.http.client",
-            AsyncIoOp::QuicConnect
-            | AsyncIoOp::QuicAccept
-            | AsyncIoOp::QuicEndpointEvent
-            | AsyncIoOp::QuicOpenStream
-            | AsyncIoOp::QuicAcceptStream
-            | AsyncIoOp::QuicConnectionEvent
-            | AsyncIoOp::QuicSend
-            | AsyncIoOp::QuicRecv => "std.net.quic",
-            AsyncIoOp::SmtpConnect
-            | AsyncIoOp::SmtpConnectTls
-            | AsyncIoOp::SmtpSend
-            | AsyncIoOp::SmtpSendHtml
-            | AsyncIoOp::SmtpSendOnce
-            | AsyncIoOp::SmtpSendHtmlOnce => "std.net.smtp",
-        };
-        module == owner
-            && symbol == op.c_symbol()
-            && declaration == format!("{owner}.{symbol}")
-            && op.contract().matches_signature(defs, params, result)
-            && consuming.len() == params.len()
-            && consuming.iter().all(|consumes| !consumes)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::RuntimeCallFamily;
 
     fn handle(name: &str) -> ResolvedTy {
         ResolvedTy::opaque_for_test(name, vec![])
     }
 
     #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "all extern cases share one provenance and borrowing oracle"
-    )]
-    fn native_io_externs_require_exact_owner_signature_and_borrow_contract() {
-        let connection = handle("std.net.Connection");
-        let listener = handle("std.net.Listener");
-        for (op, module, params, result) in [
-            (
-                AsyncIoOp::WaitForShutdown,
-                "std.os",
-                vec![],
-                ResolvedTy::Unit,
+    fn io_handle_contract_uses_the_nominal_identity() {
+        let canonical = crate::KnownDecl::NetConnection;
+        let canonical_alias = ResolvedTy::named_opaque(
+            crate::NominalHead::new(canonical.nominal(), "import_alias.Connection"),
+            vec![],
+        );
+        let same_spelling = ResolvedTy::named_opaque(
+            crate::NominalHead::new(
+                crate::NominalId::for_test("user.Connection"),
+                canonical.path(),
             ),
-            (
-                AsyncIoOp::DirectoryOpenReadFile,
-                "std.fs",
-                vec![handle("std.fs.ReadDir"), ResolvedTy::String],
-                handle("std.fs.ReadFile"),
-            ),
-            (
-                AsyncIoOp::DirectoryOpenWriteFile,
-                "std.fs",
-                vec![handle("std.fs.WriteDir"), ResolvedTy::String],
-                handle("std.fs.WriteFile"),
-            ),
-            (
-                AsyncIoOp::FileOpenRead,
-                "std.fs",
-                vec![ResolvedTy::String],
-                handle("std.fs.ReadFile"),
-            ),
-            (
-                AsyncIoOp::FileOpenWrite,
-                "std.fs",
-                vec![ResolvedTy::String],
-                handle("std.fs.WriteFile"),
-            ),
-            (
-                AsyncIoOp::StreamOpenFile,
-                "std.stream",
-                vec![ResolvedTy::String],
-                ResolvedTy::named_builtin(crate::BuiltinType::Stream, vec![ResolvedTy::Bytes]),
-            ),
-            (
-                AsyncIoOp::TcpRead,
-                "std.net",
-                vec![connection.clone()],
-                ResolvedTy::Bytes,
-            ),
-            (
-                AsyncIoOp::TcpWrite,
-                "std.net",
-                vec![connection.clone(), ResolvedTy::Bytes],
-                ResolvedTy::I32,
-            ),
-            (AsyncIoOp::TcpAccept, "std.net", vec![listener], connection),
-            (
-                AsyncIoOp::WebSocketAccept,
-                "std.net.websocket",
-                vec![handle("std.net.websocket.Server")],
-                handle("std.net.websocket.Conn"),
-            ),
-            (
-                AsyncIoOp::WebSocketSendText,
-                "std.net.websocket",
-                vec![handle("std.net.websocket.Conn"), ResolvedTy::String],
-                ResolvedTy::I32,
-            ),
-            (
-                AsyncIoOp::WebSocketSendBinary,
-                "std.net.websocket",
-                vec![handle("std.net.websocket.Conn"), ResolvedTy::Bytes],
-                ResolvedTy::I32,
-            ),
-            (
-                AsyncIoOp::StdinReadLine,
-                "std.io",
-                vec![],
-                ResolvedTy::Bytes,
-            ),
-        ] {
-            let family = RuntimeCallFamily::AsyncIo(op);
-            let declaration = format!("{module}.{}", op.c_symbol());
-            let borrowed = vec![false; params.len()];
-            assert!(
-                family.matches_async_io_extern(
-                    &crate::DefTable::new(),
-                    module,
-                    &declaration,
-                    op.c_symbol(),
-                    &params,
-                    &result,
-                    &borrowed
-                ),
-                "{op:?}"
-            );
-            assert!(!family.matches_async_io_extern(
+            vec![],
+        );
+        let valid = |ty: ResolvedTy, consumes| {
+            RuntimeCallFamily::AsyncIo(AsyncIoOp::TcpRead).matches_source_extern_signature(
                 &crate::DefTable::new(),
-                "user.net",
-                &declaration,
-                op.c_symbol(),
-                &params,
-                &result,
-                &borrowed
-            ));
-            assert!(!family.matches_async_io_extern(
-                &crate::DefTable::new(),
-                module,
-                "other.declaration",
-                op.c_symbol(),
-                &params,
-                &result,
-                &borrowed
-            ));
-            assert!(!family.matches_async_io_extern(
-                &crate::DefTable::new(),
-                module,
-                &declaration,
-                op.c_symbol(),
-                &params,
-                &ResolvedTy::Bool,
-                &borrowed
-            ));
-            assert!(
-                params.is_empty()
-                    || !family.matches_async_io_extern(
-                        &crate::DefTable::new(),
-                        module,
-                        &declaration,
-                        op.c_symbol(),
-                        &params,
-                        &result,
-                        &vec![true; params.len()]
-                    )
-            );
-        }
-        let forged = handle("user.Connection");
-        assert!(!AsyncIoOp::TcpRead.contract().matches_signature(
-            &crate::DefTable::new(),
-            &[forged],
-            &ResolvedTy::Bytes
-        ));
+                &[ty],
+                &ResolvedTy::Bytes,
+                &[consumes],
+            )
+        };
+        assert!(valid(canonical_alias.clone(), false));
+        assert!(!valid(canonical_alias, true));
+        assert!(!valid(same_spelling, false));
     }
 
     #[test]

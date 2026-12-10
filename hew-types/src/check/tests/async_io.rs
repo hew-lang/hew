@@ -44,6 +44,77 @@ fn canonical_io_declarations_publish_suspension_without_symbol_alias_authority()
 }
 
 #[test]
+fn a_shipped_io_signature_mismatch_is_rejected_at_the_declaration() {
+    let source = r#"
+extern "C" { fn hew_stdin_read_line() -> string; }
+pub fn read() -> string { unsafe { hew_stdin_read_line() } }
+"#;
+    let (output, module) = super::check_source_in_canonical_std_module_with_index(
+        source,
+        &["std".into(), "io".into()],
+    );
+    assert!(
+        output.errors.iter().any(|error| error.kind
+            == crate::error::TypeErrorKind::MalformedStdSource
+            && error.message.contains("hew_stdin_read_line")),
+        "{:?}",
+        output.errors
+    );
+    assert!(
+        super::module_values(&output.direct_call_targets, module).all(
+            |target| !matches!(target, crate::CallTarget::Extern { endpoint, .. }
+            if endpoint == "hew_stdin_read_line")
+        )
+    );
+    let user = check_source(source);
+    assert!(user.errors.is_empty(), "{:?}", user.errors);
+    assert!(super::root_values(&user.direct_call_targets).any(
+        |target| matches!(target, crate::CallTarget::Extern { endpoint, .. }
+            if endpoint == "hew_stdin_read_line")
+    ));
+}
+
+#[test]
+fn shipped_extern_method_signatures_are_checked_before_calls() {
+    let (accepted, module) = super::check_source_in_canonical_std_module_with_index(
+        r"
+impl bytes {
+    #[extern_symbol(hew_bytes_push)]
+    pub fn push(self, byte: u8) {}
+}
+pub fn write(value: bytes) { var buffer = value; buffer.push(1); }
+",
+        &["std".into(), "io".into()],
+    );
+    assert!(accepted.errors.is_empty(), "{:?}", accepted.errors);
+    assert!(
+        super::module_values(&accepted.method_call_rewrites, module).any(|rewrite| matches!(
+            rewrite,
+            crate::MethodCallRewrite::RewriteToFunction {
+                target: crate::CallTarget::Runtime(crate::RuntimeCallFamily::BytesPush),
+                ..
+            }
+        ))
+    );
+    let rejected = super::check_source_in_canonical_std_module(
+        r"
+impl bytes {
+    #[extern_symbol(hew_bytes_push)]
+    pub fn push(self, byte: i64) {}
+}
+",
+        &["std".into(), "io".into()],
+    );
+    assert!(
+        rejected.errors.iter().any(|error| error.kind
+            == crate::error::TypeErrorKind::MalformedStdSource
+            && error.message.contains("hew_bytes_push")),
+        "{:?}",
+        rejected.errors
+    );
+}
+
+#[test]
 fn offload_marks_a_user_extern_call_as_suspending_by_declaration() {
     let output = check_source(
         r#"
@@ -293,4 +364,101 @@ pub fn acquire_timeout(handle: SemaphoreHandle, timeout_ms: i64) -> bool {
         target,
         crate::CallTarget::Runtime(crate::RuntimeCallFamily::Semaphore(_))
     )));
+}
+
+#[test]
+fn shipped_semaphore_timeout_requires_the_c_abi_carrier() {
+    use crate::runtime_call::SemaphoreOp;
+    use crate::RuntimeCallFamily;
+
+    for (params, result, accepted) in [
+        ("sem: SemaphoreHandle, timeout_ms: i64", "bool", false),
+        ("sem: SemaphoreHandle, timeout_ms: i64", "i32", true),
+        ("sem: SemaphoreHandle, timeout_ms: i64", "string", false),
+        ("sem: SemaphoreHandle", "i32", false),
+    ] {
+        let source = format!(
+            "#[opaque] type SemaphoreHandle {{}}\n\
+             extern \"C\" {{ fn hew_semaphore_acquire_timeout({params}) -> {result}; }}"
+        );
+        let output = super::check_source_in_canonical_std_module(
+            &source,
+            &["std".into(), "semaphore".into()],
+        );
+        let declaration = output
+            .defs
+            .lookup_path("std.semaphore.hew_semaphore_acquire_timeout")
+            .unwrap();
+        let family = output.extern_contracts.runtime_family(declaration);
+        if accepted {
+            assert!(output.errors.is_empty(), "{:?}", output.errors);
+            assert_eq!(
+                family,
+                Some(Ok(RuntimeCallFamily::Semaphore(
+                    SemaphoreOp::AcquireTimeout
+                )))
+            );
+        } else {
+            assert!(
+                output.errors.iter().any(|error| {
+                    error.kind == crate::error::TypeErrorKind::MalformedStdSource
+                        && error.message.contains("hew_semaphore_acquire_timeout")
+                }),
+                "{:?}",
+                output.errors
+            );
+            assert_eq!(family, Some(Err(())));
+        }
+    }
+}
+
+#[test]
+fn shipped_receive_service_requires_its_actor_parameter_as_success_type() {
+    for success in ["A", "i64"] {
+        let source = format!(
+            r#"
+            #[resource]
+            #[opaque]
+            pub type PeerSession {{}}
+
+            impl PeerSession {{
+                #[extern_symbol(hew_service_receive)]
+                pub fn receive_service<A>(self) -> Result<{success}, ActorError<Never, Never>> {{
+                    panic("service import requires native lowering")
+                }}
+
+                pub fn close(consume self) {{ self.release(); }}
+
+                #[extern_symbol(hew_peer_session_close)]
+                fn release(consume self) {{}}
+            }}
+            "#
+        );
+        let output =
+            super::check_source_in_canonical_std_module(&source, &["std".into(), "net".into()]);
+        let method = output
+            .defs
+            .lookup_path(
+                "std.net.PeerSession::<impl inherent for std.net.PeerSession>::receive_service",
+            )
+            .unwrap();
+        if success == "A" {
+            assert!(output.errors.is_empty(), "{:?}", output.errors);
+            assert_eq!(
+                output.extern_contracts.runtime_family(method),
+                Some(Ok(crate::RuntimeCallFamily::Service(
+                    crate::runtime_call::ServiceOp::Receive
+                )))
+            );
+        } else {
+            assert!(
+                output.errors.iter().any(|error| {
+                    error.kind == crate::error::TypeErrorKind::MalformedStdSource
+                        && error.message.contains("hew_service_receive")
+                }),
+                "{:?}",
+                output.errors
+            );
+        }
+    }
 }

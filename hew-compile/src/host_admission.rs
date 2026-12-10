@@ -3,7 +3,7 @@
 //! The capability manifest owns the operation set. Checker call targets and
 //! declaration identities own edges; spellings are used only for diagnostics.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::path::PathBuf;
 
@@ -427,19 +427,17 @@ fn resolve_candidate_at(
                     }
                     let (trait_args, method_args) = trait_method_arguments(output, site, env);
                     for value in receiver {
-                        let Some(instance) = actual_type(output, &value)
+                        let Some(receiver) = actual_type(output, &value)
                             .and_then(|ty| ResolvedTy::from_ty(&ty).ok())
-                            .and_then(|ty| ty.impl_receiver_instance())
                         else {
                             continue;
                         };
-                        for (callee, arguments) in service_methods(
+                        if let Some((callee, arguments)) = selected_trait_call(
                             output,
-                            &instance,
+                            &receiver,
                             (*declaring_trait, *method),
                             &trait_args,
                             &method_args,
-                            true,
                         ) {
                             let selected = (callee, Some(arguments));
                             if !callees.contains(&selected) {
@@ -768,85 +766,95 @@ fn unbound_parameter(ty: &Ty, substitutions: &HashMap<hew_types::ParamHead, Ty>)
     }
 }
 
-/// Follow the ordinary `for` protocol using the checked dispatch table. The
-/// iterable is already checked: synthesizing it again would repeat moves.
-fn iteration_calls(output: &TypeCheckOutput, iterable: &Ty) -> Option<IterationCalls> {
-    use hew_types::check::dispatch_table::MethodSelection;
-
-    let select = |ty: &Ty, name: &str| {
-        let instance = ResolvedTy::from_ty(ty)
-            .map_err(|_| ())?
-            .impl_receiver_instance()
-            .ok_or(())?;
-        match output.dispatch.select(
-            instance.head,
-            Some(&instance),
-            hew_parser::ast::Symbol::intern(name),
-        ) {
-            MethodSelection::Unique(_, method) => Ok(Some((
-                method,
-                instance
-                    .args
+/// Instantiate the ordinary loop protocol selected by the checker.
+fn iteration_calls(
+    output: &TypeCheckOutput,
+    site: &SpanKey,
+    iterable: &Ty,
+    substitutions: &HashMap<hew_types::ParamHead, Ty>,
+    env: &CandidateEnv,
+) -> Option<IterationCalls> {
+    let hew_types::CheckedForLoopKind::Iterator(plan) = &output.for_loop_plans.get(site)?.kind
+    else {
+        return None;
+    };
+    let select = |call: &hew_types::CheckedForMethod, receiver: &Ty| {
+        let receiver = ResolvedTy::from_ty(receiver).ok()?;
+        let trait_args = call
+            .trait_args
+            .iter()
+            .map(|arg| arg.substitute_type_params_parallel(substitutions))
+            .collect::<Vec<_>>();
+        match call.target {
+            CallTarget::ImplMethod(method) => {
+                let args = output
+                    .type_fact_context
+                    .implementation_arguments(method, &receiver, &trait_args)?
                     .iter()
                     .map(ResolvedTy::to_ty)
-                    .collect::<Vec<_>>(),
-            ))),
-            MethodSelection::Ambiguous(_) => Err(()),
-            MethodSelection::Missing => Ok(None),
+                    .collect();
+                Some((method, args))
+            }
+            CallTarget::StaticTraitMethod {
+                declaring_trait,
+                method,
+            } => selected_trait_call(
+                output,
+                &receiver,
+                (declaring_trait, method),
+                &trait_args,
+                &[],
+            ),
+            _ => None,
         }
     };
     let mut calls = Vec::new();
-    let iterator = if let Some((method, args)) = select(iterable, "into_iter").ok()? {
-        let sig = output.fn_sigs.get(&method)?;
-        if sig.type_params.len() != args.len() {
-            return None;
-        }
-        let substitutions = sig
+    let iterator = if let Some(call) = &plan.into_iter {
+        let (method, args) = select(call, iterable)?;
+        let signature = output.fn_sigs.get(&method)?;
+        let bindings = signature
             .type_params
             .iter()
             .copied()
             .zip(args.iter().cloned())
             .collect();
-        let iterator = sig
-            .return_type
-            .substitute_type_params_parallel(&substitutions);
         calls.push((method, args));
-        iterator
+        signature
+            .return_type
+            .substitute_type_params_parallel(&bindings)
     } else {
         iterable.clone()
     };
-    // VecIter's next operation is the compiler's value-only kernel, rather
-    // than a source method. Every other iterator needs a checked declaration.
-    if iterator.named_builtin() != Some(hew_types::BuiltinType::VecIter) {
-        calls.push(select(&iterator, "next").ok()??);
+    if let CallTarget::DynamicVtable { method, .. } = plan.next.target {
+        let actuals = receiver_actual(output, site)?;
+        for value in resolve_candidates(output, actuals, env) {
+            if !matches!(value, ResolvedValue::Parameter(_)) {
+                calls.push(selected_dynamic_call(output, &value, method)?);
+            }
+        }
+    } else {
+        calls.push(select(&plan.next, &iterator)?);
     }
     Some(IterationCalls { calls, iterator })
 }
 
-fn nominal_actuals(
+fn concrete_receivers(
     output: &TypeCheckOutput,
     candidates: &IndirectCallCandidates,
     env: &CandidateEnv,
-) -> Vec<(hew_types::TypeHead, Vec<Ty>)> {
+) -> Vec<ResolvedTy> {
     let values = resolve_candidates_at(output, candidates, env, &[], true, 0, &mut Vec::new());
-    let mut instances = Vec::new();
+    let mut receivers = Vec::new();
     for value in values {
-        if let Some(ty) = actual_type(output, &value) {
-            if let Some(instance) = Some(ty)
-                .and_then(|ty| ResolvedTy::from_ty(&ty).ok())
-                .and_then(|ty| ty.impl_receiver_instance())
-            {
-                let instance = (
-                    instance.head,
-                    instance.args.iter().map(ResolvedTy::to_ty).collect(),
-                );
-                if !instances.contains(&instance) {
-                    instances.push(instance);
-                }
+        if let Some(receiver) =
+            actual_type(output, &value).and_then(|ty| ResolvedTy::from_ty(&ty).ok())
+        {
+            if !receivers.contains(&receiver) {
+                receivers.push(receiver);
             }
         }
     }
-    instances
+    receivers
 }
 
 fn actual_type(output: &TypeCheckOutput, value: &ResolvedValue) -> Option<Ty> {
@@ -890,88 +898,63 @@ fn trait_method_arguments(
     (trait_args, method_args)
 }
 
-fn service_methods(
+fn selected_trait_call(
     output: &TypeCheckOutput,
-    instance: &hew_types::ReceiverInstance,
+    receiver: &ResolvedTy,
     (declaring_trait, method): (DefId, DefId),
     trait_args: &[Ty],
     method_args: &[Ty],
-    confined: bool,
-) -> Vec<(DefId, Vec<Ty>)> {
-    let name = output.defs.name(method);
-    let methods: Vec<_> = if confined {
-        output
-            .dispatch
-            .candidates(instance.head, Some(instance), name)
-            .into_iter()
-            .map(|(owner, method)| (name, owner, method))
-            .collect()
-    } else {
-        output.dispatch.methods_of(instance.head).collect()
-    };
-    let receiver = instance.to_resolved_ty();
-    methods
-        .into_iter()
-        .filter(|(candidate_name, owner, candidate)| {
-            *candidate_name == name
-                && service_method_owner(
-                    output,
-                    *owner,
-                    instance.head,
-                    *candidate,
-                    declaring_trait,
-                    method,
-                )
-        })
-        .filter_map(|(_, _, candidate)| {
-            Some((
-                candidate,
-                method_instance_arguments(output, candidate, &receiver, trait_args, method_args)?,
-            ))
-        })
-        .collect()
-}
-
-fn method_instance_arguments(
-    output: &TypeCheckOutput,
-    method: DefId,
-    receiver: &ResolvedTy,
-    trait_args: &[Ty],
-    method_args: &[Ty],
-) -> Option<Vec<Ty>> {
-    let signature = output.fn_sigs.get(&method)?;
-    if signature.type_params.is_empty() && trait_args.is_empty() {
-        return Some(Vec::new());
-    }
-    let impl_args = output
-        .type_fact_context
-        .implementation_arguments(method, receiver, trait_args)?;
-    let arguments: Vec<_> = method_args
+) -> Option<(DefId, Vec<Ty>)> {
+    let trait_args = trait_args
         .iter()
-        .cloned()
-        .chain(impl_args.iter().map(ResolvedTy::to_ty))
+        .map(ResolvedTy::from_ty)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    let selection = output.type_fact_context.select_trait_method(
+        declaring_trait,
+        method,
+        receiver,
+        &trait_args,
+    )?;
+    let arguments: Vec<_> = selection
+        .impl_arguments
+        .iter()
+        .map(ResolvedTy::to_ty)
+        .chain(method_args.iter().cloned())
         .collect();
-    (signature.type_params.len() == arguments.len()).then_some(arguments)
+    let signature = output.fn_sigs.get(&selection.declaration)?;
+    (signature.type_params.len() == arguments.len()).then_some((selection.declaration, arguments))
 }
 
-fn service_method_owner(
+fn selected_dynamic_call(
     output: &TypeCheckOutput,
-    owner: hew_types::check::dispatch_table::MethodOwner,
-    receiver_head: hew_types::TypeHead,
-    candidate: DefId,
-    declaring_trait: DefId,
+    receiver: &ResolvedValue,
     method: DefId,
-) -> bool {
-    use hew_types::check::dispatch_table::MethodOwner;
-    match owner {
-        MethodOwner::Trait(id) => id == declaring_trait,
-        MethodOwner::Inherent => output.structural_witnesses.iter().any(|witness| {
-            witness.declaring_trait == declaring_trait
-                && witness.method == method
-                && witness.self_type == receiver_head
-                && witness.inherent == candidate
-        }),
-    }
+) -> Option<(DefId, Vec<Ty>)> {
+    let ResolvedValue::Erasure { site, captures, .. } = receiver else {
+        return None;
+    };
+    let coercion = output.dyn_trait_coercions.get(site)?;
+    let slot = output
+        .trait_object_layouts
+        .get(&coercion.target)?
+        .slots
+        .iter()
+        .find(|slot| slot.method == method)?;
+    let substitutions = captures.types.iter().cloned().collect();
+    let trait_args: Vec<_> = slot
+        .trait_args
+        .iter()
+        .map(|ty| ty.substitute_type_params_parallel(&substitutions))
+        .collect();
+    let receiver = ResolvedTy::from_ty(&actual_type(output, receiver)?).ok()?;
+    selected_trait_call(
+        output,
+        &receiver,
+        (slot.declaring_trait, method),
+        &trait_args,
+        &[],
+    )
 }
 
 fn env_key(env: &CandidateEnv) -> ResolvedContext {
@@ -1872,9 +1855,7 @@ fn check_profile(
                     }
                 }
             }
-            if confined {
-                bind_type_context(output, &caller, &type_args, &mut caller_env);
-            }
+            bind_type_context(output, &caller, &type_args, &mut caller_env);
             let substitutions: HashMap<_, _> = caller_env.types.iter().cloned().collect();
             let checking = !confined || boundary.is_some();
             let diagnostic_root = boundary.unwrap_or(root);
@@ -2013,7 +1994,7 @@ fn check_profile(
                     if unbound_parameter(&ty, &substitutions) {
                         continue;
                     }
-                    if ty.named_builtin() == Some(hew_types::BuiltinType::Generator) {
+                    if ty.as_generator().is_some() {
                         let candidates = receiver_actual(output, span)
                             .cloned()
                             .unwrap_or_else(IndirectCallCandidates::unknown);
@@ -2023,7 +2004,9 @@ fn check_profile(
                             &HashMap::new(),
                             &candidates,
                         ));
-                    } else if let Some(calls) = iteration_calls(output, &ty) {
+                    } else if let Some(calls) =
+                        iteration_calls(output, span, &ty, &substitutions, &caller_env)
+                    {
                         implicit_releases.extend(output.owned_release_targets(
                             facts,
                             &calls.iterator,
@@ -2712,81 +2695,43 @@ fn check_profile(
                             _ => None,
                         },
                     );
-                    let concrete = if confined {
-                        receiver_param
-                            .and_then(|parameter| substitutions.get(parameter))
-                            .and_then(|ty| ResolvedTy::from_ty(ty).ok())
-                            .and_then(|ty| ty.impl_receiver_instance())
-                            .map(|instance| {
-                                (
-                                    instance.head,
-                                    instance.args.iter().map(ResolvedTy::to_ty).collect(),
-                                )
-                            })
-                    } else {
-                        receiver_param
-                            .and_then(|param| {
-                                output
-                                    .fn_sigs
-                                    .get(match &caller {
-                                        CallableNode::Declaration(id)
-                                        | CallableNode::Generator(id) => id,
-                                        CallableNode::Closure(_)
-                                        | CallableNode::GeneratorBlock(_) => return None,
-                                    })?
-                                    .type_params
-                                    .iter()
-                                    .position(|name| name == param)
-                            })
-                            .and_then(|index| type_args.get(index))
-                            .and_then(|ty| ResolvedTy::from_ty(ty).ok())
-                            .and_then(|ty| ty.impl_receiver_instance())
-                            .map(|instance| {
-                                (
-                                    instance.head,
-                                    instance.args.iter().map(ResolvedTy::to_ty).collect(),
-                                )
-                            })
-                    };
-                    let nominals: Vec<_> = concrete.map_or_else(
+                    let concrete = receiver_param
+                        .and_then(|parameter| substitutions.get(parameter))
+                        .or_else(|| output.suspension_effects.receivers.get(&call.span))
+                        .map(|ty| ty.substitute_type_params_parallel(&substitutions))
+                        .and_then(|ty| ResolvedTy::from_ty(&ty).ok())
+                        .filter(|ty| !ty.to_ty().has_type_parameters());
+                    let receivers = concrete.map_or_else(
                         || {
                             if confined {
-                                return receiver_actual(output, &call.span)
+                                receiver_actual(output, &call.span)
                                     .map(|candidates| {
-                                        nominal_actuals(output, candidates, &caller_env)
+                                        concrete_receivers(output, candidates, &caller_env)
                                     })
-                                    .unwrap_or_default();
+                                    .unwrap_or_default()
+                            } else {
+                                // An uninstantiated call can reach any checked
+                                // concrete receiver in the program.
+                                output
+                                    .resolved_expr_types
+                                    .values()
+                                    .filter(|ty| !ty.to_ty().has_type_parameters())
+                                    .cloned()
+                                    .collect::<BTreeSet<_>>()
+                                    .into_iter()
+                                    .collect()
                             }
-                            output
-                                .type_defs
-                                .keys()
-                                .map(|id| {
-                                    (
-                                        hew_types::TypeHead::of_declaration(&output.defs, *id),
-                                        Vec::new(),
-                                    )
-                                })
-                                .collect()
                         },
-                        |concrete| vec![concrete],
+                        |receiver| vec![receiver],
                     );
                     let mut matched = false;
-                    for (head, next_args) in nominals {
-                        let instance = hew_types::ReceiverInstance {
-                            head,
-                            args: next_args
-                                .iter()
-                                .map(ResolvedTy::from_ty)
-                                .collect::<Result<_, _>>()
-                                .unwrap_or_default(),
-                        };
-                        for (candidate, arguments) in service_methods(
+                    for receiver in receivers {
+                        if let Some((candidate, arguments)) = selected_trait_call(
                             output,
-                            &instance,
+                            &receiver,
                             (*declaring_trait, *method),
                             &trait_args,
                             &method_args,
-                            confined,
                         ) {
                             matched = true;
                             let next_env = callee_env(output, &call.span, candidate, &caller_env);
@@ -2818,73 +2763,26 @@ fn check_profile(
                             if matches!(value, ResolvedValue::Parameter(_)) {
                                 continue;
                             }
-                            let selected = (|| {
-                                let ResolvedValue::Erasure { site, captures, .. } = &value else {
-                                    return None;
-                                };
-                                let coercion = output.dyn_trait_coercions.get(site)?;
-                                let slot = output
-                                    .trait_object_layouts
-                                    .get(&coercion.target)?
-                                    .slots
-                                    .iter()
-                                    .find(|slot| slot.method == *method)?;
-                                let substitutions = captures.types.iter().cloned().collect();
-                                let trait_args: Vec<_> = slot
-                                    .trait_args
-                                    .iter()
-                                    .map(|ty| ty.substitute_type_params_parallel(&substitutions))
-                                    .collect();
-                                let receiver =
-                                    ResolvedTy::from_ty(&actual_type(output, &value)?).ok()?;
-                                let instance = receiver.impl_receiver_instance()?;
-                                let mut calls = Vec::new();
-                                for (owner, candidate) in output.dispatch.candidates(
-                                    instance.head,
-                                    Some(&instance),
-                                    output.defs.name(*method),
-                                ) {
-                                    if !service_method_owner(
-                                        output,
-                                        owner,
-                                        instance.head,
-                                        candidate,
-                                        slot.declaring_trait,
-                                        *method,
-                                    ) {
-                                        continue;
-                                    }
-                                    let arguments = method_instance_arguments(
-                                        output,
-                                        candidate,
-                                        &receiver,
-                                        &trait_args,
-                                        &[],
-                                    )?;
-                                    calls.push((candidate, arguments));
+                            if let Some((candidate, arguments)) =
+                                selected_dynamic_call(output, &value, *method)
+                            {
+                                let mut env =
+                                    callee_env(output, &call.span, candidate, &caller_env);
+                                if let Some(formal) = output
+                                    .callable_formals
+                                    .get(&CallableNode::Declaration(candidate))
+                                    .and_then(|formals| formals.first())
+                                {
+                                    env.insert(*formal, vec![value.clone()]);
                                 }
-                                (!calls.is_empty()).then_some(calls)
-                            })();
-                            if let Some(calls) = selected {
-                                for (candidate, arguments) in calls {
-                                    let mut env =
-                                        callee_env(output, &call.span, candidate, &caller_env);
-                                    if let Some(formal) = output
-                                        .callable_formals
-                                        .get(&CallableNode::Declaration(candidate))
-                                        .and_then(|formals| formals.first())
-                                    {
-                                        env.insert(*formal, vec![value.clone()]);
-                                    }
-                                    queue.push_back((
-                                        CallableNode::Declaration(candidate),
-                                        selected_site.clone(),
-                                        arguments,
-                                        env,
-                                        ancestors.clone(),
-                                        boundary,
-                                    ));
-                                }
+                                queue.push_back((
+                                    CallableNode::Declaration(candidate),
+                                    selected_site.clone(),
+                                    arguments,
+                                    env,
+                                    ancestors.clone(),
+                                    boundary,
+                                ));
                             } else if checking {
                                 if let Some((site, source, filename)) = selected_site.clone() {
                                     diagnostics.push(confinement_diagnostic(output, diagnostic_root, site, &source, &filename, "a dynamic service implementation without a checked authority summary"));
@@ -2893,56 +2791,36 @@ fn check_profile(
                         }
                         continue;
                     }
-                    // A dyn call can reach the filler of its slot in every
-                    // erasure whose layout carries the method: the concrete
-                    // type's own method of that name or its impl of the
-                    // declaring trait (nominal, default or structural).
-                    let method_name = output.defs.name(*method);
-                    let candidates: Vec<_> = output
-                        .dyn_trait_coercions
-                        .values()
-                        .filter_map(|coercion| {
+                    // Outside confinement the call can reach each checked
+                    // erasure whose vtable carries this slot.
+                    for coercion in output.dyn_trait_coercions.values() {
+                        let selected = (|| {
                             let slot = output
                                 .trait_object_layouts
                                 .get(&coercion.target)?
                                 .slots
                                 .iter()
                                 .find(|slot| slot.method == *method)?;
-                            let instance = ResolvedTy::from_ty(&coercion.concrete_type)
-                                .ok()?
-                                .impl_receiver_instance()?;
-                            Some((slot.declaring_trait, instance.head))
-                        })
-                        .flat_map(|(declaring_trait, head)| {
-                            output.dispatch.methods_of(head).filter_map(
-                                move |(name, owner, candidate)| {
-                                    (name == method_name
-                                        && (owner
-                                            == hew_types::check::dispatch_table::MethodOwner::Inherent
-                                            || owner
-                                                == hew_types::check::dispatch_table::MethodOwner::Trait(
-                                                    declaring_trait,
-                                                )))
-                                    .then_some(candidate)
-                                },
+                            let receiver = ResolvedTy::from_ty(&coercion.concrete_type).ok()?;
+                            selected_trait_call(
+                                output,
+                                &receiver,
+                                (slot.declaring_trait, *method),
+                                &slot.trait_args,
+                                &[],
                             )
-                        })
-                        .collect();
-                    if checking && confined && candidates.is_empty() {
-                        if let Some((site, source, filename)) = selected_site.clone() {
-                            diagnostics.push(confinement_diagnostic(output, diagnostic_root, site, &source, &filename, "a dynamic service implementation without a checked authority summary"));
+                        })();
+                        if let Some((candidate, arguments)) = selected {
+                            let next_env = callee_env(output, &call.span, candidate, &caller_env);
+                            queue.push_back((
+                                CallableNode::Declaration(candidate),
+                                selected_site.clone(),
+                                arguments,
+                                next_env,
+                                ancestors.clone(),
+                                boundary,
+                            ));
                         }
-                    }
-                    for candidate in candidates {
-                        let next_env = callee_env(output, &call.span, candidate, &caller_env);
-                        queue.push_back((
-                            CallableNode::Declaration(candidate),
-                            selected_site.clone(),
-                            Vec::new(),
-                            next_env,
-                            ancestors.clone(),
-                            boundary,
-                        ));
                     }
                 }
             }

@@ -258,9 +258,7 @@ fn shares_its_symbol(family: RuntimeCallFamily) -> bool {
 #[test]
 fn canonical_stdlib_extern_descriptors_agree_with_runtime_symbols() {
     for entry in canonical_std_io_extern_signatures() {
-        if let Some(family) = entry.family {
-            assert_eq!(family.c_symbol(), entry.symbol, "{entry:?}");
-        }
+        assert_eq!(entry.family.c_symbol(), entry.symbol, "{entry:?}");
     }
 }
 
@@ -631,7 +629,6 @@ fn deque_pop_contract_preserves_nominal_facts_and_rejects_foreign_lookalikes() {
         RuntimeCallFamily::DequePopFront,
         RuntimeCallFamily::DequePopBack,
     ] {
-        let declaration = format!("std.deque.{}", family.c_symbol());
         for is_opaque in [false, true] {
             let handle = ResolvedTy::Named {
                 head: crate::TypeHead::Nominal(crate::NominalHead::new(
@@ -641,27 +638,22 @@ fn deque_pop_contract_preserves_nominal_facts_and_rejects_foreign_lookalikes() {
                 args: vec![],
                 is_opaque,
             };
-            let admits = |module: &str, declaration: &str, parameter: &ResolvedTy, consume| {
-                family.matches_deque_extern(
+            let admits = |parameter: &ResolvedTy, consume| {
+                family.matches_source_extern_signature(
                     &defs,
-                    module,
-                    declaration,
-                    family.c_symbol(),
                     std::slice::from_ref(parameter),
                     &ResolvedTy::I64,
                     &[consume],
                 )
             };
-            assert!(admits("std.deque", &declaration, &handle, false));
+            assert!(admits(&handle, false));
             let instantiated = family
                 .semantic_contract()
                 .unwrap()
                 .instantiate(&defs, std::slice::from_ref(&handle), &ResolvedTy::I64)
                 .unwrap();
             assert_eq!(instantiated.arguments, vec![handle.clone()]);
-            assert!(!admits("application", &declaration, &handle, false));
-            assert!(!admits("std.deque", "application.pop", &handle, false));
-            assert!(!admits("std.deque", &declaration, &handle, true));
+            assert!(!admits(&handle, true));
             let lookalike = ResolvedTy::Named {
                 head: crate::TypeHead::Nominal(crate::NominalHead::new(
                     foreign,
@@ -670,7 +662,7 @@ fn deque_pop_contract_preserves_nominal_facts_and_rejects_foreign_lookalikes() {
                 args: vec![],
                 is_opaque,
             };
-            assert!(!admits("std.deque", &declaration, &lookalike, false));
+            assert!(!admits(&lookalike, false));
         }
     }
 }

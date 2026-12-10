@@ -1601,7 +1601,9 @@ impl Checker {
                                     declaration: None,
                                     type_name: actor_ref_builtin.canonical_name(),
                                     method,
-                                    owner_type_args: receiver_args,
+                                    receiver: crate::check::types::MethodReceiver::TypeArguments(
+                                        receiver_args,
+                                    ),
                                 }),
                             );
                             if method == "send"
@@ -1672,7 +1674,9 @@ impl Checker {
                                     declaration: Some(handler),
                                     type_name: &actor_identity,
                                     method,
-                                    owner_type_args: actor_type_args,
+                                    receiver: crate::check::types::MethodReceiver::TypeArguments(
+                                        actor_type_args,
+                                    ),
                                 }),
                             );
                             // Every argument crosses the mailbox boundary. This is
@@ -1971,6 +1975,7 @@ impl Checker {
                     _ => self.select_method(&receiver_named, method),
                 };
                 let mut selected_declaration = None;
+                let mut impl_arguments = None;
                 let sig = match (builtin, selection) {
                     (_, crate::check::dispatch_table::MethodSelection::Ambiguous(traits)) => {
                         for arg in args {
@@ -1980,9 +1985,21 @@ impl Checker {
                         self.report_ambiguous_method(&receiver_named, method, &traits, span);
                         return Ty::Error;
                     }
-                    (_, crate::check::dispatch_table::MethodSelection::Unique(_, declaration)) => {
+                    (
+                        _,
+                        crate::check::dispatch_table::MethodSelection::Unique(
+                            _,
+                            declaration,
+                            bindings,
+                        ),
+                    ) => {
                         selected_declaration = Some(declaration);
-                        self.selected_method_sig(&receiver_named, declaration)
+                        impl_arguments = bindings;
+                        self.selected_source_call_sig(
+                            &receiver_named,
+                            declaration,
+                            impl_arguments.as_deref(),
+                        )
                     }
                     (Some(b @ (BuiltinType::Result | BuiltinType::Option)), _) => {
                         self.lookup_builtin_result_option_method_sig(*b, type_args, method)
@@ -2018,10 +2035,13 @@ impl Checker {
                         },
                         true,
                         Some(GenericCallee::Method {
-                            declaration: None,
+                            declaration: selected_declaration,
                             type_name: &canonical_receiver_name,
                             method,
-                            owner_type_args: type_args,
+                            receiver: impl_arguments.as_deref().map_or(
+                                crate::check::types::MethodReceiver::TypeArguments(type_args),
+                                crate::check::types::MethodReceiver::ImplArguments,
+                            ),
                         }),
                     );
                     // Actor receive-method dispatch on a bare actor-typed
@@ -2229,7 +2249,13 @@ impl Checker {
                             self.record_value_transfer(&receiver.0, &receiver.1);
                         }
                     }
-                    self.record_handle_method_call_rewrite_if_any(&resolved, method, args, span);
+                    self.record_handle_method_call_rewrite_if_any(
+                        &resolved,
+                        method,
+                        selected_def,
+                        args,
+                        span,
+                    );
                     self.record_named_extern_symbol_rewrite_if_any(
                         &canonical_receiver_name,
                         type_args,
@@ -3173,7 +3199,7 @@ impl Checker {
                 declaration: None,
                 type_name: callee,
                 method,
-                owner_type_args: &[],
+                receiver: crate::check::types::MethodReceiver::TypeArguments(&[]),
             }),
         );
         if bounds.len() == 1 {

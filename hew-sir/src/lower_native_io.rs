@@ -2,11 +2,9 @@
 
 use crate::SirLoweringError;
 
-use super::{
-    Builder, CallResult, Edge, HirExpr, Operand, OwnKind, ResolvedTy, SemOpKind, SemTerminator,
-};
-use crate::{BlockArg, BoundaryDecision, BoundaryOperand, SuspendKind, ValueDef};
-use hew_types::runtime_call::{AsyncIoOp, SemaphoreOp};
+use super::{Builder, CallResult, Edge, HirExpr, Operand, OwnKind, SemTerminator};
+use crate::{BlockArg, BoundaryDecision, BoundaryOperand, SemOpKind, SuspendKind, ValueDef};
+use hew_types::runtime_call::AsyncIoOp;
 
 impl Builder<'_, '_> {
     pub(super) fn lower_native_io(
@@ -31,23 +29,17 @@ impl Builder<'_, '_> {
         args: &[&HirExpr],
     ) -> Result<Option<crate::ValueId>, SirLoweringError> {
         let declared_result = self.ty(&expression.ty);
+        let semantic_result = match &kind {
+            SuspendKind::SemaphoreAcquire { operation } => operation
+                .source_extern_result(&declared_result)
+                .ok_or("semaphore wait has an invalid extern result carrier")?,
+            _ => &declared_result,
+        };
         let argument_types = args.iter().map(|arg| self.ty(&arg.ty)).collect::<Vec<_>>();
         let result_ty = contract
-            .instantiate(&self.service.module.defs, &argument_types, &declared_result)?
+            .instantiate(&self.service.module.defs, &argument_types, semantic_result)?
             .result_ty;
-        // The suspension resumes with a Boolean. The canonical extern call
-        // exposes the same outcome through its i32 C carrier.
-        let to_c_truth = matches!(
-            (&kind, &result_ty, &declared_result),
-            (
-                SuspendKind::SemaphoreAcquire {
-                    operation: SemaphoreOp::AcquireTimeout
-                },
-                ResolvedTy::Bool,
-                ResolvedTy::I32,
-            )
-        );
-        if result_ty != declared_result && !to_c_truth {
+        if result_ty != *semantic_result {
             return Err("runtime suspension result differs from its declaration".into());
         }
         self.service.require_type_facts(&result_ty)?;
@@ -110,10 +102,11 @@ impl Builder<'_, '_> {
         self.current = normal;
         self.owned_live = live;
         self.end_call_loans(&loans)?;
+        let restore_carrier = result_ty != declared_result;
         if own == OwnKind::Owned {
             self.owned_live.insert(value, result_ty);
         }
-        if to_c_truth {
+        if restore_carrier {
             return self
                 .emit(
                     expression,

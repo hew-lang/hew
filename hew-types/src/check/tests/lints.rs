@@ -3871,13 +3871,22 @@ fn primitive_trait_dispatch_records_rewrite_for_builtin_fmt() {
         "expected clean typecheck, got: {:?}",
         output.errors
     );
+    let (display, method) = output
+        .lang_items
+        .display_method_identity()
+        .expect("Display slot");
+    let selected = output
+        .type_fact_context
+        .select_trait_method(display, method, &ResolvedTy::I64, &[])
+        .expect("i64 Display implementation");
     assert!(
         super::root_values(&output.method_call_rewrites).any(|rewrite| matches!(
             rewrite,
-            MethodCallRewrite::RewriteToFunction { c_symbol, .. } if c_symbol == "i64::fmt"
+            MethodCallRewrite::RewriteToFunction {
+                target: crate::CallTarget::ImplMethod(declaration), ..
+            } if *declaration == selected.declaration
         )),
-        "primitive-trait fmt dispatch must record a function rewrite, got: {:?}",
-        output.method_call_rewrites
+        "the primitive call must name the checker-selected Display implementation"
     );
 }
 

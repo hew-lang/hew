@@ -344,10 +344,6 @@ impl LowerCtx<'_> {
         // and must not leak into the emitted HirItem list.
         let mut method_names: Vec<String> = Vec::with_capacity(decl.methods.len());
         let mut method_declaring_traits: Vec<String> = Vec::with_capacity(decl.methods.len());
-        let mut method_declaring_trait_ids: Vec<Option<hew_types::DefId>> =
-            Vec::with_capacity(decl.methods.len());
-        let mut method_trait_method_ids: Vec<Option<hew_types::DefId>> =
-            Vec::with_capacity(decl.methods.len());
         let mut method_ids: Vec<Option<hew_types::DefId>> = Vec::with_capacity(decl.methods.len());
         let mut method_item_ids: Vec<ItemId> = Vec::with_capacity(decl.methods.len());
         // W3.042 S2-S1: stash the resolved impl-target type so that `Self`
@@ -490,8 +486,6 @@ impl LowerCtx<'_> {
                 self.defs.path(*trait_id).to_string()
             });
             method_declaring_traits.push(declaring_trait);
-            method_declaring_trait_ids.push(ids.as_ref().map(|(trait_id, _)| *trait_id));
-            method_trait_method_ids.push(ids.as_ref().map(|(_, method_id)| *method_id));
             method_ids.push(Some(declaration));
         }
 
@@ -500,6 +494,8 @@ impl LowerCtx<'_> {
         // `<SelfType>::<method>`, exactly like an explicit impl method.
         // `current_impl_self_ty` is already set to the concrete self type above
         // so `Self` inside the default body lowers to the correct concrete type.
+        let implementation =
+            self.source_declaration(&span, hew_types::DeclarationKind::ImplBlock, 0);
         if let Some(tb) = &decl.trait_bound {
             let overridden: HashSet<&str> =
                 decl.methods.iter().map(|m| m.name.name.as_str()).collect();
@@ -517,19 +513,10 @@ impl LowerCtx<'_> {
                         let fn_decl = trait_method_to_fn_decl(&default_method.method);
                         let declaring_trait = self.defs.path(default_method.trait_id).to_string();
                         let ids = Some((default_method.trait_id, default_method.method_id));
-                        // Trait declaration IDs own static lookup; this
-                        // materialised default body needs a distinct concrete
-                        // implementation identity for body lookup and
-                        // monomorphisation. The checker minted one row per
-                        // materialized default; read it by the carried trait
-                        // and self identities.
                         let synthetic_default_declaration =
-                            ids.as_ref().and_then(|(declaring_trait, _)| {
-                                self.synthetic_default_impl_body_declaration(
-                                    *declaring_trait,
-                                    self.current_impl_self_ty.as_ref(),
-                                    fn_decl.name.name,
-                                )
+                            implementation.and_then(|implementation| {
+                                self.defs
+                                    .default_impl_body(implementation, default_method.method_id)
                             });
                         let symbol = synthetic_default_declaration.map_or_else(
                             || {
@@ -610,9 +597,6 @@ impl LowerCtx<'_> {
                             ids.as_ref().map_or(declaring_trait, |(trait_id, _)| {
                                 self.defs.path(*trait_id).to_string()
                             });
-                        method_declaring_trait_ids
-                            .push(ids.as_ref().map(|(trait_id, _)| *trait_id));
-                        method_trait_method_ids.push(ids.as_ref().map(|(_, method_id)| *method_id));
                         method_ids.push(synthetic_default_declaration);
                         method_declaring_traits.push(declaring_trait);
                     }
@@ -632,13 +616,6 @@ impl LowerCtx<'_> {
             .iter()
             .map(|alias| (alias.name.to_string(), self.lower_type(&alias.ty)))
             .collect();
-        let trait_args: Vec<ResolvedTy> = decl
-            .trait_bound
-            .iter()
-            .flat_map(|bound| bound.type_args.iter().flatten())
-            .map(|arg| self.lower_type(arg))
-            .collect();
-
         let trait_id = decl
             .trait_bound
             .as_ref()
@@ -652,13 +629,9 @@ impl LowerCtx<'_> {
             self_type_name: hir_impl_self_type_name,
             self_type: impl_self_nominal,
             type_params,
-            self_type_args,
-            trait_args,
             type_aliases,
             method_names,
             method_declaring_traits,
-            method_declaring_trait_ids,
-            method_trait_method_ids,
             method_ids,
             method_item_ids,
             span,
@@ -1165,20 +1138,5 @@ impl LowerCtx<'_> {
             }),
             _ => true,
         }
-    }
-
-    /// The direct-body identity of a trait default materialised in a concrete
-    /// impl. The trait method `DefId` remains the static-dispatch key; the
-    /// checker minted this row for the distinct body HIR emits for one
-    /// selected `(trait, self-type, method)` tuple.
-    pub(super) fn synthetic_default_impl_body_declaration(
-        &self,
-        declaring_trait: hew_types::DefId,
-        self_ty: Option<&ResolvedTy>,
-        method: hew_types::Symbol,
-    ) -> Option<hew_types::DefId> {
-        let instance = self_ty?.impl_receiver_instance()?;
-        self.defs
-            .default_impl_body(declaring_trait, &instance, method)
     }
 }

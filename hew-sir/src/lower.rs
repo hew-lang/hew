@@ -550,12 +550,6 @@ struct CallableTable<'a> {
     admissible_order: Vec<DefId>,
     templates: HashMap<DefId, GenericTemplate<'a>>,
     functions_by_item: HashMap<hew_hir::ItemId, &'a HirFn>,
-    /// HIR's structured `(declaring trait, self type, trait method) →
-    /// implementation` index. A generic template publishes
-    /// `CallTarget::StaticTraitMethod` because no concrete implementation
-    /// exists at the template; this stage substitutes the receiver type, so
-    /// this is where the implementation is selected.
-    trait_impls: hew_hir::dispatch::TraitImplIndex,
     /// Why a declaration was refused a SIR callable header, keyed by the
     /// declaration a call would name.
     ///
@@ -688,10 +682,6 @@ impl<'a> CallableTable<'a> {
             admissible_order,
             templates,
             functions_by_item,
-            trait_impls: hew_hir::dispatch::build_trait_impl_method_index(
-                &module.items,
-                &module.structural_witnesses,
-            ),
             ineligible,
         }
     }

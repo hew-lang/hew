@@ -2,9 +2,8 @@
 
 use crate::runtime_call::{
     runtime_semantic_contract, IoHandleKind, RuntimeArgumentContract, RuntimeArgumentEffect,
-    RuntimeCallFamily, RuntimeResultEffect, RuntimeSemanticContract, RuntimeValueKind,
+    RuntimeResultEffect, RuntimeSemanticContract, RuntimeValueKind,
 };
-use crate::ResolvedTy;
 use serde::{Deserialize, Serialize};
 use strum::{EnumIter, IntoEnumIterator};
 
@@ -117,38 +116,5 @@ impl TcpOp {
                 runtime_semantic_contract(&[CONNECTION, INTEGER], BitCopy(I32), &[])
             }
         }
-    }
-}
-
-impl RuntimeCallFamily {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "each part of the extern declaration is matched independently"
-    )]
-    #[must_use]
-    pub fn matches_tcp_extern(
-        self,
-        defs: &crate::DefTable,
-        module: &str,
-        declaration: &str,
-        symbol: &str,
-        params: &[ResolvedTy],
-        result: &ResolvedTy,
-        consuming: &[bool],
-    ) -> bool {
-        matches!(self, Self::Tcp(_))
-            && module == "std.net"
-            && symbol == self.c_symbol()
-            && declaration == format!("{module}.{symbol}")
-            && self.semantic_contract().is_some_and(|contract| {
-                contract.matches_signature(defs, params, result)
-                    && consuming.len() == contract.arguments.len()
-                    && consuming
-                        .iter()
-                        .zip(contract.arguments)
-                        .all(|(consume, argument)| {
-                            *consume == (argument.effect == RuntimeArgumentEffect::Move)
-                        })
-            })
     }
 }

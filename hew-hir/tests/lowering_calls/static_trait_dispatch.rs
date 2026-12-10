@@ -23,7 +23,9 @@ use hew_hir::{
 };
 use hew_parser::ast::{Item, Program};
 use hew_parser::module::{Module, ModuleGraph, ModulePath};
-use hew_types::{module_registry::ModuleRegistry, CallTarget, Checker};
+use hew_types::{
+    module_registry::ModuleRegistry, CallTarget, Checker, NominalId, ResolvedTy, TypeHead,
+};
 
 fn lower(source: &str) -> hew_hir::LowerOutput {
     support::checker_pipeline::lower_through_checker(source)
@@ -241,34 +243,25 @@ impl<T> Render for Box<T> {
             walk_block_calls(&function.body, &mut static_targets);
         }
     }
+    let defs = &output.module.defs;
     let mut identities: Vec<_> = static_targets
         .into_iter()
         .filter_map(|target| match target {
             CallTarget::StaticTraitMethod {
                 declaring_trait,
                 method,
-            } => Some((
-                output.module.defs.path(declaring_trait).to_string(),
-                output.module.defs.path(method).to_string(),
-            )),
+            } => Some((declaring_trait, method)),
             _ => None,
         })
         .collect();
-    identities.sort();
-    assert_eq!(
-        identities,
-        vec![
-            (
-                "left.render.Render".to_string(),
-                "left.render.Render::render".to_string()
-            ),
-            (
-                "right.paint.Render".to_string(),
-                "right.paint.Render::render".to_string()
-            ),
-        ],
-        "the typechecker-selected static-call targets must preserve module ownership"
-    );
+    identities.sort_by_key(|(declaring_trait, _)| defs.path(*declaring_trait));
+    let [(left_trait, left_method), (right_trait, right_method)] = identities.as_slice() else {
+        panic!("expected two static dispatch targets: {identities:?}");
+    };
+    assert_eq!(defs.path(*left_trait), "left.render.Render");
+    assert_eq!(defs.path(*left_method), "left.render.Render::render");
+    assert_eq!(defs.path(*right_trait), "right.paint.Render");
+    assert_eq!(defs.path(*right_method), "right.paint.Render::render");
 
     let mut main_targets = Vec::new();
     for item in &output.module.items {
@@ -299,97 +292,35 @@ impl<T> Render for Box<T> {
         "same-leaf imported functions must retain distinct source identities"
     );
 
-    let index = hew_hir::dispatch::build_trait_impl_method_index(
-        &output.module.items,
-        &output.module.structural_witnesses,
-    );
-    let left_concrete = index
-        .iter()
-        .find(|(key, _)| {
-            output.module.defs.path(key.declaring_trait) == "left.render.Render"
-                && key.self_type.head.receiver_path(&output.module.defs) == "left.render.Box"
-                && key.self_type.args == vec![hew_types::ResolvedTy::I64]
-        })
-        .expect("left.render's i64 concrete impl must be indexed structurally");
-    let right_generic = index
-        .iter()
-        .find(|(key, _)| {
-            output.module.defs.path(key.declaring_trait) == "right.paint.Render"
-                && key.self_type.head.receiver_path(&output.module.defs) == "right.paint.Box"
-                && key.self_type.args.is_empty()
-        })
-        .expect("right.paint's generic impl must be indexed structurally");
-    assert_ne!(
-        left_concrete.0.declaring_trait, right_generic.0.declaring_trait,
-        "same leaf trait names from different modules must not collide"
-    );
-    assert_ne!(
-        left_concrete.0.method, right_generic.0.method,
-        "same leaf method names from different modules must not collide"
-    );
-    assert_ne!(
-        left_concrete.0.self_type.head, right_generic.0.self_type.head,
-        "same leaf nominal names from different modules must not collide"
-    );
-
-    let left_selected = hew_hir::dispatch::lookup_trait_impl_entry_by_id(
-        &index,
-        &left_concrete.0.declaring_trait,
-        &hew_types::ReceiverInstance {
-            head: left_concrete.0.self_type.head,
-            args: vec![hew_types::ResolvedTy::I64],
-        },
-        &[],
-        &left_concrete.0.method,
-    )
-    .expect("left i64 dispatch must resolve its concrete impl");
+    let symbols = hew_hir::dispatch::build_direct_call_symbol_index(&output.module.items);
+    let receiver = |path, arg| {
+        let nominal = NominalId::of_declaration(defs.lookup_path(path).expect("receiver type"));
+        ResolvedTy::named_head(TypeHead::of_declaration(defs, nominal), vec![arg])
+    };
+    let left = receiver("left.render.Box", ResolvedTy::I64);
+    let right = receiver("right.paint.Box", ResolvedTy::Bool);
+    let left_selected = tco
+        .type_fact_context
+        .select_trait_method(*left_trait, *left_method, &left, &[])
+        .expect("left i64 dispatch must resolve its concrete impl");
+    let right_selected = tco
+        .type_fact_context
+        .select_trait_method(*right_trait, *right_method, &right, &[])
+        .expect("right bool dispatch must resolve its generic impl");
     assert_eq!(
-        output.module.defs.path(left_concrete.0.method),
-        "left.render.Render::render",
-        "the static registry key must use the checker-selected trait declaration identity"
+        defs.path(left_selected.declaration),
+        "left.render.Box::<impl left.render.Render for left.render.Box<i64>>::render"
     );
     assert_eq!(
-        output.module.defs.path(left_selected.method),
-        "left.render.Box::<impl left.render.Render for left.render.Box<i64>>::render",
-        "the emitted body keeps its distinct checker implementation declaration identity: {left_selected:?}"
-    );
-    assert_ne!(
-        left_concrete.0.method, left_selected.method,
-        "static lookup must not conflate a trait method declaration with an implementation declaration"
+        symbols[&left_selected.declaration],
+        "left.render.Box$$i64::render"
     );
     assert_eq!(
-        left_selected.method_symbol,
-        left_concrete.1[0].method_symbol
+        symbols[&right_selected.declaration],
+        "right.paint.Box::render"
     );
-    assert!(
-        left_selected.impl_type_params.is_empty(),
-        "left i64 dispatch must select the concrete impl: {left_selected:?}"
-    );
-
-    let right_selected = hew_hir::dispatch::lookup_trait_impl_entry_by_id(
-        &index,
-        &right_generic.0.declaring_trait,
-        &hew_types::ReceiverInstance {
-            head: right_generic.0.self_type.head,
-            args: vec![hew_types::ResolvedTy::Bool],
-        },
-        &[],
-        &right_generic.0.method,
-    )
-    .expect("right bool dispatch must resolve its generic impl");
-    assert_eq!(
-        right_selected.method_symbol,
-        right_generic.1[0].method_symbol
-    );
-    assert_eq!(
-        right_selected
-            .impl_type_params
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>(),
-        vec!["T".to_string()],
-        "right bool dispatch must select the generic impl"
-    );
+    assert!(left_selected.impl_arguments.is_empty());
+    assert_eq!(right_selected.impl_arguments, [ResolvedTy::Bool]);
 }
 
 // ─── V1: Basic static trait dispatch ─────────────────────────────────────────

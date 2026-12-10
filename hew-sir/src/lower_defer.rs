@@ -499,15 +499,13 @@ impl Builder<'_, '_> {
             .find(|&emptied| self.place_within(place, emptied) || self.place_within(emptied, place))
     }
 
-    /// Refuse a load of `place`, which an earlier step moved out. The checker
-    /// proves this cannot happen on a path it sees; SIR alone sees a deferred
-    /// action run by a failing step, and a generic body instantiated with a
-    /// type that has no copy.
+    /// Refuse a load of `place`, which an earlier step moved out.
     fn moved_use_error(&self, place: PlaceId) -> SirLoweringError {
         let name = self.place_name(place);
         let spelled = name
             .as_ref()
             .map_or_else(|| "a value".to_string(), |name| format!("`{name}`"));
+        let ty = self.ty(&self.places[place.0 as usize].ty);
         let (message, span) = if self.in_deferred_body() {
             (
                 format!(
@@ -517,8 +515,20 @@ impl Builder<'_, '_> {
                 ),
                 self.failing_step.clone(),
             )
+        } else if ty
+            .head()
+            .and_then(hew_types::TypeHead::builtin)
+            .is_some_and(hew_types::BuiltinType::is_substrate_handle)
+        {
+            (
+                format!(
+                    "{spelled} is used after an earlier step moved it out. `{}` is a \
+                     substrate handle. Use one consuming operation per binding.",
+                    ty.user_facing()
+                ),
+                None,
+            )
         } else if matches!(self.callable.instance, crate::CallableInstance::Generic(_)) {
-            let ty = self.ty(&self.places[place.0 as usize].ty);
             (
                 format!(
                     "{spelled} is used after an earlier step moved it out: in this \

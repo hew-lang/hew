@@ -121,7 +121,7 @@ impl Checker {
         Some(error)
     }
 
-    fn source_impl_declaration(&self, span: &Span) -> Option<DefId> {
+    pub(super) fn source_impl_declaration(&self, span: &Span) -> Option<DefId> {
         self.defs
             .declaration(DeclarationOccurrence::new_with_synthetic_ordinal(
                 self.current_declaration_module(),
@@ -289,6 +289,7 @@ impl Checker {
             }),
             params,
             bounds,
+            methods: HashMap::new(),
         };
         let replaces_prelude = self.source_impl_declarations.get(&key).is_some_and(|rows| {
             rows.iter()

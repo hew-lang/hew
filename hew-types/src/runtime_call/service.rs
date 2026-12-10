@@ -154,68 +154,69 @@ impl ServiceOp {
     }
 
     #[must_use]
-    pub fn source_method(
-        signature: &str,
-        symbol: &str,
-        params: &[crate::Ty],
-        result: &crate::Ty,
-    ) -> Option<Self> {
-        let op = match signature {
-            "std.net.PeerSession::release"
-                if params.is_empty()
-                    && *result == crate::Ty::Unit
-                    && symbol == "hew_peer_session_close" =>
-            {
-                return Some(Self::ClosePeer)
-            }
-            "std.net.Export::release"
-                if params.is_empty()
-                    && *result == crate::Ty::Unit
-                    && symbol == "hew_service_export_close" =>
-            {
-                return Some(Self::CloseExport)
-            }
-            "std.net.PeerSession::export" => Self::Export,
-            "std.net.PeerSession::receive_service" => Self::Receive,
-            _ => return None,
-        };
-        if op.row().symbol != symbol {
-            return None;
+    pub(crate) fn extern_method(receiver: &crate::Ty, name: &str) -> Option<Self> {
+        let head = receiver.head()?;
+        match (head.nominal().and_then(KnownDecl::of)?, name) {
+            (KnownDecl::PeerSession, "release") => Some(Self::ClosePeer),
+            (KnownDecl::ServiceExport, "release") => Some(Self::CloseExport),
+            (KnownDecl::PeerSession, "export") => Some(Self::Export),
+            (KnownDecl::PeerSession, "receive_service") => Some(Self::Receive),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn matches_extern_method(self, endpoint: &str, sig: &crate::check::FnSig) -> bool {
+        if self.row().symbol != endpoint
+            || sig.associated
+            || sig.requires_mutable_receiver
+            || sig
+                .params
+                .iter()
+                .any(|p| p.ownership == crate::ParameterOwnership::Consume)
+        {
+            return false;
+        }
+        if matches!(self, Self::ClosePeer | Self::CloseExport) {
+            return sig.consumes_receiver
+                && sig.params.is_empty()
+                && sig.return_type == crate::Ty::Unit;
+        }
+        if sig.consumes_receiver {
+            return false;
         }
         let crate::Ty::Named {
             head: TypeHead::Builtin(crate::BuiltinType::Result),
             args,
-        } = result
+        } = &sig.return_type
         else {
-            return None;
+            return false;
         };
         let [success, error] = args.as_slice() else {
-            return None;
+            return false;
         };
         if *error
             != crate::Ty::actor_error_with_request(crate::Ty::never_type(), crate::Ty::never_type())
         {
-            return None;
+            return false;
         }
-        if op == Self::Receive {
-            if !params.is_empty() {
-                return None;
-            }
-        } else {
-            let crate::Ty::Named {
-                head,
-                args: actor_args,
-            } = success
-            else {
-                return None;
-            };
-            if head.nominal() != Some(KnownDecl::ServiceExport.nominal())
-                || actor_args.len() != 1
-                || params != actor_args.as_slice()
-            {
-                return None;
-            }
+        if self == Self::Receive {
+            return matches!(sig.type_params.as_slice(), [actor]
+                if sig.params.is_empty() && *success == crate::Ty::param(*actor));
         }
-        Some(op)
+        let crate::Ty::Named {
+            head,
+            args: actor_args,
+        } = success
+        else {
+            return false;
+        };
+        *head == KnownDecl::ServiceExport.head()
+            && actor_args.len() == 1
+            && sig
+                .params
+                .iter()
+                .map(|param| &param.ty)
+                .eq(actor_args.iter())
     }
 }

@@ -450,7 +450,7 @@ fn main() {
             ramps: BTreeMap::new(),
             value_callbacks: BTreeMap::new(),
         };
-        emitter.declare_functions().unwrap();
+        emitter.declare_functions(false).unwrap();
         emitter.emit_managed_descriptors().unwrap();
         emitter.emit_selected_value_callbacks().unwrap();
         // Model the private callable's failure ABI with a distinct nonzero status

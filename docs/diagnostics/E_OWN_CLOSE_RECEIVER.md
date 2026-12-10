@@ -37,7 +37,7 @@ fn main() {
 
 Release `self` on every path through `close`.
 
-```hew
+```hew,no_run
 extern "C" {
     fn hew_deque_new() -> Handle;
     fn hew_deque_free(consume handle: Handle);

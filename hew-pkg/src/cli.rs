@@ -838,7 +838,6 @@ fn cmd_install(
         &m,
         registry,
         &registry_sources,
-        registry_name,
         mode,
         Some(native_target),
     ) {
@@ -880,7 +879,6 @@ pub(crate) fn install_dependencies(
     m: &manifest::HewManifest,
     registry: &registry::Registry,
     registry_sources: &resolver::RegistrySources,
-    registry_name: Option<&str>,
     mode: InstallMode,
     native_target: Option<&str>,
 ) -> Result<BTreeMap<PathBuf, PathBuf>, String> {
@@ -946,7 +944,7 @@ pub(crate) fn install_dependencies(
         .map(|(identity, package)| (identity.clone(), package.path().to_path_buf()))
         .collect();
     let offline_registry = if mode.offline && locked_lockfile.is_none() {
-        pin_offline_registry_packages(registry, registry_sources, registry_name.is_none())?
+        pin_offline_registry_packages(registry, registry_sources)?
     } else {
         BTreeMap::new()
     };
@@ -1267,16 +1265,14 @@ fn pinned_registry_paths(
 fn pin_offline_registry_packages(
     registry: &registry::Registry,
     sources: &resolver::RegistrySources,
-    allow_legacy_default: bool,
 ) -> Result<BTreeMap<(String, String, String), VerifiedRegistryPackage>, String> {
     let mut identities = sources.named().values().cloned().collect::<BTreeSet<_>>();
     identities.insert(sources.default_registry().to_string());
     let mut pinned = BTreeMap::new();
 
     for registry_id in identities {
-        let include_legacy = allow_legacy_default && registry_id == sources.default_registry();
         let packages = registry
-            .try_list_packages_for(&registry_id, include_legacy)
+            .try_list_packages_for(&registry_id)
             .map_err(|error| {
                 format!("cannot enumerate offline cache for registry `{registry_id}`: {error}")
             })?;
@@ -1298,20 +1294,20 @@ fn pin_offline_registry_packages(
                 let slot = registry.package_slot_for(&registry_id, &package.name, &package.version);
                 let staged = crate::atomic_fs::StagedDir::new(&slot).map_err(|error| {
                     format!(
-                        "cannot stage legacy cache migration for {}@{}: {error}",
+                        "cannot stage cache publication for {}@{}: {error}",
                         package.name, package.version
                     )
                 })?;
                 copy_dir(package.pin.path(), staged.path()).map_err(|error| {
                     format!(
-                        "cannot copy legacy cache for {}@{}: {error}",
+                        "cannot copy cached package {}@{}: {error}",
                         package.name, package.version
                     )
                 })?;
                 let staged_checksum =
                     checksum::compute_dir_checksum(staged.path()).map_err(|error| {
                         format!(
-                            "cannot verify legacy cache copy for {}@{}: {error}",
+                            "cannot verify cache copy for {}@{}: {error}",
                             package.name, package.version
                         )
                     })?;
@@ -1964,7 +1960,6 @@ fn cmd_publish(
         &members,
         registry,
         &sources,
-        registry_name,
         install,
         check_generation,
     )
@@ -2047,7 +2042,6 @@ fn pack_publish_members(
     members: &[&crate::workspace::Member],
     registry: &registry::Registry,
     sources: &resolver::RegistrySources,
-    registry_name: Option<&str>,
     install: InstallMode,
     check_generation: &impl Fn(&Path) -> Result<(), String>,
 ) -> Result<Vec<publish::PackedPackage>, String> {
@@ -2061,7 +2055,6 @@ fn pack_publish_members(
             &member.manifest,
             registry,
             sources,
-            registry_name,
             install,
             None,
         )
@@ -2512,7 +2505,9 @@ fn cmd_tree(registry: &registry::Registry) {
         println!("{prefix}{name}@{resolved}");
 
         // Check if this dep itself has dependencies.
-        let dep_toml = registry.package_dir(name, &resolved).join("hew.toml");
+        let dep_toml = registry
+            .package_dir_for(&config::default_registry_identity(), name, &resolved)
+            .join("hew.toml");
         if let Ok(dep_m) = manifest::parse_manifest(&dep_toml) {
             let sub_deps: Vec<_> = dep_m.dependencies.iter().collect();
             for (j, (sub_name, sub_spec)) in sub_deps.iter().enumerate() {
@@ -3693,7 +3688,11 @@ mod tests {
         let reg = registry::Registry::with_root(reg_dir.path().to_path_buf());
 
         let m = manifest::parse_manifest(&src.path().join("hew.toml")).unwrap();
-        let dest = reg.package_dir(&m.package.name, &m.package.version);
+        let dest = reg.package_dir_for(
+            &config::default_registry_identity(),
+            &m.package.name,
+            &m.package.version,
+        );
         copy_dir(src.path(), &dest).unwrap();
 
         assert!(dest.join("hew.toml").exists());
@@ -3855,10 +3854,7 @@ mod tests {
     /// `hew publish --local` followed by `hew install --locked` with a fixed
     /// (hand-written, checked-in-style) lockfile: the locally published
     /// package must resolve directly from `--locked` verification, with no
-    /// registry contact and no lockfile rewrite. Regression coverage for
-    /// hew-lang/hew#3233 (`publish --local` used to write the legacy
-    /// unnamespaced layout, which `--locked`'s per-registry generation
-    /// lookup never reads).
+    /// registry contact and no lockfile rewrite.
     #[test]
     fn publish_local_then_install_locked_round_trips() {
         let root = tempfile::tempdir().unwrap();
@@ -3881,8 +3877,7 @@ mod tests {
         let archive = tarball::pack(pkg_src.path(), &[], &[]).unwrap();
         let published = publish_local_package(&registry, "foo", "1.0.0", &archive.data).unwrap();
         assert!(published.path().join("hew.toml").is_file());
-        // The publish lands in the namespaced slot `--locked` reads, not the
-        // legacy unnamespaced layout.
+        // The publish lands in the namespaced slot `--locked` reads.
         assert_eq!(
             published.path(),
             registry.package_dir_for(&registry_id, "foo", "1.0.0")
@@ -3937,18 +3932,6 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(link.join("foo.hew")).unwrap(),
             "pub fn value() -> i64 { 1 }\n"
-        );
-
-        // Negative control: the legacy unnamespaced layout (what `--local`
-        // used to write before this fix) is a different path than where
-        // `--locked` resolves from, and nothing was published there.
-        assert!(!registry
-            .package_dir("foo", "1.0.0")
-            .join("hew.toml")
-            .is_file());
-        assert_ne!(
-            registry.package_dir("foo", "1.0.0"),
-            registry.package_dir_for(&config::default_registry_identity(), "foo", "1.0.0")
         );
     }
 
@@ -4264,7 +4247,7 @@ mod tests {
     }
 
     fn install_fake(registry: &registry::Registry, name: &str, version: &str) {
-        let dir = registry.package_dir(name, version);
+        let dir = registry.package_dir_for(&config::default_registry_identity(), name, version);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("hew.toml"),
@@ -4279,7 +4262,7 @@ mod tests {
         version: &str,
         deps: &[(&str, &str)],
     ) {
-        let dir = registry.package_dir(name, version);
+        let dir = registry.package_dir_for(&config::default_registry_identity(), name, version);
         std::fs::create_dir_all(&dir).unwrap();
         let mut content =
             format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\n\n[dependencies]\n");
@@ -4363,7 +4346,13 @@ mod tests {
         install_fake_with_deps(&reg, "std.net.http", "1.0.0", &[("hew.net.tcp", "1.0.0")]);
         install_fake(&reg, "hew.net.tcp", "1.0.0");
 
-        let dep_toml = reg.package_dir("std.net.http", "1.0.0").join("hew.toml");
+        let dep_toml = reg
+            .package_dir_for(
+                &config::default_registry_identity(),
+                "std.net.http",
+                "1.0.0",
+            )
+            .join("hew.toml");
         let dep_m = manifest::parse_manifest(&dep_toml).unwrap();
         assert_eq!(dep_m.dependencies.len(), 1);
         assert!(dep_m.dependencies.contains_key("hew.net.tcp"));

@@ -60,6 +60,13 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Behaviour changes
 
+- **The package cache reads only per-registry directories.** `hew install`,
+  `hew list` and `hew tree` look for cached packages only under
+  `~/.hew/packages/.registries/<registry>/`. Packages cached directly under
+  `~/.hew/packages/<name>/<version>/` by releases before per-registry caching
+  are no longer read or copied forward by `hew install --offline`. Run
+  `hew install` once while online to fetch them into the current layout, then
+  delete the old directories.
 - **The HTTP server closes clients that stall before a request.**
   `std.net.http` servers now give each client the request timeout (30 seconds
   by default) to send each request head, including the next request on a

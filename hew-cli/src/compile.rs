@@ -304,40 +304,13 @@ pub(crate) fn render_frontend_diagnostics(
                     )),
                 }
             }
-            FrontendDiagnosticKind::Parse(error) => {
-                let suggestions: Vec<String> = error.hint.iter().cloned().collect();
-                if let (Some(source), Some(filename)) =
-                    (diagnostic.source.as_deref(), diagnostic.filename.as_deref())
-                {
-                    match error.severity {
-                        hew_parser::Severity::Warning => crate::diagnostic::render_warning(
-                            source,
-                            filename,
-                            &error.span,
-                            &error.message,
-                            &[],
-                            &suggestions,
-                        ),
-                        hew_parser::Severity::Error => crate::diagnostic::render_diagnostic(
-                            source,
-                            filename,
-                            &error.span,
-                            &error.message,
-                            &[],
-                            &suggestions,
-                        ),
-                    }
-                } else {
-                    let level = match error.severity {
-                        hew_parser::Severity::Warning => "warning",
-                        hew_parser::Severity::Error => "error",
-                    };
-                    crate::diagnostic::emit_plain_diagnostic_line(&format!(
-                        "{level}: {}",
-                        error.message
-                    ));
-                }
-            }
+            FrontendDiagnosticKind::Parse(error) => crate::diagnostic::render_parse_diagnostic(
+                diagnostic
+                    .source
+                    .as_deref()
+                    .zip(diagnostic.filename.as_deref()),
+                error,
+            ),
             FrontendDiagnosticKind::Type(error) => {
                 render_frontend_type_diagnostic(diagnostic, error);
             }

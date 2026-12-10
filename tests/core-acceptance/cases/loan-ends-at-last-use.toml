@@ -7,11 +7,11 @@ timeout_seconds = 30
 kind = "check"
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_ELEMENT_NO_COPY"
 line = 25
 column = 18
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_ELEMENT_NO_COPY"
 line = 26
 column = 21

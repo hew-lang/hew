@@ -7,6 +7,6 @@ timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "ClosureCapturesDuplexHandle"
+code = "E_CLOSURE_CAPTURES_LAMBDA_HANDLE"
 line = 14
 column = 9

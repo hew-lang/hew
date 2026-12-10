@@ -19,6 +19,13 @@
   already did in plain functions there; call it from an actor handler.
 - `hew fmt --migrate`, `--root` and `--exclude` are removed. Retired spellings
   are still refused with the current spelling in the error.
+- `toml.encode` and `toml.decode` refuse a `Vec`, `HashSet` or `Option` as the
+  document root at compile time, as they already did for other non-table
+  roots.
+- `hew check --format json` and the language server report a diagnostic's
+  `E_*` code as its `code`, matching the terminal's `error[E_*]` header,
+  instead of a broader kind such as `InvalidOperation`; the message no longer
+  repeats the code.
 - A `main` that panics or traps stops the program: actors still working are
   cut and reported, idle ones run their stop hooks, and the run exits 1.
   Before, it kept running until every actor finished. `HEW_SHUTDOWN_WITHIN`
@@ -38,6 +45,12 @@
 
 ### Added
 
+- Every compiler error code has a reference page: `hew explain E_NO_MAIN` shows
+  it in the terminal, and docs.hew.sh/err/E_NO_MAIN (or hew.sh/err/E_NO_MAIN)
+  online. Each page explains the cause and shows a failing example and a fix,
+  and CI checks that every emitted code has a page whose example still
+  produces it. `hew --help` mentions the reference, and the language server
+  links each coded diagnostic to its page.
 - Enums, `Option` and `Result` are `Hash` when every payload is, so they can
   be `HashMap` keys and `HashSet` elements, alone or inside records, tuples
   and `Vec`s. A hash mixes the variant's tag, then its payload fields; an

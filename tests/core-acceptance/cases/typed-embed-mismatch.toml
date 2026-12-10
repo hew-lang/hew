@@ -8,7 +8,7 @@ timeout_seconds = 30
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "InvalidOperation"
+code = "E_EMBED_DECODE"
 file = "typed-embed-data/mismatch.json"
 line = 1
 column = 1

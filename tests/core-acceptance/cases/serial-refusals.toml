@@ -8,24 +8,24 @@ kind = "check"
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "InvalidOperation"
+code = "E_SERIAL_KEY_COLLISION"
 line = 18
 column = 1
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "InvalidOperation"
+code = "E_SERIAL_SKIP"
 line = 26
 column = 12
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "BoundsNotSatisfied"
+code = "E_NOT_SERIALIZABLE"
 line = 30
 column = 13
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "BoundsNotSatisfied"
+code = "E_NOT_SERIALIZABLE"
 line = 31
 column = 13

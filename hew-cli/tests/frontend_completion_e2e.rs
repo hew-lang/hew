@@ -213,10 +213,10 @@ fn invalid_typed_embeds_keep_their_primary_diagnostic_without_constant_cascades(
         let diagnostics: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
         assert!(
-            diagnostics[0]["message"]
+            diagnostics[0]["code"]
                 .as_str()
                 .unwrap()
-                .contains("E_EMBED_"),
+                .starts_with("E_EMBED_"),
             "{diagnostics:#?}"
         );
         assert_eq!(diagnostics[0]["channel"], "user");

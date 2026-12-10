@@ -7,6 +7,6 @@ timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "InvalidSend"
+code = "E_DUPLEX_NON_SEND"
 line = 8
 column = 19

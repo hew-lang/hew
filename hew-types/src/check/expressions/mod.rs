@@ -57,9 +57,8 @@ fn is_value_type_diagnostic(span: &Span, ty: &Ty) -> (TypeErrorKind, Span, Strin
         TypeErrorKind::InvalidOperation,
         span.clone(),
         format!(
-            "`is` compares identity, and `{}` is a value type \
-             (E_IS_VALUE_TYPE) — use `==` to compare it by value; `is` \
-             applies to handles: actor references",
+            "E_IS_VALUE_TYPE: `is` compares identity, and `{}` is a value type; use `==` \
+             to compare it by value. `is` applies to handles such as actor references",
             ty.user_facing()
         ),
     )

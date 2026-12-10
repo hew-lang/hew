@@ -7,7 +7,7 @@ timeout_seconds = 30
 kind = "check"
 
 [[case.expected.diagnostics]]
-code = "OpaqueDirectConstruct"
+code = "E_OPAQUE_CONSTRUCT"
 line = 7
 column = 18
 

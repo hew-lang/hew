@@ -7,6 +7,6 @@ timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "Other"
+code = "E_SPAWN_LAMBDA_SYNTAX_REMOVED"
 line = 6
 column = 13

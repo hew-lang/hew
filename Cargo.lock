@@ -6873,9 +6873,11 @@ dependencies = [
  "hew-types",
  "hew-wasm",
  "libc",
+ "proc-macro2",
  "quick-xml",
  "serde",
  "serde_json",
+ "syn 2.0.119",
  "tempfile",
  "toml",
 ]

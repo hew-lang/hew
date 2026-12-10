@@ -8,12 +8,12 @@ timeout_seconds = 30
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "OpaqueMessagePayload"
+code = "E_OPAQUE_MESSAGE_PAYLOAD"
 line = 34
 column = 29
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "OpaqueMessagePayload"
+code = "E_OPAQUE_MESSAGE_PAYLOAD"
 line = 36
 column = 41

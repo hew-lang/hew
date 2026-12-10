@@ -7,6 +7,6 @@ timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "Other"
+code = "E_OPAQUE_TYPE_SHAPE"
 line = 13
 column = 1

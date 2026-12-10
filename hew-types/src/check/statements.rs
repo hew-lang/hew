@@ -191,12 +191,19 @@ impl Checker {
     /// The error for assigning to an immutable binding. A consuming parameter
     /// keeps its mode in the suggested declaration.
     fn immutable_assignment(&self, span: &Span, name: Ident) -> TypeError {
-        let (ownership, receiver) = self
-            .env
-            .lookup_ref(name)
-            .map_or((crate::ParameterOwnership::Borrow, false), |binding| {
-                (binding.parameter_ownership, binding.is_receiver())
-            });
+        let (ownership, receiver) = self.env.lookup_ref(name).map_or(
+            (crate::ParameterOwnership::Borrow, false),
+            |binding| {
+                // A handler parameter that consumes without a written
+                // `consume` is made mutable with `var`, as written.
+                let ownership = if binding.consume_implied {
+                    crate::ParameterOwnership::Borrow
+                } else {
+                    binding.parameter_ownership
+                };
+                (ownership, binding.is_receiver())
+            },
+        );
         TypeError::mutability_error(span.clone(), name.name.as_str(), ownership, receiver)
     }
 
@@ -222,6 +229,11 @@ impl Checker {
             return actual;
         }
         let resolved_expected = self.subst.resolve(expected);
+        // An annotation that names no type already has its error; the binding
+        // carries that, so its uses and warnings add no second report.
+        if resolved_expected.contains_error() {
+            return resolved_expected;
+        }
         // An initializer that always leaves produces no value, so the binding
         // keeps the type it declares.
         if matches!(self.subst.resolve(&actual), Ty::Never) {

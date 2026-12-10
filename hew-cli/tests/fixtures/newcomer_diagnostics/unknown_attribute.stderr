@@ -1,0 +1,3 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/unknown_attribute.hew:1:1: error[E_UNKNOWN_ATTRIBUTE]: unknown attribute `#[derive]`
+ 1 | #[derive(Debug)]
+   | ^^^^^^^^^^^^^^^^

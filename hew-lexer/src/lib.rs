@@ -150,7 +150,20 @@ impl LexError {
     #[must_use]
     pub fn describe(self, slice: &str) -> (String, Option<&'static str>) {
         match self {
-            Self::UnexpectedCharacter => ("unexpected character".to_string(), None),
+            Self::UnexpectedCharacter => match slice.chars().next() {
+                Some(character) if !character.is_ascii() && character.is_alphanumeric() => (
+                    format!("`{character}` cannot appear in a name"),
+                    Some("names use ASCII letters, digits and `_`; non-ASCII text belongs in string literals"),
+                ),
+                Some(character) if !character.is_control() && !character.is_whitespace() => {
+                    (format!("unexpected character `{character}`"), None)
+                }
+                Some(character) => (
+                    format!("unexpected character `{}`", character.escape_unicode()),
+                    None,
+                ),
+                None => ("unexpected character".to_string(), None),
+            },
             Self::UnterminatedBlockComment => (
                 "unterminated block comment".to_string(),
                 Some("close every `/*` with `*/`; block comments nest"),

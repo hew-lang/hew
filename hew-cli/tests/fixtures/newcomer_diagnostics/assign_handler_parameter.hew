@@ -1,0 +1,9 @@
+actor Counter {
+    var total: i64 = 0;
+    receive fn add(amount: i64) {
+        amount = amount * 2;
+        total += amount;
+    }
+}
+
+fn main() {}

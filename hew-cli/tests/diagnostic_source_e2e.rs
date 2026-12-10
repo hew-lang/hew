@@ -343,7 +343,7 @@ fn cross_module_ownership_error_renders_in_its_own_file() {
     );
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert!(
-        stderr.contains("dep.hew:17:13: error: E_OWN_CONSUME_BORROWED:"),
+        stderr.contains("dep.hew:17:13: error[E_OWN_CONSUME_BORROWED]:"),
         "expected the refusal at its step in dep.hew; got:\n{stderr}"
     );
     assert!(
@@ -385,7 +385,7 @@ fn ownership_error_in_a_supervisor_names_the_supervisor() {
     );
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert!(
-        stderr.contains("lib.hew:15:65: error: E_OWN_CONSUME_BORROWED:"),
+        stderr.contains("lib.hew:15:65: error[E_OWN_CONSUME_BORROWED]:"),
         "the refusal must point at the borrowed step in lib.hew; got:\n{stderr}"
     );
     assert!(

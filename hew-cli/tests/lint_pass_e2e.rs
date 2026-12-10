@@ -566,7 +566,7 @@ fn discarded_call_result_is_refused_by_default() {
         "a dropped delivery outcome must fail the build:\n{stderr}"
     );
     assert!(
-        stderr.contains("error:") && stderr.contains(ASK_MUST_USE_MESSAGE),
+        stderr.contains("error[E_RESULT_DROPPED]:"),
         "expected the discarded-result refusal to render:\n{stderr}"
     );
     assert!(

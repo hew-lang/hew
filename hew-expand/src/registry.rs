@@ -312,7 +312,7 @@ impl Registry {
                         (
                             definition.source.clone(),
                             span.clone(),
-                            format!("E_UNKNOWN_ATTRIBUTE: {error}"),
+                            unknown_attribute_error(&error),
                         )
                     })?;
                 if definition.declaration.visibility == Visibility::Pub
@@ -574,7 +574,7 @@ impl Registry {
         }
         let (definition, imported) = self.definition(call, source).map_err(|error| {
             if function.is_some() {
-                format!("E_UNKNOWN_ATTRIBUTE: {error}")
+                unknown_attribute_error(&error)
             } else {
                 error
             }
@@ -754,7 +754,7 @@ impl ExpansionProvider for Registry {
     fn resolve_attribute(&self, call: &MacroCall, source: &Path) -> Result<(), String> {
         let (definition, _) = self
             .definition(call, source)
-            .map_err(|error| format!("E_UNKNOWN_ATTRIBUTE: {error}"))?;
+            .map_err(|error| unknown_attribute_error(&error))?;
         if definition
             .declaration
             .rules
@@ -954,4 +954,16 @@ fn validate_template(
             message: error.message,
             span: original(&error.span),
         })
+}
+
+/// Report a failed attribute-macro lookup as an attribute, which is what
+/// the programmer wrote, rather than as the macro it would have named.
+fn unknown_attribute_error(error: &str) -> String {
+    match error
+        .strip_prefix("unknown macro `")
+        .and_then(|rest| rest.strip_suffix('`'))
+    {
+        Some(name) => format!("E_UNKNOWN_ATTRIBUTE: unknown attribute `#[{name}]`"),
+        None => format!("E_UNKNOWN_ATTRIBUTE: {error}"),
+    }
 }

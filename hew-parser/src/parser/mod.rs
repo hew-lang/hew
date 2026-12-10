@@ -743,14 +743,23 @@ fn split_string_parts(
                 // original source without any further rebasing.
                 let base = inner_offset + expr_start_byte;
                 let (parsed, parse_errors) = parse(expr_text, base);
-                errors.extend(parse_errors);
+                let reported = !parse_errors.is_empty();
+                // The interpolation's text is the whole sub-source, so its
+                // "end of input" is the `}` that closes it.
+                errors.extend(parse_errors.into_iter().map(|mut error| {
+                    if let Some(rest) = error.message.strip_prefix("unexpected end of input, ") {
+                        error.message =
+                            format!("{rest} before the `}}` that ends the interpolation");
+                    }
+                    error
+                }));
                 if let Some(spanned_expr) = parsed {
                     parts.push(if structural {
                         StringPart::StructuralExpr(spanned_expr)
                     } else {
                         StringPart::Expr(spanned_expr)
                     });
-                } else {
+                } else if !reported {
                     errors.push(ParseError {
                         fixes: Vec::new(),
                         message: "failed to parse interpolation expression".to_string(),

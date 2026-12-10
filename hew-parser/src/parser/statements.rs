@@ -113,6 +113,93 @@ impl Parser<'_> {
         );
     }
 
+    /// Parse `pattern in iterable`. A C-style parenthesised header,
+    /// `for (x in items)`, is refused once and parsed as if unwrapped.
+    fn parse_for_header(&mut self) -> Option<(Spanned<Pattern>, Spanned<Expr>)> {
+        let parenthesised = self.peek() == Some(&Token::LeftParen) && {
+            let mut depth = 0usize;
+            let mut index = self.pos;
+            let mut found = false;
+            while let Some((token, _)) = self.tokens.get(index) {
+                match token {
+                    Token::LeftParen | Token::LeftBracket | Token::LeftBrace => depth += 1,
+                    Token::RightParen | Token::RightBracket | Token::RightBrace => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    Token::In if depth == 1 => {
+                        found = true;
+                        break;
+                    }
+                    Token::Semicolon => break,
+                    _ => {}
+                }
+                index += 1;
+            }
+            found
+        };
+        if !parenthesised {
+            let pattern = self.parse_pattern()?;
+            self.expect(&Token::In)?;
+            let iterable = self.parse_for_iterable()?;
+            return Some((pattern, iterable));
+        }
+        let open = self.peek_span();
+        self.advance();
+        let pattern = self.parse_pattern()?;
+        self.expect(&Token::In)?;
+        let iterable = self.parse_for_iterable()?;
+        let close_end = self.peek_span().end;
+        self.expect(&Token::RightParen)?;
+        let hint = format!(
+            "drop the parentheses: `for {} in {} {{ .. }}`",
+            self.source_text(pattern.1.clone()),
+            self.source_text(iterable.1.clone()),
+        );
+        self.error_at_with_hint(
+            "a `for` header takes no parentheses".to_string(),
+            open.start..close_end,
+            hint,
+        );
+        Some((pattern, iterable))
+    }
+
+    /// Refuse `name++;` and `name--;` as one diagnostic, consuming the
+    /// statement, instead of two bare parse errors at each `+`.
+    fn refuse_increment_statement(&mut self) -> bool {
+        let token = |offset: usize| self.tokens.get(self.pos + offset).map(|(token, _)| token);
+        let (Some(Token::Identifier(name)), Some(first), Some(second)) =
+            (token(0), token(1), token(2))
+        else {
+            return false;
+        };
+        let (operator, replacement) = match (first, second) {
+            (Token::Plus, Token::Plus) => ("++", "+="),
+            (Token::Minus, Token::Minus) => ("--", "-="),
+            _ => return false,
+        };
+        if !matches!(token(3), Some(Token::Semicolon | Token::RightBrace) | None) {
+            return false;
+        }
+        let name = name.to_string();
+        let start = self.tokens[self.pos + 1].1.start;
+        let end = self.tokens[self.pos + 2].1.end;
+        self.advance();
+        self.advance();
+        self.advance();
+        if self.peek() == Some(&Token::Semicolon) {
+            self.advance();
+        }
+        self.error_at_with_hint(
+            format!("Hew has no `{operator}` operator"),
+            start..end,
+            format!("write `{name} {replacement} 1;`"),
+        );
+        true
+    }
+
     pub(crate) fn parse_block(&mut self) -> Option<Block> {
         if let Some(fragment) = self.peek_fragment() {
             if matches!(fragment, Fragment::Block(_)) {
@@ -259,6 +346,9 @@ impl Parser<'_> {
 
     /// Parse an expression or assignment in a block.
     fn parse_block_expr_item(&mut self, stmts: &mut Vec<Spanned<Stmt>>) -> BlockExprItem {
+        if self.refuse_increment_statement() {
+            return BlockExprItem::Statement;
+        }
         let errors_before = self.errors.len();
         let Some(expr) = self.parse_expr() else {
             // One report covers the failed token and any run of the same
@@ -945,9 +1035,7 @@ impl Parser<'_> {
             Some(Token::For) => {
                 self.advance();
                 self.refuse_for_await();
-                let pattern = self.parse_pattern()?;
-                self.expect(&Token::In)?;
-                let iterable = self.parse_for_iterable()?;
+                let (pattern, iterable) = self.parse_for_header()?;
                 let body = self.parse_block()?;
                 Stmt::For {
                     label: None,
@@ -1090,9 +1178,7 @@ impl Parser<'_> {
             Some(Token::For) => {
                 self.advance();
                 self.refuse_for_await();
-                let pattern = self.parse_pattern()?;
-                self.expect(&Token::In)?;
-                let iterable = self.parse_for_iterable()?;
+                let (pattern, iterable) = self.parse_for_header()?;
                 let body = self.parse_block()?;
                 Stmt::For {
                     label: Some(label),

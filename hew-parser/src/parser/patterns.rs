@@ -535,7 +535,10 @@ impl Parser<'_> {
     /// `<pattern> from <source> => <body>` (spec 4.11.1). The source clause is
     /// spelled `from`, a contextual identifier rather than a keyword, so `from`
     /// stays usable as an ordinary name everywhere else.
-    pub(crate) fn parse_select_arm(&mut self) -> Option<SelectArm> {
+    ///
+    /// An arm refused for a missing `from` is reported once and skipped,
+    /// so the arms after it still parse.
+    pub(crate) fn parse_select_arm(&mut self) -> Option<ParsedSelectArm> {
         let binding = self.parse_pattern()?;
         if matches!(self.peek(), Some(Token::Identifier(word)) if *word == "from") {
             self.advance_contextual_keyword();
@@ -543,7 +546,8 @@ impl Parser<'_> {
             self.error(
                 "a select arm binds its source with `from`: `name from source => body`".to_string(),
             );
-            return None;
+            self.skip_select_arm();
+            return Some(ParsedSelectArm::Skipped);
         }
         let source = self.parse_expr()?;
         self.expect(&Token::FatArrow)?;
@@ -556,11 +560,37 @@ impl Parser<'_> {
         };
         self.expect_arm_separator(body_looks_like_block);
 
-        Some(SelectArm {
+        Some(ParsedSelectArm::Arm(Box::new(SelectArm {
             binding,
             source,
             body,
-        })
+        })))
+    }
+
+    /// Skip the rest of a refused select arm: through its `,`, or up to the
+    /// `}` that closes the `select`.
+    fn skip_select_arm(&mut self) {
+        let mut depth = 0usize;
+        while let Some(token) = self.peek() {
+            match token {
+                Token::LeftParen | Token::LeftBracket | Token::LeftBrace => depth += 1,
+                Token::RightBrace if depth == 0 => return,
+                Token::RightParen | Token::RightBracket | Token::RightBrace => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 && token == &Token::RightBrace {
+                        self.advance();
+                        self.eat(&Token::Comma);
+                        return;
+                    }
+                }
+                Token::Comma if depth == 0 => {
+                    self.advance();
+                    return;
+                }
+                _ => {}
+            }
+            self.advance();
+        }
     }
 
     // ── Struct-literal disambiguation helpers ──────────────────────────────
@@ -609,6 +639,12 @@ impl Parser<'_> {
         self.restore_pos(saved_pos);
         probe
     }
+}
+
+/// A select arm, or the report that one was refused and skipped.
+pub(crate) enum ParsedSelectArm {
+    Arm(Box<SelectArm>),
+    Skipped,
 }
 
 const RANGE_PATTERN_BOUND_HINT: &str =

@@ -1211,7 +1211,7 @@ fn check_gen_fn_borrowed_fn_param_fails_closed() {
 
     let combined = check_fails("tests/vertical-slice/reject/gen_fn_borrowed_fn_param.hew");
     assert!(
-        combined.contains("gen_fn_borrowed_fn_param.hew:13:15: error: E_OWN_CONSUME_BORROWED:")
+        combined.contains("gen_fn_borrowed_fn_param.hew:13:15: error[E_OWN_CONSUME_BORROWED]:")
             && combined.contains("capture `f` is borrowed and has no independent copy"),
         "expected the generator capture refusal at the captured use; got: {combined}"
     );
@@ -1235,7 +1235,7 @@ fn check_gen_block_borrowed_resource_capture_fails_closed() {
         check_fails("tests/vertical-slice/reject/gen_block_borrowed_resource_capture.hew");
     assert!(
         combined.contains(
-            "gen_block_borrowed_resource_capture.hew:15:17: error: E_OWN_CONSUME_BORROWED:"
+            "gen_block_borrowed_resource_capture.hew:15:17: error[E_OWN_CONSUME_BORROWED]:"
         ) && combined.contains("capture `t` is borrowed and has no independent copy"),
         "expected the resource capture refusal at the captured use; got: {combined}"
     );
@@ -1511,7 +1511,7 @@ fn check_closure_ownership_rejects_fail_closed() {
         (
             "tests/vertical-slice/reject/closure_borrowed_element_store.hew",
             &[
-                "closure_borrowed_element_store.hew:15:16: error: E_OWN_CONSUME_BORROWED:",
+                "closure_borrowed_element_store.hew:15:16: error[E_OWN_CONSUME_BORROWED]:",
                 "`first` is borrowed here",
                 "`first` borrows here; its owner keeps the value",
             ],

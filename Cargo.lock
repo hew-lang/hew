@@ -2037,7 +2037,6 @@ dependencies = [
  "hew-types",
  "serde",
  "sha2 0.11.0",
- "tracing",
 ]
 
 [[package]]
@@ -2187,7 +2186,6 @@ version = "0.12.1"
 dependencies = [
  "hew-parser",
  "hew-types",
- "serde",
 ]
 
 [[package]]
@@ -2362,7 +2360,6 @@ dependencies = [
  "hew-debug-abi",
  "hew-observe-protocol",
  "hew-runtime-protocol-verification",
- "hew-runtime-testkit",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -2400,14 +2397,6 @@ dependencies = [
  "hew-cabi",
  "loom",
  "smallvec",
-]
-
-[[package]]
-name = "hew-runtime-testkit"
-version = "0.12.1"
-dependencies = [
- "hew-runtime",
- "libc",
 ]
 
 [[package]]
@@ -2469,10 +2458,6 @@ dependencies = [
  "windows-sys 0.61.2",
  "zeroize",
 ]
-
-[[package]]
-name = "hew-std-text-template"
-version = "0.12.1"
 
 [[package]]
 name = "hew-symbolize"

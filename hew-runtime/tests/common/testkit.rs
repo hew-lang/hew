@@ -1,4 +1,4 @@
-//! # hew-runtime-testkit
+//! Safe test handles over the runtime's raw FFI primitives.
 //!
 //! Safe handle wrappers over the raw `extern "C"` `hew-runtime` FFI surface.
 //! The runtime exports primitives as `*mut HewActor`, `*mut HewSupervisor`,
@@ -6,7 +6,7 @@
 //! touches them today reaches for an `unsafe { … }` block and manages the
 //! `_free` / `_stop` / `_destroy` call by hand.
 //!
-//! This crate provides `TestActor`, `TestSupervisor`, `TestMailbox`,
+//! This module provides `TestActor`, `TestSupervisor`, `TestMailbox`,
 //! and `TestStream` RAII wrappers that
 //!
 //! 1. Encapsulate the raw pointer (`NonNull`-style invariant: non-null while
@@ -60,8 +60,12 @@
 //! over an actor pointer).
 
 #![forbid(unsafe_op_in_unsafe_fn)]
-#![warn(missing_docs)]
-// This crate's whole purpose is to give tests a safer surface over the runtime
+#![allow(
+    dead_code,
+    unused_imports,
+    reason = "each test binary includes this module and uses a different subset of it"
+)]
+// This module's whole purpose is to give tests a safer surface over the runtime
 // FFI; the strict workspace clippy lints aimed at production library code
 // produce false positives here. Each allow names the reason once at module
 // level so individual call sites stay readable.

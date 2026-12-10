@@ -8636,7 +8636,6 @@ Apache License 2.0
   * hew-parser 0.12.1 — https://github.com/hew-lang/hew
   * hew-pkg 0.12.1 — https://github.com/hew-lang/hew
   * hew-runtime 0.12.1 — https://github.com/hew-lang/hew
-  * hew-runtime-testkit 0.12.1 — https://github.com/hew-lang/hew
   * hew-sir 0.12.1 — https://github.com/hew-lang/hew
   * hew-std 0.12.1 — https://github.com/hew-lang/hew
   * hew-symbolize 0.12.1 — https://github.com/hew-lang/hew
@@ -8644,7 +8643,6 @@ Apache License 2.0
   * hew-types 0.12.1 — https://github.com/hew-lang/hew
   * hew-wasm 0.12.1 — https://github.com/hew-lang/hew
   * hew-runtime-protocol-verification 0.1.0
-  * hew-std-text-template 0.12.1 — https://github.com/hew-lang/hew
   * xtask 0.12.1 — https://github.com/hew-lang/hew
   * allocator-api2 0.2.21 — https://github.com/zakarumych/allocator-api2
   * anes 0.1.6 — https://github.com/zrzka/anes-rs

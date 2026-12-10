@@ -13,7 +13,6 @@ categories = ["compilers"]
 [dependencies]
 hew-parser = { path = "../hew-parser" }
 hew-types = { path = "../hew-types" }
-serde.workspace = true
 
 [features]
 # Exposes test-only entrypoints (e.g. `run_call_shape_gates_for_test`) used

@@ -3187,7 +3187,6 @@ pub(crate) unsafe fn hew_cluster_replace_membership_callback(
 }
 
 #[cfg(test)]
-#[allow(dead_code, reason = "sole consumer was remote_sup.rs (deleted)")]
 pub(crate) unsafe fn hew_cluster_test_fire_membership_callback(
     cluster: *mut HewCluster,
     node_id: u16,

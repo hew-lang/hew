@@ -11,7 +11,7 @@
 //! and deterministic testing infrastructure.
 //!
 //! Supervisor and standalone-actor handle lifecycle is funnelled through
-//! `hew_runtime_testkit::{TestSupervisor, TestActor}`. The runtime's child-
+//! `testkit::{TestSupervisor, TestActor}`. The runtime's child-
 //! management FFI (`HewChildSpec`, `hew_supervisor_add_child_spec`,
 //! `get_child_wait`, `set_child_state_drop`, …) and the Rust-only
 //! `test_wait_for_restart` restart observer are inherently raw and annotated
@@ -21,6 +21,9 @@
     clippy::undocumented_unsafe_blocks,
     reason = "Integration test — supervisor child-management FFI is inherently raw; SAFETY notes on unsafe blocks where load-bearing"
 )]
+
+#[path = "common/testkit.rs"]
+mod testkit;
 
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -44,7 +47,7 @@ use hew_runtime::supervisor::{
     hew_supervisor_set_circuit_breaker, test_wait_for_restart, HewChildSpec,
     HEW_CIRCUIT_BREAKER_CLOSED, HEW_CIRCUIT_BREAKER_OPEN,
 };
-use hew_runtime_testkit::{ensure_scheduler, HewActorState, TestActor, TestSupervisor};
+use testkit::{ensure_scheduler, HewActorState, TestActor, TestSupervisor};
 
 // HANG CEILING, not expected duration. These bound the logical-event waits
 // (`wait_for_down_count`, `test_wait_for_restart`, `wait_for_circuit_state`) — each

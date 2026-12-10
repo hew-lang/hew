@@ -13,14 +13,17 @@
 //! - `demonitor(ref_id)` after the target has already died returns silently (no
 //!   panic, no double-free).
 
+#[path = "common/testkit.rs"]
+mod testkit;
+
 use hew_runtime::deterministic::{hew_deterministic_reset, hew_fault_inject_crash};
 use hew_runtime::link::hew_actor_link;
 use hew_runtime::mailbox_header::HewSysMsg;
 use hew_runtime::monitor::{hew_actor_demonitor, register_actor_monitor, HewDownMessage};
-use hew_runtime_testkit::{ensure_scheduler, HewActorState, TestActor};
 use std::ffi::c_void;
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
+use testkit::{ensure_scheduler, HewActorState, TestActor};
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 

@@ -3,13 +3,16 @@
     reason = "FFI test harness reads scheduler dispatch context and actor IDs"
 )]
 
+#[path = "common/testkit.rs"]
+mod testkit;
+
 use std::ffi::c_void;
 use std::process::Command;
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use hew_runtime::deterministic::hew_deterministic_get_seed;
-use hew_runtime_testkit::{HewExecutionContext, TestActor};
+use testkit::{HewExecutionContext, TestActor};
 
 static TRACE: (Mutex<Vec<(u64, i32)>>, Condvar) = (Mutex::new(Vec::new()), Condvar::new());
 

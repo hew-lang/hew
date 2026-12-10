@@ -1,0 +1,89 @@
+// Cancellation opens the cleanup window as a failure does: a handler's
+// suspended body cut by a deadline, and a race's losing branch, each release
+// a closable whose close allocates more than the limit admits. The window
+// closes when the cancelled cleanup ends, so the plain limit applies after.
+import std.stream;
+
+#[resource]
+type Wide {
+    id: i64;
+}
+
+impl Wide {
+    // More than the limit admits.
+    fn close(consume self) {
+        let text = "w".repeat(300);
+        println(f"close wide {self.id} {text.byte_len()}");
+    }
+}
+
+fn parked(id: i64, gate: stream.Stream<i64>) -> i64 {
+    let wide = Wide { id: id };
+    gate.recv().expect("the gate never opens");
+    wide.id
+}
+
+// The losing branch is parked before the winner finishes.
+fn signalled(id: i64, ready: stream.Sink<i64>, gate: stream.Stream<i64>) -> i64 {
+    let wide = Wide { id: id };
+    ready.send(1).expect("ready");
+    gate.recv().expect("the gate never opens");
+    wide.id
+}
+
+fn winner(ready: stream.Stream<i64>) -> i64 {
+    ready.recv().expect("the loser is parked");
+    7
+}
+
+#[max_heap(256)]
+actor Holder {
+    var grow: Vec<i64>;
+
+    receive fn park(
+        gate: stream.Stream<i64>,
+        other: stream.Stream<i64>,
+        ready_tx: stream.Sink<i64>,
+        ready: stream.Stream<i64>,
+    ) -> i64 {
+        for i in 0..4 {
+            grow.push(i);
+        }
+        let expired = scope within 20ms {
+            parked(1, gate)
+        } handle failure {
+            match failure {
+                .Deadline { message } => 1,
+                .Fault { message } => 2,
+            }
+        };
+        let lost = await race [
+            winner(ready),
+            signalled(2, ready_tx, other),
+        ];
+        let after = scope {
+            let text = "p".repeat(300);
+            text.byte_len()
+        } handle failure { 0 };
+        // Printing allocates too, so the account is emptied first.
+        grow = Vec.new();
+        println(f"deadline {expired}");
+        println(f"race {lost}");
+        println(f"after cancellation {after}");
+        expired + lost
+    }
+}
+
+fn main() {
+    let (_hold, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("gate");
+    let (_keep, other): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("other");
+    let (ready_tx, ready): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("ready");
+    let holder = spawn Holder { grow: Vec.new() };
+    let result = holder.park(gate, other, ready_tx, ready);
+    stop(holder);
+    stopped(holder);
+    match result {
+        .Ok(v) => println(f"ok {v}"),
+        .Err(e) => println(f"err {e}"),
+    }
+}

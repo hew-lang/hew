@@ -1,0 +1,11 @@
+[[case]]
+id = "actor-owned-budget-cleanup-reserve"
+intent = "A fault leaving a bounded actor's frame opens its cleanup reserve: after HeapExceeded the handler's defer, the local's close and the argument's close run, and a panic at a full account opens the same window."
+source = "cases/actor-owned-budget-cleanup-reserve.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "defer handler\nclose 2\nclose 4\nclose 1\nerr Trapped: the handler faulted before replying\nclose wide 6 100\nclose wide 5 100\nerr Trapped: the handler faulted before replying\nend main\n"
+exit = 1

@@ -56,6 +56,13 @@
   faster (`fib(32)` drops from about 330 ms to about 25 ms).
   WebAssembly keeps the coroutine lowering.
 
+### Language and tooling
+
+- Cleanup after a fault, a cancellation or an expired deadline in a
+  `#[max_heap(N)]` actor has a 512-byte reserve, so `defer` blocks and `close`
+  methods run after `HeapExceeded` instead of faulting on their first
+  allocation.
+
 ### Documentation
 
 - The language specification, guide and reference now match the compiler on

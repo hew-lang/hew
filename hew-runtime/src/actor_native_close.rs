@@ -88,6 +88,7 @@ impl NativeActor {
         code: i32,
         actor_id: u64,
         spawn_serial: u64,
+        dispatch: usize,
     ) -> bool {
         let mut retained = self.fault.lock_or_recover();
         if pending
@@ -97,7 +98,7 @@ impl NativeActor {
             return false;
         }
         if code > 0 && retained.is_none() {
-            let fault = crate::fault::HewFault::external(code, actor_id, spawn_serial);
+            let fault = crate::fault::HewFault::external(code, actor_id, spawn_serial, dispatch);
             // Publish before the common breakpoint and before any losing
             // requester can obtain the retained snapshot.
             fault.raise();
@@ -406,6 +407,14 @@ pub(crate) unsafe fn finish_native_terminal_after_terminate(actor: &HewActor) {
         // Terminal cleanup may hand the actor back to the scheduler to run its
         // crash hook, so the end is recorded before its state stops saying so.
         native.completion.begin(EndCause::Crash);
+        // Every crash writes its failure line (spec 5.8), before the secondary
+        // failures its terminal cleanup may raise.
+        if let Some(fault) = native.fault.lock_or_recover().as_ref() {
+            fault.report_unreported();
+        }
+        if let Some(owner) = &native.cleanup.value_owner {
+            owner.begin_terminal_cleanup();
+        }
     }
     // A pending timer owns a registered payload. Retire it before terminal
     // cleanup closes the inbox and waits for its remaining owners.
@@ -433,6 +442,9 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
     let Some(native) = &actor.native else {
         return;
     };
+    if let Some(owner) = &native.cleanup.value_owner {
+        owner.end_terminal_cleanup();
+    }
     let completion = native.completion.clone();
     let close_fault_code = completion
         .close_fault
@@ -783,7 +795,7 @@ pub unsafe extern "C" fn hew_actor_wait_take_fault(
     let fault = completion.fault.lock_or_recover().clone();
     fault.map_or_else(
         || crate::fault::hew_fault_new(code),
-        |fault| Box::into_raw(Box::new(fault)),
+        |fault| Box::into_raw(Box::new(fault.entering_frame())),
     )
 }
 
@@ -814,7 +826,7 @@ mod tests {
                 let ready = Arc::clone(&ready);
                 std::thread::spawn(move || {
                     ready.wait();
-                    (code, native.claim_external_trap(&pending, code, 0, 0))
+                    (code, native.claim_external_trap(&pending, code, 0, 0, 0))
                 })
             })
             .collect();

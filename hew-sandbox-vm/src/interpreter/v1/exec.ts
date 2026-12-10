@@ -3242,6 +3242,12 @@ class ExecutorV1 {
             : this.pkg.variants[term.result_shape];
         if (!shape) throw new Error("recover_fault has no exact variant shape");
         const deadline = fault.kind === "panic" && fault.deadline;
+        // Recovery settles the fault: its cleanup window closes before the
+        // recovery value is charged, so the recovery body runs under the limit.
+        act.context.actor?.budget?.settleCleanup([
+          fault.primary ?? fault,
+          ...(fault.secondary ?? []),
+        ]);
         const value: VmValue = {
           kind: "enum",
           typeId: shape.name,
@@ -3445,6 +3451,12 @@ class ExecutorV1 {
   }
 
   private takeEdge(act: Activation, edge: Edge): void {
+    // A cancellation reaches its frame on a cancel edge with no capture first,
+    // and its cleanup runs inside the window it opens.
+    if (act.fault)
+      act.context.actor?.budget?.claimCleanupReserve(
+        act.fault.primary ?? act.fault,
+      );
     // Read every argument before rebinding, so a block that branches to itself
     // with permuted parameters binds the incoming values, not the rebound ones.
     const args = edge.args.map((id) => this.refOf(act, id));
@@ -3592,11 +3604,9 @@ class ExecutorV1 {
         this.keepInputs(act, term, args);
         this.raiseFault(
           act,
-          {
-            kind: "trap",
-            trap: error instanceof HeapExceeded ? "heap_exceeded" : error.trap,
-            message: error.message,
-          },
+          error instanceof HeapExceeded
+            ? { kind: "trap", trap: "heap_exceeded" }
+            : { kind: "trap", trap: error.trap, message: error.message },
           term.unwind,
         );
         return;
@@ -3675,11 +3685,12 @@ class ExecutorV1 {
         act.context.actor?.budget?.changed();
       } catch (error) {
         if (error instanceof ShimFault || error instanceof HeapExceeded) {
-          fail({
-            kind: "trap",
-            trap: error instanceof HeapExceeded ? "heap_exceeded" : error.trap,
-            message: error.message,
-          });
+          // A heap refusal carries no message, as on native.
+          fail(
+            error instanceof HeapExceeded
+              ? { kind: "trap", trap: "heap_exceeded" }
+              : { kind: "trap", trap: error.trap, message: error.message },
+          );
           return;
         }
         throw error;
@@ -4089,6 +4100,7 @@ class ExecutorV1 {
     this.captureFault(act, fault);
     if (!unwind) {
       this.running = false;
+      this.settleCancellation(act, fault);
       act.context.failed(fault);
       return;
     }
@@ -4113,6 +4125,7 @@ class ExecutorV1 {
     const caller = act.caller;
     if (!caller) {
       this.running = false;
+      this.settleCancellation(act, fault);
       act.context.failed(fault, handback);
       for (const lease of act.managedInputs.splice(0)) lease.release();
       return;
@@ -5920,9 +5933,26 @@ class ExecutorV1 {
   /// up to the native snapshot's 48 physical activations at the origin, before
   /// unwind replaces them. The VM always captures available frames; it has no
   /// environment-variable trace policy. Repeated frames retain their count.
+  /// A cancellation's cleanup window closes once its cleanup has unwound the
+  /// whole chain, with any failure that cleanup raised under it. A failure's
+  /// stays open until recovery or terminal cleanup settles it.
+  private settleCancellation(act: Activation, fault: Fault): void {
+    const origin = fault.primary ?? fault;
+    if (!(origin.kind === "panic" && (origin.cancelled || origin.deadline)))
+      return;
+    act.context.actor?.budget?.settleCleanup(
+      [origin, ...(fault.secondary ?? [])].map(
+        (diagnostic) => diagnostic.primary ?? diagnostic,
+      ),
+    );
+  }
+
   private captureFault(act: Activation, fault: Fault): void {
     const origin = fault.primary ?? fault;
     if (origin.frames !== undefined) return;
+    // A failure or a cancellation beginning to leave a frame opens its
+    // account's cleanup window.
+    act.context.actor?.budget?.claimCleanupReserve(origin);
     origin.frames = [];
     let previous: number | undefined;
     let previousInstruction: OpV1 | TermV1 | undefined;
@@ -6213,6 +6243,7 @@ class ExecutorV1 {
         };
         const failed = (fault: Fault) => {
           act.context.cancel = undefined;
+          actor.budget?.beginTerminalCleanup();
           actor.active = null;
           actor.alive = false;
           actor.constructing = false;
@@ -6226,6 +6257,7 @@ class ExecutorV1 {
               (stateFault) => {
                 const retained = combineFaults(primary, stateFault)!;
                 this.sweepRcOwner(actor.rcOwner, actor, (sweepFault) => {
+                  actor.budget?.endTerminalCleanup();
                   actor.completed = true;
                   actor.endOutcome = {
                     reason: "Crashed",
@@ -7997,14 +8029,15 @@ class ExecutorV1 {
     fault: Fault,
     handler?: ActorShape["handlers"][number],
   ): void {
-    this.reportFault(fault);
-    if (handler) {
-      const context = `${actor.layout.name}.${handler.name}`;
-      this.trace.writeStderr(
-        `hew: actor crash in ${context} (actor ${actor.identity}): ${faultInfo(fault)[1]}\n`,
-        null,
-      );
-    }
+    // Native names a handler's actor right after the failure line, before
+    // the secondary failures its frame cleanup raised.
+    this.reportFault(
+      fault,
+      handler
+        ? `hew: actor crash in ${actor.layout.name}.${handler.name} (actor ${actor.identity}): ${faultInfo(fault)[1]}\n`
+        : undefined,
+    );
+    actor.budget?.beginTerminalCleanup();
     if (actor.supervisor) {
       const { owner, child } = actor.supervisor;
       const previous = owner.crashedIncarnations.get(child);
@@ -8067,6 +8100,7 @@ class ExecutorV1 {
               if (actor.closingFault) {
                 this.reportFault(actor.closingFault);
               }
+              actor.budget?.endTerminalCleanup();
               actor.completed = true;
               actor.endOutcome = {
                 reason: "Crashed",
@@ -9706,6 +9740,7 @@ class ExecutorV1 {
                   actor.closingFault,
                 );
               }
+              actor.budget?.endTerminalCleanup();
               actor.completed = true;
               actor.alive = false;
               const endReason = actor.closingFault
@@ -10229,13 +10264,15 @@ class ExecutorV1 {
 
   // ── exit and faults ──────────────────────────────────────────────────────
 
-  private reportFault(fault: Fault): void {
+  private reportFault(fault: Fault, context?: string): void {
     const diagnostics = [fault.primary ?? fault, ...(fault.secondary ?? [])];
     diagnostics.forEach((diagnostic, index) => {
       const origin = diagnostic.primary ?? diagnostic;
-      if (origin.reported) return;
-      this.trace.writeStderr(faultDiagnostic(origin, index !== 0), null);
-      origin.reported = true;
+      if (!origin.reported) {
+        this.trace.writeStderr(faultDiagnostic(origin, index !== 0), null);
+        origin.reported = true;
+      }
+      if (index === 0 && context) this.trace.writeStderr(context, null);
     });
   }
 

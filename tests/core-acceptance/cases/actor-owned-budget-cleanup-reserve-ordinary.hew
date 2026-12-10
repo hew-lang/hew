@@ -1,0 +1,48 @@
+// Ordinary cleanup with no fault active is charged against the plain limit:
+// replacing a state field runs the old value's close, which faults with
+// HeapExceeded. The reserve then covers the rest of that cleanup, so the
+// handler's local still closes, and terminal cleanup closes the new value.
+#[resource]
+type Over {
+    id: i64;
+}
+
+impl Over {
+    fn close(consume self) {
+        println(f"over start {self.id}");
+        let scratch = [0; 16];
+        println(f"over end {self.id} {scratch.len()}");
+    }
+}
+
+#[resource]
+type Wide {
+    id: i64;
+}
+
+impl Wide {
+    fn close(consume self) {
+        let text = "w".repeat(100);
+        println(f"close wide {self.id} {text.byte_len()}");
+    }
+}
+
+#[max_heap(64)]
+actor Holder {
+    var ticket: Over;
+
+    receive fn replace() {
+        let wide = Wide { id: 9 };
+        ticket = Over { id: 2 };
+    }
+}
+
+fn main() {
+    let holder = spawn Holder { ticket: Over { id: 1 } };
+    let result = holder.replace();
+    stopped(holder);
+    match result {
+        .Ok(_) => println("replaced"),
+        .Err(e) => println(f"err {e}"),
+    }
+}

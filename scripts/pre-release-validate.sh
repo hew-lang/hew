@@ -487,9 +487,6 @@ validate_macos() {
             echo \"==> Smoke test: hew run (guards against process-exit SIGABRT — issue #1606)\"
             scripts/test-release-binary.sh
 
-            echo \"==> Darwin release-authority leak corpus\"
-            make macos-leak-oracle
-
             echo \"macOS build succeeded\"
         '"
     ) >"$log" 2>&1

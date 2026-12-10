@@ -45,7 +45,7 @@
 //! reclaims, whether at its last reference or in the shutdown sweep, is
 //! omitted, and the same program must then exit
 //! [`HEW_EXIT_ACTOR_LEAK`]. `scripts/tests/test_actor_leak_oracle_counterfactual.sh`
-//! (reached by `make test-leak-oracle-selftest`) drives that counterfactual
+//! (reached by `make test-actor-leak-counterfactual`) drives that counterfactual
 //! end to end and fails if the deliberately leaked actor still exits cleanly.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

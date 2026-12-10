@@ -114,6 +114,7 @@ fn limits() -> Option<Limits> {
 ///
 /// # Safety
 /// `slot` is the calling thread's generated limit slot.
+#[cold]
 #[no_mangle]
 pub unsafe extern "C" fn hew_stack_check(slot: *mut usize, sp: usize) -> i32 {
     let Some(limits) = limits() else {

@@ -440,6 +440,7 @@ pub(crate) fn crashing_owner() -> Option<u64> {
 ///
 /// Returns one owner, released by [`hew_fault_drop`]. Allocation failure remains
 /// process-fatal; this operation never converts allocator failure into a fault.
+#[cold]
 #[no_mangle]
 #[must_use]
 pub extern "C" fn hew_fault_new(code: i32) -> *mut HewFault {
@@ -466,6 +467,7 @@ pub const BOUNDS_STRING_RANGE: u32 = 7;
 pub const BOUNDS_MAP_INDEX: u32 = 8;
 
 /// Create an owned checked bounds fault with its operation detail.
+#[cold]
 #[no_mangle]
 #[must_use]
 pub extern "C" fn hew_fault_new_bounds(
@@ -506,6 +508,7 @@ pub extern "C" fn hew_fault_new_bounds(
 ///
 /// # Safety
 /// `message` must be a live managed string for this call; null means empty.
+#[cold]
 #[no_mangle]
 #[must_use]
 pub unsafe extern "C" fn hew_fault_new_panic(message: *const HewString) -> *mut HewFault {
@@ -519,6 +522,7 @@ pub unsafe extern "C" fn hew_fault_new_panic(message: *const HewString) -> *mut 
 ///
 /// # Safety
 /// Every non-null pointer must reference a live managed string for this call.
+#[cold]
 #[no_mangle]
 #[must_use]
 pub unsafe extern "C" fn hew_fault_new_assertion(
@@ -556,6 +560,7 @@ pub unsafe extern "C" fn hew_fault_new_assertion(
 ///
 /// # Safety
 /// `message` must be a live managed string for this call; null means empty.
+#[cold]
 #[no_mangle]
 #[must_use]
 pub unsafe extern "C" fn hew_fault_new_unhandled_failure(
@@ -579,6 +584,7 @@ pub unsafe extern "C" fn hew_fault_new_unhandled_failure(
 ///
 /// # Safety
 /// `exit` may be null or point to a valid [`crate::link::ExitMessage`].
+#[cold]
 #[no_mangle]
 #[must_use]
 pub unsafe extern "C" fn hew_fault_new_linked_exit(
@@ -793,6 +799,7 @@ pub unsafe extern "C" fn hew_fault_code(fault: *const HewFault) -> i32 {
 ///
 /// # Safety
 /// `fault` must be a live uniquely owned fault without concurrent readers.
+#[cold]
 #[no_mangle]
 pub unsafe extern "C" fn hew_fault_set_site(fault: *mut HewFault, offset: u32) {
     // SAFETY: the executable's source tables remain loaded for the process.
@@ -804,6 +811,7 @@ pub unsafe extern "C" fn hew_fault_set_site(fault: *mut HewFault, offset: u32) {
 /// # Safety
 /// `fault` is a live unique owner. The table pointers are complete compiler
 /// tables, and their image remains loaded for the duration of this call.
+#[cold]
 #[no_mangle]
 pub unsafe extern "C" fn hew_fault_set_site_in_image(
     fault: *mut HewFault,

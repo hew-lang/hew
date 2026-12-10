@@ -922,6 +922,7 @@ pub unsafe extern "C" fn hew_coro_safepoint_budget(
 /// # Safety
 /// `state` is live and exclusively executing on the current worker.
 /// `budget` is the positive scheduling budget supplied by the compiler.
+#[cold]
 #[no_mangle]
 pub unsafe extern "C" fn hew_coro_safepoint(state: *mut HewCoroState, budget: u32) -> i32 {
     // SAFETY: the invocation owner keeps the state live during execution.

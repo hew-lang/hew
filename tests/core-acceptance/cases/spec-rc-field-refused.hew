@@ -1,0 +1,13 @@
+// `rc.field` is refused; `.get()` copies out a `T: Copy` payload whose fields
+// then read normally (HEW-SPEC-2026 §3.7.5).
+
+type Point {
+    x: i64;
+    y: i64;
+}
+
+fn main() {
+    let shared = Rc.new(Point { x: 3, y: 4 });
+    println(shared.get().x);
+    println(shared.y);
+}

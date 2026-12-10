@@ -1,0 +1,10 @@
+[[case]]
+id = "spec-hashset-element-types"
+intent = "A HashSet admits any Hash + Eq element: records with float fields, tuples, vectors, bytes and floats deduplicate structurally (HEW-SPEC-2026 §3.6, §3.10)."
+source = "cases/spec-hashset-element-types.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "2 1 2 1 1\n"
+exit = 0

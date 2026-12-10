@@ -191,6 +191,12 @@ docs-links-check: ## Check: relative links and heading anchors in tracked Markdo
 
 LINT_GATES += docs-links-check
 
+.PHONY: spec-tables-check
+spec-tables-check: ## Check: the language spec's keyword tables and diagnostic codes match the compiler
+	@$(PYTHON) scripts/check-spec-tables.py
+
+LINT_GATES += spec-tables-check
+
 # Installer ordering belongs to release validation, not general source lint.
 test-install-version-resolution:
 	@sh installers/test-pick-newest-tag.sh

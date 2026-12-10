@@ -1,0 +1,48 @@
+// A closure, a generator and a lambda actor's handle are local message
+// payloads when everything they capture is Send (HEW-SPEC-2026 §2.1.1).
+
+gen fn countdown(from: i64) -> i64 {
+    var n = from;
+    while n > 0 {
+        yield n;
+        n -= 1;
+    }
+}
+
+actor Runner {
+    receive fn apply(f: fn(i64) -> i64, value: i64) -> i64 {
+        f(value)
+    }
+
+    receive fn drain(items: Generator<i64, ()>) -> i64 {
+        var total = 0;
+        for item in items {
+            total += item;
+        }
+        total
+    }
+
+    receive fn forward(target: actor(i64) -> i64, value: i64) -> i64 {
+        target(value).expect("lambda actor answers")
+    }
+}
+
+fn main() {
+    let runner = spawn Runner;
+    let offset = 40;
+    let label = "captured";
+    println(runner.apply(|x: i64| x + offset + label.len(), 2).expect("closure payload"));
+    println(runner.drain(countdown(4)).expect("generator payload"));
+    let doubler = actor |x: i64| -> i64 {
+        x * 2
+    };
+    // Sending a lambda handle moves the sent reference; a rebound copy keeps
+    // the sender's handle live.
+    let sent = doubler;
+    println(runner.forward(sent, 21).expect("lambda handle payload"));
+    println(doubler(5).expect("sender keeps its handle"));
+    stop(doubler);
+    stopped(doubler);
+    stop(runner);
+    stopped(runner);
+}

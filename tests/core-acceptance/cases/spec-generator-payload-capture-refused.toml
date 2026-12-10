@@ -1,0 +1,13 @@
+[[case]]
+id = "spec-generator-payload-capture-refused"
+intent = "A generator that captures an Rc is not Send and cannot be a message payload (HEW-SPEC-2026 §2.1.1)."
+source = "cases/spec-generator-payload-capture-refused.hew"
+suites = ["acceptance"]
+kind = "check"
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "InvalidSend"
+line = 15
+column = 26

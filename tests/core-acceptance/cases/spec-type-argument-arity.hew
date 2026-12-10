@@ -1,0 +1,28 @@
+// Explicit type arguments must match the named declaration's parameters,
+// including a user type that shares a builtin's spelling.
+
+type Counter {
+    n: i64;
+}
+
+type Pair<A, B> {
+    first: A;
+    second: B;
+}
+
+actor Sink {
+    receive fn pipe(sink: Sink<i64>) {}
+}
+
+fn read(counter: Counter<i64>) -> i64 {
+    counter.n
+}
+
+fn first(pair: Pair<i64>) -> i64 {
+    0
+}
+
+fn main() {
+    println(read(Counter { n: 1 }));
+    println(first(Pair { first: 1, second: 2 }));
+}

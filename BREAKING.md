@@ -30,6 +30,22 @@ The [2026 specification](docs/specs/HEW-SPEC-2026.md) and the
 [language guide](docs/hew-language-guide.md) describe the current language.
 Old spellings and layouts quoted below are history, not current guidance.
 
+## Unreleased
+
+### Source changes
+
+- **Explicit type arguments must match the type's parameters.** A type written
+  with the wrong number of type arguments is refused with
+  ``type `Foo` has 0 type parameter(s) but 1 type argument(s) were supplied``.
+  Before, `fn f(x: Pair<i64>)` for a two-parameter `Pair`, or `Foo<i64>` for a
+  type without parameters, compiled when nothing else used the value, and
+  failed with a confusing mismatch or an internal compiler error when
+  something did. This includes a user type that shares a builtin's name: after
+  `type Vec { .. }` or `actor Sink { .. }`, `Vec<i64>` and `Sink<i64>` name the
+  user type. Write the declared number of arguments, or rename the user type
+  so the builtin stays visible. `ActorError<E>` still defaults its omitted
+  request parameter.
+
 ## Hew 0.12.0
 
 ### Source changes

@@ -1,0 +1,15 @@
+// A closure crosses an actor boundary only when everything it captures is
+// Send; an `Rc` capture refuses the send (HEW-SPEC-2026 §2.1.1).
+
+actor Runner {
+    receive fn apply(f: fn() -> i64) {}
+}
+
+fn main() {
+    let runner = spawn Runner;
+    let shared = Rc.new(5);
+    let kept = shared.clone();
+    let _ = runner.apply(move || kept.get());
+    stop(runner);
+    stopped(runner);
+}

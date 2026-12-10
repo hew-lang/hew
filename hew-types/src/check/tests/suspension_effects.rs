@@ -1587,8 +1587,8 @@ fn tuple_index_preserves_precise_effects_and_send_soundness() {
                               let a = (pair.0)();\n\
                               let b = (pair.1)();\n\
                           }\n";
-    assert_call_effect(effects_source, "pair.0)()", SuspensionEffect::Never);
-    assert_call_effect(effects_source, "pair.1)()", SuspensionEffect::MaySuspend);
+    assert_call_effect(effects_source, "(pair.0)()", SuspensionEffect::Never);
+    assert_call_effect(effects_source, "(pair.1)()", SuspensionEffect::MaySuspend);
 
     let reassigned_reject = "fn pure() -> i64 { 1 }\n\
                              fn slow() -> i64 { sleep(1ms); 2 }\n\

@@ -214,3 +214,19 @@ fn parse_if_block_expression_condition_with_inner_struct_literal() {
 fn roundtrip_if_block_expression_condition_with_inner_struct_literal() {
     assert_roundtrips("type Foo {\n    a: bool;\n}\n\nfn f() {\n    if {\n        let x = Foo { a: true };\n        x.a\n    } {}\n}\n");
 }
+
+#[test]
+fn a_context_variant_takes_one_record() {
+    // A second brace group once replaced the first record unseen.
+    let result = hew_parser::parse("const I: c = .c {} {};");
+    assert!(
+        result
+            .errors
+            .iter()
+            .any(|e| e.message.contains("expected `;`")),
+        "errors: {:?}",
+        result.errors
+    );
+    let result = hew_parser::parse("fn f() { let x = .c { a: 1 }; }");
+    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+}

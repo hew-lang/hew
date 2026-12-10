@@ -235,7 +235,15 @@ expect_install_failure \
     "invalid package name \`evil::../../../tmp/pwned\`"
 echo "PASS package-install traversal dependency rejection"
 
-broken_registry="${HOME}/.hew/packages/acme.broken/0.1.0"
+# `publish --local` above created the default registry's cache namespace;
+# plant the broken package in that same namespace.
+default_namespace=""
+for namespace in "${HOME}"/.hew/packages/.registries/*/; do
+    default_namespace="${namespace%/}"
+done
+test -n "${default_namespace}" ||
+    fail "local publish did not create a registry cache namespace"
+broken_registry="${default_namespace}/acme.broken/0.1.0"
 mkdir -p "${broken_registry}"
 printf 'not valid {{{\n' >"${broken_registry}/hew.toml"
 broken_consumer="${TMP}/broken-consumer"

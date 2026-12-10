@@ -51,6 +51,12 @@ Old spellings and layouts quoted below are history, not current guidance.
   refused with `InvalidOperation`; a direct call compiled before. Link or
   monitor before the `defer`, or move the call out of cleanup. `unlink` and
   `demonitor` are still accepted.
+- **An `#[opaque]` `close` must consume its receiver on every path.** A
+  `close(consume self)` body that can finish with `self` still owned, for
+  example by freeing the handle in only one branch, is refused with
+  `E_OWN_CLOSE_RECEIVER` at the receiver. It compiled before and leaked the
+  handle on that path. Pass `self` to the foreign release function on every
+  path.
 
 ## Hew 0.12.0
 

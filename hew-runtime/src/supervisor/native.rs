@@ -623,6 +623,19 @@ impl NativePublication {
         }
     }
 
+    /// Whether `role` is an actor role whose spec is spent.
+    unsafe fn spent_actor(sup: *mut HewSupervisor, role: RestartChildRole) -> bool {
+        let RestartChildRole::Actor(identity) = role else {
+            return false;
+        };
+        // SAFETY: the caller retains the supervisor.
+        let roster = unsafe { &(*sup).roster }.lock_or_recover();
+        roster
+            .child_specs
+            .iter()
+            .any(|spec| spec.identity == identity && spec.spent)
+    }
+
     /// Read the callback and exact-generation publication facts together.
     unsafe fn snapshot(
         sup: *mut HewSupervisor,
@@ -813,6 +826,14 @@ impl NativeReconstruction {
                     || !crate::program_end::permits_restart()
                 {
                     return self.drain_cancelled(sup).then_some(false);
+                }
+                if self.invocation.is_none()
+                    && NativePublication::spent_actor(sup, self.roles[self.next])
+                {
+                    // A crash hook that answered GiveUp after the group took
+                    // its role spent it: the group does not start it again.
+                    self.next += 1;
+                    continue;
                 }
                 if self.invocation.is_none() {
                     let Some((publication, callback, config)) =

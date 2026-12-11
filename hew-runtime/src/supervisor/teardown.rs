@@ -59,9 +59,12 @@ pub(crate) fn begin_supervisor_end(sup: *mut HewSupervisor, cause: crate::actor_
     if let Some(completion) = &completion {
         completion.begin(cause);
     }
-    // The tree closes to the outside before its ruling is written or anything
-    // wakes: every incarnation below takes calls only from inside the
-    // outermost tree whose end has begun (spec 5.10.3).
+    // The tree closes to the outside once its ruling is written and before
+    // anything is woken to that ruling: every incarnation below takes calls
+    // only from inside the outermost tree whose end has begun (spec 5.10.3).
+    // A sender refused by the close reads the ruling the end wrote, so a role
+    // that returns answers Restarting, never Dead; a reader woken to the end
+    // finds no incarnation below still admitting a call.
     let mut outermost = sup;
     loop {
         // SAFETY: each parent outlives its children; the links are immutable.
@@ -73,7 +76,7 @@ pub(crate) fn begin_supervisor_end(sup: *mut HewSupervisor, cause: crate::actor_
         outermost = parent;
     }
     // SAFETY: as above.
-    close_to_outside(sup, unsafe { (*outermost).local_pid_id });
+    let outermost = unsafe { (*outermost).local_pid_id };
     let gone = role::Ruling::Gone(ChildSlotReason::SupervisorShutdown);
     let ruling = match u32::try_from(index) {
         Ok(index) if !parent.is_null() => {
@@ -108,7 +111,10 @@ pub(crate) fn begin_supervisor_end(sup: *mut HewSupervisor, cause: crate::actor_
         _ => gone,
     };
     // SAFETY: callers keep `sup` live.
-    unsafe { &(*sup).book }.begin_ending(ruling);
+    let book = unsafe { &(*sup).book };
+    book.begin_ending(ruling);
+    close_to_outside(sup, outermost);
+    book.wake();
 }
 
 /// Close the mailbox of every incarnation below `sup`, depth first, to every

@@ -34,7 +34,8 @@ ASSUME Mutation \in {"none", "budget_le", "window_exclusive", "no_running_check"
                      "stop_restarts", "detached_new_record", "no_group_join",
                      "no_hand_over", "hook_escalate_keeps_running",
                      "group_restarts_temporary", "group_restarts_stopped",
-                     "stop_during_build_escalates"}
+                     "stop_during_build_escalates", "group_rebuilds_given_up",
+                     "stop_not_held"}
 
 (* ---------------------------------------------------------------------- *)
 (* The tree                                                                *)
@@ -90,6 +91,7 @@ Init ==
           spent    |-> [r \in Roles |-> FALSE],
           crec     |-> [r \in ActorRoles |-> 0],
           hook     |-> [r \in ActorRoles |-> "restart"],
+          gaveup   |-> [r \in ActorRoles |-> 0],  \* the incarnation a GiveUp answer left down
           \* supervisors
           srun     |-> [s \in Sups |-> TRUE],
           scanc    |-> [s \in Sups |-> FALSE],
@@ -115,6 +117,8 @@ Init ==
           roleStops |-> 0,
           parks    |-> 0,
           stopReq  |-> FALSE,
+          heldStop |-> FALSE,
+          heldRecs |-> {},     \* records whose restart a held stop of N waits for
           \* history, read only by the properties
           charges  |-> <<>>,
           escs     |-> <<>>,
@@ -377,6 +381,7 @@ FailGroup(w, s, F, origin) ==
 \* group's first record.
 StaysDown(w, r) ==
     \/ Kind(r) = "temporary" /\ Mutation # "group_restarts_temporary"
+    \/ r \in ActorRoles /\ w.gaveup[r] = w.inc[r] /\ Mutation # "group_rebuilds_given_up"
     \/ w.req[r] /\ ReqRuling(r, "stopped") = "Gone" /\ Mutation # "group_restarts_stopped"
 
 StopGroupRole(w, s, g, r) ==
@@ -450,7 +455,8 @@ FreshN(w) ==
               !.req = [r \in Roles |-> IF r \in {"a", "b"} THEN FALSE ELSE @[r]],
               !.flt = [r \in Roles |-> IF r \in {"a", "b"} THEN 0 ELSE @[r]],
               !.pend = [r \in Roles |-> IF r \in {"a", "b"} THEN {} ELSE @[r]],
-              !.spent = [r \in Roles |-> IF r \in {"a", "b"} THEN FALSE ELSE @[r]]]
+              !.spent = [r \in Roles |-> IF r \in {"a", "b"} THEN FALSE ELSE @[r]],
+              !.gaveup = [r \in ActorRoles |-> IF r \in {"a", "b"} THEN 0 ELSE @[r]]]
 
 \* Publication of one replacement (native.rs:675 publish; role_book.rs:369
 \* installed).  An install over a gone role stops the new incarnation at once.
@@ -519,9 +525,15 @@ DroppedCrashRuling(w, r) ==
 HandleChildEnd(w, s, e) ==   \* restart.rs:991 and mod.rs:2720
     LET r == e.r IN
     IF ~(w.occ[r] /\ w.inc[r] = e.i)
-    THEN IF e.t = "crashed" /\ JoinsGroup(w, s, r, e.k)
+    THEN \* restart.rs dispatch_child_lifecycle_event: a hook answer recorded
+         \* while a group held the slot rules the crash.
+         IF e.t = "crashed" /\ w.hook[r] = "escalate" /\ ~w.scanc[s]
+         THEN StopAndEscalate(w, s, e.k)
+         ELSE IF e.t = "crashed" /\ w.hook[r] = "giveup" /\ Mutation # "group_rebuilds_given_up"
+         THEN Settle(w, e.k, "accepted")
+         ELSE IF e.t = "crashed" /\ JoinsGroup(w, s, r, e.k)
          THEN [w EXCEPT !.grp[s].fails = Append(@, <<r, e.k>>)]
-         ELSE Settle(w, e.k, IF e.t = "crashed" THEN CrashRuling(r) ELSE "none")
+         ELSE Settle(w, e.k, IF e.t = "crashed" THEN DroppedCrashRuling(w, r) ELSE "none")
     ELSE LET gone == w.req[r] /\ ReqRuling(r, "stopped") # "Returning" /\ Mutation # "stop_restarts"
          IN Decide([w EXCEPT !.occ[r] = FALSE], s, r, e.t, gone, e.k)
 
@@ -585,9 +597,14 @@ BuildStep(s) ==
     /\ IF Len(g.todo) = 0
        THEN st' = GroupComplete(st, s, g)
        ELSE LET r == Head(g.todo)
-                refuse == (st.scanc[s] /\ Mutation # "no_publish_cancel_check") \/ st.spent[r]
+                refuse == (st.scanc[s] /\ Mutation # "no_publish_cancel_check")
+                          \/ (st.spent[r] /\ r = "N")
             IN IF refuse
                THEN st' = FailGroup([st EXCEPT !.grp[s] = NoGroup], s, g.fails, g.origin)
+               \* An actor role spent since the group took it, by a crash hook
+               \* that answered GiveUp, is not started again (native.rs poll).
+               ELSE IF st.spent[r]
+               THEN st' = [st EXCEPT !.grp[s].todo = Tail(g.todo), !.grp[s].roles = @ \ {r}]
                ELSE st' = [Install(st, s, r) EXCEPT !.grp[s].todo = Tail(g.todo)]
 
 \* A constructor suspends; its readiness resumes it through GroupRestart.
@@ -612,6 +629,7 @@ Crash(r) ==
          LET k == st.nrec + 1
              w == PublishCrashRuling(st, r, k)
          IN st' = [w EXCEPT !.ast[r] = "crashing", !.crec[r] = k, !.hook[r] = h,
+                            !.gaveup[r] = IF h = "giveup" THEN st.inc[r] ELSE @,
                             !.crashes = @ + 1]
 
 \* Cleanup finishes and the terminal notification goes to the supervisor
@@ -619,7 +637,10 @@ Crash(r) ==
 \* notification).  It finds the crash frame's record by incarnation, also
 \* once a group took the slot (role.rs publish_crash_ruling reads the role's
 \* last occupant; role_book.rs faulted keeps the record with it).  The
-\* mutation opens another record for a detached incarnation.
+\* mutation opens another record for a detached incarnation.  A hook that
+\* answered GiveUp after a group took the slot spends the role before the
+\* incarnation ends, so the group does not start it again (restart.rs
+\* record_taken_crash_answer).
 CrashEnd(r) ==
     /\ st.ast[r] = "crashing"
     /\ LET s == Owner(r)
@@ -627,7 +648,9 @@ CrashEnd(r) ==
        IN /\ found \/ st.nrec < MaxRec
           /\ LET w == IF found THEN st ELSE PublishCrashRuling(st, r, st.nrec + 1)
                  k == IF found THEN st.crec[r] ELSE st.nrec + 1
-                 w1 == [w EXCEPT !.ast[r] = "ended"]
+                 w0 == [w EXCEPT !.ast[r] = "ended"]
+                 w1 == IF ~st.occ[r] /\ st.hook[r] = "giveup" /\ Mutation # "group_rebuilds_given_up"
+                       THEN Spend(w0, r) ELSE w0
              IN st' = WakeGroup(SendEv(w1, s, Ev("crashed", r, st.inc[r], k)), s, r)
 
 \* A graceful stop finishes: queued turns and stop hooks ran.
@@ -643,17 +666,42 @@ StopFinish(r) ==
 \* stop(sup.role) (role.rs:487 role_request) on a live role: the ruling
 \* follows the request; an actor drains, a nested supervisor tears down and
 \* tells its parent when it has stopped (role.rs:514-523).
+ApplyStop(v, r) ==
+    LET w == [v EXCEPT !.req[r] = TRUE,
+                       !.rul[r] = ReqRuling(r, "stopped"),
+                       !.declined[r] = IF ReqRuling(r, "stopped") = "Gone"
+                                       THEN v.inc[r] ELSE @]
+    IN IF r = "N"
+       THEN [StartTeardown(w, "N", "stopped") EXCEPT !.notifyUp["N"] = TRUE]
+       ELSE [w EXCEPT !.ast[r] = "drain"]
+
 RoleStop(r) ==
     /\ st.roleStops < MaxRoleStop
     /\ st.occ[r] /\ OwnRuling(st, r) = "Live" /\ EffRuling(st, r) = OwnRuling(st, r)
     /\ IF r = "N" THEN st.sst["N"] = "run" ELSE st.ast[r] = "run"
-    /\ LET w == [st EXCEPT !.roleStops = @ + 1, !.req[r] = TRUE,
-                           !.rul[r] = ReqRuling(r, "stopped"),
-                           !.declined[r] = IF ReqRuling(r, "stopped") = "Gone"
-                                           THEN st.inc[r] ELSE @]
-       IN st' = IF r = "N"
-                THEN [StartTeardown(w, "N", "stopped") EXCEPT !.notifyUp["N"] = TRUE]
-                ELSE [w EXCEPT !.ast[r] = "drain"]
+    /\ st' = ApplyStop([st EXCEPT !.roleStops = @ + 1], r)
+
+\* stop(R.N) while N restarts a child after a crash: the crash's pending mark
+\* on N's role holds the request (role_book.rs requested), which applies once
+\* that restart settles (role_book.rs settled), so the crash counts as
+\* recovered (spec 5.3, 5.5; D650).
+RoleStopHeld ==
+    /\ Nested /\ st.roleStops < MaxRoleStop /\ ~st.heldStop
+    /\ st.occ["N"] /\ st.rul["N"] = "Live" /\ st.pend["N"] # {}
+    /\ st.sst["N"] = "run"
+    /\ LET w == [st EXCEPT !.roleStops = @ + 1, !.heldRecs = {m[1] : m \in {p \in st.pend["N"] :
+                                                        st.rul[st.rrole[p[1]]] = "Returning"}}]
+       IN st' = IF Mutation = "stop_not_held" THEN ApplyStop(w, "N")
+                ELSE [w EXCEPT !.heldStop = TRUE]
+
+\* The hold survives N's own restart and applies to the incarnation installed
+\* next (role_book.rs installed); a ruling that keeps N down drops it.
+HeldStopApplies ==
+    /\ st.heldStop
+    /\ \/ /\ st.occ["N"] /\ OwnRuling(st, "N") = "Live" /\ st.sst["N"] = "run"
+          /\ st' = ApplyStop([st EXCEPT !.heldStop = FALSE], "N")
+       \/ /\ st.rul["N"] = "Gone"
+          /\ st' = [st EXCEPT !.heldStop = FALSE]
 
 \* stop(root): lifecycle.rs:942 stop_local_supervisor
 StopRoot ==
@@ -719,12 +767,14 @@ Tick == st.now < MaxTime /\ st' = [st EXCEPT !.now = @ + 1]
 Fair ==
     \/ \E s \in Sups : Dispatch(s) \/ BuildStep(s) \/ TdStep(s)
     \/ \E r \in ActorRoles : CrashEnd(r) \/ StopFinish(r)
+    \/ HeldStopApplies
 
 Next ==
     \/ Fair
     \/ \E s \in Sups : ParkBuild(s)
     \/ \E r \in ActorRoles : Crash(r)
     \/ \E r \in Roles : RoleStop(r)
+    \/ RoleStopHeld
     \/ StopRoot
     \/ Tick
 
@@ -732,6 +782,7 @@ Spec == Init /\ [][Next]_vars
 FairSpec == Spec
     /\ \A s \in Sups : WF_vars(Dispatch(s)) /\ WF_vars(BuildStep(s)) /\ WF_vars(TdStep(s))
     /\ \A r \in ActorRoles : WF_vars(CrashEnd(r)) /\ WF_vars(StopFinish(r))
+    /\ WF_vars(HeldStopApplies)
 
 (* ---------------------------------------------------------------------- *)
 (* Properties                                                              *)
@@ -763,6 +814,11 @@ NoRestartAfterCancel == \A j \in DOMAIN st.pubs : ~st.pubs[j].canc
 \* its last incarnation (spec 5.2, 5.6).
 StoppedRoleStaysStopped ==
     \A r \in Roles : st.declined[r] # 0 => st.inc[r] = st.declined[r]
+
+\* A role whose crash hook answered GiveUp keeps that incarnation, also when a
+\* group took its slot while the hook ran (spec 5.3, D649).
+GiveUpStaysDown ==
+    \A r \in ActorRoles : st.gaveup[r] # 0 => st.inc[r] = st.gaveup[r]
 
 \* Once the root's stop begins, every role below reads Gone (spec 5.10.3 rule 2).
 StoppingTreeIsGone ==
@@ -798,6 +854,15 @@ Holds(k) ==
     \/ st.joined[k] # 0 /\ HoldsDirect(st.joined[k])
 EveryOpenRecordHasAnOwner ==
     \A k \in Recs : st.rec[k] \in {"open", "escalated"} => Holds(k)
+
+\* A stop of N held behind a crash's restart lets that restart settle, so the
+\* crash counts as recovered (spec 5.3, 5.5): it is settled unrecovered only
+\* when the restart itself gave up and escalated.  The stop of the whole tree
+\* does not wait.
+HeldStopRecovers ==
+    ~st.stopReq =>
+        \A k \in st.heldRecs :
+            st.rec[k] = "unrecovered" => \E j \in DOMAIN st.escs : st.escs[j].k = k
 
 \* A requested stop is not a failure (spec 5.5): a supervisor whose stop was
 \* requested never escalates.

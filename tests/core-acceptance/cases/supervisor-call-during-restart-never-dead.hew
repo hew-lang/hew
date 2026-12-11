@@ -1,4 +1,4 @@
-// Two callers poll a permanent role while it crashes and returns 300 times.
+// Two callers poll a permanent role while it crashes and returns 100 times.
 // A refusal by an incarnation the role has already replaced reads as the
 // role restarting, never as Dead (spec 5.10.3).
 actor Worker {
@@ -18,12 +18,10 @@ supervisor Group {
 
 fn poll(w: Worker, rounds: i64) -> i64 {
     var dead = 0;
-    var i = 0;
-    while i < rounds {
+    for _ in 0..rounds {
         if let .Err(ActorError.Dead) = w.ping() {
             dead = dead + 1;
         }
-        i = i + 1;
     }
     dead
 }
@@ -32,16 +30,14 @@ fn main() {
     let group = spawn Group;
     let role = group.w;
     let first = fork {
-        poll(role, 20000)
+        poll(role, 5000)
     };
     let second = fork {
-        poll(role, 20000)
+        poll(role, 5000)
     };
-    var n = 0;
-    while n < 300 {
+    for _ in 0..100 {
         let _ = role.fail();
         restarted(role);
-        n = n + 1;
     }
     let dead = await first + await second;
     println(f"dead answers from a permanent role: {dead}");

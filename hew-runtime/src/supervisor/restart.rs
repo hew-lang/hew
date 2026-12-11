@@ -879,12 +879,15 @@ unsafe fn decide_child_failure(
             // record transfers only if a live parent accepts it. Past the
             // root the tree fails and the program is asked to stop, and the
             // child's role is spent.
+            // The tree's end is ruled before the spent role wakes anyone
+            // waiting on it, so a waiter finds the whole tree ending.
+            let ruling = stop_and_maybe_escalate(sup, record);
             // SAFETY: the caller keeps `sup` live; only non-roster parent state
             // is inspected after the roster guard has been released.
             if unsafe { (*sup).parent.is_null() } {
                 mark_child_spec_spent(sup, spec_identity);
             }
-            return stop_and_maybe_escalate(sup, record);
+            return ruling;
         }
         _ => {}
     }
@@ -1009,6 +1012,8 @@ pub(crate) unsafe fn dispatch_child_lifecycle_event(
     crate::tracing::ensure_supervisor_trace_root();
 
     let idx = event.child_index as usize;
+    // SAFETY: this dispatch keeps the supervisor live.
+    let answer = unsafe { take_taken_answer(sup, event.child_id) };
     let Some(TakenChild {
         child,
         identity: spec_identity,
@@ -1023,7 +1028,19 @@ pub(crate) unsafe fn dispatch_child_lifecycle_event(
         if event.exit_state == HewActorState::Crashed as c_int {
             let record = FaultRecord::from_raw(event.fault_record);
             // SAFETY: this dispatch keeps the supervisor live.
-            if !unsafe { join_group_restart(sup, idx, record) } {
+            // A crash hook that answered while a group held the slot rules
+            // as it would have with the slot: `GiveUp` left the role down,
+            // `Escalate` gives this supervisor up once, and `Restart` joins
+            // the group (spec 5.3).
+            // SAFETY: this dispatch keeps the supervisor live.
+            let cancelled = unsafe { (*sup).cancelled.load(Ordering::Acquire) };
+            if answer == Some(CRASH_ACTION_ESCALATE) && !cancelled {
+                let ruling = stop_and_maybe_escalate(sup, record);
+                crate::exit_status::settle_supervised_fault(record, ruling);
+            } else if answer == Some(CRASH_ACTION_GIVE_UP)
+                // SAFETY: this dispatch keeps the supervisor live.
+                || !unsafe { join_group_restart(sup, idx, record) }
+            {
                 // A crash the program's policy declared leaves its role down
                 // as asked; any other crash here was not recovered.
                 let ruling = if event.declared {
@@ -1062,6 +1079,53 @@ pub(crate) unsafe fn dispatch_child_lifecycle_event(
             native_action,
         );
     };
+}
+
+/// Record the crash hook's `action` for `actor`, which the event reporting
+/// its crash rules by if a group restart takes the slot first. When a group
+/// already took it, `GiveUp` spends the role at once, before the incarnation
+/// finishes, so the group never rebuilds it (spec 5.3).
+///
+/// # Safety
+/// `actor` is live and still retains its supervisor.
+pub(crate) unsafe fn record_taken_crash_answer(actor: &HewActor, action: c_int) {
+    let sup = actor.supervisor.cast::<HewSupervisor>();
+    let Ok(index) = usize::try_from(actor.supervisor_child_index) else {
+        return;
+    };
+    if sup.is_null() || !matches!(action, CRASH_ACTION_GIVE_UP | CRASH_ACTION_ESCALATE) {
+        return;
+    }
+    let identity = {
+        // SAFETY: the actor retains its supervisor.
+        let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
+        let held = roster
+            .children
+            .get(index)
+            .is_some_and(|child| ptr::eq(*child, actor));
+        roster.taken_answers.push((actor.id, action));
+        if held {
+            return;
+        }
+        roster.child_specs.get(index).map(|spec| spec.identity)
+    };
+    if let (CRASH_ACTION_GIVE_UP, Some(identity)) = (action, identity) {
+        mark_child_spec_spent(sup, identity);
+    }
+}
+
+/// Take the recorded hook answer of the taken incarnation `child_id`.
+///
+/// # Safety
+/// `sup` is live.
+unsafe fn take_taken_answer(sup: *mut HewSupervisor, child_id: u64) -> Option<c_int> {
+    // SAFETY: forwarded from this function's contract.
+    let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
+    let at = roster
+        .taken_answers
+        .iter()
+        .position(|(id, _)| *id == child_id)?;
+    Some(roster.taken_answers.swap_remove(at).1)
 }
 
 /// Join the crash `record` of the incarnation that left actor role `index` to

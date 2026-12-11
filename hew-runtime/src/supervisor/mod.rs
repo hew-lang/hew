@@ -1292,6 +1292,10 @@ pub(crate) struct SupervisorRoster {
     child_supervisor_specs: Vec<Option<SupervisorChildSpec>>,
     retiring_children: Vec<Arc<crate::actor_native::NativeActorCompletion>>,
     pending_group_restart: Option<PendingGroupRestart>,
+    /// Crash-hook answers of incarnations a group restart took while their
+    /// hook ran, by actor id: the event that reports the crash, which finds
+    /// no slot, rules by them (spec 5.3).
+    taken_answers: Vec<(u64, c_int)>,
     restart_times: restart_history::RestartHistory,
     pool_slots: Vec<*mut HewActorPool>,
     pool_specs: Vec<InternalPoolSpec>,
@@ -1359,7 +1363,14 @@ impl SupervisorRoster {
             token,
             // SAFETY: forwarded from this function's contract.
             book: Arc::clone(unsafe { &(*child).book }),
-            target: None,
+            // The completion `stopped` waits for, so a held request that
+            // applies here names the end it waits on.
+            target: crate::lifetime::local_handles::current_supervisor_completion(token).map(
+                |completion| crate::actor_native::NativeWaitTarget {
+                    completion,
+                    actor: crate::lifetime::live_actors::ActorIncarnation::NONE,
+                },
+            ),
         };
         let slot = role_book::Slot::nested(u32::try_from(index).unwrap_or(u32::MAX));
         // A held role request applies to the incarnation installed here; the
@@ -2603,12 +2614,20 @@ fn take_child_slot_by_identity(
     if !child.is_null() {
         // The group restarts this role: it returns until its replacement is
         // installed, and `stopped` follows the child it stops. A temporary
-        // role, or one whose requested stop its restart kind does not bring
-        // back, is stopped with the group and not started again (spec 5.2).
+        // role, one whose requested stop its restart kind does not bring
+        // back, or one whose crash hook answered GiveUp, is stopped with the
+        // group and not started again (spec 5.2, 5.3).
         let slot = role_book::Slot::actor(u32::try_from(index).unwrap_or(u32::MAX));
         // SAFETY: callers keep `sup` live; the roster keeps `child` live.
         let book = unsafe { &(*sup).book };
+        // SAFETY: as above.
+        let child_id = unsafe { (*child).id };
+        let gave_up = roster
+            .taken_answers
+            .iter()
+            .any(|&(id, action)| id == child_id && action == CRASH_ACTION_GIVE_UP);
         let stays_down = roster.child_specs[index].restart_policy == RESTART_TEMPORARY
+            || gave_up
             || book.read(|roles| roles.get(slot).is_some_and(role_book::RoleState::declined));
         if stays_down {
             roster.child_specs[index].spent = true;

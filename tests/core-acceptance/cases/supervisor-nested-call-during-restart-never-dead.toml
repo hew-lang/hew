@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-nested-call-during-restart-never-dead"
+intent = "A call to a role below a nested supervisor that its parent restarts hears Restarting, not Dead: the subtree's end writes the role's ruling before it closes the role to outside senders."
+source = "cases/supervisor-nested-call-during-restart-never-dead.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "driver", "vm"]
+workers = [4]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "dead answers from a nested role: 0\n"
+exit = 0

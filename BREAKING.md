@@ -85,6 +85,10 @@ Old spellings and layouts quoted below are history, not current guidance.
   escalates once, as an exhausted restart budget does; the parent restarts
   the whole subtree. Before, the nested supervisor kept its other children
   running. Answer `Restart` to keep the siblings running.
+- **A `GiveUp` answer wins over a group restart.** When a sibling's
+  `one_for_all` or `rest_for_one` restart takes a role whose crash hook is
+  still running and the hook answers `GiveUp`, the role stays down and the
+  group does not start it again. Before, the group ran its `init` again.
 - **A dropped connection no longer ends remote monitors and links at once.**
   While the failure detector still counts the peer as alive or suspect at the
   same session, its monitors and links wait. If the peer reconnects at that

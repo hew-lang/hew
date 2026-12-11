@@ -7046,13 +7046,21 @@ own `stop:` bound, and all of them before any replacement starts. Their
 answers, and the cut of a sibling that would wait on its own stop, are given
 in §5.10. A crash that arrives while a group restart is still stopping its
 siblings joins it: the roles that crash restarts are stopped with the rest,
-and each role restarts once. So does the crash of a sibling the group has
-already taken, such as one whose `#[on(crash)]` hook was still running when
-the group stopped it: the group answers that crash, and a group that brings
-the roles back recovers it. A stop that reaches the supervisor in the
-meantime, including the program's end, takes over the siblings already
-stopping and lets each finish within its own bound, as it stops any child;
-the restart does not run.
+and each role restarts once. The crash of a sibling the group has already
+taken, such as one whose `#[on(crash)]` hook was still running when the group
+stopped it, is ruled by that hook's answer: after `Restart` the crash joins
+the group, which recovers it when the roles come back; after `GiveUp` the
+role is spent, the group does not start it again and the crash is ruled as
+the program declared; after `Escalate` the supervisor gives the failure up
+once (§5.5).
+
+A stop requested of a nested supervisor through its role (`stop(parent.role)`)
+while it restarts children to answer a crash is held until that restart
+settles: the replacements start, the crash counts as recovered, and the stop
+then takes every child within its own bound (§5.5). A stop of a top-level
+supervisor, and the program's end, do not wait: they take over the siblings
+already stopping, let each finish within its own bound, and the restart does
+not run.
 
 ### 5.4 Restart Budget and Escalation
 
@@ -7144,10 +7152,11 @@ has escalated, or that a parent's group restart is stopping, is the parent's
 restart to answer: it settles with the failure that restart answers (§5.8).
 
 A stop requested of a child supervisor is not a failure, also when it
-arrives while that supervisor is restarting one of its own children: the
-child supervisor stops without escalating, the crashes its restart was
-answering stay unrecovered, and the parent neither restarts it nor charges
-its budget unless its kind brings a stopped child back (§5.2).
+arrives while that supervisor is restarting one of its own children: a
+restart that answers a crash settles first and the crash counts as recovered
+(§5.3); the child supervisor then stops without escalating, and
+the parent neither restarts it nor charges its budget unless its kind brings
+a stopped child back (§5.2).
 
 ### 5.6 Spawning and Accessing Supervised Children
 
@@ -9542,7 +9551,8 @@ The crash hook returns a `CrashAction`. `Restart` requests the supervisor's
 ordinary restart handling, including the child's restart policy, restart
 budget and circuit breaker; it does not restart a `temporary` child. `GiveUp`
 permanently spends the child's role: the child stays down as the hook chose,
-and the crash does not fail the run (§5.8). `Escalate` gives the failure up as
+also when a group restart took its slot while the hook ran (§5.3), and the
+crash does not fail the run (§5.8). `Escalate` gives the failure up as
 an exhausted budget does: the supervisor stops and transfers the failure to its
 parent once, instead of restarting locally (§5.5); at a top-level supervisor,
 where no parent can recover it, the child's role is spent, the tree fails and

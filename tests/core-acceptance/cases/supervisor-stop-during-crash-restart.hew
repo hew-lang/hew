@@ -1,0 +1,53 @@
+// Inner restarts both of its children after `a` crashes, and its own role is
+// stopped while the slow constructors run. The stop is held until that
+// restart settles: the crash counts as recovered, Inner then stops without
+// escalating, and Root's budget is untouched (spec 5.3, 5.5).
+actor Worker {
+    init() {
+        sleep(200ms);
+    }
+
+    receive fn fail() {
+        panic("worker failed");
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+supervisor Inner {
+    strategy: one_for_all;
+    intensity: 10 within 60s;
+    child a: Worker;
+    child b: Worker;
+}
+
+supervisor Root {
+    intensity: 1 within 60s;
+    child inner: Inner restart: transient;
+    child c: Worker;
+}
+
+fn state(w: Worker) -> string {
+    match w.ping() {
+        .Ok(_) => "ok",
+        .Err(ActorError.Dead) => "dead",
+        .Err(_) => "returning",
+    }
+}
+
+fn main() {
+    let root = spawn Root;
+    let _ = root.inner.a.ping();
+    let _ = root.inner.a.fail();
+    sleep(50ms);
+    stop(root.inner);
+    stopped(root.inner);
+    println(f"a={state(root.inner.a)} b={state(root.inner.b)} c={state(root.c)}");
+    let _ = root.c.fail();
+    restarted(root.c);
+    println(f"c={state(root.c)}");
+    stop(root);
+    stopped(root);
+}

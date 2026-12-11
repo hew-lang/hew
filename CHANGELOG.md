@@ -114,14 +114,24 @@
 
 - A call that races a permanent or transient role's restart answers
   `Restarting`, not `Dead`, when the incarnation that refused it was already
-  replaced.
+  replaced, also when the role sits below a nested supervisor its parent
+  restarts.
 - A crash whose role a sibling's group restart took while its
-  `#[on(crash)]` hook ran joins that restart, and a crash below a supervisor
-  that escalated joins the escalation. Both left the program exiting 1 after
+  `#[on(crash)]` hook ran is ruled by the hook's answer: `Restart` joins that
+  restart, `GiveUp` leaves the role down instead of the group starting it
+  again, and `Escalate` escalates once. A crash below a supervisor that
+  escalated joins the escalation. These left the program exiting 1 after
   every role had returned.
-- A stop requested of a nested supervisor while it restarted a child no
+- A stop requested of a nested supervisor while it restarted a crashed child
+  waits for that restart to settle, so the crash counts as recovered, and no
   longer escalates to the parent, which restarted the stopped subtree and
   charged its own budget.
+- `stopped` on a nested role whose stop waited for a restart returns only
+  once that subtree has ended. It could return while the restarted child
+  still answered calls.
+- An `Escalate` answer under a top-level supervisor rules the tree ending
+  before `restarted` returns, so a sibling called next is `Dead` instead of
+  sometimes still answering.
 - An actor wait cycle that crosses nodes now crashes the turn that closes it
   with `CrashKind.WaitCycle`, as a local cycle does. Before, such calls waited
   until a deadline, or forever without one. Both nodes need this release; the

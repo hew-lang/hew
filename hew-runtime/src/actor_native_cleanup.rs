@@ -282,9 +282,10 @@ pub(crate) unsafe fn drive_actor_cleanup(actor: &HewActor) -> bool {
                 Releasing::Payload => cleanup.retire_without_release(),
                 Releasing::Crash => {
                     let context = work.crash.take().expect("owned crash hook context");
-                    native
-                        .crash_action
-                        .store(if failed { 0 } else { context.action }, Ordering::Release);
+                    let action = if failed { 0 } else { context.action };
+                    native.crash_action.store(action, Ordering::Release);
+                    // SAFETY: the crashing actor retains its supervisor.
+                    unsafe { crate::supervisor::record_taken_crash_answer(actor, action) };
                 }
                 Releasing::Stop | Releasing::State | Releasing::Rc => {}
             }

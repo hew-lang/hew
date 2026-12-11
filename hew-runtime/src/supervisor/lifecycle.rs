@@ -365,6 +365,7 @@ pub unsafe extern "C" fn hew_supervisor_new(
             child_supervisor_specs: Vec::new(),
             retiring_children: Vec::new(),
             pending_group_restart: None,
+            taken_answers: Vec::new(),
             restart_times: restart_history::RestartHistory::default(),
             pool_slots: Vec::new(),
             pool_specs: Vec::new(),
@@ -710,16 +711,23 @@ unsafe fn crash_is_declared(sup: *mut HewSupervisor, index: u32, child_id: u64) 
     let Some(spec) = roster.child_specs.get(index as usize) else {
         return false;
     };
-    let action = roster
-        .children
-        .get(index as usize)
-        .copied()
-        .filter(|child| !child.is_null())
-        // SAFETY: a non-null roster slot owns its actor while the roster is held.
-        .map(|child| unsafe { &*child })
-        .filter(|child| child.id == child_id)
-        .and_then(|child| child.native.as_ref())
-        .and_then(crate::actor_native::NativeActor::crash_action);
+    let taken = roster
+        .taken_answers
+        .iter()
+        .find(|(id, _)| *id == child_id)
+        .map(|&(_, action)| action);
+    let action = taken.or_else(|| {
+        roster
+            .children
+            .get(index as usize)
+            .copied()
+            .filter(|child| !child.is_null())
+            // SAFETY: a non-null roster slot owns its actor while the roster is held.
+            .map(|child| unsafe { &*child })
+            .filter(|child| child.id == child_id)
+            .and_then(|child| child.native.as_ref())
+            .and_then(crate::actor_native::NativeActor::crash_action)
+    });
     match action {
         Some(CRASH_ACTION_GIVE_UP) => true,
         Some(CRASH_ACTION_ESCALATE) => false,
@@ -3680,7 +3688,14 @@ pub(crate) mod tests {
                 roster.child_supervisor_tokens[0] = HewLocalPidId::INVALID;
             }
             assert_eq!(answer(), crashed, "read from the departed owner's roster");
+            let inner_end = crate::lifetime::local_handles::current_supervisor_completion(
+                (*inner).local_pid_id,
+            )
+            .expect("the nested owner has a completion");
             hew_supervisor_stop(inner);
+            // A parent outlives the nested supervisor it retires: root stops
+            // only once the detached owner's teardown has finished with it.
+            wait_until(|| inner_end.is_finished());
             assert_eq!(answer(), crashed, "read from the ends it recorded");
             hew_supervisor_stop(root);
             assert_eq!(answer(), crashed, "the named role keeps both owners' ends");

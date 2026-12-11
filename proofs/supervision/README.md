@@ -20,7 +20,10 @@ The rules are those of spec §5, §5.8, §5.10 and §9.2:
   is in flight;
 - a stopping tree publishes no restart, and its roles read Gone;
 - a requested stop is not a failure: a supervisor whose stop was requested
-  never escalates;
+  never escalates, and a stop requested while it restarts a crashed child is
+  held until that restart settles;
+- a crash hook's `GiveUp` leaves its role down, also when a group restart
+  took the role while the hook ran;
 - each strategy restarts exactly the children it names;
 - a stopped or temporary child does not come back;
 - a call never hears Dead from a role that is returning, and runs at most
@@ -47,22 +50,26 @@ expects. A rule must hold on its model. A mutation check must be rejected with
 a counterexample for the property it names, on a model where that property
 holds unmutated.
 
-| Model               | Tree and bounds                                                                                                                                     | Distinct states |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
-| `flat_one_for_one`  | R over a (permanent), b (transient), c (temporary); intensity 2 within 1 tick; 2 ticks; 3 crashes; 1 role stop; 1 constructor suspension; root stop | 1,305,301       |
-| `flat_one_for_all`  | as above, `one_for_all`                                                                                                                             | 667,524         |
-| `flat_rest_for_one` | as above, `rest_for_one`                                                                                                                            | 718,829         |
-| `nested_hooks`      | R over N (transient) and c; N over a, b; every crash hook may answer Restart, GiveUp or Escalate; intensities 1 and 1; 1 tick; 2 crashes            | 1,513,776       |
-| `nested_budget`     | R over N and c; N's intensity 0, so every crash below N escalates; 2 crashes; no role stops                                                         | 10,581          |
-| `nested_stop`       | R over N (transient) and c; 1 crash; 2 role stops, so `stop(R.N)` can meet N's own restart                                                          | 298,718         |
-| `live_*`            | flat, weak fairness on every supervisor, teardown, construction and terminal step; no clock; 1 or 2 crashes                                         | 276 to 1,689    |
-| `send_restart`      | one role, 2 callers, 2 crashes, budget 2 (`RoleSend.tla`)                                                                                           | 391             |
+| Model               | Tree and bounds                                                                                                                                                     | Distinct states |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
+| `flat_one_for_one`  | R over a (permanent), b (transient), c (temporary); intensity 2 within 1 tick; 2 ticks; 3 crashes; 1 role stop; 1 constructor suspension; root stop                 | 1,305,301       |
+| `flat_one_for_all`  | as above, `one_for_all`                                                                                                                                             | 667,524         |
+| `flat_rest_for_one` | as above, `rest_for_one`                                                                                                                                            | 718,829         |
+| `group_hooks`       | flat `one_for_all`, b permanent; every crash hook may answer Restart, GiveUp or Escalate; 1 tick; 2 crashes; no role stops                                          | 26,961          |
+| `nested_hooks`      | R over N (transient) and c; N over a (permanent) and b (temporary); every crash hook may answer Restart, GiveUp or Escalate; intensities 1 and 1; 1 tick; 2 crashes | 1,233,254       |
+| `nested_budget`     | R over N and c; N's intensity 0, so every crash below N escalates; 2 crashes; no role stops                                                                         | 10,581          |
+| `nested_stop`       | R over N (transient) and c; N over a and b (temporary); 1 crash; 2 role stops, so `stop(R.N)` can meet N's own restart and be held behind it                        | 212,300         |
+| `live_one_for_*`    | flat, weak fairness on every supervisor, teardown, construction and terminal step; no clock; 1 or 2 crashes                                                         | 276 to 1,689    |
+| `live_nested_hooks` | as `nested_hooks` with b permanent, under the same fairness; no clock, role stops or suspensions                                                                    | 21,660          |
+| `send_restart`      | one role below a nested supervisor, 2 callers, 2 crashes or subtree ends, budget 2 (`RoleSend.tla`)                                                                 | 449             |
 
 Properties per model: `IntensityBound`, `EscalateAtMostOnce`,
 `OneRulingPerRecord`, `NoRestartAfterCancel`, `StoppedRoleStaysStopped`,
 `StoppingTreeIsGone`, `StrategyRestartsItsRoles`, `TemporaryNeverRestarted`,
-`EveryOpenRecordHasAnOwner` and `NoRecordLostToARestart`, and on the nested
-models `RequestedStopIsNotAFailure`. Liveness under weak fairness:
+`EveryOpenRecordHasAnOwner` and `NoRecordLostToARestart`; on the nested
+models `RequestedStopIsNotAFailure`, on `nested_stop` `HeldStopRecovers`, and
+on the hook models `GiveUpStaysDown`. `nested_budget` has no role stops, so it
+does not check `StoppedRoleStaysStopped`. Liveness under weak fairness:
 `EveryRecordSettles`, `CrashIsRuled` (a crashed role is ruled Live or Gone) and
 `ShutdownCompletes`. Calls: `NoFalseDead`, `AtMostOnce`,
 `NoDeliveryToAnotherIncarnation` and `EveryCallAnswered`.
@@ -84,6 +91,9 @@ calls. Each of these keeps a rule the runtime once broke from returning:
 | `group_restarts_temporary`    | `TemporaryNeverRestarted`                         | a group restart that starts a temporary sibling again                                |
 | `group_restarts_stopped`      | `StoppedRoleStaysStopped`                         | a group restart that starts a sibling stopped by request again                       |
 | `stop_during_build_escalates` | `RequestedStopIsNotAFailure`                      | `stop(R.N)` during N's restart escalating, so R rebuilds N and charges its budget    |
+| `group_rebuilds_given_up`     | `GiveUpStaysDown`                                 | a group restart that starts a role whose hook answered `GiveUp` again                |
+| `close_before_ruling`         | `NoFalseDead`                                     | a subtree end that closes a role to callers before writing its ruling                |
+| `stop_not_held`               | `HeldStopRecovers`                                | `stop(R.N)` cutting N's restart after a crash, so the crash is left unrecovered      |
 
 ## Structure and connection to production
 
@@ -101,7 +111,10 @@ section or one supervisor turn, and its comment cites the code it follows.
 - `BuildStep` and `ParkBuild` are `NativeReconstruction::poll` and its
   suspension (`native.rs:774-860`).
 - `RoleStop` and `StopRoot` are role and supervisor stop requests
-  (`role.rs:487`, `lifecycle.rs:942`).
+  (`role.rs:487`, `lifecycle.rs:942`). `RoleStopHeld` and `HeldStopApplies`
+  are a stop of N that meets the pending mark of a crash below it: the role
+  book holds it and applies it once the restart settles (`role_book.rs`
+  `requested` and `settled`).
 - `TdStep` is `SupervisorTeardown::step` (`teardown.rs:638`).
 
 ## Working with failures
@@ -127,4 +140,17 @@ change, and keep the old behaviour as a mutation the rule rejects.
 - **Bounds:** at most 3 crashes, 2 role stops, 1 constructor suspension and 2
   ticks. Liveness models drop the clock and role stops to stay finite.
 - **Call model:** `RoleSend.tla` abstracts the supervisor to crash, vacate and
-  install steps. It checks classification and delivery, not budgets.
+  install steps, plus the end of a nested supervisor above the role, whose
+  ruling and close are separate steps (`SubtreeEnd`, `SubtreeClosed`). It
+  checks classification and delivery, not budgets.
+- **Cancellation during a synchronous constructor:** a stop of a supervisor
+  that another thread publishes while that supervisor's restart turn polls a
+  constructor that has not suspended is not modelled: `BuildStep` is atomic.
+  Two guards cover that window: `group_restart_ruling` reads the supervisor's
+  cancellation before it escalates a group that came back without its roles,
+  and the parent declines an escalation from a nested role whose stop was
+  requested (`stop_declined`). Hew source cannot open the window on demand,
+  because a constructor that waits hands the group back to the supervisor's
+  mailbox; only the runtime unit tests
+  `a_restart_cancelled_by_a_requested_stop_does_not_escalate` and
+  `an_escalation_from_a_stopped_nested_role_is_declined` exercise it.

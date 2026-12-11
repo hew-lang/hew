@@ -607,8 +607,8 @@ impl RoleBook {
         read(&self.roles.lock_or_recover())
     }
 
-    /// Mark the owner's end as begun with `ruling`, then wake. The first
-    /// ruling wins.
+    /// Mark the owner's end as begun with `ruling`; the first ruling wins.
+    /// The caller wakes the book once the tree below no longer admits calls.
     pub(crate) fn begin_ending(&self, ruling: Ruling) {
         let raw = match ruling {
             Ruling::Returning(_) => ENDING_RETURNING,
@@ -617,7 +617,6 @@ impl RoleBook {
         let _ = self
             .ending
             .compare_exchange(NOT_ENDING, raw, Ordering::AcqRel, Ordering::Acquire);
-        self.wakers.notify();
     }
 
     /// The ruling of the owner's own end, once it began.

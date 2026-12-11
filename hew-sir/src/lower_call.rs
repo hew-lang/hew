@@ -178,6 +178,13 @@ impl Builder<'_, '_> {
         hew_parser::stack::ensure_sufficient_stack(|| Self::stable_argument_read_inner(expr))
     }
 
+    /// Whether a later argument leaves an earlier argument's place readable
+    /// until entry. An argument the call moves takes its owner away, so an
+    /// earlier read of a part of it is evaluated to a value first.
+    pub(super) fn stable_later_argument(expr: &HirExpr, moves: bool) -> bool {
+        !moves && Self::stable_argument_read(expr)
+    }
+
     fn stable_argument_read_inner(expr: &HirExpr) -> bool {
         match &expr.kind {
             HirExprKind::Literal(_) | HirExprKind::BindingRef { .. } => true,
@@ -869,11 +876,7 @@ impl Builder<'_, '_> {
         {
             return Err(SirLoweringError::Ownership {
                 kind: SirOwnershipError::LinearErasure,
-                message: format!(
-                    "`{}` is linear and cannot become `{}`: a trait object would release it without a consuming call",
-                    concrete_ty.user_facing(),
-                    dyn_ty.user_facing()
-                ),
+                message: hew_types::linear_erasure_message(&concrete_ty, &dyn_ty),
                 span: Some(value.span.clone()),
                 detail: None,
             });
@@ -1707,9 +1710,12 @@ impl Builder<'_, '_> {
         for (position, &index) in order.iter().enumerate() {
             let (arg, expected) = (&args[index], &params[index]);
             let loan_floor = loans.len();
-            let stable_tail = order[position + 1..]
-                .iter()
-                .all(|&later| Self::stable_argument_read(&args[later]));
+            let stable_tail = order[position + 1..].iter().all(|&later| {
+                Self::stable_later_argument(
+                    &args[later],
+                    params[later].passing == SemParamPassing::Consume,
+                )
+            });
             let operand = if let Some(value) = prelowered_receiver.filter(|_| index == 0) {
                 if self.value_ty(value).as_ref() != Some(&expected.ty) {
                     return Err("prelowered receiver differs from its parameter type".into());
@@ -2159,6 +2165,25 @@ impl Builder<'_, '_> {
         Ok(())
     }
 
+    /// Settle the cursor a `for` loop read to its end (`HirExprKind::SettleCursor`).
+    pub(super) fn lower_settle_cursor(&mut self, cursor: &HirExpr) -> Result<(), SirLoweringError> {
+        let ty = self.ty(&cursor.ty);
+        self.service.require_type_facts(&ty)?;
+        let exhausted_holds_nothing = matches!(ty, ResolvedTy::Generator { .. })
+            || ty.is_builtin(hew_types::BuiltinType::Stream)
+            || ty.is_builtin(hew_types::BuiltinType::VecIter);
+        let linear = self
+            .service
+            .checked_facts
+            .rows()
+            .get(&hew_types::TypeInstanceKey(ty.clone()))
+            .is_some_and(|row| row.class == hew_types::ValueClass::Linear);
+        if exhausted_holds_nothing || !linear {
+            self.lower_abandon(std::slice::from_ref(cursor))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn lower_actor_attachment_runtime(
         &mut self,
         expr: &HirExpr,
@@ -2428,12 +2453,7 @@ impl Builder<'_, '_> {
                     )
                     .into());
                 }
-                let verify = if crate::generator_parts(source).is_some() {
-                    crate::verify_generator_coercion
-                } else {
-                    crate::verify_callable_coercion
-                };
-                verify(source, target, self.service.checked_facts.rows())?;
+                crate::verify_value_coercion(source, target, self.service.checked_facts.rows())?;
             }
         }
         if matches!(
@@ -2515,8 +2535,10 @@ impl Builder<'_, '_> {
             let later = || {
                 sequence[position + 1..]
                     .iter()
-                    .filter_map(|&later| args.get(later))
-                    .all(|arg| Self::stable_argument_read(arg))
+                    .filter_map(|&later| Some((args.get(later)?, effects[later])))
+                    .all(|(arg, effect)| {
+                        Self::stable_later_argument(arg, effect == RuntimeArgumentEffect::Move)
+                    })
             };
             if let Some(&(_, value)) = prelowered.iter().find(|(at, _)| *at == index) {
                 let decision = match effect {
@@ -3246,9 +3268,12 @@ impl Builder<'_, '_> {
             let value = if *decision == crate::BoundaryDecision::Move {
                 self.lower_consuming_value(arg)?
             } else {
-                let stable_tail = order[position + 1..]
-                    .iter()
-                    .all(|&later| Self::stable_argument_read(&args[later]));
+                let stable_tail = order[position + 1..].iter().all(|&later| {
+                    Self::stable_later_argument(
+                        &args[later],
+                        decisions[later] == crate::BoundaryDecision::Move,
+                    )
+                });
                 self.lower_call_read(arg, &mut loans, stable_tail, read_only)?
                     .value
             };

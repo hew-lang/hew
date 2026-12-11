@@ -3431,7 +3431,10 @@ Semantics:
    end, and `break`, `return` or `?` out of the loop is refused while it may
    still hold elements. A user-written iterator's `None` proves nothing about
    what it still holds, so a `for` loop over a linear one is refused; drive
-   it with `next` and consume it after the loop. A generator whose frame can
+   it with `next` and consume it after the loop. A `for` loop over a type
+   parameter is judged per instantiation by the same rules, and a refusal in
+   a library body is reported at the program's call that instantiated it.
+   A generator whose frame can
    hold a linear value is linear as well: a parameter or capture, a local
    still live at a `yield`, the cursor of a loop around a `yield`, or an
    operand evaluated before a `yield` nested inside a larger expression. A
@@ -10799,8 +10802,9 @@ fn main() {
 **Binding and evaluation (normative).** Each argument binds to the parameter
 it names; a positional argument binds to the parameter at its position. The
 arguments are evaluated left to right as written, after the receiver of a
-method call, and then passed in parameter order. When a later argument
-faults, the owners that earlier arguments produced are released. Every
+method call, and then passed in parameter order. An argument that reads a
+part of a value a later argument moves has read it before the move, so
+`keep(t.id, t)` is valid. When a later argument faults, the owners that earlier arguments produced are released. Every
 parameter without a default must be supplied exactly once. A parameter with
 `= expression` may be omitted; a name alone does not make it optional.
 

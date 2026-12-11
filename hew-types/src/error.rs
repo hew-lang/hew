@@ -1231,6 +1231,9 @@ pub enum TypeErrorKind {
     InterceptEscape,
     /// Mutation of borrowed storage requires an independent clone or owner.
     OwnMutateBorrowed,
+    /// A linear value written where a type that would release it on drop is
+    /// expected.
+    OwnLinearErasure,
     /// A `#[resource]` / `#[opaque]` type's `close` method borrows its
     /// receiver instead of consuming it (D442). A borrowing `close` runs the
     /// implicit scope-exit release a second time when called explicitly.
@@ -1936,6 +1939,7 @@ impl TypeErrorKind {
             Self::UseAfterConsume => "UseAfterConsume",
             Self::InterceptEscape => "E_INTERCEPT_ESCAPE",
             Self::OwnMutateBorrowed => "E_OWN_MUTATE_BORROWED",
+            Self::OwnLinearErasure => "E_OWN_LINEAR_ERASURE",
             Self::ResourceCloseMustConsume => "E_RESOURCE_CLOSE_MUST_CONSUME",
             Self::ResourceMissingClose => "E_RESOURCE_MISSING_CLOSE",
             Self::ResourceCloseMustReturnUnit => "E_RESOURCE_CLOSE_MUST_RETURN_UNIT",
@@ -2147,6 +2151,9 @@ impl TypeErrorKind {
             Self::InterceptEscape => "Actor interceptor `Call` or `Outcome` token escaped its protocol.",
             Self::OwnMutateBorrowed => {
                 "Mutating a borrowed place requires an owned or mutable binding."
+            }
+            Self::OwnLinearErasure => {
+                "A linear value was erased into a type whose drop would release it."
             }
             Self::ResourceCloseMustConsume => {
                 "`#[resource]` or `#[opaque]` `close` method must take `consume self`."
@@ -2428,6 +2435,7 @@ impl TypeErrorKind {
             Self::UseAfterConsume,
             Self::InterceptEscape,
             Self::OwnMutateBorrowed,
+            Self::OwnLinearErasure,
             Self::ResourceCloseMustConsume,
             Self::ResourceMissingClose,
             Self::ResourceCloseMustReturnUnit,

@@ -773,7 +773,10 @@ fn callable_erasure_cannot_discard_linear_capture_obligations() {
         output
             .errors
             .iter()
-            .any(|error| error.message.contains("linear ownership obligation")),
+            .any(|error| error.kind == TypeErrorKind::OwnLinearErasure
+                && error
+                    .message
+                    .contains("a closure that captures a linear value")),
         "{:?}",
         output.errors
     );

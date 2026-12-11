@@ -986,6 +986,10 @@ fn dump_expr_inner(defs: &hew_types::DefTable, out: &mut String, expr: &HirExpr,
             writeln!(out, "{pad}  generator-next yield_ty={yield_ty:?}").expect("write to string");
             dump_expr(defs, out, receiver, indent + 4);
         }
+        HirExprKind::SettleCursor { cursor } => {
+            writeln!(out, "{pad}  settle-cursor").expect("write to string");
+            dump_expr(defs, out, cursor, indent + 4);
+        }
         HirExprKind::WireCodec {
             codec,
             operand,

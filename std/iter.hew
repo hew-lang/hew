@@ -260,25 +260,16 @@ pub fn enumerate<I, A>(consume it: I) -> Enumerate<I, A> where I: Iterator<Item 
 
 // ── terminal helpers ─────────────────────────────────────────────────────
 //
-// Each helper rebinds its iterator argument as `var` so the receiver of
-// `next()` (the `Iterator::next(var self)` shape) writes its advanced state
-// back across loop iterations, then drives the inner iterator to exhaustion.
-// `<I as Iterator>::Item` projects to the bound's `A`, so the loop sees `A`
-// items directly.
+// `fold`, `count` and `collect` read their iterator to its end with `for`,
+// which settles a generator or `Vec` cursor there, so they accept iterators
+// that hold linear values. `any`, `all` and `find` stop early and drive the
+// iterator by hand.
 /// Left-fold over `it`: walk every item applying `f(acc, item)` and
 /// return the accumulated value.
 pub fn fold<I, A, B>(consume it: I, init: B, f: fn(B, A) -> B) -> B where I: Iterator<Item = A> {
     var acc = init;
-    var iter = it;
-    loop {
-        match iter.next() {
-            .Some(x) => {
-                acc = f(acc, x);
-            }
-            .None => {
-                break;
-            }
-        }
+    for x in it {
+        acc = f(acc, x);
     }
     acc
 }
@@ -286,16 +277,8 @@ pub fn fold<I, A, B>(consume it: I, init: B, f: fn(B, A) -> B) -> B where I: Ite
 /// Return the number of items produced by `it`.
 pub fn count<I, A>(consume it: I) -> i64 where I: Iterator<Item = A> {
     var n: i64 = 0;
-    var iter = it;
-    loop {
-        match iter.next() {
-            .Some(_) => {
-                n = n + 1;
-            }
-            .None => {
-                break;
-            }
-        }
+    for _ in it {
+        n = n + 1;
     }
     n
 }
@@ -303,16 +286,8 @@ pub fn count<I, A>(consume it: I) -> i64 where I: Iterator<Item = A> {
 /// Collect every item produced by `it` into a `Vec<A>`.
 pub fn collect<I, A>(consume it: I) -> Vec<A> where I: Iterator<Item = A> {
     var out: Vec<A> = Vec.new();
-    var iter = it;
-    loop {
-        match iter.next() {
-            .Some(x) => {
-                out.push(x);
-            }
-            .None => {
-                break;
-            }
-        }
+    for x in it {
+        out.push(x);
     }
     out
 }

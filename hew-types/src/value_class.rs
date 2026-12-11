@@ -1070,6 +1070,23 @@ fn classify_declaration(
     }
 }
 
+/// The one wording of `E_OWN_LINEAR_ERASURE`: a linear value written where a
+/// type that would release it on drop is expected.
+#[must_use]
+pub fn linear_erasure_message(source: &ResolvedTy, target: &ResolvedTy) -> String {
+    let what = if source.generator_parts().is_some() {
+        "a generator that can hold a linear value".to_string()
+    } else if matches!(source.callable_body(), ResolvedTy::Closure { .. }) {
+        "a closure that captures a linear value".to_string()
+    } else {
+        format!("`{}` is linear and", source.user_facing())
+    };
+    format!(
+        "{what} cannot become `{}`, whose drop would release it without a consuming call",
+        target.user_facing()
+    )
+}
+
 #[cfg(test)]
 mod graph_tests {
     use super::*;

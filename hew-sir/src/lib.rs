@@ -41,8 +41,9 @@ pub use analysis::{
 };
 pub use callable::{
     callable_parts, callable_value_signature, generator_parts, verify_callable_coercion,
-    verify_generator_coercion, CallableSpecializationId, CallableTargets, ClosureId,
-    ClosureInstanceKey, SemCaptureField, SemClosure, SemClosureEntry, SourceSite,
+    verify_generator_coercion, verify_value_coercion, CallableSpecializationId, CallableTargets,
+    ClosureId, ClosureInstanceKey, CoercionRefusal, SemCaptureField, SemClosure, SemClosureEntry,
+    SourceSite,
 };
 pub use capability::{
     derived_capability_components, derived_capability_demands, equality_lookup_key,

@@ -177,6 +177,59 @@ pub fn callable_value_signature(
     })
 }
 
+/// Why a callable or generator view is refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CoercionRefusal {
+    /// The source can hold a linear value that the target's drop would
+    /// release without a consuming call. The message is user-facing.
+    LinearErasure(String),
+    /// The view changes the checked contract, which the checker never admits.
+    Contract(String),
+}
+
+impl CoercionRefusal {
+    fn linear_erasure(source: &ResolvedTy, target: &ResolvedTy) -> Self {
+        Self::LinearErasure(hew_types::linear_erasure_message(source, target))
+    }
+}
+
+impl From<String> for CoercionRefusal {
+    fn from(message: String) -> Self {
+        Self::Contract(message)
+    }
+}
+
+impl From<&str> for CoercionRefusal {
+    fn from(message: &str) -> Self {
+        Self::Contract(message.to_owned())
+    }
+}
+
+impl From<CoercionRefusal> for String {
+    fn from(refusal: CoercionRefusal) -> Self {
+        match refusal {
+            CoercionRefusal::LinearErasure(message) | CoercionRefusal::Contract(message) => message,
+        }
+    }
+}
+
+/// Verify a callable or generator view, whichever the source is.
+///
+/// # Errors
+/// Refuses invented capabilities, changed capture shapes or producers, and
+/// erased linear duties.
+pub fn verify_value_coercion(
+    source: &ResolvedTy,
+    target: &ResolvedTy,
+    facts: &TypeFactTable,
+) -> Result<(), CoercionRefusal> {
+    if generator_parts(source).is_some() {
+        verify_generator_coercion(source, target, facts)
+    } else {
+        verify_callable_coercion(source, target, facts)
+    }
+}
+
 /// Verify capability weakening without changing callable arguments or results.
 ///
 /// # Errors
@@ -185,7 +238,7 @@ pub fn verify_callable_coercion(
     source: &ResolvedTy,
     target: &ResolvedTy,
     facts: &TypeFactTable,
-) -> Result<(), String> {
+) -> Result<(), CoercionRefusal> {
     let alpha_source = match (source, target) {
         (ResolvedTy::GenericCallable { .. }, ResolvedTy::GenericCallable { parameters, .. }) => {
             let arguments: Vec<_> = parameters
@@ -197,12 +250,12 @@ pub fn verify_callable_coercion(
             Some(
                 source
                     .instantiate_callable(&arguments)
-                    .ok_or_else(|| "callable coercion changes quantifier arity".to_string())?,
+                    .ok_or("callable coercion changes quantifier arity")?,
             )
         }
         (ResolvedTy::GenericCallable { .. }, _) | (_, ResolvedTy::GenericCallable { .. }) => {
             return Err(
-                "quantifier elimination requires an explicit callable specialization".to_string(),
+                "quantifier elimination requires an explicit callable specialization".into(),
             );
         }
         _ => None,
@@ -211,10 +264,10 @@ pub fn verify_callable_coercion(
         callable_parts(alpha_source.as_ref().unwrap_or(source))?;
     let (target_params, target_ret, target_caps) = callable_parts(target)?;
     if source_params != target_params || source_ret != target_ret {
-        return Err("callable coercion changes an invariant argument or result type".to_string());
+        return Err("callable coercion changes an invariant argument or result type".into());
     }
     if source_caps.call > target_caps.call || (!source_caps.clone && target_caps.clone) {
-        return Err("callable coercion invents an invocation or Clone capability".to_string());
+        return Err("callable coercion invents an invocation or Clone capability".into());
     }
     if source_caps.suspends && !target_caps.suspends {
         return Err("callable coercion removes a possible suspension".into());
@@ -226,9 +279,7 @@ pub fn verify_callable_coercion(
     {
         if !matches!(source.callable_body(), ResolvedTy::Closure { captures, .. } if captures == target_captures)
         {
-            return Err(
-                "callable coercion invents or changes a concrete capture shape".to_string(),
-            );
+            return Err("callable coercion invents or changes a concrete capture shape".into());
         }
     }
     let row = |ty: &ResolvedTy| {
@@ -240,7 +291,7 @@ pub fn verify_callable_coercion(
         })
     };
     if row(source)?.class == ValueClass::Linear && row(target)?.class != ValueClass::Linear {
-        return Err("callable coercion erases a linear ownership obligation".to_string());
+        return Err(CoercionRefusal::linear_erasure(source, target));
     }
     Ok(())
 }
@@ -253,7 +304,7 @@ pub fn verify_generator_coercion(
     source: &ResolvedTy,
     target: &ResolvedTy,
     facts: &TypeFactTable,
-) -> Result<(), String> {
+) -> Result<(), CoercionRefusal> {
     if let ResolvedTy::Generator {
         producers: required,
         ..
@@ -282,7 +333,7 @@ pub fn verify_generator_coercion(
             })
     };
     if class(source)? == ValueClass::Linear && class(target)? != ValueClass::Linear {
-        return Err("generator coercion erases a linear ownership obligation".to_string());
+        return Err(CoercionRefusal::linear_erasure(source, target));
     }
     let (source_yield, source_return) =
         generator_parts(source).ok_or("generator coercion requires a source generator")?;

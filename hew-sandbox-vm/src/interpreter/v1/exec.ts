@@ -4719,23 +4719,24 @@ class ExecutorV1 {
         // An authored close is never cancelled: its entry edge serves only
         // the stack check above.
         const cancel = this.closes(act.fn) ? null : term.cancel;
-        if (act.context.pollSuppression) {
-          this.takeEdge(act, term.resumes[0]!);
-          return;
-        }
-        // An entry native code compiles to its stack check alone neither
-        // counts the budget down nor observes cancellation. A polling
-        // safepoint observes a latched cancellation only when the budget it
-        // counts runs out, as native code does.
-        if (term.detail.stack_check_only) {
-          this.takeEdge(act, term.resumes[0]!);
-          return;
-        }
         const budget = term.detail?.budget;
         if (!Number.isInteger(budget) || budget <= 0)
           throw new Error(
             "safepoint requires a positive compiler-authored budget",
           );
+        // An entry native code compiles to its stack check alone neither
+        // polls nor observes cancellation, but the work it starts still
+        // takes time: it moves the clock as a polling safepoint does, and a
+        // deadline that passes is observed at the next poll or suspension.
+        if (term.detail.stack_check_only) {
+          this.scheduler.countWork(budget);
+          this.takeEdge(act, term.resumes[0]!);
+          return;
+        }
+        if (act.context.pollSuppression) {
+          this.takeEdge(act, term.resumes[0]!);
+          return;
+        }
         const countdown = act.context.pollBudget!;
         countdown.remaining = (countdown.remaining || budget) - 1;
         if (countdown.remaining > 0) {
@@ -6142,7 +6143,8 @@ class ExecutorV1 {
         boundedFailureMessage(faultApplicationMessage(origin) ?? reason),
       ),
       option(siteType),
-      option(traceType, origin.frames === undefined ? undefined : frames),
+      // A capture that names no Hew frame is no trace, as on native.
+      option(traceType, origin.frames?.length ? frames : undefined),
     ]);
     if (value.kind !== "record")
       throw new Error("crash payload is not a record");

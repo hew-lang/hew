@@ -752,16 +752,6 @@ impl LowerCtx<'_> {
             span: iterable.1.clone(),
         };
 
-        // A stream, a finished generator or a `Vec` cursor that reports its
-        // end holds nothing more, so the loop settles it there; one left by
-        // `break` may still hold linear values and must be consumed by its
-        // owner's code. A user iterator's `None` proves nothing about what it
-        // still holds.
-        let settles_at_end = match &plan.kind {
-            Kind::Stream | Kind::Generator => true,
-            Kind::Iterator(_) => iter_ty.is_builtin(hew_types::BuiltinType::VecIter),
-            _ => false,
-        };
         let next_expr = match plan.kind {
             Kind::Iterator(iterator) => {
                 let receiver = self.make_binding_ref(
@@ -881,8 +871,24 @@ impl LowerCtx<'_> {
             IntentKind::Read,
             span.clone(),
         );
-        let none_body = if settles_at_end {
-            let finished = self.abandon_binding(&iter_binding, &iterable.1);
+        // The cursor's end settles what it can; one left by `break` may still
+        // hold linear values and must be consumed by its owner's code.
+        let none_body = {
+            let cursor = self.make_binding_ref(
+                iter_binding.name.clone(),
+                iter_binding.id,
+                iter_binding.ty.clone(),
+                IntentKind::Consume,
+                iterable.1.clone(),
+            );
+            let finished = self.make_expr(
+                HirExprKind::SettleCursor {
+                    cursor: Box::new(cursor),
+                },
+                ResolvedTy::Unit,
+                IntentKind::Read,
+                iterable.1.clone(),
+            );
             let statement = HirStmt {
                 node: self.ids.node(),
                 kind: HirStmtKind::Expr(finished),
@@ -900,8 +906,6 @@ impl LowerCtx<'_> {
                 IntentKind::Read,
                 span.clone(),
             )
-        } else {
-            break_expr
         };
         let some_arm_scope = self.ids.scope();
         let match_expr = self.make_expr(
@@ -961,25 +965,11 @@ impl LowerCtx<'_> {
             ResolvedTy::Unit,
             span.clone(),
         );
-        // A settling loop leaves only through its exits, each of which
-        // settles the cursor; a `while true` would add an exit that keeps it.
-        let kind = if settles_at_end {
-            HirExprKind::Loop {
-                label: label.cloned(),
-                body: loop_body,
-            }
-        } else {
-            let condition = self.make_expr(
-                HirExprKind::Literal(HirLiteral::Bool(true)),
-                ResolvedTy::Bool,
-                IntentKind::Read,
-                span.clone(),
-            );
-            HirExprKind::While {
-                label: label.cloned(),
-                condition: Box::new(condition),
-                body: loop_body,
-            }
+        // The loop leaves only through its exits; a `while true` would add an
+        // exit that keeps the cursor.
+        let kind = HirExprKind::Loop {
+            label: label.cloned(),
+            body: loop_body,
         };
         let loop_expr = self.make_expr(kind, ResolvedTy::Unit, IntentKind::Read, span.clone());
         let loop_stmt = HirStmt {

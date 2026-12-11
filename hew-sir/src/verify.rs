@@ -1014,7 +1014,7 @@ fn check_module_impl<'a>(
             &module.variant_shapes,
             &module.resources,
         );
-        diagnostics.extend(function_diagnostics);
+        diagnostics.extend(at_user_request(module, function, function_diagnostics));
         if let Some(analysis) = analysis {
             functions.insert(function.callable, analysis);
         }
@@ -6765,6 +6765,77 @@ fn verify_own_kind(
             },
         )),
     }
+}
+
+/// A library body's unmet linear obligation belongs to the program's call
+/// that instantiated it: report it there, where the argument can change.
+fn at_user_request(
+    module: &SemModule,
+    function: &SemFunction,
+    mut diagnostics: Vec<SirDiagnostic>,
+) -> Vec<SirDiagnostic> {
+    if !matches!(
+        function.source_origin,
+        crate::FunctionSourceOrigin::Foreign(_)
+    ) {
+        return diagnostics;
+    }
+    let Some((span, origin)) = user_request_site(module, function.callable) else {
+        return diagnostics;
+    };
+    for diagnostic in &mut diagnostics {
+        if let SirDiagnosticKind::UnconsumedLinear {
+            binding,
+            span: at,
+            source_origin,
+            ..
+        } = &mut diagnostic.kind
+        {
+            // The library's own binding names mean nothing at the call.
+            *binding = None;
+            at.clone_from(&span);
+            source_origin.clone_from(&origin);
+        }
+    }
+    diagnostics
+}
+
+/// The first call outside library code on a path that reaches `callable`.
+fn user_request_site(
+    module: &SemModule,
+    callable: crate::CallableId,
+) -> Option<(std::ops::Range<usize>, crate::FunctionSourceOrigin)> {
+    let mut pending = vec![callable];
+    let mut seen = HashSet::from([callable]);
+    while let Some(callee) = pending.pop() {
+        for caller in &module.functions {
+            for block in &caller.blocks {
+                if !matches!(&block.terminator, SemTerminator::Call { callee: target, .. } if *target == callee)
+                {
+                    continue;
+                }
+                if matches!(
+                    caller.source_origin,
+                    crate::FunctionSourceOrigin::Foreign(_)
+                ) {
+                    if seen.insert(caller.callable) {
+                        pending.push(caller.callable);
+                    }
+                    continue;
+                }
+                let site = match &block.terminator_provenance {
+                    crate::Provenance::Site(site) => Some(*site),
+                    crate::Provenance::Derived(sites) => sites.first().copied(),
+                    crate::Provenance::Synthesized => None,
+                };
+                let span = site
+                    .and_then(|site| module.debug.coverage_sites.get(&site))
+                    .map_or_else(|| caller.span.clone(), |source| source.span.clone());
+                return Some((span, caller.source_origin.clone()));
+            }
+        }
+    }
+    None
 }
 
 fn diag(function: &SemFunction, kind: SirDiagnosticKind) -> SirDiagnostic {

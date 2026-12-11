@@ -157,7 +157,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_OWN_CONSUME_BORROWED`](E_OWN_CONSUME_BORROWED.md)                               | A function tried to give away a value it only borrowed.                                                             |
 | [`E_OWN_ELEMENT_RELEASE`](E_OWN_ELEMENT_RELEASE.md)                                 | A collection operation would release a linear element implicitly.                                                   |
 | [`E_OWN_GUARD_CONSUME`](E_OWN_GUARD_CONSUME.md)                                     | A `match` guard consumed a value bound by its pattern.                                                              |
-| [`E_OWN_LINEAR_ERASURE`](E_OWN_LINEAR_ERASURE.md)                                   | A linear value was erased into a trait object.                                                                      |
+| [`E_OWN_LINEAR_ERASURE`](E_OWN_LINEAR_ERASURE.md)                                   | A linear value was erased into a type whose drop would release it.                                                  |
 | [`E_OWN_MUTATE_BORROWED`](E_OWN_MUTATE_BORROWED.md)                                 | Code changed a value through a parameter that only borrows it.                                                      |
 | [`E_OWN_PARTIAL_CONSUME`](E_OWN_PARTIAL_CONSUME.md)                                 | A field with no copy operation was moved out of a value that still needs it.                                        |
 | [`E_OWN_RECEIVER_HOLE`](E_OWN_RECEIVER_HOLE.md)                                     | A `var self` method left a field empty across a step that can fail.                                                 |

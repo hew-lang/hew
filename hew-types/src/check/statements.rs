@@ -2342,7 +2342,11 @@ impl Checker {
                     self.loop_labels.push(lbl.to_string());
                 }
                 self.loop_depth += 1;
+                let cursor = self.enter_generator_cursor(&iterable.1);
                 let body_ty = self.check_block(body, None);
+                if cursor {
+                    self.exit_generator_cursor();
+                }
                 self.exit_loop_checked(&body_ty);
                 self.loop_depth -= 1;
                 if label.is_some() {

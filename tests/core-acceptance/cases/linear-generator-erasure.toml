@@ -1,0 +1,13 @@
+[[case]]
+id = "linear-generator-erasure"
+intent = "A generator that can hold a linear value cannot be passed as a plain `Generator` type, whose drop would release the value."
+source = "cases/linear-generator-erasure.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_LINEAR_ERASURE"
+line = 27
+column = 5

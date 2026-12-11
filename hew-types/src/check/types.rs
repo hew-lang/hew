@@ -4266,6 +4266,12 @@ pub struct Checker {
     pub(super) closure_capture_facts: HashMap<SpanKey, Vec<ClosureCaptureFact>>,
     pub(super) generator_capture_facts:
         HashMap<super::effects::EffectBody, Vec<ClosureCaptureFact>>,
+    /// The types of the values each generator body evaluates or binds. A
+    /// suspended frame holds only such values, so the generator's class
+    /// joins over them.
+    pub(super) generator_frame_types: HashMap<super::effects::EffectBody, Vec<Ty>>,
+    /// What the generator body being checked can hold at its suspensions.
+    pub(super) generator_frame: Option<super::generator_send::GeneratorFrameScan>,
     pub(super) select_sources: HashMap<SpanKey, Vec<CheckedSelectSource>>,
     pub(super) race_operands: HashMap<SpanKey, Vec<RaceOperandKind>>,
     pub(super) task_lifetimes: super::task_lifetimes::TaskLifetimes,
@@ -5079,6 +5085,8 @@ impl Checker {
             dyn_trait_method_calls: HashMap::new(),
             closure_capture_facts: HashMap::new(),
             generator_capture_facts: HashMap::new(),
+            generator_frame_types: HashMap::new(),
+            generator_frame: None,
             select_sources: HashMap::new(),
             race_operands: HashMap::new(),
             task_lifetimes: super::task_lifetimes::TaskLifetimes::default(),

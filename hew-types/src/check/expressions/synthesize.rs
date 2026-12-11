@@ -39,8 +39,10 @@ impl Checker {
             return Ty::Error;
         }
         let shorthand_mark = self.enter_field_shorthands(expr);
+        let operand = self.enter_generator_operand(expr);
         let result =
             hew_parser::stack::ensure_sufficient_stack(|| self.synthesize_inner(expr, span));
+        self.exit_generator_operand(operand);
         self.field_shorthand_values.truncate(shorthand_mark);
         self.publish_checked_expression(expr, span, result)
     }
@@ -1376,6 +1378,13 @@ impl Checker {
                 "`yield` outside of generator function".to_string(),
             );
         }
+        let seen = self.generator_values_seen();
+        self.synthesize_yield_operand(value, span);
+        self.note_generator_suspension(seen);
+        Ty::Unit
+    }
+
+    fn synthesize_yield_operand(&mut self, value: Option<&Spanned<Expr>>, span: &Span) {
         if let Some(val_expr) = value {
             if let Some(return_ty) = &self.current_return_type {
                 let resolved = self.subst.resolve(return_ty);
@@ -1402,7 +1411,6 @@ impl Checker {
                 self.synthesize(&val_expr.0, &val_expr.1);
             }
         }
-        Ty::Unit
     }
 
     pub(in crate::check) fn read_lexical_binding(
@@ -2221,6 +2229,7 @@ impl Checker {
         self.expr_type_source_modules
             .insert(key.clone(), self.current_module.clone());
         self.record_expression_owner(&key);
+        self.note_generator_value(ty);
         self.expr_types.insert(key, ty.clone());
         if matches!(
             ty,

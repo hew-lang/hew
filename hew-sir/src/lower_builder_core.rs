@@ -1040,6 +1040,31 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         }
         self.service.require_type_facts(target)?;
         let generator = crate::generator_parts(&source).is_some();
+        let linear = |ty: &ResolvedTy| {
+            self.service
+                .checked_facts
+                .rows()
+                .get(&hew_types::TypeInstanceKey(ty.clone()))
+                .is_some_and(|row| row.class == hew_types::ValueClass::Linear)
+        };
+        // A view without the producer or capture evidence would release the
+        // linear value the source holds without a consuming call.
+        if linear(&source) && !linear(target) {
+            return Err(SirLoweringError::Ownership {
+                kind: SirOwnershipError::LinearErasure,
+                message: format!(
+                    "{} cannot become `{}`, whose drop would release it without a consuming call",
+                    if generator {
+                        "a generator that can hold a linear value"
+                    } else {
+                        "a closure that captures a linear value"
+                    },
+                    target.user_facing()
+                ),
+                span: None,
+                detail: None,
+            });
+        }
         let verify = if generator {
             crate::verify_generator_coercion
         } else {

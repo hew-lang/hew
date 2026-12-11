@@ -3410,8 +3410,17 @@ Semantics:
    end, and `break`, `return` or `?` out of the loop is refused while it may
    still hold elements. A user-written iterator's `None` proves nothing about
    what it still holds, so a `for` loop over a linear one is refused; drive
-   it with `next` and consume it after the loop. A task with a linear result is linear as well:
-   awaiting it or passing it to `abandon` consumes it. A `match` that takes
+   it with `next` and consume it after the loop. A generator whose frame can
+   hold a linear value is linear as well: a parameter or capture, a local
+   still live at a `yield`, the cursor of a loop around a `yield`, or an
+   operand evaluated before a `yield` nested inside a larger expression. A
+   `for` loop that runs it to its end consumes it, and `abandon` consumes it
+   explicitly; dropping it unfinished is `E_MUST_CONSUME`, and destroying it
+   on a fault or cancellation abandons what its frame holds. Neither it nor a
+   closure that captures a linear value becomes a plain `Generator<Y, R>` or
+   function type, which would release it (`E_OWN_LINEAR_ERASURE`). A task
+   with a linear result is linear as well: awaiting it or passing it to
+   `abandon` consumes it. A `match` that takes
    a linear payload in one arm consumes the scrutinee in every arm whose
    variant holds no linear payload, such as `None`, since nothing is left
    to consume.

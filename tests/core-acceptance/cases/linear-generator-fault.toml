@@ -1,0 +1,11 @@
+[[case]]
+id = "linear-generator-fault"
+intent = "A trap while an unfinished generator holds a linear parameter destroys the generator and runs the value's abandonment action once."
+source = "cases/linear-generator-fault.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "next 1\nrollback 1\n"
+exit = 1

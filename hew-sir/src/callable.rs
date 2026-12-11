@@ -270,6 +270,20 @@ pub fn verify_generator_coercion(
             return Err("generator coercion changes its possible producers".into());
         }
     }
+    let class = |ty: &ResolvedTy| {
+        facts
+            .get(&TypeInstanceKey(ty.clone()))
+            .map(|row| row.class)
+            .ok_or_else(|| {
+                format!(
+                    "generator coercion has no concrete facts for `{}`",
+                    ty.user_facing()
+                )
+            })
+    };
+    if class(source)? == ValueClass::Linear && class(target)? != ValueClass::Linear {
+        return Err("generator coercion erases a linear ownership obligation".to_string());
+    }
     let (source_yield, source_return) =
         generator_parts(source).ok_or("generator coercion requires a source generator")?;
     let (target_yield, target_return) =

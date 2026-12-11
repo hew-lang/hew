@@ -1,0 +1,51 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+gen fn pass<T>(consume item: T) -> i64 {
+    yield 1;
+    abandon(item);
+}
+
+gen fn hold_block() -> i64 {
+    let t = Txn { id: 2 };
+    yield 1;
+    t.commit();
+}
+
+fn generic_dropped() {
+    for x in pass(Txn { id: 1 }) {
+        println(f"{x}");
+        break;
+    }
+}
+
+fn local_dropped() {
+    let _g = hold_block();
+}
+
+fn block_dropped() {
+    let captured = Txn { id: 3 };
+    let _g = gen {
+        yield 1;
+        captured.commit();
+    };
+}
+
+fn main() {
+    generic_dropped();
+    local_dropped();
+    block_dropped();
+}

@@ -1,0 +1,28 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+gen fn hold(consume t: Txn) -> i64 {
+    yield 1;
+    t.commit();
+}
+
+fn drop_it(consume g: Generator<i64, ()>) {
+    println("dropping");
+}
+
+fn main() {
+    drop_it(hold(Txn { id: 1 }));
+}

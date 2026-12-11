@@ -78,7 +78,7 @@ impl SirOwnershipError {
                 "Assigning or clearing collection elements of a linear type, which would release them implicitly."
             }
             Self::LinearErasure => {
-                "Erasing a linear value into a trait object, whose drop would release it implicitly."
+                "Erasing a linear value into a trait object or a plain generator or function type."
             }
             Self::MutateBorrowed => {
                 "Mutating a borrowed parameter or place whose owner did not grant mutable access."

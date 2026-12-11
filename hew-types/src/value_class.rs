@@ -127,6 +127,12 @@ pub trait ClassDeclarations {
         parameter
     }
 
+    /// The types of the values a generator body evaluates or binds, over its
+    /// own generic parameters. A suspended frame holds only such values.
+    fn generator_frame(&self, _body: &crate::ty::EffectBody) -> Option<Cow<'_, [ResolvedTy]>> {
+        None
+    }
+
     /// Instantiate declaration members using the checked associated-type schema.
     ///
     /// # Errors
@@ -792,7 +798,36 @@ fn classify_uncached(
         | ResolvedTy::Unit
         | ResolvedTy::Never => bits,
         ResolvedTy::String | ResolvedTy::Bytes => cow_retain,
-        ResolvedTy::Generator { .. } | ResolvedTy::CancellationToken => affine_none,
+        // A generator whose frame can hold a linear value releases it when it
+        // is dropped unfinished, so it is linear itself: run to its end or
+        // abandoned explicitly.
+        ResolvedTy::Generator { producers, .. } => {
+            let mut frame_linear = false;
+            for producer in producers {
+                let Some(frame) = decls.declarations.generator_frame(&producer.body) else {
+                    continue;
+                };
+                let (parameters, arguments): (Vec<_>, Vec<_>) =
+                    producer.arguments.iter().cloned().unzip();
+                for member in frame.iter() {
+                    let member = substitute(member, &parameters, &arguments);
+                    // A generic body's own template leaves a parameter
+                    // abstract; each instantiation is classified with it
+                    // substituted.
+                    match classify(&member, decls, walk) {
+                        Ok((ValueClass::Linear, ..)) => frame_linear = true,
+                        Ok(_) | Err(ClassError::TypeParam { .. }) => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+            if frame_linear {
+                linear_none
+            } else {
+                affine_none
+            }
+        }
+        ResolvedTy::CancellationToken => affine_none,
         // Dropping a task releases its result, so a task with a linear result
         // is awaited or abandoned explicitly.
         ResolvedTy::Task(result) => {

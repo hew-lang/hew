@@ -482,7 +482,17 @@ pub enum SessionError {
 }
 
 impl SessionError {
-    fn from_semantic_diagnostics(diagnostics: Vec<hew_sir::SirDiagnostic>) -> Self {
+    fn from_semantic_diagnostics(mut diagnostics: Vec<hew_sir::SirDiagnostic>) -> Self {
+        // One source binding can reach several lowered bodies, such as the
+        // handler and stream body of a `receive gen fn`; it is reported once.
+        let mut reported = Vec::new();
+        diagnostics.retain(|diagnostic| {
+            let fresh = !reported.contains(&diagnostic.kind);
+            if fresh {
+                reported.push(diagnostic.kind.clone());
+            }
+            fresh
+        });
         if diagnostics.iter().all(|diagnostic| {
             matches!(
                 diagnostic.kind,

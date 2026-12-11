@@ -1,0 +1,34 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+actor Source {
+    receive gen fn items(consume t: Txn) -> i64 {
+        yield 1;
+        yield 2;
+        t.commit();
+    }
+}
+
+fn main() {
+    let s = spawn Source;
+    for x in s.items(Txn { id: 1 }) {
+        println(f"{x}");
+        break;
+    }
+    stop(s);
+    stopped(s);
+    println("end");
+}

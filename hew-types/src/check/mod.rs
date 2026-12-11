@@ -238,6 +238,16 @@ impl crate::value_class::ClassDeclarations for CheckerClassDeclarations<'_> {
         self.checker.defs.builtin_declaration(builtin)
     }
 
+    fn generator_frame(
+        &self,
+        body: &crate::ty::EffectBody,
+    ) -> Option<std::borrow::Cow<'_, [ResolvedTy]>> {
+        self.checker
+            .generator_frame_types
+            .get(body)
+            .map(|frame| std::borrow::Cow::Owned(self.checker.resolved_generator_frame(frame)))
+    }
+
     fn declared_type(
         &self,
         id: crate::NominalId,
@@ -824,6 +834,12 @@ impl Checker {
                     .collect(),
             )
             .with_serial_layouts(self.serial_layouts.clone())
+            .with_generator_frames(
+                self.generator_frame_types
+                    .iter()
+                    .map(|(body, frame)| (body.clone(), self.resolved_generator_frame(frame)))
+                    .collect(),
+            )
             .with_impl_method_binders(self.impl_method_binders.clone())
             .with_trait_selection(self.trait_selection.clone())
             .with_display_method(
@@ -831,6 +847,18 @@ impl Checker {
                     .and_then(|display| self.trait_method_ids_of(display, "fmt"))
                     .map(|(_, method)| method),
             )
+    }
+
+    /// A generator frame's value types at the checker boundary. A type that
+    /// cannot cross it holds no declared value the class could depend on.
+    fn resolved_generator_frame(&self, frame: &[Ty]) -> Vec<ResolvedTy> {
+        frame
+            .iter()
+            .filter_map(|ty| {
+                let ty = self.normalize_for_use(ty).materialize_literal_defaults();
+                ResolvedTy::from_ty(&ty).ok()
+            })
+            .collect()
     }
 
     /// The §1.1 declaration lookup backed by this checker's tables.
@@ -3283,6 +3311,8 @@ impl Checker {
             dyn_trait_method_calls: self.dyn_trait_method_calls.clone(),
             closure_capture_facts: self.closure_capture_facts.clone(),
             generator_capture_facts: self.generator_capture_facts.clone(),
+            generator_frame_types: self.generator_frame_types.clone(),
+            generator_frame: self.generator_frame.clone(),
             select_sources: self.select_sources.clone(),
             race_operands: self.race_operands.clone(),
             task_lifetimes: self.task_lifetimes.clone(),

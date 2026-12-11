@@ -752,12 +752,13 @@ impl LowerCtx<'_> {
             span: iterable.1.clone(),
         };
 
-        // A stream, or a `Vec` cursor, that reports its end holds nothing
-        // more, so the loop settles it there; one left by `break` may still
-        // hold linear elements and must be consumed by its owner's code. A
-        // user iterator's `None` proves nothing about what it still holds.
+        // A stream, a finished generator or a `Vec` cursor that reports its
+        // end holds nothing more, so the loop settles it there; one left by
+        // `break` may still hold linear values and must be consumed by its
+        // owner's code. A user iterator's `None` proves nothing about what it
+        // still holds.
         let settles_at_end = match &plan.kind {
-            Kind::Stream => true,
+            Kind::Stream | Kind::Generator => true,
             Kind::Iterator(_) => iter_ty.is_builtin(hew_types::BuiltinType::VecIter),
             _ => false,
         };

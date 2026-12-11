@@ -2,8 +2,8 @@
 // into: any sibling's under `one_for_all`, an earlier sibling's under
 // `rest_for_one`, through a backoff delay and through a nested owner. A later
 // sibling's crash under `rest_for_one`, or a temporary sibling's, leaves the
-// role's incarnation running. The temporary sibling's crash is never
-// recovered, so the program exits 1.
+// role's incarnation running. The temporary sibling stays down as declared,
+// so the program exits 0.
 import std.restart;
 
 actor Store {

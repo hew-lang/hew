@@ -40,6 +40,10 @@ pub(crate) enum FaultRuling {
     /// Ownership moved to an armed restart timer. PROVISIONAL — the restart's
     /// effect when the timer fires settles the record.
     ArmedForRestart,
+    /// The supervisor's declared policy leaves the child down: a `temporary`
+    /// child, or an `#[on(crash)]` hook that answered `GiveUp`. The crash was
+    /// ruled on as the program asked, so it does not fail the run.
+    Accepted,
     /// No recovery authority remains, or a transfer to one failed.
     Unrecovered,
 }
@@ -47,7 +51,7 @@ pub(crate) enum FaultRuling {
 impl FaultRuling {
     /// Whether this ruling settles the record here, or hands it on.
     const fn settles(self) -> bool {
-        matches!(self, Self::Handled | Self::Unrecovered)
+        matches!(self, Self::Handled | Self::Accepted | Self::Unrecovered)
     }
 }
 

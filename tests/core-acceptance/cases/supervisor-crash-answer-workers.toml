@@ -10,4 +10,4 @@ HEW_WORKERS = "4"
 
 [case.expected]
 stdout = "after the crash: Dead\nafter the crash: Dead\nafter the crash: Dead\nafter the crash: Dead\nafter the crash: Dead\nafter the crash: Dead\n"
-exit = 1
+exit = 0

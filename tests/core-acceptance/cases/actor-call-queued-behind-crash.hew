@@ -82,10 +82,11 @@ fn main() {
     queued("transient", tree.trans);
     queued("temporary", tree.temp);
     rejecting(tree.perm);
-    let brittle = spawn Brittle;
-    queued("budget spent", brittle.only);
     let direct = spawn Worker;
     queued("own handle", direct);
     stop(tree);
     stopped(tree);
+    // Last: a top-level tree that spends its budget asks the program to stop.
+    let brittle = spawn Brittle;
+    queued("budget spent", brittle.only);
 }

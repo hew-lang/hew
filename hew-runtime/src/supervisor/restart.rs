@@ -777,11 +777,11 @@ unsafe fn arm_backoff_restart(
 ///
 /// Returns [`FaultRuling::Handled`] only when this supervisor owns
 /// the outcome — it restarted the child, scheduled a restart, or escalated to a
-/// parent that now owns the decision. Every other exit is `Unrecovered`,
-/// including the ones that look like ordinary policy: a `temporary` child, a
-/// tripped circuit breaker, a hook answering `Kill`, and `Escalate` at a root
-/// with no parent are all "the supervisor declined to recover this crash", and
-/// declining is not recovering.
+/// parent that now owns the decision. A policy the program declared, a
+/// `temporary` child or a hook answering `GiveUp`, is [`FaultRuling::Accepted`]:
+/// the child stays down as asked. A tripped circuit breaker is a recovery that
+/// failed and is `Unrecovered`. `Escalate` at a root with no parent fails the
+/// whole tree: the root stops and requests the program's shutdown.
 ///
 /// A non-crash exit (a graceful stop) is not a fault at all; the caller does not
 /// settle anything for it, so this function's return value is ignored there.
@@ -822,20 +822,20 @@ unsafe fn decide_child_failure(
     };
 
     match native_action {
-        // The hook chose termination over recovery. Deliberate, but not a
-        // recovery: nothing restarts this child, so the slot is spent.
+        // The hook chose to leave the child down. Nothing restarts it, so the
+        // slot is spent, and the crash was ruled on as the program asked.
         Some(CRASH_ACTION_GIVE_UP) => {
             mark_child_spec_spent(sup, spec_identity);
-            return FaultRuling::Unrecovered;
+            return FaultRuling::Accepted;
         }
         Some(CRASH_ACTION_ESCALATE) => {
             // SAFETY: the caller keeps `sup` live; only non-roster parent state
             // is inspected after the roster guard has been released.
             if unsafe { (*sup).parent.is_null() } {
-                // Escalating past the root has nowhere to go: the fault reached
-                // the top of the supervision tree with no authority left.
+                // Escalating past the root reaches the program: the tree
+                // failed, so the root stops as a spent budget would stop it.
                 mark_child_spec_spent(sup, spec_identity);
-                return FaultRuling::Unrecovered;
+                return stop_and_maybe_escalate(sup, record);
             }
             // SAFETY: no roster reference crosses escalation. The record is
             // TRANSFERRED only if a live parent accepts it; a refused send left
@@ -872,20 +872,23 @@ unsafe fn decide_child_failure(
             let window_ns = u64::from(unsafe { (*sup).window_secs }) * 1_000_000_000;
             spec.backoff.advance(monotonic_time_ns(), window_ns);
         }
-        if gone
-            || !restart_policy_restarts(spec.restart_policy, end_reason)
-            || !circuit_breaker_should_restart(spec, sup_actor_id)
-        {
+        let declared = !gone && !restart_policy_restarts(spec.restart_policy, end_reason);
+        if gone || declared || !circuit_breaker_should_restart(spec, sup_actor_id) {
             // Policy declines the restart: the role's book ruled it gone (a
             // requested end its restart kind does not bring back, or the
             // owner's end), a `temporary` child, or a circuit breaker that has
-            // tripped. When the child STOPPED gracefully this
-            // is not a fault and the caller settles nothing; when it CRASHED,
-            // the policy chose to leave the crash unrecovered. Either way the
-            // slot never refills, so spend it once the guard is released.
+            // tripped. When the child STOPPED gracefully this is not a fault
+            // and the caller settles nothing. A `temporary` child's crash was
+            // ruled as the program declared; any other crash here is left
+            // unrecovered. Either way the slot never refills, so spend it once
+            // the guard is released.
             drop(guard);
             mark_child_spec_spent(sup, spec_identity);
-            return FaultRuling::Unrecovered;
+            return if declared {
+                FaultRuling::Accepted
+            } else {
+                FaultRuling::Unrecovered
+            };
         }
         if restart_delay_allows_restart(spec) {
             None

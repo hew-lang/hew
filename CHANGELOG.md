@@ -30,6 +30,11 @@
   cut and reported, idle ones run their stop hooks, and the run exits 1.
   Before, it kept running until every actor finished. `HEW_SHUTDOWN_WITHIN`
   gives that work time to finish.
+- A top-level supervisor that fails (budget spent, or `Escalate` past it)
+  stops its tree and requests shutdown; the run exits 1. Before, the process
+  kept running with a dead tree.
+- A crash of a `temporary` child, or one an `#[on(crash)]` hook answers with
+  `GiveUp`, no longer makes the run exit 1: the supervisor ruled as declared.
 
 ### Security
 

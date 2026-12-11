@@ -2257,6 +2257,12 @@ runs and then the program stops at once: work still running is cut and
 reported, idle actors run their stop hooks, and the run exits 1. Set
 `HEW_SHUTDOWN_WITHIN` to give that work time to finish first.
 
+A top-level supervisor that fails, because its restart budget is spent or a
+crash was escalated past it, also asks the program to stop. `main` keeps
+running, so it can wait with `stopped(tree)` and return, but listeners close
+and shutdown observers wake, and the run exits 1. Nest a part under a parent
+supervisor when its failure should stay local.
+
 `shutdown` asks a program that still has work to stop. `shutdown()` finishes
 what was accepted and exits. `shutdown(within: 25s)` gives that work 25 seconds
 and then cancels it, `main` included: the run exits 1 and writes a report of
@@ -2416,7 +2422,8 @@ fn main() {
 
 `#[on(crash)]` runs for a supervised child after a crash. Return
 `CrashAction.Restart` to request a replacement, or `CrashAction.GiveUp` to
-leave the role stopped. `restarted(role)` waits until that role is live again
+leave the role stopped. A child the hook gives up on, like a `temporary` child
+that crashes, stays down without failing the run: the program asked for it. `restarted(role)` waits until that role is live again
 or permanently gone. The retained role handle resolves the current incarnation
 after a restart, and the replacement starts from the child declaration and
 configuration.

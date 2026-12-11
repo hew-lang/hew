@@ -2782,6 +2782,9 @@ fn stop_and_maybe_escalate(sup: *mut HewSupervisor, record: FaultRecord) -> Faul
         let (token_owned, token) = unsafe { ((*sup).token_owned, (*sup).local_pid_id) };
         if token_owned {
             let _ = stop_local_supervisor(token);
+            // A failed top-level tree is a failed program (HEW-SPEC-2026
+            // §5.9.2): it asks to stop, as a failed `main` does.
+            crate::program_end::request_for_failed_tree();
         }
         return FaultRuling::Unrecovered;
     }

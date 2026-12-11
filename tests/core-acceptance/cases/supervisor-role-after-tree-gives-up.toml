@@ -9,5 +9,5 @@ workers = [1, 2, 8]
 deterministic = "schedule=fifo"
 
 [case.expected]
-stdout = "flat store after restarted: Dead\nnested store after restarted: Dead\n"
+stdout = "flat store after restarted: Dead\n"
 exit = 1

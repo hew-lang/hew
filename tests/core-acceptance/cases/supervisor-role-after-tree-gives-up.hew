@@ -1,8 +1,10 @@
 // `restarted` on a role whose supervisor, or one above it, has given up returns
 // at once: a sibling crashed under one_for_all with the restart budget spent,
 // so the tree gives up and the role is gone for good. A call from outside the
-// stopping tree is then refused, whether or not the store has stopped yet.
-// Neither crash is recovered, so the program exits 1.
+// stopping tree is then refused, whether or not the store has stopped yet,
+// and the failed tree asks the program to stop. The crash is not recovered,
+// so the program exits 1. The nested-tree case is
+// supervisor-role-after-nested-tree-gives-up.
 actor Store {
     var value: i64 = 0;
 
@@ -19,18 +21,6 @@ actor Fragile {
     receive fn fail() {
         panic("a sibling failed");
     }
-}
-
-supervisor Holder {
-    child store: Store;
-}
-
-supervisor OuterSpent {
-    strategy: one_for_all;
-    intensity: 0 within 60s;
-
-    child fragile: Fragile;
-    child inner: Holder;
 }
 
 supervisor FlatSpent {
@@ -56,9 +46,4 @@ fn main() {
     let _ = flat.fragile.fail();
     restarted(flat.store);
     println(f"flat store after restarted: {answer(flat.store.get())}");
-    let outer = spawn OuterSpent;
-    let _ = outer.inner.store.set(7);
-    let _ = outer.fragile.fail();
-    restarted(outer.inner.store);
-    println(f"nested store after restarted: {answer(outer.inner.store.get())}");
 }

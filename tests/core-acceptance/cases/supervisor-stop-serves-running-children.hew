@@ -63,12 +63,14 @@ fn main() {
     let _ = outer.service.front.ping();
     stop(outer);
     stopped(outer);
+    // Spawned before the failing tree: a failed top-level tree asks the
+    // program to stop, and admission closes.
+    let last = spawn Service;
+    let _ = last.front.ping();
     println("-- a supervisor that gives up");
     let fragile = spawn Fragile;
     let _ = fragile.front.ping();
     let _ = fragile.trigger.fail();
     stopped(fragile);
     println("-- the program ends");
-    let last = spawn Service;
-    let _ = last.front.ping();
 }

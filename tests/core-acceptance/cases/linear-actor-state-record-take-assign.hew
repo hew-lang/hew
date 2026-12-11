@@ -1,0 +1,65 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+type Pair { a: Option<Txn>; n: i64; }
+
+actor Holder {
+    var p: Pair;
+    var q: (Option<Txn>, i64);
+
+    receive fn field(consume x: Txn) {
+        let Pair { a, n } = p;
+        if let .Some(old) = a {
+            old.commit();
+        }
+        p = Pair { a: .Some(x), n: n + 1 };
+    }
+
+    receive fn tuple(consume x: Txn) {
+        let (b, m) = q;
+        if let .Some(old) = b {
+            old.commit();
+        }
+        q = (.Some(x), m + 1);
+    }
+
+    receive fn finish() {
+        let Pair { a, n } = p;
+        if let .Some(old) = a {
+            old.commit();
+        }
+        p = Pair { a: .None, n: n };
+        let (b, m) = q;
+        if let .Some(old) = b {
+            old.commit();
+        }
+        q = (.None, m);
+        println(f"{n} {m}");
+        println("finished");
+    }
+}
+
+fn main() {
+    let h = spawn Holder { p: Pair { a: .None, n: 0 }, q: (.None, 0) };
+    let _ = h.field(Txn { id: 1 });
+    let _ = h.field(Txn { id: 2 });
+    let _ = h.tuple(Txn { id: 3 });
+    let _ = h.tuple(Txn { id: 4 });
+    let _ = h.finish();
+    stop(h);
+    stopped(h);
+    println("end");
+}

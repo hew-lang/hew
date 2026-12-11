@@ -385,6 +385,16 @@ impl PlaceLifetimes {
         &self.generator_residency
     }
 
+    /// Whether `leaf` may still hold its value on some path into the
+    /// release at `operation`.
+    #[must_use]
+    pub fn may_hold(&self, operation: crate::OpId, leaf: crate::PlaceId) -> bool {
+        self.contents
+            .get(&operation)
+            .and_then(|leaves| leaves.get(&leaf))
+            .is_some_and(|contents| contents & LIVE != 0)
+    }
+
     /// The checked disposition of a reachable end-lifetime or destroy operation.
     #[must_use]
     pub fn cleanup(&self, operation: crate::OpId) -> Option<CleanupMode> {
@@ -3019,7 +3029,9 @@ impl<'a> Flow<'a> {
         // A deferred actor seat's first store, and the re-initialization of a
         // taken seat or capture, need a dead seat (D447). Assigning an actor
         // state seat releases whatever it holds, so a seat taken on some
-        // paths only may be assigned; every other access needs a live one.
+        // paths only may be assigned; a linear seat must be taken on every
+        // path, which `element_release` refuses at the source. Every other
+        // access needs a live one.
         let initializing = matches!(kind, SemOpKind::StoreInit { .. });
         let assigns_seat =
             matches!(kind, SemOpKind::StoreAssign { .. }) && self.state_places.contains_key(&place);

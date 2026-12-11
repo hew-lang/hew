@@ -3420,10 +3420,14 @@ Semantics:
    closure that captures a linear value becomes a plain `Generator<Y, R>` or
    function type, which would release it (`E_OWN_LINEAR_ERASURE`). A task
    with a linear result is linear as well: awaiting it or passing it to
-   `abandon` consumes it. A `match` that takes
+   `abandon` consumes it. Assigning an actor state field releases what it
+   holds, so a field whose type is linear may be assigned only where it was
+   taken on every path, by a `match` or `if let` that moves its payload out
+   or by moving the field itself; otherwise the assignment is
+   `E_MUST_CONSUME`. A `match` that takes
    a linear payload in one arm consumes the scrutinee in every arm whose
-   variant holds no linear payload, such as `None`, since nothing is left
-   to consume.
+   variant holds no linear payload, such as `None` or the implicit `else` of
+   an `if let`, since nothing is left to consume.
 7. **`abandon(value)` releases now.** The prelude function
    `abandon<T>(consume value: T)` consumes any owned value and releases it
    immediately: linear values inside it run their action and resources close.

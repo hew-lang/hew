@@ -381,6 +381,12 @@ fn has_lifetime_refusal_candidates(module: &SemModule) -> bool {
         .any(|release| matches!(release, crate::ResourceRelease::OpaqueClose { .. }))
         || module.functions.iter().any(crate::defer::has_actions)
         || module.functions.iter().any(|function| {
+            function
+                .places
+                .iter()
+                .any(|place| matches!(place.origin, crate::PlaceOrigin::ActorState { .. }))
+        })
+        || module.functions.iter().any(|function| {
             function.blocks.iter().any(|block| {
                 matches!(
                     &block.terminator,
@@ -400,6 +406,9 @@ fn lifetime_refusals(
         .into_iter()
         .chain(crate::defer::source_refusals(module, debug, checked))
         .chain(crate::element_release::refusals(module, debug))
+        .chain(crate::element_release::seat_overwrite_refusals(
+            module, debug, checked,
+        ))
 }
 
 /// Lower the program's own non-generic bodies that `ordinary` did not reach,

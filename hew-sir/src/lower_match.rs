@@ -959,7 +959,10 @@ impl Builder<'_, '_> {
             return false;
         };
         plan.place.is_some()
-            && matches!(arm.predicate, HirMatchArmPredicate::EnumVariant { .. })
+            && matches!(
+                arm.predicate,
+                HirMatchArmPredicate::EnumVariant { .. } | HirMatchArmPredicate::Wildcard
+            )
             && linear(&plan.scrutinee_ty)
             && variant
                 .and_then(|variant| usize::try_from(variant).ok())

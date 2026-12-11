@@ -8,7 +8,7 @@
 //! operation on a linear element type is refused where it is called, after
 //! specialization, with the way to take the elements out instead.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use hew_types::runtime_call::{ArrayValueOp, MapValueOp, SetValueOp, VecValueOp};
 use hew_types::{BuiltinType, ResolvedTy, RuntimeCallFamily, TypeHead, ValueClass};
@@ -180,6 +180,79 @@ pub(crate) fn refusals(
                     span: Some(span),
                     step: None,
                     help: vec![help.help().to_string()],
+                    generator: None,
+                    source: function.source_origin.clone(),
+                },
+            ));
+        }
+    }
+    refusals
+}
+
+/// Refuse each assignment over a linear actor state field that may still
+/// hold its value. Assigning releases what the seat holds, which a linear
+/// value may only be on a fault or cancellation edge, so the seat must have
+/// been taken on every path into the assignment. An assignment to part of a
+/// seat moves the seat out and back, and the verifier refuses the linear
+/// part it would drop.
+pub(crate) fn seat_overwrite_refusals(
+    module: &SemModule,
+    debug: &crate::SemDebugFacts,
+    checked: &BTreeMap<CallableId, crate::CheckedFunction>,
+) -> Vec<(CallableId, SirSourceRefusal)> {
+    let linear = |ty: &ResolvedTy| {
+        module
+            .type_facts
+            .get(&hew_types::TypeInstanceKey(ty.clone()))
+            .is_some_and(|facts| facts.class == ValueClass::Linear)
+    };
+    let mut refusals = Vec::new();
+    for function in &module.functions {
+        let Some(analysis) = checked.get(&function.callable) else {
+            continue;
+        };
+        let seats: BTreeSet<_> = function
+            .places
+            .iter()
+            .filter(|place| {
+                matches!(place.origin, crate::PlaceOrigin::ActorState { .. }) && linear(&place.ty)
+            })
+            .map(|place| place.id)
+            .collect();
+        if seats.is_empty() {
+            continue;
+        }
+        for op in function.blocks.iter().flat_map(|block| &block.ops) {
+            let crate::SemOpKind::StoreAssign { place, .. } = &op.kind else {
+                continue;
+            };
+            if !seats.contains(place) || !analysis.place_lifetimes().may_hold(op.id, *place) {
+                continue;
+            }
+            let site = match &op.provenance {
+                crate::Provenance::Site(site) => Some(*site),
+                crate::Provenance::Derived(sites) => sites.first().copied(),
+                crate::Provenance::Synthesized => None,
+            };
+            let span = site
+                .and_then(|site| debug.coverage_sites.get(&site))
+                .map_or_else(|| function.span.clone(), |source| source.span.clone());
+            let name = function.binding_rooting(*place).map_or_else(
+                || "this state field".to_string(),
+                |b| format!("`{}`", b.name),
+            );
+            refusals.push((
+                function.callable,
+                SirSourceRefusal {
+                    kind: crate::SirOwnershipError::LinearSeatOverwrite,
+                    message: format!(
+                        "assigning {name} would release the linear value it may still hold"
+                    ),
+                    span: Some(span),
+                    step: None,
+                    help: vec![
+                        "take the value out on every path first, for example with `if let` or `match`, and consume it".to_string(),
+                    ],
                     generator: None,
                     source: function.source_origin.clone(),
                 },

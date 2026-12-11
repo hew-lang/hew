@@ -95,7 +95,10 @@ Old spellings and layouts quoted below are history, not current guidance.
   A task forked with a linear result is linear too: `await` it or `abandon`
   it. So is a generator whose frame can hold a linear value, such as a
   `consume` parameter used after a `yield`: run it to its end with `for`, or
-  `abandon` it. It cannot be passed as a plain `Generator<Y, R>`.
+  `abandon` it. It cannot be passed as a plain `Generator<Y, R>`. Assigning
+  a linear actor state field that may still hold its value is refused with
+  `E_MUST_CONSUME`; take the value out first, for example with
+  `if let .Some(old) = t { old.commit(); }`.
 - **TOML refuses a `Vec`, `HashSet` or `Option` root.** `toml.encode` and
   `toml.decode` already refused a number, string or positional record as the
   document root at compile time (`E_FORMAT_CANNOT_REPRESENT`), because a TOML

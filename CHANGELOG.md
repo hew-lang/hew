@@ -18,7 +18,8 @@
   (`E_ABANDON_MOVES_SELF`); assigning, inserting or clearing linear elements
   of a `Vec`, array or `HashMap` is refused (`E_OWN_ELEMENT_RELEASE`); a
   linear type cannot be a map key or set element; a linear value cannot
-  become a `dyn Trait` (`E_OWN_LINEAR_ERASURE`); and streams, tasks and
+  become a `dyn Trait` (`E_OWN_LINEAR_ERASURE`); a linear actor state
+  field is assigned only after it is taken on every path; and streams, tasks and
   generators holding linear values are linear themselves.
 - `abandon(self)` inside an ordinary consuming method runs the abandonment
   action, and trait-impl consuming methods protect their receiver on a fault

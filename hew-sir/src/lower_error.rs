@@ -10,6 +10,7 @@ pub enum SirOwnershipError {
     InvalidGeneratorSend,
     LinearElementRelease,
     LinearErasure,
+    LinearSeatOverwrite,
     MutateBorrowed,
     PartialConsume,
     ReceiverHole,
@@ -28,6 +29,7 @@ impl SirOwnershipError {
         Self::InvalidGeneratorSend,
         Self::LinearElementRelease,
         Self::LinearErasure,
+        Self::LinearSeatOverwrite,
         Self::MutateBorrowed,
         Self::PartialConsume,
         Self::ReceiverHole,
@@ -46,6 +48,7 @@ impl SirOwnershipError {
             Self::InvalidGeneratorSend => "InvalidSend",
             Self::LinearElementRelease => "E_OWN_ELEMENT_RELEASE",
             Self::LinearErasure => "E_OWN_LINEAR_ERASURE",
+            Self::LinearSeatOverwrite => "E_MUST_CONSUME",
             Self::MutateBorrowed => "E_OWN_MUTATE_BORROWED",
             Self::PartialConsume => "E_OWN_PARTIAL_CONSUME",
             Self::ReceiverHole => "E_OWN_RECEIVER_HOLE",
@@ -79,6 +82,9 @@ impl SirOwnershipError {
             }
             Self::LinearErasure => {
                 "Erasing a linear value into a trait object or a plain generator or function type."
+            }
+            Self::LinearSeatOverwrite => {
+                "Assigning a linear actor state field that may still hold its value."
             }
             Self::MutateBorrowed => {
                 "Mutating a borrowed parameter or place whose owner did not grant mutable access."

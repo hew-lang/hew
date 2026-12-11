@@ -1,0 +1,40 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+type Pair { a: Option<Txn>; n: i64; }
+
+actor Holder {
+    var p: Pair;
+    var q: (Option<Txn>, i64);
+
+    receive fn field(consume x: Txn) {
+        p.a = .Some(x);
+    }
+
+    receive fn tuple(consume x: Txn) {
+        q.0 = .Some(x);
+    }
+
+    receive fn scalar() {
+        p.n = 2;
+    }
+}
+
+fn main() {
+    let h = spawn Holder { p: Pair { a: .None, n: 0 }, q: (.None, 0) };
+    stop(h);
+    stopped(h);
+}

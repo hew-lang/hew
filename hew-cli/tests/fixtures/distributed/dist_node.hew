@@ -1330,6 +1330,9 @@ extern "C" {
     // (the same seam the SWIM-DEAD verdict reaches). Returns the count failed (0
     // when none are pending yet). Not user-callable.
     fn hew_dist_partition_pending_remote_asks() -> i64;
+    // Close the live connection to one peer while both processes keep running,
+    // as a network fault would. Returns 0 when a connection was closed.
+    fn hew_dist_drop_peer_connection(node_id: u16) -> i64;
     // Shutdown-phase probe: 1 once main-exit teardown has begun, else 0. Lets
     // the PartitionInjector's bounded poll stand down instead of holding the
     // shutdown drain open as outstanding work.
@@ -2618,6 +2621,123 @@ fn wait_for_down(probe: MonitorProbe) -> i64 {
     100
 }
 
+// A dropped connection is only a suspicion: the monitor waits instead of
+// reporting MonitorLost, moves to the new connection when the client reconnects
+// at the same server session, and then reports the target's own clean exit.
+fn scenario_remote_monitor_survives_reconnect(kv: KeyValue, port: string) -> i64 {
+    let scenario = "remote_monitor_survives_reconnect";
+    let probe = spawn MonitorProbe { active_monitor: .Err(LinkError.NoContext), expected_monitor_id: 0, down_count: 0, down_reason: 100 };
+    match probe.arm(kv, 2) {
+        Result.Ok(0) => {}
+        _ => {
+            println(f"FAIL {scenario} arm");
+            return 2;
+        }
+    }
+    // The server is route slot 1 on the client.
+    let dropped = unsafe { hew_dist_drop_peer_connection(1) };
+    if dropped != 0 {
+        println(f"FAIL {scenario} drop={dropped}");
+        return 3;
+    }
+    sleep(500ms);
+    match probe.status() {
+        Result.Ok(100) => {}
+        Result.Ok(reason) => {
+            println(f"FAIL {scenario} down-on-drop reason={reason}");
+            return 4;
+        }
+        Result.Err(_) => {
+            println(f"FAIL {scenario} status-ask-error");
+            return 4;
+        }
+    }
+    let _ = Node.connect(f"127.0.0.1:{port}");
+    var attempts: i64 = 0;
+    loop {
+        match mailbox(kv).stop_self() {
+            Result.Ok(_) => break,
+            Result.Err(_) => {
+                attempts = attempts + 1;
+                if attempts >= 50 {
+                    println(f"FAIL {scenario} stop-after-reconnect");
+                    return 5;
+                }
+                sleep(100ms);
+            }
+        }
+    }
+    let reason = wait_for_down(probe);
+    if reason != 6 {
+        println(f"FAIL {scenario} reason={reason}");
+        return 6;
+    }
+    println(f"PASS {scenario} reason=6");
+    0
+}
+
+// The same for a link: the dropped connection crashes nothing, the link moves
+// to the new connection, and the target's own crash then reaches the observer
+// as a fault rather than a partition.
+fn scenario_link_survives_reconnect(kv: KeyValue, port: string) -> i64 {
+    let scenario = "link_survives_reconnect";
+    let observer = spawn RemoteCrashObserver { expected: discover_with_retry("kv").expect("kv metadata") };
+    observer.attach(kv).expect("observer alive").expect("remote link registered");
+    let dropped = unsafe { hew_dist_drop_peer_connection(1) };
+    if dropped != 0 {
+        println(f"FAIL {scenario} drop={dropped}");
+        return 3;
+    }
+    sleep(500ms);
+    match observer.count() {
+        Result.Ok(0) => {}
+        Result.Ok(count) => {
+            println(f"FAIL {scenario} notified-on-drop count={count}");
+            return 4;
+        }
+        Result.Err(_) => {
+            println(f"FAIL {scenario} observer-crashed-on-drop");
+            return 4;
+        }
+    }
+    let _ = Node.connect(f"127.0.0.1:{port}");
+    var attempts: i64 = 0;
+    loop {
+        match mailbox(kv).crash_self() {
+            Result.Ok(_) => break,
+            Result.Err(_) => {
+                attempts = attempts + 1;
+                if attempts >= 50 {
+                    println(f"FAIL {scenario} crash-after-reconnect");
+                    return 5;
+                }
+                sleep(100ms);
+            }
+        }
+    }
+    attempts = 0;
+    loop {
+        match observer.count() {
+            Result.Ok(1) => break,
+            Result.Ok(_) => {}
+            Result.Err(_) => {
+                println(f"FAIL {scenario} observer-crashed");
+                return 6;
+            }
+        }
+        attempts = attempts + 1;
+        if attempts >= 100 {
+            println(f"FAIL {scenario} no-notification");
+            return 7;
+        }
+        sleep(100ms);
+    }
+    stop(observer);
+    stopped(observer);
+    println(f"PASS {scenario} class=fault count=1");
+    0
+}
+
 fn scenario_remote_monitor_setup_after_drop(kv: KeyValue) -> i64 {
     // The first monitor observes the route teardown; a monitor set up after it
     // is not an error and answers with an immediate MonitorLost DOWN.
@@ -3675,6 +3795,10 @@ fn run_client(scenario: string) -> i64 {
             scenario_remote_monitor_crash(kv)
         } else if scenario == "remote_monitor_conn_drop" {
             scenario_remote_monitor_conn_drop(kv)
+        } else if scenario == "link_survives_reconnect" {
+            scenario_link_survives_reconnect(kv, port)
+        } else if scenario == "remote_monitor_survives_reconnect" {
+            scenario_remote_monitor_survives_reconnect(kv, port)
         } else if scenario == "remote_monitor_setup_after_drop" {
             scenario_remote_monitor_setup_after_drop(kv)
         } else if scenario == "partition_ask" {

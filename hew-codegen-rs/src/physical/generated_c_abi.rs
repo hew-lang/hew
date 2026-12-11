@@ -506,6 +506,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_dispatch_state_cleanup_prepare", Some(Abi::Scalar("pplv", "")), Some(Abi::Scalar("pplv", ""))),
     ("hew_dispatch_state_cleanup_prepare_transfer", Some(Abi::Scalar("lppplb", "")), Some(Abi::Scalar("lppplb", ""))),
     ("hew_dist_bound_port", Some(Abi::Scalar("l", "")), None),
+    ("hew_dist_drop_peer_connection", Some(Abi::Scalar("Sl", "")), None),
     ("hew_dist_inject_swim_gossip", Some(Abi::Scalar("Sill", "")), None),
     ("hew_dist_member_state", Some(Abi::Scalar("Sl", "")), None),
     ("hew_dist_monitor_current_actor_ref_id", Some(Abi::Scalar("l", "")), None),

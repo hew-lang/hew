@@ -7239,10 +7239,12 @@ actor's exit, for local and remote pids alike. Both share one error type with
 one inhabitant, `NoContext`. A dead, retired or unreachable target is not a
 failure: `monitor` delivers its `DOWN` at once, and `link` delivers the
 target's crash at once (for a remote pid, its `PartitionPolicy` fires), exactly
-as if the target had ended or the route had dropped after the call. Setting up
-either one for a remote pid waits for the peer's acknowledgement, and a value of
-a local actor type can name a remote pid, so `link` and `monitor` may suspend
-and a deferred action cannot call them. `unlink` and `demonitor` return at once.
+as if the target had ended or its node had been ruled unreachable after the
+call. A dropped connection alone ends neither while the peer may come back at
+the same session (HEW-DIST-SPEC §9.1). Setting up either one for a remote pid
+waits for the peer's acknowledgement, and a value of a local actor type can
+name a remote pid, so `link` and `monitor` may suspend and a deferred action
+cannot call them. `unlink` and `demonitor` return at once.
 
 A `DOWN` reports every end. A link reports only a crash, and a remote link
 also a partition under its `PartitionPolicy`: a target that stops or is

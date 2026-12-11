@@ -149,8 +149,8 @@ checks; PRs are squash-merged.
 `ci.yml` gates every pull request. The required checks are `Clippy & format`
 and `Build & test (Linux)`, the aggregate of the Linux build, nextest,
 acceptance, documentation-example, corpus and sandbox-parity jobs. Nightly
-workflows (sanitizers, coverage, FreeBSD, ratchet accounting on three
-platforms, formal verification) run on main only; `dev-image.yml` rebuilds
+workflows (sanitizers, coverage, FreeBSD, macOS and Windows tests and
+Clippy, formal verification) run on main only; `dev-image.yml` rebuilds
 the dev image when a pin changes.
 
 ## Releases

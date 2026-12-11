@@ -7,6 +7,17 @@ fn main() {
     // the frame cache stays out of their way.
     println!("cargo:rustc-check-cfg=cfg(hew_asan)");
     println!("cargo:rustc-check-cfg=cfg(hew_tsan)");
+    // Targets with a stack-switch routine run turns on pooled stacks, and
+    // only they compile the switch and its stack bookkeeping. Miri cannot
+    // run the routine's assembly.
+    println!("cargo:rustc-check-cfg=cfg(hew_stack_switch)");
+    let unix = std::env::var("CARGO_CFG_TARGET_FAMILY")
+        .is_ok_and(|families| families.split(',').any(|family| family == "unix"));
+    let switch_arch = std::env::var("CARGO_CFG_TARGET_ARCH")
+        .is_ok_and(|arch| arch == "x86_64" || arch == "aarch64");
+    if unix && switch_arch && std::env::var_os("CARGO_CFG_MIRI").is_none() {
+        println!("cargo:rustc-cfg=hew_stack_switch");
+    }
     if let Ok(sanitizers) = std::env::var("CARGO_CFG_SANITIZE") {
         println!("cargo:rustc-cfg=hew_sanitized");
         // Pooled stacks announce each switch to the sanitizer in use.

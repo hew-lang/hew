@@ -341,6 +341,8 @@ fn tcp_connect_reports_publication_refusal() {
 }
 
 /// Open `count` connections from `source` to `port` that never send a byte.
+/// Only Linux routes all of 127/8 to loopback, so only its test uses this.
+#[cfg(target_os = "linux")]
 fn idle_connections(source: std::net::IpAddr, port: u16, count: usize) -> Vec<TcpStream> {
     (0..count)
         .filter_map(|_| {

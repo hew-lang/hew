@@ -158,6 +158,7 @@ fn outside_critical_sections() -> bool {
 }
 
 /// Frames a park inspects before it gives up. A deeper stack does not park.
+#[cfg(unix)]
 const PARK_FRAME_LIMIT: usize = 256;
 
 /// Whether every frame between this poll and the base of the turn's stack is
@@ -193,6 +194,7 @@ fn only_generated_frames_above_the_turn() -> bool {
 /// frames, each run of runtime frames between two generated frames must be
 /// one [`ParkThrough`] span, and the runtime frames under the outermost
 /// generated frame are the turn machinery.
+#[cfg(any(unix, test))]
 fn frames_may_park(
     generated: &[bool],
     cfas: &[usize],
@@ -262,11 +264,6 @@ fn cfa_shift() -> Option<usize> {
         }
         outer()
     })
-}
-
-#[cfg(not(unix))]
-fn cfa_shift() -> Option<usize> {
-    None
 }
 
 /// The stack pointer of the frame this is inlined into: an address in that

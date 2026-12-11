@@ -1392,7 +1392,10 @@ fn emitted_ir(source: &str, opt_level: OptLevel) -> String {
         },
     )
     .expect("emit module");
-    std::fs::read_to_string(artefacts.ll_path.expect("retained LLVM IR")).expect("read LLVM IR")
+    // LLVM writes textual IR with CRLF line endings on Windows.
+    std::fs::read_to_string(artefacts.ll_path.expect("retained LLVM IR"))
+        .expect("read LLVM IR")
+        .replace("\r\n", "\n")
 }
 
 #[test]

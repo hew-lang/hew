@@ -375,9 +375,14 @@ fn scenario_service_grants(kx: string, port: string) -> i64 {
     }
     let generic = peer.receive_service<GenericEcho<i64>>().expect("generic service");
     assert(generic.handle(42).expect("generic service reply") == 42);
-    match peer.receive_service<WireProbe>() {
-        .Err(ActorError.RoutingFailed) => {}
-        _ => panic("incompatible service interface admitted"),
+    scope within 20ms {
+        let _ = peer.receive_service<WireProbe>();
+        panic("unrelated service offer settled a receive");
+    } handle failure {
+        match failure {
+            .Deadline { message } => {}
+            .Fault { message } => panic(message),
+        }
     }
     let service = peer.receive_service<ServiceFacade>().expect("receive service");
     let alias = peer.receive_service<ServiceFacade>().expect("independent service grant");

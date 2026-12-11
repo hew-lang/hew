@@ -6,6 +6,9 @@
 
 [BREAKING.md](BREAKING.md#unreleased) has migration steps for each change.
 
+- Service grants check request and reply schemas at import. Rebuild both
+  ends. Offers for other services stay available for their own receivers.
+
 - `Node.register` returns `Result<(), RegisterError>` instead of an `i32`
   status, and works before `Node.start`. `LookupError` gains `TypeMismatch`.
 - `stopped` returns the `DownReason` the actor or tree ended with, instead

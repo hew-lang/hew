@@ -515,7 +515,20 @@ impl InstanceService<'_> {
             } else {
                 None
             };
-            let wire_identity = self.actor_wire_identity(&row.wire_identity, &substitution.args)?;
+            let wire_identity = if codec.is_some() {
+                self.checked_facts
+                    .service_operation(
+                        &row.wire_identity,
+                        &substitution.args,
+                        &params,
+                        &return_ty,
+                        row.declared_failure,
+                        self.pointer_width,
+                    )?
+                    .identity()?
+            } else {
+                row.wire_identity.clone()
+            };
             self.actors[id.0 as usize]
                 .handlers
                 .push(crate::SemActorHandler {

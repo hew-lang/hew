@@ -1,6 +1,6 @@
 // A use after the value was moved into a message. `Typed.send` erases `x`
 // from `Γ`, so nothing may name it afterwards.
-// Refused: UseAfterConsume
+// Refused: E_USE_AFTER_CONSUME
 
 #[linear]
 type Txn {

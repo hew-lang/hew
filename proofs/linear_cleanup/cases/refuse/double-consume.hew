@@ -1,6 +1,6 @@
 // A second consume of the same value. `Typed.consume` needs `x ∈ Γ`, and the
 // first consume erased it.
-// Refused: UseAfterConsume
+// Refused: E_USE_AFTER_CONSUME
 
 #[linear]
 type Txn {

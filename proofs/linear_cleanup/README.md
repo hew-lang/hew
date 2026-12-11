@@ -116,13 +116,13 @@ exactly one `commit N` or `rollback N`. Each refused case must be rejected by
 | `accept/vec-drain.hew`            | `Step.drainStep`, `Step.drainDone`                                                                                                   |
 | `accept/vec-fault-live.hew`       | `Step.interrupt`, `Trans.runCrash`                                                                                                   |
 | `accept/vec-push-pop.hew`         | `Step.newVec`, `Step.push`, `Step.popSome`, `Step.popNone`, `Step.drainStep`, `Step.drainDone`                                       |
-| `refuse/double-consume.hew`       | `Typed.consume` needs `x ∈ Γ`; refused with `UseAfterConsume`                                                                        |
+| `refuse/double-consume.hew`       | `Typed.consume` needs `x ∈ Γ`; refused with `E_USE_AFTER_CONSUME`                                                                    |
 | `refuse/drain-break.hew`          | `Typed.drain` exits only at the cursor's end; refused with `E_MUST_CONSUME`                                                          |
 | `refuse/drain-return.hew`         | `Typed.drain` exits only at the cursor's end; refused with `E_MUST_CONSUME`                                                          |
 | `refuse/dyn-erasure.hew`          | no `Typed` rule for trait objects; refused with `E_OWN_LINEAR_ERASURE`                                                               |
 | `refuse/map-insert.hew`           | no `Typed` rule for maps; refused with `E_OWN_ELEMENT_RELEASE`                                                                       |
 | `refuse/state-overwrite.hew`      | `Typed.stash` adds to state; no rule replaces it; refused with `E_MUST_CONSUME`                                                      |
-| `refuse/use-after-send.hew`       | `Typed.send` erases `x` from `Γ`; refused with `UseAfterConsume`                                                                     |
+| `refuse/use-after-send.hew`       | `Typed.send` erases `x` from `Γ`; refused with `E_USE_AFTER_CONSUME`                                                                 |
 | `refuse/value-live-at-exit.hew`   | no `Typed` derivation ends holding `t` (`Checked` needs `[] []`); refused with `E_MUST_CONSUME`                                      |
 | `refuse/vec-clear.hew`            | no `Typed` rule for `clear`; refused with `E_OWN_ELEMENT_RELEASE`                                                                    |
 | `refuse/vec-element-assign.hew`   | no `Typed` rule for element assignment; refused with `E_OWN_ELEMENT_RELEASE`                                                         |

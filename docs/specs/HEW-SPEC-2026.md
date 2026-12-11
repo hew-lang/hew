@@ -3412,7 +3412,10 @@ Semantics:
    end, and `break`, `return` or `?` out of the loop is refused while it may
    still hold elements. A user-written iterator's `None` proves nothing about
    what it still holds, so a `for` loop over a linear one is refused; drive
-   it with `next` and consume it after the loop. A generator whose frame can
+   it with `next` and consume it after the loop. A `for` loop over a type
+   parameter is judged per instantiation by the same rules, and a refusal in
+   a library body is reported at the program's call that instantiated it.
+   A generator whose frame can
    hold a linear value is linear as well: a parameter or capture, a local
    still live at a `yield`, the cursor of a loop around a `yield`, or an
    operand evaluated before a `yield` nested inside a larger expression. A

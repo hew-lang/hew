@@ -2159,6 +2159,25 @@ impl Builder<'_, '_> {
         Ok(())
     }
 
+    /// Settle the cursor a `for` loop read to its end (`HirExprKind::SettleCursor`).
+    pub(super) fn lower_settle_cursor(&mut self, cursor: &HirExpr) -> Result<(), SirLoweringError> {
+        let ty = self.ty(&cursor.ty);
+        self.service.require_type_facts(&ty)?;
+        let exhausted_holds_nothing = matches!(ty, ResolvedTy::Generator { .. })
+            || ty.is_builtin(hew_types::BuiltinType::Stream)
+            || ty.is_builtin(hew_types::BuiltinType::VecIter);
+        let linear = self
+            .service
+            .checked_facts
+            .rows()
+            .get(&hew_types::TypeInstanceKey(ty.clone()))
+            .is_some_and(|row| row.class == hew_types::ValueClass::Linear);
+        if exhausted_holds_nothing || !linear {
+            self.lower_abandon(std::slice::from_ref(cursor))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn lower_actor_attachment_runtime(
         &mut self,
         expr: &HirExpr,

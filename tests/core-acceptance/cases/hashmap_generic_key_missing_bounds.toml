@@ -7,6 +7,6 @@ timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "BoundsNotSatisfied"
+code = "E_TRAIT_BOUND"
 line = 4
 column = 5

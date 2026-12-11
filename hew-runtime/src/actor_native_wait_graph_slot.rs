@@ -64,8 +64,9 @@ pub(crate) struct WaitSlot {
     primary_actor_id: AtomicU64,
     primary_token: AtomicUsize,
     /// Cold part of a registration with two or more targets, or with the waker
-    /// a turn that also runs tasks needs. A single-target wait of a turn
-    /// without tasks never locks or allocates this field.
+    /// of a wait that only its own operation resumes. A single-target wait
+    /// without a waker never locks or allocates this field; once allocated,
+    /// it stays with the slot and a retired registration leaves it empty.
     extra: Mutex<Option<Box<Extra>>>,
 }
 
@@ -142,11 +143,23 @@ impl WaitSlot {
         self.flags.store(flags, Ordering::Relaxed);
 
         if has_extra {
-            *self.extra.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(Extra {
+            let fresh = Extra {
                 seq: reg_seq,
                 targets: wait.extra.into(),
                 waker: wait.waker.cloned(),
-            }));
+            };
+            // The slot keeps its cold part once it has one, so a turn whose
+            // waits each carry a waker allocates it only once.
+            let mut extra = self.extra.lock().unwrap_or_else(PoisonError::into_inner);
+            let replaced = if let Some(kept) = extra.as_deref_mut() {
+                Some(std::mem::replace(kept, fresh))
+            } else {
+                *extra = Some(Box::new(fresh));
+                None
+            };
+            drop(extra);
+            // A waker's last reference can free its target: release it unlocked.
+            drop(replaced);
         }
 
         self.seq.store(reg_seq, Ordering::Release);
@@ -247,7 +260,10 @@ impl WaitSlot {
         let was_pending = current && self.disarm();
         let retired = if !current || self.flags.load(Ordering::Relaxed) & FLAG_HAS_EXTRA != 0 {
             let mut extra = self.extra.lock().unwrap_or_else(PoisonError::into_inner);
-            extra.take_if(|extra| extra.seq == reg_seq)
+            extra
+                .as_deref_mut()
+                .filter(|extra| extra.seq == reg_seq)
+                .map(std::mem::take)
         } else {
             None
         };

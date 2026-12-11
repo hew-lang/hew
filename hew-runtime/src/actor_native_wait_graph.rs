@@ -504,7 +504,7 @@ impl HewActorWaitEdge {
         Wait {
             primary: self.primary_target,
             extra: &self.extra_targets,
-            waker: execution.produces.then(|| execution.waker()),
+            waker: execution.resumed_by_operation.then(|| execution.waker()),
             shielded: self.operation == MANDATORY_CLEANUP,
         }
     }

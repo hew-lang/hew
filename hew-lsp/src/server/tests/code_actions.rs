@@ -82,7 +82,7 @@ fn code_actions_use_producer_spans_and_utf16_versions() {
     let source = "fn main() -> i32 { let counter = 42; let _ = \"😀\"; counte }";
     let uri = Url::parse("file:///test.hew").unwrap();
     let doc = make_doc(source);
-    let diagnostic = diagnostic_with_fixes(&uri, source, "UndefinedVariable");
+    let diagnostic = diagnostic_with_fixes(&uri, source, "E_UNDEFINED_VARIABLE");
     let info = serde_json::from_value::<hew_analysis::code_actions::DiagnosticInfo>(
         diagnostic.data.clone().unwrap(),
     )
@@ -112,7 +112,7 @@ fn code_actions_use_producer_spans_and_utf16_versions() {
 fn code_actions_for_non_exhaustive_match_preserve_placeholder_choice() {
     let source = "enum Colour { Red; Blue; } fn label(colour: Colour) -> string { match colour { .Red => \"red\" } }";
     let uri = Url::parse("file:///test.hew").unwrap();
-    let diagnostic = diagnostic_with_fixes(&uri, source, "NonExhaustiveMatch");
+    let diagnostic = diagnostic_with_fixes(&uri, source, "E_NON_EXHAUSTIVE_MATCH");
     let info = serde_json::from_value::<hew_analysis::code_actions::DiagnosticInfo>(
         diagnostic.data.unwrap(),
     )
@@ -178,7 +178,7 @@ fn code_actions_keep_unused_import_source_action_and_kind_filters() {
 fn code_actions_refuse_stale_foreign_and_malformed_facts() {
     let source = "fn main() -> i32 { let counter = 42; counte }";
     let uri = Url::parse("file:///test.hew").unwrap();
-    let diagnostic = diagnostic_with_fixes(&uri, source, "UndefinedVariable");
+    let diagnostic = diagnostic_with_fixes(&uri, source, "E_UNDEFINED_VARIABLE");
     assert!(lsp_code_actions_for_diagnostic(
         &uri,
         &make_doc(&format!("// shift\n{source}")),
@@ -208,7 +208,7 @@ fn code_actions_refuse_stale_foreign_and_malformed_facts() {
 fn code_action_response_uses_current_authored_buffer_and_version() {
     let source = "fn main() -> i32 { let counter = 42; counte }";
     let uri = Url::parse("file:///test.hew").unwrap();
-    let diagnostic = diagnostic_with_fixes(&uri, source, "UndefinedVariable");
+    let diagnostic = diagnostic_with_fixes(&uri, source, "E_UNDEFINED_VARIABLE");
     let documents = DashMap::new();
     documents.insert(uri.clone(), make_doc(source));
     let params = CodeActionParams {
@@ -241,7 +241,7 @@ fn code_action_response_uses_current_authored_buffer_and_version() {
 async fn code_action_refuses_did_change_before_debounced_analysis() {
     let source = "fn main() -> i32 { let counter = 42; counte }";
     let uri = Url::parse("file:///test.hew").unwrap();
-    let diagnostic = diagnostic_with_fixes(&uri, source, "UndefinedVariable");
+    let diagnostic = diagnostic_with_fixes(&uri, source, "E_UNDEFINED_VARIABLE");
     let (service, _socket) = tower_lsp_server::LspService::new(|client| {
         HewLanguageServer::new_with_options(client, Vec::new())
     });

@@ -867,6 +867,31 @@ actor Client {
 }
 ```
 
+### 10.2 Sharing work across nodes
+
+`std.work` is the composed form of §10.1 for a queue of independent jobs. It
+adds no protocol: it uses registry names (§7), supplied service grants (§7.1)
+and membership observation (§7, §11).
+
+- A hub's `work.map(name, …)` registers `work.hub.<name>`. A helper's
+  `work.serve(name, …)` registers `work.helper.<name>.<node id>` and waits for
+  the hub's grant.
+- The hub offers each registered helper session its own lane actor through
+  `peer.export`. The lane's interface carries the job and result types as its
+  generic arguments, so a helper that asks for a different specialization is
+  refused (§7.1). Jobs and results cross as CBOR.
+- A job taken through a lane is leased to that lane. When the helper's member
+  session is buried (DEAD or LEFT, §11) or its registration is withdrawn, the
+  hub revokes the lane's grant and returns the lane's jobs to the front of the
+  queue. A job returned three times fails the hub's `work.map`.
+- The hub settles a job with its first result and drops later ones, so the
+  map's consumer sees each result once while a job may run more than once.
+- When the source is exhausted and every job is settled, each lane answers
+  `Closed`; the hub then revokes the grants and `serve` returns `Ok`.
+
+A job held by a helper that stays a live member is never reclaimed: a lease
+ends only through burial or withdrawal. Remote work is native-only (§12).
+
 ## 11. Membership, burial, and rejoin
 
 SWIM membership is keyed by `NodeId` and durable node session. SWIM's own

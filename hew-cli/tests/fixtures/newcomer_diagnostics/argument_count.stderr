@@ -1,3 +1,3 @@
-hew-cli/tests/fixtures/newcomer_diagnostics/argument_count.hew:2:21: error: this function takes 2 arguments but 1 was supplied
+hew-cli/tests/fixtures/newcomer_diagnostics/argument_count.hew:2:21: error[E_ARGUMENT_COUNT]: this function takes 2 arguments but 1 was supplied
  2 | fn main() { println(add(1)); }
    |                     ^^^^^^

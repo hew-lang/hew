@@ -1,4 +1,4 @@
-hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_operators.hew:4:10: error: expected `{`, found identifier `and`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_operators.hew:4:10: error[E_UNEXPECTED_TOKEN]: expected `{`, found identifier `and`
  4 |     if a and b { println("both"); }
    |          ^^^
   = help: Hew writes logical and as `&&`

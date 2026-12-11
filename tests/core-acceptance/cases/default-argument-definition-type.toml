@@ -8,6 +8,6 @@ timeout_seconds = 30
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "Mismatch"
+code = "E_TYPE_MISMATCH"
 line = 1
 column = 25

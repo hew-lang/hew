@@ -7,13 +7,13 @@ suites = ["acceptance"]
 timeout_seconds = 15
 
 [[case.expected.diagnostics]]
-code = "UndefinedMethod"
+code = "E_UNDEFINED_METHOD"
 severity = "error"
 line = 4
 column = 5
 
 [[case.expected.diagnostics]]
-code = "UndefinedMethod"
+code = "E_UNDEFINED_METHOD"
 severity = "error"
 line = 8
 column = 5

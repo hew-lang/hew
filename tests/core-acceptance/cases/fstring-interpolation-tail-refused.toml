@@ -8,18 +8,18 @@ kind = "check"
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "InvalidLiteral"
+code = "E_INVALID_LITERAL"
 line = 4
 column = 22
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "InvalidLiteral"
+code = "E_INVALID_LITERAL"
 line = 4
 column = 35
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "InvalidLiteral"
+code = "E_INVALID_LITERAL"
 line = 5
 column = 23

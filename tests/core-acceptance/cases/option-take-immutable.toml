@@ -8,12 +8,12 @@ kind = "check"
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "MutabilityError"
+code = "E_NOT_MUTABLE"
 line = 3
 column = 17
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "MutabilityError"
+code = "E_NOT_MUTABLE"
 line = 5
 column = 18

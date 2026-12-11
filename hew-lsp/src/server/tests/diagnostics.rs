@@ -17,7 +17,7 @@ fn diagnostic_data_encodes_kind_and_suggestions() {
         &TypeErrorKind::UndefinedVariable,
         &["counter".to_string(), "count".to_string()],
     );
-    assert_eq!(data["kind"], "UndefinedVariable");
+    assert_eq!(data["kind"], "E_UNDEFINED_VARIABLE");
     let suggestions = data["suggestions"].as_array().unwrap();
     assert_eq!(suggestions.len(), 2);
     assert_eq!(suggestions[0], "counter");
@@ -53,7 +53,7 @@ fn diagnostic_data_all_error_kinds() {
         TypeErrorKind::Shadowing,
         TypeErrorKind::OrphanImpl,
         TypeErrorKind::PlatformLimitation,
-        TypeErrorKind::MachineExhaustivenessError,
+        TypeErrorKind::MachineDeclaration,
     ];
     for kind in &kinds {
         let data = diagnostic_data(kind, &[]);
@@ -118,7 +118,7 @@ fn stop_none_beside_a_function_is_a_warning() {
                 .as_ref()
                 .and_then(|data| data.get("kind"))
                 .and_then(Value::as_str)
-                == Some("SupervisorStopNoneNamesNoValue")
+                == Some("E_SUPERVISOR_STOP_NONE")
         })
         .expect("expected the stop-none warning");
     assert_eq!(

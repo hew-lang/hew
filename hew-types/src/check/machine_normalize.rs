@@ -872,7 +872,7 @@ impl Builder {
 
     fn error(&self, message: impl Into<String>) -> TypeError {
         TypeError::new(
-            TypeErrorKind::MachineExhaustivenessError,
+            TypeErrorKind::MachineDeclaration,
             self.origin.clone(),
             message.into(),
         )
@@ -2709,7 +2709,7 @@ fn redundant_target_refusal(
     };
     Some(
         TypeError::new(
-            TypeErrorKind::MachineExhaustivenessError,
+            TypeErrorKind::MachineDeclaration,
             transition.body.1.clone(),
             format!(
                 "E_MACHINE_REDUNDANT_TARGET: the body of a transition to `{target}` repeats `{target}`"
@@ -2726,7 +2726,7 @@ fn redundant_target_refusal(
 fn missing_target_refusal(transition: &MachineTransition, machine: &MachineDecl) -> TypeError {
     let target = transition.target_state;
     let error = TypeError::new(
-        TypeErrorKind::MachineExhaustivenessError,
+        TypeErrorKind::MachineDeclaration,
         transition.body.1.clone(),
         format!("transition to `{target}` must produce that state on every normal path"),
     );

@@ -7,7 +7,7 @@ timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "MachineExhaustivenessError"
+code = "E_MACHINE_DECLARATION"
 file = "machine_context_variant_unknown/lights.hew"
 line = 12
 column = 26

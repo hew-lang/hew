@@ -76,7 +76,7 @@ fn user_channel_exits_1_with_no_prefix_and_json_channel_user() {
     let diagnostics = parse_json_array(&json_output);
     let mismatch = diagnostics
         .iter()
-        .find(|d| d["code"] == "Mismatch")
+        .find(|d| d["code"] == "E_TYPE_MISMATCH")
         .expect("expected a Mismatch diagnostic");
     assert_eq!(
         mismatch["channel"], "user",

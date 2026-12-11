@@ -407,7 +407,11 @@ fn carrier_helper_locals_do_not_displace_trailing_abi_parameters() {
 
 #[test]
 fn resource_parameter_reuse_after_collection_transfer_is_rejected() {
-    compile_rejected("parameter_reuse", PARAMETER_REUSE_BODY, "UseAfterMove");
+    compile_rejected(
+        "parameter_reuse",
+        PARAMETER_REUSE_BODY,
+        "E_OWN_USE_AFTER_MOVE",
+    );
 }
 
 #[test]
@@ -469,7 +473,7 @@ fn sink_composites_have_no_structural_copy_operation() {
     compile_rejected(
         "sink_record_clone",
         SINK_RECORD_CLONE_BODY,
-        "UndefinedMethod",
+        "E_NOT_CLONEABLE",
     );
     compile_rejected(
         "sink_vec_index_consume",

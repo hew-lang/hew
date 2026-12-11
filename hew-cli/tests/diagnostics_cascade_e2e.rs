@@ -43,8 +43,7 @@ fn run_check(path: &std::path::Path) -> std::process::Output {
         .expect("hew binary must run")
 }
 
-/// Count `file:line:col: error:` lines in stderr — same regex as the vertical-
-/// slice shell helper `expect_check_fail_error_count`.
+/// Count `file:line:col: error:` and `file:line:col: error[CODE]:` lines in stderr.
 fn count_errors(output: &std::process::Output) -> usize {
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     stderr
@@ -54,13 +53,16 @@ fn count_errors(output: &std::process::Output) -> usize {
             // rendered-diagnostic header that every cascade engine emits exactly once
             // for the root cause and must NOT emit again for downstream inferences.
             let trimmed = line.trim_start();
-            trimmed.contains(": error:") && {
-                // Require at least one colon-separated numeric segment before ": error:"
-                let before_error = &trimmed[..trimmed.find(": error:").unwrap()];
-                before_error
+            // The header is `: error:` or, for a coded diagnostic, `: error[E_*]:`.
+            let header = trimmed
+                .find(": error:")
+                .or_else(|| trimmed.find(": error["));
+            header.is_some_and(|at| {
+                // Require at least one colon-separated numeric segment before the level.
+                trimmed[..at]
                     .split(':')
                     .any(|seg| seg.trim().parse::<u32>().is_ok())
-            }
+            })
         })
         .count()
 }

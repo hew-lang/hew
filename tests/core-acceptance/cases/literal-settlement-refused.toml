@@ -19,21 +19,21 @@ code = "InvalidOperation"
 line = 12
 
 [[case.expected.diagnostics]]
-code = "Mismatch"
+code = "E_TYPE_MISMATCH"
 line = 18
 
 [[case.expected.diagnostics]]
-code = "Mismatch"
+code = "E_TYPE_MISMATCH"
 line = 22
 
 [[case.expected.diagnostics]]
-code = "Mismatch"
+code = "E_TYPE_MISMATCH"
 line = 26
 
 [[case.expected.diagnostics]]
-code = "Mismatch"
+code = "E_TYPE_MISMATCH"
 line = 34
 
 [[case.expected.diagnostics]]
-code = "Mismatch"
+code = "E_TYPE_MISMATCH"
 line = 40

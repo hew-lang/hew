@@ -1,4 +1,4 @@
-hew-cli/tests/fixtures/newcomer_diagnostics/option_unwrap.hew:3:13: error: no method `unwrap` on `Option<i64>`
+hew-cli/tests/fixtures/newcomer_diagnostics/option_unwrap.hew:3:13: error[E_UNDEFINED_METHOD]: no method `unwrap` on `Option<i64>`
  3 |     println(o.unwrap());
    |             ^^^^^^^^^^
   = help: use `.expect("reason")` to state why the value must be there

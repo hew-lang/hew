@@ -611,7 +611,7 @@ impl Checker {
                     } => {
                         // Synthesize args (none here) for error-recovery symmetry.
                         self.report_error(
-                            TypeErrorKind::UndefinedMethod,
+                            TypeErrorKind::NotCloneable,
                             span,
                             format!(
                                 "type `{name}` cannot be cloned because member `{member}` contains \
@@ -637,7 +637,7 @@ impl Checker {
                     }
                     RecordCloneAdmissibility::MissingClone { member, member_ty } => {
                         self.report_error(
-                            TypeErrorKind::UndefinedMethod,
+                            TypeErrorKind::NotCloneable,
                             span,
                             format!(
                                 "type `{}` cannot be cloned because member `{member}` of type `{}` \
@@ -650,7 +650,7 @@ impl Checker {
                     }
                     RecordCloneAdmissibility::GenericRecord => {
                         self.report_error(
-                            TypeErrorKind::UndefinedMethod,
+                            TypeErrorKind::NotCloneable,
                             span,
                             format!(
                                 "generic record `{name}` has no clone operation; \

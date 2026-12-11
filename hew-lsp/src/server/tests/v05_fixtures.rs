@@ -306,8 +306,8 @@ fn lsp_reject_gen_in_transition_diagnostic_code() {
     assert_lsp_rejection_diagnostic(
         "lsp_reject_gen_in_transition",
         include_str!("../../../tests/fixtures/lsp_reject_gen_in_transition.hew"),
-        "MachineExhaustivenessError",
-        "MachineExhaustivenessError",
+        "E_MACHINE_DECLARATION",
+        "E_MACHINE_DECLARATION",
         9, // 0-indexed: `gen { yield Open; }` is on line 9 (1-indexed line 10)
     );
 }
@@ -317,8 +317,8 @@ fn lsp_reject_await_in_transition_diagnostic_code() {
     assert_lsp_rejection_diagnostic(
         "lsp_reject_await_in_transition",
         include_str!("../../../tests/fixtures/lsp_reject_await_in_transition.hew"),
-        "MachineExhaustivenessError",
-        "MachineExhaustivenessError",
+        "E_MACHINE_DECLARATION",
+        "E_MACHINE_DECLARATION",
         9, // 0-indexed: `await pending;` is on line 9 (1-indexed line 10)
     );
 }
@@ -330,8 +330,8 @@ fn lsp_reject_self_in_transition_diagnostic_code() {
     assert_lsp_rejection_diagnostic(
         "lsp_reject_self_in_transition",
         include_str!("../../../tests/fixtures/lsp_reject_self_in_transition.hew"),
-        "MachineExhaustivenessError",
-        "MachineExhaustivenessError",
+        "E_MACHINE_DECLARATION",
+        "E_MACHINE_DECLARATION",
         9, // 0-indexed: `self.hits` is on line 9 (1-indexed line 10)
     );
 }
@@ -464,7 +464,7 @@ fn v05_is_operator_rhs_type_pattern_lsp_surfaces_are_correct() {
                     .as_ref()
                     .and_then(|data| data.get("kind"))
                     .and_then(serde_json::Value::as_str)
-                    == Some("UndefinedVariable")
+                    == Some("E_UNDEFINED_VARIABLE")
                 && diagnostic.message.contains("Payload")
         }),
         "`is` operator RHS type pattern should not resolve as a value variable; got {diagnostics:?}"

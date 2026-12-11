@@ -42,6 +42,11 @@
   `E_*` code as its `code`, matching the terminal's `error[E_*]` header,
   instead of a broader kind such as `InvalidOperation`; the message no longer
   repeats the code.
+- Type-checker and parser errors that reported a plain kind, such as
+  `Mismatch`, `UndefinedVariable` or `UnexpectedToken`, now report an `E_*`
+  code in the terminal, JSON, the language server and the playground, and
+  each code has a reference page. Raw-pointer dereferences in `unsafe` exit
+  with code 3 as a compiler limitation.
 - A `main` that panics or traps stops the program: actors still working are
   cut and reported, idle ones run their stop hooks, and the run exits 1.
   Before, it kept running until every actor finished. `HEW_SHUTDOWN_WITHIN`
@@ -77,6 +82,11 @@
   when it was registered as `A`, and `Node.unregister(name)` withdraws a
   name. Names work without a node; a running node publishes them, including
   names registered before it started.
+- `std.work` shares a pipeline's work with nodes that join while it runs.
+  `work.map(name, source, transform)` works like `pipeline.map` on the busy
+  node; any enrolled node that calls `work.serve(name, transform)` takes jobs
+  from it. A helper's jobs return to the queue if its node leaves or is ruled
+  dead, and each result is delivered once.
 - `ActorError.outcome()` says whether a failed call's handler ran, as a
   `CallOutcome`: `NotRun` (safe to repeat), `Ran`, or `Unknown`.
 - Every compiler error code has a reference page: `hew explain E_NO_MAIN` shows
@@ -120,6 +130,9 @@
 
 ### Fixed
 
+- A generic function can offer or receive a generic actor through
+  `peer.export` and `peer.receive_service`. It failed to compile with an
+  internal compiler error.
 - An actor wait cycle that crosses nodes now crashes the turn that closes it
   with `CrashKind.WaitCycle`, as a local cycle does. Before, such calls waited
   until a deadline, or forever without one. Both nodes need this release; the

@@ -7,6 +7,6 @@ timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "ClosureExplicitMoveRequired"
+code = "E_CLOSURE_MOVE_REQUIRED"
 line = 2
 column = 9

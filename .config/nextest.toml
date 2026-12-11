@@ -210,6 +210,15 @@ test-group = "real-timing"
 slow-timeout = { period = "120s", terminate-after = 3 }
 
 [[profile.ci.overrides]]
+# std.work's two-process cases share one compiled fixture and real membership
+# timing (a killed helper's jobs return when SWIM buries it). Serialize them
+# like the other two-process binary; the two-minute compile and 60-second run
+# bounds fit inside this ceiling.
+filter = "binary(work_share_e2e)"
+test-group = "real-timing"
+slow-timeout = { period = "120s", terminate-after = 3 }
+
+[[profile.ci.overrides]]
 # tcp_stream_backing_records_error_on_reset is a loopback-TCP reset test: it
 # gates the RST on an explicit "accepted" handshake, forces it via SO_LINGER=0 +
 # drop, joins the peer thread (so the RST is sent before the read), then blocks

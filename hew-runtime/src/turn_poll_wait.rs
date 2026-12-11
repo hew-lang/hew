@@ -273,7 +273,10 @@ fn park(signal: &Arc<WaitSignal>) {
     wake_if_ended(signal);
     PARKED_FOR.with(|parked| *parked.borrow_mut() = Some(Arc::clone(signal)));
     let locals = super::TurnLocals::take();
+    crate::activation::note_waiting(locals.activations, true);
+    crate::program_end::idle_edge();
     let parked = crate::fiber::park();
+    crate::activation::note_waiting(locals.activations, false);
     locals.restore();
     crate::turn_wait::mark_waiting(None);
     debug_assert!(parked, "a turn that may park parks");

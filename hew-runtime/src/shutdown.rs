@@ -395,8 +395,11 @@ fn has_runnable_actor() -> bool {
             .any(|live| {
                 crate::lifetime::live_actors::pin_incarnation(live).is_some_and(|pin| {
                     let state = pin.actor().actor_state.load(Ordering::Acquire);
+                    // A turn that waits in an ordinary function is suspended,
+                    // though its actor still runs it.
                     state == HewActorState::Runnable as i32
-                        || state == HewActorState::Running as i32
+                        || (state == HewActorState::Running as i32
+                            && !crate::turn_wait::turn_waiting(pin.actor()))
                 })
             })
 }

@@ -1,0 +1,43 @@
+// A heap-limited actor that replaces a linear map entry settles each value it
+// takes out, replies, and abandons the entry its state still holds when it
+// stops; no engine opens a cleanup reserve window on this normal path.
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+#[max_heap(1024)]
+actor Store {
+    var m: HashMap<i64, Txn>;
+
+    receive fn fill(n: i64) -> i64 {
+        for i in 0..n {
+            if let .Some(old) = m.replace(7, Txn { id: i }) {
+                old.commit();
+            }
+        }
+        m.len()
+    }
+}
+
+fn main() {
+    let s = spawn Store { m: HashMap.new() };
+    match s.fill(3) {
+        .Ok(r) => println(f"ok {r}"),
+        .Err(e) => println(f"err {e}"),
+    }
+    stop(s);
+    stopped(s);
+    println("end");
+}

@@ -8,6 +8,6 @@ kind = "check"
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "UndefinedMethod"
+code = "E_UNDEFINED_METHOD"
 line = 19
 column = 5

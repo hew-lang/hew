@@ -98,6 +98,11 @@
   cancellation wakes it. Pooled stacks are carved from shared reservations
   instead of one mapping each, so the number of turns waiting at once is
   not bounded by the kernel's mapping limit.
+- On the same platforms, an actor ask no longer makes a function a coroutine:
+  the asking turn parks its pooled stack until the reply, a deadline or a
+  cancellation wakes it. Code that a generator, a runtime callback or a
+  runtime-run release reaches keeps coroutine waits, so a selection can still
+  abandon a step in progress there.
 
 ### Fixed
 

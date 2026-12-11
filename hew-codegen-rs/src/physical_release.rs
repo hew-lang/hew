@@ -739,10 +739,68 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         kind: Handle,
         operation: PointerValue<'ctx>,
     ) -> CodegenResult<()> {
-        let frame = self.frame.as_ref().ok_or_else(|| {
-            CodegenError::FailClosed("operation release lacks caller continuation".into())
+        match self.frame.as_ref() {
+            Some(frame) => handle(&self.value_emitter(), frame, operation, kind),
+            None => self.release_handle_on_stack(kind, operation),
+        }
+    }
+
+    /// Release an operation in an ordinary function: poll its cleanup until
+    /// it settles, parking the turn's stack on the wait the operation was
+    /// polled with while the cleanup is unfinished.
+    fn release_handle_on_stack(
+        &self,
+        kind: Handle,
+        operation: PointerValue<'ctx>,
+    ) -> CodegenResult<()> {
+        let state = self
+            .stack_wait
+            .get()
+            .ok_or_else(|| CodegenError::FailClosed("operation release lacks its wait".into()))?;
+        let calls = kind.operation().ok_or_else(|| {
+            CodegenError::FailClosed("cursor release requires a resumable invocation".into())
         })?;
-        handle(&self.value_emitter(), frame, operation, kind)
+        let values = self.value_emitter();
+        let ready = ready_release(&values, kind, calls)?;
+        let (fault, status) = values
+            .fault_sink
+            .ok_or_else(|| CodegenError::FailClosed("release context lacks a fault slot".into()))?;
+        let poll = self
+            .ctx
+            .append_basic_block(self.value, "release.operation.poll");
+        let draining = self
+            .ctx
+            .append_basic_block(self.value, "release.operation.drain");
+        let settled = self
+            .ctx
+            .append_basic_block(self.value, "release.operation.settled");
+        self.builder
+            .build_unconditional_branch(poll)
+            .llvm_ctx("poll operation cleanup")?;
+        self.builder.position_at_end(poll);
+        let done = suspend::call_value(
+            &self.builder,
+            ready,
+            &[operation.into(), state.into(), fault.into(), status.into()],
+            "release.operation.ready",
+        )?
+        .into_int_value();
+        let finished = self
+            .builder
+            .build_int_compare(
+                IntPredicate::NE,
+                done,
+                done.get_type().const_zero(),
+                "release.operation.finished",
+            )
+            .llvm_ctx("test settled operation")?;
+        self.builder
+            .build_conditional_branch(finished, settled, draining)
+            .llvm_ctx("wait for an unfinished drain")?;
+        self.builder.position_at_end(draining);
+        self.stack_wait(state, coro::TurnWait::Unchanged, poll)?;
+        self.builder.position_at_end(settled);
+        Ok(())
     }
 }
 

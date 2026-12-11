@@ -315,6 +315,8 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             value_callbacks: self.value_callbacks,
             ramps: self.ramps,
             frame: None,
+            stack_wait: std::cell::Cell::new(None),
+            stack_call_slot: std::cell::Cell::new(None),
             chunk_invocation: Some(
                 value
                     .get_nth_param(6)

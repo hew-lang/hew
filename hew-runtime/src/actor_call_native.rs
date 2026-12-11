@@ -291,12 +291,10 @@ impl HewActorCall {
         if unsafe { crate::reply_channel::native_request_dispatched(local.channel) } {
             return status;
         }
-        match crate::supervisor::actor_role_ruling(local.token) {
-            (crate::supervisor::Ruling::Returning(_), _) => AskError::ActorRestarting as i32,
-            (crate::supervisor::Ruling::Live, Some(current)) if current != queued_on => {
-                AskError::ActorRestarting as i32
-            }
-            _ => status,
+        if crate::supervisor::actor_role_refusal_restarts(local.token, Some(queued_on)) {
+            AskError::ActorRestarting as i32
+        } else {
+            status
         }
     }
 

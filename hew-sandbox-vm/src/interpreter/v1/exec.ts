@@ -429,6 +429,9 @@ interface SupervisorInstance {
   closed: Array<() => void>;
   /// The parent's group restart this supervisor's stop belongs to.
   groupStop?: GroupStop;
+  /// The fault whose ruling answers this subtree once it stops by
+  /// escalating, or by a parent's group restart that brings it back.
+  handedTo?: number;
 }
 
 /// A role token's path: the slot `child` of the supervisor `ownerId` names,
@@ -759,8 +762,10 @@ class ExecutorV1 {
   /// The unrecovered faults, each with the supervised role that raised it.
   private readonly faultDebts = new Map<
     number,
-    { path: string | null; fault: Fault }
+    { path: string | null; fault: Fault; chain: SupervisorInstance[] }
   >();
+  /// Faults waiting on the fault that answers their subtree: joined -> into.
+  private readonly joinedFaults = new Map<number, number>();
   private nextFaultDebt = 0;
   private readonly closingResources = new WeakSet<object>();
   private readonly consumedResources = new WeakSet<object>();
@@ -8100,10 +8105,10 @@ class ExecutorV1 {
                   kind: "vacated",
                   target: { kind: "actor", id: actor.id },
                 });
-                if (
-                  action !== "CrashActionRestart" &&
-                  action !== "CrashActionEscalate"
-                ) {
+                // `Escalate` at the root has no parent to recover it.
+                const escalates =
+                  action === "CrashActionEscalate" && !!owner.supervisor;
+                if (action !== "CrashActionRestart" && !escalates) {
                   // Publish the terminal ruling before waking admission
                   // waiters.
                   owner.spent.add(child);
@@ -8121,7 +8126,7 @@ class ExecutorV1 {
                 const { owner, child } = supervisor;
                 if (action === "CrashActionRestart")
                   this.restartChild(owner, child, [debt]);
-                else if (action === "CrashActionEscalate")
+                else if (action === "CrashActionEscalate" && owner.supervisor)
                   this.escalateSupervisor(owner, [debt]);
               }
             });
@@ -8562,6 +8567,31 @@ class ExecutorV1 {
   /// its own ruling. An unrecovered fault keeps counting toward the exit
   /// status.
   private settleFault(debt: number): void {
+    // A crash under a subtree an ancestor's restart took over, which its own
+    // supervisor can no longer rule on, joins the fault that restart answers
+    // and settles with it (matching native).
+    const into = this.faultDebts
+      .get(debt)
+      ?.chain.map((owner) => owner.handedTo)
+      .find(
+        (handed) =>
+          handed !== undefined &&
+          handed !== debt &&
+          this.faultDebts.has(handed),
+      );
+    if (into !== undefined) {
+      for (const [joined, target] of this.joinedFaults)
+        if (target === debt) this.joinedFaults.set(joined, into);
+      this.joinedFaults.set(debt, into);
+      return;
+    }
+    const recovered = !this.faultDebts.has(debt);
+    for (const [joined, target] of [...this.joinedFaults]) {
+      if (target !== debt) continue;
+      this.joinedFaults.delete(joined);
+      if (recovered) this.recoverFault(joined);
+      else this.settleFault(joined);
+    }
     const marks = this.faultMarks.get(debt);
     if (!marks) return;
     this.faultMarks.delete(debt);
@@ -8593,7 +8623,9 @@ class ExecutorV1 {
         this.budgetAllows(owner, child),
     });
     for (const taken of this.restartGroup(owner, child)) {
-      if (taken === child) continue;
+      // A temporary sibling stops with the group and does not return.
+      if (taken === child || owner.specs[taken]!.restart === "temporary")
+        continue;
       this.rule(owner, taken, { kind: "marked", debt, taken: true });
       marks.push([owner, taken]);
     }
@@ -9255,6 +9287,17 @@ class ExecutorV1 {
       for (const index of this.restartGroup(owner, failed)) {
         if (affected.includes(index)) continue;
         affected.push(index);
+        // A temporary role, or one whose requested stop keeps it down, stops
+        // with the group and does not start again (spec 5.2).
+        if (
+          index !== failed &&
+          (owner.specs[index]!.restart === "temporary" ||
+            declinedByRequest(owner.book[index]!))
+        ) {
+          owner.spent.add(index);
+          this.rule(owner, index, { kind: "ruled", outcome: "declined" });
+          continue;
+        }
         owner.recovering.add(index);
         this.rule(owner, index, { kind: "ruled", outcome: "restart" });
       }
@@ -9284,8 +9327,9 @@ class ExecutorV1 {
         : undefined;
       if (index === undefined) {
         owner.joinRestart = null;
-        starting = this.supervisorStartupOrder(owner).filter((candidate) =>
-          affected.includes(candidate),
+        starting = this.supervisorStartupOrder(owner).filter(
+          (candidate) =>
+            affected.includes(candidate) && !owner.spent.has(candidate),
         );
         start();
         return;
@@ -9302,8 +9346,14 @@ class ExecutorV1 {
       const child = owner.children[index] ?? null;
       if (child?.kind === "actor")
         this.actorFor(child).stopOrigin ??= { group, supervisor: owner };
-      else if (child?.kind === "supervisor")
-        this.supervisorFor(child).groupStop ??= group;
+      else if (child?.kind === "supervisor") {
+        const nested = this.supervisorFor(child);
+        nested.groupStop ??= group;
+        // A subtree the group brings back is the group's to answer.
+        const first = failures[0]?.debts[0];
+        if (!owner.spent.has(index) && first !== undefined)
+          nested.handedTo ??= first;
+      }
       this.stopChild(child, () => {
         if (child) this.rule(owner, index, { kind: "vacated", target: child });
         owner.children[index] = null;
@@ -9424,7 +9474,15 @@ class ExecutorV1 {
   }
 
   private escalateSupervisor(owner: SupervisorInstance, debts: number[]): void {
+    // A supervisor already stopping escalates nothing more: its own stop, or
+    // the escalation it made, answers what fails below it.
+    if (!owner.alive) {
+      for (const debt of debts) this.settleFault(debt);
+      return;
+    }
     const parent = owner.supervisor;
+    // From here the subtree is the parent's to rule on.
+    if (parent && debts.length > 0) owner.handedTo ??= debts[0];
     if (parent) parent.owner.recovering.add(parent.child);
     owner.closed.push(() => {
       if (parent) this.restartChild(parent.owner, parent.child, debts);
@@ -10105,9 +10163,13 @@ class ExecutorV1 {
     fault: Fault,
   ): number {
     const debt = ++this.nextFaultDebt;
+    const chain: SupervisorInstance[] = [];
+    for (let owner = role?.owner; owner; owner = owner.supervisor?.owner)
+      chain.push(owner);
     this.faultDebts.set(debt, {
       path: role ? this.rolePath(role.owner, role.child) : null,
       fault,
+      chain,
     });
     return debt;
   }

@@ -3,11 +3,12 @@
 (* Calls through a supervised role while the role restarts.                *)
 (*                                                                         *)
 (* A call resolves the role's current occupant and admits its request      *)
-(* there (actor/spawn.rs:1147 submit_native_request, local_handles.rs:1467 *)
-(* with_current_actor), then classifies a refusal by reading the role's    *)
-(* ruling (mailbox_native.rs:332-339, actor_call_native.rs:246,            *)
-(* reply_channel_native.rs:444-452).  The two reads are separate.  The     *)
-(* role restarts within its budget or, when Budget runs out, is spent.     *)
+(* there (actor/spawn.rs submit_native_request, local_handles.rs           *)
+(* with_current_actor), then classifies a refusal by the incarnation that  *)
+(* refused it (role.rs actor_role_refusal_restarts): Gone is Dead; a role  *)
+(* returning, or Live with another incarnation than the refused one, is    *)
+(* restarting.  The role restarts within its budget or, when Budget runs   *)
+(* out, is spent.                                                          *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
@@ -15,7 +16,7 @@ CONSTANTS
     NCallers,     \* callers, each making one call
     MaxCrash,     \* crash bound
     Budget,       \* restarts the supervisor allows; a crash past it spends the role
-    Mutation      \* "none" | "redeliver" | "rerun" | "drop_fallback" | "fix_classify_by_incarnation"
+    Mutation      \* "none" | "redeliver" | "rerun" | "drop_fallback" | "classify_by_ruling"
 
 VARIABLES
     inc,      \* the latest incarnation's number
@@ -96,15 +97,16 @@ Admit(c) ==
             /\ UNCHANGED mbox
     /\ UNCHANGED <<inc, occ, alive, ruling, crashes, answer, runs>>
 
-\* Classify a refusal by the ruling read now (mailbox_native.rs:332).  The
-\* fix variant also reads a Live role whose incarnation is newer than the
-\* refused one as restarting, as answer_unrun does (actor_call_native.rs:282).
+\* Classify a refusal (role.rs refusal_restarts): a returning role, or a
+\* Live one whose occupant is another incarnation than the refused one, is
+\* restarting.  The mutation reads only the ruling, so a refusal by an
+\* incarnation already replaced reads as Dead.
 Classify(c) ==
     /\ pc[c] = "closed"
     /\ pc' = [pc EXCEPT ![c] = "done"]
     /\ answer' = [answer EXCEPT ![c] =
                     IF \/ ruling = "Returning"
-                       \/ Mutation = "fix_classify_by_incarnation" /\ ruling = "Live" /\ inc # target[c]
+                       \/ Mutation # "classify_by_ruling" /\ ruling = "Live" /\ inc # target[c]
                     THEN "restarting" ELSE "dead"]
     /\ UNCHANGED <<inc, occ, alive, ruling, crashes, mbox, target, runs>>
 

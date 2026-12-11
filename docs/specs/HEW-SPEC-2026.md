@@ -6934,13 +6934,62 @@ its hook faults, or when a turn queued before the stop faults while it
 drains. Its monitors and links still see the end that happened: `Terminated`
 for a cut and `Crashed(kind)` for a fault (§5.10.3).
 
+The kind decides every restart, a group restart's (§5.3) included. A group
+restart stops a `temporary` sibling with the rest and does not start it
+again, and it does not start again a sibling whose requested stop its kind
+does not bring back, even when that stop is still finishing:
+
+```hew
+actor Worker {
+    var label: string;
+
+    init(name: string) {
+        label = name;
+        println(f"init {name}");
+    }
+
+    receive fn fail() {
+        panic("worker failed");
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+supervisor Group {
+    strategy: one_for_all;
+    intensity: 10 within 60s;
+    child p: Worker { name: "p" };
+    child t: Worker { name: "t" } restart: temporary;
+}
+
+fn main() {
+    let group = spawn Group;
+    let _ = group.p.fail();
+    restarted(group.p);
+    match group.t.ping() {
+        .Ok(_) => println("t answered"),
+        .Err(ActorError.Dead) => println("t is gone"),
+        .Err(_) => println("t is returning"),
+    }
+    stop(group);
+    stopped(group);
+}
+// Output:
+// init p
+// init t
+// init p
+// t is gone
+```
+
 ### 5.3 Restart Strategies
 
 | Strategy              | Behaviour                                                           |
 | --------------------- | ------------------------------------------------------------------- |
 | `one_for_one`         | Only the crashed child is restarted.                                |
-| `one_for_all`         | All children are stopped and restarted.                             |
-| `rest_for_one`        | The crashed child and all children declared after it are restarted. |
+| `one_for_all`         | All children are stopped; each whose kind restarts is started again (§5.2). |
+| `rest_for_one`        | The crashed child and all children declared after it are stopped; each whose kind restarts is started again. |
 | `simple_one_for_one`  | A pool-oriented strategy; only the specific crashed `pool` child instance is restarted. Required for supervisors that use `pool` declarations. |
 
 A group restart stops the siblings it restarts as a supervisor's own stop
@@ -6949,7 +6998,10 @@ own `stop:` bound, and all of them before any replacement starts. Their
 answers, and the cut of a sibling that would wait on its own stop, are given
 in §5.10. A crash that arrives while a group restart is still stopping its
 siblings joins it: the roles that crash restarts are stopped with the rest,
-and each role restarts once. A stop that reaches the supervisor in the
+and each role restarts once. So does the crash of a sibling the group has
+already taken, such as one whose `#[on(crash)]` hook was still running when
+the group stopped it: the group answers that crash, and a group that brings
+the roles back recovers it. A stop that reaches the supervisor in the
 meantime, including the program's end, takes over the siblings already
 stopping and lets each finish within its own bound, as it stops any child;
 the restart does not run.
@@ -7035,7 +7087,19 @@ supervisor Root {
 }
 ```
 
-When a child supervisor's restart budget is exhausted, it escalates to its parent. The parent attempts to restart the entire child supervision subtree. If the parent's budget is also exhausted, the escalation propagates further up the tree.
+When a child supervisor's restart budget is exhausted, or a child's
+`#[on(crash)]` hook answers `Escalate`, the child supervisor stops and
+escalates to its parent, once. The parent attempts to restart the entire
+child supervision subtree. If the parent's budget is also exhausted, the
+escalation propagates further up the tree. A crash below a supervisor that
+has escalated, or that a parent's group restart is stopping, is the parent's
+restart to answer: it settles with the failure that restart answers (§5.8).
+
+A stop requested of a child supervisor is not a failure, also when it
+arrives while that supervisor is restarting one of its own children: the
+child supervisor stops without escalating, the crashes its restart was
+answering stay unrecovered, and the parent neither restarts it nor charges
+its budget unless its kind brings a stopped child back (§5.2).
 
 ### 5.6 Spawning and Accessing Supervised Children
 
@@ -7308,6 +7372,10 @@ authority left:
 - a supervised crash whose supervisor never rules at all — its supervisor was
   already stopping, its mailbox was closed, or shutdown joined the workers
   before the queued decision ran. An undelivered decision is not a recovery.
+  The exception is a supervisor that stops because it escalated, or because
+  a parent's group restart took it: a crash below it joins the record that
+  escalation or restart answers, and settles with it, so a subtree the parent
+  restores leaves the exit status successful.
 
 A crash a supervisor HANDLES leaves the exit status successful. That, and only
 that, keeps a crashed actor out of the exit status. A ruling settles only its own
@@ -8080,7 +8148,9 @@ Four rules make every answer independent of scheduling:
    back to `Returning`: a turn queued before a requested stop that faults
    while the actor drains does not turn the stop into a restart, although
    monitors and links see `Crashed(kind)`. A discarded request is answered
-   from the ruling, never from the actor's state.
+   from the ruling, never from the actor's state. A call or submission that
+   an incarnation refused answers `Restarting` once the role holds a newer
+   incarnation, never `Dead`: only a `Gone` role answers `Dead`.
 2. **A stopping tree is closed to the outside.** A supervisor is ending when
    it, or any supervisor above it, has begun to stop. From that moment, before
    its own fault settles and before any waiter wakes, every role under it is
@@ -9372,9 +9442,10 @@ The crash hook returns a `CrashAction`. `Restart` requests the supervisor's
 ordinary restart handling, including the child's restart policy, restart
 budget and circuit breaker; it does not restart a `temporary` child. `Kill`
 permanently spends the child's role and leaves its failure unrecovered.
-`Escalate` transfers the failure to the parent supervisor instead of restarting
-locally; at the root, where no parent can recover it, the failure remains
-unrecovered and the child's role is spent.
+`Escalate` gives the failure up as an exhausted budget does: the supervisor
+stops and transfers the failure to its parent once, instead of restarting
+locally (§5.5); at the root, where no parent can recover it, the failure
+remains unrecovered and the child's role is spent.
 
 **Signature rules (normative):**
 

@@ -188,6 +188,12 @@ impl RoleState {
         })
     }
 
+    /// Whether a stop asked of the role, rather than its occupant giving up
+    /// with a crash, keeps it down.
+    pub(crate) fn stop_declined(&self) -> bool {
+        self.requested != Some(EndCause::Crash) && self.declined()
+    }
+
     fn gone(&self) -> Ruling {
         Ruling::Gone(if self.nested {
             ChildSlotReason::SupervisorShutdown
@@ -415,8 +421,17 @@ fn requested(state: &mut RoleState, cause: EndCause, budget: bool, effects: &mut
 /// Record the occupant's fault: the role returns when the fault settles,
 /// unless a requested end already ruled it.
 fn faulted(state: &mut RoleState, target: ActorIncarnation, record: u64, returns: bool) {
+    if state.fault.is_some() {
+        return;
+    }
     let held = state.occupant.as_ref().and_then(Occupant::actor);
-    if held != Some(target) || state.fault.is_some() {
+    if held != Some(target) {
+        // A restart in flight took the slot before the crash reached its
+        // frame: the role is already ruled, and the record stays with the
+        // incarnation that left so its end carries it.
+        if held.is_none() && state.last.as_ref().and_then(Occupant::actor) == Some(target) {
+            state.fault = Some(record);
+        }
         return;
     }
     state.fault = Some(record);

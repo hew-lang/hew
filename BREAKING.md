@@ -66,8 +66,20 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Behaviour changes
 
+- **A group restart leaves temporary and stopped siblings down.** Under
+  `one_for_all` and `rest_for_one`, a restart stops a `temporary` sibling
+  with the rest and does not start it again; its role answers `Dead`. A
+  sibling stopped by `stop(sup.role)`, whose kind does not restart after a
+  stop, stays down even when its stop is still finishing. Before, the group
+  ran the sibling's `init` again. A program that relied on the group to
+  bring such a sibling back declares it `transient` or `permanent`.
+- **`CrashAction.Escalate` stops the supervisor.** A crash hook answering
+  `Escalate` under a nested supervisor now stops that supervisor and
+  escalates once, as an exhausted restart budget does; the parent restarts
+  the whole subtree. Before, the nested supervisor kept its other children
+  running. Answer `Restart` to keep the siblings running.
 - **Diagnostic codes are the same in every output.** `hew check --format
-  json`, the language server and the terminal header now report one code per
+json`, the language server and the terminal header now report one code per
   diagnostic. Where a message carried its own code, such as
   `E_ELEMENT_NO_COPY`, JSON used to report a broader kind (`InvalidOperation`,
   `BoundsNotSatisfied`, `Other`, `SupervisorCycle` and others) and kept the

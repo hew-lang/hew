@@ -30,6 +30,12 @@
   cut and reported, idle ones run their stop hooks, and the run exits 1.
   Before, it kept running until every actor finished. `HEW_SHUTDOWN_WITHIN`
   gives that work time to finish.
+- A `one_for_all` or `rest_for_one` restart stops a `temporary` sibling and
+  does not start it again, and leaves down a sibling whose requested stop its
+  kind does not bring back. Before, the group ran the sibling's `init` again.
+- An `#[on(crash)]` hook that answers `Escalate` stops its supervisor, which
+  escalates once, as when its restart budget runs out. Before, the supervisor
+  kept running and escalated again on its next escalating crash.
 
 ### Security
 
@@ -72,7 +78,17 @@
 
 ### Fixed
 
-- A call or waiting send inside `scope within` that is still waiting when the
+- A call that races a permanent or transient role's restart answers
+  `Restarting`, not `Dead`, when the incarnation that refused it was already
+  replaced.
+- A crash whose role a sibling's group restart took while its
+  `#[on(crash)]` hook ran joins that restart, and a crash below a supervisor
+  that escalated joins the escalation. Both left the program exiting 1 after
+  every role had returned.
+- A stop requested of a nested supervisor while it restarted a child no
+  longer escalates to the parent, which restarted the stopped subtree and
+  charged its own budget.
+- A call inside `scope within` that is still waiting when the
   deadline passes cancels the scope, whose `handle failure` sees `.Deadline`.
   The call's own copy of the deadline could expire first and resume the body
   with `Err(TimedOut)`, so `.expect(...)` there panicked about once in a

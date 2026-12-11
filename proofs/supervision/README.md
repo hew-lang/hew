@@ -14,7 +14,11 @@ The rules are those of spec §5, §5.8, §5.10 and §9.2:
 - a supervisor escalates once;
 - each fault record gets exactly one ruling, and an open record always has an
   authority that will rule on it;
+- no record is ruled unrecovered while a restart that brings its role back
+  is in flight;
 - a stopping tree publishes no restart, and its roles read Gone;
+- a requested stop is not a failure: a supervisor whose stop was requested
+  never escalates;
 - each strategy restarts exactly the children it names;
 - a stopped or temporary child does not come back;
 - a call never hears Dead from a role that is returning, and runs at most
@@ -32,9 +36,7 @@ python3 proofs/tla_check.py proofs/supervision/checks.json --only nested_hooks
 `~/.local/share/tlaplus/tla2tools.jar`, and CI installs the pinned v1.7.4 jar
 with `.github/actions/setup-tla`. TLC output and one counterexample per
 violated property go to `proofs/target/tla/supervision/`. Each `.trace` file
-lists every step's action and the state fields it changed. `traces/` keeps the
-counterexample for each rule that fails on this branch's runtime; a parallel
-TLC run may find a different but equivalent one.
+lists every step's action and the state fields it changed.
 
 ## Guarantees
 
@@ -45,19 +47,20 @@ holds unmutated.
 
 | Model               | Tree and bounds                                                                                                                                     | Distinct states |
 | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
-| `flat_one_for_one`  | R over a (permanent), b (transient), c (temporary); intensity 2 within 1 tick; 2 ticks; 3 crashes; 1 role stop; 1 constructor suspension; root stop | 1,451,191       |
-| `flat_one_for_all`  | as above, `one_for_all`                                                                                                                             | 4,879,369       |
-| `flat_rest_for_one` | as above, `rest_for_one`                                                                                                                            | 4,965,965       |
-| `nested_hooks`      | R over N (transient) and c; N over a, b; every crash hook may answer Restart, GiveUp or Escalate; intensities 1 and 1; 1 tick; 2 crashes            | 2,437,224       |
-| `nested_budget`     | R over N and c; N's intensity 0, so every crash below N escalates; 2 crashes; no role stops                                                         | 13,014          |
-| `nested_stop`       | R over N (transient) and c; 1 crash; 2 role stops, so `stop(R.N)` can meet N's own restart                                                          | 367,076         |
-| `live_*`            | flat, weak fairness on every supervisor, teardown, construction and terminal step; no clock; 1 or 2 crashes                                         | 348 to 3,103    |
-| `send_restart`      | one role, 2 callers, 2 crashes, budget 2 (`RoleSend.tla`)                                                                                           | 492             |
+| `flat_one_for_one`  | R over a (permanent), b (transient), c (temporary); intensity 2 within 1 tick; 2 ticks; 3 crashes; 1 role stop; 1 constructor suspension; root stop | 1,195,371       |
+| `flat_one_for_all`  | as above, `one_for_all`                                                                                                                             | 644,221         |
+| `flat_rest_for_one` | as above, `rest_for_one`                                                                                                                            | 693,822         |
+| `nested_hooks`      | R over N (transient) and c; N over a, b; every crash hook may answer Restart, GiveUp or Escalate; intensities 1 and 1; 1 tick; 2 crashes            | 1,402,220       |
+| `nested_budget`     | R over N and c; N's intensity 0, so every crash below N escalates; 2 crashes; no role stops                                                         | 10,581          |
+| `nested_stop`       | R over N (transient) and c; 1 crash; 2 role stops, so `stop(R.N)` can meet N's own restart                                                          | 298,718         |
+| `live_*`            | flat, weak fairness on every supervisor, teardown, construction and terminal step; no clock; 1 or 2 crashes                                         | 266 to 1,574    |
+| `send_restart`      | one role, 2 callers, 2 crashes, budget 2 (`RoleSend.tla`)                                                                                           | 391             |
 
 Properties per model: `IntensityBound`, `EscalateAtMostOnce`,
 `OneRulingPerRecord`, `NoRestartAfterCancel`, `StoppedRoleStaysStopped`,
-`StoppingTreeIsGone`, `StrategyRestartsItsRoles`, `TemporaryNeverRestarted`
-and `EveryOpenRecordHasAnOwner`. Liveness under weak fairness:
+`StoppingTreeIsGone`, `StrategyRestartsItsRoles`, `TemporaryNeverRestarted`,
+`EveryOpenRecordHasAnOwner` and `NoRecordLostToARestart`, and on the nested
+models `RequestedStopIsNotAFailure`. Liveness under weak fairness:
 `EveryRecordSettles`, `CrashIsRuled` (a crashed role is ruled Live or Gone) and
 `ShutdownCompletes`. Calls: `NoFalseDead`, `AtMostOnce`,
 `NoDeliveryToAnotherIncarnation` and `EveryCallAnswered`.
@@ -67,86 +70,18 @@ Mutation witnesses, each rejected: `budget_le` and `window_exclusive`
 (restart after cancel), `settle_joined_twice` (one ruling), `rest_prefix`
 (strategy), `restart_temporary`, `ending_not_gone`, `stop_restarts`,
 `no_group_wake` (liveness), and `rerun`, `redeliver` and `drop_fallback` for
-calls. `EveryOpenRecordHasAnOwner`, `EveryRecordSettles`, `CrashIsRuled` and
-`NoFalseDead` fail on the unmodified runtime. Each also has a fix variant on
-which it must hold, so none of them is unsatisfiable by construction:
+calls. Each of these keeps a rule the runtime once broke from returning:
 
-- `fix_find_detached_record` (finding B);
-- `fix_classify_by_incarnation` (finding A, the rule `answer_unrun` already
-  applies).
-
-## Findings
-
-Each failing rule is named in `checks.json` with the finding below. Runtime
-confirmation used `hew run` with the compiler built at this branch's base, and
-compared each program against a control that removes the race.
-
-- **A. A returning role answers Dead** (`NoFalseDead`). A call resolves the
-  crashed or vacant occupant and is refused Closed. It then classifies the
-  refusal by reading the ruling (`mailbox_native.rs:332-339`,
-  `actor_call_native.rs:246`, `reply_channel_native.rs:444-452`). If the
-  replacement was published in between, the ruling reads Live, not Returning,
-  so the call gets `ActorError.Dead` for a permanent role that never went
-  Gone. Confirmed: two callers polling a permanent role through 300 restarts
-  saw 10, 13 and 14 Dead answers in three runs; the control saw 0.
-  `answer_unrun` (`actor_call_native.rs:282`) already treats Live with another
-  incarnation as Restarting; the admission paths do not. This is a disagreement
-  between the code and spec §5.10.3.
-- **B. A crashing child taken from its slot opens a second fault record**
-  (`EveryOpenRecordHasAnOwner`, `EveryRecordSettles`, `CrashIsRuled`). The
-  crash frame opens record k1 and marks the roles its strategy takes
-  (`role.rs:677-760`). If a group restart or teardown takes the child's slot
-  before its terminal edge (for example while its `#[on(crash)]` hook runs),
-  `publish_crash_fault_record` no longer finds the occupant. It opens record
-  k2 (`free.rs:2995-3001`), whose event finds no slot and is settled
-  unrecovered (`restart.rs:971-987`).
-  - Confirmed at runtime, group case: with `one_for_all`, a's hook sleeping
-    300 ms and b crashing meanwhile, both roles return, but the program exits
-    1 in three of three runs. The control without the sleep exits 0. Spec
-    §5.3 has a's crash join the group restart, so this is code against the
-    spec.
-  - The teardown case exits 1, as spec §5.10 requires.
-  - Model only: in the model k1 and its pending marks stay open, so the
-    marked roles read Returning for ever. At runtime `restarted` returned for
-    both roles, and I found no step that settles k1 (`take_child_slot_by_identity`
-    and `faulted`/`settled` in `role_book.rs` match the model). Either the
-    run missed the window, or the model lacks a settlement. Treat this part as
-    unconfirmed.
-  - With `fix_find_detached_record`, the terminal edge finds the crash frame's
-    record by incarnation, and all three rules hold. That is the recommended
-    fix.
-- **C. Hook Escalate escalates twice** (`EscalateAtMostOnce` on
-  `nested_hooks`). An `Escalate` answer sends the failure to the parent but
-  does not stop the nested supervisor (`restart.rs:831-850`). A second
-  escalating crash escalates again. The parent restarts N on the first, and
-  the second fails the token check and is settled unrecovered
-  (`lifecycle.rs:96-105`). Confirmed: two escalating crashes under one N leave
-  both roles restored, yet the program exits 1 in three of three runs; one
-  crash exits 0. Code against spec §5.5 and §5.8.
-- **D. A group restart rebuilds a temporary sibling**
-  (`TemporaryNeverRestarted` on `one_for_all` and `rest_for_one`).
-  `choose_roles` keeps every unspent role (`restart_policy.rs:21-48`), and the
-  reconstruction builds them all. Confirmed: a temporary sibling's `init` runs
-  again and it answers with fresh state. Spec §5.2 says a temporary child is
-  never restarted, while §5.3 says `one_for_all` restarts all children. The
-  spec is ambiguous here. I recommend OTP's reading: a group restart stops a
-  temporary sibling and does not start it again.
-- **F. A stopped transient sibling is rebuilt** (`StoppedRoleStaysStopped` on
-  `one_for_all` and `rest_for_one`). `stop(sup.t)` rules t Gone while its stop
-  drains. A sibling's group restart then takes t's slot, so t's stop event
-  finds no slot and t is never spent. Reconstruction builds t again, and the
-  role book stops the new incarnation at once (`role_book.rs:356-368`).
-  Confirmed: with t's `#[on(stop)]` hook sleeping, `init t` and `stop t` run a
-  second time; readers still see t Gone. Code against spec §5.2.
-- **E. `stop(R.N)` during N's suspended construction restarts N**
-  (`StoppedRoleStaysStopped` on `nested_stop`). The stop cancels N, its
-  construction fails, and N ends as a crash and escalates
-  (`restart.rs:95-110`, `mod.rs:2766-2793`). The parent's token for N is still
-  current, so the parent charges its own budget and rebuilds N and its
-  children before the role book stops them (`lifecycle.rs:82-113`). This is
-  model-only. A program that stopped N while a child's `init` slept did not
-  show the rebuild, so the window may need a construction that suspends inside
-  publication. Same mechanism as F, plus a charge to the parent's budget.
+| Mutation                      | Rule it breaks                                    | What it restores                                                                     |
+| ----------------------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `classify_by_ruling`          | `NoFalseDead`                                     | a refusal classified by the ruling read afterwards, so a returning role answers Dead |
+| `detached_new_record`         | `EveryOpenRecordHasAnOwner`, `EveryRecordSettles` | a second record for a crashing child whose slot a group took                         |
+| `no_group_join`               | `NoRecordLostToARestart`                          | that child's crash settled unrecovered instead of joining the group                  |
+| `hook_escalate_keeps_running` | `EscalateAtMostOnce`                              | an `Escalate` hook answer that leaves its supervisor running                         |
+| `no_hand_over`                | `NoRecordLostToARestart`                          | a crash under an escalated supervisor settled unrecovered instead of joining         |
+| `group_restarts_temporary`    | `TemporaryNeverRestarted`                         | a group restart that starts a temporary sibling again                                |
+| `group_restarts_stopped`      | `StoppedRoleStaysStopped`                         | a group restart that starts a sibling stopped by request again                       |
+| `stop_during_build_escalates` | `RequestedStopIsNotAFailure`                      | `stop(R.N)` during N's restart escalating, so R rebuilds N and charges its budget    |
 
 ## Structure and connection to production
 
@@ -154,7 +89,10 @@ One state record `st` holds the runtime state. Each action is one critical
 section or one supervisor turn, and its comment cites the code it follows.
 
 - `Crash` is the crash frame (`activation.rs:1919`, `role.rs:677`).
-- `CrashEnd` is the terminal publication (`free.rs:2968`, `free.rs:3040`).
+- `CrashEnd` is the terminal publication (`free.rs`
+  `publish_supervised_crash_ruling` and `publish_terminal_notification`).
+- `Settle` is `exit_status.rs` `settle_supervised_fault`, with the hand-over
+  joins of `hand_over_subtree` and `join_handed_over`.
 - `Dispatch` is one supervisor mailbox turn (`lifecycle.rs:225`). The
   construction buffer admits only `GroupRestart` while a constructor is
   suspended (`lifecycle.rs:115`).
@@ -168,10 +106,11 @@ section or one supervisor turn, and its comment cites the code it follows.
 
 Read the `.trace` for the failing rule first. Then reproduce on the real
 runtime with a small program whose crash hook, stop hook or `init` sleeps to
-widen the window, and run it beside a control without the race. A fix to the
-runtime should turn the named rule's check to `ok` without touching the model.
-If the runtime changes what a step does, update the step and its citation in
-the same change.
+widen the window, and run it beside a control without the race. Under
+`HEW_DETERMINISTIC=schedule=fifo` those sleeps run on virtual time, so the
+reproduction is exact and can become a core acceptance case. When the runtime
+changes what a step does, update the step and its citation in the same
+change, and keep the old behaviour as a mutation the rule rejects.
 
 ## Operating contract and limits
 

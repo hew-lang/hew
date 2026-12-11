@@ -259,14 +259,17 @@
     {
       "model": "flat_one_for_one",
       "property": "TemporaryNeverRestarted",
-      "kind": "invariant",
-      "finding": "D: a group restart rebuilds a temporary sibling; choose_roles keeps every unspent role (restart_policy.rs:21-48), against spec 5.2"
+      "kind": "invariant"
     },
     {
       "model": "flat_one_for_one",
       "property": "EveryOpenRecordHasAnOwner",
-      "kind": "invariant",
-      "finding": "B (model; runtime confirms only the unrecovered ruling): a crashing child that a group restart or teardown takes from its slot opens a second fault record at its terminal edge (role.rs:686-693, free.rs:2995-3001), which is settled unrecovered (restart.rs:971-987); in the model the crash frame's record and its pending marks stay open, but restarted() returned at runtime, so that part is unconfirmed and may be a missing settlement step; fix_find_detached_record makes the rule hold"
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_one_for_one",
+      "property": "NoRecordLostToARestart",
+      "kind": "invariant"
     },
     {
       "model": "flat_one_for_all",
@@ -291,8 +294,7 @@
     {
       "model": "flat_one_for_all",
       "property": "StoppedRoleStaysStopped",
-      "kind": "invariant",
-      "finding": "F: a group restart takes a sibling whose requested stop is still draining; its stop event then finds no slot and the role is never spent, so NativeReconstruction builds it again and the role book stops the new incarnation at once (role_book.rs:356-368)"
+      "kind": "invariant"
     },
     {
       "model": "flat_one_for_all",
@@ -307,14 +309,17 @@
     {
       "model": "flat_one_for_all",
       "property": "TemporaryNeverRestarted",
-      "kind": "invariant",
-      "finding": "D: a group restart rebuilds a temporary sibling; choose_roles keeps every unspent role (restart_policy.rs:21-48), against spec 5.2"
+      "kind": "invariant"
     },
     {
       "model": "flat_one_for_all",
       "property": "EveryOpenRecordHasAnOwner",
-      "kind": "invariant",
-      "finding": "B (model; runtime confirms only the unrecovered ruling): a crashing child that a group restart or teardown takes from its slot opens a second fault record at its terminal edge (role.rs:686-693, free.rs:2995-3001), which is settled unrecovered (restart.rs:971-987); in the model the crash frame's record and its pending marks stay open, but restarted() returned at runtime, so that part is unconfirmed and may be a missing settlement step; fix_find_detached_record makes the rule hold"
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_one_for_all",
+      "property": "NoRecordLostToARestart",
+      "kind": "invariant"
     },
     {
       "model": "flat_rest_for_one",
@@ -339,8 +344,7 @@
     {
       "model": "flat_rest_for_one",
       "property": "StoppedRoleStaysStopped",
-      "kind": "invariant",
-      "finding": "F: a group restart takes a sibling whose requested stop is still draining; its stop event then finds no slot and the role is never spent, so NativeReconstruction builds it again and the role book stops the new incarnation at once (role_book.rs:356-368)"
+      "kind": "invariant"
     },
     {
       "model": "flat_rest_for_one",
@@ -355,14 +359,17 @@
     {
       "model": "flat_rest_for_one",
       "property": "TemporaryNeverRestarted",
-      "kind": "invariant",
-      "finding": "D: a group restart rebuilds a temporary sibling; choose_roles keeps every unspent role (restart_policy.rs:21-48), against spec 5.2"
+      "kind": "invariant"
     },
     {
       "model": "flat_rest_for_one",
       "property": "EveryOpenRecordHasAnOwner",
-      "kind": "invariant",
-      "finding": "B (model; runtime confirms only the unrecovered ruling): a crashing child that a group restart or teardown takes from its slot opens a second fault record at its terminal edge (role.rs:686-693, free.rs:2995-3001), which is settled unrecovered (restart.rs:971-987); in the model the crash frame's record and its pending marks stay open, but restarted() returned at runtime, so that part is unconfirmed and may be a missing settlement step; fix_find_detached_record makes the rule hold"
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_rest_for_one",
+      "property": "NoRecordLostToARestart",
+      "kind": "invariant"
     },
     {
       "model": "nested_hooks",
@@ -372,8 +379,7 @@
     {
       "model": "nested_hooks",
       "property": "EscalateAtMostOnce",
-      "kind": "invariant",
-      "finding": "C: an Escalate crash-hook answer does not stop the nested supervisor (restart.rs:831-850), so a second crash escalates again; the parent restarts on the first and settles the second unrecovered at the token check (lifecycle.rs:96-105)"
+      "kind": "invariant"
     },
     {
       "model": "nested_hooks",
@@ -403,14 +409,22 @@
     {
       "model": "nested_hooks",
       "property": "TemporaryNeverRestarted",
-      "kind": "invariant",
-      "finding": "D: a group restart rebuilds a temporary sibling; choose_roles keeps every unspent role (restart_policy.rs:21-48), against spec 5.2"
+      "kind": "invariant"
     },
     {
       "model": "nested_hooks",
       "property": "EveryOpenRecordHasAnOwner",
-      "kind": "invariant",
-      "finding": "B (model; runtime confirms only the unrecovered ruling): a crashing child that a group restart or teardown takes from its slot opens a second fault record at its terminal edge (role.rs:686-693, free.rs:2995-3001), which is settled unrecovered (restart.rs:971-987); in the model the crash frame's record and its pending marks stay open, but restarted() returned at runtime, so that part is unconfirmed and may be a missing settlement step; fix_find_detached_record makes the rule hold"
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_hooks",
+      "property": "NoRecordLostToARestart",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_hooks",
+      "property": "RequestedStopIsNotAFailure",
+      "kind": "invariant"
     },
     {
       "model": "nested_budget",
@@ -450,14 +464,17 @@
     {
       "model": "nested_budget",
       "property": "TemporaryNeverRestarted",
-      "kind": "invariant",
-      "finding": "D: a group restart rebuilds a temporary sibling; choose_roles keeps every unspent role (restart_policy.rs:21-48), against spec 5.2"
+      "kind": "invariant"
     },
     {
       "model": "nested_budget",
       "property": "EveryOpenRecordHasAnOwner",
-      "kind": "invariant",
-      "finding": "B (model; runtime confirms only the unrecovered ruling): a crashing child that a group restart or teardown takes from its slot opens a second fault record at its terminal edge (role.rs:686-693, free.rs:2995-3001), which is settled unrecovered (restart.rs:971-987); in the model the crash frame's record and its pending marks stay open, but restarted() returned at runtime, so that part is unconfirmed and may be a missing settlement step; fix_find_detached_record makes the rule hold"
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_budget",
+      "property": "NoRecordLostToARestart",
+      "kind": "invariant"
     },
     {
       "model": "nested_stop",
@@ -482,8 +499,7 @@
     {
       "model": "nested_stop",
       "property": "StoppedRoleStaysStopped",
-      "kind": "invariant",
-      "finding": "E: stop(sup.N) during N's suspended construction cancels it; the construction fails, N escalates as a crash (restart.rs:95-110, mod.rs:2766-2793) and the parent, whose token is still current, rebuilds N and charges its own budget (lifecycle.rs:82-113)"
+      "kind": "invariant"
     },
     {
       "model": "nested_stop",
@@ -498,26 +514,32 @@
     {
       "model": "nested_stop",
       "property": "TemporaryNeverRestarted",
-      "kind": "invariant",
-      "finding": "D: a group restart rebuilds a temporary sibling; choose_roles keeps every unspent role (restart_policy.rs:21-48), against spec 5.2"
+      "kind": "invariant"
     },
     {
       "model": "nested_stop",
       "property": "EveryOpenRecordHasAnOwner",
-      "kind": "invariant",
-      "finding": "B (model; runtime confirms only the unrecovered ruling): a crashing child that a group restart or teardown takes from its slot opens a second fault record at its terminal edge (role.rs:686-693, free.rs:2995-3001), which is settled unrecovered (restart.rs:971-987); in the model the crash frame's record and its pending marks stay open, but restarted() returned at runtime, so that part is unconfirmed and may be a missing settlement step; fix_find_detached_record makes the rule hold"
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_stop",
+      "property": "NoRecordLostToARestart",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_stop",
+      "property": "RequestedStopIsNotAFailure",
+      "kind": "invariant"
     },
     {
       "model": "live_one_for_one",
       "property": "EveryRecordSettles",
-      "kind": "property",
-      "finding": "B (model; runtime confirms only the unrecovered ruling): a crashing child that a group restart or teardown takes from its slot opens a second fault record at its terminal edge (role.rs:686-693, free.rs:2995-3001), which is settled unrecovered (restart.rs:971-987); in the model the crash frame's record and its pending marks stay open, but restarted() returned at runtime, so that part is unconfirmed and may be a missing settlement step; fix_find_detached_record makes the rule hold"
+      "kind": "property"
     },
     {
       "model": "live_one_for_one",
       "property": "CrashIsRuled",
-      "kind": "property",
-      "finding": "B (model; runtime confirms only the unrecovered ruling): a crashing child that a group restart or teardown takes from its slot opens a second fault record at its terminal edge (role.rs:686-693, free.rs:2995-3001), which is settled unrecovered (restart.rs:971-987); in the model the crash frame's record and its pending marks stay open, but restarted() returned at runtime, so that part is unconfirmed and may be a missing settlement step; fix_find_detached_record makes the rule hold"
+      "kind": "property"
     },
     {
       "model": "live_one_for_one",
@@ -527,14 +549,12 @@
     {
       "model": "live_one_for_all",
       "property": "EveryRecordSettles",
-      "kind": "property",
-      "finding": "B (model; runtime confirms only the unrecovered ruling): a crashing child that a group restart or teardown takes from its slot opens a second fault record at its terminal edge (role.rs:686-693, free.rs:2995-3001), which is settled unrecovered (restart.rs:971-987); in the model the crash frame's record and its pending marks stay open, but restarted() returned at runtime, so that part is unconfirmed and may be a missing settlement step; fix_find_detached_record makes the rule hold"
+      "kind": "property"
     },
     {
       "model": "live_one_for_all",
       "property": "CrashIsRuled",
-      "kind": "property",
-      "finding": "B (model; runtime confirms only the unrecovered ruling): a crashing child that a group restart or teardown takes from its slot opens a second fault record at its terminal edge (role.rs:686-693, free.rs:2995-3001), which is settled unrecovered (restart.rs:971-987); in the model the crash frame's record and its pending marks stay open, but restarted() returned at runtime, so that part is unconfirmed and may be a missing settlement step; fix_find_detached_record makes the rule hold"
+      "kind": "property"
     },
     {
       "model": "live_one_for_all",
@@ -544,14 +564,12 @@
     {
       "model": "live_one_for_all_single",
       "property": "EveryRecordSettles",
-      "kind": "property",
-      "finding": "B (model; runtime confirms only the unrecovered ruling): a crashing child that a group restart or teardown takes from its slot opens a second fault record at its terminal edge (role.rs:686-693, free.rs:2995-3001), which is settled unrecovered (restart.rs:971-987); in the model the crash frame's record and its pending marks stay open, but restarted() returned at runtime, so that part is unconfirmed and may be a missing settlement step; fix_find_detached_record makes the rule hold"
+      "kind": "property"
     },
     {
       "model": "live_one_for_all_single",
       "property": "CrashIsRuled",
-      "kind": "property",
-      "finding": "B (model; runtime confirms only the unrecovered ruling): a crashing child that a group restart or teardown takes from its slot opens a second fault record at its terminal edge (role.rs:686-693, free.rs:2995-3001), which is settled unrecovered (restart.rs:971-987); in the model the crash frame's record and its pending marks stay open, but restarted() returned at runtime, so that part is unconfirmed and may be a missing settlement step; fix_find_detached_record makes the rule hold"
+      "kind": "property"
     },
     {
       "model": "live_one_for_all_single",
@@ -619,10 +637,57 @@
       "mutation": "no_group_wake"
     },
     {
+      "model": "flat_one_for_all",
+      "property": "EveryOpenRecordHasAnOwner",
+      "kind": "invariant",
+      "mutation": "detached_new_record"
+    },
+    {
+      "model": "live_one_for_all",
+      "property": "EveryRecordSettles",
+      "kind": "property",
+      "mutation": "detached_new_record"
+    },
+    {
+      "model": "flat_one_for_all",
+      "property": "NoRecordLostToARestart",
+      "kind": "invariant",
+      "mutation": "no_group_join"
+    },
+    {
+      "model": "nested_hooks",
+      "property": "NoRecordLostToARestart",
+      "kind": "invariant",
+      "mutation": "no_hand_over"
+    },
+    {
+      "model": "nested_hooks",
+      "property": "EscalateAtMostOnce",
+      "kind": "invariant",
+      "mutation": "hook_escalate_keeps_running"
+    },
+    {
+      "model": "flat_one_for_all",
+      "property": "TemporaryNeverRestarted",
+      "kind": "invariant",
+      "mutation": "group_restarts_temporary"
+    },
+    {
+      "model": "flat_one_for_all",
+      "property": "StoppedRoleStaysStopped",
+      "kind": "invariant",
+      "mutation": "group_restarts_stopped"
+    },
+    {
+      "model": "nested_stop",
+      "property": "RequestedStopIsNotAFailure",
+      "kind": "invariant",
+      "mutation": "stop_during_build_escalates"
+    },
+    {
       "model": "send_restart",
       "property": "NoFalseDead",
-      "kind": "invariant",
-      "finding": "A: a call that resolves a crashed or vacant occupant is refused Closed and classified by the ruling it reads afterwards (mailbox_native.rs:332-339, actor_call_native.rs:246, reply_channel_native.rs:444-452); a replacement published in between reads Live, so a role that never went Gone answers Dead"
+      "kind": "invariant"
     },
     {
       "model": "send_restart",
@@ -661,36 +726,7 @@
       "model": "send_restart",
       "property": "NoFalseDead",
       "kind": "invariant",
-      "mutation": "fix_classify_by_incarnation",
-      "expect": "holds"
-    },
-    {
-      "model": "flat_one_for_all",
-      "property": "EveryOpenRecordHasAnOwner",
-      "kind": "invariant",
-      "mutation": "fix_find_detached_record",
-      "expect": "holds"
-    },
-    {
-      "model": "nested_hooks",
-      "property": "EveryOpenRecordHasAnOwner",
-      "kind": "invariant",
-      "mutation": "fix_find_detached_record",
-      "expect": "holds"
-    },
-    {
-      "model": "live_one_for_all",
-      "property": "EveryRecordSettles",
-      "kind": "property",
-      "mutation": "fix_find_detached_record",
-      "expect": "holds"
-    },
-    {
-      "model": "live_one_for_all",
-      "property": "CrashIsRuled",
-      "kind": "property",
-      "mutation": "fix_find_detached_record",
-      "expect": "holds"
+      "mutation": "classify_by_ruling"
     }
   ]
 }

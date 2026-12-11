@@ -2598,11 +2598,20 @@ fn take_child_slot_by_identity(
     let mut taken = None;
     if !child.is_null() {
         // The group restarts this role: it returns until its replacement is
-        // installed, and `stopped` follows the child it stops.
+        // installed, and `stopped` follows the child it stops. A temporary
+        // role, or one whose requested stop its restart kind does not bring
+        // back, is stopped with the group and not started again (spec 5.2).
         let slot = role_book::Slot::actor(u32::try_from(index).unwrap_or(u32::MAX));
         // SAFETY: callers keep `sup` live; the roster keeps `child` live.
         let book = unsafe { &(*sup).book };
-        book.write(slot, role_book::Event::Ruled(role_book::Outcome::Restart));
+        let stays_down = roster.child_specs[index].restart_policy == RESTART_TEMPORARY
+            || book.read(|roles| roles.get(slot).is_some_and(role_book::RoleState::declined));
+        if stays_down {
+            roster.child_specs[index].spent = true;
+            book.write(slot, role_book::Event::Ruled(role_book::Outcome::Declined));
+        } else {
+            book.write(slot, role_book::Event::Ruled(role_book::Outcome::Restart));
+        }
         taken = book.write(slot, role_book::Event::StopTaken).stop;
         // SAFETY: as above.
         book.write(
@@ -2764,6 +2773,14 @@ fn take_child_slot_for_event(
 /// reached no new authority and is `Unrecovered`. A non-null parent POINTER is
 /// not a recovery; a delivered escalation is a transfer.
 fn stop_and_maybe_escalate(sup: *mut HewSupervisor, record: FaultRecord) -> FaultRuling {
+    // The subtree is the parent's to rule on from here: a crash below that
+    // this stopping supervisor can no longer rule on, a pending restart's
+    // among them, joins the escalation.
+    // SAFETY: callers keep the allocation live for these scalar reads.
+    if unsafe { !(*sup).parent.is_null() } {
+        // SAFETY: as above.
+        crate::exit_status::hand_over_subtree(unsafe { (*sup).local_pid_id }, record);
+    }
     // A supervisor that gives up ends as a crash: its role is ruled so.
     begin_supervisor_end(sup, crate::actor_native::EndCause::Crash);
     // SAFETY: callers keep the allocation live through cancellation.

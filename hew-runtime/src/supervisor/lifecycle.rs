@@ -99,7 +99,18 @@ unsafe fn dispatch_child_supervisor_escalated(
         .get(idx)
         .copied()
         == Some(event.child_token);
-    if !current {
+    // A role whose stop was requested stays down (spec 5.2): its escalation
+    // is not restarted and is not charged to this supervisor's budget.
+    let declined = || {
+        let slot = super::role_book::Slot::nested(event.supervisor_index);
+        // SAFETY: dispatch retains the parent and its book.
+        unsafe { &(*sup).book }.read(|roles| {
+            roles
+                .get(slot)
+                .is_some_and(super::role_book::RoleState::stop_declined)
+        })
+    };
+    if !current || declined() {
         crate::exit_status::settle_supervised_fault(record, FaultRuling::Unrecovered);
         return;
     }
@@ -961,7 +972,7 @@ pub(crate) mod tests {
                 nested: false,
             };
             for record in records {
-                crate::exit_status::mark_supervised_fault(record, role, Vec::new());
+                crate::exit_status::mark_supervised_fault(record, role, Vec::new(), Vec::new());
             }
             let mut events = [
                 ConstructionEvent::Actor(ChildEvent {
@@ -1083,7 +1094,7 @@ pub(crate) mod tests {
                 };
                 let records = std::array::from_fn::<_, 3, _>(|_| {
                     let record = crate::exit_status::open_supervised_fault();
-                    crate::exit_status::mark_supervised_fault(record, role, Vec::new());
+                    crate::exit_status::mark_supervised_fault(record, role, Vec::new(), Vec::new());
                     record
                 });
                 let mut events = [
@@ -3393,6 +3404,87 @@ pub(crate) mod tests {
             assert_eq!(hew_supervisor_native_restart_wait_poll(wait), 1);
             hew_supervisor_native_restart_wait_free(wait);
         }
+    }
+
+    /// A requested stop that cancels a nested supervisor's restart is not a
+    /// failure of that supervisor: it neither gives up nor escalates, and its
+    /// parent's budget is untouched (spec 5.10.3).
+    #[test]
+    fn a_restart_cancelled_by_a_requested_stop_does_not_escalate() {
+        let _rt = crate::runtime_test_guard();
+        crate::exit_status::reset_process_exit_status();
+        // SAFETY: the test owns both trees; it publishes the cancellation
+        // flag as a stop would, while no worker runs this supervisor's turn.
+        unsafe {
+            let (root, _, _) = make_supervisor_with_child();
+            let (inner, _, _) = make_supervisor_with_child();
+            assert_eq!(hew_supervisor_add_child_supervisor(root, inner), 0);
+            let record = crate::exit_status::open_supervised_fault();
+
+            (*inner).cancelled.store(true, Ordering::Release);
+            let ruling = restart::group_restart_ruling(inner, false, record);
+            assert_eq!(ruling, FaultRuling::Unrecovered);
+            assert_eq!(
+                (*inner).running.load(Ordering::Acquire),
+                1,
+                "the stopping supervisor does not give up on its own"
+            );
+            assert!(
+                locked_roster!(root)
+                    .restart_times
+                    .recent(crate::clock::runtime_now_ns(), (*root).window_secs)
+                    == 0
+            );
+            crate::exit_status::settle_supervised_fault(record, ruling);
+
+            (*inner).cancelled.store(false, Ordering::Release);
+            hew_supervisor_stop(root);
+        }
+        crate::exit_status::reset_process_exit_status();
+    }
+
+    /// An escalation that reaches the parent after the nested role's stop
+    /// was requested is declined: the role stays down, and the parent neither
+    /// restarts it nor gives up over it (spec 5.2).
+    #[test]
+    fn an_escalation_from_a_stopped_nested_role_is_declined() {
+        let _rt = crate::runtime_test_guard();
+        crate::exit_status::reset_process_exit_status();
+        // SAFETY: the test owns both trees and delivers the escalation as
+        // the parent's dispatch would.
+        unsafe {
+            let (root, _, _) = make_supervisor_with_child();
+            let (inner, _, _) = make_supervisor_with_child();
+            assert_eq!(hew_supervisor_add_child_supervisor(root, inner), 0);
+            // The stop was requested; its effects are the test's to apply.
+            let _ = (*root).book.write(
+                super::super::role_book::Slot::nested(0),
+                super::super::role_book::Event::Requested {
+                    cause: crate::actor_native::EndCause::Stop,
+                    budget: true,
+                },
+            );
+            let record = crate::exit_status::open_supervised_fault();
+            let mut event = ChildSupervisorEscalation {
+                supervisor_index: 0,
+                child_token: (*inner).local_pid_id,
+                fault_record: record.as_raw(),
+                exit_state: HewActorState::Crashed as c_int,
+                crash_code: 0,
+            };
+            dispatch_child_supervisor_escalated(
+                root,
+                (&raw mut event).cast(),
+                std::mem::size_of::<ChildSupervisorEscalation>(),
+            );
+            assert!(!crate::exit_status::supervised_fault_is_open(record));
+            assert_eq!((*root).running.load(Ordering::Acquire), 1);
+            assert!(!(*root).cancelled.load(Ordering::Acquire));
+            assert_eq!(locked_roster!(root).child_supervisors[0], inner);
+
+            hew_supervisor_stop(root);
+        }
+        crate::exit_status::reset_process_exit_status();
     }
 
     #[test]

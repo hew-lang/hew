@@ -98,6 +98,10 @@ pub(super) unsafe fn restart_children_for_strategy(
     };
     // This failure's record is the last; the caller settles it with the ruling.
     failures.pop();
+    // The ruling comes first: a group that escalates hands its subtree over,
+    // and the records it joined go with it.
+    // SAFETY: no roster reference crosses cancellation/escalation.
+    let ruling = unsafe { group_restart_ruling(sup, restarted, record) };
     let joined = if restarted {
         FaultRuling::Handled
     } else {
@@ -106,8 +110,7 @@ pub(super) unsafe fn restart_children_for_strategy(
     for (_, joined_record) in failures {
         crate::exit_status::settle_supervised_fault(joined_record, joined);
     }
-    // SAFETY: no roster reference crosses cancellation/escalation.
-    unsafe { group_restart_ruling(sup, restarted, record) }
+    ruling
 }
 
 /// Stop the occupied roles the pending group restarts, one at a time in
@@ -180,6 +183,16 @@ unsafe fn advance_group_restart(
         unsafe { stop_group_role(sup, role, &mut group) };
     }
     if group.advance_stops() {
+        // A role the stops spent stays down: the group starts the rest.
+        let spent: Vec<_> = {
+            // SAFETY: the caller keeps `sup` live; the guard ends with this block.
+            let roster = unsafe { &(*sup).roster }.lock_or_recover();
+            strategy_roles(&roster)
+                .into_iter()
+                .filter_map(|(role, spent)| spent.then_some(role))
+                .collect()
+        };
+        roles.retain(|role| !spent.contains(role));
         // SAFETY: This serialized supervisor dispatch retains the parent and exclusively owns its pending restart transaction.
         if !unsafe { &(*sup).roster }
             .lock_or_recover()
@@ -317,12 +330,26 @@ unsafe fn stop_group_role(
                 match roster.child_supervisors.get(index).copied() {
                     Some(child) if current && !child.is_null() => {
                         let token = roster.child_supervisor_tokens[index];
-                        // The group restarts this role.
+                        // The group restarts this role, unless it is temporary
+                        // or its requested stop keeps it down (spec 5.2).
                         let slot =
                             role_book::Slot::nested(u32::try_from(index).unwrap_or(u32::MAX));
                         // SAFETY: the caller keeps the parent alive; roster then book.
                         let book = unsafe { &(*sup).book };
-                        book.write(slot, role_book::Event::Ruled(role_book::Outcome::Restart));
+                        let stays_down = roster.child_supervisor_specs[index]
+                            .as_ref()
+                            .is_some_and(|spec| spec.restart_policy == RESTART_TEMPORARY)
+                            || book.read(|roles| {
+                                roles.get(slot).is_some_and(role_book::RoleState::declined)
+                            });
+                        if stays_down {
+                            if let Some(spec) = roster.child_supervisor_specs[index].as_mut() {
+                                spec.spent = true;
+                            }
+                            book.write(slot, role_book::Event::Ruled(role_book::Outcome::Declined));
+                        } else {
+                            book.write(slot, role_book::Event::Ruled(role_book::Outcome::Restart));
+                        }
                         if let Some(occupant) = book.nested_occupant(slot, token) {
                             book.write(slot, role_book::Event::Vacated(occupant, None));
                         }
@@ -332,14 +359,20 @@ unsafe fn stop_group_role(
                         let stop_ns = roster.child_supervisor_specs[index]
                             .as_ref()
                             .map_or(-1, |spec| spec.stop_ns);
-                        Some((child, token, stop_ns))
+                        Some((child, token, stop_ns, stays_down))
                     }
                     _ => None,
                 }
             };
-            let Some((child, token, stop_ns)) = entry else {
+            let Some((child, token, stop_ns, stays_down)) = entry else {
                 return;
             };
+            // A crash below that the stopping subtree can no longer rule on
+            // joins the record this group answers first, when the group
+            // brings the subtree back.
+            if let Some(&(_, record)) = group.failures.first().filter(|_| !stays_down) {
+                crate::exit_status::hand_over_subtree(token, record);
+            }
             let control =
                 crate::lifetime::local_handles::current_supervisor_control_for_raw(token, child);
             if let Some(control) = &control {
@@ -424,12 +457,19 @@ unsafe fn restart_group(sup: *mut HewSupervisor, roles: &[RestartChildRole]) -> 
 ///
 /// # Safety
 /// `sup` is live; no roster reference is held.
-unsafe fn group_restart_ruling(
+pub(super) unsafe fn group_restart_ruling(
     sup: *mut HewSupervisor,
     restarted: bool,
     record: FaultRecord,
 ) -> FaultRuling {
     if !restarted {
+        // A supervisor already stopping (a requested stop cancelled the
+        // restart, or it gave up before) has no failure of its own to
+        // report: it neither escalates nor charges its parent (spec 5.10.3).
+        // SAFETY: the caller keeps `sup` live for this scalar read.
+        if unsafe { (*sup).cancelled.load(Ordering::Acquire) } {
+            return FaultRuling::Unrecovered;
+        }
         return stop_and_maybe_escalate(sup, record);
     }
     notify_restart(sup);
@@ -837,16 +877,10 @@ unsafe fn decide_child_failure(
                 mark_child_spec_spent(sup, spec_identity);
                 return FaultRuling::Unrecovered;
             }
-            // SAFETY: no roster reference crosses escalation. The record is
-            // TRANSFERRED only if a live parent accepts it; a refused send left
-            // it with no new authority. An ACCEPTED escalation may still see the
-            // parent restart this subtree, so only a refusal spends the slot.
-            return if escalate_to_parent(sup, record) {
-                FaultRuling::Escalated
-            } else {
-                mark_child_spec_spent(sup, spec_identity);
-                FaultRuling::Unrecovered
-            };
+            // This supervisor gives the failure up as one whose budget ran
+            // out does: it stops, and escalates once (spec 5.5, 5.8). The
+            // record transfers only if a live parent accepts it.
+            return stop_and_maybe_escalate(sup, record);
         }
         _ => {}
     }
@@ -975,14 +1009,16 @@ pub(crate) unsafe fn dispatch_child_lifecycle_event(
         gone,
     }) = take_child_slot_for_event(sup, idx, event.child_id, event.end_reason, event.crash_code)
     else {
-        // The slot no longer names this child (retired, or already
-        // replaced): no ruling can be made, so the record it carried
-        // reaches no authority.
+        // The slot no longer names this child. A group restart that took it
+        // and brings its role back rules on its crash, which joins the group
+        // (spec 5.3). Otherwise (retired, a role that stays down, or a
+        // supervisor that is stopping) the record reaches no authority.
         if event.exit_state == HewActorState::Crashed as c_int {
-            crate::exit_status::settle_supervised_fault(
-                FaultRecord::from_raw(event.fault_record),
-                FaultRuling::Unrecovered,
-            );
+            let record = FaultRecord::from_raw(event.fault_record);
+            // SAFETY: this dispatch keeps the supervisor live.
+            if !unsafe { join_group_restart(sup, idx, record) } {
+                crate::exit_status::settle_supervised_fault(record, FaultRuling::Unrecovered);
+            }
         }
         return;
     };
@@ -1012,6 +1048,43 @@ pub(crate) unsafe fn dispatch_child_lifecycle_event(
             native_action,
         );
     };
+}
+
+/// Join the crash `record` of the incarnation that left actor role `index` to
+/// the pending group restart that took the role and starts it again. Whether
+/// the group took it over.
+///
+/// # Safety
+/// `sup` is the live supervisor backing this dispatch.
+unsafe fn join_group_restart(sup: *mut HewSupervisor, index: usize, record: FaultRecord) -> bool {
+    if !record.is_some() {
+        return false;
+    }
+    // SAFETY: the caller keeps `sup` live; the guard ends with this function.
+    let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
+    // A stop that cancels the supervisor settles the group's records under
+    // this lock after publishing the cancellation, so a record joined here
+    // is settled by the group or by that stop.
+    // SAFETY: as above.
+    if unsafe { (*sup).cancelled.load(Ordering::Acquire) } {
+        return false;
+    }
+    let Some(role) = roster
+        .child_specs
+        .get(index)
+        .filter(|spec| !spec.spent)
+        .map(|spec| RestartChildRole::Actor(spec.identity))
+    else {
+        return false;
+    };
+    let Some(group) = roster.pending_group_restart.as_mut() else {
+        return false;
+    };
+    if !group.shared.roles.lock_or_recover().contains(&role) {
+        return false;
+    }
+    group.failures.push((role, record));
+    true
 }
 
 /// Resume the pending group restart once every incarnation it stopped has

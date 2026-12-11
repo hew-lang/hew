@@ -1,0 +1,49 @@
+// Under one_for_all, a's crash hook is still running when b crashes and the
+// group restart takes a's slot. a's crash joins the group, which brings both
+// roles back, so the program ends successfully (spec 5.3).
+import std.failure;
+
+actor Slow {
+    receive fn fail() {
+        panic("slow failed");
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+
+    #[on(crash)]
+    fn crashed(info: failure.CrashInfo) -> failure.CrashAction {
+        sleep(300ms);
+        failure.CrashAction.Restart
+    }
+}
+
+actor Quick {
+    receive fn fail() {
+        panic("quick failed");
+    }
+
+    receive fn ping() -> i64 {
+        2
+    }
+}
+
+supervisor Pair {
+    strategy: one_for_all;
+    intensity: 10 within 60s;
+    child a: Slow;
+    child b: Quick;
+}
+
+fn main() {
+    let pair = spawn Pair;
+    let _ = pair.a.fail();
+    sleep(50ms);
+    let _ = pair.b.fail();
+    restarted(pair.b);
+    restarted(pair.a);
+    println(f"a {pair.a.ping().is_ok()} b {pair.b.ping().is_ok()}");
+    stop(pair);
+    stopped(pair);
+}

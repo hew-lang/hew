@@ -1,0 +1,49 @@
+// t's stop was requested and its stop hook is still running when p's crash
+// starts a one_for_all restart. The group stops t with the others and does
+// not start it again: a stopped role stays down (spec 5.2).
+actor Worker {
+    var label: string;
+
+    init(name: string) {
+        label = name;
+        println(f"init {name}");
+    }
+
+    receive fn fail() {
+        panic("worker failed");
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+
+    #[on(stop)]
+    fn stopping() {
+        println(f"stop {label}");
+        if label == "t" {
+            sleep(300ms);
+        }
+    }
+}
+
+supervisor Group {
+    strategy: one_for_all;
+    intensity: 10 within 60s;
+    child p: Worker { name: "p" };
+    child t: Worker { name: "t" } restart: transient;
+}
+
+fn main() {
+    let group = spawn Group;
+    stop(group.t);
+    sleep(50ms);
+    let _ = group.p.fail();
+    restarted(group.p);
+    match group.t.ping() {
+        .Ok(_) => println("stopped transient answered"),
+        .Err(ActorError.Dead) => println("stopped transient is gone"),
+        .Err(_) => println("stopped transient is returning"),
+    }
+    stop(group);
+    stopped(group);
+}

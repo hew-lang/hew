@@ -292,7 +292,6 @@ fn drive_until(signal: &WaitSignal) {
     locals.restore();
 }
 
-
 /// Wake the wait at once when its turn's actor already asks the turn to end
 /// in a way it has not yet observed: the end was latched before the wait was
 /// marked, so it woke nothing.

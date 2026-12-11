@@ -519,7 +519,8 @@ fn main() {
     // Exercise the same last-use transfer as a native build. The source
     // lowering alone copies the string into the consuming argument.
     hew_sir::transfer_module_dead_local_reads(&mut semantic);
-    let physical = lower_physical_module(&semantic, target_for_inventory(&semantic)).unwrap();
+    let physical =
+        lower_physical_module(&semantic, stackless_target_for_inventory(&semantic)).unwrap();
     let module = physical.module();
     let callable = module
         .callables
@@ -643,7 +644,7 @@ fn main() {
         ("recursive", false, true, true),
         ("looping", false, true, true),
         ("deferred_loop", false, true, true),
-        ("suspending_close", true, true, true),
+        ("suspending_close", false, true, false),
     ];
     for stackful in [true, false] {
         let target = if stackful {

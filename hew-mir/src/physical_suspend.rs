@@ -309,8 +309,8 @@ pub(super) fn semantic_callables(
                 }
                 // Where a poll or a wait parks the turn's stack, it leaves
                 // the function ordinary.
-                hew_sir::SemTerminator::Safepoint { .. } if stackful_polls => {}
-                hew_sir::SemTerminator::Suspend {
+                hew_sir::SemTerminator::Safepoint { .. }
+                | hew_sir::SemTerminator::Suspend {
                     kind: hew_sir::SuspendKind::Sleep | hew_sir::SuspendKind::SleepUntil,
                     ..
                 } if stackful_polls => {}

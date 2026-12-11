@@ -551,14 +551,13 @@ pub(crate) unsafe fn wait_child(
 ) -> *mut HewCoroState {
     // SAFETY: the caller keeps a non-null parent live through this call.
     let parent = unsafe { parent.as_ref() };
-    let token = match parent {
-        Some(parent) => parent.execution().token,
-        None => {
-            let context = crate::execution_context::current_context();
-            // SAFETY: an installed context and its token are live for the
-            // dispatch that runs this code.
-            unsafe { context.as_ref() }.map_or(std::ptr::null_mut(), |context| context.cancel_token)
-        }
+    let token = if let Some(parent) = parent {
+        parent.execution().token
+    } else {
+        let context = crate::execution_context::current_context();
+        // SAFETY: an installed context and its token are live for the
+        // dispatch that runs this code.
+        unsafe { context.as_ref() }.map_or(std::ptr::null_mut(), |context| context.cancel_token)
     };
     // SAFETY: the new context owns this reference to a live token or null.
     unsafe { hew_cancel_token_retain(token) };

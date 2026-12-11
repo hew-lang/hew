@@ -1,0 +1,11 @@
+[[case]]
+id = "stackful-sleep-terminated"
+intent = "Terminating an actor whose handler sleeps in an ordinary function wakes its parked turn at once and still closes its resource; a scope deadline bounds a wait for a sleeping actor to stop."
+source = "cases/stackful-sleep-terminated.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "vm"]
+
+[case.expected]
+stdout = "napper is sleeping\nclosed lamp\nnapper ended\nstill sleeping at the deadline\nwaiter ended\n"
+exit = 0

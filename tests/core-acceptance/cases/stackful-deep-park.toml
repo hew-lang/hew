@@ -1,0 +1,12 @@
+[[case]]
+id = "stackful-deep-park"
+intent = "A turn thousands of frames deep parks its stack at an ask like a shallow one, so with one worker the actor that answers still runs."
+source = "cases/stackful-deep-park.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver"]
+workers = [1, 4]
+
+[case.expected]
+stdout = "42\n42\n42\n"
+exit = 0

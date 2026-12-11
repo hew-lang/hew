@@ -1619,13 +1619,46 @@ struct ActivationMetricsGuard;
 impl ActivationMetricsGuard {
     fn new() -> Self {
         ACTIVE_ACTIVATIONS.fetch_add(1, Ordering::Relaxed);
+        ACTIVATIONS_HERE.with(|here| here.set(here.get() + 1));
         Self
     }
 }
 impl Drop for ActivationMetricsGuard {
     fn drop(&mut self) {
+        ACTIVATIONS_HERE.with(|here| here.set(here.get() - 1));
         ACTIVE_ACTIVATIONS.fetch_sub(1, Ordering::Relaxed);
         ACTIVATIONS_COMPLETED.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+thread_local! {
+    /// The activations running on this thread's current stack.
+    static ACTIVATIONS_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Take the count of this thread's running activations for a turn about to
+/// park; they belong to the turn and travel with it.
+pub(crate) fn take_for_park() -> u64 {
+    ACTIVATIONS_HERE.with(|here| here.replace(0))
+}
+
+/// Give a resumed turn back the activations it parked with.
+pub(crate) fn restore_after_park(held: u64) {
+    ACTIVATIONS_HERE.with(|here| here.set(held));
+}
+
+/// A turn parked on a wait stops counting `held` activations as active, as
+/// a coroutine turn that suspends returns from its activation, so the
+/// program can see when only waits remain; `waiting` false counts them
+/// again once it resumes.
+pub(crate) fn note_waiting(held: u64, waiting: bool) {
+    if held == 0 {
+        return;
+    }
+    if waiting {
+        ACTIVE_ACTIVATIONS.fetch_sub(held, Ordering::Relaxed);
+    } else {
+        ACTIVE_ACTIVATIONS.fetch_add(held, Ordering::Relaxed);
     }
 }
 #[cfg(any(test, debug_assertions))]

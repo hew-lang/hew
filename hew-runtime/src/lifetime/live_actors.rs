@@ -1446,7 +1446,11 @@ mod native {
         if state == crate::internal::types::HewActorState::Runnable as i32 {
             return true;
         }
-        if state != crate::internal::types::HewActorState::Suspended as i32 {
+        // A turn that waits in an ordinary function is suspended, as a
+        // coroutine turn would be, though its actor still runs it.
+        let waiting = state == crate::internal::types::HewActorState::Running as i32
+            && crate::turn_wait::turn_waiting(a);
+        if state != crate::internal::types::HewActorState::Suspended as i32 && !waiting {
             return false;
         }
         crate::program_end::suspended_turn_holds_work(a)

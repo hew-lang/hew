@@ -14,7 +14,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use support::{hew_binary, repo_root, require_codegen};
+use support::{hew_binary, require_codegen};
 
 /// A cold native compile of the fixture on a slow hosted runner.
 const COMPILE_TIMEOUT: Duration = Duration::from_mins(2);
@@ -22,46 +22,18 @@ const COMPILE_TIMEOUT: Duration = Duration::from_mins(2);
 /// return once membership buries it, about 5 s later.
 const RUN_TIMEOUT: Duration = Duration::from_mins(1);
 
-struct Compiled {
-    _dir: tempfile::TempDir,
-    path: PathBuf,
-}
-
 fn node_binary() -> &'static Path {
-    static BINARY: OnceLock<Compiled> = OnceLock::new();
-    &BINARY
-        .get_or_init(|| {
-            require_codegen();
-            let source = repo_root()
-                .join("hew-cli")
-                .join("tests")
-                .join("fixtures")
-                .join("distributed")
-                .join("work_node.hew");
-            let dir = tempfile::tempdir().expect("create work_node compile dir");
-            let mut command = Command::new(hew_binary());
-            command
-                .args(["tool", "compile", "--emit-dir"])
-                .arg(dir.path())
-                .arg(&source)
-                .env("HEW_STD", repo_root().join("std"))
-                .current_dir(repo_root());
-            let output = support::try_run_bounded_command(
-                command,
-                format!("hew tool compile {}", source.display()),
-                COMPILE_TIMEOUT,
-            )
-            .unwrap_or_else(|error| panic!("{error}"));
-            assert!(
-                output.status.success(),
-                "compiling work_node.hew failed\n{}",
-                support::describe_output(&output)
-            );
-            let path = hew_testutil::compiled_binary_path(dir.path(), "work_node");
-            assert!(path.is_file(), "missing {}", path.display());
-            Compiled { _dir: dir, path }
-        })
-        .path
+    static BINARY: OnceLock<PathBuf> = OnceLock::new();
+    BINARY.get_or_init(|| {
+        require_codegen();
+        support::distributed::compiled_fixture(
+            &hew_binary(),
+            "work_node",
+            &[],
+            COMPILE_TIMEOUT,
+            |_| {},
+        )
+    })
 }
 
 /// A node process killed on drop, so a wedged node never outlives the test.

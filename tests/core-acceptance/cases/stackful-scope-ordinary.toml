@@ -1,0 +1,12 @@
+[[case]]
+id = "stackful-scope-ordinary"
+intent = "Task scopes opened in ordinary functions keep their state on the turn's stack: nested scopes join, a scope deadline cancels a sleep in a helper the body calls, and the same function recovers the failure, in main and in an actor turn."
+source = "cases/stackful-scope-ordinary.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver"]
+workers = [1, 4]
+
+[case.expected]
+stdout = "42\ndeadline cancelled the helper\n10\ndeadline cancelled the helper\n"
+exit = 0

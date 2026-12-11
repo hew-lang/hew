@@ -1,0 +1,49 @@
+// Task scopes opened in ordinary functions keep their state on the turn's
+// stack: nested scopes join, a scope deadline cancels a sleep in a helper the
+// body calls, and the failure is recovered in the same function.
+
+fn nap(d: duration) {
+    sleep(d);
+}
+
+fn nested(n: i64) -> i64 {
+    var total = 0;
+    scope {
+        scope within 1s {
+            nap(1ms);
+            total = n;
+        };
+        total += 1;
+    };
+    total
+}
+
+fn limited() -> string {
+    scope within 20ms {
+        nap(10s);
+        "slept through the deadline"
+    } handle failure {
+        match failure {
+            .Deadline { message } => "deadline cancelled the helper",
+            .Fault { message } => message,
+        }
+    }
+}
+
+actor Worker {
+    receive fn run(n: i64) -> i64 {
+        nested(n)
+    }
+
+    receive fn limit() -> string {
+        limited()
+    }
+}
+
+fn main() {
+    println(nested(41));
+    println(limited());
+    let worker = spawn Worker;
+    println(worker.run(9).expect("worker answers"));
+    println(worker.limit().expect("worker answers"));
+}

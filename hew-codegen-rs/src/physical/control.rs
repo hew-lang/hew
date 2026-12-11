@@ -1096,10 +1096,20 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         normal: &PhysicalEdge,
         unwind: &PhysicalEdge,
     ) -> CodegenResult<()> {
-        let frame = self.frame.as_ref().ok_or_else(|| {
-            CodegenError::FailClosed("scope recovery requires a resumable invocation".into())
-        })?;
-        let cancelled = self.state_value("hew_coro_state_is_cancelled", frame.state)?;
+        // The recovering function's own invocation: its frame's, or the one
+        // an ordinary function runs for once the scope has closed.
+        let cancelled = match &self.frame {
+            Some(frame) => self.state_value("hew_coro_state_is_cancelled", frame.state)?,
+            None => {
+                let cancelled = get_or_declare_external(
+                    self.llvm,
+                    "hew_stackful_cancelled",
+                    self.ctx.i32_type().fn_type(&[], false),
+                )?;
+                super::suspend::call_value(&self.builder, cancelled, &[], "recovery.cancelled")?
+                    .into_int_value()
+            }
+        };
         let cancelled = self
             .builder
             .build_int_compare(

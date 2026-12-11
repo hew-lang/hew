@@ -198,11 +198,10 @@ filter = "test(two_process_remote_ask_echo_double_returns_42) | test(remote_ask_
 slow-timeout = { period = "30s", terminate-after = 3 }
 
 [[profile.ci.overrides]]
-# Every case in this binary compiles the same Hew fixture and exercises real
-# two-process behaviour. The OnceLock is process-local, and nextest launches
-# each case in its own process, so parallel cases repeat this expensive compile.
-# Serialize the binary to protect its bounded two-minute compile and leave
-# headroom for the server readiness and client execution deadlines.
+# Every case in this binary exercises real two-process behaviour. The first
+# case compiles the shared Hew fixture into the target directory and the rest
+# reuse it. Serialize the binary so the bounded two-minute compile and the
+# server readiness and client execution deadlines keep their headroom.
 filter = "binary(distributed_two_process_e2e)"
 test-group = "real-timing"
 # The two-minute compile plus 30-second readiness and 40-second client bounds
@@ -210,7 +209,7 @@ test-group = "real-timing"
 slow-timeout = { period = "120s", terminate-after = 3 }
 
 [[profile.ci.overrides]]
-# std.work's two-process cases share one compiled fixture and real membership
+# std.work's two-process cases share one cached fixture and real membership
 # timing (a killed helper's jobs return when SWIM buries it). Serialize them
 # like the other two-process binary; the two-minute compile and 60-second run
 # bounds fit inside this ceiling.

@@ -9501,6 +9501,16 @@ Compute-only loops and recursive calls share a 4000-poll scheduling budget
 This physical scheduling does not change a function's written suspension effect.
 The deterministic native driver and sandbox advance virtual time by one tick
 per spent budget, allowing deadlines to interrupt compute-only work.
+On x86_64 and aarch64 Linux, macOS and FreeBSD, each turn runs on a pooled
+stack of its own. A turn that waits in an ordinary function, at a sleep, an
+ask, I/O, an offloaded call, a stream, a task join or a scope, parks its
+stack and leaves the worker free; the turn resumes on that worker once its
+wait is woken or cancelled, and a spent poll budget parks the same way.
+Generator bodies, and code that a runtime callback or a runtime-run release
+reaches, keep coroutine suspension so that a selection can still abandon
+them. WebAssembly keeps coroutine suspension throughout. The observable
+behaviour, including cancellation (§4.5), deadlines and the program-end
+reports, is the same either way.
 Message traffic between other actors never starves a runnable actor: the
 actor a turn has just woken runs next on that worker, every other runnable
 actor waits in arrival order, and actors woken from outside the worker pool
@@ -9538,6 +9548,8 @@ Runnable ──► Running        scheduler picks actor for execution on a worke
 Running ───► Idle           message budget exhausted or no more messages; yields to scheduler
 Running ───► Suspended      dispatch suspends at a non-final coro.suspend (slice-4 executor)
 Suspended ─► Running        readiness source fires; executor resumes the continuation
+                            (a turn parked on its stack stays Running; the
+                            program-end census counts it as Suspended)
 Running ───► Stopping       cooperative close or supervisor shutdown is requested
 Running ───► Sleeping       actor parks in the cooperative WASM sleep queue
 Sleeping ──► Runnable       sleep timer fires

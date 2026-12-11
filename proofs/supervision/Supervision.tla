@@ -35,7 +35,8 @@ ASSUME Mutation \in {"none", "budget_le", "window_exclusive", "no_running_check"
                      "no_hand_over", "hook_escalate_keeps_running",
                      "group_restarts_temporary", "group_restarts_stopped",
                      "stop_during_build_escalates", "group_rebuilds_given_up",
-                     "stop_not_held", "root_stop_not_held"}
+                     "stop_not_held", "root_stop_not_held",
+                     "late_crash_unrecovered"}
 
 (* ---------------------------------------------------------------------- *)
 (* The tree                                                                *)
@@ -109,6 +110,7 @@ Init ==
           fin      |-> [k \in Recs |-> 0],
           rrole    |-> [k \in Recs |-> None],   \* the role whose crash opened it
           rsup     |-> [k \in Recs |-> 0],      \* N's incarnation above that role, 0 when none
+          rinc     |-> [k \in Recs |-> 0],      \* the incarnation whose crash opened it
           joined   |-> [k \in Recs |-> 0],      \* the record it waits on (exit_status.rs JOINED)
           handed   |-> [s \in Sups |-> [i |-> 0, k |-> 0]],  \* exit_status.rs HANDED_OVER
           unrec    |-> FALSE,
@@ -192,13 +194,15 @@ Open(w, k) == w.rec[k] \in {"open", "escalated"}
 
 \* A restart is in flight that brings back the role whose crash opened k:
 \* its owner's group took the role, or an ancestor's restart took the nested
-\* supervisor above it (spec 5.3, 5.5).  Settling k unrecovered then would
-\* fail the program although the role returns.
+\* supervisor above it (spec 5.3, 5.5), or one already brought it back.
+\* Settling k unrecovered then would fail the program although the role
+\* returns.
 Restoring(w, k) ==
     LET r == w.rrole[k] IN
     /\ r # None
     /\ \/ LET g == w.grp[Owner(r)] IN
             g.on /\ w.srun[Owner(r)] /\ r \in g.roles /\ ~w.spent[r]
+       \/ w.occ[r] /\ w.inc[r] > w.rinc[k] /\ ~w.spent[r] /\ \A s \in Sups : w.srun[s]
        \/ /\ w.rsup[k] # 0 /\ w.rsup[k] = w.inc["N"] /\ ~w.spent["N"]
           /\ \/ \E j \in Recs : j # k /\ w.rec[j] = "escalated" /\ w.srun["R"]
                                /\ \E i \in DOMAIN w.escs : w.escs[i].k = j /\ w.escs[i].i = w.rsup[k]
@@ -278,7 +282,7 @@ PublishCrashRuling(w, r, k) ==
         w3 == IF s = "N" /\ w2.rul["N"] # "Gone"
               THEN [w2 EXCEPT !.pend["N"] = @ \cup {<<k, FALSE>>}] ELSE w2
     IN [w3 EXCEPT !.rec[k] = "open", !.nrec = k, !.rrole[k] = r,
-                  !.rsup[k] = IF s = "N" THEN w.inc["N"] ELSE 0]
+                  !.rsup[k] = IF s = "N" THEN w.inc["N"] ELSE 0, !.rinc[k] = w.inc[r]]
 
 (* ---------------------------------------------------------------------- *)
 (* Supervisor mailbox (mod.rs:1163 admit_child_event)                      *)
@@ -536,6 +540,11 @@ HandleChildEnd(w, s, e) ==   \* restart.rs:991 and mod.rs:2720
          THEN Settle(w, e.k, "accepted")
          ELSE IF e.t = "crashed" /\ JoinsGroup(w, s, r, e.k)
          THEN [w EXCEPT !.grp[s].fails = Append(@, <<r, e.k>>)]
+         \* restart.rs role_came_back: the group that took the slot already
+         \* started the role again, so it answered this crash.
+         ELSE IF /\ e.t = "crashed" /\ w.occ[r] /\ w.inc[r] > e.i /\ ~w.spent[r]
+                 /\ w.srun[s] /\ ~w.scanc[s] /\ Mutation # "late_crash_unrecovered"
+         THEN Settle(w, e.k, "handled")
          ELSE Settle(w, e.k, IF e.t = "crashed" THEN DroppedCrashRuling(w, r) ELSE "none")
     ELSE LET gone == w.req[r] /\ ReqRuling(r, "stopped") # "Returning" /\ Mutation # "stop_restarts"
          IN Decide([w EXCEPT !.occ[r] = FALSE], s, r, e.t, gone, e.k)

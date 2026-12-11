@@ -1042,9 +1042,16 @@ pub(crate) unsafe fn dispatch_child_lifecycle_event(
                 || !unsafe { join_group_restart(sup, idx, record) }
             {
                 // A crash the program's policy declared leaves its role down
-                // as asked; any other crash here was not recovered.
+                // as asked. A group that took the slot and already started
+                // the role again answered the crash; any other crash here
+                // was not recovered.
                 let ruling = if event.declared {
                     FaultRuling::Accepted
+                } else if answer.is_none()
+                    // SAFETY: this dispatch keeps the supervisor live.
+                    && unsafe { role_came_back(sup, idx, event.child_id) }
+                {
+                    FaultRuling::Handled
                 } else {
                     FaultRuling::Unrecovered
                 };
@@ -1126,6 +1133,30 @@ unsafe fn take_taken_answer(sup: *mut HewSupervisor, child_id: u64) -> Option<c_
         .iter()
         .position(|(id, _)| *id == child_id)?;
     Some(roster.taken_answers.swap_remove(at).1)
+}
+
+/// Whether actor role `index`, which `child_id` left, holds a later
+/// incarnation of a supervisor still running it.
+///
+/// # Safety
+/// `sup` is the live supervisor backing this dispatch.
+unsafe fn role_came_back(sup: *mut HewSupervisor, index: usize, child_id: u64) -> bool {
+    // SAFETY: the caller keeps `sup` live; the guard ends with this function.
+    let roster = unsafe { &(*sup).roster }.lock_or_recover();
+    // SAFETY: as above.
+    let (cancelled, running) = unsafe {
+        (
+            (*sup).cancelled.load(Ordering::Acquire),
+            (*sup).running.load(Ordering::Acquire) != 0,
+        )
+    };
+    if cancelled || !running || roster.child_specs.get(index).is_none_or(|spec| spec.spent) {
+        return false;
+    }
+    roster.children.get(index).is_some_and(|child| {
+        // SAFETY: a child the roster names stays live while its guard is held.
+        !child.is_null() && unsafe { (**child).id } != child_id
+    })
 }
 
 /// Join the crash `record` of the incarnation that left actor role `index` to

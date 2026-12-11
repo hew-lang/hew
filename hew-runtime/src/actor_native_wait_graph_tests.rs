@@ -45,6 +45,21 @@ impl Actors {
         )
     }
 
+    /// The handler of one actor's turn, waiting in an ordinary function: its
+    /// wait state is a stack wait's, which only its own waker resumes.
+    fn stack_handler(&self, index: usize) -> Poller {
+        let mut poller = self.handler(index);
+        // SAFETY: the fixture owns the state it replaces; the new one retains
+        // the descriptor of the same readiness.
+        unsafe {
+            crate::coro_state::hew_coro_state_free(poller.state);
+            let (woken, waker) = Readiness::new();
+            poller.state = crate::coro_state::wait_child(ptr::null(), waker.descriptor());
+            poller.woken = woken;
+        }
+        poller
+    }
+
     /// A running task of one actor's turn.
     fn fork(&self, index: usize) -> Poller {
         let task = fork(self.incarnation(index));
@@ -58,7 +73,7 @@ impl Actors {
         // No executor drives these tasks: their waits register the waker that
         // a report resumes them with, as a producer's do.
         // SAFETY: the fixture exclusively owns the new state.
-        unsafe { (*poller.state).execution_mut().produces = true };
+        unsafe { (*poller.state).execution_mut().resumed_by_operation = true };
         poller
     }
 }
@@ -679,6 +694,71 @@ fn a_cycle_through_a_local_turn_and_another_node_faults() {
     assert!(!faulted[2], "the local wait is not the one a probe closes");
     // The report resumed the faulted turn's handler.
     while actors.scheduler.pop_global().is_some() {}
+}
+
+#[test]
+fn a_cycle_through_another_node_wakes_a_wait_in_an_ordinary_function() {
+    // Both calls wait on parked stacks, which a resumed turn never reaches:
+    // the report must wake the faulted wait itself.
+    for _ in 0..16 {
+        remote::reset_for_test();
+        let actors = Actors::install(2);
+        let (x, y) = (actors.incarnation(0), actors.incarnation(1));
+        let (at_x, at_y) = (actors.stack_handler(0), actors.stack_handler(1));
+        let (to_y, to_x) = (Arc::new(Outbox::default()), Arc::new(Outbox::default()));
+        let mut x_calls_y = Edge::remote(&to_y);
+        let mut y_calls_x = Edge::remote(&to_x);
+        assert!(!at_x.pend(&mut x_calls_y));
+        assert!(!at_y.pend(&mut y_calls_x));
+        loop {
+            let (for_x, for_y) = (to_x.take(), to_y.take());
+            if for_x.is_empty() && for_y.is_empty() {
+                break;
+            }
+            for probe in for_x {
+                remote::on_probe(x, probe);
+            }
+            for probe in for_y {
+                remote::on_probe(y, probe);
+            }
+        }
+        let woken = [at_x.woken.take_ready(), at_y.woken.take_ready()];
+        assert_eq!(
+            woken.iter().filter(|woken| **woken).count(),
+            1,
+            "the report wakes exactly the faulted wait: {woken:?}"
+        );
+        let poller = if woken[0] { &at_x } else { &at_y };
+        let edge = if woken[0] {
+            &mut x_calls_y
+        } else {
+            &mut y_calls_x
+        };
+        assert!(poller.pend(edge), "the woken wait faults on its next poll");
+        assert!(
+            actors.scheduler.pop_global().is_none(),
+            "no turn resumption stands in for the wake"
+        );
+    }
+}
+
+#[test]
+fn a_local_cycle_closed_by_a_task_wakes_a_wait_in_an_ordinary_function() {
+    let actors = Actors::install(2);
+    let (x, y) = (actors.incarnation(0), actors.incarnation(1));
+    let (at_x, at_y) = (actors.stack_handler(0), actors.handler(1));
+    let worker = actors.fork(0);
+    let mut x_asks_y = Edge::ask(y);
+    let mut y_asks_x = Edge::ask(x);
+    // `x`'s task still runs, so neither wait closes a cycle yet.
+    assert!(!at_x.pend(&mut x_asks_y));
+    assert!(!at_y.pend(&mut y_asks_x));
+    // The task's end cannot fault, but leaves `x`'s turn stuck on `y` and
+    // `y`'s on `x`: its report must wake the wait parked on `x`'s stack.
+    worker.finish(None);
+    assert!(at_x.woken.take_ready());
+    assert!(actors.scheduler.pop_global().is_none());
+    assert!(at_x.pend(&mut x_asks_y));
 }
 
 #[test]

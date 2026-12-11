@@ -500,7 +500,7 @@ supervisor CycleApp {
             subkind: SupervisorErrorKind::WiredCycle,
         }
     );
-    assert_eq!(err.kind.as_kind_str(), "SupervisorWiredCycle");
+    assert_eq!(err.kind.as_kind_str(), "E_SUPERVISOR_WIRED_CYCLE");
 }
 
 #[test]
@@ -904,7 +904,8 @@ fn supervisor_pool_of_supervisors_rejected() {
             TypeErrorKind::SupervisorError {
                 subkind: SupervisorErrorKind::PoolOfSupervisors
             }
-        ) && e.kind.as_kind_str() == "SupervisorPoolOfSupervisors"),
+        ) && e.kind.as_kind_str()
+            == "E_SUPERVISOR_POOL_OF_SUPERVISORS"),
         "pool of supervisors must emit SupervisorPoolOfSupervisors: {:#?}",
         output.errors
     );
@@ -932,7 +933,8 @@ fn supervisor_self_supervision_rejected_without_duplicate_cycle() {
                 TypeErrorKind::SupervisorError {
                     subkind: SupervisorErrorKind::SelfSupervision
                 }
-            ) && e.kind.as_kind_str() == "SupervisorSelfSupervision"),
+            ) && e.kind.as_kind_str()
+                == "E_SUPERVISOR_SELF_SUPERVISION"),
             "self-supervision must emit SupervisorSelfSupervision: {:#?}",
             output.errors
         );
@@ -971,7 +973,7 @@ fn supervisor_mutual_and_generic_cycles_rejected_while_diamond_dag_accepted() {
                 TypeErrorKind::SupervisorError {
                     subkind: SupervisorErrorKind::SupervisionCycle
                 }
-            ) && e.kind.as_kind_str() == "SupervisorCycle"),
+            ) && e.kind.as_kind_str() == "E_SUPERVISOR_CYCLE"),
             "cyclic supervisors must emit SupervisorCycle: {:#?}",
             output.errors
         );

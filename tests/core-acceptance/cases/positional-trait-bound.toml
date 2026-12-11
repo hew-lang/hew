@@ -8,6 +8,6 @@ kind = "check"
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "BoundsNotSatisfied"
+code = "E_TRAIT_BOUND"
 line = 37
 column = 13

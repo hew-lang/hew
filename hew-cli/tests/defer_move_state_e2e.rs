@@ -84,7 +84,7 @@ fn main() {{}}
     for name in ["unconditional_conn", "conditional_conn", "return_conn"] {
         let refusal = diagnostics
             .iter()
-            .find(|d| d["code"] == "UseAfterMove" && text(&d["span"]) == name)
+            .find(|d| d["code"] == "E_OWN_USE_AFTER_MOVE" && text(&d["span"]) == name)
             .unwrap_or_else(|| panic!("no refusal of {name}: {diagnostics:#?}"));
         let notes = refusal["notes"].as_array().expect("notes");
         assert_eq!(notes.len(), 1, "{refusal:#?}");
@@ -152,7 +152,7 @@ fn defer_registration_still_rejects_forward_references() {
 
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert!(
-        stderr.contains("error: undefined variable `later`"),
+        stderr.contains("error[E_UNDEFINED_VARIABLE]: undefined variable `later`"),
         "registration must retain lexical scope checking:\n{stderr}"
     );
     assert!(

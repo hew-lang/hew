@@ -8,7 +8,7 @@ kind = "check"
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "UndefinedVariable"
+code = "E_UNDEFINED_VARIABLE"
 line = 18
 column = 36
 
@@ -20,25 +20,25 @@ column = 46
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "UndefinedField"
+code = "E_UNDEFINED_FIELD"
 line = 24
 column = 17
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "UndefinedField"
+code = "E_UNDEFINED_FIELD"
 line = 27
 column = 16
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "UndefinedField"
+code = "E_MISSING_FIELD"
 line = 27
 column = 16
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "UndefinedVariable"
+code = "E_UNDEFINED_VARIABLE"
 line = 29
 column = 36
 

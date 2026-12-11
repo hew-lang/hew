@@ -180,7 +180,7 @@ fn one(a: i64) -> [i64; 2] {
         output.errors
     );
     let error = &output.errors[0];
-    assert_eq!(error.kind, TypeErrorKind::ArityMismatch);
+    assert_eq!(error.kind, TypeErrorKind::ArrayLength);
     assert!(
         error.message.contains("expected 2") && error.message.contains("found 3"),
         "length mismatch diagnostic should name expected and actual arity: {error:#?}"
@@ -213,7 +213,7 @@ fn main() {
         output
             .errors
             .iter()
-            .any(|error| error.kind == TypeErrorKind::ArityMismatch
+            .any(|error| error.kind == TypeErrorKind::ArrayLength
                 && error.message.contains("repeat length mismatch")
                 && error.message.contains("expected 4")
                 && error.message.contains("found 2")),
@@ -252,7 +252,7 @@ fn main() {
         output
             .errors
             .iter()
-            .any(|error| error.kind == TypeErrorKind::ArityMismatch
+            .any(|error| error.kind == TypeErrorKind::ArrayLength
                 && error.message.contains("repeat length mismatch")
                 && error.message.contains("expected 4")
                 && error.message.contains("found 3")),
@@ -276,7 +276,7 @@ fn main() {
         output
             .errors
             .iter()
-            .any(|error| error.kind == TypeErrorKind::ArityMismatch
+            .any(|error| error.kind == TypeErrorKind::ArrayLength
                 && error.message.contains("compile-time integer")),
         "a runtime (non-constant) repeat count cannot satisfy a fixed-array length and must be \
          rejected: {:#?}",
@@ -302,7 +302,7 @@ fn main() {
         output
             .errors
             .iter()
-            .any(|error| error.kind == TypeErrorKind::ArityMismatch
+            .any(|error| error.kind == TypeErrorKind::ArrayLength
                 && error.message.contains("compile-time integer")),
         "an unannotated local (literal-coercion entry, not a declared const) cannot satisfy a \
          fixed-array length and must be rejected: {:#?}",
@@ -326,7 +326,7 @@ fn repeat(N: i64) {
         output
             .errors
             .iter()
-            .any(|error| error.kind == TypeErrorKind::ArityMismatch
+            .any(|error| error.kind == TypeErrorKind::ArrayLength
                 && error.message.contains("compile-time integer")),
         "a parameter shadowing a declared const cannot satisfy a fixed-array length: {:#?}",
         output.errors
@@ -350,7 +350,7 @@ fn repeat(n: i64) {
         output
             .errors
             .iter()
-            .any(|error| error.kind == TypeErrorKind::ArityMismatch
+            .any(|error| error.kind == TypeErrorKind::ArrayLength
                 && error.message.contains("compile-time integer")),
         "a typed nonliteral local shadowing a declared const cannot satisfy a fixed-array length: {:#?}",
         output.errors
@@ -379,7 +379,7 @@ fn main() {
         output
             .errors
             .iter()
-            .all(|error| error.kind == TypeErrorKind::Shadowing),
+            .all(|error| error.kind == TypeErrorKind::ForbiddenShadowing),
         "the later fixed-array repeat must continue to accept the outer declared const after an \
          earlier inner shadow; only the independent shadowing diagnostic is expected: {:#?}",
         output.errors
@@ -612,11 +612,8 @@ fn consume(s: Stream<bytes>) {
 ",
     );
     assert!(
-        !output
-            .errors
-            .iter()
-            .any(|e| matches!(&e.kind, TypeErrorKind::StreamAdapterNotSupported { .. })),
-        "`take` must not report the adapter capability boundary, got: {:#?}",
+        output.errors.is_empty(),
+        "`take` must type-check clean, got: {:#?}",
         output.errors
     );
     assert!(
@@ -2839,17 +2836,13 @@ fn main() {
 //  Rc<T> in collections
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Helper: assert that source produces NO `UnsafeCollectionElement` error.
+/// Helper: assert that source type-checks without errors.
 fn assert_no_unsafe_collection_element(source: &str, context: &str) {
     let output = typecheck_inline(source);
-    let hits: Vec<_> = output
-        .errors
-        .iter()
-        .filter(|e| e.kind == hew_types::error::TypeErrorKind::UnsafeCollectionElement)
-        .collect();
     assert!(
-        hits.is_empty(),
-        "{context}: unexpected UnsafeCollectionElement error(s): {hits:#?}"
+        output.errors.is_empty(),
+        "{context}: unexpected error(s): {:#?}",
+        output.errors
     );
 }
 

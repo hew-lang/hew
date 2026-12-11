@@ -8,6 +8,6 @@ kind = "check"
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "UndefinedVariable"
+code = "E_UNDEFINED_VARIABLE"
 line = 11
 column = 36

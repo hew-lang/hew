@@ -7,51 +7,51 @@ timeout_seconds = 30
 kind = "check"
 
 [[case.expected.diagnostics]]
-code = "UnsupportedPayloadSubpattern"
+code = "E_PAYLOAD_SUBPATTERN"
 line = 17
 column = 15
 
 [[case.expected.diagnostics]]
-code = "UnsupportedPayloadSubpattern"
+code = "E_PAYLOAD_SUBPATTERN"
 line = 24
 column = 15
 
 [[case.expected.diagnostics]]
-code = "UnsupportedPayloadSubpattern"
+code = "E_PAYLOAD_SUBPATTERN"
 line = 25
 column = 15
 
 [[case.expected.diagnostics]]
-code = "UnsupportedPayloadSubpattern"
+code = "E_PAYLOAD_SUBPATTERN"
 line = 32
 column = 15
 
 [[case.expected.diagnostics]]
-code = "UnsupportedPayloadSubpattern"
+code = "E_PAYLOAD_SUBPATTERN"
 line = 39
 column = 15
 
 [[case.expected.diagnostics]]
-code = "UnsupportedPayloadSubpattern"
+code = "E_PAYLOAD_SUBPATTERN"
 line = 40
 column = 16
 
 [[case.expected.diagnostics]]
-code = "UnsupportedPayloadSubpattern"
+code = "E_PAYLOAD_SUBPATTERN"
 line = 41
 column = 24
 
 [[case.expected.diagnostics]]
-code = "UnsupportedPayloadSubpattern"
+code = "E_PAYLOAD_SUBPATTERN"
 line = 48
 column = 13
 
 [[case.expected.diagnostics]]
-code = "UnsupportedPayloadSubpattern"
+code = "E_PAYLOAD_SUBPATTERN"
 line = 52
 column = 15
 
 [[case.expected.diagnostics]]
-code = "UnsupportedPayloadSubpattern"
+code = "E_PAYLOAD_SUBPATTERN"
 line = 59
 column = 18

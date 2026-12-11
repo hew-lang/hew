@@ -43,9 +43,9 @@ impl SirOwnershipError {
         match self {
             Self::CloseReceiver => "E_OWN_CLOSE_RECEIVER",
             Self::ConsumeBorrowed => "E_OWN_CONSUME_BORROWED",
-            Self::DeferredSuspend => "InvalidOperation",
+            Self::DeferredSuspend => "E_DEFER_SUSPENDS",
             Self::GuardConsume => "E_OWN_GUARD_CONSUME",
-            Self::InvalidGeneratorSend => "InvalidSend",
+            Self::InvalidGeneratorSend => "E_NOT_SEND",
             Self::LinearElementRelease => "E_OWN_ELEMENT_RELEASE",
             Self::LinearErasure => "E_OWN_LINEAR_ERASURE",
             Self::LinearSeatOverwrite => "E_MUST_CONSUME",

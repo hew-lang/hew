@@ -7,11 +7,11 @@ timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "InvalidSend"
+code = "E_NOT_SEND"
 line = 6
 column = 5
 
 [[case.expected.diagnostics]]
-code = "InvalidSend"
+code = "E_NOT_SEND"
 line = 13
 column = 5

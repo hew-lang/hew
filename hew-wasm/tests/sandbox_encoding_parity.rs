@@ -44,5 +44,5 @@ fn encoding_values_share_checked_source_contracts() {
     // Negative control: the oracle distinguishes a refused program.
     let refused = sandbox_outcome(&program("toml", "table").replace("get_int()", "get_u64()"));
     assert!(!refused.0, "{refused:?}");
-    assert_eq!(refused.1, ["\"error\":\"UndefinedMethod\""]);
+    assert_eq!(refused.1, ["\"error\":\"E_UNDEFINED_METHOD\""]);
 }

@@ -7,6 +7,6 @@ timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "NonExhaustiveMatch"
+code = "E_NON_EXHAUSTIVE_MATCH"
 line = 5
 column = 5

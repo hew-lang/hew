@@ -244,12 +244,16 @@ impl Parser<'_> {
                     TypeExpr::Borrow(Box::new(inner))
                 } else {
                     if context == TypeParseContext::Ordinary {
-                        self.error_at(
-                            "`&T` is only allowed in `extern` function signatures; write `T` in \
-                             ordinary Hew code"
+                        self.push_error(ParseError {
+                            fixes: Vec::new(),
+                            message: "`&T` is only allowed in `extern` function signatures; \
+                                      write `T` in ordinary Hew code"
                                 .to_string(),
-                            ampersand_span,
-                        );
+                            span: ampersand_span,
+                            hint: None,
+                            severity: Severity::Error,
+                            kind: ParseDiagnosticKind::BorrowOutsideExtern,
+                        });
                     }
                     let inner = self.parse_type_with_context(context)?;
                     TypeExpr::Borrow(Box::new(inner))

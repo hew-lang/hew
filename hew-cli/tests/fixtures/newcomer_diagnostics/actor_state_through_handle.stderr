@@ -1,4 +1,4 @@
-hew-cli/tests/fixtures/newcomer_diagnostics/actor_state_through_handle.hew:7:13: error: cannot read state field `count` of actor `Counter` through its handle
+hew-cli/tests/fixtures/newcomer_diagnostics/actor_state_through_handle.hew:7:13: error[E_UNDEFINED_FIELD]: cannot read state field `count` of actor `Counter` through its handle
  7 |     println(c.count);
    |             ^^^^^^^
   = help: an actor's state is private to its own handlers; add one that returns it, such as `receive fn count() -> i64 { count }`, and call that

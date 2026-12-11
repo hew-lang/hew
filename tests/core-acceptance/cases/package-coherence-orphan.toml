@@ -7,11 +7,11 @@ timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "OrphanImpl"
+code = "E_ORPHAN_IMPL"
 line = 5
 column = 1
 
 [[case.expected.diagnostics]]
-code = "OrphanImpl"
+code = "E_ORPHAN_IMPL"
 line = 11
 column = 1

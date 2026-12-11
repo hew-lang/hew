@@ -964,7 +964,7 @@ pub(super) mod tests {
             Some("https://docs.hew.sh/err/E_OWN_USE_AFTER_MOVE".to_string())
         );
         let mut kind = Diagnostic {
-            code: Some(NumberOrString::String("Mismatch".into())),
+            code: Some(NumberOrString::String("Shadowing".into())),
             ..Diagnostic::default()
         };
         super::link_error_reference(&mut kind);
@@ -1681,7 +1681,7 @@ pub(super) mod tests {
     #[test]
     fn type_diagnostic_code_is_set_to_kind_string() {
         // A type error (UndefinedVariable) should produce a diagnostic whose
-        // `code` field is `Some(NumberOrString::String("UndefinedVariable"))`.
+        // `code` field is `Some(NumberOrString::String("E_UNDEFINED_VARIABLE"))`.
         let diagnostics = analyzed_diagnostics("fn main() { missing_name }\n");
         let type_diag = diagnostics
             .iter()
@@ -1696,7 +1696,7 @@ pub(super) mod tests {
             Some(NumberOrString::String(s)) => s.as_str(),
             other => panic!("expected NumberOrString::String, got {other:?}"),
         };
-        assert_eq!(code_str, "UndefinedVariable");
+        assert_eq!(code_str, "E_UNDEFINED_VARIABLE");
     }
 
     #[test]

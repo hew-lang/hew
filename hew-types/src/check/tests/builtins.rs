@@ -335,7 +335,7 @@ fn undefined_stream_methods_report_one_diagnostic() {
         let (errors, _warnings) = parse_and_check(&source);
         let undefined_method_errors: Vec<_> = errors
             .iter()
-            .filter(|e| e.kind.as_kind_str() == "UndefinedMethod")
+            .filter(|e| e.kind.as_kind_str() == "E_UNDEFINED_METHOD")
             .collect();
         assert_eq!(
             undefined_method_errors.len(),

@@ -8,6 +8,6 @@ timeout_seconds = 30
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "UseAfterConsume"
+code = "E_USE_AFTER_CONSUME"
 line = 21
 column = 13

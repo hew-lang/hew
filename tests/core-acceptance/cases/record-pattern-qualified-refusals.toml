@@ -7,16 +7,16 @@ timeout_seconds = 30
 kind = "check"
 
 [[case.expected.diagnostics]]
-code = "NonExhaustiveMatch"
+code = "E_NON_EXHAUSTIVE_MATCH"
 line = 9
 column = 5
 
 [[case.expected.diagnostics]]
-code = "UnsupportedPayloadSubpattern"
+code = "E_PAYLOAD_SUBPATTERN"
 line = 16
 column = 15
 
 [[case.expected.diagnostics]]
-code = "Mismatch"
+code = "E_TYPE_MISMATCH"
 line = 23
 column = 9

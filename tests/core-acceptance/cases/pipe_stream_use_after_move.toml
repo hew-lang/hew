@@ -7,11 +7,11 @@ timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "UseAfterMove"
+code = "E_OWN_USE_AFTER_MOVE"
 line = 16
 column = 18
 
 [[case.expected.diagnostics]]
-code = "UseAfterMove"
+code = "E_OWN_USE_AFTER_MOVE"
 line = 30
 column = 18

@@ -7,6 +7,6 @@ timeout_seconds = 30
 kind = "check"
 
 [[case.expected.diagnostics]]
-code = "UseAfterConsume"
+code = "E_USE_AFTER_CONSUME"
 line = 21
 column = 16

@@ -77,7 +77,7 @@ pub(super) fn validate(
             .into_iter()
             .map(|span| {
                 TypeError::new(
-                    TypeErrorKind::MachineExhaustivenessError,
+                    TypeErrorKind::MachineDeclaration,
                     span,
                     "generated machine step lost its checked declaration identity".to_string(),
                 )
@@ -152,7 +152,7 @@ pub(super) fn validate(
             )),
             Err((span, reason)) => {
                 let mut error = TypeError::new(
-                    TypeErrorKind::MachineExhaustivenessError,
+                    TypeErrorKind::MachineDeclaration,
                     span,
                     format!("machine evaluator is not demonstrably pure: {reason}"),
                 );
@@ -209,7 +209,7 @@ fn staging_refusals(
             })
             .map_or(site, |(_, body)| body.clone());
         let mut error = TypeError::new(
-            TypeErrorKind::MachineExhaustivenessError,
+            TypeErrorKind::MachineDeclaration,
             span,
             format!(
                 "machine `{}` state `{state}` field `{field}` holds `{}`, which has no \

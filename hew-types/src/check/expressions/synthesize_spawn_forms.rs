@@ -1835,7 +1835,7 @@ impl Checker {
                 for declared in &td.field_order {
                     if !provided.contains(declared.as_str()) {
                         self.report_error(
-                            TypeErrorKind::UndefinedField,
+                            TypeErrorKind::MissingField,
                             span,
                             format!("missing field `{declared}` in initializer of `{name}`"),
                         );
@@ -1971,7 +1971,7 @@ impl Checker {
                     )
                 {
                     self.report_error(
-                        TypeErrorKind::UndefinedField,
+                        TypeErrorKind::MissingField,
                         span,
                         format!("missing field `{declared}` in initializer of `{name}`"),
                     );
@@ -2511,9 +2511,7 @@ impl Checker {
             };
             if resolved_type_args.len() != declared_arity {
                 self.report_error(
-                    TypeErrorKind::ActorTypeArgArityMismatch {
-                        actor_name: name.clone(), expected: declared_arity, got: resolved_type_args.len(),
-                    }, span,
+                    TypeErrorKind::ArityMismatch, span,
                     format!("{owner_kind} `{name}` has {declared_arity} type parameter(s) but {} type argument(s) were supplied", resolved_type_args.len()),
                 );
                 return Ty::Error;
@@ -2537,7 +2535,7 @@ impl Checker {
                 .collect();
             if resolved_type_args.iter().any(Ty::has_inference_var) {
                 self.report_error(
-                    TypeErrorKind::MissingActorTypeArgs { actor_name: name.clone(), expected_arity: declared_arity },
+                    TypeErrorKind::InferenceFailed,
                     span,
                     format!("cannot infer all type arguments of {owner_kind} `{name}` from its spawn arguments; supply explicit type arguments"),
                 );
@@ -2576,10 +2574,7 @@ impl Checker {
             .collect::<Vec<_>>()
             .join(" or ");
         self.report_error_with_suggestions(
-            TypeErrorKind::AmbiguousActorReference {
-                actor_name: name.to_string(),
-                candidate_modules: candidate_modules.to_vec(),
-            },
+            TypeErrorKind::AmbiguousType,
             span,
             format!(
                 "actor `{name}` is ambiguous: it is exported by multiple \

@@ -1491,7 +1491,7 @@ does not change the declaration or another use.
 
 **The binding wall (normative).** A `let` binding cannot be reassigned, and no
 place rooted at it can be assigned. `p.x = …`, `v[0] = …`, `m["k"] = …`, and
-`t.0 = …` on a `let` binding are all `MutabilityError` (User channel) carrying
+`t.0 = …` on a `let` binding are all `E_NOT_MUTABLE` errors (User channel) carrying
 the `let`→`var` fix-it. The wall is about the binding, not about the syntax
 used to reach through it.
 

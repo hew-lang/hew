@@ -7,6 +7,6 @@ timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "UndefinedType"
+code = "E_UNDEFINED_TYPE"
 line = 17
 column = 15

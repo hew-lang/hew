@@ -477,7 +477,7 @@ fn generator_send_deduplicates_per_closure_and_site_and_separates_distinct_sites
     );
     assert_eq!(
         multi_yield.generator_send_refusals[0].kind.code(),
-        "InvalidSend"
+        "E_NOT_SEND"
     );
 
     let two_sites = lower_source_for_send_test(

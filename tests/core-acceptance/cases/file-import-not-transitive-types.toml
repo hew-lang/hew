@@ -7,11 +7,11 @@ timeout_seconds = 30
 kind = "check"
 
 [[case.expected.diagnostics]]
-code = "UndefinedType"
+code = "E_UNDEFINED_TYPE"
 line = 8
 column = 13
 
 [[case.expected.diagnostics]]
-code = "UndefinedVariable"
+code = "E_UNDEFINED_VARIABLE"
 line = 9
 column = 22

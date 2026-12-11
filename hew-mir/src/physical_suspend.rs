@@ -325,6 +325,7 @@ pub(super) fn semantic_callables(
                         | hew_sir::ActorOperation::LocalObservation {
                             kind:
                                 hew_sir::LocalObservationKind::Link
+                                | hew_sir::LocalObservationKind::LinkUnlinkOnPartition
                                 | hew_sir::LocalObservationKind::Monitor,
                             ..
                         }
@@ -557,7 +558,9 @@ pub(super) fn terminator_dependencies(
                 | hew_sir::ActorOperation::AwaitStopped(..)
                 | hew_sir::ActorOperation::LocalObservation {
                     kind:
-                        hew_sir::LocalObservationKind::Link | hew_sir::LocalObservationKind::Monitor,
+                        hew_sir::LocalObservationKind::Link
+                        | hew_sir::LocalObservationKind::LinkUnlinkOnPartition
+                        | hew_sir::LocalObservationKind::Monitor,
                     ..
                 }
                 | hew_sir::ActorOperation::AwaitRestarted(_)

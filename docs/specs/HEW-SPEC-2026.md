@@ -7238,7 +7238,7 @@ when that node supports it, and the turn whose wait closes it crashes the same w
 actor's exit, for local and remote pids alike. Both share one error type with
 one inhabitant, `NoContext`. A dead, retired or unreachable target is not a
 failure: `monitor` delivers its `DOWN` at once, and `link` delivers the
-target's crash at once (for a remote pid, its `PartitionPolicy` fires), exactly
+target's crash at once (for a remote pid, its partition choice applies), exactly
 as if the target had ended or its node had been ruled unreachable after the
 call. A dropped connection alone ends neither while the peer may come back at
 the same session (HEW-DIST-SPEC §9.1). Setting up either one for a remote pid
@@ -7247,11 +7247,19 @@ name a remote pid, so `link` and `monitor` may suspend and a deferred action
 cannot call them. `unlink` and `demonitor` return at once.
 
 A `DOWN` reports every end. A link reports only a crash, and a remote link
-also a partition under its `PartitionPolicy`: a target that stops or is
-terminated, before or after the `link`, sends its linked actors nothing,
-whether it is local or remote. A supervised role with no current child answers
+also a partition: a target that stops or is terminated, before or after the
+`link`, sends its linked actors nothing, whether it is local or remote. A supervised role with no current child answers
 for the child that last held it. What each observer sees as an actor ends is
 the table of §5.10.3.
+
+A partition is the target's node being ruled unreachable: declared dead,
+gone, or restarted as a new session (HEW-DIST-SPEC §9.1). A remote link's
+partition crashes the linked actor with `CrashKind.PartitionDetected` unless
+the link was made with `link(pid, on_partition: LinkPartition.Unlink)`, which
+removes the link and leaves the actor running. The choice is written at the
+call as a variant of `LinkPartition`, `Crash` being the default, so the link a
+call makes is known where it is made. A crash of the target is fatal under
+either choice, and a local link has no partition.
 
 Their operand, and `unlink`'s, is an actor. A supervisor handle, a tree or a
 nested supervisor role, is refused at compile time, directly, through a
@@ -9605,9 +9613,9 @@ carries the same identity comparison.
   `reply from actor.method()` is a completion source.
 - Cross-node actor monitoring (`monitor` / `demonitor`) with exactly-once
   `DOWN` delivery; pruning on watcher-node death.
-- Explicit cross-node links with `CrashLinked` cascade semantics.
-- `PartitionPolicy.FailFast` and partition-detected-dead resolution for
-  pending remote asks.
+- Explicit cross-node links that crash together, with a per-link partition
+  choice (`LinkPartition`).
+- Fail-fast and partition-detected-dead resolution for pending remote asks.
 - SWIM-based membership with quarantine and incarnation-gated readmission.
 - Two-process CI harness covering cross-node send/ask, monitor/link
   semantics, partition handling, and SWIM membership as the distributed

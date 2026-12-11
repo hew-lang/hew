@@ -198,7 +198,7 @@ pub fn derive_monitor_ref_projection(
                     if source.module == "std.link_monitor"
                         && matches!(
                             decl.name.name.as_str(),
-                            "PartitionPolicy"
+                            "LinkPartition"
                                 | "MonitorId"
                                 | "DownReason"
                                 | "DownNotification"
@@ -245,7 +245,7 @@ pub fn derive_monitor_ref_projection(
 fn ensure_monitor_projection_complete(items: &[Item]) -> Result<(), String> {
     for expected in [
         "LinkError",
-        "PartitionPolicy",
+        "LinkPartition",
         "MonitorId",
         "DownReason",
         "DownNotification",

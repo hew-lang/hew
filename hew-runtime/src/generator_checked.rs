@@ -406,7 +406,6 @@ pub unsafe extern "C" fn hew_checked_generator_poll(
             context.supervisor_child_index = parent_context.supervisor_child_index;
             context.actor_message_type = parent_context.actor_message_type;
             context.trace = parent_context.trace;
-            context.partition_policy = parent_context.partition_policy;
             context.task_wait = parent_context.task_wait;
         }
         let _previous = set_current_context(&raw mut context);

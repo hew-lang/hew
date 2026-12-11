@@ -78,14 +78,14 @@ pub const CTRL_DEMONITOR: u64 = 5;
 /// into the target — so it carries both directions' identity. On the target
 /// node this records a target-side remote-linker entry (so the target's death
 /// fans a `CTRL_LINK_DOWN` back) AND a reverse watcher entry (so the linker's
-/// death crashes the target per the policy).
+/// crash crashes the target too).
 pub const CTRL_LINK_REQ: u64 = 6;
 
 /// Control-frame kind for a cross-node link DOWN notification.
 ///
 /// Sent to a linked node when its remote peer reaches a terminal state. Unlike
-/// a `CTRL_MONITOR_DOWN` (which queues typed `HewSysMsg::Down`), a `CrashLinked`
-/// `CTRL_LINK_DOWN` synthesizes a `HewSysMsg::Exit` into the local linked actor's
+/// a `CTRL_MONITOR_DOWN` (which queues typed `HewSysMsg::Down`), a crash
+/// carried by `CTRL_LINK_DOWN` synthesizes a `HewSysMsg::Exit` into the local linked actor's
 /// mailbox and crashes it (the OTP fail-together semantic).
 /// Carries the linked node's `ref_id` and the terminal reason code.
 pub const CTRL_LINK_DOWN: u64 = 7;
@@ -524,8 +524,9 @@ pub struct MonitorDownPayload {
 ///   verbatim in the DOWN so the linker can match the registration and find the
 ///   local actor to crash.
 /// - `target` is the exact linked actor location on the owning (receiver) node.
-/// - `policy_tag` is the `PartitionPolicy` discriminant governing the link
-///   (`CrashLinked` == 3 crashes the linked actor on the peer's death).
+/// - `policy_tag` says what a partition does to the link: 3 crashes the linked
+///   actor (the default), any other value only removes the link
+///   (`LinkPartition.Unlink`). A peer's crash crashes the linked actor either way.
 /// - `reciprocate` is 1 for the ORIGINAL request (the receiver registers the
 ///   reverse half and sends a `reciprocate = 0` reverse request back) and 0 for
 ///   that reverse request (the original linker completes its target-side
@@ -543,7 +544,7 @@ pub struct LinkReqPayload {
     pub ref_id: u64,
     /// Exact linked actor identity on the owning node.
     pub target: Location,
-    /// `PartitionPolicy` discriminant governing the link.
+    /// What a partition does to the link (see `link::LINK_PARTITION_CRASH`).
     pub policy_tag: u8,
     /// 1 = original request (receiver reciprocates); 0 = the reverse request.
     pub reciprocate: u8,

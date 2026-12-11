@@ -7,7 +7,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
     pub(super) fn emit_actor_observation_wait(
         &self,
         target: BasicValueEnum<'ctx>,
-        link: bool,
+        kind: u64,
         id: PointerValue<'ctx>,
         unwind: Option<&PhysicalEdge>,
     ) -> CodegenResult<IntValue<'ctx>> {
@@ -44,7 +44,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             new,
             &[
                 target.into(),
-                self.ctx.i8_type().const_int(u64::from(link), false).into(),
+                self.ctx.i8_type().const_int(kind, false).into(),
                 waker.into(),
             ],
             "observation.operation",

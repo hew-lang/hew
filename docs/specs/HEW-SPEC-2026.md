@@ -1530,7 +1530,9 @@ A vector can own elements that have no copy operation, including generators.
 `push` and `set` copy copyable elements and consume non-copyable elements.
 `pop` transfers an element out. Indexing and `get` copy a cloneable element
 or borrow a clone-free element; a borrowed read does not grant ownership.
-A vector of non-copyable elements cannot itself be copied. Generic unbounded
+A vector of non-copyable elements cannot itself be copied, and `append`,
+which copies its argument's elements, is refused for one (`E_ELEMENT_NO_COPY`);
+`for item in other.into_iter() { v.push(item); }` moves them instead. Generic unbounded
 elements are always borrowed (§3.8.1).
 
 Replacing, clearing or dropping elements completes their cleanup before
@@ -3714,7 +3716,7 @@ Untaken elements are released in their original index order. A `Clone` bound
 also permits copying element reads (§2.1.1).
 
 A copy-requiring operation on a value of a type parameter - `clone()`, `m[k]`,
-`get`, a range slice, an array repeat or a spread - is refused where it is
+`get`, `append`, a range slice, an array repeat or a spread - is refused where it is
 written when that parameter carries no `Clone` bound (`E_ELEMENT_NO_COPY`).
 A generator needs an independent copy to capture a borrowed value. Each
 demanded instance whose borrowed capture cannot be copied is refused at the
@@ -4999,7 +5001,7 @@ methods. Available `Vec<T>` methods:
 | `v.set(index, item)`      | `()`       | Overwrite an element; traps out of bounds |
 | `v.contains(item)`        | `bool`     | Test membership                 |
 | `v.clear()`               | `()`       | Remove all elements             |
-| `v.append(other)`         | `()`       | Move all elements of `other` onto the end |
+| `v.append(other)`         | `()`       | Copy all elements of `other` onto the end |
 
 **Collection element contracts.** A vector may own ordinary data, resource
 handles, generators, tasks and supported callable values. Each admitted element

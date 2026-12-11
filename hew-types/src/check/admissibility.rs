@@ -1375,6 +1375,35 @@ impl Checker {
         false
     }
 
+    /// Checker boundary for `xs.append(other)` over `Vec<T>`.
+    ///
+    /// `append` copies every element of `other` and leaves `other` its own,
+    /// so an element with no clone has no `append`; moving the elements one
+    /// by one with the consuming iterator is the way to join them.
+    pub(super) fn validate_vec_append_element_clone_type(&mut self, ty: &Ty, span: &Span) -> bool {
+        let Some(blocker) = self.element_clone_blocker(ty) else {
+            return true;
+        };
+        if let Some(param) = blocker.unbounded_param() {
+            let param = param.to_string();
+            self.report_unbounded_param_copy(&param, "xs.append(other)", span);
+            return false;
+        }
+        let blocker = blocker.concrete_text();
+        self.report_error(
+            TypeErrorKind::InvalidOperation,
+            span,
+            format!(
+                "E_ELEMENT_NO_COPY: `Vec<{}>` cannot `append`: it copies each element of its \
+                 argument and leaves the argument its own, but {blocker} has no copy \
+                 operation; move the elements with `for item in other.into_iter() {{ \
+                 xs.push(item); }}` instead",
+                ty.user_facing()
+            ),
+        );
+        false
+    }
+
     /// Validate `xs.get(i)` over `Vec<T>` and select its element read mode.
     ///
     /// `get` reads a copy of the element out of the vector; the vector keeps

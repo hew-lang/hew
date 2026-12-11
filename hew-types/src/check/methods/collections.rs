@@ -678,6 +678,11 @@ impl Checker {
             );
             return None;
         }
+        if vec_method == VecMethod::Append
+            && !self.validate_vec_append_element_clone_type(&elem_ty, span)
+        {
+            return None;
+        }
         if let Some(op) = crate::VecValueOp::from_method(vec_method) {
             call.method_target.symbol_name =
                 crate::RuntimeCallFamily::Vector(op).c_symbol().to_string();

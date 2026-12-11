@@ -1,0 +1,19 @@
+[[case]]
+id = "vec-append-no-copy"
+intent = "`Vec.append` copies its argument's elements, so it is refused for a linear or resource element type rather than releasing or duplicating them."
+source = "cases/vec-append-no-copy.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_ELEMENT_NO_COPY"
+line = 34
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_ELEMENT_NO_COPY"
+line = 43
+column = 5

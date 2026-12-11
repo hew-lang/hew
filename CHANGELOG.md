@@ -21,6 +21,9 @@
   become a `dyn Trait` (`E_OWN_LINEAR_ERASURE`); a linear actor state
   field is assigned only after it is taken on every path; and streams, tasks and
   generators holding linear values are linear themselves.
+- `Vec.append` is refused for an element type with no copy, such as a
+  resource or a linear type (`E_ELEMENT_NO_COPY`), and for a type parameter
+  without a `Clone` bound; move the elements with `into_iter` and `push`.
 - `abandon(self)` inside an ordinary consuming method runs the abandonment
   action, and trait-impl consuming methods protect their receiver on a fault
   like inherent ones. Unbounded recursion through an abandonment action or a

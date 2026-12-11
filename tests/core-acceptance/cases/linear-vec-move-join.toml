@@ -1,0 +1,11 @@
+[[case]]
+id = "linear-vec-move-join"
+intent = "Linear elements move from one vector onto another through the consuming iterator and `push`, the replacement for `append`."
+source = "cases/linear-vec-move-join.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "commit 1\ncommit 2\ncommit 3\nend\n"
+exit = 0

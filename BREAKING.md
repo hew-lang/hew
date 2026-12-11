@@ -99,6 +99,11 @@ Old spellings and layouts quoted below are history, not current guidance.
   a linear actor state field that may still hold its value is refused with
   `E_MUST_CONSUME`; take the value out first, for example with
   `if let .Some(old) = t { old.commit(); }`.
+- **`Vec.append` needs a copyable element.** `append` copies each element of
+  its argument, so it is refused with `E_ELEMENT_NO_COPY` for a resource,
+  linear or other clone-free element type, and for a type parameter without
+  a `Clone` bound. Move the elements instead:
+  `for item in other.into_iter() { v.push(item); }`.
 - **TOML refuses a `Vec`, `HashSet` or `Option` root.** `toml.encode` and
   `toml.decode` already refused a number, string or positional record as the
   document root at compile time (`E_FORMAT_CANNOT_REPRESENT`), because a TOML

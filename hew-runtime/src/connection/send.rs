@@ -363,6 +363,18 @@ pub(crate) unsafe fn hew_connmgr_send_preencoded_claimed(
     unsafe { send_preencoded_on_manager(&*mgr, conn_id, publication_token, data, len) }
 }
 
+/// The live connection to the peer at route slot `node_id`, if any.
+pub(crate) fn active_connection_to(mgr: &HewConnMgr, node_id: u16) -> Option<c_int> {
+    mgr.connections.access(|conns| {
+        conns
+            .iter()
+            .find(|c| {
+                c.state.load(Ordering::Acquire) == CONN_STATE_ACTIVE && c.peer_node_id == node_id
+            })
+            .map(|c| c.conn_id)
+    })
+}
+
 /// Inspect the first active physical connection to `node_id` in a test.
 /// Returns -1 if no active transport exists; this does not select a route owner.
 ///

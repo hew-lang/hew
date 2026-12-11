@@ -37,7 +37,9 @@ pub enum DownReason {
     Terminated;
     /// The monitored actor crashed.
     Crashed(CrashKind);
-    /// The remote actor became unreachable.
+    /// The remote actor's node was ruled unreachable: declared dead, left, or
+    /// restarted as a new session. A dropped connection alone does not end a
+    /// monitor while the peer may still come back.
     MonitorLost;
     /// The local node shut down before observation completed.
     LocalShutdown;

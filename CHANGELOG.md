@@ -8,6 +8,10 @@
 
 - `stopped` returns the `DownReason` the actor or tree ended with, instead
   of unit.
+- A dropped connection to a peer the failure detector still counts as live
+  holds its remote monitors and links instead of ending them. They register
+  again when the peer reconnects at the same session, and end with
+  `MonitorLost` only once the peer is ruled DEAD, leaves, or restarts.
 - A type written with the wrong number of type arguments is refused. It
   compiled when unused, and otherwise failed with a mismatch such as
   ``expected `Vec<i64>`, found `Vec<i64>` `` or an internal compiler error.

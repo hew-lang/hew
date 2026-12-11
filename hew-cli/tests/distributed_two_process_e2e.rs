@@ -1128,6 +1128,51 @@ fn remote_monitor_down_on_connection_drop() {
     );
 }
 
+/// A dropped connection to a live peer is only a suspicion (HEW-DIST-SPEC §9):
+/// the monitor reports nothing while the client is away, moves to the new
+/// connection when the client reconnects at the same server session, and then
+/// reports the target's own clean exit rather than `MonitorLost`.
+#[test]
+fn remote_monitor_survives_same_session_reconnect() {
+    let scene = SecureScenario::new();
+    let scenario = "remote_monitor_survives_reconnect";
+    let mut server = scene.spawn_server(scenario);
+    let client = scene.spawn_client(scenario, &[("HEW_DIST_TEST_PROBE", "1")]);
+    let _server_stdout = wait_for_server_ready(&mut server);
+    let stdout = run_client_to_completion(client, 0, StderrExpectation::Ignore);
+    drop(server);
+    assert!(
+        stdout.contains("PASS remote_monitor_survives_reconnect reason=6"),
+        "expected the target's clean exit after a same-session reconnect; client stdout:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("FAIL "),
+        "client reported a FAIL across the reconnect; client stdout:\n{stdout}"
+    );
+}
+
+/// The same for a cross-node link: the dropped connection crashes nothing, and
+/// after the same-session reconnect the target's own crash reaches the linked
+/// observer as a fault, not as a partition.
+#[test]
+fn remote_link_survives_same_session_reconnect() {
+    let scene = SecureScenario::new();
+    let scenario = "link_survives_reconnect";
+    let mut server = scene.spawn_server(scenario);
+    let client = scene.spawn_client(scenario, &[("HEW_DIST_TEST_PROBE", "1")]);
+    let _server_stdout = wait_for_server_ready(&mut server);
+    let stdout = run_client_to_completion(client, 0, StderrExpectation::Ignore);
+    drop(server);
+    assert!(
+        stdout.contains("PASS link_survives_reconnect class=fault count=1"),
+        "expected the target's crash after a same-session reconnect; client stdout:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("FAIL "),
+        "client reported a FAIL across the reconnect; client stdout:\n{stdout}"
+    );
+}
+
 /// Cross-node monitor setup after route teardown is not an error: it delivers
 /// an immediate `MonitorLost` DOWN, never an inert `MonitorRef`.
 #[test]

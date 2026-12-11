@@ -760,8 +760,36 @@ The copied mailbox payload has one owner and is freed exactly once after hook
 dispatch, no-hook discard, or mailbox shutdown drain.
 
 Closing a monitor delivers no `DOWN`. Close, watcher-node death, actor teardown,
-connection replacement, and node shutdown MUST leave the corresponding
-watcher-side and target-side tables empty.
+and node shutdown MUST leave the corresponding watcher-side and target-side
+tables empty.
+
+### 9.1 A terminal `DOWN` needs certainty
+
+A terminal `DOWN` cannot be taken back, so a monitor or link ends only when the
+target's fate is settled: the target's node reports its end, the peer is ruled
+DEAD or LEFT, or the peer comes back as a new session. Suspicion alone ends
+nothing. An ask may still fail fast on suspicion, because it can be retried.
+
+When a connection drops while a running failure detector counts the peer ALIVE
+or SUSPECT at the same session, the watcher holds the observations that
+connection carried, and the target drops the peer's registrations. Then:
+
+- The peer reconnects at the same session: each held observation moves to the
+  new connection and registers with the target again, with its original grant
+  and identifier. A target that ended meanwhile answers with its ordinary
+  terminal notice, so the watcher learns the real end. A target that no longer
+  exists, or a refused registration, ends the observation as `MonitorLost`.
+  A link's two ends register again independently; each end's registration is
+  authorized by the other end's existing observation.
+- The peer is ruled DEAD or LEFT at that session, or a new session of it is
+  admitted: every held observation ends as `MonitorLost`, and a crash-linked
+  actor crashes with `PartitionDetected`.
+
+Without a running failure detector nothing would rule on the peer, so a
+dropped connection ends its observations at once, as `MonitorLost`. A monitor
+or link set up while no connection to the peer is live has nothing to hold
+and reports at once, as setup on an unreachable target does (HEW-SPEC-2026
+§5.7.1).
 
 ## 10. Links
 

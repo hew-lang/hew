@@ -1216,7 +1216,13 @@ impl Checker {
                     .map(|(elem, expected_ty)| {
                         let actual = self.check_against(&elem.0, &elem.1, expected_ty);
                         self.record_value_transfer(&elem.0, &elem.1);
-                        actual
+                        // An element erased into a trait object holds the
+                        // object, as an element of an array literal does.
+                        if matches!(self.subst.resolve(expected_ty), Ty::TraitObject { .. }) {
+                            expected_ty.clone()
+                        } else {
+                            actual
+                        }
                     })
                     .collect();
                 let actual = Ty::Tuple(elements);

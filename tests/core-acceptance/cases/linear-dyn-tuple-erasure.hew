@@ -1,0 +1,32 @@
+// A linear value cannot become a trait object as a tuple element: the
+// object's drop would release it without a consuming call.
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+trait Named {
+    fn name(self) -> string;
+}
+
+impl Named for Txn {
+    fn name(self) -> string {
+        f"txn {self.id}"
+    }
+}
+
+fn main() {
+    let v: (i64, dyn Named) = (1, Txn { id: 1 });
+    println(f"{v.0}");
+}

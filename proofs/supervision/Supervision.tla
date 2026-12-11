@@ -25,7 +25,9 @@ CONSTANTS
     MaxRoleStop,  \* bound on stop(role) requests
     MaxPark,      \* bound on constructor suspensions
     Hooks,        \* BOOLEAN: children declare #[on(crash)] and may answer any CrashAction
-    RootStop,     \* BOOLEAN: stop(root) may be requested
+    RootStop,     \* BOOLEAN: stop(root) and the program's end may happen
+    Terminate,    \* BOOLEAN: terminate(root) and terminate(R.N) may be requested
+    StuckInit,    \* BOOLEAN: a replacement's init may never finish before the program's end
     Mutation      \* "none" or the name of one deliberate defect (README)
 
 ASSUME Mutation \in {"none", "budget_le", "window_exclusive", "no_running_check",
@@ -36,7 +38,9 @@ ASSUME Mutation \in {"none", "budget_le", "window_exclusive", "no_running_check"
                      "group_restarts_temporary", "group_restarts_stopped",
                      "stop_during_build_escalates", "group_rebuilds_given_up",
                      "stop_not_held", "root_stop_not_held",
-                     "late_crash_unrecovered"}
+                     "late_crash_unrecovered", "terminate_held",
+                     "end_waits_for_init", "held_stop_never_applies",
+                     "nested_left_running", "root_held_never_applies"}
 
 (* ---------------------------------------------------------------------- *)
 (* The tree                                                                *)
@@ -70,7 +74,8 @@ Restarts(kind, reason) ==
 ReqRuling(r, cause) == IF Restarts(Kind(r), cause) THEN "Returning" ELSE "Gone"
 
 NoGroup == [on |-> FALSE, fails |-> <<>>, roles |-> {}, stopping |-> None,
-            phase |-> "stop", todo |-> <<>>, held |-> FALSE, origin |-> "join"]
+            phase |-> "stop", todo |-> <<>>, held |-> FALSE, origin |-> "join",
+            stuck |-> FALSE, cut |-> FALSE]
 
 (* ---------------------------------------------------------------------- *)
 (* State                                                                   *)
@@ -122,7 +127,9 @@ Init ==
           heldStop |-> FALSE,
           heldRecs |-> {},     \* records whose restart a held stop of N waits for
           rootHeld |-> FALSE,
-          ended    |-> FALSE,  \* the program's end stopped R
+          ended    |-> FALSE,  \* the program's end arrived
+          termReq  |-> FALSE,  \* terminate(root) was requested
+          termN    |-> 0,      \* the incarnation of N that terminate(R.N) ended
           rootHeldRecs |-> {}, \* records whose restart a held stop of R waits for
           \* history, read only by the properties
           charges  |-> <<>>,
@@ -603,21 +610,45 @@ Dispatch(s) ==
 (* ---------------------------------------------------------------------- *)
 (* Construction of a group's replacements (native.rs:799)                  *)
 (* ---------------------------------------------------------------------- *)
+\* The program's end cancelled the construction (native.rs poll,
+\* restart.rs advance_native_construction): the roles not yet built stay
+\* down, every record is unrecovered, and the supervisor does not give up.
+\* The cut is the end's own choice, so a role the group had already brought
+\* back does not make its record lost to a restart.
+CutBuild(w, s, g) ==
+    LET down == {g.todo[i] : i \in DOMAIN g.todo}
+        w1 == [w EXCEPT !.spent = [r \in Roles |-> IF r \in down THEN TRUE ELSE @[r]],
+                        !.rul = [r \in Roles |-> IF r \in down THEN "Gone" ELSE @[r]],
+                        !.grp[s] = NoGroup]
+    IN [SettleAll(w1, g.fails, "unrecovered") EXCEPT !.lost = w.lost]
+
 BuildStep(s) ==
     LET g == st.grp[s] IN
     /\ Building(st, s) /\ g.held
-    /\ IF Len(g.todo) = 0
+    /\ IF g.cut
+       THEN st' = CutBuild(st, s, g)
+       ELSE IF Len(g.todo) = 0
        THEN st' = GroupComplete(st, s, g)
        ELSE LET r == Head(g.todo)
                 refuse == (st.scanc[s] /\ Mutation # "no_publish_cancel_check")
                           \/ (st.spent[r] /\ r = "N")
             IN IF refuse
                THEN st' = FailGroup([st EXCEPT !.grp[s] = NoGroup], s, g.fails, g.origin)
-               \* An actor role spent since the group took it, by a crash hook
-               \* that answered GiveUp, is not started again (native.rs poll).
-               ELSE IF st.spent[r]
-               THEN st' = [st EXCEPT !.grp[s].todo = Tail(g.todo), !.grp[s].roles = @ \ {r}]
-               ELSE st' = [Install(st, s, r) EXCEPT !.grp[s].todo = Tail(g.todo)]
+               \* A replacement whose init never finishes builds nothing.
+               ELSE /\ ~g.stuck
+                    \* An actor role spent since the group took it, by a
+                    \* crash hook that answered GiveUp, is not started again
+                    \* (native.rs poll).
+                    /\ IF st.spent[r]
+                       THEN st' = [st EXCEPT !.grp[s].todo = Tail(g.todo), !.grp[s].roles = @ \ {r}]
+                       ELSE st' = [Install(st, s, r) EXCEPT !.grp[s].todo = Tail(g.todo)]
+
+\* A replacement's init waits on something that never comes, before the
+\* program's end arrives.
+StickBuild(s) ==
+    LET g == st.grp[s] IN
+    /\ StuckInit /\ ~st.ended /\ Building(st, s) /\ Len(g.todo) > 0 /\ ~g.stuck
+    /\ st' = [st EXCEPT !.grp[s].stuck = TRUE]
 
 \* A constructor suspends; its readiness resumes it through GroupRestart.
 ParkBuild(s) ==
@@ -709,6 +740,7 @@ RoleStopHeld ==
 \* The hold survives N's own restart and applies to the incarnation installed
 \* next (role_book.rs installed); a ruling that keeps N down drops it.
 HeldStopApplies ==
+    /\ Mutation # "held_stop_never_applies"
     /\ st.heldStop
     /\ \/ /\ st.occ["N"] /\ OwnRuling(st, "N") = "Live" /\ st.sst["N"] = "run"
           /\ st' = ApplyStop([st EXCEPT !.heldStop = FALSE], "N")
@@ -738,14 +770,57 @@ StopRoot ==
                      ELSE [w EXCEPT !.rootHeld = TRUE]
        ELSE st' = StopRootNow(st)
 
-\* The program's end stops R at once and cuts any restart under way
-\* (program_end.rs; spec 5.3): it does not wait.
+\* terminate(root): lifecycle.rs hew_supervisor_terminate_native.  A
+\* terminate is never held (spec 5.3, D652): it drops a held stop and stops R
+\* at once, which cuts a restart under way.  The mutation holds it as a stop.
+TerminateRoot ==
+    /\ Terminate /\ ~st.termReq /\ ~st.stopReq /\ st.sst["R"] = "run"
+    /\ IF Mutation = "terminate_held" /\ RootRestarting(st)
+       THEN st' = [st EXCEPT !.termReq = TRUE, !.rootHeld = TRUE]
+       ELSE st' = [StopRootNow(st) EXCEPT !.termReq = TRUE]
+
+\* terminate(R.N) while N restarts a child after a crash (role_book.rs
+\* requested): never held, it ends N at once and cuts that restart (spec
+\* 5.3, 5.5; D652).  The mutation holds it as a stop.
+RoleTerminateN ==
+    /\ Terminate /\ Nested /\ st.roleStops < MaxRoleStop
+    /\ st.occ["N"] /\ PassesDown(st, "N") = None /\ st.pend["N"] # {}
+    /\ st.sst["N"] = "run"
+    /\ LET w == [st EXCEPT !.roleStops = @ + 1, !.termN = st.inc["N"]]
+       IN st' = IF Mutation = "terminate_held" THEN [w EXCEPT !.heldStop = TRUE]
+                ELSE ApplyStop([w EXCEPT !.heldStop = FALSE, !.heldRecs = {}], "N")
+
+\* The program's end arrives: `main` returns, or a shutdown is requested or
+\* a termination signal arrives (program_end.rs end_arrived, supervisor
+\* cut_for_program_end; spec 5.3, D652).  A stop held behind a restart
+\* applies at once, and a construction suspended in a replacement's `init`
+\* (parked, or stuck) is cancelled at its next poll; one running a step
+\* finishes it.  A restart that begins later runs.  The mutation waits for
+\* both.
+EndArrives ==
+    /\ RootStop /\ ~st.ended
+    /\ IF Mutation = "end_waits_for_init"
+       THEN st' = [st EXCEPT !.ended = TRUE]
+       ELSE LET w0 == [st EXCEPT !.ended = TRUE,
+                                 !.grp = [s \in Sups |-> IF Building(st, s)
+                                                            /\ (st.grp[s].stuck \/ ~st.grp[s].held)
+                                                         THEN [@[s] EXCEPT !.cut = TRUE]
+                                                         ELSE @[s]]]
+                w1 == IF w0.heldStop /\ w0.occ["N"] /\ w0.rul["N"] = "Live"
+                         /\ ~w0.req["N"] /\ w0.sst["N"] = "run"
+                      THEN ApplyStop([w0 EXCEPT !.heldStop = FALSE], "N")
+                      ELSE w0
+            IN st' = IF w1.rootHeld /\ w1.sst["R"] = "run" THEN StopRootNow(w1) ELSE w1
+
+\* Once no work remains, the program stops R (shutdown.rs stop_program),
+\* taking over a restart under way.
 EndProgram ==
-    /\ RootStop /\ ~st.stopReq /\ st.sst["R"] = "run"
-    /\ st' = [StopRootNow(st) EXCEPT !.ended = TRUE]
+    /\ RootStop /\ st.ended /\ ~st.stopReq /\ st.sst["R"] = "run"
+    /\ st' = StopRootNow(st)
 
 \* The held stop applies in the turn that settles the last restart.
 RootHeldApplies ==
+    /\ Mutation # "root_held_never_applies"
     /\ st.rootHeld /\ ~RootRestarting(st)
     /\ st' = IF st.sst["R"] = "run" THEN StopRootNow(st) ELSE [st EXCEPT !.rootHeld = FALSE]
 
@@ -789,9 +864,12 @@ TdStep(s) ==
                  IN IF ~st.occ[r]
                     THEN st' = [w EXCEPT !.tdcur[s] = None]
                     ELSE IF r = "N"
-                         THEN \* teardown.rs:838 start_nested: detach, then N's teardown
-                              st' = [StartTeardown([w EXCEPT !.occ["N"] = FALSE], "N", "stopped")
-                                       EXCEPT !.sst[s] = "td_stopping"]
+                         THEN \* teardown.rs:838 start_nested: detach, then N's teardown;
+                              \* the mutation detaches N and leaves it running
+                              st' = IF Mutation = "nested_left_running"
+                                    THEN [w EXCEPT !.occ["N"] = FALSE, !.sst[s] = "td_stopping"]
+                                    ELSE [StartTeardown([w EXCEPT !.occ["N"] = FALSE], "N", "stopped")
+                                            EXCEPT !.sst[s] = "td_stopping"]
                          ELSE \* teardown.rs:890 start_child
                               st' = [w EXCEPT !.occ[r] = FALSE, !.sst[s] = "td_stopping",
                                               !.ast[r] = IF @ = "run" THEN "drain" ELSE @]
@@ -813,11 +891,14 @@ Fair ==
 
 Next ==
     \/ Fair
-    \/ \E s \in Sups : ParkBuild(s)
+    \/ \E s \in Sups : ParkBuild(s) \/ StickBuild(s)
     \/ \E r \in ActorRoles : Crash(r)
     \/ \E r \in Roles : RoleStop(r)
     \/ RoleStopHeld
     \/ StopRoot
+    \/ TerminateRoot
+    \/ RoleTerminateN
+    \/ EndArrives
     \/ EndProgram
     \/ Tick
 
@@ -898,18 +979,20 @@ Holds(k) ==
 EveryOpenRecordHasAnOwner ==
     \A k \in Recs : st.rec[k] \in {"open", "escalated"} => Holds(k)
 
-\* A stop of N held behind a crash's restart lets that restart settle, so the
-\* crash counts as recovered (spec 5.3, 5.5): it is settled unrecovered only
-\* when the restart itself gave up and escalated.  The stop of the whole tree
-\* does not wait.
 \* A stop of the root that meets a restart answering a crash takes the tree
 \* only once every crash that restart answers has settled (spec 5.3, D651):
-\* the stop cuts none of them.
+\* the stop cuts none of them.  A terminate of R or of R.N and the program's
+\* end do cut the restart they meet, and a held stop of R then applies.
 RootStopWaits ==
-    st.stopReq /\ ~st.ended => \A k \in st.rootHeldRecs : st.rec[k] # "open"
+    st.stopReq /\ ~st.ended /\ ~st.termReq /\ st.termN = 0
+        => \A k \in st.rootHeldRecs : st.rec[k] # "open"
 
+\* A stop of N held behind a crash's restart lets that restart settle, so the
+\* crash counts as recovered (spec 5.3, 5.5): it is settled unrecovered only
+\* when the restart itself gave up and escalated.  The stop of the whole tree,
+\* a terminate and the program's end do not wait.
 HeldStopRecovers ==
-    ~st.stopReq =>
+    ~st.stopReq /\ ~st.ended =>
         \A k \in st.heldRecs :
             st.rec[k] = "unrecovered" => \E j \in DOMAIN st.escs : st.escs[j].k = k
 
@@ -933,6 +1016,24 @@ CrashIsRuled ==
 
 \* A held stop of R applies, or R ends otherwise: no restart holds it forever.
 HeldRootStopApplies == st.rootHeld ~> ~st.rootHeld
+
+\* A held stop of N applies once N's restart settles, or the tree's stop takes
+\* it over (spec 5.3, 5.5).
+HeldStopSettles == st.heldStop ~> (~st.heldStop \/ st.stopReq)
+
+\* A terminate takes effect at once (spec 5.3, D652): the supervisor it names
+\* has begun to stop, whatever restart it met.
+TerminateCuts ==
+    /\ st.termReq => st.sst["R"] # "run"
+    /\ (st.termN # 0 /\ st.inc["N"] = st.termN) => st.sst["N"] # "run"
+
+\* The program's end does not wait for a restart (spec 5.3, D652): a
+\* replacement whose init never finishes is cancelled and the stops held
+\* behind it apply, or the tree's stop takes N's over.
+EndDoesNotWait ==
+    st.ended ~> (/\ \A s \in Sups : ~st.grp[s].stuck
+                 /\ ~st.rootHeld
+                 /\ ~st.heldStop \/ st.stopReq)
 
 ShutdownCompletes ==
     st.stopReq ~> (/\ \A s \in Sups : st.sst[s] = "ended"

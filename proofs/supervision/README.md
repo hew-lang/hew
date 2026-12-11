@@ -22,6 +22,9 @@ The rules are those of spec §5, §5.8, §5.10 and §9.2:
 - a requested stop is not a failure: a supervisor whose stop was requested
   never escalates, and a stop requested while it restarts a crashed child is
   held until that restart settles;
+- a `terminate` is never held: it cuts the restart it meets;
+- the program's end waits for no restart: it cancels a replacement still in
+  its `init` and applies the stops held behind it;
 - a crash hook's `GiveUp` leaves its role down, also when a group restart
   took the role while the hook ran;
 - each strategy restarts exactly the children it names;
@@ -61,6 +64,9 @@ holds unmutated.
 | `nested_stop`       | R over N (transient) and c; N over a and b (temporary); 1 crash; 2 role stops, so `stop(R.N)` can meet N's own restart and be held behind it                        | 554,181         |
 | `live_one_for_*`    | flat, weak fairness on every supervisor, teardown, construction and terminal step; no clock; 1 or 2 crashes                                                         | 673 to 5,356    |
 | `live_nested_hooks` | as `nested_hooks` with b permanent, under the same fairness; no clock, role stops or suspensions                                                                    | 80,981          |
+| `live_nested_stop`  | R over N and c, N over a and b (temporary), under the same fairness; 1 crash, 1 role stop, 1 suspension, so `stop(R.N)` can be held behind N's restart              | 35,181          |
+| `live_end`          | as `live_one_for_all_single`, where a replacement's `init` may never finish before the program's end                                                                | 1,102           |
+| `live_nested_end`   | as `live_nested_stop`, where a replacement's `init` may never finish before the program's end                                                                       | 38,694          |
 | `send_restart`      | one role below a nested supervisor, 2 callers, 2 crashes or subtree ends, budget 2 (`RoleSend.tla`)                                                                 | 449             |
 
 Properties per model: `IntensityBound`, `EscalateAtMostOnce`,
@@ -68,20 +74,26 @@ Properties per model: `IntensityBound`, `EscalateAtMostOnce`,
 `StoppingTreeIsGone`, `StrategyRestartsItsRoles`, `TemporaryNeverRestarted`,
 `EveryOpenRecordHasAnOwner` and `NoRecordLostToARestart`; on the nested models
 `RequestedStopIsNotAFailure`, on `nested_stop` `HeldStopRecovers`, and on the
-hook models `GiveUpStaysDown`, and on the flat, `group_hooks`, `nested_stop`
-and `live_nested_hooks` models `RootStopWaits`. `nested_budget` has no role
-stops, so it does not check `StoppedRoleStaysStopped`. Liveness under weak
-fairness: `EveryRecordSettles`, `CrashIsRuled` (a crashed role is ruled Live
-or Gone), `ShutdownCompletes` and `HeldRootStopApplies` (a held stop of R
-applies). Calls: `NoFalseDead`, `AtMostOnce`, `NoDeliveryToAnotherIncarnation`
+hook models `GiveUpStaysDown`, and on the flat, `group_hooks`, `nested_stop`,
+`live_nested_hooks` and `live_nested_stop` models `RootStopWaits`, and on
+`group_hooks` and `nested_stop` `TerminateCuts` (`terminate(R)` and
+`terminate(R.N)` take effect at once). `nested_budget` has no role stops, so it
+does not check `StoppedRoleStaysStopped`. Liveness under weak fairness:
+`EveryRecordSettles`, `CrashIsRuled` (a crashed role is ruled Live or Gone),
+`ShutdownCompletes`, `HeldRootStopApplies` (a held stop of R applies),
+`HeldStopSettles` (a held stop of N applies, or the tree's stop takes it over)
+and, on `live_end` and `live_nested_end`, `EndDoesNotWait` (after the
+program's end no `init` stays stuck and no stop stays held). Calls: `NoFalseDead`, `AtMostOnce`, `NoDeliveryToAnotherIncarnation`
 and `EveryCallAnswered`.
 
 Mutation witnesses, each rejected: `budget_le` and `window_exclusive`
 (intensity), `no_running_check` (escalation), `no_publish_cancel_check`
 (restart after cancel), `settle_joined_twice` (one ruling), `rest_prefix`
 (strategy), `restart_temporary`, `ending_not_gone`, `stop_restarts`,
-`no_group_wake` (liveness), and `rerun`, `redeliver` and `drop_fallback` for
-calls. Each of these keeps a rule the runtime once broke from returning:
+`no_group_wake` (liveness), `nested_left_running` (`ShutdownCompletes`),
+`root_held_never_applies` (`HeldRootStopApplies`), `held_stop_never_applies`
+(`HeldStopSettles`), and `rerun`, `redeliver` and `drop_fallback` for calls.
+Each of these keeps a rule the runtime once broke from returning:
 
 | Mutation                      | Rule it breaks                                    | What it restores                                                                     |
 | ----------------------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------ |
@@ -98,6 +110,8 @@ calls. Each of these keeps a rule the runtime once broke from returning:
 | `stop_not_held`               | `HeldStopRecovers`                                | `stop(R.N)` cutting N's restart after a crash, so the crash is left unrecovered      |
 | `root_stop_not_held`          | `RootStopWaits`                                   | `stop(R)` cutting R's restart after a crash, so the crash is left unrecovered        |
 | `late_crash_unrecovered`      | `NoRecordLostToARestart`                          | a taken child's crash, reported after its group started the role again, unrecovered  |
+| `terminate_held`              | `TerminateCuts`                                   | `terminate` held behind a restart like `stop`, so it waits on a replacement's `init` |
+| `end_waits_for_init`          | `EndDoesNotWait`                                  | the program's end waiting for a restart whose `init` never finishes                  |
 
 ## Structure and connection to production
 
@@ -122,8 +136,15 @@ section or one supervisor turn, and its comment cites the code it follows.
   holds a stop of R the same way while one of R's roles holds a crash's mark
   and is not gone, and `RootHeldApplies` applies it (`lifecycle.rs`
   `hold_stop_for_restart` and `apply_held_stop`, signalled by the book write
-  that settles the last mark). `EndProgram` is the program's end, which stops
-  R at once and cuts any restart.
+  that settles the last mark). `TerminateRoot` and `RoleTerminateN` are
+  `terminate`, never held (`lifecycle.rs` `hew_supervisor_terminate_native`,
+  `role_book.rs` `requested`). `EndArrives` is the program's end arriving
+  (`program_end.rs` `end_arrived`, `cut_for_program_end`): it applies held
+  stops and marks a construction suspended in `init` cut, which `BuildStep`
+  then abandons (`native.rs` `poll`, `restart.rs`
+  `advance_native_construction`). `StickBuild` is an `init` that never
+  finishes. `EndProgram` stops R once the program's end arrived and takes over
+  any restart.
 - `TdStep` is `SupervisorTeardown::step` (`teardown.rs:638`).
 
 ## Working with failures
@@ -147,7 +168,8 @@ change, and keep the old behaviour as a mutation the rule rejects.
   escalation, link and monitor delivery, timers beyond an abstract tick, and
   more than two levels of supervision.
 - **Bounds:** at most 3 crashes, 2 role stops, 1 constructor suspension and 2
-  ticks. Liveness models drop the clock and role stops to stay finite.
+  ticks. Liveness models drop the clock, and all but `live_nested_stop` and
+  `live_nested_end` drop role stops, to stay finite.
 - **Call model:** `RoleSend.tla` abstracts the supervisor to crash, vacate and
   install steps, plus the end of a nested supervisor above the role, whose
   ruling and close are separate steps (`SubtreeEnd`, `SubtreeClosed`). It

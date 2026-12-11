@@ -20,6 +20,8 @@
         "MaxPark": 1,
         "Hooks": false,
         "RootStop": true,
+        "Terminate": false,
+        "StuckInit": false,
         "Mutation": "none"
       }
     },
@@ -42,6 +44,8 @@
         "MaxPark": 1,
         "Hooks": false,
         "RootStop": true,
+        "Terminate": false,
+        "StuckInit": false,
         "Mutation": "none"
       }
     },
@@ -64,6 +68,8 @@
         "MaxPark": 1,
         "Hooks": false,
         "RootStop": true,
+        "Terminate": false,
+        "StuckInit": false,
         "Mutation": "none"
       }
     },
@@ -86,6 +92,8 @@
         "MaxPark": 1,
         "Hooks": true,
         "RootStop": true,
+        "Terminate": false,
+        "StuckInit": false,
         "Mutation": "none"
       }
     },
@@ -108,6 +116,8 @@
         "MaxPark": 0,
         "Hooks": false,
         "RootStop": true,
+        "Terminate": false,
+        "StuckInit": false,
         "Mutation": "none"
       }
     },
@@ -130,6 +140,8 @@
         "MaxPark": 1,
         "Hooks": false,
         "RootStop": true,
+        "Terminate": true,
+        "StuckInit": false,
         "Mutation": "none"
       }
     },
@@ -152,6 +164,8 @@
         "MaxPark": 0,
         "Hooks": false,
         "RootStop": true,
+        "Terminate": false,
+        "StuckInit": false,
         "Mutation": "none"
       }
     },
@@ -174,6 +188,8 @@
         "MaxPark": 0,
         "Hooks": false,
         "RootStop": true,
+        "Terminate": false,
+        "StuckInit": false,
         "Mutation": "none"
       }
     },
@@ -196,6 +212,8 @@
         "MaxPark": 1,
         "Hooks": false,
         "RootStop": true,
+        "Terminate": false,
+        "StuckInit": false,
         "Mutation": "none"
       }
     },
@@ -238,6 +256,8 @@
         "MaxPark": 1,
         "Hooks": true,
         "RootStop": true,
+        "Terminate": true,
+        "StuckInit": false,
         "Mutation": "none"
       }
     },
@@ -260,6 +280,80 @@
         "MaxPark": 0,
         "Hooks": true,
         "RootStop": true,
+        "Terminate": false,
+        "StuckInit": false,
+        "Mutation": "none"
+      }
+    },
+    "live_nested_stop": {
+      "spec": "FairSpec",
+      "constants": {
+        "Nested": true,
+        "StratR": "one_for_one",
+        "StratN": "one_for_one",
+        "KindA": "permanent",
+        "KindB": "temporary",
+        "KindC": "permanent",
+        "KindN": "transient",
+        "MaxRR": 1,
+        "MaxRN": 1,
+        "Window": 1,
+        "MaxTime": 0,
+        "MaxCrash": 1,
+        "MaxRoleStop": 1,
+        "MaxPark": 1,
+        "Hooks": false,
+        "RootStop": true,
+        "Terminate": false,
+        "StuckInit": false,
+        "Mutation": "none"
+      }
+    },
+    "live_end": {
+      "spec": "FairSpec",
+      "constants": {
+        "Nested": false,
+        "StratR": "one_for_all",
+        "StratN": "one_for_one",
+        "KindA": "permanent",
+        "KindB": "transient",
+        "KindC": "temporary",
+        "KindN": "permanent",
+        "MaxRR": 2,
+        "MaxRN": 1,
+        "Window": 1,
+        "MaxTime": 0,
+        "MaxCrash": 1,
+        "MaxRoleStop": 0,
+        "MaxPark": 1,
+        "Hooks": false,
+        "RootStop": true,
+        "Terminate": false,
+        "StuckInit": true,
+        "Mutation": "none"
+      }
+    },
+    "live_nested_end": {
+      "spec": "FairSpec",
+      "constants": {
+        "Nested": true,
+        "StratR": "one_for_one",
+        "StratN": "one_for_one",
+        "KindA": "permanent",
+        "KindB": "temporary",
+        "KindC": "permanent",
+        "KindN": "transient",
+        "MaxRR": 1,
+        "MaxRN": 1,
+        "Window": 1,
+        "MaxTime": 0,
+        "MaxCrash": 1,
+        "MaxRoleStop": 1,
+        "MaxPark": 1,
+        "Hooks": false,
+        "RootStop": true,
+        "Terminate": false,
+        "StuckInit": true,
         "Mutation": "none"
       }
     }
@@ -932,6 +1026,108 @@
       "property": "NoRecordLostToARestart",
       "kind": "invariant",
       "mutation": "late_crash_unrecovered"
+    },
+    {
+      "model": "live_nested_stop",
+      "property": "EveryRecordSettles",
+      "kind": "property"
+    },
+    {
+      "model": "live_nested_stop",
+      "property": "CrashIsRuled",
+      "kind": "property"
+    },
+    {
+      "model": "live_nested_stop",
+      "property": "ShutdownCompletes",
+      "kind": "property"
+    },
+    {
+      "model": "live_nested_stop",
+      "property": "HeldRootStopApplies",
+      "kind": "property"
+    },
+    {
+      "model": "live_nested_stop",
+      "property": "HeldStopSettles",
+      "kind": "property"
+    },
+    {
+      "model": "live_nested_stop",
+      "property": "RootStopWaits",
+      "kind": "invariant"
+    },
+    {
+      "model": "live_nested_stop",
+      "property": "HeldStopSettles",
+      "kind": "property",
+      "mutation": "held_stop_never_applies"
+    },
+    {
+      "model": "live_end",
+      "property": "EndDoesNotWait",
+      "kind": "property"
+    },
+    {
+      "model": "live_end",
+      "property": "ShutdownCompletes",
+      "kind": "property"
+    },
+    {
+      "model": "live_nested_end",
+      "property": "EndDoesNotWait",
+      "kind": "property"
+    },
+    {
+      "model": "live_nested_end",
+      "property": "ShutdownCompletes",
+      "kind": "property"
+    },
+    {
+      "model": "live_end",
+      "property": "EndDoesNotWait",
+      "kind": "property",
+      "mutation": "end_waits_for_init"
+    },
+    {
+      "model": "live_nested_end",
+      "property": "EndDoesNotWait",
+      "kind": "property",
+      "mutation": "end_waits_for_init"
+    },
+    {
+      "model": "nested_stop",
+      "property": "TerminateCuts",
+      "kind": "invariant"
+    },
+    {
+      "model": "group_hooks",
+      "property": "TerminateCuts",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_stop",
+      "property": "TerminateCuts",
+      "kind": "invariant",
+      "mutation": "terminate_held"
+    },
+    {
+      "model": "group_hooks",
+      "property": "TerminateCuts",
+      "kind": "invariant",
+      "mutation": "terminate_held"
+    },
+    {
+      "model": "live_nested_hooks",
+      "property": "ShutdownCompletes",
+      "kind": "property",
+      "mutation": "nested_left_running"
+    },
+    {
+      "model": "live_one_for_all_single",
+      "property": "HeldRootStopApplies",
+      "kind": "property",
+      "mutation": "root_held_never_applies"
     }
   ]
 }
